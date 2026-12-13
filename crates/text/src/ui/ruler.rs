@@ -550,6 +550,7 @@ impl<'a> TextRuler<'a> {
             g: Geometry { strip, scale, right_to_left, width: self.width, origin, extent },
             shapes: Shapes { width: style.marker_width, column: style.column_width, tip: style.marker_height, stem: style.stem, foot: style.foot },
             corner,
+            selector: corner.filter(|_| self.kind.is_some()).and_then(|corner| selector_box(corner, style)),
         }
     }
 
@@ -579,11 +580,21 @@ fn grown(rect: Rect, side: f32) -> Rect {
     Rect::from_center_size(rect.center(), rect.size().max(Vec2::splat(side)))
 }
 
+/// The tab selector's box, centred in `corner`: the selector's side, kept a gap inside the corner. `None` when the
+/// corner is no more than that gap across, so the selector is neither drawn nor pressed nor announced.
+fn selector_box(corner: Rect, style: &TextRulerStyle) -> Option<Rect> {
+    let side = style.selector_side.min(corner.width() - style.pad).min(corner.height() - style.pad);
+    (side > 0.0).then(|| Rect::from_center_size(corner.center(), Vec2::splat(side)))
+}
+
 /// The host's corner, the strip with its column and the marker sizes.
 pub(super) struct Layout {
     g: Geometry,
     shapes: Shapes,
     corner: Option<Rect>,
+    /// The tab selector's box in the corner; `None` without a kind or when the corner leaves it no room. The one test
+    /// of whether the selector shows: it is painted, takes the pointer over the whole corner and is announced only then.
+    selector: Option<Rect>,
 }
 
 impl Component for TextRuler<'_> {
@@ -615,7 +626,7 @@ impl Component for TextRuler<'_> {
                 let (hover, pressed) = (cx.color(over(colors.state.hover, column)), cx.color(over(colors.state.pressed, column)));
                 Stateful::new(rest).off(States::new(rest, hover, pressed, rest))
             },
-            selector_side: tokens.size.icon.sm,
+            selector_side: tokens.size.icon.md,
             selector_radius: UiTokens::corner(tokens.shape.radius.sm),
             thickness: tokens.typography.get(TypeRole::Body).line_height,
             pad: tokens.space.gap.tight,
@@ -693,7 +704,7 @@ impl Component for TextRuler<'_> {
             }
         }
         cx.roving(Roving::new(NavShape::Flat).page(Some(1)).home_end(false));
-        if let (Some(_), Some(corner)) = (self.kind, layout.corner) {
+        if let (Some(_), Some(corner)) = (layout.selector, layout.corner) {
             cx.part(SELECTOR, corner)
                 .sense(Sense::CLICK | Sense::CONTEXT_CLICK)
                 .priority(handle)
@@ -730,7 +741,7 @@ impl Component for TextRuler<'_> {
             node.name = Name::Text(words.table_column.as_str().to_owned());
             node.numeric = Some(Numeric::new(at, range.clone()).step(step).text(text.format_value(&numbers, at, 0.0)));
         }
-        if let Some(kind) = self.kind.filter(|_| self.corner_in(cx.rect).is_some()) {
+        if let Some(kind) = self.kind.filter(|_| self.layout(cx.rect, cx.style, cx.flow.is_rtl()).selector.is_some()) {
             let name = Self::tab_name(&words, kind);
             let node = access.node(SELECTOR, Role::BUTTON);
             node.name = Name::Text(words.tab_selector.fill(&[("kind", name)]));

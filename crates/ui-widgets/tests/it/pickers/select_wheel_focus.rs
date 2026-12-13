@@ -75,6 +75,26 @@ fn without_focus_the_same_select_steps_on_the_wheel() {
     assert!(up < down, "and a notch up steps back");
 }
 
+/// Escape during a wheel run over a closed, focused select puts the pick back; the notches left in that wheel gesture
+/// step nothing, and the next gesture steps again.
+#[trial]
+fn escape_during_a_wheel_run_puts_the_pick_back() {
+    let (mut fixture, value) = select(false);
+    let before = value.get();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+    fixture.frame(vec![moved(face.center())]);
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    assert!(value.get() > before, "the notch stepped the pick");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(value.get(), before, "Escape puts the pick back");
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(value.get(), before, "the rest of the gesture steps nothing");
+    let (down, _) = notches(&mut fixture, &value);
+    assert!(down > before, "the next gesture steps the pick");
+}
+
 #[trial]
 fn a_plain_focused_select_still_steps_on_the_wheel() {
     let (mut fixture, value) = select(false);

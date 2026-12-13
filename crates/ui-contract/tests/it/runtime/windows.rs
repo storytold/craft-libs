@@ -2908,6 +2908,266 @@ fn a_button_the_platform_reports_up_is_released_once() {
     assert!(down.get(), "an injected hold between steps is no lost button");
 }
 
+/// A root window on a system whose key state the trial sets, with the key events egui got.
+struct HeldKeys {
+    system: Arc<FakeSystem>,
+    windows: Windows,
+    /// Shows a modal layer in another window, which blocks the root.
+    modal: Cell<bool>,
+    /// Discards the first pass of the next frame, so egui runs it again.
+    discard: Cell<bool>,
+    /// The keys down in egui and in the key stage after the last frame.
+    egui: RefCell<Vec<egui::Key>>,
+    stage: RefCell<Vec<Key>>,
+    /// The key releases egui got, by typed key.
+    releases: RefCell<Vec<egui::Key>>,
+}
+
+impl HeldKeys {
+    fn new() -> HeldKeys {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+        let keys = HeldKeys {
+            system,
+            windows,
+            modal: Cell::default(),
+            discard: Cell::default(),
+            egui: RefCell::default(),
+            stage: RefCell::default(),
+            releases: RefCell::default(),
+        };
+        keys.frame(vec![]);
+        keys
+    }
+
+    /// Runs a frame and returns the delay of the window's next pass.
+    fn frame(&self, events: Vec<Event>) -> std::time::Duration {
+        let show = |ui: &mut egui::Ui| {
+            *self.stage.borrow_mut() = craft_ui::runtime::keys::held(ui.ctx());
+            ui.ctx().input(|input| {
+                *self.egui.borrow_mut() = input.keys_down.iter().copied().collect();
+                self.releases.borrow_mut().extend(input.raw.events.iter().filter_map(|event| match event {
+                    Event::Key { key, pressed: false, .. } => Some(*key),
+                    _ => None,
+                }));
+            });
+            if self.modal.get() {
+                ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("modal").show(cui, |_, _| {});
+                });
+            }
+            if self.discard.take() {
+                craft_ui::runtime::frame::discard_pass(ui.ctx(), "the trial runs the pass again");
+            }
+        };
+        self.windows.frame(events, vec![], show).root_repaint
+    }
+
+    /// Runs `count` frames with no events and returns the delay of the window's next pass.
+    fn quiet(&self, count: usize) -> std::time::Duration {
+        (0..count).map(|_| self.frame(vec![])).last().unwrap_or_default()
+    }
+
+    /// Presses `key` while the system reports `keys` down.
+    fn press(&self, key: egui::Key, keys: &[&str]) {
+        self.system.set_keys_held(Some(keys));
+        self.frame(vec![key_press(key, egui::Modifiers::NONE)]);
+    }
+
+    /// Whether `key` is down, the same in egui and in the key stage.
+    fn down(&self, key: egui::Key) -> bool {
+        let egui = self.egui.borrow().contains(&key);
+        let stage = self.stage.borrow().iter().any(|held| held.to_egui() == key);
+        assert_eq!(egui, stage, "egui and the key stage hold the same keys");
+        egui
+    }
+}
+
+fn key_release(key: egui::Key) -> Event {
+    craft_ui::testing::focus::key_release(key, egui::Modifiers::NONE)
+}
+
+/// A held Space whose release the window never receives is let go once, after the system reports it up in two quiet
+/// frames in a row. The window asks for passes while the key is held, so an idle window reads it.
+#[trial]
+fn a_key_whose_release_is_lost_is_let_go() {
+    let keys = HeldKeys::new();
+    let poll = std::time::Duration::from_millis(100);
+    assert!(keys.quiet(3) > poll, "no key is held: no pass is asked for");
+    keys.press(egui::Key::Space, &["Space"]);
+    assert!(keys.quiet(4) <= poll, "a held key is read again in an idle window");
+    assert!(keys.down(egui::Key::Space), "the system reports Space down");
+
+    keys.system.set_keys_held(Some(&[]));
+    keys.quiet(1);
+    keys.system.set_keys_held(Some(&["Space"]));
+    keys.quiet(1);
+    keys.system.set_keys_held(Some(&[]));
+    keys.quiet(2);
+    assert!(keys.down(egui::Key::Space), "a report of the key down starts the count over");
+    keys.quiet(1);
+    assert!(!keys.down(egui::Key::Space), "two reports in a row let Space go");
+    assert!(keys.quiet(4) > poll, "no key is held any more");
+    assert_eq!(*keys.releases.borrow(), [egui::Key::Space], "one release");
+
+    // The real release arrives after all and finds no held key. The next press is a hold of its own.
+    keys.frame(vec![key_release(egui::Key::Space)]);
+    assert!(!keys.down(egui::Key::Space));
+    keys.releases.borrow_mut().clear();
+    keys.press(egui::Key::Space, &["Space"]);
+    keys.quiet(3);
+    assert!(keys.down(egui::Key::Space));
+    keys.system.set_keys_held(Some(&[]));
+    keys.quiet(1);
+    keys.frame(vec![key_release(egui::Key::Space)]);
+    keys.quiet(4);
+    assert!(!keys.down(egui::Key::Space));
+    assert_eq!(*keys.releases.borrow(), [egui::Key::Space], "a release that arrives before the second report is the only one");
+}
+
+/// Of two held keys the one the system reports up is let go, by its place on the keyboard: a German layout types Z
+/// with the key at the US Y place.
+#[trial]
+fn a_lost_release_lets_go_of_its_own_key() {
+    let keys = HeldKeys::new();
+    let press = |key, physical| Event::Key { key, physical_key: Some(physical), pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    keys.system.set_keys_held(Some(&["Y", "Space"]));
+    keys.frame(vec![press(egui::Key::Z, egui::Key::Y), press(egui::Key::Space, egui::Key::Space)]);
+    keys.quiet(1);
+    keys.system.set_keys_held(Some(&["Space"]));
+    keys.quiet(4);
+    assert_eq!(*keys.egui.borrow(), [egui::Key::Space]);
+    assert_eq!(*keys.stage.borrow(), [Key::Space]);
+    assert_eq!(*keys.releases.borrow(), [egui::Key::Z], "the release names the key as it was typed");
+}
+
+/// A frame with a key event says nothing about a lost release: the count starts over in it, so a key let go and
+/// pressed again at once stays down, and a release on its way arrives first.
+#[trial]
+fn a_key_event_starts_the_lost_release_count_over() {
+    let keys = HeldKeys::new();
+    keys.press(egui::Key::Space, &["Space"]);
+    keys.quiet(1);
+    keys.system.set_keys_held(Some(&[]));
+    for _ in 0..3 {
+        keys.quiet(1);
+        keys.frame(vec![key_press(egui::Key::A, egui::Modifiers::NONE), key_release(egui::Key::A)]);
+    }
+    assert!(keys.down(egui::Key::Space), "no two quiet frames in a row");
+
+    keys.quiet(1);
+    keys.system.set_keys_held(Some(&["Space"]));
+    keys.frame(vec![key_release(egui::Key::Space), key_press(egui::Key::Space, egui::Modifiers::NONE)]);
+    keys.quiet(4);
+    assert!(keys.down(egui::Key::Space), "Space is pressed again");
+    assert_eq!(keys.releases.borrow().iter().filter(|key| **key == egui::Key::Space).count(), 1, "only its own release");
+
+    // The release found in one frame leads the next one, so a press that arrives in it is a new hold.
+    keys.system.set_keys_held(Some(&[]));
+    keys.quiet(2);
+    keys.press(egui::Key::Space, &["Space"]);
+    keys.quiet(4);
+    assert!(keys.down(egui::Key::Space), "the release goes before the new press");
+}
+
+/// A frame egui runs twice, its first pass discarded, counts once: a quiet one moves the count on by one frame, and the
+/// rerun of a frame with a key event does not start a count of its own.
+#[trial]
+fn a_discarded_pass_counts_no_second_frame() {
+    for key_event in [false, true] {
+        let keys = HeldKeys::new();
+        keys.press(egui::Key::Space, &["Space"]);
+        keys.quiet(1);
+        keys.system.set_keys_held(Some(&[]));
+        keys.discard.set(true);
+        if key_event {
+            keys.frame(vec![key_press(egui::Key::A, egui::Modifiers::NONE), key_release(egui::Key::A)]);
+            keys.quiet(1);
+        } else {
+            keys.quiet(1);
+        }
+        // The second quiet frame finds the key up again; its release leads the frame after.
+        keys.quiet(1);
+        assert!(keys.down(egui::Key::Space), "key event: {key_event}: the release waits for the second quiet frame");
+        keys.quiet(1);
+        assert!(!keys.down(egui::Key::Space), "key event: {key_event}: Space is let go after two quiet frames");
+    }
+}
+
+/// Losing the focus lets every key go as before, with no release of the runtime's own after it.
+#[trial]
+fn a_focus_loss_ends_the_count_of_a_lost_release() {
+    let keys = HeldKeys::new();
+    keys.press(egui::Key::Space, &["Space"]);
+    keys.quiet(1);
+    keys.system.set_keys_held(Some(&[]));
+    keys.quiet(1);
+    keys.frame(vec![Event::WindowFocused(false)]);
+    assert!(keys.stage.borrow().is_empty());
+    keys.frame(vec![Event::WindowFocused(true)]);
+    keys.quiet(4);
+    assert!(!keys.down(egui::Key::Space));
+    assert!(keys.releases.borrow().is_empty());
+}
+
+/// Nothing is let go where the system does not tell, where it reports a key up from its press on (it may not let the
+/// app read keys), or where a test or script holds the key or the window's input is dropped.
+#[trial]
+fn a_key_the_system_does_not_answer_for_stays_down() {
+    use craft_ui::runtime::frame::WindowInput;
+
+    for answer in [None, Some(&[][..])] {
+        let keys = HeldKeys::new();
+        keys.system.set_keys_held(answer);
+        keys.frame(vec![key_press(egui::Key::Space, egui::Modifiers::NONE)]);
+        assert!(keys.quiet(6) > std::time::Duration::from_millis(100), "{answer:?}: no pass is asked for");
+        assert!(keys.down(egui::Key::Space), "{answer:?}");
+    }
+
+    let keys = HeldKeys::new();
+    keys.system.set_keys_held(Some(&["Space"]));
+    WindowHost::of(&keys.windows.ctx).inject_key(ViewportId::ROOT, Key::Space, Mods::NONE, true);
+    keys.quiet(4);
+    keys.system.set_keys_held(Some(&[]));
+    keys.quiet(6);
+    assert!(keys.down(egui::Key::Space), "injected input holds Space");
+
+    let keys = HeldKeys::new();
+    keys.press(egui::Key::Space, &["Space"]);
+    keys.windows.window_input(WindowInput::Dropped);
+    keys.system.set_keys_held(Some(&[]));
+    keys.quiet(6);
+    assert!(keys.down(egui::Key::Space), "the window's input is dropped");
+    keys.windows.window_input(WindowInput::Live);
+    keys.quiet(4);
+    assert!(!keys.down(egui::Key::Space), "a release dropped with the input is found once input is live again");
+}
+
+/// Under a modal layer in another window a key's release, a real one or a lost one, still lets the key go in egui and
+/// in the key stage.
+#[trial]
+fn a_key_is_let_go_under_a_modal_elsewhere() {
+    for lost in [false, true] {
+        let keys = HeldKeys::new();
+        keys.press(egui::Key::Space, &["Space"]);
+        keys.modal.set(true);
+        keys.quiet(2);
+        assert!(keys.down(egui::Key::Space));
+        keys.system.set_keys_held(Some(&[]));
+        if lost {
+            keys.quiet(3);
+        } else {
+            keys.frame(vec![key_release(egui::Key::Space)]);
+        }
+        assert!(!keys.down(egui::Key::Space), "lost: {lost}");
+        keys.modal.set(false);
+        keys.quiet(4);
+        assert!(!keys.down(egui::Key::Space), "lost: {lost}");
+        assert_eq!(*keys.releases.borrow(), [egui::Key::Space], "lost: {lost}");
+    }
+}
+
 /// An Alt pressed while a button is down modifies the drag, so its release is no Alt tap. Once the platform reports the
 /// button up and the window hook releases it, a plain Alt tap is one again: the release the hook added counts, also
 /// when Alt goes down in the first frame the platform reports the button up.
@@ -3497,6 +3757,93 @@ fn a_palette_under_a_menu_of_the_root_hides_until_it_closes() {
     assert!(seen[..4].iter().all(|shown| *shown), "the palette shows before the menu opens: {seen:?}");
     assert!(!seen[6], "the palette hides under the open menu: {seen:?}");
     assert!(seen[9], "the palette returns once the menu closed: {seen:?}");
+}
+
+/// A palette-level document window (a floating document kept above the main window) stays shown while the root window
+/// shows an app-modal layer, where a dialog may preview on its document, and a menu over its window: it stands as an
+/// ordinary window under the modal, which is raised in front of it, and above the main window again once each closed.
+#[trial]
+fn a_palette_level_document_window_stays_shown_under_a_modal_or_menu_of_the_root() {
+    let windows = Windows::new();
+    windows.root_info(ViewportInfo {
+        focused: Some(true),
+        inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+        ..ViewportInfo::default()
+    });
+    let document = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let frame = |modal: bool, menu: bool| {
+        windows.child_info(ViewportInfo { inner_rect: Some(document), outer_rect: Some(document), focused: Some(false), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |_, _| {});
+            if modal {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                Modal { common: Common::new(), props }.id_salt("dialog").show(ui, |_, _| {});
+            }
+            if menu {
+                Modal { common: Common::new(), props: menu_layer() }.id_salt("menu").show(ui, |ui, _| {
+                    ui.label("Item");
+                });
+            }
+        })
+    };
+    let hidden = |out: &Out| out.commands.iter().any(|(id, command)| *id != ViewportId::ROOT && *command == ViewportCommand::Visible(false));
+    let level = |out: &Out| builder_titled(out, "document").1.window_level;
+    let on_top = Some(egui::WindowLevel::AlwaysOnTop);
+    for _ in 0..4 {
+        assert!(!hidden(&frame(false, false)), "the document window shows before any layer opens");
+    }
+    let under_modal: Vec<Out> = (0..4).map(|_| frame(true, false)).collect();
+    assert!(!under_modal.iter().any(hidden), "the document window stays shown under the modal");
+    assert_eq!(under_modal.last().and_then(level), Some(egui::WindowLevel::Normal), "under the modal it is an ordinary window");
+    assert!(
+        under_modal
+            .iter()
+            .flat_map(|out| &out.commands)
+            .any(|(id, command)| *id == ViewportId::ROOT && matches!(command, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop))),
+        "the main window, which holds the dialog, is raised above the document window"
+    );
+    let after: Vec<Out> = (0..3).map(|_| frame(false, false)).collect();
+    assert!(!after.iter().any(hidden), "the document window does not hide as the modal closes");
+    assert_eq!(after.last().and_then(level), on_top, "it stands above the main window again");
+    let menu: Vec<Out> = (0..4).map(|_| frame(false, true)).chain((0..3).map(|_| frame(false, false))).collect();
+    assert!(!menu.iter().any(hidden), "the document window stays shown under the menu and as it closes");
+    assert_eq!(menu.last().and_then(level), on_top, "it stands above the main window after the menu");
+}
+
+/// A palette-level document window opened while the main window's modal is already up, after the modal's window was
+/// raised above the palettes it lowered, gets the modal's window raised above it too, once.
+#[trial]
+fn a_document_window_opened_under_a_raised_modal_of_the_root_gets_the_modal_raised_above_it() {
+    let windows = Windows::new();
+    windows.root_info(ViewportInfo {
+        focused: Some(true),
+        inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+        ..ViewportInfo::default()
+    });
+    let document = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let frame = |second: bool| {
+        windows.child_info(ViewportInfo { inner_rect: Some(document), outer_rect: Some(document), focused: Some(false), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |_, _| {});
+            if second {
+                Palette::new("second", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |_, _| {});
+            }
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            Modal { common: Common::new(), props }.id_salt("dialog").show(ui, |_, _| {});
+        })
+    };
+    let raises = |outs: &[Out]| {
+        outs.iter()
+            .flat_map(|out| &out.commands)
+            .filter(|(id, command)| *id == ViewportId::ROOT && matches!(command, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)))
+            .count()
+    };
+    let first: Vec<Out> = (0..6).map(|_| frame(false)).collect();
+    assert!(raises(&first) > 0, "the main window, which holds the dialog, is raised above the first document window");
+    let opened: Vec<Out> = (0..6).map(|_| frame(true)).collect();
+    assert!(raises(&opened) > 0, "it is raised again above the document window opened under the modal");
+    let later: Vec<Out> = (0..6).map(|_| frame(true)).collect();
+    assert_eq!(raises(&later), 0, "and not again while the same windows stay lowered");
 }
 
 /// A menu of the root window closes on a press in a palette window shown beside it.
