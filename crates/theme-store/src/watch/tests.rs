@@ -7,14 +7,15 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
+        mpsc::Receiver,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use craft_theme::{ComponentSet, ContrastChoice, ModeChoice, MotionChoice, Selection, Size, TextSize, ThemeId, ThemePair};
 
 use super::SuiteWatch;
-use crate::{Accepted, SelectionChange, Store, StoreOptions, SuiteDir};
+use crate::{Accepted, SelectionChange, Store, StoreOptions, SuiteClient, SuiteDir};
 
 fn options() -> StoreOptions {
     StoreOptions::new("test 1.0").lock_timeout(Duration::from_millis(100))
@@ -50,15 +51,32 @@ fn counter() -> (Arc<AtomicUsize>, Box<dyn Fn() + Send + Sync>) {
     (wakes, Box::new(move || _ = w.fetch_add(1, Ordering::SeqCst)))
 }
 
-/// Waits for `done`. The limit only ends a hung test: the first use of the built-in themes parses
-/// all of them (seconds in a debug build on a loaded machine) and the worker would spend the limit
-/// on that, so it is done before the clock starts.
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let _ = craft_theme::builtins();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(2));
+/// A wake callback for a watch with a worker, and the receiver it sends to once per snapshot the
+/// worker publishes.
+pub(crate) fn waker() -> (Receiver<()>, impl Fn() + Send + Sync + 'static) {
+    let (woke, woken) = std::sync::mpsc::channel();
+    (woken, move || _ = woke.send(()))
+}
+
+/// Syncs `client` until its change has settled. `woken` is the receiver from [`waker`] when the
+/// watch has a worker, and `None` when it has none. Without a worker every request runs inside
+/// the call that makes it, so a sync that finds no new snapshot while a change is pending means
+/// the change never settles.
+pub(crate) fn settle(client: &mut SuiteClient, woken: Option<&Receiver<()>>) {
+    loop {
+        let synced = client.sync();
+        if !client.is_pending() {
+            return;
+        }
+        if synced {
+            continue;
+        }
+        match woken {
+            // The worker wakes once per snapshot, so each round waits for the next one. The limit
+            // only keeps a worker that never publishes from hanging the test run.
+            Some(woken) => woken.recv_timeout(Duration::from_secs(60)).expect("the worker published nothing while a change was pending"),
+            None => assert!(synced, "the change never settled"),
+        }
     }
 }
 
@@ -96,13 +114,6 @@ fn chosen_on_disk(dir: &Path) -> Accepted {
     store.update(&base, SelectionChange::whole(sel("craft.graphite", ModeChoice::Dark))).unwrap()
 }
 
-fn settle(client: &mut crate::SuiteClient) {
-    wait_for("the change", || {
-        client.sync();
-        !client.is_pending()
-    });
-}
-
 #[trial]
 fn a_pick_in_the_first_frame_merges_against_the_disk_state() {
     for change in [SelectionChange::mode(ModeChoice::Light), SelectionChange::themes(ThemePair::same(id("craft.artcraft")))] {
@@ -111,10 +122,10 @@ fn a_pick_in_the_first_frame_merges_against_the_disk_state() {
         assert_eq!(disk.revision, 3);
         // No worker, no poll: generation 0 is all the client has.
         let (_, watch) = SuiteWatch::build(Store::open(&SuiteDir::at(tmp.path()), options()), Box::new(|| {}));
-        let mut client = crate::SuiteClient::new(watch);
+        let mut client = SuiteClient::new(watch);
         assert_eq!((client.snapshot().generation, client.accepted()), (0, &disk));
         client.change(change.clone());
-        settle(&mut client);
+        settle(&mut client, None);
         assert!(client.conflict().is_none() && client.failure().is_none(), "{:?}", client.conflict());
         assert_eq!(client.accepted().revision, 4);
         assert_eq!(client.accepted().suite, change.applied_to(&disk.suite));
@@ -123,9 +134,10 @@ fn a_pick_in_the_first_frame_merges_against_the_disk_state() {
     // The same with the worker running.
     let tmp = tempfile::tempdir().unwrap();
     chosen_on_disk(tmp.path());
-    let mut client = crate::SuiteClient::new(SuiteWatch::open(&SuiteDir::at(tmp.path()), options(), || {}));
+    let (woken, wake) = waker();
+    let mut client = SuiteClient::new(SuiteWatch::open(&SuiteDir::at(tmp.path()), options(), wake));
     client.change(SelectionChange::mode(ModeChoice::Light));
-    settle(&mut client);
+    settle(&mut client, Some(&woken));
     assert!(client.conflict().is_none());
     assert_eq!(client.accepted().suite, sel("craft.graphite", ModeChoice::Light).into());
 }

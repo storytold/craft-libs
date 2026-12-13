@@ -16,7 +16,7 @@
 
 use crate::runtime::egui::areas::Layer;
 use crate::runtime::egui::{input as input_state, pass};
-use crate::runtime::env::Flow;
+use crate::runtime::env::{AppValues, Flow};
 use crate::runtime::focus::{self, Transcript};
 use crate::runtime::frame::{self, PerViewport};
 use crate::runtime::inputs::{self, Input};
@@ -26,9 +26,10 @@ use crate::runtime::replay::{self, Record};
 use crate::runtime::{Clip, Shift};
 use crate::style::EnvKey;
 use egui::emath::GuiRounding as _;
+use egui::epaint::text::FontCacheRevision;
 use egui::{Context, Id, IdMap, IdSet, Layout, RecordShift, Rect, Vec2};
 use smallvec::SmallVec;
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -38,10 +39,23 @@ pub(crate) type Output = Arc<dyn Any + Send + Sync>;
 /// What a child's runs are keyed by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Key {
-    /// Nothing: a `Lazy` child or a collection row, which runs whenever it is in view.
+    /// Nothing: a `Lazy` child or collection row, which runs whenever it is in view.
     None,
-    /// A memoized view's props key (`contract::MemoView`), taken again after each run.
-    Memo(u128),
+    /// A memoized view's pre-run props and scope key, and the geometry its retained runs read.
+    Memo(u128, u128),
+}
+
+impl Key {
+    fn same_inputs(self, other: Self) -> bool {
+        matches!((self, other), (Self::Memo(left, _), Self::Memo(right, _)) if left == right)
+    }
+}
+
+/// The key of the geometry read by one retained run.
+pub(crate) fn geometry_key(ctx: &Context, values: &AppValues, reads: &[TypeId]) -> u128 {
+    let mut key = crate::contract::MemoKey::of_view(ctx);
+    values.read_key(&mut key, Some(reads));
+    key.finish()
 }
 
 /// The view of the innermost scroll area, as the run that lays its content out sees it: the rect the pass shows,
@@ -56,6 +70,9 @@ pub(crate) struct View {
     /// The axes the area scrolls along (x, y).
     pub(crate) axes: (bool, bool),
     pub(crate) rtl: bool,
+    /// The content runs in a unit its row counts in no room along x (`layout::counts_in_no_room`): what the view shows
+    /// bounds nothing there.
+    pub(crate) no_room_x: bool,
 }
 
 impl View {
@@ -166,7 +183,8 @@ impl Placed {
 /// What a child of a scroll area does this pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Decision {
-    Run,
+    /// A newly visible wrapped view also receives the footprint the sizing run planned for it.
+    Run(Option<Vec2>),
     /// Out of view: it takes this extent and does not run.
     Skip(Vec2),
 }
@@ -175,6 +193,50 @@ pub(crate) enum Decision {
 /// contexts in a pass (a capped body or a layer with a footer drafts it at its content height, then lays it out at its
 /// room); the others keep a context that returns after a change of key or room.
 const MEASURES: usize = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GridWidthTrack {
+    pub(crate) grid: Id,
+    pub(crate) column: usize,
+    pub(crate) columns: usize,
+    pub(crate) style: EnvKey,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum GridRun {
+    Width { track: GridWidthTrack, least: bool },
+    Layout(Id),
+}
+
+pub(crate) enum GridWidth {
+    Unknown,
+    Remembered(f32),
+    Refresh,
+}
+
+#[derive(Clone)]
+struct GridMinimum {
+    track: GridWidthTrack,
+    key: Key,
+    fonts: FontCacheRevision,
+    width: f32,
+    refresh: bool,
+}
+
+impl GridMinimum {
+    fn note_narrower(&mut self, run: GridRun, measured: Measured, previous: Option<Measured>) {
+        let same_place = match run {
+            GridRun::Width { track, .. } => track == self.track,
+            GridRun::Layout(grid) => grid == self.track.grid,
+        };
+        let width = measured.size.x + 0.5;
+        if same_place && self.key == measured.key && width < self.width && previous.is_none_or(|before| width < before.size.x) {
+            // A fitted layout can report a smaller width than its content's least. Ask the original track
+            // to measure again without replacing its least with a fitted width.
+            self.refresh = true;
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 struct Entry {
@@ -198,12 +260,16 @@ struct Entry {
     /// earlier pass does not hold. Each keeps what its run handed forward (`layout_memory::handing_forward`), which a
     /// replay hands forward again.
     measures: SmallVec<[(Measured, u64, Handed); MEASURES]>,
+    /// The minimum width a flexible Grid measured for this child in its original column.
+    grid_minimum: Option<GridMinimum>,
     /// What the child registered with the focus service in the last real run that showed it. Out of view the
     /// child registers it again in its place, so Tab and F6 reach its stops; it runs while one of them holds focus
     /// or a focus request asks to reveal one.
     focus: Arc<Transcript>,
     /// Whether this pass skips the child, under the pass number that decided it.
     decided: Option<(u64, bool)>,
+    /// Frame in which the view became visible and changed the footprint used for its wrapping line.
+    measure_wrap_in: Option<u64>,
     /// The last real run of a memoized view.
     settled: Option<Arc<Settled>>,
     /// The last measuring run of a measure-only child (`measured`).
@@ -217,11 +283,21 @@ struct Entry {
     touched: u64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CenteredChildren {
+    pub(crate) x: egui::Rangef,
+    pub(crate) height: f32,
+}
+
 /// What the direct children of a memoized view's content did in one run.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ContentFacts {
     /// Every direct child sat on the content's first line; true for content with no direct children.
     pub(crate) one_line: bool,
+    /// The cell contains only one direct child, which fills the grid row.
+    pub(crate) single_grid_fill: bool,
+    /// Bounds of the children centered on a wrapping line, relative to the content's left edge.
+    pub(crate) centered: Option<CenteredChildren>,
     /// The content's height at its direct children's own heights, when they took the height of the wrapping row's line
     /// the view goes on and all stayed on that line; `None` when they kept their own heights, whose height the extent
     /// is.
@@ -230,7 +306,7 @@ pub(crate) struct ContentFacts {
 
 impl Default for ContentFacts {
     fn default() -> Self {
-        Self { one_line: true, own_height: None }
+        Self { one_line: true, single_grid_fill: false, centered: None, own_height: None }
     }
 }
 
@@ -269,8 +345,8 @@ impl Measured {
     }
 }
 
-/// Where a memoized view ran: it replays only at a place of the same size, layer, layout, AccessKit state, opacity, flow
-/// and environment, and its record moves with the room's position (`Place::shift_to`).
+/// Where a memoized view ran: it replays only at a place with the same layout and interaction state, and its record
+/// moves with the room's position (`Place::shift_to`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Place {
     /// The region its parent offered it.
@@ -291,6 +367,8 @@ pub(crate) struct Place {
     /// The opacity everything painted in the room is faded to (`Ui::opacity`, a layer fading in or out): the run's
     /// colours hold it.
     pub(crate) opacity: f32,
+    /// Exiting overlays do not register wheel takers. Reopening at the same opacity must register them again.
+    pub(crate) overlay_exiting: bool,
     /// The scope's environment (`Env::key`): its tokens (theme, density), scale, direction, language and whether the
     /// window is active.
     pub(crate) env: EnvKey,
@@ -318,12 +396,14 @@ impl Place {
     fn interactive_rect(&self, rect: Rect) -> Rect {
         let Some(width) = self.flow.cell_width() else { return rect };
         let left = if self.layout.prefer_right_to_left() { self.room.right() - width } else { self.room.left() };
-        rect.union(Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(width, rect.height())))
+        let cell = Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(width, rect.height()));
+        let cell = self.flow.grid_row(self.room.top()).map_or(cell, |row| Rect::from_x_y_ranges(cell.x_range(), row).union(cell));
+        rect.union(cell)
     }
 
     /// How a run at this place that took `rect` replays at `now`, or `None` when it cannot. The room may have moved;
-    /// its size, the layer, layout, scale, font atlas, AccessKit state and access mapping, opacity, flow and environment are the ones the run
-    /// had. A record
+    /// its size, layer, layout, scale, font atlas, AccessKit state and mapping, opacity, overlay exit state, flow, and
+    /// environment match the run. A record
     /// that shows an overlay replays only at the room and clip of its run (`Record::pinned`). Any other record moves by
     /// the room's move when that keeps where a run places content (`keeps_placement`, so a moved record is what a run
     /// there gives) and, for a move, the record holds nothing a move cannot place (`Record::movable`: no paint
@@ -345,6 +425,7 @@ impl Place {
             && now.access == self.access
             && now.access_map == self.access_map
             && now.opacity == self.opacity
+            && now.overlay_exiting == self.overlay_exiting
             && now.env == self.env
             && now.flow == self.flow;
         let placeable = if record.pinned() {
@@ -461,7 +542,7 @@ impl Entry {
 
     /// Whether the entry keeps a memoized view's run.
     fn memo(&self) -> bool {
-        self.settled.as_ref().is_some_and(|settled| matches!(settled.key, Key::Memo(_)))
+        self.settled.as_ref().is_some_and(|settled| matches!(settled.key, Key::Memo(..)))
     }
 
     /// Keeps the sizing measure `measured` of the pass `pass`, with what its run handed forward, as the most recently
@@ -476,8 +557,13 @@ impl Entry {
 
     /// The sizing measure of the content keyed `key` in `flow` and a room of the size `room`, with what its run handed
     /// forward, taken in the pass `pass`: it becomes the most recently used.
-    fn measure_in(&mut self, key: Key, flow: Flow, room: Vec2, pass: u64) -> Option<(Measured, Handed)> {
-        let at = self.measures.iter().position(|(kept, ..)| kept.of(key, flow, room))?;
+    fn measure_in(&mut self, ctx: &Context, (key, values): (Key, &AppValues), flow: Flow, room: Vec2, pass: u64) -> Option<(Measured, Handed)> {
+        let Key::Memo(inputs, _) = key else { return None };
+        // Sizing and real runs may read different geometry. Check each retained measure against its own reads.
+        let at = self
+            .measures
+            .iter()
+            .position(|(kept, _, handed)| kept.of(Key::Memo(inputs, geometry_key(ctx, values, &handed.app_values)), flow, room))?;
         let (measured, _, handed) = self.measures.remove(at);
         self.measures.push((measured, pass, handed.clone()));
         Some((measured, handed))
@@ -538,7 +624,7 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut Store, u64, u64) -> R) -> R {
 /// Runs `f` on the store as `with` does, for a write to the entry of the child `id`: inside a draft
 /// (`layout_memory::draft`) the entry as it was goes to the draft, so a measuring run taken back leaves the entry, its
 /// extents and this pass's decisions included, as it found it. It keeps the sizing measures the draft found
-/// (`Entry::measures`): they are facts of their inputs, not state of the pass.
+/// (`Entry::measures`) and Grid minimum widths: they are facts of their inputs, not state of the pass.
 fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) -> R {
     let drafting = layout_memory::drafting(ctx);
     let (out, before) = with(ctx, |store, pass_nr, frame| {
@@ -554,10 +640,19 @@ fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) ->
                     let now = store.entries.remove(&id);
                     let restored = match (before, now) {
                         (Some(entry), None) => Some(entry),
-                        (Some(entry), Some(now)) => Some(Entry { measures: now.measures, ..entry }),
-                        (None, Some(now)) if !now.measures.is_empty() => {
-                            Some(Entry { owner: now.owner, touched: now.touched, measures: now.measures, ..Entry::default() })
-                        }
+                        (Some(entry), Some(now)) => Some(Entry {
+                            measures: now.measures,
+                            grid_minimum: now.grid_minimum,
+                            measure_wrap_in: now.measure_wrap_in.or(entry.measure_wrap_in),
+                            ..entry
+                        }),
+                        (None, Some(now)) if !now.measures.is_empty() || now.grid_minimum.is_some() => Some(Entry {
+                            owner: now.owner,
+                            touched: now.touched,
+                            measures: now.measures,
+                            grid_minimum: now.grid_minimum,
+                            ..Entry::default()
+                        }),
                         (None, _) => None,
                     };
                     if let Some(entry) = restored {
@@ -573,43 +668,119 @@ fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) ->
 /// Decides whether the child `id`, whose content may take any of the places `at` gives in this run, runs this pass. It
 /// runs when its shown extent at one of those places meets the view, or when one of its stops holds focus or is the
 /// target of a focus request. Its shown extent is the one its last real run showed it at, else the one a measuring run
-/// found, else `estimate`. The first run of a pass decides; every later run of the pass gets the same answer, so a
-/// measuring run and the real run lay out the same children. The answer does not depend on which kind of run decides: a child whose real extent is
-/// more than its content's (a card its grid row stretches) meets the view by its shown extent in both.
-pub(crate) fn decide(ctx: &Context, id: Id, view: &View, at: impl FnOnce(Vec2) -> [Option<Rect>; 3], sizing: bool, estimate: Vec2) -> Decision {
+/// found, else `estimate`. The real run rechecks a top-aligned Grid cell when its row settles and lets a measured
+/// wrapping line bring a previously skipped child into view.
+pub(crate) fn decide(
+    ctx: &Context,
+    id: Id,
+    view: &View,
+    at: impl FnOnce(Vec2) -> [Option<Rect>; 3],
+    (sizing, recheck): (bool, bool),
+    estimate: Vec2,
+    wrapping_line_visible: impl FnOnce(Option<(f32, CenteredChildren)>) -> bool,
+) -> Decision {
     let targets = crate::runtime::focus::targets(ctx);
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(Some(view.owner), id, frame);
         let kind = usize::from(!sizing);
         // A skipped child takes this kind of run's extent in flow; one the other kind of run showed last takes that one.
         let size = entry.sizes[kind].or(entry.sizes[1 - kind]).map_or(estimate, |measured| measured.size);
-        let skip = match entry.decided {
-            Some((decided_in, skip)) if decided_in == pass_nr => skip,
-            _ => {
-                let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
-                let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
-                let skip = !focus && !at(shown).into_iter().flatten().any(|rect| rect.intersects(view.rect));
-                entry.decided = Some((pass_nr, skip));
-                skip
-            }
+        let cached = entry.decided.filter(|(decided_in, _)| *decided_in == pass_nr && !recheck).map(|(_, skip)| skip);
+        let skip = cached.unwrap_or_else(|| {
+            let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
+            let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
+            let remeasure = sizing && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1);
+            !remeasure && !focus && !at(shown).into_iter().flatten().any(|rect| rect.intersects(view.rect))
+        });
+        let centered = || {
+            last_measurement(entry, pass_nr)
+                .or(entry.sizes[0])
+                .and_then(|result| result.content_facts.centered.map(|centered| (result.size.x, centered)))
         };
-        if skip { Decision::Skip(size) } else { Decision::Run }
+        let promoted = skip && wrapping_line_visible(centered());
+        let skip = skip && !promoted;
+        if cached != Some(skip) {
+            entry.decided = Some((pass_nr, skip));
+        }
+        if skip {
+            Decision::Skip(size)
+        } else {
+            let footprint = || entry.sizes[0].or(entry.sizes[1]).map_or(size, |result| result.content_facts.line_extent(result.size));
+            Decision::Run(promoted.then(footprint))
+        }
     })
+}
+
+/// The previous minimum keeps an ordinary sweep short enough to ask for a least probe. Keep it as a
+/// hint if the same keyed child moves within its grid. The probe measures it again in the new track.
+pub(crate) fn grid_width(ctx: &Context, id: Id, key: Key, track: GridWidthTrack, least: bool) -> GridWidth {
+    let cached = with(ctx, |store, _, _| store.entries.get(&id)?.grid_minimum.as_ref().filter(|minimum| minimum.track.grid == track.grid).cloned());
+    let Some(minimum) = cached else { return GridWidth::Unknown };
+    if least
+        && (minimum.refresh
+            || minimum.track != track
+            || minimum.key != key
+            || minimum.fonts != ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used()))
+    {
+        if matches!(key, Key::Memo(..)) {
+            with(ctx, |store, _, _| {
+                if let Some(entry) = store.entries.get_mut(&id) {
+                    entry.measures.clear();
+                }
+            });
+        }
+        GridWidth::Refresh
+    } else {
+        GridWidth::Remembered(minimum.width)
+    }
+}
+
+/// The promoted view took a different footprint. Measure it on the wrapping row's replacement pass.
+pub(crate) fn remeasure_wrap(ctx: &Context, id: Id) {
+    write(ctx, id, |store, _, frame| {
+        if let Some(entry) = store.entries.get_mut(&id) {
+            entry.measure_wrap_in = Some(frame);
+        }
+    });
 }
 
 /// Records what a run that showed the child `id` found: what it measured in a run of this kind and, from a real run,
 /// what it registered with the focus service, and from a memoized view's sizing run what it handed forward. A sizing
 /// run also publishes its content facts for this pass's real run.
-pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (measured, handed): (Measured, Handed), registered: Option<Transcript>) {
+pub(crate) fn shown(
+    ctx: &Context,
+    owner: Option<Id>,
+    id: Id,
+    sizing: bool,
+    (measured, handed): (Measured, Handed),
+    registered: Option<Transcript>,
+    grid: Option<GridRun>,
+) {
+    let minimum = match grid {
+        Some(GridRun::Width { track, least: true }) => Some(GridMinimum {
+            track,
+            key: measured.key,
+            fonts: ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used()),
+            width: measured.size.x,
+            refresh: false,
+        }),
+        _ => None,
+    };
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(owner, id, frame);
-        entry.sizes[usize::from(!sizing)] = Some(measured);
+        let previous = entry.sizes[usize::from(!sizing)].replace(measured);
         if sizing {
+            entry.measure_wrap_in = None;
             entry.measuring_pass = pass_nr;
             entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
-            if matches!(measured.key, Key::Memo(_)) {
+            if matches!(measured.key, Key::Memo(..)) {
                 entry.keep_measure(measured, handed, pass_nr);
             }
+        }
+        if let Some(minimum) = minimum {
+            entry.grid_minimum = Some(minimum);
+        } else if let Some((run, minimum)) = grid.zip(entry.grid_minimum.as_mut()) {
+            minimum.note_narrower(run, measured, previous);
         }
         if let Some(registered) = registered {
             entry.focus = Arc::new(registered);
@@ -623,6 +794,17 @@ pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (mea
 pub(crate) fn fills(ctx: &Context, id: Id, sizing: bool) -> Option<(craft_behavior::Axis, f32)> {
     let (own, other) = (usize::from(!sizing), usize::from(sizing));
     with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.sizes[own].or(entry.sizes[other])).and_then(|measured| measured.fills))
+}
+
+/// Whether the latest measure used these props and this room width.
+pub(crate) fn measured_at_width(ctx: &Context, id: Id, key: Key, width: f32) -> bool {
+    with(ctx, |store, pass, _| {
+        store
+            .entries
+            .get(&id)
+            .and_then(|entry| last_measurement(entry, pass).or(entry.sizes[0]))
+            .is_some_and(|measured| measured.key == key && measured.room.width() == width)
+    })
 }
 
 /// What the direct children of the memoized view `id`'s content did. A sizing run takes the last sizing run's facts,
@@ -645,11 +827,12 @@ pub(crate) fn content_facts(ctx: &Context, id: Id, sizing: bool) -> ContentFacts
 /// The extent the child `id` took in this pass's measuring run once it ran, else in the last real run that showed it,
 /// at whatever room it had; `None` before any run showed it.
 pub(crate) fn last_extent(ctx: &Context, id: Id) -> Option<Vec2> {
-    with(ctx, |store, pass_nr, _| {
-        let entry = store.entries.get(&id)?;
-        let measured = entry.sizes[0].filter(|_| entry.measuring_pass == pass_nr);
-        measured.or(entry.sizes[1]).map(|measured| measured.size)
-    })
+    with(ctx, |store, pass_nr, _| last_measurement(store.entries.get(&id)?, pass_nr).map(|measured| measured.size))
+}
+
+fn last_measurement(entry: &Entry, pass_nr: u64) -> Option<Measured> {
+    let measured = entry.sizes[0].filter(|_| entry.measuring_pass == pass_nr);
+    measured.or(entry.sizes[1])
 }
 
 /// The extent the child `id` took in its last sizing run, else its last real run; `None` before any run showed it.
@@ -690,7 +873,7 @@ pub(crate) struct Replay {
 /// pass takes its answer; a real run also needs a place the run can move to (`Place::shift_to`), which a measuring run
 /// cannot tell. A measuring run asks the same each time, with its own key, and decides nothing for the pass: a call
 /// that shows other content runs and leaves the decision to the calls after it. A sizing run takes the extent a sizing
-/// run measured of the content the kept run showed (its key) in a room of the size it offers now and in the same flow
+/// run measured of the same props, with that measure's geometry reads unchanged, in a room of the size it offers now and in the same flow
 /// (`Entry::measures`), and hands forward again what that run handed forward, which content outside the view reads in
 /// the pass. Selecting that measure also publishes its content facts for this pass's real run. When none did, it runs
 /// once as a measuring run, which keeps no record, so the real run still replays.
@@ -704,7 +887,8 @@ pub(crate) struct Replay {
 ///   the pointer, the modifiers are the ones its run saw; the pointer did not move in a rect its run follows the
 ///   pointer in (`pointer::follows_pointer`, which a hover position read marks), now or then; no wheel share or owed
 ///   ease of this pass goes to a taker it registered; no tap of this pass lies in it, outside a rect it left to content
-///   shown after it (`replay::hole`); while a drag session runs, the pointer is not over it or an overlay layer it shows;
+///   shown after it (`replay::hole`); while a drag session runs, the pointer is not over it or an overlay layer it shows
+///   (for a drag that started in another window, the desktop pointer, `drag::cross_window_pointer`);
 /// - no press that is held started on it, outside such a rect, or on an overlay layer it shows, none of its widgets is
 ///   dragged, and none of that held in its last run;
 /// - the focus is where its run left it (`replay::Held`: the same stop and egui widget of it, or none), and while the
@@ -714,7 +898,7 @@ pub(crate) struct Replay {
 ///   move waits for a component in it (`moving`, the targets the contract's scroll owners queued);
 /// - no value it read (a bound value, an inspection record, a command's state) changed this frame (`note_edit`), or,
 ///   replaying a run of this frame, after that run started;
-/// - the call's key is the one of its last run (its props key after that run), and its environment (theme, density,
+/// - the call's key matches its last run (the props from before it ran and the geometry it read), and its environment (theme, density,
 ///   scale, language, window active), the flow of the body around it (`Flow`) and whether the pass builds AccessKit
 ///   nodes the ones it ran in;
 /// - the run did nothing a replay cannot repeat (`runtime::replay`) and asked for no discard pass: what it added is
@@ -724,7 +908,15 @@ pub(crate) struct Replay {
 /// - no framework input its run read outside its props has moved (`runtime::inputs`), the scroll view a nested `Lazy`
 ///   child of it decided by is the same (moved with it, `moved`), no command waits for a command scope instance of
 ///   it, and no close waits for a layer it shows.
-pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view: Option<View>, key: Key, moving: &[Id]) -> Option<Replay> {
+pub(crate) fn settled(
+    ctx: &Context,
+    owner: Option<Id>,
+    id: Id,
+    call: Call,
+    view: Option<View>,
+    (key, values): (Key, &AppValues),
+    moving: &[Id],
+) -> Option<Replay> {
     let (place, sizing, flow) = match call {
         Call::Real(place) => (Some(place), None, place.flow),
         Call::Measuring { room, flow } => (None, room, flow),
@@ -742,6 +934,10 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
         // Usually `None`: only the values written this frame.
         let edited = changes.edited_in(frame);
         let entry = store.touch(owner, id, frame);
+        if sizing.is_some() && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1) {
+            // Only a fresh measure can repair a wrapping footprint found wrong during the real run.
+            return None;
+        }
         let replays = match entry.replays.filter(|_| real) {
             Some((decided_in, replays)) if decided_in == pass_nr => replays,
             _ => {
@@ -751,7 +947,7 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
                     let edited = edited_since(edited.as_ref(), if settled.frame < frame { 0 } else { settled.edits });
                     // A dragged widget of the run is read outside the store, with the press's origin (`dragged_widget`).
                     (settled.frame < frame || settled.pass < pass_nr)
-                        && settled.key == key
+                        && (settled.key == key || sizing.is_some() && settled.key.same_inputs(key))
                         && !settled.engaged
                         && !facts.blocked
                         && !facts.discards
@@ -779,7 +975,7 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
             // An extent depends on the room's size, not on where the room is.
             let (size, fills, content_fills, handed, content_facts) = match sizing {
                 Some(room) => {
-                    let (measured, handed) = entry.measure_in(settled.key, flow, room.size(), pass_nr)?;
+                    let (measured, handed) = entry.measure_in(ctx, (key, values), flow, room.size(), pass_nr)?;
                     entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
                     (measured.size, measured.fills, measured.content_fills, handed, measured.content_facts)
                 }
@@ -847,13 +1043,13 @@ fn moved(ctx: &Context, settled: &Settled, view: Option<(Option<View>, Option<Vi
 
 /// Whether a press that is held started in `rect` (shown) on `layer`, outside the rects `holes` (on `layer`) the run left
 /// to content shown after it, or in one of the overlay layers `overlays` shown, with the layer the top layer at its
-/// origin, so a press on an overlay above the view leaves it alone. A press that started in a hole is the later
-/// content's wherever it drags to: a stroke that leaves a canvas is still the canvas's; a drag that started on the view
-/// (a tab) runs it wherever it goes, as before.
+/// origin when the press went down, so a press on an overlay above the view leaves it alone even after that overlay
+/// moves off the origin. A press that started in a hole is the later content's wherever it drags to: a stroke that
+/// leaves a canvas is still the canvas's; a drag that started on the view (a tab) runs it wherever it goes, as before.
 fn pressed(ctx: &Context, layer: Layer, rect: Rect, overlays: &[replay::ShownLayer], holes: &[Rect]) -> bool {
-    let Some(origin) = input_state::held_press_origin(ctx) else { return false };
-    (on_layer(ctx, layer, rect, origin) && !in_hole(ctx, layer, holes, origin))
-        || overlays.iter().any(|shown| on_layer(ctx, shown.layer, shown.rect, origin))
+    let Some((origin, top)) = crate::runtime::pointer::egui_held_press(ctx) else { return false };
+    (on_top_layer(ctx, layer, rect, origin, top) && !in_hole_on(ctx, layer, holes, origin, top))
+        || overlays.iter().any(|shown| on_top_layer(ctx, shown.layer, shown.rect, origin, top))
 }
 
 /// Whether egui's dragged widget is one of the kept run `settled`'s, outside the rects `holes` (on the run's layer) the
@@ -861,19 +1057,29 @@ fn pressed(ctx: &Context, layer: Layer, rect: Rect, overlays: &[replay::ShownLay
 /// began in a hole over content that takes none lands on the run's widget around it, which shows nothing there.
 fn dragged_widget(ctx: &Context, settled: &Settled, dragged: Option<Id>, holes: &[Rect]) -> bool {
     dragged.is_some_and(|widget| settled.record.widgets.contains(&widget))
-        && !input_state::held_press_origin(ctx).is_some_and(|origin| in_hole(ctx, settled.place.layer, holes, origin))
+        && !crate::runtime::pointer::egui_held_press(ctx).is_some_and(|(origin, top)| in_hole_on(ctx, settled.place.layer, holes, origin, top))
+}
+
+/// Whether `at` (screen points) lies in `rect` on `layer`, with `layer` matching `top`.
+fn on_top_layer(ctx: &Context, layer: Layer, rect: Rect, at: egui::Pos2, top: Option<Layer>) -> bool {
+    let screen = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
+    screen.contains(at) && top == Some(layer)
 }
 
 /// Whether `at` (screen points) lies in `rect` on `layer`, with the layer the top layer there.
 fn on_layer(ctx: &Context, layer: Layer, rect: Rect, at: egui::Pos2) -> bool {
-    let screen = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
-    screen.contains(at) && ctx.layer_id_at(at) == Some(layer)
+    on_top_layer(ctx, layer, rect, at, ctx.layer_id_at(at))
+}
+
+/// Whether `at` (screen points) lies in one of the rects `holes` on `layer` (`replay::hole`), with `layer` matching `top`.
+fn in_hole_on(ctx: &Context, layer: Layer, holes: &[Rect], at: egui::Pos2, top: Option<Layer>) -> bool {
+    holes.iter().any(|hole| on_top_layer(ctx, layer, *hole, at, top))
 }
 
 /// Whether `at` (screen points) lies in one of the rects `holes` on `layer` (`replay::hole`), with the layer the top
 /// layer there: an overlay above the hole takes the point from it.
 fn in_hole(ctx: &Context, layer: Layer, holes: &[Rect], at: egui::Pos2) -> bool {
-    holes.iter().any(|hole| on_layer(ctx, layer, *hole, at))
+    in_hole_on(ctx, layer, holes, at, ctx.layer_id_at(at))
 }
 
 /// Whether the pointer input of this pass reaches the kept run `settled`, which replays at `rect` (shown), moved by
@@ -889,7 +1095,10 @@ fn pointer_reaches(ctx: &Context, settled: &Settled, rect: Rect, offset: Vec2, h
             .iter()
             .any(|ran| hover.is_some_and(|at| ran.translate(offset).contains(at)) || settled.pointer.is_some_and(|at| ran.contains(at)));
     let layer = settled.place.layer;
-    let over = |layer: Layer, rect: Rect| ctx.rect_contains_pointer(layer, rect);
+    // A drag that started in another window reaches this one only through the desktop pointer: the source window
+    // holds the pointer, so egui sees none here.
+    let elsewhere = crate::runtime::drag::cross_window_pointer(ctx, pass::current_viewport(ctx));
+    let over = |layer: Layer, rect: Rect| ctx.rect_contains_pointer(layer, rect) || elsewhere.is_some_and(|at| on_layer(ctx, layer, rect, at));
     let dragged = crate::runtime::drag::running(ctx) && (over(layer, rect) || facts.overlays.iter().any(|shown| over(shown.layer, shown.rect)));
     let tapped = crate::runtime::pointer::with_frame(ctx, |frame, _| frame.and_then(|frame| frame.multi_tap)).is_some_and(|tap| {
         ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect).contains(tap.at) && !in_hole(ctx, layer, holes, tap.at)
@@ -935,6 +1144,21 @@ pub(crate) fn audit(
 /// What the last real run of the memoized view `id` returned, for a measuring run that takes its kept extent.
 pub(crate) fn kept_output(ctx: &Context, id: Id) -> Option<Output> {
     with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.settled.as_ref()?.output.clone()))
+}
+
+/// The scoped geometry the kept real run and sizing runs read.
+pub(crate) fn app_value_reads(ctx: &Context, id: Id) -> crate::runtime::layout_memory::AppValueReads {
+    with(ctx, |store, _, _| {
+        let Some(entry) = store.entries.get(&id) else { return Default::default() };
+        let mut reads = crate::runtime::layout_memory::AppValueReads::new();
+        for (_, _, handed) in &entry.measures {
+            crate::runtime::layout_memory::extend_app_value_reads(&mut reads, &handed.app_values);
+        }
+        if let Some(run) = &entry.settled {
+            crate::runtime::layout_memory::extend_app_value_reads(&mut reads, &run.record.facts.app_values);
+        }
+        reads
+    })
 }
 
 /// The bindings the last real run of the memoized view `id` read, and whether it read a framework input, for a

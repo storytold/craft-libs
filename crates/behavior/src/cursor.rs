@@ -223,6 +223,8 @@ pub enum PaintedCursor {
     },
     /// An open hand, closed into a fist while the primary or middle button is down.
     Hand,
+    /// The Rotate View hand with a curved arrow above it, open both at rest and during a drag.
+    RotateView,
     /// A closed hand: the fist, whatever button is down.
     Grabbing,
     /// The move pointer: four arrowheads out from the hotspot, up, down, left and right.

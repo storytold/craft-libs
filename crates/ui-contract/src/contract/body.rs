@@ -61,7 +61,7 @@ pub(super) struct BodyHooks<'b> {
     measured_end: Option<Vec2>,
     /// The trailing controls box as the measuring run found it; `None` in the measuring run and without a record this pass.
     measured_controls: Option<Vec2>,
-    /// The measuring run measures a closed layer whose exit fade still shows it as if it were open.
+    /// A closed layer still uses its full body extent while the overlay fades out.
     shown_closed: bool,
     /// A record of this pass may serve instead of a measuring run: in a real pass's step 5 and in a sizing pass, not
     /// in `measure_in`, which measures the content it is given.
@@ -75,6 +75,13 @@ pub(super) struct BodyHooks<'b> {
     end_gap: f32,
     /// The space between a stacked header and the body (`HeaderRegion::gap`), zero without one.
     header_gap: f32,
+    /// Where a ruled stacked header stands against the padding (`HeaderRoom`), nothing for any other.
+    header_room: regions::HeaderPlace,
+    /// The room a header that gave up part of its room (`HeaderPlace::short`) freed for a body that scrolls, beyond the
+    /// view the body measured: zero for any other (`BodyHooks::fit_header_room`).
+    header_freed: f32,
+    /// The shortened header released more room than the body can use: cap its real scroll view at the body line.
+    header_view_capped: bool,
     /// The bands the rules between the regions take.
     rules: regions::RuleBands,
     /// The least width of the content, from `ContainerProps::least_width`.
@@ -235,6 +242,9 @@ impl<'b> BodyHooks<'b> {
             region_gap: 0.0,
             end_gap: 0.0,
             header_gap: 0.0,
+            header_room: regions::HeaderPlace::default(),
+            header_freed: 0.0,
+            header_view_capped: false,
             rules: regions::RuleBands::default(),
             least_width: 0.0,
             most_width: f32::INFINITY,

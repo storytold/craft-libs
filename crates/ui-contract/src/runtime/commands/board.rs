@@ -3,11 +3,12 @@
 
 use super::{
     AppCatalog, CommandChain, CommandGate, CommandInput, CommandScope, CommandSet, CommandState, EditCommands, FirePhase, FireSource, Fired,
-    QuitCommand, ResolvedCommand, ToolWindowCommand, WindowShortcut, registry, yields_default,
+    GateDecision, QuitCommand, ResolvedCommand, Scope, ToolWindowCommand, WindowShortcut, registry, yields_default,
 };
 use crate::contract::Revision;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
 use crate::runtime::egui::{pass, repaint};
+use crate::runtime::env::Env;
 use crate::runtime::focus::EditSet;
 #[cfg(feature = "testing")]
 use crate::runtime::measure::Resolve;
@@ -17,7 +18,7 @@ use crate::runtime::{focus, frame, keys, lazy, measure, overlay, replay, sampler
 use craft_behavior::{CommandFlags, EditCommand, KeyOwner, OwnerClass, pick_instance};
 use craft_keymap::{
     Active, Chord, CommandDef, CommandKind, CommandRef, Dispatch, Hit, KeyInput, Keymap, Layout, Matcher, ModalRule, Overrides, Platform, Press,
-    PressKind, Problem, Scopes, Trigger, TypingRule,
+    PressKind, Problem, ScopeKind, Scopes, Trigger, TypingRule,
 };
 use egui::{Context, Id, ViewportId};
 use std::collections::{HashMap, HashSet};
@@ -147,7 +148,7 @@ pub(crate) struct Board {
     gate: Option<CommandGate>,
     /// The gate's answers under its current key, by command key (`CommandRef::key`). The gate is a `fn` of its props,
     /// so the board asks it once per command until the key moves, whichever readers, passes and frames resolve it.
-    gate_answers: HashMap<String, bool>,
+    gate_answers: HashMap<String, GateDecision>,
     /// Command ids by number, so a state lookup allocates nothing.
     numbers: HashMap<String, u32>,
     /// The app-scope states of the app's `Tracked<CommandStates>`, by command number, and the revision they are of.
@@ -328,7 +329,7 @@ struct ResolveKey {
     /// The state key read and its revision.
     state: Option<(StateKey, u64)>,
     /// The gate's key and its answer, with a gate.
-    gate: Option<(u128, bool)>,
+    gate: Option<(u128, GateDecision)>,
     /// The viewport's edits generation, when the resolution read the focused stop's edits.
     edits: Option<u64>,
     /// The vantage of a reader under a layer or inside a menu (`None` inside: no stop to return to).
@@ -482,7 +483,7 @@ fn holds(
     gens: Gens,
     view: ViewGens,
     revisions: &HashMap<StateKey, u64>,
-    gate: Option<(u128, bool)>,
+    gate: Option<(u128, GateDecision)>,
     vantage: Option<&Option<Vantage>>,
 ) -> bool {
     let same = key.shared == gens.shared
@@ -522,6 +523,8 @@ fn note_read(ctx: &Context, key: Option<BindKey>) {
 struct Vantage {
     /// A modal layer blocks a window.
     modal_open: bool,
+    /// A system dialog blocks the whole app, including command surfaces with no component chain.
+    external_modal: bool,
     /// A dialog owns the keys at the focus.
     dialog_keys: bool,
     /// The instances around the focus from the root of the modal layer the focus is in to the innermost: the instances
@@ -560,12 +563,12 @@ impl Board {
     }
 
     /// The gate's key and its answer for `command`, asking it once per command under each key.
-    fn gate_answer(&mut self, command: &CommandRef) -> Option<(u128, bool)> {
+    fn gate_answer(&mut self, command: &CommandRef) -> Option<(u128, GateDecision)> {
         let gate = self.gate.as_ref()?;
         let answer = match self.gate_answers.get(command.key_text().as_ref()) {
             Some(answer) => *answer,
             None => {
-                let answer = gate.allows(command);
+                let answer = gate.decision(command);
                 self.gate_answers.insert(command.key(), answer);
                 answer
             }
@@ -859,13 +862,14 @@ impl Board {
                 Some(_) => reached,
             };
         let live = app || instance.is_some_and(|id| self.is_live(ctx, id));
-        let refused = !(modal && live && !matches!(declaring, Some(Declaration::Focused { inactive: true })));
-        // A component whose chain does not pass through a modal root sits in the window behind the modal layer.
-        let behind_modal = from.modal_open
-            && !modal
-            && live
-            && flags.enabled
-            && matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at)));
+        let available = live && !matches!(declaring, Some(Declaration::Focused { inactive: true }));
+        let refused = from.external_modal || !modal || !available;
+        // A system dialog covers every command surface. Within the app, only a component outside the modal's chain
+        // sits behind that modal layer.
+        let behind_modal = flags.enabled
+            && available
+            && ((from.external_modal && modal)
+                || (from.modal_open && !modal && matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at)))));
         let chord = self.keymap.as_ref().and_then(|cache| cache.keymap.shown_chord(command));
         let chord_text = chord.and_then(|chord| self.keymap.as_ref()?.shown_text.get(&chord).cloned());
         let resolved = ResolvedCommand {
@@ -1353,6 +1357,58 @@ pub(crate) fn runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bo
     keys.matching(false, |active, outer| !matches!(keys.keymap.lookup_where(chord, false, active, outer, &enabled), craft_keymap::Lookup::None))
 }
 
+/// Whether `scope` applies to the focus that `active` and `outer` describe: the application scope, the focused panel, a panel
+/// around it (`outer`), a panel it shares shortcuts with, or an active context. Not another panel, whose keymap binding
+/// runs only through panel fallthrough.
+fn scope_applies(scopes: &Scopes, scope: &Scope, active: &Active<'_>, outer: &[&str]) -> bool {
+    let name = scope.as_str();
+    match scopes.kind(scope) {
+        ScopeKind::Application => true,
+        ScopeKind::Context => active.contexts.contains(&name),
+        ScopeKind::Panel => active.panel == Some(name) || outer.contains(&name) || active.panel.is_some_and(|panel| scopes.shares(panel, name)),
+    }
+}
+
+/// Whether a press of `chord` in `viewport` belongs to an enabled command the app runs itself ([`Dispatch::App`]): one that
+/// binds the chord with a single press in a scope that applies to the focus the viewport's last pass ended with: the
+/// application scope, the focused panel, a panel around it, one it shares shortcuts with, or an active context. Another
+/// panel's binding does not apply, though panel fallthrough would let it run a keymap command. The keymap matches none of
+/// those chords (the input hook leaves them in the raw input for the app), so `runs_now` never counts them. Notes no reader.
+pub(crate) fn app_runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bool {
+    let focused = focus::record(ctx, viewport).focused;
+    // The focus the last pass recorded (`note_focus`), as `begin` reads it, not the chain `begin` last copied into `here`: a
+    // pass that moved the focus has ended before the next input hook runs, and `begin` copies only after the hook. A focus
+    // inside a menu or on the bar returns to another stop for a shortcut (`Returning`), whose chain is the one the shortcut
+    // matches in, found in `before` or `chains` as `begin` finds it.
+    let returning = focused.and_then(|focused| Returning::of(ctx, focused));
+    let keys = with(ctx, |board| {
+        let recorded: Option<Vec<Id>> = match returning {
+            Some(back) => [board.before.get(&viewport), board.chains.get(&viewport)]
+                .into_iter()
+                .flatten()
+                .find(|(id, _)| *id == back.id())
+                .map(|(_, chain)| chain.ids().collect()),
+            None => board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.ids().collect()),
+        };
+        let chain =
+            recorded.unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default());
+        board.key_scopes(&chain)
+    });
+    let Some(keys) = keys else { return false };
+    let keymap = &keys.keymap;
+    let platform = keymap.platform();
+    let want = chord.effective(platform);
+    keys.matching(false, |active, outer| {
+        keymap.catalog().iter().filter(|def| def.dispatch == Dispatch::App).any(|def| {
+            keymap.bindings(&def.command).iter().any(|binding| {
+                binding.trigger.press == PressKind::Single
+                    && binding.trigger.chord.effective(platform) == want
+                    && scope_applies(keymap.scopes(), binding.scope.as_ref().unwrap_or(&def.scope), active, outer)
+            }) && resolve_from(ctx, &def.command, None).0.enabled
+        })
+    })
+}
+
 /// The chords bound to the window's keys, which the input hook takes before any component.
 pub(crate) fn window_shortcuts(ctx: &Context) -> Arc<[(WindowShortcut, Chord)]> {
     with(ctx, |board| board.keymap.as_ref().map(|cache| Arc::clone(&cache.window_shortcuts)).unwrap_or_default())
@@ -1585,7 +1641,15 @@ fn vantage_under(ctx: &Context, layer: Id, stop: Option<(focus::StopRec, Vec<Id>
         // Nothing to return to inside a modal: the modal's root takes the commands, as in `begin`.
         let chain = if chain.is_empty() && returns.is_none() { root.into_iter().collect() } else { chain };
         let inside_modal = Board::inside_modal_of(&chain, |id| Some(id) == root);
-        Vantage { modal_open, dialog_keys, inside_modal, focused: vec![(viewport, chain)], edits: Some(edits), inactive: Some(inactive) }
+        Vantage {
+            modal_open,
+            external_modal: board.here.external_modal,
+            dialog_keys,
+            inside_modal,
+            focused: vec![(viewport, chain)],
+            edits: Some(edits),
+            inactive: Some(inactive),
+        }
     })
 }
 
@@ -1605,10 +1669,10 @@ fn resolve_in(
         board.number(&command.id);
         let (mut resolved, state) = board.resolve(ctx, command, instance, reach, from.unwrap_or(&board.here), &mut reads);
         let gate = board.gate_answer(command);
-        if gate.is_some_and(|(_, allowed)| !allowed) {
+        if let Some((_, decision)) = gate.filter(|(_, decision)| *decision != GateDecision::Allow) {
+            resolved.behind_modal = decision == GateDecision::Modal && (resolved.enabled || resolved.behind_modal);
             resolved.enabled = false;
             resolved.refused = true;
-            resolved.behind_modal = false;
         }
         let view = board.view_gens(pass::current_viewport(ctx));
         let key = ResolveKey {
@@ -1841,7 +1905,7 @@ fn check_kept(ctx: &Context, viewport: ViewportId) {
         );
         let (cached, gate) = with(ctx, |board| (board.gate_answers.get(command.key_text().as_ref()).copied(), board.gate.clone()));
         if let (Some(cached), Some(gate)) = (cached, gate) {
-            assert!(cached == gate.allows(command), "the kept gate answer for {command} differs from the gate's");
+            assert!(cached == gate.decision(command), "the kept gate answer for {command} differs from the gate's");
         }
     }
     with(ctx, |board| {
@@ -1947,7 +2011,7 @@ pub(crate) fn fire_bound(ctx: &Context, command: &ResolvedCommand, mods: craft_k
 
 /// Queues `command` for its instance with `source`; false when disabled.
 pub(crate) fn fire_resolved(ctx: &Context, command: &ResolvedCommand, source: FireSource, mods: craft_keymap::Mods) -> bool {
-    if !command.enabled || !crate::runtime::measure::effect(ctx, "board::fire_resolved") {
+    if !command.enabled || frame::external_modal_open(ctx) || !crate::runtime::measure::effect(ctx, "board::fire_resolved") {
         return false;
     }
     queue(
@@ -2264,6 +2328,7 @@ pub(crate) fn begin(ctx: &Context) {
     let focused = focus::record(ctx, viewport).focused;
     let shortcuts = keys::take_shortcuts(ctx);
     let now = pass::now(ctx);
+    let external_modal = frame::external_modal_open(ctx);
     let held_open = sampler::held_canvas(ctx);
     // A shortcut pressed in a menu or on a menu bar matches where the focus returns to once the menus close.
     let returning = focused.filter(|_| !shortcuts.keys.is_empty()).and_then(|focused| Returning::of(ctx, focused));
@@ -2279,6 +2344,10 @@ pub(crate) fn begin(ctx: &Context) {
         None => None,
     };
     let taken = with(ctx, |board| {
+        if board.here.external_modal != external_modal {
+            board.here.external_modal = external_modal;
+            board.gens.shared += 1;
+        }
         if board.held_open != held_open {
             board.held_open = held_open;
             board.gens.shared += 1;
@@ -2366,6 +2435,8 @@ pub(crate) fn begin(ctx: &Context) {
         check_kept(ctx, viewport);
     }
     let Some((keys, mut matcher)) = taken else { return };
+    let repeat_ids = frame::shortcut_repeat_ids(ctx, viewport);
+    let repeats = repeat_ids.as_deref().map_or_else(|| Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat), |ids| !ids.is_empty());
     let modal_at_start = overlay::any_open(ctx, overlay::OpenFilter::Modal);
     let key_fired = |hit: Hit, target: Option<Id>, time: f64, place: Option<usize>| Fired {
         command: hit.command,
@@ -2475,16 +2546,20 @@ pub(crate) fn begin(ctx: &Context) {
                 fired.extend(held.map(|held| release_fired(held, shortcut.input.mods, time, Some(shortcut.place))));
             }
             FirePhase::Repeat => {
-                // A held key's repeat (`RootEnv::shortcuts_repeat`) runs its chord's command again, on its own: it
-                // completes no double press and settles no wait, and the key a momentary or tool command holds stays
-                // held by its press. The key of a wait or of a hold binding repeats nothing, and a hold binding whose
-                // command is disabled is passed over here as it is at the press.
+                if !repeats {
+                    continue;
+                }
+                // An enabled repeat runs its chord's command again. It neither completes a double press nor settles a
+                // wait. A momentary or tool command keeps the key its press held. A waiting key or a key with an enabled
+                // hold binding does not repeat.
                 let typing = typing_at(shortcut);
                 let hold = hold_of(shortcut, typing).is_some_and(|hold| enabled(&hold.command));
                 if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) || hold {
                     continue;
                 }
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, true, &enabled)));
+                // A refused winner must not fall through to another binding.
+                let tap = tap.filter(|hit| repeat_ids.as_deref().is_none_or(|ids| ids.contains(&hit.command.id)));
                 if let Some(repeated) = tap.and_then(|tap| press(tap, None, time, Some(shortcut.place))) {
                     // A host that reads the keys nothing took (`keys::leftover_events`) leaves this repeat to the command. A
                     // repeat that fires nothing goes the way of its press: the command's while a fired press holds the

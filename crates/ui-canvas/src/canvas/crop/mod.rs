@@ -337,6 +337,15 @@ impl<'a> CropOverlay<'a> {
         self.default_frame || self.hidden
     }
 
+    /// The frame paint and access show: a draw with no extent on screen shows that frame, which is nothing, as its
+    /// release cancels; the value still holds the last sized frame, as such a frame is never proposed.
+    fn drawn(&self, cx: &Cx<'_, Self>, drag: Option<&Drag>, view: &CanvasView) -> CropBox {
+        match drag {
+            Some(drag) if unsized_draw(drag, view) => drag.last,
+            _ => self.shown(cx.value(), view),
+        }
+    }
+
     /// The frame to show: the value, or the whole document while the value is mixed.
     fn shown(&self, value: Option<&CropBox>, view: &CanvasView) -> CropBox {
         value.copied().unwrap_or_else(|| CropBox::upright(self.limit().unwrap_or_else(|| view.visible())))
@@ -369,6 +378,11 @@ fn space_of(env: &crate::runtime::env::EnvView<'_>, rect: Rect) -> CanvasSpace {
 /// The corners of `frame` on screen, clockwise from the top left of the upright frame.
 fn screen_corners(view: &CanvasView, frame: &CropBox) -> [Pos2; 4] {
     frame.corners().map(|p| view.to_screen(p))
+}
+
+/// Whether `drag` draws a frame with no extent on screen.
+fn unsized_draw(drag: &Drag, view: &CanvasView) -> bool {
+    matches!(drag.kind, Kind::Draw { .. }) && degenerate(&screen_corners(view, &drag.last))
 }
 
 fn degenerate(q: &[Pos2; 4]) -> bool {
@@ -500,7 +514,7 @@ impl CropOverlay<'_> {
             }
             return;
         }
-        if drag.last.is_finite() && drag.last.size_ok(self.min_side) {
+        if drag.last.is_finite() && drag.last.size_ok(self.min_side) && !unsized_draw(&drag, &space.view) {
             if let Some(view) = gesture::centred(&drag, self.auto_center, &space.view, &drag.last) {
                 self.report.view = Some(view);
             }
@@ -876,18 +890,18 @@ impl Component for CropOverlay<'_> {
             space.view = view;
         }
         let live = cx.recall::<Live>();
-        let frame = self.shown(cx.value(), &space.view);
+        let drag = live.drag.as_ref();
+        let frame = self.drawn(cx, drag, &space.view);
         let picked =
             cx.focus_visible().then(|| cx.active_part()).flatten().filter(|part| part.key == FRAME).and_then(|part| part.index).and_then(frame_part);
         let refused = matches!(cx.validity(), crate::contract::Validity::Refuse(_) | crate::contract::Validity::Error(_));
-        let drag = live.drag.as_ref();
         let started = self.started(drag);
         paint::paint(ui, cx, &paint::Scene { space: &space, frame, drag, picked, refused, started, overlay: self });
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let space = space_of(&cx.env, cx.rect);
-        let frame = self.shown(cx.value(), &space.view);
+        let frame = self.drawn(cx, cx.recall::<Live>().drag.as_ref(), &space.view);
         let words = cx.words::<CanvasWords>();
         let units = cx.env.units();
         let (x, _) = space.rulers().across(Axis::Y);

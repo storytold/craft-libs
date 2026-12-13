@@ -109,21 +109,18 @@ fn overscroll_off_scrollbar_endpoints_match_overscroll_on() {
 }
 
 #[trial]
-fn overscroll_off_preserves_fitting_and_single_axis_limits() {
+fn overscroll_off_centers_fitting_images_and_unlocks_single_axis_limits() {
     for document in [Size::new(1000.0, 400.0), Size::new(3000.0, 400.0), Size::new(1000.0, 2000.0)] {
         let (mut fixture, view) = canvas(document, 1.0, false, false);
         fixture.drag_at(ROOM.center(), Vec2::splat(10000.0));
         let shown = view.get();
         let image = shown.quad(DocRect::from_origin_size(Point::ZERO, document));
         let image = image.iter().skip(1).fold(Rect::from_min_max(image[0], image[0]), |bounds, &at| bounds.union(Rect::from_min_max(at, at)));
-        if document.width > f64::from(ROOM.width()) {
-            assert!((image.left() - ROOM.left()).abs() < 0.1, "the overflowing width still stops at the image edge");
+        if document.width > f64::from(ROOM.width()) || document.height > f64::from(ROOM.height()) {
+            assert_image_strip(shown, Axis::X, false);
+            assert_image_strip(shown, Axis::Y, false);
         } else {
             assert!((image.center().x - ROOM.center().x).abs() < 0.1, "a fitting width stays centred");
-        }
-        if document.height > f64::from(ROOM.height()) {
-            assert!((image.top() - ROOM.top()).abs() < 0.1, "the overflowing height still stops at the image edge");
-        } else {
             assert!((image.center().y - ROOM.center().y).abs() < 0.1, "a fitting height stays centred");
         }
     }

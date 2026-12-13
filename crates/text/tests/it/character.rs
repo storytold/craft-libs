@@ -4,6 +4,121 @@ use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, vec2};
 
 #[trial]
+fn character_leading_accepts_its_own_display_unit() {
+    use craft_text::ui::{DocUnit, character::CharacterChange};
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size: Some(18.0), leading: Some(Leading::Fixed(36.0)), ..CharacterValues::default() };
+        let output = CharacterControls::new("Character", &values, &[], &[])
+            .unit(DocUnit::new(UnitKind::Inches, 72.0))
+            .leading_unit(DocUnit::new(UnitKind::Millimetres, 72.0))
+            .show(ui);
+        sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
+    });
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let leading = fixture.by_label("Leading").expect("the leading field");
+    fixture.click(&leading).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("25.4").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(edits.borrow().contains(&CharacterChange::Leading(Leading::Fixed(72.0))));
+}
+
+/// The leading edits typing `text` into a Leading field shown in picas, with bare numbers read in `bare`.
+fn leading_typed_in_picas(
+    bare: Option<craft_ui::runtime::env::UnitKind>,
+    text: &str,
+    look: craft_ui::text::NumberLook,
+) -> Vec<craft_text::ui::character::CharacterChange> {
+    use craft_text::ui::{DocUnit, character::CharacterChange};
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size: Some(18.0), leading: Some(Leading::Fixed(36.0)), ..CharacterValues::default() };
+        let picas = DocUnit::new(UnitKind::Picas, 72.0);
+        let output = CharacterControls::new("Character", &values, &[], &[]).leading_unit(bare.map_or(picas, |unit| picas.bare_in(unit))).show(ui);
+        sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
+    });
+    fixture.root_value(look);
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let leading = fixture.by_label("Leading").expect("the leading field");
+    fixture.click(&leading).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+    let leading: Vec<CharacterChange> = edits.borrow().iter().filter(|edit| matches!(edit, CharacterChange::Leading(_))).cloned().collect();
+    leading
+}
+
+/// The one leading value `edits` set, whatever number of edit events carried it.
+fn only_leading(edits: &[craft_text::ui::character::CharacterChange]) -> Option<Leading> {
+    use craft_text::ui::character::CharacterChange;
+    let mut values = edits.iter().filter_map(|edit| match edit {
+        CharacterChange::Leading(leading) => Some(*leading),
+        _ => None,
+    });
+    let first = values.next()?;
+    values.all(|value| value == first).then_some(first)
+}
+
+#[trial]
+fn character_leading_reads_a_bare_number_in_its_bare_unit() {
+    use craft_ui::runtime::env::UnitKind;
+
+    for look in [craft_ui::text::NumberLook::Centred, craft_ui::text::NumberLook::Inline, craft_ui::text::NumberLook::Plain] {
+        let points = leading_typed_in_picas(Some(UnitKind::Points), "12", look);
+        assert_eq!(only_leading(&points), Some(Leading::Fixed(12.0)), "a bare 12 is 12 pt when bare numbers are points: {points:?}");
+        let picas = leading_typed_in_picas(None, "12", look);
+        assert_eq!(only_leading(&picas), Some(Leading::Fixed(144.0)), "a bare 12 is 12 pc without a bare unit: {picas:?}");
+        let typed = leading_typed_in_picas(Some(UnitKind::Points), "1 in", look);
+        assert_eq!(only_leading(&typed), Some(Leading::Fixed(72.0)), "a typed unit still converts when bare numbers are points: {typed:?}");
+        let shown = leading_typed_in_picas(Some(UnitKind::Points), "1 pica", look);
+        assert_eq!(only_leading(&shown), Some(Leading::Fixed(12.0)), "the shown unit typed out is still picas: {shown:?}");
+        let invalid = leading_typed_in_picas(Some(UnitKind::Points), "1 bogus pica", look);
+        assert!(invalid.is_empty(), "an invalid length emits no leading edit: {invalid:?}");
+    }
+}
+
+#[trial]
+fn character_size_reads_a_bare_number_in_the_units_bare_unit() {
+    use craft_text::ui::{DocUnit, character::CharacterChange};
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    for look in [craft_ui::text::NumberLook::Centred, craft_ui::text::NumberLook::Inline, craft_ui::text::NumberLook::Plain] {
+        for (text, expected) in [("12", Some(12.0)), ("1 pica", Some(12.0)), ("1 in", Some(72.0)), ("1 bogus pica", None)] {
+            let edits = Rc::new(RefCell::new(Vec::new()));
+            let sink = edits.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let values = CharacterValues { size: Some(18.0), ..CharacterValues::default() };
+                let output = CharacterControls::new("Character", &values, &[], &[])
+                    .unit(DocUnit::new(UnitKind::Picas, 72.0).bare_in(UnitKind::Points))
+                    .show(ui);
+                sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
+            });
+            fixture.root_value(look);
+            fixture.room(vec2(402.0, 800.0)).settle();
+            let size = fixture.by_label("Font size").expect("the font-size field");
+            fixture.click(&size).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+            let sizes: Vec<f32> =
+                edits.borrow().iter().filter_map(|edit| if let CharacterChange::Size(points) = edit { Some(*points) } else { None }).collect();
+            if let Some(expected) = expected {
+                assert!(!sizes.is_empty() && sizes.iter().all(|&points| points == expected), "{look:?}, {text}: {sizes:?}");
+            } else {
+                assert!(sizes.is_empty(), "an invalid length emits no size edit: {sizes:?}");
+            }
+        }
+    }
+}
+
+#[trial]
 fn character_fields_are_readable_when_the_panel_is_narrowed() {
     let mut fixture = Fixture::new(|ui| {
         let values =
@@ -319,5 +434,42 @@ fn character_scale_menus_apply_the_selected_percentage() {
         let row = fixture.texts().iter().find(|run| run.text == "125").expect("125 percent preset").rect;
         fixture.click_at(row.center()).settle();
         assert!(picked.borrow().contains(&expected), "{label} applies the selected percentage");
+    }
+}
+
+/// #12081: the Character panel's colour well of a host whose target has no colour to change (a Type Mask edit in
+/// PhotoCraft). With the glyph named, the well reports no colour and its click still files a request that carries no
+/// colour; with none named, it keeps the colour it always showed.
+#[trial]
+fn a_well_named_a_glyph_shows_no_colour_and_still_files_its_request() {
+    use craft_behavior::IconId;
+    use craft_theme::Rgba;
+    use craft_ui::runtime::requests::ColorRequest;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for glyph in [None, Some(IconId::new("question_mark"))] {
+        let asked: Rc<RefCell<Vec<ColorRequest>>> = Rc::default();
+        let sink = asked.clone();
+        let placeholder = glyph.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { color: Some(Rgba([51, 102, 153, 255])), ..CharacterValues::default() };
+            let controls = CharacterControls::new("Character", &values, &[], &[]);
+            let controls = match placeholder.clone() {
+                Some(icon) => controls.color_placeholder(icon),
+                None => controls,
+            };
+            if let Some(request) = controls.show(ui).requests.take_color() {
+                sink.borrow_mut().push(request);
+            }
+        });
+        fixture.room(vec2(402.0, 900.0)).settle();
+        let well = fixture.by_label("Text color").expect("the colour well is shown");
+        let value = fixture.tree().value_of(well.node).map(str::to_owned);
+        assert_eq!(value.is_some(), glyph.is_none(), "only a well with no glyph names a colour: {glyph:?} {value:?}");
+        fixture.click(&well).idle(4);
+        let asked = asked.borrow();
+        assert_eq!(asked.len(), 1, "the click files one request either way: {glyph:?}");
+        assert_eq!(asked[0].color.is_some(), glyph.is_none(), "a placeholder well's request carries no colour: {glyph:?}");
     }
 }

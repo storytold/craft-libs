@@ -9,11 +9,11 @@ use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, 
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
 use crate::runtime::{commands, ime, wheel};
-use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, PartKey, TextPos};
+use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, NavMove, PartKey, TextPos};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Ui};
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// How a typing run ended, as the adapter saw it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,6 +214,11 @@ pub(crate) struct AdapterIn<'a> {
     pub keeps_selection: bool,
     /// This pass's primary press on the component, on its text or the room around it, while the text takes the pointer.
     pub press: Option<Pos2>,
+    /// Where a click that brought the focus in this pass was, for a part that puts its caret there
+    /// (`TextOptions::pointer_caret_on_focus`) while the press itself went to the component.
+    pub caret_at: Option<Pos2>,
+    /// A press went down on one of the component's step parts (`TextOptions::step_parts`) this pass.
+    pub step_press: bool,
     pub ink: egui::Color32,
     pub intents: &'a mut Intents,
     /// A list the component opened on the text is shown (a dropdown, the completions): Escape is the list's, except
@@ -257,15 +262,28 @@ fn host_breaks(options: &TextOptions) -> bool {
 /// The rows of a laid-out text as AccessKit lines, with the byte where each starts in the text.
 #[derive(Clone)]
 pub(crate) struct Rows {
-    pub lines: Vec<Line>,
+    pub lines: Arc<[Line]>,
     starts: Vec<usize>,
     /// The text the rows were laid out over: the text AccessKit last read.
     text: String,
+    galley: Weak<egui::Galley>,
+    origin: Pos2,
 }
 
 impl Rows {
+    /// Reuse the reported row geometry only while its layout, text and placement agree.
+    pub(crate) fn keep<'a>(cached: &'a mut Option<Self>, layout: &TextLayout, origin: Pos2) -> &'a Self {
+        if cached
+            .as_ref()
+            .is_some_and(|rows| !Weak::ptr_eq(&rows.galley, &Arc::downgrade(&layout.galley)) || rows.origin != origin || rows.text != layout.full())
+        {
+            *cached = None;
+        }
+        cached.get_or_insert_with(|| Self::of(layout, layout.full(), origin))
+    }
+
     /// The rows of `layout` over `text`, placed from `origin`. A newline between two rows belongs to neither.
-    pub(crate) fn of(layout: &TextLayout, text: &str, origin: Pos2) -> Rows {
+    fn of(layout: &TextLayout, text: &str, origin: Pos2) -> Rows {
         let (mut lines, mut starts, mut at) = (Vec::new(), Vec::new(), 0);
         for (row, rect, runs) in layout.row_lines() {
             starts.push(at);
@@ -276,7 +294,7 @@ impl Rows {
             let runs = runs.into_iter().map(|run| Run { bytes: run.bytes, rtl: run.rtl, positions: run.positions, widths: run.widths }).collect();
             lines.push(Line { text: row, rect: rect.translate(origin.to_vec2()), runs });
         }
-        Rows { lines, starts, text: text.to_owned() }
+        Rows { lines: lines.into(), starts, text: text.to_owned(), galley: Arc::downgrade(&layout.galley), origin }
     }
 
     /// The character index of `pos` in the text the rows were laid out over.
@@ -639,6 +657,16 @@ fn keep_focus_and_place_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, 
     }
 }
 
+/// Puts the caret of a focused part at `input.caret_at`, the click that brought the focus to a part that keeps a clicked
+/// caret (`TextOptions::pointer_caret_on_focus`) while the press itself went to its component.
+fn place_clicked_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, shown: &text_edit::Shown) {
+    if let Some(at) = input.caret_at.filter(|_| shown.focused) {
+        let near = at.clamp(input.rect.min, input.rect.max);
+        let caret = shown.galley.cursor_from_pos(near - shown.galley_pos).index.0;
+        select(ctx, widget, caret, caret);
+    }
+}
+
 fn restore_held_selection(state: &mut TextState, input: &AdapterIn<'_>, widget: egui::Id) {
     let ctx = input.ctx;
     if input.keeps_selection {
@@ -843,6 +871,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
     keep_focus_and_place_caret(ctx, widget, &input, &shown, focused_before && state.preedit.is_none());
+    place_clicked_caret(ctx, widget, &input, &shown);
     if let Some((caret, anchor)) = kept
         && selection(ctx, widget).is_some_and(|(at, _)| (caret.min(anchor)..=caret.max(anchor)).contains(&at))
     {
@@ -874,15 +903,42 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let typing = shown.focused && state.preedit.is_none() && !input.read_only;
     let at = state.draft.as_deref().filter(|_| typing).map(|text| (text, caret.unwrap_or_else(|| text.chars().count())));
     state.completions.refresh(input.options.complete.as_deref(), at);
-    // An Arrow or Page key on a stepping field (`steps_value`) with an unapplied draft applies the draft in this pass,
-    // so the step the component takes next starts from the committed value, not from the value before the typing.
+    // Apply the draft before the component steps. Fields with a popup can opt in without changing key routing:
+    // Alt+Down arrives as Open, so it does not count as a value step.
+    let key_steps = || {
+        egui_input::step_key_pressed(ctx)
+            && (input.options.steps_value
+                || (input.options.commit_before_step
+                    && input
+                        .intents
+                        .clone()
+                        .take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down | NavMove::PageUp | NavMove::PageDown))
+                        .is_some())
+                || (input.options.commit_before_arrow_step
+                    && input.intents.clone().take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down)).is_some()))
+    };
+    // On a part that opts in (`commit_before_step`), a wheel notch on the component applies the draft first too, as an
+    // Arrow key does; the share with no scroll that ends a wheel run steps nothing and leaves the draft. Elsewhere the
+    // wheel steps the applied value under an open draft (photocraft#17612).
+    let wheel_steps = || {
+        input.options.commit_before_step
+            && wheel::peek(ctx, input.id).is_some_and(|share| share.scroll != egui::Vec2::ZERO || share.lines != egui::Vec2::ZERO)
+    };
+    // On a part that opts in, the other step sources apply the draft first as well: a press on a step part
+    // (`step_parts`) and an AccessKit Increment or Decrement, the Forward or Back move no Left or Right key gave.
+    let other_steps = || {
+        input.options.commit_before_step
+            && (input.step_press || {
+                let mut intents = input.intents.clone();
+                std::iter::from_fn(|| intents.take_keyed_move()).any(|(mv, _, keyed)| !keyed && matches!(mv, NavMove::Forward | NavMove::Back))
+            })
+    };
     let stepped = shown.focused
         && !input.read_only
-        && input.options.steps_value
         && !input.options.multiline()
         && state.preedit.is_none()
         && state.draft.is_some()
-        && egui_input::step_key_pressed(ctx);
+        && (key_steps() || wheel_steps() || other_steps());
     // `entered` is any Enter; which chord submits a multi-line text is decided here, from the held modifiers. Under
     // `Enter` the widget broke no line on a submitting chord (`text_edit::show` gives it Shift+Enter alone).
     let submit_key = input.options.submit_key;
@@ -1010,4 +1066,38 @@ fn record_access_edits(ctx: &egui::Context, owner: egui::Id, state: &mut TextSta
         changes.iter().map(|&(start, removed, inserted)| crate::runtime::access::text::Splice::replacement(start, removed, inserted)).collect();
     saved.record(&report, before, after, &changes);
     state.access_edits = Some(Arc::new(saved));
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod tests {
+    use super::{Arc, Context, Pos2, Rows, TextLayout, TextPos};
+    use crate::testing::trial;
+
+    #[trial]
+    fn accessible_rows_reuse_geometry_until_text_layout_or_origin_changes() {
+        let ctx = Context::default();
+        let mut output = ctx.run_pass(Default::default(), |ctx| {
+            let full = "First line\nمرحبا";
+            let galley = |width| ctx.fonts_mut(|fonts| fonts.layout(full.to_owned(), egui::FontId::default(), egui::Color32::PLACEHOLDER, width));
+            let layout = TextLayout::new(galley(f32::INFINITY), false, full.to_owned());
+            let mut cached = None;
+            let original = Rows::keep(&mut cached, &layout, Pos2::ZERO).lines.clone();
+            let repeated = Rows::keep(&mut cached, &layout, Pos2::ZERO);
+            assert!(Arc::ptr_eq(&original, &repeated.lines), "unchanged layout should reuse the same row geometry");
+            assert_eq!(repeated.reported_text(), full);
+            assert_eq!(repeated.reported_chars(TextPos::new(1, 'م'.len_utf8())), 12);
+
+            let origin = Pos2::new(10.0, 24.0);
+            let moved = Rows::keep(&mut cached, &layout, origin);
+            assert_eq!(moved.lines[0].rect.min, original[0].rect.min + origin.to_vec2());
+
+            let wrapped = TextLayout::new(galley(25.0), false, full.to_owned());
+            let reflowed = Rows::keep(&mut cached, &wrapped, Pos2::ZERO);
+            assert!(reflowed.lines.len() > original.len() && !Arc::ptr_eq(&original, &reflowed.lines));
+
+            let replaced = TextLayout::new(layout.galley.clone(), true, "Changed source".to_owned());
+            assert_eq!(Rows::keep(&mut cached, &replaced, Pos2::ZERO).reported_text(), "Changed source");
+        });
+        output.textures_delta.clear();
+    }
 }

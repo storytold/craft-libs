@@ -380,26 +380,25 @@ impl Reader<'_> {
         let mut rows = Vec::new();
         collect(t, "w:tr", &mut rows, &mut Vec::new(), 0);
         for (tr, row_controls) in rows.into_iter().take(MAX_ROWS) {
-            let mut row = Row { props: tr.child("w:trPr").map(trpr).unwrap_or_default(), cells: Vec::new(), controls: row_controls };
-            row.props.exceptions = tr.child("w:tblPrEx").map(|e| Box::new(self.pc.tblpr(e)));
-            if let Some(ch) = tr.child("w:trPr").and_then(|p| p.child("w:trPrChange")) {
-                let old = ch.child("w:trPr").map(trpr).unwrap_or_default();
-                row.props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
-            }
+            let mut row = Row { props: self.read_row_props(tr), cells: Vec::new(), controls: row_controls };
             let mut tcs = Vec::new();
             collect(tr, "w:tc", &mut tcs, &mut Vec::new(), 0);
             for (tc, cell_controls) in tcs.into_iter().take(MAX_COLS) {
-                let (mut props, hcont) = tc
-                    .child("w:tcPr")
+                let cell_pr = tc.child("w:tcPr");
+                let (mut props, hcont) = cell_pr
                     .map(|p| tcpr(&self.pc, p))
                     .unwrap_or_else(|| (craft_wordmodel::props::CellProps { span: 1, ..Default::default() }, false));
-                if let Some(ch) = tc.child("w:tcPr").and_then(|p| p.child("w:tcPrChange")) {
-                    let old = ch.child("w:tcPr").map(|o| tcpr(&self.pc, o).0).unwrap_or_default();
-                    props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
-                }
                 if hcont && let Some(prev) = row.cells.last_mut() {
                     prev.props.span = (prev.props.span + props.span.max(1)).min(63);
                     continue;
+                }
+                if let Some(p) = cell_pr {
+                    props.ins = p.child("w:cellIns").map(|r| self.revision(RevisionKind::Insert, r));
+                    props.del = p.child("w:cellDel").map(|r| self.revision(RevisionKind::Delete, r));
+                    if let Some(ch) = p.child("w:tcPrChange") {
+                        let old = ch.child("w:tcPr").map(|o| tcpr(&self.pc, o).0).unwrap_or_default();
+                        props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
+                    }
                 }
                 let mut blocks = Blocks::new();
                 let outer = std::mem::replace(&mut sc.in_cell, true);
@@ -434,6 +433,28 @@ impl Reader<'_> {
             }
         }
         Some(table)
+    }
+
+    fn read_row_props(&mut self, tr: &El) -> craft_wordmodel::props::RowProps {
+        let trpr_el = tr.child("w:trPr");
+        let mut props = trpr_el.map(trpr).unwrap_or_default();
+        props.exceptions = tr.child("w:tblPrEx").map(|e| {
+            let mut ex = self.pc.tblpr(e);
+            if let Some(ch) = e.child("w:tblPrExChange") {
+                let old = ch.child("w:tblPrEx").map(|o| self.pc.tblpr(o)).unwrap_or_default();
+                ex.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
+            }
+            Box::new(ex)
+        });
+        if let Some(p) = trpr_el {
+            props.ins = p.child("w:ins").map(|r| self.revision(RevisionKind::Insert, r));
+            props.del = p.child("w:del").map(|r| self.revision(RevisionKind::Delete, r));
+            if let Some(ch) = p.child("w:trPrChange") {
+                let old = ch.child("w:trPr").map(trpr).unwrap_or_default();
+                props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
+            }
+        }
+        props
     }
 }
 

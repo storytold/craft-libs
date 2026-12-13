@@ -291,6 +291,8 @@ struct Pending {
     /// The owner dropped the ticket while its panel may still be on screen: the entry stays so the
     /// window stays held, and the panel's answer is dropped.
     forgotten: bool,
+    /// The forgotten pick's Open or Folder panel was set aside, so the next pick shows beside it.
+    set_aside: bool,
     /// The Save path waiting on the replace question's answer.
     awaiting_replace: Option<ReplaceQuestion>,
     /// What a [`Files::save`] writes to the settled path.
@@ -712,9 +714,22 @@ impl FilePanels {
     }
 
     /// Closes the open panel of a pick that was forgotten (a closed document's portal Save).
+    /// An Open or Folder panel, which cannot be closed, is set aside instead, and its pick marked so
+    /// that `pending_pick` reports the pick shown after it.
     fn cancel_forgotten(&mut self) {
         let inner = &self.inner;
-        self.dialogs.cancel_open_if(|id| !lock(inner).wanted(id));
+        let mut gone = None;
+        let set_aside = self.dialogs.cancel_open_if(|id| {
+            let forgotten = !lock(inner).wanted(id);
+            gone = forgotten.then_some(*id);
+            forgotten
+        });
+        if set_aside
+            && let Some(id) = gone
+            && let Some(pending) = lock(inner).pending.get_mut(&id)
+        {
+            pending.set_aside = true;
+        }
     }
 
     /// Translates a request into the panel builder: kind, title, filters, `request.directory`
@@ -802,7 +817,7 @@ impl FilePanels {
     /// chooser, whose Cancel is always the user's, nor a forced answer ([`Files::answer_next`]),
     /// whose Cancel is the caller's.
     fn finish(&mut self, id: PickId, answer: Answer, from_panel: bool) -> Option<ReplaceQuestion> {
-        let Pending { request, forgotten, awaiting_replace, bytes, asked_name } = lock(&self.inner).pending.remove(&id)?;
+        let Pending { request, forgotten, awaiting_replace, bytes, asked_name, .. } = lock(&self.inner).pending.remove(&id)?;
         if forgotten {
             return None;
         }
@@ -812,6 +827,8 @@ impl FilePanels {
                     matches!(&result, MessageResult::Ok) || matches!(&result, MessageResult::Custom(label) if *label == self.replace_words.replace);
                 if replace { Picked::Saved { path: question.settled, file_type: question.file_type } } else { Picked::Cancelled }
             }
+            // Only a forced answer gives an Open or Folder pick a Save answer, and the pick returns its path.
+            (Answer::Saved { path, .. }, _) if request.kind != PickKind::Save => Picked::Paths(vec![path]),
             (Answer::Saved { path, filter }, _) => {
                 // The name a second panel was opened with is the one its answer left alone or changed.
                 // The fallback chooser shows the request's name, so its answer is settled against that.
@@ -833,7 +850,8 @@ impl FilePanels {
                 }
                 if self.replace_guard == ReplaceGuard::AskWhenUnasked && Self::replaces_unasked(&path, &settled) {
                     let question = ReplaceQuestion { answered: path, settled, file_type: filter };
-                    let pending = Pending { request, forgotten: false, awaiting_replace: Some(question.clone()), bytes, asked_name: None };
+                    let pending =
+                        Pending { request, forgotten: false, set_aside: false, awaiting_replace: Some(question.clone()), bytes, asked_name: None };
                     lock(&self.inner).pending.insert(id, pending);
                     return Some(question);
                 }
@@ -846,7 +864,14 @@ impl FilePanels {
                     let settled = Self::settled_save_path(self.extension_policy, &path, &request, None);
                     if self.replace_guard == ReplaceGuard::AskWhenUnasked && Self::replaces_unasked(&path, &settled) {
                         let question = ReplaceQuestion { answered: path, settled, file_type: None };
-                        let pending = Pending { request, forgotten: false, awaiting_replace: Some(question.clone()), bytes, asked_name: None };
+                        let pending = Pending {
+                            request,
+                            forgotten: false,
+                            set_aside: false,
+                            awaiting_replace: Some(question.clone()),
+                            bytes,
+                            asked_name: None,
+                        };
                         lock(&self.inner).pending.insert(id, pending);
                         return Some(question);
                     }
@@ -876,7 +901,9 @@ impl FilePanels {
         dialog.directory = answered.parent().map(Path::to_path_buf);
         dialog.file_name = name.clone();
         let hint = SaveHint { keeps_extension: true, filter: chosen_type(&request.filters, picked) };
-        lock(&self.inner).pending.insert(id, Pending { request, forgotten: false, awaiting_replace: None, bytes, asked_name: name });
+        lock(&self.inner)
+            .pending
+            .insert(id, Pending { request, forgotten: false, set_aside: false, awaiting_replace: None, bytes, asked_name: name });
         self.dialogs.ask_save(dialog, hint, id);
     }
 
@@ -923,7 +950,10 @@ impl FileService {
             let mut inner = lock(&self.inner);
             inner.next += 1;
             let id = PickId(inner.next);
-            inner.pending.insert(id, Pending { request: request.clone(), forgotten: false, awaiting_replace: None, bytes, asked_name: None });
+            inner.pending.insert(
+                id,
+                Pending { request: request.clone(), forgotten: false, set_aside: false, awaiting_replace: None, bytes, asked_name: None },
+            );
             id
         };
         // The panels gone (the app is shutting down) leaves the ticket unanswered.
@@ -954,10 +984,12 @@ impl Files for FileService {
         inner.answered.retain(|a| a.id != id);
     }
 
-    // Tickets count up, so the smallest id is the oldest: the pick on screen.
+    // Tickets count up, so the smallest id is the oldest: the pick on screen. A forgotten pick whose panel was set
+    // aside no longer holds the queue, so the pick shown beside it (a Save sheet on macOS) comes first; the set-aside
+    // pick is reported only when nothing else is pending, since its panel may still be up.
     fn pending_pick(&self) -> Option<PendingPick> {
         let inner = lock(&self.inner);
-        let (_, pending) = inner.pending.iter().min_by_key(|(id, _)| **id)?;
+        let (_, pending) = inner.pending.iter().min_by_key(|(id, pending)| (pending.set_aside, **id))?;
         Some(PendingPick { request: pending.request.clone(), sheet: cfg!(target_os = "macos") && pending.request.kind == PickKind::Save })
     }
 
@@ -1024,6 +1056,10 @@ pub(crate) mod service_tests {
 
     use super::*;
     use crate::Request;
+
+    fn scratch_dir(tag: &str) -> craft_testkit::TempDir {
+        craft_testkit::TempDir::new(tag).expect("scratch dir")
+    }
 
     struct NoWindow;
 
@@ -1309,8 +1345,8 @@ pub(crate) mod service_tests {
     // asked about is not asked again.
     #[trial]
     fn a_replace_the_panel_did_not_ask_about_is_asked_here() {
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-replace-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-replace");
+        let dir = scratch.path();
         std::fs::write(dir.join("Photo.png"), b"old").expect("existing file");
         let typed = |name: &str| Answer::Saved { path: dir.join(name), filter: None };
         let typed_as_png = Answer::Saved { path: dir.join("Photo"), filter: Some(0) };
@@ -1340,15 +1376,14 @@ pub(crate) mod service_tests {
             "the picked type's rename names an existing file: asked, and the type is kept"
         );
         assert_eq!(log.borrow().len(), 5, "the save panel, then the question");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // A save is a ticketed pick that writes: the answer names the written file once; a target
     // that cannot be written answers `Failed`, which names no path.
     #[trial]
     fn a_save_writes_the_bytes_once_and_answers_by_ticket() {
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-save-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-save");
+        let dir = scratch.path();
         let written = dir.join("Notes.txt");
         let unwritable = dir.join("missing").join("Notes.txt");
         let typed = |path: &PathBuf| Answer::Saved { path: path.clone(), filter: None };
@@ -1368,7 +1403,52 @@ pub(crate) mod service_tests {
         assert!(matches!(picked, Picked::Failed(_)), "{picked:?}");
         assert_eq!(picked.first_path(), None);
         assert!(!unwritable.exists());
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A forced `Saved` answer to an existing path writes the save's bytes without a panel or replace question.
+    // An Open or Folder pick gets the path from a forced `Saved` answer. A forced `Paths` answer
+    // to a save returns `Paths` and writes nothing. A failed write reports failure without a path.
+    #[trial]
+    fn a_forced_save_answer_writes_the_save_and_an_open_pick_gets_its_path() {
+        let scratch = scratch_dir("craft-dialogs-forced-save");
+        let dir = scratch.path();
+        let written = dir.join("Out.txt");
+        std::fs::write(&written, b"existing").expect("existing file");
+        let (service, mut panels, log) = service_with(vec![]);
+        let save_answer = Picked::Saved { path: written.clone(), file_type: None };
+
+        assert_eq!(service.answer_next(save_answer.clone()), Ok(()));
+        let saved = service.save(PickRequest::save("export"), b"replacement".to_vec());
+        panels.pump(NONE);
+        assert_eq!(answered(&service, saved), save_answer);
+        assert_eq!(std::fs::read(&written).expect("the save wrote the file"), b"replacement");
+        assert!(log.borrow().is_empty());
+
+        for request in [PickRequest::open("document"), PickRequest::open_many("document"), PickRequest::folder("export")] {
+            assert_eq!(service.answer_next(save_answer.clone()), Ok(()));
+            let picked = service.pick(request);
+            panels.pump(NONE);
+            assert_eq!(answered(&service, picked), Picked::Paths(vec![written.clone()]));
+        }
+
+        let other = dir.join("Other");
+        let settled = other.with_extension("txt");
+        assert_eq!(service.answer_next(Picked::Paths(vec![other.clone()])), Ok(()));
+        let paths = service.save(PickRequest::save("export").suggested_extension("txt"), b"ignored".to_vec());
+        panels.pump(NONE);
+        assert_eq!(answered(&service, paths), Picked::Paths(vec![settled.clone()]));
+        assert!(!other.exists());
+        assert!(!settled.exists());
+
+        let unwritable = dir.join("missing").join("Out.txt");
+        assert_eq!(service.answer_next(Picked::Saved { path: unwritable.clone(), file_type: None }), Ok(()));
+        let failed = service.save(PickRequest::save("export"), b"lost".to_vec());
+        panels.pump(NONE);
+        let failure = answered(&service, failed);
+        assert!(matches!(failure, Picked::Failed(_)), "{failure:?}");
+        assert!(failure.first_path().is_none());
+        assert!(!unwritable.exists());
+        assert!(log.borrow().is_empty(), "forced answers never opened a panel");
     }
 
     // A closed document forgets its save: the portal Save on screen is cancelled, and the answer it
@@ -1376,7 +1456,8 @@ pub(crate) mod service_tests {
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
     #[trial]
     fn forgetting_a_pending_save_cancels_its_panel() {
-        let late = std::env::temp_dir().join(format!("craft-dialogs-forgotten-{}.txt", std::process::id()));
+        let scratch = scratch_dir("craft-dialogs-forgotten");
+        let late = scratch.path().join("late.txt");
         let (service, mut panels) = FileService::new(Wake::none());
         panels.backend_problem = || None;
         let cancel = crate::portal::Cancel::default();
@@ -1423,13 +1504,75 @@ pub(crate) mod service_tests {
         assert!(service.take_answer(id).is_none());
     }
 
+    // An Open or Folder panel that never answers cannot be closed from outside: once its pick is
+    // forgotten, a new pick for the same purpose still shows, its answer reaches its own ticket,
+    // nothing stays queued, and the stale panel's late answer is dropped (photocraft#22246).
+    #[trial]
+    fn a_pick_after_a_forgotten_open_or_folder_panel_still_shows() {
+        for request in [PickRequest::open("image"), PickRequest::folder("export")] {
+            let (service, mut panels) = FileService::new(Wake::none());
+            panels.backend_problem = || None;
+            let replies: Rc<RefCell<Vec<crate::Reply>>> = Rc::default();
+            let kept = replies.clone();
+            panels.dialogs.set_custom(move |_, reply| {
+                kept.borrow_mut().push(reply);
+                crate::native::Shown::default()
+            });
+
+            let stale = service.pick(request.clone());
+            panels.pump(NONE);
+            assert_eq!(replies.borrow().len(), 1, "the first panel shows");
+            service.forget(stale);
+            let again = service.pick(request.clone());
+            panels.pump(NONE);
+            assert_eq!(replies.borrow().len(), 2, "the new pick shows beside the stale panel");
+            assert_eq!(panels.dialogs.queued(), 0, "no request is left waiting");
+
+            let chosen = PathBuf::from("/x/chosen");
+            replies.borrow_mut().remove(1).send(Answer::Paths(vec![chosen.clone()]));
+            panels.pump(NONE);
+            assert_eq!(answered(&service, again), Picked::Paths(vec![chosen]), "the answer reaches the new pick");
+
+            replies.borrow_mut().remove(0).send(Answer::Paths(vec![PathBuf::from("/x/late")]));
+            panels.pump(NONE);
+            assert!(service.take_answer(stale).is_none(), "the stale panel's late answer is dropped");
+            assert!(service.pending_pick().is_none(), "nothing is left pending");
+        }
+    }
+
+    // While a forgotten Open panel is still set aside, the close gate is told about the Save that
+    // shows after it (on macOS a sheet the window must not close under), not the stale Open.
+    #[trial]
+    fn the_pending_pick_is_the_live_one_after_a_forgotten_panel() {
+        let (service, mut panels) = FileService::new(Wake::none());
+        panels.backend_problem = || None;
+        panels.sandboxed = || false;
+        let replies: Rc<RefCell<Vec<crate::Reply>>> = Rc::default();
+        let kept = replies.clone();
+        panels.dialogs.set_custom(move |_, reply| {
+            kept.borrow_mut().push(reply);
+            crate::native::Shown::default()
+        });
+
+        let stale = service.pick(PickRequest::open("image"));
+        panels.pump(NONE);
+        service.forget(stale);
+        assert!(service.pending_pick().is_some(), "the forgotten panel still holds the window");
+        service.pick(PickRequest::save("export"));
+        panels.pump(NONE);
+        assert_eq!(replies.borrow().len(), 2, "the save shows beside the stale panel");
+        let pending = service.pending_pick().expect("the save is pending");
+        assert_eq!(pending.request.kind, PickKind::Save, "the close gate sees the save on screen");
+        assert_eq!(pending.sheet, cfg!(target_os = "macos"), "a macOS save is a sheet");
+    }
+
     // Saving over an existing `PHOTO.PNG` with Lowercase Extension on writes `PHOTO.PNG`, the
     // file the panel asked about, not a new `PHOTO.png` beside it (on a file system that tells
     // letter case apart) or a renamed one (on one that does not). A new name is still lowercased.
     #[trial]
     fn an_existing_file_keeps_its_extension_spelling() {
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-existing-case-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-existing-case");
+        let dir = scratch.path();
         std::fs::write(dir.join("PHOTO.PNG"), b"old").expect("existing file");
         let typed = |name: &str| Answer::Saved { path: dir.join(name), filter: None };
         let (service, mut panels, log) = service_with(vec![typed("PHOTO.PNG"), typed("Other.PNG")]);
@@ -1439,7 +1582,6 @@ pub(crate) mod service_tests {
         assert_eq!(saved_as(&service, &mut panels, lowercase), saved("PHOTO.PNG"), "the existing file is replaced");
         assert_eq!(log.borrow().len(), 1, "no second question: the panel asked about this file");
         assert_eq!(saved_as(&service, &mut panels, lowercase), saved("Other.png"), "a new file is lowercased");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // The rename rule: the picked type decides a bare name's extension, and a typed extension wins
@@ -1507,8 +1649,8 @@ pub(crate) mod service_tests {
         assert!(service.take_answer(first).is_none(), "the forgotten answer is dropped");
         assert_eq!(answered(&service, second), Picked::Cancelled);
 
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-pending-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-pending");
+        let dir = scratch.path();
         std::fs::write(dir.join("Photo.png"), b"old").expect("existing file");
         let (service, mut panels) = FileService::new(Wake::none());
         panels.backend_problem = || None;
@@ -1529,23 +1671,19 @@ pub(crate) mod service_tests {
         assert_eq!((asked.request.kind, asked.sheet), (PickKind::Save, cfg!(target_os = "macos")), "a Save is a sheet on macOS only");
         assert!(service.pending_pick().is_none(), "answered");
         assert_eq!(answered(&service, id), Picked::Cancelled);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // `FileService::exists` checks the real file system, so batch writers on desktop see files already on disk.
     #[trial]
     fn exists_checks_the_file_system() {
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-exists-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-exists");
+        let dir = scratch.path();
         let present = dir.join("present.pdf");
         let missing = dir.join("missing.pdf");
-        let _ = std::fs::remove_file(&present);
-        let _ = std::fs::remove_file(&missing);
         let (service, _panels) = FileService::new(Wake::none());
         assert!(!service.exists(&present));
         assert_eq!(service.write(&present, b"data", WriteIntent::SaveAs), Ok(false));
         assert!(service.exists(&present));
         assert!(!service.exists(&missing));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

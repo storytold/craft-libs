@@ -16,6 +16,7 @@
     "size": {
       "bar": {
         "column": 20.0,
+        "dialog_title": 30.0,
         "options": 36.0,
         "options_narrow": 28.0,
         "status": 24.0,
@@ -145,6 +146,11 @@
       },
       "thumb": {
         "card": 128.0,
+        "fit": {
+          "lg": 78.0,
+          "md": 55.0,
+          "sm": 30.0
+        },
         "lg": 48.0,
         "md": 24.0,
         "sample": {
