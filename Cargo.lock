@@ -2080,6 +2080,7 @@ dependencies = [
 name = "craft-atomic"
 version = "0.1.0"
 dependencies = [
+ "nix 0.32.0",
  "rustix 1.1.6",
  "winapi-util",
 ]
