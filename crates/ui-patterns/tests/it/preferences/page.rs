@@ -292,6 +292,27 @@ impl PreferencesDraft for Model {
     fn cancel(&mut self) {}
 }
 
+/// Filtering to no matches must not move the navigation's search out of its scope: typing and
+/// correcting the query without a second click should still bring the matching page back.
+#[trial]
+fn spacious_search_keeps_focus_when_the_last_page_disappears() {
+    let mut state = PreferencesState::default();
+    let mut model = Model { side: "left".into() };
+    let mut fixture = Fixture::new(move |ui| {
+        PreferencesPage::new(Bind::bound(&mut state)).spacious(true).show(ui, &mut model);
+    });
+    fixture.room(egui::vec2(960.0, 640.0)).settle();
+    let search = fixture.by_label("Search settings").expect("the search field");
+    let list = fixture.by_label("Pages").expect("the page list");
+    let choice = fixture.by_role(Role::COMBO_BOX).into_iter().next().expect("the General page");
+    assert!(search.rect.bottom() <= list.rect.top() && search.rect.right() < choice.rect.left());
+    fixture.click(&search).type_text("snapx").settle();
+    assert!(fixture.by_label("Pages").is_none());
+    fixture.key(Key::Backspace, Modifiers::NONE).settle();
+    let snap = fixture.by_role(Role::CHECK_BOX).into_iter().next().expect("Snap on the Canvas page");
+    assert!(snap.rect.left() > search.rect.right());
+}
+
 /// A window of cards ([`PreferencesLayout::Cards`]) over two pages.
 fn fixture() -> Fixture {
     let mut model = Model { side: "left".into() };
