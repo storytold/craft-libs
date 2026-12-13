@@ -212,7 +212,7 @@ fn the_output_reports_the_width_every_title_takes_in_any_room() {
 }
 
 /// The pass a pointer move over a menu's rows runs paints the row under the pointer as the active row and no other,
-/// moving down or up, at 1x and at a fractional scale. The two frames egui runs after any frame with input change
+/// entering the window or moving down or up, at 1x and at a fractional scale. The two frames egui runs after any frame with input change
 /// nothing, and then the menu asks for none.
 #[trial]
 fn a_pointer_move_over_menu_rows_lights_the_row_under_it_in_that_frame() {
@@ -247,6 +247,7 @@ fn a_pointer_move_over_menu_rows_lights_the_row_under_it_in_that_frame() {
         fixture.settle();
         let shown: Vec<(String, egui::Pos2)> =
             names.iter().map(|name| (name.clone(), fixture.by_label(name).expect("the File menu shows every row").center())).collect();
+        fixture.frame(vec![pointer::gone()]);
         let downward = shown.iter();
         let upward = shown.iter().rev().skip(1);
         for (name, center) in downward.chain(upward) {
