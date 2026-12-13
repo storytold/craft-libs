@@ -614,11 +614,15 @@ pub(super) fn links_to(xml: &str, missing: &BTreeSet<String>) -> bool {
     paths.iter().any(|p| missing.contains(p))
 }
 
+/// A cheap prefilter for kept markup. The event reader resolves XLink namespace aliases.
+pub(super) fn may_link(xml: &str) -> bool {
+    xml.contains(":href")
+}
+
 /// The package files `xml` links to (`xlink:href` to a path inside the package), added to
 /// `paths` (at most [`MAX_FILES`]).
 pub(super) fn hrefs(xml: &str, paths: &mut BTreeSet<String>) {
-    // The event reader resolves the prefix, including aliases declared on kept elements.
-    if !xml.contains(":href") {
+    if !may_link(xml) {
         return;
     }
     super::xml::events(xml.as_bytes(), |ev| {

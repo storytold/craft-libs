@@ -123,13 +123,15 @@ fn saving_an_edited_flat_document_keeps_the_retained_picture_and_its_bytes() {
     let png = base64::engine::general_purpose::STANDARD.decode(PNG_B64).unwrap();
     for (image, prefix) in [("<draw:image>", "xlink"), (r#"<draw:image xmlns:xlink="urn:fixture:other">"#, "odflink")] {
         let xml = flat().replace("<draw:image>", image);
+        let path = "Pictures/flat1.png";
         let mut doc = import_flat(xml.as_bytes()).unwrap();
-        assert_eq!(summary(&doc).6, [png.len()]);
+        assert_eq!(summary(&doc).6, [png.len()], "{prefix}: modeled image");
+        let kept = doc.kept.of("odt").unwrap().files.get(path).map(|bytes| bytes.as_slice());
+        assert_eq!(kept, Some(png.as_slice()), "{prefix}: retained package resource");
         doc.insert_text(&craft_wordmodel::Pos::body(0, 0), "Edited ", &Default::default()).unwrap();
 
         let saved = crate::text::export(&doc).unwrap();
         let content = crate::text::tests::content_of(&saved);
-        let path = "Pictures/flat1.png";
         let retained = content.split_once("<draw:image").unwrap().1.split_once('>').unwrap().0;
         assert!(retained.contains(&format!(r#"{prefix}:href="{path}""#)), "{retained}");
         if prefix == "odflink" {
@@ -137,7 +139,7 @@ fn saving_an_edited_flat_document_keeps_the_retained_picture_and_its_bytes() {
         }
 
         let mut package = crate::Package::open(&saved, &crate::Limits::DEFAULT).unwrap();
-        assert_eq!(package.read(path).unwrap().as_deref(), Some(png.as_slice()));
+        assert_eq!(package.read(path).unwrap().as_deref(), Some(png.as_slice()), "{prefix}: saved package resource");
         let reopened = crate::text::import(&saved).unwrap();
         assert_eq!(summary(&reopened).6, [png.len()]);
         assert!(summary(&reopened).2[0].starts_with("Edited Some "));
