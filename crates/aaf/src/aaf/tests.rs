@@ -1167,7 +1167,8 @@ fn preview_skips_essence_and_reads_only_the_selected_pcm_frames() {
 
     for (frames, start, count) in [(400, 9, 100), (4000, 1011, 2111)] {
         let pcm = crate::testdoc::pcm_ramp(frames, 2, 17);
-        let bytes = written(&crate::testdoc::sound_only(Some(pcm.clone())), false);
+        let mut doc = crate::testdoc::sound_only(Some(pcm.clone()));
+        let bytes = written(&doc, false);
         // The fixture writer lays each stream out contiguously.
         let at = bytes.windows(pcm.len()).position(|w| w == pcm).unwrap();
         let reads = Arc::new(Mutex::new(Vec::new()));
@@ -1196,6 +1197,17 @@ fn preview_skips_essence_and_reads_only_the_selected_pcm_frames() {
             next = range.end;
         }
         assert_eq!(next, at + end);
+
+        // The external reader must refuse embedded sound without reading even a mini stream.
+        // One frame at 120 fps fits even the 400-sample fixture.
+        doc.compositions[0].rate = FrameRate::FPS_120;
+        doc.compositions[0].tracks[0].items = vec![clip(FrameRate::FPS_120, 0, 0, 1, "take")];
+        let bytes = written(&doc, false);
+        let at = bytes.windows(pcm.len()).position(|w| w == pcm).unwrap();
+        let input = Observed { file: Cursor::new(bytes), reads: Arc::clone(&reads) };
+        let error = turnover::read_from(input, None).err().unwrap().to_string();
+        assert!(error.contains("Embedded essence unsupported"), "{error}");
+        assert!(reads.lock().unwrap().iter().all(|r| r.end <= at || r.start >= at + pcm.len()));
     }
 }
 
@@ -1356,6 +1368,35 @@ fn renamed_opatom_audio_matches_by_file_package_and_preserves_the_aaf_slot() {
     assert!(matches(&left, second));
 }
 
+/// FilmCraft writes linked audio with composition-rate source slots and literal relative locators.
+#[test]
+fn seekable_turnover_keeps_linked_wav_edits_from_a_picture_cut() {
+    use turnover::Ratio;
+    let rate = FrameRate::FPS_24;
+    let mut doc = Document::default();
+    doc.sources.push(source("picture", "video.mov", CKind::Picture, rate, 0, None));
+    doc.sources.push(source("dialogue", "dialogue take.wav", CKind::Sound, rate, 24, None));
+    let video = track(CKind::Picture, "V1", 1, vec![clip(rate, 0, 0, 24, "picture")]);
+    let audio = track(CKind::Sound, "A1", 1, vec![CItem::Filler(rate.tick_of(6)), clip(rate, 1, 12, 18, "take")]);
+    doc.compositions.push(composition("Cut", rate, vec![video, audio]));
+    let refs = ReferenceOptions { source_slot_rate: false, encode_relative_locator: false };
+    for small_sectors in [false, true] {
+        let opts = WriteOptions { identity: IDENTITY, small_sectors };
+        let bytes = write_with_references(&doc, &opts, &refs, &mut Report::default()).unwrap();
+        let expected = turnover::read(&bytes, None).unwrap();
+        let actual = turnover::read_from(std::io::Cursor::new(bytes), None).unwrap();
+        assert_eq!(actual.timecode, expected.timecode);
+        assert_eq!(actual.warnings, expected.warnings);
+        let [track] = actual.tracks.as_slice() else { panic!("expected one audio track") };
+        let [cut] = track.cuts.as_slice() else { panic!("expected one cut") };
+        assert_eq!((cut.start, cut.end, cut.offset), (Ratio(1, 4), Ratio(1, 1), Ratio(1, 2)));
+        let src = &actual.sources[cut.source];
+        assert_eq!(src.reference, expected.sources[expected.tracks[0].cuts[0].source].reference);
+        assert_eq!(src.locator.as_deref(), Some("dialogue take.wav"));
+        assert_eq!(src.sample_rate, 48_000);
+    }
+}
+
 #[test]
 fn turnover_reader_retains_file_slots_and_accounts_for_aggregate_metadata() {
     let bytes = audio_turnover();
@@ -1413,6 +1454,8 @@ fn a_turnover_composition_is_selected_by_its_urn_in_any_case() {
     let start = listed.find("urn:smpte:umid:").unwrap();
     let urn = &listed[start..start + listed[start..].find('"').unwrap()];
     assert!(turnover::read(&bytes, Some(&urn.to_uppercase())).is_ok());
+    assert_eq!(turnover::read_from(std::io::Cursor::new(bytes.clone()), Some("urn:smpte:umid:none")).err().unwrap().to_string(), listed);
+    assert!(turnover::read_from(std::io::Cursor::new(bytes), Some(&urn.to_uppercase())).is_ok());
 }
 
 /// Embedded audio stays embedded when a file derives its own classes from SourceClip and EssenceData.
@@ -1514,7 +1557,9 @@ fn a_turnover_with_embedded_audio_is_refused_as_embedded_however_large() {
     if let Some(CItem::Clip(c)) = items.first_mut() {
         c.gain = None;
     }
-    let error = turnover::read(&written(&doc, false), None).err().unwrap().to_string();
+    let bytes = written(&doc, false);
+    let error = turnover::read(&bytes, None).err().unwrap().to_string();
+    assert_eq!(turnover::read_from(std::io::Cursor::new(bytes), None).err().unwrap().to_string(), error);
     assert!(error.contains("Embedded essence unsupported"), "{error}");
 }
 
@@ -1613,22 +1658,24 @@ fn the_turnover_profile_has_tighter_storage_limits_than_the_general_reader() {
         content.set(0xF000, Value::StrongVec(vec![pad; objects]));
         store::write(&root, craft_cfb::Version::V4).unwrap()
     };
-    let refused = |bytes: &[u8]| {
-        assert!(store::read(bytes).is_ok(), "the general reader accepts it");
-        turnover::read(bytes, None).err().map(|e| e.to_string()).unwrap_or_default()
+    let refused = |bytes: Vec<u8>| {
+        assert!(store::read(&bytes).is_ok(), "the general reader accepts it");
+        let error = turnover::read(&bytes, None).err().unwrap().to_string();
+        assert_eq!(turnover::read_from(std::io::Cursor::new(bytes), None).err().unwrap().to_string(), error);
+        error
     };
     // One 36 MB property stream: over the profile's 32 MiB stream limit.
-    let error = refused(&padded(1, 600));
+    let error = refused(padded(1, 600));
     assert!(error.contains("limit"), "{error}");
     // Five 27 MB streams: each under that limit, together over the profile's 128 MiB budget.
     // (the remaining budget caps the fifth read, so the stream reader reports it)
-    let error = refused(&padded(5, 450));
+    let error = refused(padded(5, 450));
     assert!(error.contains("limit"), "{error}");
     // Over 400,000 directory entries: each object is a storage and a property stream.
     let mut root = turnover_root();
     let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
     content.set(0xF000, Value::StrongVec(vec![Obj::new(cls::FILLER); 200_001]));
-    let error = refused(&store::write(&root, craft_cfb::Version::V4).unwrap());
+    let error = refused(store::write(&root, craft_cfb::Version::V4).unwrap());
     assert!(error.contains("limit"), "{error}");
 }
 

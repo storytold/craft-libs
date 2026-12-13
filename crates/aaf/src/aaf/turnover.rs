@@ -7,7 +7,9 @@ use super::linked_audio::DescriptorKind;
 use super::read::{DataKind, data_kind, package_umid};
 use super::store::{self, Obj};
 use crate::{Error, Result};
+use craft_cfb::{CompoundFile, Limits};
 use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek};
 
 fn bad(message: impl Into<String>) -> Error {
     Error::Parse { format: "AAF", message: message.into() }
@@ -224,9 +226,23 @@ fn primary_clock<'a>(slots: impl Iterator<Item = &'a Obj>) -> Result<Option<&'a 
     }
 }
 
+const LIMITS: Limits = Limits { max_dir_entries: 400_000, max_stream_size: 32 << 20 };
+
 /// Read one composition, selected by SMPTE UMID URN when the AAF contains multiple choices.
 pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
-    let (mut root, essence) = store::read_turnover(bytes).map_err(bad)?;
+    let cf = CompoundFile::open_with(bytes, LIMITS).map_err(|e| bad(e.to_string()))?;
+    from_compound(&cf, selection)
+}
+
+/// Like [`read`], from a seekable AAF without buffering the whole file. The reader indexes
+/// the compound file and reads editorial metadata, leaving embedded audio and locators unopened.
+pub fn read_from(reader: impl Read + Seek + Send + 'static, selection: Option<&str>) -> Result<Turnover> {
+    let cf = CompoundFile::open_reader(reader, LIMITS).map_err(|e| bad(e.to_string()))?;
+    from_compound(&cf, selection)
+}
+
+fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turnover> {
+    let (mut root, essence) = store::read_turnover(cf).map_err(bad)?;
     super::classes::resolve(&mut root);
     let content = root.strong(pid::ROOT_HEADER).and_then(|h| h.strong(pid::CONTENT)).ok_or_else(|| bad("Missing content storage"))?;
     let mut mobs = HashMap::new();
