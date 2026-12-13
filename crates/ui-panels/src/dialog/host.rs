@@ -5,6 +5,7 @@
 //! reads them. A dialog's own container binds its open state to the dialog's entry in the host.
 
 use std::any::{Any, TypeId};
+use std::collections::VecDeque;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 
@@ -628,14 +629,18 @@ impl DialogHost {
         }
         self.open_next_queued();
         let ids: Vec<DialogId> = self.stack.ids().collect();
-        for (place, &id) in ids.iter().enumerate() {
-            // A dialog that finished earlier in the run took the dialogs over it off the stack.
-            if !self.stack.contains(id) {
-                continue;
-            }
+        // The ids still to show, bottom first, and the ids shown so far, in the order they took their places. A dialog
+        // that closes during the run can move an id above the ones after it (the next open dialog of an id whose first
+        // dialog closed), so the ids still to show then take the stack's new order and the places of the pass follow
+        // it.
+        let mut pending: VecDeque<DialogId> = ids.iter().copied().collect();
+        let mut shown_ids: Vec<DialogId> = Vec::with_capacity(ids.len());
+        while let Some(id) = pending.pop_front() {
+            let place = shown_ids.len();
+            shown_ids.push(id);
             let Some(at) = self.position_by_id(id) else { continue };
             // The dialog's own ids: by its id, and by how many dialogs of the same id are under it.
-            let scope = id.with(ids[..place].iter().filter(|&&under| under == id).count());
+            let scope = id.with(shown_ids[..place].iter().filter(|&&under| under == id).count());
             let stack = &self.stack;
             let dialog = &mut self.open[at];
             let opener = dialog.opener;
@@ -651,6 +656,8 @@ impl DialogHost {
                 if let Some(child) = child {
                     // The child is not on this run's `ids`, so it shows from the next pass, as any open during the run.
                     self.open_with_parent(child, Some(id));
+                    // A child that replaces an open dialog of its type can move that dialog's id up the stack.
+                    pending = self.stack.ids().filter(|id| pending.contains(id)).collect();
                 }
                 continue;
             };
@@ -660,6 +667,8 @@ impl DialogHost {
             }
             self.store_result(&mut dialog, result);
             self.cancel_orphans(Some(&ctx));
+            // The dialogs that closed are off the stack, and the ids still to show take its order.
+            pending = self.stack.ids().filter(|id| pending.contains(id)).collect();
         }
         if self.open_next_queued() {
             crate::runtime::frame::request_repaint(&ctx);
