@@ -87,13 +87,12 @@ fn a_large_review_reports_suggestion_limits_separately_from_truncated_input() {
     let import_options = ImportOptions { suggest: true, ..ImportOptions::default() };
     let mut rig = Rig::new(keymap(Platform::Mac), options(), None);
     rig.review(set(&commands), import_options.clone());
-    assert!(rig.has("3 entries beyond the suggestion limit"));
-    assert!(!rig.has("cut at a limit"));
+    let counts = "0 commands will change · 203 items not matched · 3 entries beyond the suggestion limit";
+    assert!(rig.has(counts));
     rig.click("Cancel Import");
 
     rig.review(set(&commands).with_truncated(1), import_options);
-    assert!(rig.has("3 entries beyond the suggestion limit"));
-    assert!(rig.has("1 entry cut at a limit"));
+    assert!(rig.has(&format!("{counts} · 1 entry cut at a limit")));
 }
 
 /// Start, include and a picked target re-plan the import; a pick and No equivalent reach the app.
