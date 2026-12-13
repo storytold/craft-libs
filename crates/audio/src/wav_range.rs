@@ -157,6 +157,23 @@ pub const MAX_HEADER_CHUNKS: usize = 4096;
 const FMT_READ: u64 = 40;
 /// The integer PCM sub-format GUID of `WAVE_FORMAT_EXTENSIBLE` (KSDATAFORMAT_SUBTYPE_PCM), as stored.
 pub const SUBTYPE_PCM: [u8; 16] = [1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
+/// The IEEE float sub-format GUID of `WAVE_FORMAT_EXTENSIBLE` (KSDATAFORMAT_SUBTYPE_IEEE_FLOAT), as stored.
+pub const SUBTYPE_IEEE_FLOAT: [u8; 16] = [3, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
+
+/// What [`probe_header_with`] refuses early.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ProbeOptions {
+    /// Refuse at the first `fmt ` chunk that is not integer PCM, without walking on to `data`.
+    pub integer_pcm_only: bool,
+}
+
+impl ProbeOptions {
+    /// Options that refuse any file that is not integer PCM as soon as its `fmt ` chunk says so.
+    pub fn integer_pcm_only() -> Self {
+        Self { integer_pcm_only: true }
+    }
+}
 
 /// What a RIFF/WAVE header declares, from [`probe_header`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,13 +202,20 @@ pub struct WavHeader {
 }
 
 impl WavHeader {
-    /// Bytes per frame: channels times whole bytes per sample (12-bit samples take 2 bytes).
-    pub fn frame_bytes(&self) -> u64 {
-        u64::from(self.channels) * u64::from(self.bits.div_ceil(8))
+    /// Uncompressed samples: integer PCM, or float (tag 3, or extensible with [`SUBTYPE_IEEE_FLOAT`]).
+    /// Only these have a fixed number of bytes per frame.
+    pub fn uncompressed(&self) -> bool {
+        self.integer_pcm || self.format_tag == 3 || self.sub_format == Some(SUBTYPE_IEEE_FLOAT)
     }
-    /// Whole frames in the declared data length.
-    pub fn frames(&self) -> u64 {
-        self.data_len.checked_div(self.frame_bytes()).unwrap_or(0)
+    /// Bytes per frame of uncompressed samples: channels times whole bytes per sample (12-bit
+    /// samples take 2 bytes). `None` for block-compressed formats such as ADPCM.
+    pub fn frame_bytes(&self) -> Option<u64> {
+        self.uncompressed().then(|| u64::from(self.channels) * u64::from(self.bits.div_ceil(8)))
+    }
+    /// Whole frames in the declared data length. `None` for block-compressed formats such as
+    /// ADPCM, whose frame count the header alone does not give.
+    pub fn frames(&self) -> Option<u64> {
+        self.data_len.checked_div(self.frame_bytes()?)
     }
 }
 
@@ -205,6 +229,11 @@ impl WavHeader {
 /// [`MAX_HEADER_CHUNKS`] chunks are errors too. A `data` chunk running past the end is reported,
 /// not refused: compare [`WavHeader::data_in_file`] with [`WavHeader::data_len`].
 pub fn probe_header<S: ByteSource + ?Sized>(source: &S) -> Result<WavHeader> {
+    probe_header_with(source, ProbeOptions::default())
+}
+
+/// [`probe_header`], with [`ProbeOptions`] to refuse some files before reaching `data`.
+pub fn probe_header_with<S: ByteSource + ?Sized>(source: &S, options: ProbeOptions) -> Result<WavHeader> {
     let len = source.len();
     if len < 12 {
         return Err(AudioError::Malformed("not a RIFF/WAVE file".into()));
@@ -231,6 +260,9 @@ pub fn probe_header<S: ByteSource + ?Sized>(source: &S) -> Result<WavHeader> {
                 let tag = le16(&b, 0);
                 let sub_format = b.get(24..40).and_then(|s| <[u8; 16]>::try_from(s).ok()).filter(|_| tag == 0xFFFE);
                 integer_pcm &= tag == 1 || sub_format == Some(SUBTYPE_PCM);
+                if options.integer_pcm_only && !integer_pcm {
+                    return Err(AudioError::Unsupported(format!("WAV format tag {tag} is not integer PCM")));
+                }
                 let (channels, rate, bits) = (le16(&b, 2), le32(&b, 4), le16(&b, 14));
                 fmt =
                     Some(WavHeader { format_tag: tag, sub_format, channels, rate, bits, integer_pcm, data_offset: 0, data_len: 0, data_in_file: 0 });
@@ -384,7 +416,7 @@ mod probe_tests {
         let bytes = riff(&[chunk(b"JUNK", &[0; 3]), fmt(1, 2, 24, &[]), data(6 * 1000, 600)]);
         let src = Reads(&bytes, Mutex::default());
         let h = probe_header(&src).unwrap();
-        assert_eq!((h.channels, h.rate, h.bits, h.frames()), (2, 48_000, 24, 1000));
+        assert_eq!((h.channels, h.rate, h.bits, h.frames()), (2, 48_000, 24, Some(1000)));
         assert!(h.integer_pcm);
         assert_eq!(h.data_offset, (bytes.len() - 600) as u64);
         let reads = src.1.lock().unwrap();
@@ -447,7 +479,7 @@ mod probe_tests {
     fn truncated_data_is_reported_not_refused() {
         let h = probe_header(riff(&[fmt(1, 2, 16, &[]), data(4000, 40)]).as_slice()).unwrap();
         assert!(h.data_in_file < h.data_len);
-        assert_eq!(h.frames(), 1000);
+        assert_eq!(h.frames(), Some(1000));
     }
 
     #[test]
@@ -472,9 +504,39 @@ mod probe_tests {
             c.push(data(2, 2));
             riff(&c)
         };
+        // fmt, the junk, then data: data as the last chunk allowed is found, one later is not
         assert!(probe_header(file(MAX_HEADER_CHUNKS - 2).as_slice()).is_ok());
-        let far = probe_header(file(MAX_HEADER_CHUNKS).as_slice());
+        let far = probe_header(file(MAX_HEADER_CHUNKS - 1).as_slice());
         assert!(matches!(&far, Err(AudioError::Malformed(m)) if m.contains("not found")), "{far:?}");
+    }
+
+    #[test]
+    fn compressed_formats_have_no_frame_count() {
+        // IMA ADPCM, mono, 4 bits: one 256-byte block holds 505 frames, which no PCM formula gives
+        let adpcm = probe_header(riff(&[fmt(0x11, 1, 4, &[2, 0, 0xf9, 1]), data(256, 256)]).as_slice()).unwrap();
+        assert!(!adpcm.integer_pcm && !adpcm.uncompressed());
+        assert_eq!(adpcm.frames(), None);
+        // float, plain or extensible, keeps its frame count
+        let float = probe_header(riff(&[fmt(0xFFFE, 2, 32, &extensible(32, SUBTYPE_IEEE_FLOAT)), data(80, 80)]).as_slice()).unwrap();
+        assert!(!float.integer_pcm && float.frames().is_some_and(|f| f > 0));
+    }
+
+    #[test]
+    fn integer_pcm_only_refuses_at_fmt() {
+        let mut c = vec![fmt(3, 1, 32, &[])];
+        c.extend(std::iter::repeat_n(chunk(b"JUNK", &[]), 1000));
+        c.push(data(4, 4));
+        let bytes = riff(&c);
+        let src = Reads(&bytes, Mutex::default());
+        assert!(matches!(probe_header_with(&src, ProbeOptions::integer_pcm_only()), Err(AudioError::Unsupported(_))));
+        let early = src.1.lock().unwrap().len();
+        // without the option the same file is walked to its data and reported as float
+        let src = Reads(&bytes, Mutex::default());
+        assert!(!probe_header(&src).unwrap().integer_pcm);
+        assert!(early * 10 < src.1.lock().unwrap().len());
+        // integer PCM passes the option untouched
+        let pcm = riff(&[fmt(1, 1, 16, &[]), data(2, 2)]);
+        assert_eq!(probe_header_with(pcm.as_slice(), ProbeOptions::integer_pcm_only()).unwrap(), probe_header(pcm.as_slice()).unwrap());
     }
 
     #[test]
