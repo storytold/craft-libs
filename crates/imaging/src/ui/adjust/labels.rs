@@ -38,6 +38,9 @@ craft_ui::words! {
         unavailable_mode: "adjust.unavailableMode" = "Unavailable in this color mode";
 
         // Curves.
+        curve_amount: "adjust.curveAmount" = "Show amount of:";
+        curve_light: "adjust.curveLight" = "Light (0-255)";
+        curve_ink: "adjust.curveInk" = "Pigment/Ink %";
         edit_points: "adjust.editPoints" = "Edit points to modify the curve";
         draw_curve: "adjust.drawCurve" = "Draw to modify the curve";
         smooth: "adjust.smooth" = "Smooth";

@@ -430,6 +430,9 @@ pub struct CurveGraph<'a> {
     /// Accessible values in percent of the levels.
     #[prop(flag)]
     percent: bool,
+    /// Whether tone ramps run from light to dark, following ink coverage.
+    #[prop(flag)]
+    ink_ramps: bool,
     /// The active channel's histogram, drawn behind the curve.
     #[prop]
     histogram: Option<&'a HistogramData>,
@@ -473,6 +476,7 @@ impl<'a> CurveGraph<'a> {
             domain: CurveDomain::Tone,
             handles: PointHandles::Square,
             percent: false,
+            ink_ramps: false,
             histogram: None,
             overlays: &[],
             selection: None,
@@ -871,7 +875,10 @@ impl Component for CurveGraph<'_> {
                 let stops = crate::ui::adjust::hue_saturation::hue_stops(37);
                 ui.child("under", frame.under, ToneRamp::new(&stops));
             } else {
-                let stops = [DataColor::new(Color32::from_gray(0)), style.bar_ends[slot(color)]];
+                let mut stops = [DataColor::new(Color32::from_gray(0)), style.bar_ends[slot(color)]];
+                if self.ink_ramps {
+                    stops.reverse();
+                }
                 ui.child("under", frame.under, ToneRamp::new(&stops));
                 ui.child("left", frame.left, ToneRamp::new(&stops).vertical());
             }
