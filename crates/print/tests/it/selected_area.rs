@@ -12,8 +12,15 @@ const IMAGE: Rect = Rect::from_min_max(Pos2::new(40.0, 60.0), Pos2::new(240.0, 2
 fn initial() -> Rect {
     Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.75))
 }
-type Crop = Rc<Cell<Rect>>;
-fn rig(enabled: bool) -> (Fixture, Crop, Rc<RefCell<Vec<Rect>>>, Rc<Cell<usize>>, Rc<Cell<Option<egui::TextureId>>>) {
+struct CropFixture {
+    fixture: Fixture,
+    crop: Rc<Cell<Rect>>,
+    updates: Rc<RefCell<Vec<Rect>>>,
+    moves: Rc<Cell<usize>>,
+    texture: Rc<Cell<Option<egui::TextureId>>>,
+}
+
+fn rig(enabled: bool) -> CropFixture {
     let crop = Rc::new(Cell::new(initial()));
     let current = crop.clone();
     let updates = Rc::new(RefCell::new(Vec::new()));
@@ -40,12 +47,12 @@ fn rig(enabled: bool) -> (Fixture, Crop, Rc<RefCell<Vec<Rect>>>, Rc<Cell<usize>>
         }
     });
     fixture.room(vec2(1200.0, 900.0)).settle();
-    (fixture, crop, updates, moves, texture)
+    CropFixture { fixture, crop, updates, moves, texture }
 }
 
 #[trial]
 fn default_sheet_has_no_crop_parts_and_still_moves_the_image() {
-    let (mut f, _, crops, moves, _) = rig(false);
+    let CropFixture { fixture: mut f, updates: crops, moves, .. } = rig(false);
     for name in ["Crop left edge", "Crop right edge", "Crop top edge", "Crop bottom edge"] {
         assert!(f.by_label(name).is_none());
     }
@@ -57,7 +64,7 @@ fn default_sheet_has_no_crop_parts_and_still_moves_the_image() {
 
 #[trial]
 fn markers_crop_without_moving_the_image_and_clamp_before_crossing() {
-    let (mut f, crop, updates, moves, _) = rig(true);
+    let CropFixture { fixture: mut f, crop, updates, moves, .. } = rig(true);
     let left = f.by_label("Crop left edge").expect("opt-in crop declares the left marker");
     let right = f.by_label("Crop right edge").unwrap();
     let top = f.by_label("Crop top edge").unwrap();
@@ -84,7 +91,7 @@ fn markers_crop_without_moving_the_image_and_clamp_before_crossing() {
 
 #[trial]
 fn crop_clips_texture_uvs_and_dims_paper_outside_the_area() {
-    let (mut f, _, _, _, texture) = rig(true);
+    let CropFixture { fixture: mut f, texture, .. } = rig(true);
     f.settle();
     let shapes = f.frame_shapes();
     let id = texture.get().unwrap();
@@ -116,7 +123,7 @@ fn crop_clips_texture_uvs_and_dims_paper_outside_the_area() {
 
 #[trial]
 fn cancelling_a_crop_drag_restores_the_opening_rectangle() {
-    let (mut f, crop, _, moves, _) = rig(true);
+    let CropFixture { fixture: mut f, crop, moves, .. } = rig(true);
     let before = crop.get();
     let left = f.by_label("Crop left edge").unwrap();
     let image = f.by_label("Image box").unwrap();
