@@ -734,35 +734,57 @@ impl Document {
             .collect();
         objstms.sort_unstable();
         objstms.dedup();
-        // Per member number: (offset of the stream, stream, index) for every stream holding it.
-        let mut held_in: BTreeMap<u32, Vec<(u64, u32, u32)>> = BTreeMap::new();
-        for num in objstms {
-            if let Some(&at) = read_at.get(&num)
-                && let Ok(o) = self.try_get(num)
-                && let Object::Stream(s) = &*o
-                && s.dict.name(b"Type") == Some(b"ObjStm")
-                && let Ok(stm) = self.objstm(num)
-            {
-                for (idx, member) in stm.index.iter().enumerate() {
-                    if let Some((inner, _)) = member {
-                        held_in.entry(*inner).or_default().push((at, num, idx as u32));
-                    }
+        // The object streams, by where they stand in the file.
+        let mut streams: Vec<(u64, u32)> = objstms
+            .into_iter()
+            .filter_map(|num| {
+                let &at = read_at.get(&num)?;
+                let o = self.try_get(num).ok()?;
+                let Object::Stream(s) = &*o else { return None };
+                (s.dict.name(b"Type") == Some(b"ObjStm")).then_some((at, num))
+            })
+            .collect();
+        streams.sort_unstable();
+        // The headers and the streams' members, folded in file order into one slot a number
+        // (a header before a stream at the same offset, as the renderer reads the stream's own
+        // header first). Only the slot is kept, not every place a number occurs.
+        let mut by_offset: Vec<(u64, u32, i32)> = headers.iter().map(|&(num, offset, _, _, as_drawn)| (offset, num, as_drawn)).collect();
+        by_offset.sort_by_key(|&(at, ..)| at);
+        let mut slots: HashMap<u32, Slot> = HashMap::new();
+        let mut next_header = by_offset.iter().peekable();
+        for &(at, stream) in &streams {
+            while let Some(&&(_, num, generation)) = next_header.peek().filter(|&&&(h, ..)| h <= at) {
+                let slot = slots.entry(num).or_insert(Slot::Empty);
+                *slot = slot.after_header(generation);
+                next_header.next();
+            }
+            let Ok(stm) = self.objstm(stream) else { continue };
+            for (idx, member) in stm.index.iter().enumerate() {
+                if let Some((inner, _)) = member {
+                    let slot = slots.entry(*inner).or_insert(Slot::Empty);
+                    *slot = slot.after_member(stream, idx as u32);
                 }
             }
         }
-        let mut headers_of: BTreeMap<u32, Vec<(u64, i32)>> = BTreeMap::new();
-        for &(num, offset, _, _, as_drawn) in &headers {
-            if held_in.contains_key(&num) {
-                headers_of.entry(num).or_default().push((offset, as_drawn));
+        for &(_, num, generation) in next_header {
+            if let Some(slot) = slots.get_mut(&num) {
+                *slot = slot.after_header(generation);
             }
         }
         // Numbers whose scanned body a member replaced.
         let mut replaced = Vec::new();
-        for (inner, streams) in held_in {
-            if let Some((stream, index)) = member_kept(headers_of.get(&inner).map_or(&[][..], Vec::as_slice), &streams)
+        for (inner, slot) in slots {
+            if let Slot::Member(stream, index) = slot
                 && entries.insert(inner, XrefEntry::InStream { stream, index }).is_some()
             {
                 replaced.push(inner);
+            }
+        }
+        // Their slot now holds the member: the generation walk reads `N 0 R` there, not the
+        // header of another generation it held before.
+        for num in &replaced {
+            if let Some((held, _)) = kept.get_mut(num) {
+                *held = HELD_MEMBER;
             }
         }
         let object_count = entries.len();
@@ -920,6 +942,14 @@ impl Document {
                 continue;
             };
             reached.entry(r.num).or_default().insert(generation);
+            if generation == HELD_MEMBER {
+                // The slot holds an object stream's member: `N 0 R` reads it, as the renderer's
+                // generation-0 key does.
+                if let Ok(o) = reader.try_get(r) {
+                    refs_reached(&o, &mut queue);
+                }
+                continue;
+            }
             if let Some(at) = bodies.get(&generation).and_then(|&o| usize::try_from(o).ok())
                 && let Ok((_, o)) = parse_indirect_shared(&self.data, at, &|_| None, &self.endstreams)
             {
@@ -978,41 +1008,38 @@ impl Document {
     }
 }
 
-/// Whether the renderer's rebuilt table ends with number N in an object stream, and in which:
-/// `headers` are N's object headers (offset, generation as the renderer reads it) and `streams`
-/// the object streams holding N (offset of the stream's header, stream, index), each in any order.
-/// Walked in file order as `fallback_xref_map_inner` does: a real `N 0 obj` takes the slot, a
-/// header of another generation takes it only while it is empty or holds another such stand-in,
-/// and a stream's member takes it unless it holds a plain body.
-fn member_kept(headers: &[(u64, i32)], streams: &[(u64, u32, u32)]) -> Option<(u32, u32)> {
-    enum Event {
-        Header(i32),
-        Member(u32, u32),
+/// What a rebuilt index entry holds for one number while the file is walked in order, as
+/// `fallback_xref_map_inner` does: a real `N 0 obj` takes the slot, a header of another
+/// generation takes it only while it is empty or holds another such stand-in, and an object
+/// stream's member takes it unless it holds a plain body.
+#[derive(Clone, Copy)]
+enum Slot {
+    Empty,
+    Body,
+    StandIn,
+    Member(u32, u32),
+}
+
+impl Slot {
+    fn after_header(self, generation: i32) -> Slot {
+        match (generation, self) {
+            (0, _) => Slot::Body,
+            (_, Slot::Empty | Slot::StandIn) => Slot::StandIn,
+            (_, kept) => kept,
+        }
     }
-    enum Slot {
-        Empty,
-        Body,
-        StandIn,
-        Member(u32, u32),
-    }
-    let mut events: Vec<(u64, Event)> = headers.iter().map(|&(at, generation)| (at, Event::Header(generation))).collect();
-    events.extend(streams.iter().map(|&(at, stream, index)| (at, Event::Member(stream, index))));
-    events.sort_by_key(|(at, _)| *at);
-    let mut slot = Slot::Empty;
-    for (_, event) in events {
-        slot = match (event, slot) {
-            (Event::Header(0), _) => Slot::Body,
-            (Event::Header(_), Slot::Empty | Slot::StandIn) => Slot::StandIn,
-            (Event::Header(_), kept) => kept,
-            (Event::Member(..), kept @ (Slot::Body | Slot::StandIn)) => kept,
-            (Event::Member(stream, index), Slot::Empty | Slot::Member(..)) => Slot::Member(stream, index),
-        };
-    }
-    match slot {
-        Slot::Member(stream, index) => Some((stream, index)),
-        _ => None,
+
+    fn after_member(self, stream: u32, index: u32) -> Slot {
+        match self {
+            kept @ (Slot::Body | Slot::StandIn) => kept,
+            Slot::Empty | Slot::Member(..) => Slot::Member(stream, index),
+        }
     }
 }
+
+/// The generation `reconstruct` records as held for a number whose slot an object stream's
+/// member took: no header's generation, so the walk reads `N 0 R` from the member.
+const HELD_MEMBER: i32 = i32::MIN;
 
 /// The references in `o` that reach another object, for [`Document::keep_the_generation_reached`]:
 /// all of them but a stream's `/Length`.
