@@ -748,6 +748,7 @@ impl<'m> ToolHost<'m> {
         if disabled {
             run.cancel(CancelReason::Dismissed);
             run.state.spent |= pass.press.phase.is_press();
+            run.keep_secondary_mods(&input);
         } else {
             // A canvas without a view hands its wheel share to the tool, before the pointer events of the pass. The
             // canvas took the share, so nothing else reads it: a tool that answers false leaves it unused.
@@ -1730,6 +1731,14 @@ impl<'a, 't: 'a> Run<'a, 't> {
         self.edge_depth(pos).filter(|_| self.hover_scrolls)
     }
 
+    /// Keeps the modifiers of the pass's secondary press for the menu its release asks for, also in a pass the host
+    /// is disabled in.
+    fn keep_secondary_mods(&mut self, frame: &PointerFrame) {
+        if frame.press.is_some_and(|press| press.button == PointerButton::Secondary) {
+            self.state.secondary_mods = frame.press_mods;
+        }
+    }
+
     /// The canvas background's press phase of this pass. A pass carries one phase, so a press that moved or
     /// released in the pass it began in starts here.
     fn phase(&mut self, press: &PressState, frame: &PointerFrame) {
@@ -1740,9 +1749,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
             let mods = self.state.secondary_mods.unwrap_or(frame.mods);
             self.response.context = Some(ContextRequest { at, mods, momentary: self.momentary, source: ContextSource::Pointer });
         }
-        if frame.press.is_some_and(|press| press.button == PointerButton::Secondary) {
-            self.state.secondary_mods = frame.press_mods;
-        }
+        self.keep_secondary_mods(frame);
         if press.phase.is_press() {
             self.state.rehover = true;
         }

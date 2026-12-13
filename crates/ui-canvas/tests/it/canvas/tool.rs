@@ -840,6 +840,8 @@ struct Setup {
     rerun: Rc<Cell<bool>>,
     /// Requests explicit cancellation through the host on the next canvas body pass.
     cancel: Rc<Cell<bool>>,
+    /// Set by a trial: the host is disabled while it holds `true`.
+    disabled: Rc<Cell<bool>>,
 }
 
 /// A canvas at 100 % with a `Probe` as the selected tool and two stand-in probes, `command` and `alt`.
@@ -881,7 +883,8 @@ impl Rig {
                     let mut host = ToolHost::new()
                         .stand_in(StandInKey::Command, &mut *command)
                         .stand_in(StandInKey::Alt, &mut *alt)
-                        .smart_guide_color(setup.smart_color);
+                        .smart_guide_color(setup.smart_color)
+                        .enabled(!setup.disabled.get());
                     if let Some(momentary) = setup.momentary.as_mut() {
                         host = host.momentary(momentary);
                     }
@@ -3256,6 +3259,26 @@ fn a_secondary_click_during_a_drag_keeps_its_press_modifiers_within_one_pass() {
     rig.fixture.frame(vec![secondary(true, Modifiers::SHIFT), secondary(false, Modifiers::NONE)]).idle(2);
     let mods: Vec<Mods> = rig.contexts.borrow().iter().map(|request| request.mods).collect();
     assert_eq!(mods, [Mods::SHIFT, Mods::ALT, Mods::NONE, Mods::ALT, Mods::SHIFT], "each right-click asks with the modifiers of its own press");
+}
+
+/// A right-click during a drag that goes down while the host is disabled and comes up after it is enabled again asks
+/// with its own press's modifiers, not those of an earlier right-click.
+#[trial]
+fn a_secondary_press_while_the_host_is_disabled_keeps_its_modifiers() {
+    let log = Log::default();
+    let disabled = Rc::new(Cell::new(false));
+    let mut rig = Rig::with(Probe::new("main", &log), &log, None, Setup { disabled: Rc::clone(&disabled), ..Setup::default() });
+    let at = rig.centre();
+    let menu = at + BY;
+    let secondary = |pressed, modifiers| Event::PointerButton { pos: menu, button: egui::PointerButton::Secondary, pressed, modifiers };
+    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(menu)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::ALT)]).frame(vec![secondary(false, Modifiers::NONE)]);
+    disabled.set(true);
+    rig.fixture.frame(vec![secondary(true, Modifiers::SHIFT)]);
+    disabled.set(false);
+    rig.fixture.frame(vec![secondary(false, Modifiers::NONE)]).idle(1);
+    let mods: Vec<Mods> = rig.contexts.borrow().iter().map(|request| request.mods).collect();
+    assert_eq!(mods, [Mods::ALT, Mods::SHIFT], "the second right-click asks with the Shift of its press");
 }
 
 #[trial]
