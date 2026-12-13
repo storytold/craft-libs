@@ -675,7 +675,7 @@ impl Lifts {
 }
 
 #[cfg(feature = "suite")]
-mod trials {
+pub(crate) mod trials {
     use super::{Lift, Lifts};
     use crate::testing::trial;
     use egui::{Event, Id, PointerButton, Pos2, Rect, ViewportId};

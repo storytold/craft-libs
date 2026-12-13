@@ -26,7 +26,7 @@ pub use crate::runtime::egui::screenshot::{ScreenshotError, ScreenshotFacts, Scr
 mod band;
 mod hit;
 mod host;
-mod lift;
+pub(crate) mod lift;
 mod native;
 mod placement;
 mod shell;
