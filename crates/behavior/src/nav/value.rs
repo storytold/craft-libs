@@ -256,7 +256,7 @@ impl WheelCarry {
                 let sum = part + turn;
                 let whole = (sum + WHOLE_NOTCH.copysign(sum)).trunc();
                 let left = sum - whole;
-                self.part[axis] = if whole != 0.0 && left.abs() < WHOLE_NOTCH { 0.0 } else { left };
+                self.part[axis] = if whole != 0.0 && (left.abs() < WHOLE_NOTCH || left * sum < 0.0) { 0.0 } else { left };
                 out.lines[axis] = whole;
                 if whole == 0.0 {
                     out.scroll = Vec2::ZERO;

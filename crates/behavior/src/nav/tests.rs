@@ -154,6 +154,8 @@ fn wheel_carry_adds_part_notches_into_whole_ones() {
     assert_eq!(step(end), ignored, "a gesture's end steps nothing");
     assert_eq!(step(notched(0.25, Mods::NONE)), ignored, "and the next gesture starts from no part");
     assert_eq!(step(notched(0.75, Mods::NONE)), one_up);
+    assert_eq!(step(notched(1.999, Mods::NONE)), StepResult::Set(52.0), "1.999 lines round up to two notches");
+    assert_eq!(step(notched(-0.998, Mods::NONE)), ignored, "the remainder from rounding does not add to a reverse turn");
     let mut nan = notched(0.5, Mods::NONE);
     nan.lines = Vec2::new(0.0, f32::NAN);
     assert_eq!(step(nan), ignored, "lines that are not a number step nothing");
