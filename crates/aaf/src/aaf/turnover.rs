@@ -153,7 +153,10 @@ impl Mix {
             let op = item.weak_key(pid::OPERATION);
             let inputs = item.objs(pid::INPUT_SEGMENTS);
             let dry = match inputs {
-                [one] if op == Some(&def::MONO_AUDIO_GAIN) || op == Some(&def::MONO_AUDIO_PAN) => one,
+                [one] if op == Some(&def::MONO_AUDIO_GAIN) || op == Some(&def::MONO_AUDIO_PAN) => match components(one) {
+                    [child] if one.class == cls::SEQUENCE && same_span(item, one) => child,
+                    _ => one,
+                },
                 [seq] if (op == Some(&def::MULTIBAND_EQ) || op == Some(&def::AUDIO_SUITE)) && seq.class == cls::SEQUENCE && same_span(item, seq) => {
                     let [one] = components(seq) else { return Err(bad("Unsupported audio insert sequence")) };
                     one
@@ -407,10 +410,6 @@ pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
                     mix.muted = true;
                     &[]
                 }
-                cls::SOURCE_CLIP if item.mob_id(pid::SOURCE_ID) == Some([0; 32]) => {
-                    out.warnings.push(format!("Read a SourceClip with no source in {name} as silence"));
-                    &[]
-                }
                 cls::SOURCE_CLIP => std::slice::from_ref(item),
                 cls::OPERATION_GROUP => {
                     let pair = item.objs(pid::INPUT_SEGMENTS);
@@ -438,6 +437,10 @@ pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
                 return Err(at(bad("Empty cut or inconsistent channel count")));
             }
             for (lane, clip) in lanes.iter_mut().zip(clips) {
+                if clip.mob_id(pid::SOURCE_ID) == Some([0; 32]) {
+                    out.warnings.push(format!("Read a SourceClip with no source in {name} as silence"));
+                    continue;
+                }
                 let (source, offset) = files.resolve(clip, er.units(original)?, &mut mix).map_err(&at)?;
                 let offset = offset.plus(er.units(head)?)?;
                 if clips.len() == 2 && files.sources[source].channels != Some(1) {

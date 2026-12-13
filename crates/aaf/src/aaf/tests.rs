@@ -1730,6 +1730,40 @@ fn turnover_cuts_at_asymmetric_dissolve_and_keeps_selected_silence() {
 }
 
 #[test]
+fn turnover_handles_single_clip_sequences_inside_gain_and_pan() {
+    for op in [def::MONO_AUDIO_GAIN, def::MONO_AUDIO_PAN] {
+        let mut root = turnover_root();
+        let track = turnover_track(&mut root);
+        let src = track.objs(pid::COMPONENTS)[0].clone();
+        let n = src.i64(pid::LENGTH).unwrap();
+        let seq = sound_component(cls::SEQUENCE, n).with(pid::COMPONENTS, Value::StrongVec(vec![src]));
+        objs_mut(track, pid::COMPONENTS)[0] = audio_group(op, n, vec![seq]);
+        let result = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+        assert_eq!(result.tracks[0].cuts.len(), 1);
+        assert!(result.warnings.iter().any(|s| s.contains("bypassed")));
+    }
+}
+
+#[test]
+fn turnover_preserves_silent_channel_positions() {
+    for silent in [0, 1] {
+        let mut root = turnover_root();
+        let track = turnover_track(&mut root);
+        let src = track.objs(pid::COMPONENTS)[0].clone();
+        let n = src.i64(pid::LENGTH).unwrap();
+        let mut pair = vec![src.clone(), src];
+        pair[silent].set(pid::SOURCE_ID, Value::Data(vec![0; 32]));
+        objs_mut(track, pid::COMPONENTS)[0] = audio_group(def::CHANNEL_COMBINER, n, pair);
+        let result = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+        assert_eq!(result.tracks.len(), 3);
+        assert!(result.tracks[silent].cuts.is_empty());
+        assert_eq!(result.tracks[1 - silent].cuts.len(), 1);
+        assert_eq!(result.tracks[0].duration, result.tracks[1].duration);
+        assert!(result.warnings.iter().any(|s| s.contains("no source")));
+    }
+}
+
+#[test]
 fn turnover_preserves_channel_order_and_refuses_ambiguous_inputs() {
     let mut root = turnover_root();
     let comp = turnover_mobs(&mut root).iter().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
