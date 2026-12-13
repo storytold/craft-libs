@@ -129,7 +129,9 @@ impl Component for PreviewSwatch<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        (self.paint)(&ui.content_painter(cx), cx.rect, self.draft);
+        let painter = ui.content_painter(cx);
+        let inside = painter.plot_frame(cx.rect);
+        (self.paint)(&painter, inside, self.draft);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
