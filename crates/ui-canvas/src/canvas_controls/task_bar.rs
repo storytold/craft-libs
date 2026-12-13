@@ -158,7 +158,7 @@ pub enum TaskBarKind {
     Fixed,
 }
 
-/// How the grip of a [`TaskBar`] looks. Either way the grip takes no press of its own: the bar's move band under it
+/// How the grip of a [`TaskBar`] looks. The grip takes no press of its own: the bar's move band under it
 /// moves the bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -166,6 +166,8 @@ pub enum TaskBarGrip {
     /// The `grip` icon.
     #[default]
     Icon,
+    /// Six short horizontal bars in one column, in the text colour.
+    Bars,
     /// One rounded upright bar, a value track's groove wide and the members' line less a row gap at each end tall, in
     /// the control edge's line colour; muted text under the pointer and while the bar moves (VectorCraft's).
     Bar,
@@ -443,6 +445,9 @@ impl<'a> TaskBar<'a> {
             .edge(edge);
             bar.show(ui, |ui, _| {
                 match (&grip, grip_look) {
+                    (Some(grip), TaskBarGrip::Bars) => {
+                        let _ = GripBars { common: Common::new() }.label(grip.clone()).show(ui);
+                    }
                     (Some(grip), TaskBarGrip::Bar) => {
                         let _ = GripBar { common: Common::new(), moving }.label(grip.clone()).show(ui);
                     }
@@ -583,6 +588,66 @@ fn settled(held: TaskBarPlace, shown: Rect, area: Rect, moved: Option<Rect>, pic
         }
     }
     next
+}
+
+/// The style of the opt-in short-bar grip.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct GripBarsStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    size: Vec2,
+    ink: Stateful<StyleColor>,
+}
+
+/// Original vector marks; the underlying task bar move band retains every press.
+#[derive(crate::contract::Component, crate::contract::Props)]
+#[component(unregistered)]
+struct GripBars {
+    #[common]
+    common: Common,
+}
+
+impl Component for GripBars {
+    const ROLE: Role = Role::IMAGE;
+    const PARTS: bool = false;
+    const INPUT: craft_behavior::Input = craft_behavior::Input::Display;
+    const SHOWS_LABEL: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = GripBarsStyle;
+    type Output = Response;
+
+    fn style(cx: &StyleCx<'_>, _: GripBarsStyleKey) -> GripBarsStyle {
+        let ink = cx.color(cx.tokens.color.text.normal);
+        let off = cx.color(cx.tokens.color.text.disabled);
+        GripBarsStyle {
+            metrics: Metrics::new(),
+            // Keep the icon's strip width; the six 2-point strokes at 4-point pitch span 22 points.
+            size: Vec2::new(cx.control().icon, cx.control().icon.max(22.0)),
+            ink: Stateful::new(ink).off(States::new(ink, ink, ink, off)),
+        }
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        cx.style.size
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::HOVER
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let ink = cx.resolve(&cx.style.ink);
+        for row in 0..6 {
+            let center = cx.rect.center() + Vec2::new(0.0, (row as f32 - 2.5) * 4.0);
+            let bar = Rect::from_center_size(center, Vec2::new(5.0, 2.0));
+            ui.draw().fill(&PaintShape::Rect(bar, UiTokens::corner(0.0)), ink);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
 }
 
 /// The style of the [`TaskBarGrip::Bar`] grip.
