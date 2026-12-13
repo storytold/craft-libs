@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use skrifa::raw::ps::cff::CffFontRef;
-use skrifa::raw::tables::cmap::{CmapSubtable, SubHeader};
-use skrifa::raw::types::Version16Dot16;
+use skrifa::raw::tables::cmap::{CmapSubtable, SequentialMapGroup, SubHeader};
+use skrifa::raw::types::{BigEndian, Version16Dot16};
 use skrifa::raw::{FontRead, TableProvider, tables::compute_checksum};
 use skrifa::{FontRef, Tag};
 
@@ -28,6 +28,7 @@ const SFNT_CHECKSUM: u32 = 0xb1b0_afba;
 
 /// Container identified by the binary signature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FontBinaryFormat {
     /// A standalone SFNT with TrueType outlines.
     TrueType,
@@ -39,8 +40,21 @@ pub enum FontBinaryFormat {
     Woff2,
 }
 
+impl FontBinaryFormat {
+    /// The conventional file extension for the detected format, without a dot.
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::TrueType => "ttf",
+            Self::OpenTypeCff => "otf",
+            Self::Woff => "woff",
+            Self::Woff2 => "woff2",
+        }
+    }
+}
+
 /// Result of checking the directory, required tables and checksums of one font.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FontPreflight {
     /// The original container format.
     pub format: FontBinaryFormat,
@@ -209,7 +223,7 @@ fn check_required_records(font: &FontRef<'_>, glyphs: u16) -> Result<(), FontPre
             continue;
         }
         let subtable = row.subtable(cmap.offset_data()).map_err(|_| TableData(CMAP))?;
-        check_cmap_subtable(subtable)?;
+        check_cmap_subtable(subtable, glyphs)?;
     }
     let name = font.name().map_err(|_| TableData(NAME))?;
     if name.version() > 1 || name.count() == 0 || name.name_record().len() != usize::from(name.count()) {
@@ -241,7 +255,7 @@ fn check_required_records(font: &FontRef<'_>, glyphs: u16) -> Result<(), FontPre
     Ok(())
 }
 
-fn check_cmap_subtable(subtable: CmapSubtable<'_>) -> Result<(), FontPreflightError> {
+fn check_cmap_subtable(subtable: CmapSubtable<'_>, glyphs: u16) -> Result<(), FontPreflightError> {
     use FontPreflightError::TableData;
 
     let length = match &subtable {
@@ -260,7 +274,7 @@ fn check_cmap_subtable(subtable: CmapSubtable<'_>) -> Result<(), FontPreflightEr
     // Encoding offsets are relative to cmap; arrays must fit the declared subtable.
     let bounded = CmapSubtable::read(data).map_err(|_| TableData(CMAP))?;
     let complete = match bounded {
-        CmapSubtable::Format0(table) => table.glyph_id_array().len() == 256,
+        CmapSubtable::Format0(table) => table.glyph_id_array().len() == 256 && table.glyph_id_array().iter().all(|&id| u16::from(id) < glyphs),
         CmapSubtable::Format2(table) => {
             let keys = table.sub_header_keys();
             if !length.is_multiple_of(2) || keys.iter().any(|key| !key.get().is_multiple_of(8)) {
@@ -277,6 +291,10 @@ fn check_cmap_subtable(subtable: CmapSubtable<'_>) -> Result<(), FontPreflightEr
                     let offset = usize::from(header.id_range_offset());
                     let first = start + index * 8 + 6 + offset;
                     if !offset.is_multiple_of(2) || first < glyph_start || first + count * 2 > length {
+                        return Err(TableData(CMAP));
+                    }
+                    let ids = data.read_array::<BigEndian<u16>>(first..first + count * 2).map_err(|_| TableData(CMAP))?;
+                    if ids.iter().any(|id| id.get() != 0 && id.get().wrapping_add_signed(header.id_delta()) >= glyphs) {
                         return Err(TableData(CMAP));
                     }
                 }
@@ -296,33 +314,53 @@ fn check_cmap_subtable(subtable: CmapSubtable<'_>) -> Result<(), FontPreflightEr
             {
                 return Err(TableData(CMAP));
             }
+            let starts = table.start_code();
+            let ends = table.end_code();
+            if starts[count - 1].get() != u16::MAX || ends[count - 1].get() != u16::MAX {
+                return Err(TableData(CMAP));
+            }
             let offsets_start = table.id_range_offsets_byte_range().start;
             let glyph_start = table.glyph_id_array_byte_range().start;
             for (index, offset) in table.id_range_offsets().iter().enumerate() {
+                let start = starts[index].get();
+                let end = ends[index].get();
+                if start > end || index.checked_sub(1).is_some_and(|previous| ends[previous].get() >= start) {
+                    return Err(TableData(CMAP));
+                }
                 let offset = usize::from(offset.get());
                 if offset != 0 {
-                    let start = table.start_code()[index].get();
-                    let end = table.end_code()[index].get();
-                    let count = usize::from(end.checked_sub(start).ok_or(TableData(CMAP))?) + 1;
+                    let count = usize::from(end - start) + 1;
                     let first = offsets_start + index * 2 + offset;
                     if !offset.is_multiple_of(2) || first < glyph_start || first + count * 2 > length {
                         return Err(TableData(CMAP));
                     }
                 }
             }
-            true
+            table.iter().all(|(_, glyph)| glyph.to_u32() < u32::from(glyphs))
         }
-        CmapSubtable::Format6(table) => table.glyph_id_array().len() == usize::from(table.entry_count()),
-        CmapSubtable::Format8(table) => usize::try_from(table.num_groups()).ok() == Some(table.groups().len()),
-        CmapSubtable::Format10(table) => usize::try_from(table.num_chars()).ok() == Some(table.glyph_id_array().len()),
-        CmapSubtable::Format12(table) => usize::try_from(table.num_groups()).ok() == Some(table.groups().len()),
-        CmapSubtable::Format13(table) => usize::try_from(table.num_groups()).ok() == Some(table.groups().len()),
+        CmapSubtable::Format6(table) => {
+            table.glyph_id_array().len() == usize::from(table.entry_count()) && table.glyph_id_array().iter().all(|id| id.get() < glyphs)
+        }
+        CmapSubtable::Format8(table) => {
+            usize::try_from(table.num_groups()).ok() == Some(table.groups().len()) && sequential_glyphs_fit(table.groups(), glyphs)
+        }
+        CmapSubtable::Format10(table) => {
+            usize::try_from(table.num_chars()).ok() == Some(table.glyph_id_array().len()) && table.glyph_id_array().iter().all(|id| id.get() < glyphs)
+        }
+        CmapSubtable::Format12(table) => {
+            usize::try_from(table.num_groups()).ok() == Some(table.groups().len()) && sequential_glyphs_fit(table.groups(), glyphs)
+        }
+        CmapSubtable::Format13(table) => {
+            usize::try_from(table.num_groups()).ok() == Some(table.groups().len())
+                && table.groups().iter().all(|group| group.start_char_code() <= group.end_char_code() && group.glyph_id() < u32::from(glyphs))
+        }
         CmapSubtable::Format14(table) => {
             if usize::try_from(table.num_var_selector_records()).ok() != Some(table.var_selector().len()) {
                 return Err(TableData(CMAP));
             }
             let index_end = table.var_selector_byte_range().end;
             let mut ranges = Vec::new();
+            let mut checked_mappings = BTreeSet::new();
             for record in table.var_selector() {
                 let default_start = record.default_uvs_offset().offset().to_u32() as usize;
                 let non_default_start = record.non_default_uvs_offset().offset().to_u32() as usize;
@@ -338,7 +376,9 @@ fn check_cmap_subtable(subtable: CmapSubtable<'_>) -> Result<(), FontPreflightEr
                 }
                 if let Some(uvs) = record.non_default_uvs(data) {
                     let uvs = uvs.map_err(|_| TableData(CMAP))?;
-                    if usize::try_from(uvs.num_uvs_mappings()).ok() != Some(uvs.uvs_mapping().len()) {
+                    if usize::try_from(uvs.num_uvs_mappings()).ok() != Some(uvs.uvs_mapping().len())
+                        || (checked_mappings.insert(non_default_start) && uvs.uvs_mapping().iter().any(|row| row.glyph_id() >= glyphs))
+                    {
                         return Err(TableData(CMAP));
                     }
                     ranges.push((non_default_start, non_default_start + uvs.uvs_mapping_byte_range().end));
@@ -354,6 +394,17 @@ fn check_cmap_subtable(subtable: CmapSubtable<'_>) -> Result<(), FontPreflightEr
         return Err(TableData(CMAP));
     }
     Ok(())
+}
+
+/// A sequential group maps consecutive codes to consecutive glyphs. Check only its upper glyph.
+fn sequential_glyphs_fit(groups: &[SequentialMapGroup], glyphs: u16) -> bool {
+    groups.iter().all(|group| {
+        group
+            .end_char_code()
+            .checked_sub(group.start_char_code())
+            .and_then(|span| group.start_glyph_id().checked_add(span))
+            .is_some_and(|last| last < u32::from(glyphs))
+    })
 }
 
 fn check_true_type_outlines(font: &FontRef<'_>, location_format: i16, glyphs: u16) -> Result<(), FontPreflightError> {
@@ -393,6 +444,11 @@ fn check_cff_outlines(font: &FontRef<'_>, glyphs: u16) -> Result<(), FontPreflig
     };
     let outlines = CffFontRef::new(data.as_bytes(), 0, None).map_err(|_| TableData(tag))?;
     if outlines.version() != version || outlines.num_glyphs() != u32::from(glyphs) {
+        return Err(TableData(tag));
+    }
+    let strings = outlines.charstrings();
+    // Index offsets are exposed zero-based. Reading every entry checks both of its endpoints.
+    if strings.get_offset(0) != Some(0) || (0..usize::from(glyphs)).any(|index| strings.get(index).is_none()) {
         return Err(TableData(tag));
     }
     Ok(())
@@ -569,6 +625,78 @@ mod tests {
         let mut shared = vec![0, 0, 0, 2, 0, 0, 0, 4, 0, 0, 0, 20, 0, 3, 0, 10, 0, 0, 0, 20];
         shared.extend_from_slice(&subtable);
         assert!(preflight_font(&with_table(&good, CMAP, &shared)?).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn character_maps_cannot_refer_to_a_glyph_past_the_font() -> Result<(), String> {
+        let good = standalone(Some(LOCATIONS))?;
+        let check = |subtable: &[u8]| with_table(&good, CMAP, &cmap_with_subtable(subtable, 12)).map(|font| preflight_font(&font));
+        let direct = |delta: i16| {
+            [4, 32, 0, 4, 4, 1, 0, 65, 0xffff, 0, 65, 0xffff, delta as u16, 1, 0, 0].into_iter().flat_map(u16::to_be_bytes).collect::<Vec<_>>()
+        };
+        let indirect = |delta: u16, glyph: u16| {
+            [4, 34, 0, 4, 4, 1, 0, 65, 0xffff, 0, 65, 0xffff, delta, 1, 4, 0, glyph].into_iter().flat_map(u16::to_be_bytes).collect::<Vec<_>>()
+        };
+        let grouped = |first_glyph: u32| {
+            let mut table = vec![0, 12, 0, 0];
+            table.extend([28, 0, 1, 0x10000, 0x10001, first_glyph].into_iter().flat_map(u32::to_be_bytes));
+            table
+        };
+        for subtable in [direct(-64), direct(-63), indirect(1, 1), indirect(3, 0), grouped(1)] {
+            assert_eq!(check(&subtable)?.map(|font| font.glyphs), Ok(3));
+        }
+        for (kind, subtable) in [("direct delta", direct(-62)), ("array delta", indirect(2, 1)), ("sequential group", grouped(2))] {
+            assert_eq!(check(&subtable)?, Err(FontPreflightError::TableData(CMAP)), "{kind}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn format_four_requires_ordered_segments() -> Result<(), String> {
+        let good = standalone(Some(LOCATIONS))?;
+        let check = |first, second| {
+            let words: [u16; 20] = [4, 40, 0, 6, 4, 1, 2, first, second, 0xffff, 0, first, second, 0xffff, 0xffc0, 0xffc0, 1, 0, 0, 0];
+            let subtable: Vec<u8> = words.into_iter().flat_map(u16::to_be_bytes).collect();
+            with_table(&good, CMAP, &cmap_with_subtable(&subtable, 12)).map(|font| preflight_font(&font))
+        };
+        assert_eq!(check(65, 66)?.map(|font| font.glyphs), Ok(3));
+        assert_eq!(check(66, 65)?, Err(FontPreflightError::TableData(CMAP)));
+        Ok(())
+    }
+
+    fn compact_font(tag: Tag, outlines: &[u8]) -> Result<Vec<u8>, String> {
+        let good = standalone(Some(LOCATIONS))?;
+        let font = FontRef::new(&good).map_err(|error| error.to_string())?;
+        let mut builder = FontBuilder::new();
+        for record in font.table_directory().table_records() {
+            let tag = record.tag();
+            if ![GLYF, LOCA, MAXP].contains(&tag) {
+                builder.add_raw(tag, font.table_data(tag).ok_or("missing table data")?.as_bytes().to_vec());
+            }
+        }
+        builder.add_raw(MAXP, vec![0, 0, 0x50, 0, 0, 3]);
+        builder.add_raw(tag, outlines.to_vec());
+        Ok(builder.build())
+    }
+
+    #[test]
+    fn compact_outlines_require_valid_charstring_ranges() -> Result<(), String> {
+        let cff = [1, 0, 4, 4, 0, 1, 1, 1, 2, b'A', 0, 1, 1, 1, 3, 160, 17, 0, 0, 0, 0, 0, 3, 1];
+        // CFF2 requires a Font DICT INDEX before the CharStrings being tested.
+        let cff2 = [2, 0, 5, 0, 5, 163, 17, 153, 12, 36, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 4, 139, 153, 18, 0, 0, 0, 3, 1];
+        for (tag, header) in [(Tag::new(b"CFF "), cff.as_slice()), (Tag::new(b"CFF2"), cff2.as_slice())] {
+            let check = |offsets: [u8; 4]| {
+                let mut outlines = header.to_vec();
+                outlines.extend(offsets);
+                outlines.extend([14, 14]);
+                compact_font(tag, &outlines).map(|font| preflight_font(&font))
+            };
+            assert_eq!(check([1, 2, 3, 3])?.map(|font| font.glyphs), Ok(3), "equal offsets leave a valid empty record in {tag}");
+            for offsets in [[1, 2, 1, 3], [1, 0, 2, 3], [2, 2, 3, 3], [1, 2, 3, 4]] {
+                assert_eq!(check(offsets)?, Err(FontPreflightError::TableData(tag)), "{tag} offsets {offsets:?}");
+            }
+        }
         Ok(())
     }
 
