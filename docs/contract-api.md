@@ -1190,12 +1190,15 @@ The `Grid` cursor: columns resolved from last pass's measurements, and the cell 
   - `pub fn new(flow: Flow, columns: &[ColumnWidth], gap: Vec2, last: &GridMeasure) -> Self`. A cursor over `columns` in `flow`'s rect, with `gap` between columns (x) and rows (y), placed by `last`.
   - `pub fn sized_by_content(flow: Flow, columns: &[ColumnWidth], gap: Vec2, last: &GridMeasure) -> Self`. A cursor for a measuring run under a body sized from its content: each `Fill` column of `columns` is placed as a `Content` column, taking the width its cells take, while the room of the cells after it stays what the fill column leaves them.
   - `pub fn unbounded(flow: Flow, columns: &[ColumnWidth], gap: Vec2) -> Self`. A cursor for the sweep that asks each column for its least: the cells of every `Content` and `Fill` column measure in no bound along x, so each column measures its widest cell.
+  - `pub fn with_cull_rows(mut self, heights: &[f32]) -> Self`. Use the ordinary row heights for visibility while measuring minimum widths.
   - `pub fn each_alone(mut self) -> Self`. The cursor with each `Content` column measuring in the room the other columns leave at their least, whatever the columns before it took: each column asks for what it would take alone, so `short` tells whether the columns fit beside each other.
   - `pub fn short(&self) -> bool`. Whether the columns, as this sweep measured them, do not fit beside each other: the columns that do not share the room left take more than the room, or a cell of a `Fill` column took more than its share.
   - `pub fn cell(&mut self, size: Vec2) -> Rect`. The cell of the next child, whose measured size is `size`.
   - `pub fn next_cell(&self, size: Vec2) -> Rect`. The cell `cell` gives the next child, whose measured size is `size`, without taking it: the cursor does not move.
   - `pub fn room(&self) -> Vec2`. The room the next child measures in: as wide as its column, or for a `Content` column as wide as the columns that do not fill leave, and as tall as the grid below its row's top.
   - `pub fn region(&self) -> Rect`. The rect the next child measures and is placed in: from its column's start edge and its row's top, as large as `room()`.
+  - `pub fn next_cull_offset(&self) -> f32`. How far below its provisional region the next cell is for scroll visibility.
+  - `pub fn intrinsic_width_cell(&self) -> Option<(usize, usize)>`. The next column and column count in either of a flexible Grid's width sweeps.
   - `pub fn fill_room(&self) -> Vec2`. The room the next child fills when it fills its width: its column's width, which for a `Content` column is the width its cells have measured, not the room the cell measures in.
   - `pub fn in_content_column(&self) -> bool`. Whether the next child goes in a `Content` column.
   - `pub fn column(&self) -> usize`. The column the next child goes in.
@@ -2722,6 +2725,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn viewport_with(fallback: Overlay, spec: WindowSpec) -> Mount`. An OS viewport that falls back to `fallback` and opens as `spec` says.
 - `craft_ui::contract::MoveBandCursor`: `pub enum MoveBandCursor { Hand, Arrow }`. The cursor over a header's move band ([`DragBand::Move`]).
 - `craft_ui::contract::Name`: re-export of `craft_ui::runtime::access::Name`.
+- `craft_ui::contract::NameBeside`: re-export of `craft_ui::runtime::drag::NameBeside`.
 - `craft_ui::contract::NoValue`: `pub struct NoValue`. The value type of a component with no value.
 - `craft_ui::contract::Notch`: `pub enum Notch { Lines(f32), ViewShare(f32) }`. The distance of one wheel notch.
   - `pub fn wheel(self, line: f32) -> craft_behavior::WheelNotch`. The wheel distance of the notch, with a text line `line` points high.
@@ -3096,7 +3100,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 
 ## `craft_ui::contract::ghost`
 
-The ghost layer's content (8.4, 8.5): the running drag's preview beside the pointer, the mark of the drop target that would take the payload (with the payload's name inside a region mark, for a drag that names it), and the painted pointer the cursor service settled on, which goes to the window as its cursor image instead where the window takes one.
+The ghost layer's content (8.4, 8.5): the running drag's preview beside the pointer, the mark of the drop target that would take the payload (with the payload's name on a chip in it or beside it, for a drag that names it), and the painted pointer the cursor service settled on, which goes to the window as its cursor image instead where the window takes one.
 
 - `craft_ui::contract::ghost::paint`: `pub fn paint(ctx: &Context)`. The end hook's painter of the ghost layer: pass it to `InstallSpec::frame_layers`.
 - `craft_ui::contract::ghost::readout`: `pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)])`. Paints rows of a label and a value beside the pointer at `at`, on the ghost layer, in `env`'s tokens, words and direction: the env of the region that asks, for this pass only.
@@ -3118,7 +3122,7 @@ Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the 
   - `pub const fn timeout(mut self, seconds: Option<f32>) -> Self`. Closes after `seconds`.
 - `craft_ui::contract::overlay::DragBounds`: `pub enum DragBounds { Inside, TitleVisible }`. How much of a floating layer stays inside the window: the whole layer (`Inside`, the default) or a strip of its title.
 - `craft_ui::contract::overlay::FloatPlace`: `pub struct FloatPlace { pub pos: Option<Pos2>, pub corner: Align2, pub top: Option<f32> }`. Where a floating layer sits.
-  - `pub const fn centred() -> Self`. Centred in the viewport.
+  - `pub const fn centred() -> Self`. Centered in the viewport as it opens.
   - `pub const fn top_centered(share: f32) -> Self`. Centered across the viewport, with its top `share` of the viewport's height down from the viewport's top, so a layer whose content grows or shrinks keeps its top edge where it is.
   - `pub const fn at(pos: Pos2) -> Self`. With its left-top at `pos`.
   - `pub const fn corner_at(pos: Pos2, corner: Align2) -> Self`. With its `corner` at `pos`.
@@ -4060,6 +4064,7 @@ The command board: the registry and typed sets, per-frame state, the queue, firi
   - `pub fn defs(&self) -> &[CommandDef]`. The catalog's rows in the order the app gave them, each with its scope (the app scope or a panel scope), kind and default bindings, as a shortcuts list reads them.
 - `craft_ui::runtime::commands::CommandGate`: `pub struct CommandGate`. The app's one gate over commands: a dialog is open, a workspace is not ready, a recorder has the keys or an operation is pending.
   - `pub fn new<P: MemoProps + Send + Sync + 'static>(props: P, allows: fn(&P, &CommandRef) -> bool) -> Self`. A gate that lets through the commands `allows` accepts under `props`.
+  - `pub fn with_decision<P: MemoProps + Send + Sync + 'static>(props: P, decide: fn(&P, &CommandRef) -> GateDecision) -> Self`. A gate that can distinguish modal input blocking from commands that should also appear disabled.
 - `craft_ui::runtime::commands::CommandInput`: `pub struct CommandInput`. App-scope command state for this frame, set from app state before the pass.
   - `pub fn new() -> Self`. No state, no overrides and no gate.
   - `pub fn states(mut self, states: &Tracked<CommandStates>) -> Self`. The app-scope command states the app holds.
@@ -4106,8 +4111,9 @@ The command board: the registry and typed sets, per-frame state, the queue, firi
 - `craft_ui::runtime::commands::Fired`: `pub struct Fired { pub command: CommandRef, pub target: Option<Id>, pub source: FireSource, pub phase: FirePhase, pub cycle: bool, pub alt_variant: bool, pub time: f64, pub mods: craft_keymap::Mods, pub place: Option<usize>, pub pasted: Option<ClipContent>, pub paste_at: Option<egui::Pos2> }`. A command a surface or a key fired, as the instance or the app takes it.
   - `pub fn new(command: CommandRef, source: FireSource, phase: FirePhase, time: f64) -> Fired`. `command` fired from `source` in `phase` at the input time `time`, for the app scope (no target), without a group cycle, the Alt variant or paste content.
   - `pub fn mods(self, mods: craft_keymap::Mods) -> Fired`. The command with `mods` as the modifiers its firing input carried.
+- `craft_ui::runtime::commands::GateDecision`: `pub enum GateDecision { Allow, Block, Modal }`. What the app's gate allows a command to do.
 - `craft_ui::runtime::commands::ResolvedCommand`: `pub struct ResolvedCommand { pub label: Arc<str>, pub catalog_label: Option<Arc<str>>, pub icon: Option<Cow<'static, str>>, pub chord: Option<Chord>, pub chord_text: Option<Arc<str>>, pub enabled: bool, pub checked: Option<bool>, pub marked: bool, pub hint: Option<Arc<str>>, pub hint_alone: bool, pub kind: CommandKind, pub edit: bool, pub instance: Option<Id> }`. A command as a surface shows and fires it.
-  - `pub fn shows_enabled(&self, backdrop: crate::style::ModalBackdrop) -> bool`. Whether a control bound to the command shows enabled under the app's `backdrop`: its enabled state, or, under [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear), a command the modal rule alone refuses for a control in the window behind the modal layer, which stays as it is.
+  - `pub fn shows_enabled(&self, backdrop: crate::style::ModalBackdrop) -> bool`. Whether a control bound to the command shows enabled under the app's `backdrop`: its enabled state, or, under [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear), the state before the modal rule or a modal gate refuses it.
 - `craft_ui::runtime::commands::Shown`: `pub struct Shown { pub rect: egui::Rect, pub viewport: ViewportId, pub label: crate::runtime::env::Label, pub holder: bool }`. Where a command was shown, from [`shown`].
 - `craft_ui::runtime::commands::bindings`: `pub fn bindings(ctx: &Context, command: &CommandRef) -> Vec<Binding>`. The keys `command` has in the runtime's keymap: its defaults under the user's overrides (`CommandInput`), on the window's platform, double presses included.
 - `craft_ui::runtime::commands::chord`: `pub fn chord(ctx: &Context, command: &CommandRef) -> Option<Chord>`. The chord a surface shows for `command`: its first single-press binding in the runtime's keymap that runs it where the binding applies, so a binding another command wins (a nearer scope, else catalog order) is never shown.
@@ -4196,6 +4202,7 @@ The drag session (8.4): one per context.
   - `type Drop`. What a drop on this target carries to the component's caller.
   - `fn accept(&self, payload: &P, at: Pos2, op: DropOperation) -> Option<Self::Drop>`. `None` rejects. `at` is the pointer in the component's egui layer space, so a target picks its sub-area (a port, a split side) from it; `op` is the operation the held modifiers pick, which a target may refuse.
   - `fn mark(&self, drop: &Self::Drop) -> DropMark`. Where `drop` would land, a value the ghost layer paints.
+  - `fn name_beside(&self, _drop: &Self::Drop) -> Option<NameBeside>`. Where the name of a [`DragPreview::Named`] payload shows for `drop`, when it must stay off what the target shows at its mark (a strip of icons). `None`, the default, shows it inside a region mark.
   - `fn mark_node(&self, _drop: &Self::Drop) -> Option<(Arc<str>, Label)>`. The script key and the name of the mark of `drop` as an access node: a target registered with [`zone_target`] reports the mark it shows as a read-only node keyed so at the mark's rect, so automation reads where the drop would land in the access tree. `None`, the default, reports no node.
   - `fn under_modal(&self) -> bool`. Whether the target takes OS file drops (`OsFiles`) while a modal layer above it holds input, as an app whose alerts let files through (VectorCraft placed files dropped under its alert).
   - `fn copy_keys(&self) -> CopyKeys`. The held key that makes a drop on this target a copy: the `op` that [`accept`] gets, and the pointer over the target, follow it.
@@ -4203,6 +4210,8 @@ The drag session (8.4): one per context.
 - `craft_ui::runtime::drag::DropZone`: `pub struct DropZone`. Where a drop target lies: a rect on an egui layer, in that layer's space.
   - `pub const fn new(layer: crate::runtime::egui::areas::Layer, rect: Rect) -> Self`. The zone `rect` on `layer` (the `layer_id` of the `Ui` that draws the area), in that layer's space.
   - `pub const fn rect(&self) -> Rect`. The zone's rect, in its layer's space.
+- `craft_ui::runtime::drag::NameBeside`: `pub struct NameBeside { pub clear: Rect }`. Where a target shows the name of a [`DragPreview::Named`] payload instead of inside its mark: on a chip beside an area that shows something of its own, such as a strip of icons.
+  - `pub const fn new(clear: Rect) -> Self`. The name beside `clear`, without an icon.
 - `craft_ui::runtime::drag::OsFile`: `pub struct OsFile { pub name: String, pub path: Option<PathBuf>, pub mime: String, pub bytes: Option<Arc<[u8]>>, pub handle: Option<craft_host::FileHandle> }`. A file the OS drags over the window or drops on it.
 - `craft_ui::runtime::drag::OsFiles`: `pub struct OsFiles { pub files: Vec<OsFile> }`. The payload of a drag that comes from the OS: files held over the window, then the files dropped.
 - `craft_ui::runtime::drag::WindowDropTarget`: `pub trait WindowDropTarget<P>`. What a component registers with `Pointer::window_drop_target`: a target over the whole window, optionally waiting for a pointer position before it accepts.
@@ -4712,12 +4721,13 @@ The focus service: stops, scopes and roving groups registered per pass, the focu
 The frame plugin: the per-pass and per-frame steps, with the inputs the app sets and the outputs it drains.
 
 - `craft_ui::runtime::frame::ChromeToggle`: `pub enum ChromeToggle { Panels, PanelsKeepTools, ShowPanels, Reveal(Option<super::env::RevealEdge>) }`. Which panels a window's chrome toggle hides (spec 1.8): the `window.toggle_panels` and `window.toggle_panels_keep_tools` commands.
-- `craft_ui::runtime::frame::FrameInput`: `pub struct FrameInput { pub root: RootEnv, pub commands: CommandInput, pub host: Option<Arc<Host>>, pub latched: Mods, pub app_modal: Option<ViewportId>, pub window_input: WindowInput }`. What the app sets before each frame.
+- `craft_ui::runtime::frame::FrameInput`: `pub struct FrameInput { pub root: RootEnv, pub commands: CommandInput, pub host: Option<Arc<Host>>, pub latched: Mods, pub app_modal: Option<ViewportId>, pub external_modal: bool, pub window_input: WindowInput }`. What the app sets before each frame.
   - `pub fn new(root: RootEnv) -> Self`. A frame with `root` and no host.
   - `pub fn window_input(mut self, window_input: WindowInput) -> Self`. Sets whether the window system's input reaches the hosted windows.
   - `pub fn commands(mut self, commands: CommandInput) -> Self`. Sets the command input.
   - `pub fn latched(mut self, mods: Mods) -> Self`. Sets the modifiers latched beyond the window's input.
   - `pub fn app_modal(mut self, viewport: Option<ViewportId>) -> Self`. Sets the window in which the app's own egui code shows a modal ([`FrameInput::app_modal`]).
+  - `pub fn external_modal(mut self, open: bool) -> Self`. Reports whether a native dialog outside the app is holding input this frame.
   - `pub fn host(mut self, host: Arc<Host>) -> Self`. Sets the host: the same `Arc<Host>` every frame, a new one to switch (see [`FrameInput::host`]).
 - `craft_ui::runtime::frame::FrameOutput`: `pub struct FrameOutput { pub fired: Vec<Fired>, pub delivered: Vec<Fired>, pub dimmed: Vec<Fired>, pub declined: Vec<Fired>, pub announcements: Vec<String>, pub chrome_toggles: Vec<(ViewportId, ChromeToggle)>, pub removed_gestures: Vec<GestureId>, pub outer_edits: Vec<OuterEdit>, pub refused: bool, pub ended_previews: Vec<egui::Id>, pub opened: Vec<crate::runtime::open::OpenRequest>, pub open_failures: Vec<(crate::runtime::open::OpenRequest, String)> }`. What the runtime accumulated since the last `take_output`, across passes and discarded passes.
 - `craft_ui::runtime::frame::OuterEdit`: `pub enum OuterEdit { Begin { id: GestureId, label: Arc<str>, doc_key: Option<DocKey> }, Commit { id: GestureId }, Cancel { id: GestureId } }`. A step of the outer gesture of a container whose `ContainerProps::outer_edit` is on: one undo step over the edits of its body's fields, from open to close.
@@ -6108,7 +6118,10 @@ The window host's fixtures: install inputs that open no OS windows, and the scri
 
 - `craft_ui::testing::windows::applied_actions`: `pub fn applied_actions(ctx: &egui::Context) -> Vec<(egui::ViewportId, crate::runtime::windows::WindowAction)>`. The window actions the platform applies out of reach of egui's commands (`SetOpacity`) since the last call.
 - `craft_ui::testing::windows::begin_window_drag`: `pub fn begin_window_drag(ctx: &egui::Context, source: egui::Id)`. Starts the drag of the window container `source` (what the title row of a dock window does), with the pointer released by the caller's events as in a real drag.
+- `craft_ui::testing::windows::first_route_while_hidden`: `pub fn first_route_while_hidden(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<bool>`. Whether the first hit-test routing attempt happened before the viewport revealed, if routing was attempted.
+- `craft_ui::testing::windows::has_lift_state`: `pub fn has_lift_state(ctx: &egui::Context, owner: egui::ViewportId) -> bool`. Whether any lifted-layer state belongs to `owner`.
 - `craft_ui::testing::windows::install_spec`: `pub fn install_spec() -> InstallSpec`. An install spec for the running build's shell and a system with no OS services, with the stories' command sets.
+- `craft_ui::testing::windows::is_lifted`: `pub fn is_lifted(ctx: &egui::Context, viewport: egui::ViewportId) -> bool`. Whether `viewport` was opened to show a lifted layer of its opener.
 - `craft_ui::testing::windows::moved_by_app`: `pub fn moved_by_app(ctx: &egui::Context, viewport: egui::ViewportId) -> bool`. Whether the app runs the move of `viewport`'s window from its move band (`Overlay::moved_by_app`), as the window host knows it in the running pass.
 - `craft_ui::testing::windows::set_os`: `pub fn set_os(ctx: &egui::Context, os: craft_host::target::Os)`. Makes the shell of `ctx` run on `os`, for a test of the OS matrix: the key table, the chords shown, the chrome, the capabilities of a native build and egui's own OS all follow it.
 - `craft_ui::testing::windows::show_drop_mark`: `pub fn show_drop_mark(ctx: &egui::Context, over: Option<egui::Rect>)`. Shows (or removes) the mark of a drop target in another window over the running drag.

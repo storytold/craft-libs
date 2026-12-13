@@ -248,6 +248,69 @@ fn children_that_open_before_their_parent_keep_their_order_and_close_with_it() {
     assert_eq!(host.take::<Probe<1>>(), Some(DialogResult::Cancel));
 }
 
+/// A modal dialog titled `title` under the id `key`. It closes on Escape. Once `finish` is set, it closes with Cancel
+/// in the next second pass of a frame.
+struct Modal<const N: usize> {
+    key: &'static str,
+    title: &'static str,
+    finish: bool,
+}
+
+impl<const N: usize> Modal<N> {
+    fn new(key: &'static str, title: &'static str) -> Self {
+        Self { key, title, finish: false }
+    }
+}
+
+impl<const N: usize> StackDialog for Modal<N> {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id(self.key)
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let shown = Dialog::new(self.title).buttons([FooterButton::new("Cancel", DialogRole::Cancel)]).show(ui, |_, _| {});
+        if self.finish && ui.ctx().current_pass_index() > 0 {
+            self.finish = false;
+            return Some(DialogResult::Cancel);
+        }
+        shown.output.closed.map(|_| DialogResult::Cancel)
+    }
+}
+
+/// A parent that finishes in a frame's last pass takes the first dialog of a shared id with it, and the next dialog of
+/// that id moves above a modal opened before it. The dialogs of that pass stack in the stack's new order, so an Escape
+/// in the next frame reaches the dialog on top of the stack.
+#[trial]
+fn a_dialog_moved_up_the_stack_in_a_pass_takes_the_next_escape() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let rerun = Rc::new(Cell::new(false));
+    let (shown, again) = (Rc::clone(&host), Rc::clone(&rerun));
+    let mut fixture = Fixture::new(move |ui| {
+        shown.borrow_mut().run(ui);
+        if again.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the parent finishes in the second pass");
+        }
+    });
+    let parent = host.borrow_mut().open(Modal::<1>::new("parent", "Parent"));
+    let id = host.borrow_mut().open_child(Modal::<2>::new("shared", "Child"), parent);
+    let modal = host.borrow_mut().open(Modal::<3>::new("modal", "Between"));
+    host.borrow_mut().open(Modal::<4>::new("shared", "Moved up"));
+    fixture.idle(6);
+    assert!(host.borrow().stack().is_top(modal));
+    host.borrow_mut().get_mut::<Modal<1>>().expect("the parent is open").finish = true;
+    rerun.set(true);
+    fixture.frame(Vec::new());
+    rerun.set(false);
+    assert_eq!(fixture.passes(), 2, "the parent finishes in the frame's last pass");
+    assert!(!host.borrow().is_open::<Modal<1>>() && !host.borrow().is_open::<Modal<2>>(), "the parent and its child close");
+    assert_eq!(host.borrow().stack().ids().collect::<Vec<_>>(), [modal, id]);
+    fixture.key(egui::Key::Escape, Modifiers::NONE);
+    assert!(host.borrow().is_open::<Modal<3>>(), "the modal under the moved dialog stays open");
+    assert_eq!(host.borrow_mut().take::<Modal<4>>(), Some(DialogResult::Cancel), "the dialog on top of the stack takes the Escape");
+}
+
 /// A dialog holding requests for its app, which never finishes by itself.
 struct Emitter {
     actions: Vec<serde_json::Value>,
@@ -2530,6 +2593,89 @@ fn a_hosts_key_env_reaches_the_dialogs_of_that_key() {
     let variants: Vec<craft_theme::Variant> =
         fixture.styles_of(std::any::type_name::<craft_ui::buttons::Button<'static>>()).iter().map(|style| style.variant).collect();
     assert!(variants.contains(&craft_theme::Variant::PRIMARY), "the keyed dialog's Save is accented: {variants:?}");
+}
+
+/// An accepted opening that reads its environment during hidden confirmation, returning no answer until ready.
+struct ConfirmEnv<const N: usize> {
+    look: Option<&'static str>,
+    ready: Arc<AtomicBool>,
+}
+
+impl<const N: usize> StackDialog for ConfirmEnv<N> {
+    type Result = craft_ui::sections::DialogFooterLook;
+
+    fn id(&self) -> DialogId {
+        dialog_id("confirm-env")
+    }
+
+    fn look_key(&self) -> Option<&str> {
+        self.look
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        panic!("the earlier opening hides this dialog");
+    }
+
+    fn held_state(&self) -> Option<craft_ui::dialog::HeldOk> {
+        Some(craft_ui::dialog::HeldOk::Accepted)
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
+    }
+
+    fn confirm_in(&mut self, ui: &Ui) -> Option<Self::Result> {
+        self.ready.load(Ordering::Relaxed).then(|| craft_ui::runtime::env::Env::of(ui).get::<Self::Result>())
+    }
+}
+
+/// Hidden confirmation uses the look key, even when the dialog has no command key. Missing keys inherit the caller.
+#[trial]
+fn hidden_confirmation_inherits_its_key_env() {
+    use craft_ui::sections::DialogFooterLook;
+
+    for (look, expected) in [(Some("keyed"), DialogFooterLook::End), (Some("other"), DialogFooterLook::Start), (None, DialogFooterLook::Start)] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = running(&host);
+        fixture.root_value(DialogFooterLook::Start);
+        host.borrow_mut().key_env("keyed", |values| {
+            values.set(DialogFooterLook::End);
+        });
+        host.borrow_mut().open(Probe::<1>::new("confirm-env"));
+        host.borrow_mut().open(ConfirmEnv::<1> { look, ready: Arc::new(AtomicBool::new(true)) });
+        fixture.idle(1);
+        assert_eq!(host.borrow_mut().take::<ConfirmEnv<1>>(), Some(DialogResult::Ok(expected)), "look key: {look:?}");
+        assert!(host.borrow().is_open::<Probe<1>>(), "the earlier opening stays open");
+    }
+}
+
+/// A confirmation without an answer keeps its opening, allows other openings to finish, and retries in its own env.
+#[trial]
+fn hidden_confirmation_keeps_its_key_env_when_retried() {
+    use craft_ui::sections::DialogFooterLook;
+
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    fixture.root_value(DialogFooterLook::Start);
+    host.borrow_mut().key_env("keyed", |values| {
+        values.set(DialogFooterLook::End);
+    });
+    host.borrow_mut().open(Probe::<1>::new("confirm-env"));
+    let ready = Arc::new(AtomicBool::new(false));
+    host.borrow_mut().open(ConfirmEnv::<1> { look: Some("keyed"), ready: ready.clone() });
+    host.borrow_mut().open(ConfirmEnv::<2> { look: None, ready: Arc::new(AtomicBool::new(true)) });
+    fixture.idle(1);
+    assert_eq!(
+        host.borrow_mut().take::<ConfirmEnv<2>>(),
+        Some(DialogResult::Ok(DialogFooterLook::Start)),
+        "the keyed values do not reach another opening"
+    );
+    assert!(host.borrow().is_open::<ConfirmEnv<1>>(), "the unanswered opening stays open");
+    assert_eq!(host.borrow_mut().take::<ConfirmEnv<1>>(), None, "no answer was stored for the unfinished opening");
+    ready.store(true, Ordering::Relaxed);
+    fixture.idle(1);
+    assert_eq!(host.borrow_mut().take::<ConfirmEnv<1>>(), Some(DialogResult::Ok(DialogFooterLook::End)), "the retry uses the same keyed values");
+    assert!(!host.borrow().is_open::<ConfirmEnv<1>>());
 }
 
 /// The Data Recovery question answers no command: the control channel lists it with no key, as before apps could set

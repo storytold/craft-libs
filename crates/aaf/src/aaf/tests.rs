@@ -1264,6 +1264,38 @@ fn legacy_material_label_is_normalized_only_for_the_legacy_creation_method() {
     assert_eq!(read::package_umid(aaf), canonical);
 }
 
+/// Whole stereo and the left channel both use file slot 1. Only the latter selects physical track 1.
+#[test]
+fn linked_stereo_is_distinct_from_a_channel_of_the_same_file() {
+    let rate = FrameRate::FPS_25;
+    for channels in [[None, Some(0), Some(1)], [Some(0), Some(1), None]] {
+        let mut doc = Document::default();
+        let mut tracks = Vec::new();
+        for (i, channel) in channels.into_iter().enumerate() {
+            let mut wav = source("dialogue", "dialogue.wav", CKind::Sound, rate, 16, None);
+            wav.channel = channel;
+            let mut t = track(CKind::Sound, "Audio", i as u32 + 1, vec![clip(rate, i, 1, 3, "take")]);
+            if channel.is_some() {
+                wav.channels = 1;
+                t.channels = 1;
+            }
+            doc.sources.push(wav);
+            tracks.push(t);
+        }
+        doc.compositions.push(composition("Cut", rate, tracks));
+        let bytes = written(&doc, false);
+        let cut = turnover::read(&bytes, None).unwrap();
+        assert_eq!(cut.tracks.len(), 3);
+        for (track, channel) in cut.tracks.iter().zip(channels) {
+            let file = &cut.sources[track.cuts[0].source];
+            assert_eq!(file.physical_track, channel.map(|ch| ch + 1));
+            assert_eq!(file.reference.source_slot, channel.unwrap_or(0) + 1);
+            assert_eq!(file.channels, Some(2));
+        }
+        assert_eq!(cut.sources.len(), 3);
+    }
+}
+
 fn audio_turnover() -> Vec<u8> {
     audio_turnover_with(|i, name| vec![clip(FrameRate::FPS_24, i, 0, 1, name)], None)
 }
