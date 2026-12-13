@@ -1,0 +1,11 @@
+[package]
+name = "craft-structure"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Grouping and z-order as ordered structure commands for the Craft suite"
+
+[lints]
+workspace = true
