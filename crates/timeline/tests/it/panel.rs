@@ -2383,3 +2383,20 @@ fn a_locked_clip_is_picked_only_where_the_app_lets_locked_clips_be_picked() {
         assert_eq!(panel.committed_move(), None, "pickable {pickable}: the locked clip does not move");
     }
 }
+
+/// A wheel turn every frame is a new zoom every frame: the view keeps zooming under it, and does not wait for the wheel
+/// to stop.
+#[trial]
+fn a_zoom_follows_a_wheel_that_keeps_turning() {
+    let mut panel = panel();
+    let shown = |panel: &Panel| panel.sequence.borrow().axis.expect("the panel ran its body").view.points_per_second;
+    let rest = shown(&panel);
+    for _ in 0..20 {
+        panel.sequence.borrow_mut().view.points_per_second *= 1.05;
+        panel.fixture.advance(1.0 / 60.0).frame(Vec::new());
+    }
+    let asked = panel.sequence.borrow().view.points_per_second;
+    assert!(shown(&panel) > (rest * asked).sqrt(), "more than half way after a third of a second: {rest} to {asked}, now {}", shown(&panel));
+    panel.fixture.advance(2.0).settle();
+    assert!((shown(&panel) - asked).abs() / asked < 1e-3, "it arrives: {asked}, now {}", shown(&panel));
+}
