@@ -13,10 +13,12 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{FreeLibrary, HMODULE, HWND};
+use windows::Win32::Foundation::{FreeLibrary, HGLOBAL, HMODULE, HWND};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::Win32::System::Memory::GlobalSize;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WINDOW_EX_STYLE, WS_POPUP,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, TranslateMessage, WINDOW_EX_STYLE, WM_QUIT,
+    WS_POPUP,
 };
 use windows::core::{s, w};
 
@@ -63,11 +65,13 @@ pub(super) const TWRC_FAILURE: u16 = 1;
 pub(super) const TWRC_CHECKSTATUS: u16 = 2;
 pub(super) const TWRC_CANCEL: u16 = 3;
 const TWRC_DSEVENT: u16 = 4;
+const TWRC_NOTDSEVENT: u16 = 5;
 const TWRC_XFERDONE: u16 = 6;
 const TWRC_ENDOFLIST: u16 = 7;
 pub(super) const TWRC_BUSY: u16 = 10;
 pub(super) const TWRC_SCANNERLOCKED: u16 = 11;
 const TWON_ONEVALUE: u16 = 5;
+const TWON_DONTCARE16: u16 = 0xFFFF;
 const TWLG_USA: u16 = 13;
 const TWCY_USA: u16 = 1;
 
@@ -113,6 +117,14 @@ struct Capability {
     cap: u16,
     con_type: u16,
     container: *mut c_void,
+}
+
+impl Capability {
+    /// A request for `cap`'s values. MSG_GET and MSG_GETCURRENT take TWON_DONTCARE16 as the container type, and the
+    /// Source fills in the one it returns (TWAIN 2.4 chapter 7, DAT_CAPABILITY).
+    fn query(cap: u16) -> Self {
+        Self { cap, con_type: TWON_DONTCARE16, container: null_mut() }
+    }
 }
 
 /// TW_EVENT. `event` points to a Windows MSG.
@@ -292,24 +304,67 @@ impl Window {
                 .map_err(|e| format!("Windows could not create the window a TWAIN scan needs: {e}"))?;
         Ok(Self(hwnd))
     }
+}
 
-    /// Take the next waiting message for this thread's windows, if there is one.
-    #[allow(unsafe_code)]
-    fn next(&self) -> Option<MSG> {
-        let mut message = MSG::default();
-        // SAFETY: `message` is a valid, writable MSG; no window filter or message range is passed.
-        unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool().then_some(message)
+/// Take the next waiting message for this thread's windows, if there is one.
+#[allow(unsafe_code)]
+fn next_message() -> Option<MSG> {
+    let mut message = MSG::default();
+    // SAFETY: `message` is a valid, writable MSG; no window filter or message range is passed.
+    unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool().then_some(message)
+}
+
+/// Hand a message the Source did not claim to its window, as an ordinary message loop does.
+#[allow(unsafe_code)]
+fn dispatch(message: &MSG) {
+    // SAFETY: `message` is a MSG PeekMessageW filled for this thread and has not been altered.
+    unsafe {
+        let _ = TranslateMessage(message);
+        DispatchMessageW(message);
     }
+}
 
-    /// Hand a message the Source did not claim to its window, as an ordinary message loop does.
-    #[allow(unsafe_code)]
-    fn dispatch(&self, message: &MSG) {
-        // SAFETY: `message` is a MSG PeekMessageW filled for this thread and has not been altered.
-        unsafe {
-            let _ = TranslateMessage(message);
-            DispatchMessageW(message);
+/// What the Source's answer to one message (MSG_PROCESSEVENT) says: the notice it left in TWMessage, such as
+/// MSG_XFERREADY, which it may leave whether or not the message was its own (TWRC_DSEVENT or TWRC_NOTDSEVENT), and
+/// whether it took the message, which then is not dispatched.
+fn event_answer(rc: u16, notice: u16) -> (Option<u16>, bool) {
+    let notice = (matches!(rc, TWRC_DSEVENT | TWRC_NOTDSEVENT) && notice != 0).then_some(notice);
+    (notice, rc == TWRC_DSEVENT)
+}
+
+/// The most messages one pass of [`pump`] handles before the wait checks its notice, cancel and deadline again: a
+/// window that queues a message for each one handled would otherwise keep the pass going for ever.
+const PUMP_BATCH: usize = 64;
+
+/// How a pass of [`pump`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pumped {
+    /// No message was left waiting.
+    Empty,
+    /// A batch was handled and more may be waiting.
+    More,
+    /// The application asked to quit, with this exit code.
+    Quit(i32),
+}
+
+/// Hand up to [`PUMP_BATCH`] of this thread's waiting messages to `source`, which says whether the Source took each
+/// one, and dispatch the rest. A quit request (WM_QUIT) is the application's, not the Source's: it ends the pass, is
+/// posted again so the thread's own loop still sees it, and its exit code is returned.
+#[allow(unsafe_code)]
+fn pump(mut source: impl FnMut(&mut MSG) -> bool) -> Pumped {
+    for _ in 0..PUMP_BATCH {
+        let Some(mut message) = next_message() else { return Pumped::Empty };
+        if message.message == WM_QUIT {
+            let code = message.wParam.0 as i32;
+            // SAFETY: posting a quit request takes only its exit code and affects only this thread's queue.
+            unsafe { PostQuitMessage(code) };
+            return Pumped::Quit(code);
+        }
+        if !source(&mut message) {
+            dispatch(&message);
         }
     }
+    Pumped::More
 }
 
 impl Drop for Window {
@@ -330,23 +385,26 @@ struct Memory {
 }
 
 impl Memory {
-    /// Copy `len` bytes out of a locked block after `prefix` bytes have been read to learn the length.
+    /// Copy a reply out of a Source's block: `prefix` bytes first, to learn the reply's length from them, then the
+    /// whole reply. Both reads stay inside the block's own size, so a reply shorter than its header claims, or a block
+    /// whose size Windows cannot give, is refused. The block is freed either way.
     #[allow(unsafe_code)]
     fn read(&self, handle: *mut c_void, prefix: usize, length: impl FnOnce(&[u8]) -> Option<usize>) -> Option<Vec<u8>> {
         if handle.is_null() {
             return None;
         }
+        // SAFETY: on Windows a TWAIN memory handle is a global-memory handle (the DSM allocates with GlobalAlloc), and
+        // `handle` is a live one; GlobalSize only reads its size, and answers 0 for one it does not know.
+        let extent = unsafe { GlobalSize(HGLOBAL(handle)) };
         // SAFETY: `handle` is a live block the DSM allocated for this Source's reply.
         let base = unsafe { (self.lock)(handle) }.cast::<u8>().cast_const();
-        let bytes = (!base.is_null())
+        let bytes = (!base.is_null() && prefix <= extent)
             .then(|| {
-                // SAFETY: every reply this reads begins with at least `prefix` bytes (the fixed part of its
-                // structure, which the specification requires the Source to write).
+                // SAFETY: the block is locked and at least `prefix` bytes long, as checked above.
                 let head = unsafe { std::slice::from_raw_parts(base, prefix) };
                 let len = length(head)?;
-                // SAFETY: `len` is the structure's size computed from its own header and capped by the caller. A
-                // Source that allocates less than its header claims is already corrupting this process.
-                Some(unsafe { std::slice::from_raw_parts(base, len) }.to_vec())
+                // SAFETY: the block is locked and at least `len` bytes long, as checked here.
+                (len <= extent).then(|| unsafe { std::slice::from_raw_parts(base, len) }.to_vec())
             })
             .flatten();
         // SAFETY: the block was locked above and is unlocked once, then freed once: the application frees replies.
@@ -524,7 +582,7 @@ impl Session {
 
     /// A capability's values (MSG_GET) or current value (`current`).
     pub(super) fn get(&mut self, cap: u16, current: bool) -> Result<Container, ScanError> {
-        let mut capability = Capability { cap, con_type: 0, container: null_mut() };
+        let mut capability = Capability::query(cap);
         let msg = if current { MSG_GETCURRENT } else { MSG_GET };
         let rc = self.entry(true, DG_CONTROL, DAT_CAPABILITY, msg, (&raw mut capability).cast());
         let (con_type, handle) = (capability.con_type, capability.container);
@@ -594,16 +652,18 @@ impl Session {
     /// Pump this thread's messages through the Source until it says a page is ready or asks to close.
     pub(super) fn wait(&mut self, deadline: Instant, cancelled: &dyn Fn() -> bool) -> Notice {
         loop {
-            while let Some(mut message) = self.window.next() {
-                let mut event = Event { event: (&raw mut message).cast(), message: 0 };
-                if self.entry(true, DG_CONTROL, DAT_EVENT, MSG_PROCESSEVENT, (&raw mut event).cast()) == TWRC_DSEVENT {
-                    let notice = event.message;
-                    if notice != 0 {
-                        NOTICE.store(notice, Ordering::Release);
-                    }
-                } else {
-                    self.window.dispatch(&message);
+            let pumped = pump(|message| {
+                let mut event = Event { event: (message as *mut MSG).cast(), message: 0 };
+                let rc = self.entry(true, DG_CONTROL, DAT_EVENT, MSG_PROCESSEVENT, (&raw mut event).cast());
+                let (notice, taken) = event_answer(rc, event.message);
+                if let Some(notice) = notice {
+                    NOTICE.store(notice, Ordering::Release);
                 }
+                taken
+            });
+            if matches!(pumped, Pumped::Quit(_)) {
+                // The application is closing: stop waiting. The quit request is posted again for its own loop.
+                return Notice::Cancelled;
             }
             match NOTICE.swap(0, Ordering::AcqRel) {
                 MSG_XFERREADY => {
@@ -619,7 +679,10 @@ impl Session {
             if Instant::now() >= deadline {
                 return Notice::TimedOut;
             }
-            std::thread::sleep(Duration::from_millis(15));
+            // Messages still waiting are handled at once; an empty queue is checked again shortly.
+            if pumped == Pumped::Empty {
+                std::thread::sleep(Duration::from_millis(15));
+            }
         }
     }
 
@@ -663,28 +726,38 @@ impl Session {
     }
 
     /// Discard every waiting page (back to state 5).
-    pub(super) fn discard(&mut self) {
+    pub(super) fn discard(&mut self) -> Result<(), ScanError> {
         let mut pending = PendingXfers { count: 0, eoj: 0 };
-        let _ = self.entry(true, DG_CONTROL, DAT_PENDINGXFERS, MSG_RESET, (&raw mut pending).cast());
+        let rc = self.entry(true, DG_CONTROL, DAT_PENDINGXFERS, MSG_RESET, (&raw mut pending).cast());
+        // Only a Source that took the reset has no transfers left; otherwise they stay pending, to be tried again.
+        if rc != TWRC_SUCCESS {
+            return Err(self.failure(rc, true));
+        }
         self.pending = false;
+        Ok(())
     }
 
-    /// Disable the Source (back to state 4).
-    pub(super) fn disable(&mut self) {
+    /// Disable the Source (back to state 4). A Source that refuses stays enabled, so closing the session tries again.
+    pub(super) fn disable(&mut self) -> Result<(), ScanError> {
         if self.pending {
-            self.discard();
+            self.discard()?;
         }
         if self.enabled {
             let mut ui = UserInterface { show_ui: 0, modal_ui: 0, parent: self.window.0.0 };
-            let _ = self.entry(true, DG_CONTROL, DAT_USERINTERFACE, MSG_DISABLEDS, (&raw mut ui).cast());
+            let rc = self.entry(true, DG_CONTROL, DAT_USERINTERFACE, MSG_DISABLEDS, (&raw mut ui).cast());
+            if rc != TWRC_SUCCESS {
+                return Err(self.failure(rc, true));
+            }
             self.enabled = false;
         }
+        Ok(())
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.disable();
+        // A Source that refused to disable during the scan gets one more try before it closes.
+        let _ = self.disable();
         if let Some(mut source) = self.source {
             let _ = self.entry(false, DG_CONTROL, DAT_IDENTITY, MSG_CLOSEDS, (&raw mut source).cast());
             self.source = None;
@@ -695,5 +768,125 @@ impl Drop for Session {
         }
         NOTICE.store(0, Ordering::Release);
         // `window` then `_library` drop after this, in declaration order.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::{GlobalFree, LPARAM, WPARAM};
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_USER};
+
+    // The DSM's memory functions on Windows, as the TWAIN 2 manager provides them: global memory.
+    #[allow(unsafe_code)]
+    unsafe extern "system" fn allocate(size: u32) -> *mut c_void {
+        // SAFETY: allocation takes only a size.
+        unsafe { GlobalAlloc(GMEM_MOVEABLE, size as usize) }.map_or(null_mut(), |h| h.0)
+    }
+    #[allow(unsafe_code)]
+    unsafe extern "system" fn free(handle: *mut c_void) {
+        // SAFETY: the caller frees each block it allocated once.
+        let _ = unsafe { GlobalFree(Some(HGLOBAL(handle))) };
+    }
+    #[allow(unsafe_code)]
+    unsafe extern "system" fn lock(handle: *mut c_void) -> *mut c_void {
+        // SAFETY: the caller passes a live block.
+        unsafe { GlobalLock(HGLOBAL(handle)) }
+    }
+    #[allow(unsafe_code)]
+    unsafe extern "system" fn unlock(handle: *mut c_void) {
+        // SAFETY: the caller unlocks a block it locked.
+        let _ = unsafe { GlobalUnlock(HGLOBAL(handle)) };
+    }
+
+    /// A block holding `bytes`, handed over as a Source hands over a reply: `read` frees it.
+    fn reply(memory: &Memory, bytes: &[u8]) -> *mut c_void {
+        let block = memory.write(bytes).expect("a block");
+        let handle = block.handle;
+        std::mem::forget(block);
+        handle
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_quit_request_ends_the_wait_and_stays_for_the_applications_own_loop() {
+        // A thread of its own, so its message queue holds only what this test posts.
+        std::thread::spawn(|| {
+            // SAFETY: posting a quit request takes only its exit code and affects only this thread's queue.
+            unsafe { PostQuitMessage(7) };
+            let mut offered = 0;
+            assert_eq!(
+                pump(|_| {
+                    offered += 1;
+                    false
+                }),
+                Pumped::Quit(7)
+            );
+            assert_eq!(offered, 0, "the quit request is the application's, not the Source's");
+            let again = next_message().expect("the quit request is posted again");
+            assert_eq!((again.message, again.wParam.0), (WM_QUIT, 7));
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_queue_that_never_empties_still_returns_to_the_wait_between_batches() {
+        // A thread of its own, so its message queue holds only what this test posts.
+        std::thread::spawn(|| {
+            // SAFETY: a thread message (no window) is posted to this thread's own queue.
+            let post = || unsafe { PostMessageW(None, WM_USER, WPARAM(0), LPARAM(0)) }.expect("a thread message");
+            post();
+            // As a window can: each message handled queues another. The source stops after 10,000, so a pass that
+            // waits for an empty queue still ends, and fails below instead of hanging.
+            let mut offered = 0;
+            let pumped = pump(|_| {
+                offered += 1;
+                if offered < 10_000 {
+                    post();
+                }
+                true
+            });
+            assert_eq!(pumped, Pumped::More, "a pass ends with messages still waiting");
+            assert!(offered < 10_000, "one pass handled {offered} messages without checking the wait");
+            while next_message().is_some() {}
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_ready_notice_counts_whether_or_not_the_source_took_the_message() {
+        // The Source took the message and says a page is ready.
+        assert_eq!(event_answer(TWRC_DSEVENT, MSG_XFERREADY), (Some(MSG_XFERREADY), true));
+        // The message was not the Source's, but it still says a page is ready: the notice must not be lost, and the
+        // message goes on to its window.
+        assert_eq!(event_answer(TWRC_NOTDSEVENT, MSG_XFERREADY), (Some(MSG_XFERREADY), false));
+        // No notice, and an error answer carries none.
+        assert_eq!(event_answer(TWRC_NOTDSEVENT, 0), (None, false));
+        assert_eq!(event_answer(TWRC_FAILURE, MSG_XFERREADY), (None, false));
+    }
+
+    #[test]
+    fn a_capability_query_leaves_the_container_type_to_the_source() {
+        let query = Capability::query(0x0101);
+        let (cap, con_type, container) = (query.cap, query.con_type, query.container);
+        assert_eq!(cap, 0x0101);
+        assert_eq!(con_type, TWON_DONTCARE16, "a Source that checks its input refuses a zero container type");
+        assert!(container.is_null(), "the Source allocates the reply");
+    }
+
+    #[test]
+    fn a_reply_is_read_only_within_its_own_block() {
+        let memory = Memory { allocate, free, lock, unlock };
+        let bytes: Vec<u8> = (0..48).collect();
+        let whole = memory.read(reply(&memory, &bytes), 40, |_| Some(48));
+        assert_eq!(whole.as_deref(), Some(&bytes[..]), "a complete reply is read");
+        // A header that claims more than the Source allocated: reading it would run past the block.
+        assert_eq!(memory.read(reply(&memory, &bytes), 40, |_| Some(200)), None);
+        // A block too small for the fixed part of the reply.
+        assert_eq!(memory.read(reply(&memory, &bytes[..20]), 40, |_| Some(20)), None);
     }
 }

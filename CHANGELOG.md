@@ -648,8 +648,16 @@ Breaking (migrate as shown):
   DNS Client, one per network adapter. It no longer starts PowerShell, so a PowerShell policy no longer stops it.
 - Feeder scans through a TWAIN driver ask it to straighten the pages, and SANE feeder scans turn on the driver's
   own deskew option when it lists one; glass scans turn it off. Every scan result has `deskew`
-  (`Deskew::NotAsked`, `Accepted` or `Unavailable`), so an app can say when a feeder's pages are as fed.
-  `Settings::with_straightening(false)` (field `straighten`, on by default) turns it off for a feeder scan too.
+  (`Deskew::NotAsked`, `Accepted`, `Unavailable` or `StillOn`), so an app can say when a feeder's pages are as fed.
+  `Settings::with_straightening(false)` (field `straighten`, on by default) turns it off for a feeder scan too;
+  a TWAIN or SANE driver that keeps it on anyway reports `Deskew::StillOn`.
+- An automatic eSCL scan whose feeder is emptied after the status read, so the scanner refuses the feeder job,
+  scans the glass under the same job lease.
+- A setting a driver accepts but changes is refused: a TWAIN or SANE resolution that reads back different, a SANE
+  scan size the driver rounds below the paper. A TWAIN driver that shows its own window names the pages by the
+  source and straightening it reports once a page is ready; one that will not say its source is refused before
+  any page.
+- An eSCL job whose release after a complete transfer is not confirmed says so in `warning`.
 
 ## v0.1.0 — 2026-10-12
 

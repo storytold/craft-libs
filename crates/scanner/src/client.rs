@@ -274,8 +274,15 @@ impl Scanner {
         progress: &impl Fn(ScanEvent),
         image_count: Option<&(dyn Fn(u32) + Sync)>,
     ) -> Result<Acquisition, ScanError> {
+        // An automatic scan takes the feeder or the glass by what the tray holds, so its settings must make a ticket for
+        // both before the status is read: otherwise the same settings would work with paper loaded and fail without.
+        if let Some(feeder) = settings.source.feeder_part() {
+            caps.ticket(settings.with_source(feeder))?;
+            caps.ticket(settings.with_source(Source::Glass))?;
+        }
+        let automatic = settings.source.feeder_part().is_some();
         // Before the lease: reading the status starts no job, so it cannot make the scanner rest.
-        let (settings, unsure) = if settings.source.feeder_part().is_some() { self.automatic_source(settings)? } else { (settings, None) };
+        let (mut settings, unsure) = if automatic { self.automatic_source(settings)? } else { (settings, None) };
         let ticket = caps.ticket(settings)?;
         if cancelled() {
             return Err(ScanError::cancelled());
@@ -287,33 +294,49 @@ impl Scanner {
             device: None,
             agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver),
         };
-        let feeder = settings.source != Source::Glass;
-        let job = std::thread::scope(|scope| {
-            let (finished, stop) = mpsc::channel::<()>();
-            let interrupt = transfer.agent.clone();
-            scope.spawn(move || {
-                while stop.recv_timeout(Duration::from_millis(50)) == Err(RecvTimeoutError::Timeout) {
-                    if cancelled() {
-                        interrupt.shutdown();
-                        break;
+        let create = |ticket: &str, feeder: bool| {
+            std::thread::scope(|scope| {
+                let (finished, stop) = mpsc::channel::<()>();
+                let interrupt = transfer.agent.clone();
+                scope.spawn(move || {
+                    while stop.recv_timeout(Duration::from_millis(50)) == Err(RecvTimeoutError::Timeout) {
+                        if cancelled() {
+                            interrupt.shutdown();
+                            break;
+                        }
                     }
-                }
-            });
-            let result = transfer.create_job(&ticket, feeder);
-            drop(finished);
-            result
-        });
+                });
+                let result = transfer.create_job(ticket, feeder);
+                drop(finished);
+                result
+            })
+        };
+        let mut job = create(&ticket, settings.source != Source::Glass);
+        // The feeder was emptied after the status read: the scanner refused the feeder job and its status says the
+        // feeder is empty (an unconfirmed request, a cancel or a jam is another error). An automatic scan then takes
+        // the glass, as if the tray had read empty, still under this lease.
+        if automatic && settings.source != Source::Glass && !cancelled() && job.as_ref().is_err_and(|e| e.kind() == ErrorKind::FeederEmpty) {
+            settings = settings.with_source(Source::Glass);
+            job = create(&caps.ticket(settings)?, false);
+        }
+        let feeder = settings.source != Source::Glass;
         let job = match job {
             Ok(job) => job,
-            Err(_) if cancelled() => return Err("Scan cancelled before job creation could be confirmed. Check the scanner before retrying.".into()),
+            Err(_) if cancelled() => {
+                return Err(ScanError::new(
+                    ErrorKind::Cancelled,
+                    "Scan cancelled before job creation could be confirmed. Check the scanner before retrying.",
+                ));
+            }
             Err(error) => return Err(error),
         };
         if cancelled() {
-            return Err(if self.release(&job.endpoint) {
-                "Scan cancelled.".into()
+            let message = if self.release(&job.endpoint) {
+                "Scan cancelled."
             } else {
-                "Scan cancelled. Could not confirm the job was released. Check the scanner before retrying.".into()
-            });
+                "Scan cancelled. Could not confirm the job was released. Check the scanner before retrying."
+            };
+            return Err(ScanError::new(ErrorKind::Cancelled, message));
         }
         progress(ScanEvent::Scanning);
         let mut output = Acquisition { deskew: Deskew::unavailable_for(feeder), source: settings.source, ..Acquisition::default() };
@@ -384,12 +407,15 @@ impl Scanner {
             }
         });
         let result = if cancelled() { Err(ScanError::cancelled()) } else { result };
-        if result.is_ok() {
-            // A finished job is deleted too: some scanners refuse new jobs until the last one is cleared, and a
-            // job that is already gone answers 404, which counts as released.
-            release();
+        // A finished job is deleted too: some scanners refuse new jobs until the last one is cleared, and a job that
+        // is already gone answers 404, which counts as released. A release the scanner did not confirm keeps the
+        // pages but says so, and the scanner rests as after a failed job.
+        let released = result.is_err() || release();
+        lease.finished(result.is_ok() && released);
+        if !released {
+            let note = "Could not confirm the scanner released the finished job. Check the scanner before starting another job.";
+            output.warning = Some(output.warning.map_or_else(|| note.to_owned(), |w| format!("{w} {note}")));
         }
-        lease.finished(result.is_ok());
         if let Err(message) = result {
             let detail = if cleanup.unwrap_or_else(release) {
                 message
@@ -655,7 +681,8 @@ impl Scanner {
                             // preparing the next page is not asked again every few hundred milliseconds.
                             .unwrap_or_else(|| guard::backoff(retries, Duration::from_millis(350), Duration::from_secs(5)));
                         retries = retries.saturating_add(1);
-                        let ready = now + delay.min(end.saturating_duration_since(now));
+                        // The wait ends at the window's edge at the latest, so the final status read keeps its time.
+                        let ready = now + delay.min(edge(end).saturating_duration_since(now));
                         while Instant::now() < ready {
                             if cancelled() {
                                 return Err(ScanError::cancelled());
@@ -946,11 +973,8 @@ mod transfer_tests {
             let worker_listener = listener.try_clone().unwrap();
             let (stop, stopped) = mpsc::channel();
             let worker = std::thread::spawn(move || {
-                for (path, response) in [
-                    ("NextDocument", "HTTP/1.1 503 Busy\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
-                    ("ScannerStatus", "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<ScannerStatus/>"),
-                ] {
-                    let mut stream = accept_request(&worker_listener, path);
+                let status = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<ScannerStatus/>";
+                let answer = |mut stream: std::net::TcpStream, path: &str, response: &str| {
                     let mut lines = BufReader::new(&stream).lines();
                     assert!(lines.next().unwrap().unwrap().contains(path));
                     for line in lines {
@@ -959,10 +983,30 @@ mod transfer_tests {
                         }
                     }
                     stream.write_all(response.as_bytes()).unwrap();
+                };
+                for (path, response) in [
+                    ("NextDocument", "HTTP/1.1 503 Busy\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                    ("ScannerStatus", status),
+                ] {
+                    answer(accept_request(&worker_listener, path), path, response);
                 }
                 if cancel {
                     stop.send(()).unwrap();
+                    return;
                 }
+                // Without a cancel, the 60-second wait must end inside the window, which then makes its final status
+                // read. If that read does not come, the client is still waiting out Retry-After: cancel it, so the
+                // test fails at once on its message instead of after the full minute.
+                worker_listener.set_nonblocking(true).unwrap();
+                for _ in 0..1000 {
+                    if let Ok((stream, _)) = worker_listener.accept() {
+                        stream.set_nonblocking(false).unwrap();
+                        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                        return answer(stream, "ScannerStatus", status);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                stop.send(()).unwrap();
             });
             let mut output = Acquisition::default();
             let result = scanner.receive_with_limits(
@@ -979,6 +1023,48 @@ mod transfer_tests {
             listener.set_nonblocking(true).unwrap();
             assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         }
+    }
+
+    #[test]
+    fn a_long_retry_after_still_leaves_the_final_status_read_its_time() {
+        // A two-page PDF arrives, then the feeder asks to be retried in a minute while the job is still processing.
+        // The scanner confirms the job only in the window's final status read, which needs the time kept for it.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_pdf_inspector(|doc| Ok((doc, 2)));
+        let job = scanner.job_location("one").unwrap();
+        let worker_listener = listener.try_clone().unwrap();
+        let worker = std::thread::spawn(move || {
+            let processing = "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
+            let completed = "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState><ImagesCompleted>2</ImagesCompleted></JobInfo></ScannerStatus>";
+            for (path, response) in [
+                ("NextDocument", "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A".to_owned()),
+                ("NextDocument", "HTTP/1.1 503 Busy\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()),
+                ("ScannerStatus", format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{processing}", processing.len())),
+                ("ScannerStatus", format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{completed}", completed.len())),
+            ] {
+                let mut stream = accept_request(&worker_listener, path);
+                let mut lines = BufReader::new(&stream).lines();
+                assert!(lines.next().unwrap().unwrap().contains(path));
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let mut output = Acquisition::default();
+        let result = scanner.receive_with_limits(
+            &job,
+            true,
+            &mut output,
+            &|| false,
+            &|_| {},
+            TransferLimits { inter_document: Duration::ZERO, retry: Duration::from_millis(650), ..Default::default() },
+        );
+        worker.join().unwrap();
+        assert_eq!(output.documents, [b"%PDF-A"]);
+        result.expect("the final status read confirms both pages");
     }
 
     #[test]

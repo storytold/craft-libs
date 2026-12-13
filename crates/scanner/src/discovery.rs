@@ -245,15 +245,33 @@ impl Catalog {
         self.services.values().any(|s| s.withdrawing.contains(&true)) || self.hosts.values().flat_map(|ips| ips.values()).any(|a| a.withdrawing)
     }
 
+    /// The links each known address was seen on: one seen on two links (overlapping private networks) names neither.
+    fn ip_links(&self) -> BTreeMap<IpAddr, BTreeSet<u32>> {
+        let mut ip_links = BTreeMap::<IpAddr, BTreeSet<u32>>::new();
+        for ((link, _), ips) in &self.hosts {
+            for ip in ips.keys() {
+                ip_links.entry(*ip).or_default().insert(*link);
+            }
+        }
+        ip_links
+    }
+
+    /// The addresses of `host` on `link` that `devices` offers: usable, and seen on that link alone.
+    fn offered_ips<'a>(&'a self, ip_links: &'a BTreeMap<IpAddr, BTreeSet<u32>>, link: u32, host: &str) -> impl Iterator<Item = &'a IpAddr> {
+        self.hosts.get(&(link, host.to_owned())).into_iter().flat_map(|ips| ips.keys()).filter(|ip| ip_links[*ip].len() == 1 && usable(ip))
+    }
+
     fn missing(&self) -> Vec<(String, u16)> {
+        let ip_links = self.ip_links();
         let mut needed = BTreeSet::new();
         for ((link, name), svc) in &self.services {
             if svc.instance.is_empty() {
                 continue;
             }
             if let Some((host, _)) = &svc.target {
-                // An address `devices` cannot use (a link-local IPv6 one) does not count: ask for both families.
-                if !self.hosts.get(&(*link, host.clone())).is_some_and(|ips| ips.keys().any(usable)) {
+                // An address `devices` does not offer (a link-local IPv6 one, or one two links share) does not
+                // count: ask for both families.
+                if self.offered_ips(&ip_links, *link, host).next().is_none() {
                     needed.insert((host.clone(), A));
                     needed.insert((host.clone(), AAAA));
                 }
@@ -264,7 +282,7 @@ impl Catalog {
                 needed.insert((name.clone(), TXT));
             }
         }
-        needed.into_iter().take(64).collect()
+        needed.into_iter().collect()
     }
 
     fn devices(&self) -> Vec<Device> {
@@ -274,12 +292,9 @@ impl Catalog {
             print_hint: Vec<Vec<String>>,
             has_scanner: bool,
         }
-        let mut ip_links = BTreeMap::<IpAddr, BTreeSet<u32>>::new();
+        let ip_links = self.ip_links();
         let mut host_links = BTreeMap::<String, BTreeSet<u32>>::new();
-        for ((link, host), ips) in &self.hosts {
-            for ip in ips.keys() {
-                ip_links.entry(*ip).or_default().insert(*link);
-            }
+        for (link, host) in self.hosts.keys() {
             host_links.entry(host.clone()).or_default().insert(*link);
         }
         for ((link, _), service) in &self.services {
@@ -322,13 +337,11 @@ impl Catalog {
                 if secure && hostname_usable {
                     names.push(host.clone());
                 }
-                if let Some(ips) = self.hosts.get(&(*link, host.clone())) {
-                    for ip in ips.keys().filter(|ip| ip_links[*ip].len() == 1 && usable(ip)) {
-                        names.push(match ip {
-                            IpAddr::V4(v) => v.to_string(),
-                            IpAddr::V6(v) => format!("[{v}]"),
-                        });
-                    }
+                for ip in self.offered_ips(&ip_links, *link, host) {
+                    names.push(match ip {
+                        IpAddr::V4(v) => v.to_string(),
+                        IpAddr::V6(v) => format!("[{v}]"),
+                    });
                 }
                 if !secure && hostname_usable {
                     names.push(host.clone());
@@ -515,6 +528,23 @@ pub fn browse(cancelled: impl Fn() -> bool, changed: impl FnMut(Vec<Device>)) ->
     browse_with(&cancelled, changed, |packets, receive| transport::exchange(packets, &cancelled, receive)).map_err(crate::ScanError::from)
 }
 
+/// The most follow-up questions one browse round sends.
+const ROUND_QUESTIONS: usize = 64;
+
+/// The follow-up questions for the next round, out of those still `needed`: all of them when they fit in a round;
+/// otherwise those never sent come before retries, so hosts that never answer cannot take every slot round after
+/// round. `asked` collects what has been sent.
+fn next_round(needed: Vec<(String, u16)>, asked: &mut BTreeSet<(String, u16)>) -> Vec<(String, u16)> {
+    let round: Vec<_> = if needed.len() <= ROUND_QUESTIONS {
+        needed
+    } else {
+        let (fresh, again): (Vec<_>, Vec<_>) = needed.into_iter().partition(|q| !asked.contains(q));
+        fresh.into_iter().chain(again).take(ROUND_QUESTIONS).collect()
+    };
+    asked.extend(round.iter().cloned());
+    round
+}
+
 fn browse_with(
     cancelled: &impl Fn() -> bool,
     mut changed: impl FnMut(Vec<Device>),
@@ -523,6 +553,7 @@ fn browse_with(
     let mut catalog = Catalog::default();
     let mut last = Vec::new();
     let mut questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect::<Vec<_>>();
+    let mut asked = BTreeSet::new();
     let mut result = Ok(());
     for _ in 0..4 {
         if cancelled() {
@@ -554,7 +585,7 @@ fn browse_with(
         }
         // Records can lapse while no packet arrives: expire them before deciding what is still missing.
         catalog.expire(Instant::now());
-        questions = catalog.missing();
+        questions = next_round(catalog.missing(), &mut asked);
     }
     if !cancelled() {
         catalog.finish_browse(Instant::now(), result.is_ok());

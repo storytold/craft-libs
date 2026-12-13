@@ -1,6 +1,6 @@
-use super::process::{chunk, command, launch_error, nonblocking};
+use super::process::{Driver, chunk, command, launch_error, nonblocking};
 use crate::{Deskew, ErrorKind, ScanError, ScanEvent, Source, guard};
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Signal, kill_process_group};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
@@ -154,6 +154,16 @@ fn read_page(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, ScanError> {
     Ok(Some(data))
 }
 
+/// Why a scan stopped when a page that arrived could not be read. The page shows the feeder was not empty before
+/// it, so its own failure, such as the data limit, replaces a feeder-empty status, and an automatic scan does not
+/// turn to the glass. Any other earlier reason stays.
+fn page_failure(stopped: Option<ErrorKind>, page: ErrorKind) -> ErrorKind {
+    match stopped {
+        None | Some(ErrorKind::FeederEmpty) => page,
+        Some(kind) => kind,
+    }
+}
+
 /// What a scanimage exit status says stopped the scan. scanimage exits with the SANE status that ended it; the
 /// codes are those of the SANE standard's status type (section 4.2.7).
 fn stopped_by(status: i32) -> Option<ErrorKind> {
@@ -198,7 +208,7 @@ impl SaneJob {
     fn run(self, mut cmd: std::process::Command, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
         let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir().map_err(|e| e.to_string())?;
         let limit = if self.feeder { PAGE_LIMIT } else { 1 };
-        let mut child = cmd
+        let child = cmd
             .process_group(0)
             .current_dir(folder.path())
             .args(&self.args)
@@ -208,9 +218,11 @@ impl SaneJob {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(launch_error)?;
+        // From here on, any early end of `run`, a callback's panic included, stops and reaps the driver.
+        let mut driver = Driver::new(child);
+        let group = driver.group;
         report(ScanEvent::Scanning);
-        let group = Pid::from_child(&child);
-        let mut pipe = child.stderr.take().ok_or("Could not read scan progress.")?;
+        let mut pipe = driver.child.stderr.take().ok_or("Could not read scan progress.")?;
         let mut warning = None;
         // Why the scan stopped, for the error when no page arrived.
         let mut kind = None;
@@ -231,7 +243,7 @@ impl SaneJob {
                 count_published(folder.path(), &mut counted, limit, &report);
                 let now = Instant::now();
                 if exited.is_none()
-                    && let Some(status) = child.try_wait()?
+                    && let Some(status) = driver.child.try_wait()?
                 {
                     exited = Some((status, now));
                     continue; // Drain again after observing exit, including a final short write.
@@ -287,7 +299,7 @@ impl SaneJob {
             }
             Err(error) => {
                 let _ = kill_process_group(group, Signal::KILL);
-                let _ = child.wait();
+                let _ = driver.child.wait();
                 if kind.is_none() && error.kind() == io::ErrorKind::Interrupted {
                     kind = Some(ErrorKind::Cancelled);
                 }
@@ -307,7 +319,7 @@ impl SaneJob {
                 }
                 Ok(None) if page > log.completed => break,
                 Err(e) => {
-                    kind.get_or_insert(e.kind());
+                    kind = Some(page_failure(kind, e.kind()));
                     result.warn(e.to_string());
                     break;
                 }
@@ -356,6 +368,61 @@ mod tests {
     }
 
     #[test]
+    fn a_page_over_the_limit_is_the_reason_even_when_the_feeder_then_ran_out() {
+        // The driver delivered a page and then said the feeder was empty: the page's own failure is the scan's.
+        assert_eq!(page_failure(Some(ErrorKind::FeederEmpty), ErrorKind::Limit), ErrorKind::Limit);
+        assert_eq!(page_failure(None, ErrorKind::Limit), ErrorKind::Limit);
+        // A jam or a cancellation that stopped the driver stays the reason.
+        assert_eq!(page_failure(Some(ErrorKind::PaperJam), ErrorKind::Limit), ErrorKind::PaperJam);
+        assert_eq!(page_failure(Some(ErrorKind::Cancelled), ErrorKind::Other), ErrorKind::Cancelled);
+        // So an automatic scan keeps the feeder's error instead of scanning the glass.
+        let mut glass = false;
+        let result: Result<(), ScanError> = crate::capabilities::feeder_then_glass(Source::Auto, |chosen| {
+            glass |= chosen == Source::Glass;
+            Err(ScanError::new(page_failure(Some(ErrorKind::FeederEmpty), ErrorKind::Limit), "The scan reached the data limit."))
+        });
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::Limit);
+        assert!(!glass, "a page over the limit is not a reason to scan the glass");
+    }
+
+    #[test]
+    fn a_panicking_progress_callback_leaves_no_driver_running() {
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            device: format!("sane-test-{}", line!()),
+        };
+        let marks = tempfile::tempdir().unwrap();
+        let pid_file = marks.path().join("driver.pid");
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.env("DRIVER_PID", &pid_file).args(["-c", "echo $$ > \"$DRIVER_PID.part\" && mv \"$DRIVER_PID.part\" \"$DRIVER_PID\"; exec sleep 60"]);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            job.acquire_with(
+                once(cmd),
+                || false,
+                |_| {
+                    // Wait for the driver to say it runs (a handshake, capped), then fail as a host's callback might.
+                    for _ in 0..500 {
+                        if pid_file.exists() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    panic!("the host's progress callback failed");
+                },
+            )
+        }));
+        assert!(unwound.is_err(), "the callback's panic reaches the caller");
+        let pid = fs::read_to_string(&pid_file).expect("the driver started").trim().to_owned();
+        // A process that was killed but not reaped still has its /proc entry.
+        assert!(!Path::new("/proc").join(&pid).exists(), "driver {pid} is still running or was not reaped");
+    }
+
+    #[test]
     fn a_device_whose_job_failed_is_not_sent_another_at_once() {
         let device = format!("sane-test-{}", line!());
         let failing =
@@ -365,11 +432,18 @@ mod tests {
         let first = failing.acquire_with(once(cmd), || false, |_| {});
         assert!(first.as_ref().map_or(true, |scan| scan.warning.is_some()), "the first job must not end cleanly");
         let marker = tempfile::tempdir().unwrap();
+        let marking = |path: &Path| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            // The path goes in as data, not shell source, so any temporary folder name works.
+            cmd.env("STARTED", path).args(["-c", "touch \"$STARTED\""]);
+            cmd
+        };
+        // The marker's absence below means something only if the command leaves it when it runs.
+        let control = marker.path().join("control");
+        assert!(marking(&control).status().unwrap().success() && control.exists(), "the marker command does not work here");
         let started = marker.path().join("started");
         let second = SaneJob { args: vec![], glass: None, feeder: false, source: Source::Glass, deskew: Deskew::NotAsked, dpi: 300, device };
-        let mut cmd = std::process::Command::new("/bin/sh");
-        cmd.arg("-c").arg(format!("touch '{}'", started.display()));
-        let refused = second.acquire_with(once(cmd), || false, |_| {}).err().expect("the second job is refused");
+        let refused = second.acquire_with(once(marking(&started)), || false, |_| {}).err().expect("the second job is refused");
         assert_eq!(refused.kind(), ErrorKind::Resting, "{refused}");
         assert!(!started.exists(), "the second job reached the driver");
     }
@@ -406,12 +480,12 @@ mod tests {
         ] {
             let marker = tempfile::tempdir().unwrap();
             let log = marker.path().join("runs");
+            // The log's path goes in as data (`RUN_LOG`), not shell source, so any temporary folder name works.
             let script = format!(
-                r#"echo "$1" >> '{}'
+                r#"echo "$1" >> "$RUN_LOG"
                 if [ "$1" = --source=ADF ] && [ {feeder_status} != 0 ]; then echo 'scanimage: sane_start: the feeder stopped' >&2; exit {feeder_status}; fi
                 printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
-                echo 'Scanned page 1. (scanner status = 0)' >&2"#,
-                log.display()
+                echo 'Scanned page 1. (scanner status = 0)' >&2"#
             );
             let job = SaneJob {
                 args: vec!["--source=ADF".into()],
@@ -424,7 +498,7 @@ mod tests {
             };
             let command = || {
                 let mut cmd = std::process::Command::new("/bin/sh");
-                cmd.arg("-c").arg(&script).arg("scanimage");
+                cmd.env("RUN_LOG", &log).arg("-c").arg(&script).arg("scanimage");
                 cmd
             };
             let result = job.acquire_with(command, || false, |_| {});
@@ -506,11 +580,33 @@ mod tests {
         };
         let scan = job.acquire_with(once(cmd), || false, |event| events.lock().unwrap().push(event)).unwrap();
         assert_eq!(scan.files.len(), 1);
+        // When the page counts against the pipe's "Scanning page 2" depends on timing; publication itself is
+        // checked step by step in `a_page_in_its_part_file_or_cut_short_is_not_counted_until_published`.
         let events = events.into_inner().unwrap();
-        let counted = events.iter().position(|e| *e == ScanEvent::ImagesScanned(1)).expect("the page is counted");
-        let next = events.iter().position(|e| matches!(e, ScanEvent::SanePage { page: 2, .. })).expect("page 2 starts");
-        assert!(counted > next, "counted before its file was in place: {events:?}");
-        assert_eq!(events.iter().filter(|e| matches!(e, ScanEvent::ImagesScanned(_))).count(), 1);
+        assert_eq!(events.iter().filter(|e| matches!(e, ScanEvent::ImagesScanned(_))).collect::<Vec<_>>(), [&ScanEvent::ImagesScanned(1)]);
+    }
+
+    #[test]
+    fn a_page_in_its_part_file_or_cut_short_is_not_counted_until_published() {
+        let folder = tempfile::tempdir().unwrap();
+        let (head, end) = (&b"\x89PNG\r\n\x1a\n"[..], &b"\0\0\0\0IEND\xaeB\x60\x82"[..]);
+        let events = std::sync::Mutex::new(Vec::new());
+        let report = |event| events.lock().unwrap().push(event);
+        let mut counted = 0;
+        let mut check = |step: &str, expected: usize| {
+            count_published(folder.path(), &mut counted, 10, &report);
+            assert_eq!(counted, expected, "{step}");
+        };
+        let part = folder.path().join("page-000001.png.part");
+        let page = folder.path().join("page-000001.png");
+        fs::write(&part, [head, end].concat()).unwrap();
+        check("a whole page still in its .part file", 0);
+        fs::write(&page, head).unwrap();
+        check("a page under its final name, cut short", 0);
+        fs::rename(&part, &page).unwrap();
+        check("the page renamed into place", 1);
+        check("the same page seen again", 1);
+        assert_eq!(events.into_inner().unwrap(), [ScanEvent::ImagesScanned(1)]);
     }
 
     #[test]

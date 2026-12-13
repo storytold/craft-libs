@@ -103,10 +103,9 @@ fn name(bytes: &[u8], start: usize) -> Option<(String, usize)> {
     None
 }
 
+/// DNS-SD TXT data as keys and values. Empty data reads as one empty string, so as no keys (RFC 6763 §6.1); a field
+/// whose declared length runs past the record makes it `None`.
 fn properties(mut data: &[u8]) -> Option<BTreeMap<String, String>> {
-    if data.is_empty() {
-        return None;
-    }
     let mut result = BTreeMap::new();
     while let Some((&len, rest)) = data.split_first() {
         let (field, left) = rest.split_at_checked(usize::from(len))?;

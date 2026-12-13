@@ -2,7 +2,7 @@ use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::{ErrorKind, ScanError};
@@ -32,6 +32,30 @@ pub(super) fn chunk(pipe: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<u
     }
 }
 
+/// A running driver in its own process group. If the work around it ends with it still running, as when a
+/// caller's callback panics, its process group is killed and it is reaped here, so it never runs unsupervised and
+/// the device lease never outlives it. A driver that exited and was reaped is left alone.
+pub(super) struct Driver {
+    pub(super) child: Child,
+    pub(super) group: Pid,
+}
+
+impl Driver {
+    pub(super) fn new(child: Child) -> Self {
+        let group = Pid::from_child(&child);
+        Self { child, group }
+    }
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = kill_process_group(self.group, Signal::KILL);
+            let _ = self.child.wait();
+        }
+    }
+}
+
 pub(super) const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Discovery and option inspection never feed paper. Drain both pipes while waiting for the driver.
@@ -44,8 +68,10 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
     if cancelled() {
         return Err(ScanError::new(ErrorKind::Cancelled, "Scanner discovery cancelled."));
     }
-    let mut child = cmd.process_group(0).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(launch_error)?;
-    let group = Pid::from_child(&child);
+    let child = cmd.process_group(0).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(launch_error)?;
+    // From here on, a panic in `cancelled` still stops and reaps the driver as it unwinds.
+    let mut driver = Driver::new(child);
+    let child = &mut driver.child;
     let result = (|| {
         let mut stdout = child.stdout.take().ok_or("SANE stdout unavailable.")?;
         let mut stderr = child.stderr.take().ok_or("SANE stderr unavailable.")?;
@@ -96,8 +122,9 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
         }
     })();
     if result.is_err() {
-        let _ = kill_process_group(group, Signal::KILL);
-        let _ = child.wait();
+        // Also when the driver itself has exited: what it started may still hold the pipes.
+        let _ = kill_process_group(driver.group, Signal::KILL);
+        let _ = driver.child.wait();
     }
     result
 }
@@ -120,6 +147,34 @@ mod tests {
     fn cancellation_wins_over_a_missing_scanimage() {
         let result = query_command(&mut Command::new("craft-scanner-test-no-such-program"), &|| true, Duration::from_secs(1));
         assert_eq!(result.unwrap_err().kind(), ErrorKind::Cancelled);
+    }
+
+    #[test]
+    fn a_panicking_cancel_check_leaves_no_query_driver_running() {
+        let marks = tempfile::tempdir().unwrap();
+        let pid_file = marks.path().join("driver.pid");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.env("DRIVER_PID", &pid_file).args(["-c", "echo $$ > \"$DRIVER_PID.part\" && mv \"$DRIVER_PID.part\" \"$DRIVER_PID\"; exec sleep 60"]);
+        let calls = std::cell::Cell::new(0);
+        let cancelled = || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                return false;
+            }
+            // Wait for the driver to say it runs (a handshake, capped), then fail as a host's callback might.
+            for _ in 0..500 {
+                if pid_file.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the host's cancel check failed");
+        };
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| query_command(&mut cmd, &cancelled, Duration::from_secs(30))));
+        assert!(unwound.is_err(), "the callback's panic reaches the caller");
+        let pid = std::fs::read_to_string(&pid_file).expect("the driver started").trim().to_owned();
+        // A process that was killed but not reaped still has its /proc entry.
+        assert!(!std::path::Path::new("/proc").join(&pid).exists(), "driver {pid} is still running or was not reaped");
     }
 
     #[test]

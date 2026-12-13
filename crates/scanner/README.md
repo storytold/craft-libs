@@ -27,7 +27,7 @@ through the system's `scanimage`. Not available on wasm32.
   pages were asked for straight. eSCL's scan request and `Windows.Devices.Scanners` have no such setting: their
   feeder scans report `Deskew::Unavailable`, which an app should pass on to the user. This crate does not
   straighten pages itself. `Settings::with_straightening(false)` turns the driver's straightening off, so the
-  pages arrive as fed.
+  pages arrive as fed; a TWAIN or SANE driver that keeps its straightening on anyway reports `Deskew::StillOn`.
 - `Source::Auto`, offered when a scanner has a glass and a feeder, scans the feeder when it holds paper and
   the glass otherwise, with the settings both accept. eSCL asks the scanner's status first; Windows, TWAIN and
   SANE try the feeder and turn to the glass only when it reports no paper before any page arrives. A jam or

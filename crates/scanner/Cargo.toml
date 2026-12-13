@@ -44,6 +44,7 @@ windows = { version = "0.62.2", features = [
     "Win32_Devices_ImageAcquisition",
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-future = "0.3.2"

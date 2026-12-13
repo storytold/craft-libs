@@ -219,6 +219,38 @@ fn fourth_browse_round_requests_the_missing_address() {
 }
 
 #[test]
+fn hosts_that_never_answer_cannot_keep_a_later_scanner_from_being_asked_for_its_address() {
+    let ty = SERVICES[0];
+    // 32 hosts that sort first and never answer fill a round's 64 address questions on their own.
+    let mut services: Vec<(String, String)> = (0..32).map(|i| (format!("Silent {i:02}.{ty}"), format!("a{i:02}.local"))).collect();
+    services.push((format!("Office.{ty}"), "zz.local".to_owned()));
+    let mut first = Vec::new();
+    for (full, host) in &services {
+        let mut srv = vec![0, 0, 0, 0, 0, 80];
+        srv.extend(wire_name(host));
+        first.extend([answer(ty, PTR, &wire_name(full)), answer(full, TXT, b"\x07rs=eSCL"), answer(full, SRV, &srv)]);
+    }
+    let wanted = dns::question("zz.local", A).unwrap();
+    let mut rounds = Vec::new();
+    browse_with(
+        &|| false,
+        |_| {},
+        |questions, receive| {
+            assert!(questions.len() <= 64, "{} questions in one round", questions.len());
+            rounds.push(questions.contains(&wanted));
+            if rounds.len() == 1 {
+                for message in &first {
+                    receive(1, message);
+                }
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(rounds.contains(&true), "zz.local was never asked for its address: {rounds:?}");
+}
+
+#[test]
 fn split_replies_resolve_a_dotted_instance_and_its_service_path() {
     let ty = SERVICES[0];
     let full = format!("Desk\\.A.{ty}");
@@ -277,6 +309,54 @@ fn a_host_known_only_by_a_link_local_ipv6_address_is_asked_for_ipv4() {
     assert!(c.missing().contains(&("desk.local".into(), A)), "{:?}", c.missing());
     feed(&mut c, answer("desk.local", A, &[192, 168, 1, 9]));
     assert!(!c.missing().iter().any(|(name, _)| name == "desk.local"));
+}
+
+#[test]
+fn an_address_two_links_share_does_not_end_the_search_for_one_the_scanner_can_use() {
+    let mut c = Catalog::default();
+    let full = format!("Office.{}", SERVICES[0]);
+    let mut srv = vec![0, 0, 0, 0, 0, 80];
+    srv.extend(wire_name("office.local"));
+    let on = |c: &mut Catalog, link: u32, packet: Vec<u8>| {
+        for r in dns::records(&packet).unwrap() {
+            c.update(link, r, Instant::now());
+        }
+    };
+    for link in [1, 2] {
+        for packet in [answer(SERVICES[0], PTR, &wire_name(&full)), answer(&full, TXT, b"\x07rs=eSCL"), answer(&full, SRV, &srv)] {
+            on(&mut c, link, packet);
+        }
+        on(&mut c, link, answer("office.local", A, &[192, 168, 1, 5]));
+    }
+    assert!(c.devices().iter().all(|d| d.addresses.is_empty()), "a shared address names neither scanner");
+    assert!(c.missing().contains(&("office.local".into(), A)), "{:?}", c.missing());
+    for (link, last) in [(1, 6), (2, 7)] {
+        on(&mut c, link, answer("office.local", A, &[192, 168, 1, last]));
+    }
+    assert!(c.devices().iter().all(|d| !d.addresses.is_empty()));
+    assert!(!c.missing().iter().any(|(name, _)| name == "office.local"), "{:?}", c.missing());
+}
+
+#[test]
+fn an_empty_txt_record_reads_as_one_empty_string() {
+    for txt in [&[][..], &[0][..]] {
+        let mut c = Catalog::default();
+        let full = format!("Desk.{}", SERVICES[0]);
+        let mut srv = vec![0, 0, 0, 0, 0, 80];
+        srv.extend(wire_name("desk.local"));
+        for packet in [answer(SERVICES[0], PTR, &wire_name(&full)), answer(&full, SRV, &srv), answer(&full, TXT, txt)] {
+            feed(&mut c, packet);
+        }
+        feed(&mut c, answer("desk.local", A, &[192, 168, 1, 9]));
+        assert_eq!(c.devices()[0].addresses, ["http://192.168.1.9/eSCL", "http://desk.local/eSCL"], "TXT {txt:?}");
+        assert!(c.missing().is_empty(), "TXT {txt:?}: {:?}", c.missing());
+    }
+    // A field whose declared length runs past the record is still refused: the TXT is asked for again.
+    let mut c = Catalog::default();
+    let full = format!("Desk.{}", SERVICES[0]);
+    feed(&mut c, answer(SERVICES[0], PTR, &wire_name(&full)));
+    feed(&mut c, answer(&full, TXT, b"\x05ab"));
+    assert!(c.missing().contains(&(full.to_lowercase(), TXT)), "{:?}", c.missing());
 }
 
 #[test]

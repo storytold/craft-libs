@@ -57,6 +57,26 @@ fn serve_terminal_status(listener: &TcpListener, stopped: &std::sync::mpsc::Rece
     }
 }
 
+/// Checks a scripted job's ticket: a glass job when the reply's headers carry `X-Test-Glass`, otherwise a two-sided
+/// feeder job.
+fn check_ticket(ticket: &[u8], glass: bool) {
+    let xml = std::str::from_utf8(ticket).unwrap();
+    let doc = roxmltree::Document::parse(xml).unwrap();
+    let duplex = doc.descendants().find(|n| n.tag_name().name() == "Duplex").map(|n| n.text());
+    assert_eq!(duplex, if glass { None } else { Some(Some("true")) }, "Duplex");
+    for (key, value) in [
+        ("InputSource", if glass { "Platen" } else { "Feeder" }),
+        ("ColorMode", "Grayscale8"),
+        ("XResolution", "300"),
+        ("Width", "2550"),
+        ("Height", "3300"),
+        ("ContentRegionUnits", "escl:ThreeHundredthsOfInches"),
+        ("DocumentFormat", "application/pdf"),
+    ] {
+        assert!(doc.descendants().any(|n| n.tag_name().name() == key && n.text() == Some(value)), "{key}");
+    }
+}
+
 fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::Arc<AtomicBool>>) -> (Scanner, Server) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
@@ -114,20 +134,7 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
             assert_eq!(actual, [*method, *path]);
             let Reply(method, path, status, headers, body) = replies.next().unwrap();
             if method == "POST" {
-                let xml = String::from_utf8(ticket).unwrap();
-                let doc = roxmltree::Document::parse(&xml).unwrap();
-                for (key, value) in [
-                    ("InputSource", "Feeder"),
-                    ("Duplex", "true"),
-                    ("ColorMode", "Grayscale8"),
-                    ("XResolution", "300"),
-                    ("Width", "2550"),
-                    ("Height", "3300"),
-                    ("ContentRegionUnits", "escl:ThreeHundredthsOfInches"),
-                    ("DocumentFormat", "application/pdf"),
-                ] {
-                    assert!(doc.descendants().any(|n| n.tag_name().name() == key && n.text() == Some(value)), "{key}");
-                }
+                check_ticket(&ticket, headers.contains("X-Test-Glass"));
             }
             let mut stream = request.into_inner();
             if headers == "hold for cancel"
@@ -438,6 +445,36 @@ fn a_long_range_accepts_every_advertised_value_not_only_the_offered_samples() {
 }
 
 #[test]
+fn an_automatic_scan_offers_every_resolution_both_sources_take_not_only_their_shared_samples() {
+    let range = |min: u32, max: u32, step: u32| {
+        ["X", "Y"]
+            .map(|axis| format!("<s:{axis}ResolutionRange><s:Min>{min}</s:Min><s:Max>{max}</s:Max><s:Step>{step}</s:Step></s:{axis}ResolutionRange>"))
+            .join("")
+    };
+    let discrete =
+        |dpi: u32| format!("<s:DiscreteResolution><s:XResolution>{dpi}</s:XResolution><s:YResolution>{dpi}</s:YResolution></s:DiscreteResolution>");
+    // A grey glass scanning 100 to 1200 dpi in steps of 10, and a two-sided feeder given by `feeder`.
+    let read = |feeder: String| {
+        let xml = caps()
+            .replace("RGB24", "Grayscale8")
+            .replacen(&discrete(100), &format!("<s:ResolutionRange>{}</s:ResolutionRange>", range(100, 1200, 10)), 1)
+            .replacen(&discrete(300), &feeder, 1);
+        Capabilities::parse(&xml).unwrap()
+    };
+    // The feeder's only resolution lies between the glass's offered samples.
+    let caps = read(discrete(500));
+    assert!(!caps.resolutions(Source::Glass, Colour::Gray).contains(&500), "the glass alone offers samples");
+    assert_eq!(caps.resolutions(Source::AutoDuplex, Colour::Gray), [500]);
+    // Two ranges: the overlap starts at 110, which neither source's own samples name.
+    let caps = read(format!("<s:ResolutionRange>{}</s:ResolutionRange>", range(105, 1205, 5)));
+    let offered = caps.resolutions(Source::AutoDuplex, Colour::Gray);
+    assert!(offered.contains(&110) && offered.contains(&300) && offered.len() <= 32, "{offered:?}");
+    for dpi in offered {
+        assert!(caps.supports(Settings { source: Source::AutoDuplex, dpi, ..duplex() }), "{dpi}");
+    }
+}
+
+#[test]
 fn temporary_missing_document_during_active_feeder_does_not_drop_the_back() {
     let active = b"<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/eSCL/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
     let (scanner, server) = serve(vec![
@@ -512,6 +549,52 @@ fn cancelled_transfers_close_before_the_server_releases_headers_or_body() {
 }
 
 #[test]
+fn an_automatic_scan_whose_settings_only_one_source_takes_is_refused_before_contacting_the_scanner() {
+    // The fixture's glass scans colour at 100 dpi and its feeder grey at 300: grey at 300 works only while the
+    // feeder holds paper, so an automatic scan with it is refused whatever the tray holds.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    let auto = Settings { source: Source::AutoDuplex, ..duplex() };
+    let refused = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), auto, || false, |_| {}).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "nothing was asked of the scanner");
+}
+
+/// [`caps`] with a glass that scans grey at 300 dpi too, so automatic scans with those settings work from either.
+fn shared_caps() -> String {
+    caps()
+        .replace("RGB24", "Grayscale8")
+        .replace("<s:XResolution>100</s:XResolution><s:YResolution>100", "<s:XResolution>300</s:XResolution><s:YResolution>300")
+}
+
+#[test]
+fn a_feeder_emptied_before_the_job_was_created_turns_an_automatic_scan_to_the_glass() {
+    let (scanner, server) = serve(vec![
+        // Paper is loaded when asked, then taken out: the scanner refuses the feeder job, and says why.
+        status("ScannerAdfLoaded"),
+        Reply("POST", "/eSCL/ScanJobs", 409, "", vec![]),
+        status("ScannerAdfEmpty"),
+        Reply("POST", "/eSCL/ScanJobs", 201, "Location: /eSCL/ScanJobs/one\r\nX-Test-Glass: 1\r\n", vec![]),
+        Reply("GET", NEXT, 200, "", b"%PDF-glass".to_vec()),
+        Reply("GET", NEXT, 404, "", vec![]),
+        Reply(
+            "GET",
+            "/eSCL/ScannerStatus",
+            200,
+            "",
+            b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
+        ),
+        Reply("DELETE", JOB, 204, "", vec![]),
+    ]);
+    let auto = Settings { source: Source::AutoDuplex, ..duplex() };
+    let scan = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, || false, |_| {}).expect("the glass is scanned");
+    assert_eq!(scan.documents, [b"%PDF-glass".to_vec()]);
+    assert_eq!(scan.source, Source::Glass);
+    server.join().unwrap();
+}
+
+#[test]
 fn an_automatic_scan_reports_the_source_it_took() {
     let (scanner, server) = serve(vec![
         status("ScannerAdfLoaded"),
@@ -528,7 +611,7 @@ fn an_automatic_scan_reports_the_source_it_took() {
         Reply("DELETE", JOB, 204, "", vec![]),
     ]);
     let auto = Settings { source: Source::AutoDuplex, ..duplex() };
-    let complete = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), auto, || false, |_| {}).unwrap();
+    let complete = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, || false, |_| {}).unwrap();
     assert_eq!(complete.documents, [b"%PDF-front".to_vec()]);
     assert_eq!(complete.source, Source::Duplex, "the loaded feeder, both sides");
     server.join().unwrap();
@@ -655,6 +738,80 @@ fn an_accepted_but_unfinished_release_is_not_confirmed() {
         .unwrap();
     assert_eq!(partial.documents.len(), 1);
     assert!(partial.warning.unwrap().contains("Could not confirm the job was released"));
+    server.join().unwrap();
+}
+
+#[test]
+fn a_cancel_while_the_job_is_created_is_a_cancellation() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    let posted = std::sync::Arc::new(AtomicBool::new(false));
+    let seen = posted.clone();
+    listener.set_nonblocking(true).unwrap();
+    // The scanner takes the job; the user cancels as it does. A release that follows is answered too.
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let Ok((stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut request = BufReader::new(stream);
+            let mut line = String::new();
+            request.read_line(&mut line).unwrap();
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                if request.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
+                    break;
+                }
+                if let Some((key, value)) = header.split_once(':')
+                    && key.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = request.read_exact(&mut body);
+            let mut stream = request.into_inner();
+            if line.starts_with("POST") {
+                seen.store(true, Ordering::Release);
+                let _ = stream.write_all(b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            } else {
+                let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                break;
+            }
+        }
+    });
+    let error = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || posted.load(Ordering::Acquire), |_| {}).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Cancelled, "{error}");
+    server.join().unwrap();
+}
+
+#[test]
+fn a_finished_job_whose_release_is_only_accepted_warns_and_rests_the_scanner() {
+    let (scanner, server) = serve(vec![
+        create(),
+        Reply("GET", NEXT, 200, "", b"%PDF-A".to_vec()),
+        Reply("GET", NEXT, 410, "", vec![]),
+        Reply(
+            "GET",
+            "/eSCL/ScannerStatus",
+            200,
+            "",
+            b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
+        ),
+        Reply("DELETE", JOB, 202, "", vec![]),
+        Reply("DELETE", JOB, 202, "", vec![]),
+    ]);
+    let caps = Capabilities::parse(&caps()).unwrap();
+    let scan = scanner.acquire(&caps, duplex(), || false, |_| {}).unwrap();
+    assert_eq!(scan.documents, [b"%PDF-A"]);
+    assert!(scan.warning.unwrap().contains("Could not confirm"));
+    // The server fails on any request it was not scripted to expect, so a second job would show there too.
+    let refused = scanner.acquire(&caps, duplex(), || false, |_| {}).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Resting, "{refused}");
     server.join().unwrap();
 }
 

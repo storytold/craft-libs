@@ -23,6 +23,8 @@ const ICAP_UNITS: u16 = 0x0102;
 const ICAP_XFERMECH: u16 = 0x0103;
 const CAP_FEEDERENABLED: u16 = 0x1002;
 const CAP_FEEDERLOADED: u16 = 0x1003;
+/// Lets the Source feed the next sheet by itself once a page is transferred (TW_BOOL).
+const CAP_AUTOFEED: u16 = 0x1007;
 /// Tells the Source the application accepts an image width or length of -1 in TW_IMAGEINFO (TW_BOOL).
 const ICAP_UNDEFINEDIMAGESIZE: u16 = 0x112D;
 /// Turns automatic deskew correction on and off (TW_BOOL).
@@ -316,8 +318,10 @@ trait Driver {
     fn wait(&mut self, deadline: Instant, cancelled: &dyn Fn() -> bool) -> Notice;
     fn transfer(&mut self, limit: usize) -> Result<Transfer, ScanError>;
     fn end_transfer(&mut self) -> Result<i16, ScanError>;
-    fn discard(&mut self);
-    fn disable(&mut self);
+    /// Drop the Source's remaining transfers (back to state 5). An error leaves them pending, to be tried again.
+    fn discard(&mut self) -> Result<(), ScanError>;
+    /// Disable the Source (back to state 4). An error leaves it enabled, to be tried again.
+    fn disable(&mut self) -> Result<(), ScanError>;
 }
 
 impl Negotiate for Session {
@@ -345,11 +349,11 @@ impl Driver for Session {
     fn end_transfer(&mut self) -> Result<i16, ScanError> {
         Session::end_transfer(self)
     }
-    fn discard(&mut self) {
-        Session::discard(self);
+    fn discard(&mut self) -> Result<(), ScanError> {
+        Session::discard(self)
     }
-    fn disable(&mut self) {
-        Session::disable(self);
+    fn disable(&mut self) -> Result<(), ScanError> {
+        Session::disable(self)
     }
 }
 
@@ -460,7 +464,12 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     need(d.set(ICAP_UNITS, TWTY_UINT16, TWUN_INCHES), "inches")?;
     let feeder = s.source != Source::Glass;
     match d.set(CAP_FEEDERENABLED, TWTY_BOOL, u32::from(feeder)) {
-        Err(_) if !feeder => {}
+        // A driver that will not switch its feeder off is fine for the glass only if it has no feeder setting or the
+        // feeder reads off; otherwise its pages would come from the feeder under the glass's name.
+        Err(e) if !feeder => match d.get(CAP_FEEDERENABLED, true).ok().and_then(|c| c.current()) {
+            None | Some(0) => {}
+            Some(_) => need(Err(e), "the glass")?,
+        },
         other => need(other, "the selected source")?,
     }
     if feeder {
@@ -480,11 +489,18 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
             Deskew::NotAsked
         }
     };
-    // -1 asks for every page in the feeder.
+    // -1 asks for every page in the feeder; automatic feeding is what moves the stack along between pages. A Source
+    // without that setting feeds on its own, so it is asked, not required.
+    if feeder {
+        let _ = d.set(CAP_AUTOFEED, TWTY_BOOL, 1);
+    }
     need(d.set(CAP_XFERCOUNT, TWTY_INT16, if feeder { u32::MAX } else { 1 }), "the page count")?;
     need(d.set(ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(s.colour)), "the colour mode")?;
+    // Both axes are set before either is checked: a driver that ties them may move one while the other is set.
     for cap in [ICAP_XRESOLUTION, ICAP_YRESOLUTION] {
         let _ = d.set(cap, TWTY_FIX32, fix32(f64::from(s.dpi)));
+    }
+    for cap in [ICAP_XRESOLUTION, ICAP_YRESOLUTION] {
         let taken = d.get(cap, true).ok().and_then(|c| c.current()).map(from_fix32);
         if !taken.is_some_and(|dpi| (dpi - f64::from(s.dpi)).abs() <= 0.5) {
             let taken = taken.map_or_else(|| "no resolution".into(), |dpi| format!("{dpi} dpi"));
@@ -499,9 +515,12 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     if taken.0 + 1.0 / 300.0 < width || taken.1 + 1.0 / 300.0 < height {
         return Err(ScanError::new(ErrorKind::Unsupported, "The selected paper size is larger than the TWAIN driver's scan area."));
     }
-    // A driver may turn deskew off again for the size or other settings chosen after it.
-    if deskew == Deskew::Accepted && !deskew_on(d) {
-        deskew = Deskew::Unavailable;
+    // A driver may turn deskew off again for the size or other settings chosen after it, or keep it on when asked to
+    // turn it off: only the value read back counts.
+    match deskew {
+        Deskew::Accepted if !deskew_on(d) => deskew = Deskew::Unavailable,
+        Deskew::NotAsked if deskew_on(d) => deskew = Deskew::StillOn,
+        _ => {}
     }
     if feeder && d.get(CAP_FEEDERLOADED, true).ok().and_then(|c| c.current()) == Some(0) {
         return Err(ScanError::new(ErrorKind::FeederEmpty, "The feeder is empty. Load the pages and scan again."));
@@ -547,7 +566,7 @@ fn transfer_all(d: &mut impl Driver, scan: &mut TwainScan, cancelled: &dyn Fn() 
     let mut total = 0usize;
     loop {
         if cancelled() {
-            d.discard();
+            let _ = d.discard();
             return scan.fail(&ScanError::cancelled());
         }
         match d.transfer(MAX_PAGE_BYTES.min(MAX_SCAN_BYTES - total)) {
@@ -560,26 +579,34 @@ fn transfer_all(d: &mut impl Driver, scan: &mut TwainScan, cancelled: &dyn Fn() 
                     scan.files.push((format!("page-{:04}.bmp", scan.files.len() + 1), file));
                     report(ScanEvent::ImagesScanned(scan.files.len() as u32));
                 }
-                None => scan.warn("The TWAIN driver sent a page this cannot read."),
+                // A page lost is a partial scan, not only a notice.
+                None => scan.fail(&ScanError::new(ErrorKind::Other, "The TWAIN driver sent a page this cannot read.")),
             },
-            Ok(Transfer::Cancelled) => scan.fail(&ScanError::new(ErrorKind::Cancelled, "The scan was cancelled at the scanner.")),
+            Ok(Transfer::Cancelled) => {
+                // TWRC_CANCEL: the user stopped the scan at the scanner. The transfer still ends (MSG_ENDXFER), the
+                // sheets still pending are dropped, and no further page is asked for; pages received are kept.
+                scan.fail(&ScanError::new(ErrorKind::Cancelled, "The scan was cancelled at the scanner."));
+                let _ = d.end_transfer();
+                let _ = d.discard();
+                return;
+            }
             Err(e) => {
                 scan.fail(&e);
                 let _ = d.end_transfer();
-                d.discard();
+                let _ = d.discard();
                 return;
             }
         }
         match d.end_transfer() {
             Ok(0) => return,
             Ok(_) if scan.files.len() >= MAX_PAGES || total >= MAX_SCAN_BYTES => {
-                d.discard();
+                let _ = d.discard();
                 return scan.fail(&ScanError::new(ErrorKind::Limit, "The scan reached the page or data limit."));
             }
             Ok(_) => {}
             Err(e) => {
                 scan.fail(&e);
-                d.discard();
+                let _ = d.discard();
                 return;
             }
         }
@@ -587,8 +614,15 @@ fn transfer_all(d: &mut impl Driver, scan: &mut TwainScan, cancelled: &dyn Fn() 
 }
 
 /// Run an enabled scan to its end: every page the driver sends, until it has none left, the caller cancels, or it
-/// fails. Pages already received are kept with a warning; a scan with no page is an error.
-fn run(d: &mut impl Driver, cancelled: &dyn Fn() -> bool, report: &dyn Fn(ScanEvent)) -> Result<TwainScan, ScanError> {
+/// fails. Pages already received are kept with a warning; a scan with no page is an error. When the driver showed its
+/// own window, `ready` runs once a page is ready (state 6), before any transfer; its error ends the scan with the
+/// pages still waiting discarded.
+fn run<D: Driver>(
+    d: &mut D,
+    cancelled: &dyn Fn() -> bool,
+    report: &dyn Fn(ScanEvent),
+    ready: &mut dyn FnMut(&mut D) -> Result<(), ScanError>,
+) -> Result<TwainScan, ScanError> {
     let shown = d.enable()?;
     let mut scan = TwainScan { files: Vec::new(), warning: None, dpi: 0.0, deskew: Deskew::NotAsked, source: Source::Glass, failure: None };
     if shown {
@@ -596,12 +630,24 @@ fn run(d: &mut impl Driver, cancelled: &dyn Fn() -> bool, report: &dyn Fn(ScanEv
     }
     // With the driver's own window hidden, the scan ends when no page is left (TW_PENDINGXFERS.Count 0).
     match d.wait(Instant::now() + PAGE_WAIT, cancelled) {
+        Notice::Ready if shown => match ready(d) {
+            Ok(()) => transfer_all(d, &mut scan, cancelled, report),
+            Err(e) => {
+                scan.fail(&e);
+                let _ = d.discard();
+            }
+        },
         Notice::Ready => transfer_all(d, &mut scan, cancelled, report),
         Notice::Close => {}
         Notice::Cancelled => scan.fail(&ScanError::cancelled()),
         Notice::TimedOut => scan.warn("The scanner did not send a page in time."),
     }
-    d.disable();
+    if let Err(e) = d.disable() {
+        // The Source did not go back to state 4. The pages received are kept, but its failure replaces an empty
+        // feeder as the reason, so no other scan (such as the glass after an empty feeder) starts on it.
+        scan.failure = Some(if e.kind() == ErrorKind::FeederEmpty { ErrorKind::Other } else { e.kind() });
+        scan.warn(&format!("The TWAIN driver did not end the scan: {}", e.message()));
+    }
     if scan.files.is_empty() {
         let kind = scan.failure.unwrap_or(ErrorKind::Other);
         let message = scan.warning.unwrap_or_else(|| "The TWAIN driver sent no pages. Check the selected source and the feeder.".into());
@@ -619,13 +665,52 @@ fn scan_with(
     report: &dyn Fn(ScanEvent),
 ) -> Result<TwainScan, ScanError> {
     crate::capabilities::feeder_then_glass(settings.source, |source| {
-        let deskew = configure(d, settings.with_source(source))?;
+        let asked = settings.with_source(source);
+        let deskew = configure(d, asked)?;
         report(ScanEvent::Scanning);
-        let mut scan = run(d, cancelled, report)?;
-        scan.deskew = deskew;
-        scan.source = source;
+        // The person may change the source or straightening in the driver's own window: then what the driver reports
+        // once a page is ready names the pages, not what was asked.
+        let mut effective = None;
+        let mut scan = run(d, cancelled, report, &mut |d| {
+            effective = Some(effective_settings(d, asked)?);
+            Ok(())
+        })?;
+        (scan.source, scan.deskew) = effective.unwrap_or((source, deskew));
         Ok(scan)
     })
+}
+
+/// The source and straightening a Source reports once a page is ready, after its own window was shown. A driver
+/// that cannot say which source it scans from, when it may have a feeder, gives an error: its pages cannot be named.
+fn effective_settings(d: &mut impl Negotiate, asked: Settings) -> Result<(Source, Deskew), ScanError> {
+    let current = |d: &mut _, cap| Negotiate::get(d, cap, true).ok().and_then(|c| c.current());
+    let unknown = || {
+        ScanError::new(
+            ErrorKind::Unsupported,
+            "The TWAIN driver's own window may have changed the source, and the driver does not say which it uses.",
+        )
+    };
+    let source = match current(d, CAP_FEEDERENABLED) {
+        Some(0) => Source::Glass,
+        Some(_) => match current(d, CAP_DUPLEXENABLED) {
+            Some(both) if both != 0 => Source::Duplex,
+            Some(_) => Source::Feeder,
+            // A one-sided job's driver may have no two-sided setting; a two-sided job's driver had one.
+            None if asked.source != Source::Duplex => Source::Feeder,
+            None => return Err(unknown()),
+        },
+        // A driver without a feeder setting has no feeder to turn to.
+        None if asked.source == Source::Glass => Source::Glass,
+        None => return Err(unknown()),
+    };
+    // Only a feeder's pages are straightened when asked; a driver without the setting does not straighten.
+    let deskew = match (source != Source::Glass && asked.straighten, deskew_on(d)) {
+        (true, true) => Deskew::Accepted,
+        (true, false) => Deskew::Unavailable,
+        (false, true) => Deskew::StillOn,
+        (false, false) => Deskew::NotAsked,
+    };
+    Ok((source, deskew))
 }
 
 /// A scanner reached through its TWAIN driver. Every call opens a fresh session on the calling thread and closes it
@@ -671,6 +756,21 @@ impl TwainScanner {
     }
 }
 
+/// Whether a scan ended cleanly, so the device needs no rest: every page arrived and the Source was disabled. A
+/// notice alone, such as the driver having shown its own window, is not a failure; a partial transfer, a cancel or a
+/// failure is.
+fn clean(result: &Result<TwainScan, ScanError>) -> bool {
+    result.as_ref().is_ok_and(|scan| scan.failure.is_none())
+}
+
+/// A scan's open session and the device's lease. Fields drop in declaration order, so the session closes the Source
+/// before the lease ends, on return and on unwind alike: another route to the same device, such as WIA, cannot start
+/// while TWAIN still holds it.
+struct Held<S> {
+    session: S,
+    lease: guard::Lease,
+}
+
 /// A prepared TWAIN scan.
 pub struct TwainJob {
     scanner: TwainScanner,
@@ -686,10 +786,10 @@ impl TwainJob {
         if cancelled() {
             return Err(ScanError::cancelled());
         }
-        let mut session = Session::open()?;
-        let lease = guard::lease(&self.scanner.key)?;
-        let result = self.scan(&mut session, &cancelled, &report);
-        lease.finished(result.as_ref().is_ok_and(|scan| scan.warning.is_none()));
+        let session = Session::open()?;
+        let mut held = Held { session, lease: guard::lease(&self.scanner.key)? };
+        let result = self.scan(&mut held.session, &cancelled, &report);
+        held.lease.outcome(clean(&result));
         result
     }
 

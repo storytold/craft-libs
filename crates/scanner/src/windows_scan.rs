@@ -134,6 +134,17 @@ pub struct WindowsScan {
     failure: Option<ErrorKind>,
 }
 
+/// Why waiting for Windows to open a scanner stops, if it does: the caller's cancel, or the deadline passing.
+fn opening_stop(cancelled: bool, now: Instant, deadline: Instant) -> Option<ScanError> {
+    if cancelled {
+        Some(ScanError::cancelled())
+    } else if now >= deadline {
+        Some(ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner."))
+    } else {
+        None
+    }
+}
+
 impl WindowsScanner {
     pub fn open(id: &str, name: &str) -> Result<(Self, Capabilities), ScanError> {
         Self::open_until(id, name, || false)
@@ -144,9 +155,9 @@ impl WindowsScanner {
         let requested = Instant::now();
         let deadline = requested + Duration::from_secs(10);
         while progress(op.Status(), requested.elapsed()).map_err(|e| e.to_string())? == AsyncStatus::Started {
-            if cancelled() || Instant::now() >= deadline {
+            if let Some(stop) = opening_stop(cancelled(), Instant::now(), deadline) {
                 let _ = op.Cancel();
-                return Err(ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner."));
+                return Err(stop);
             }
             std::thread::sleep(Duration::from_millis(40));
         }
@@ -160,6 +171,10 @@ impl WindowsScanner {
             if let Ok(profiles) = scanner.profiles(mode, &cancelled) {
                 caps.profiles.extend(profiles);
             }
+        }
+        // A cancel while the sources are read is the caller's, not a driver that offers nothing.
+        if cancelled() {
+            return Err(ScanError::cancelled());
         }
         if caps.profiles.is_empty() {
             return Err(ScanError::new(ErrorKind::Unsupported, "The Windows scanner driver did not offer a supported image format and scan area."));
@@ -415,6 +430,26 @@ impl WindowsScan {
         self.files.len() == names.len() && self.files.iter().all(|(name, _)| pending.remove(name))
     }
 
+    /// A job that completed without a file. Windows reports an empty feeder this way, not as an error, so a clean
+    /// feeder job with nothing delivered is `FeederEmpty`, which lets an automatic scan turn to the glass. A glass job,
+    /// or one that already failed (a cancellation included), keeps its own error.
+    fn nothing_delivered(&mut self) {
+        if self.failure.is_none() && matches!(self.source, Source::Feeder | Source::Duplex) {
+            self.failure = Some(ErrorKind::FeederEmpty);
+            self.warning.get_or_insert_with(|| "The feeder is empty. Load the pages and scan again.".into());
+        }
+    }
+
+    /// Keep the `completed` pages already in the spool at `root`, with `error` as the scan's reason and warning.
+    fn keep_completed(&mut self, root: &Path, completed: u32, error: &ScanError) {
+        let recovery = completed_paths(root, completed).and_then(|paths| read_files(paths.into_iter().map(Ok), root, self));
+        self.failure = Some(error.kind());
+        self.warning = Some(match recovery {
+            Ok(()) => error.to_string(),
+            Err(detail) => format!("{error}. {detail}"),
+        });
+    }
+
     fn finish(self) -> Result<Self, ScanError> {
         if self.files.is_empty() {
             let message = self.warning.unwrap_or_else(|| "Windows returned no scanned files. Check the selected source and the feeder.".into());
@@ -423,6 +458,16 @@ impl WindowsScan {
             Ok(self)
         }
     }
+}
+
+/// Windows lost track of a running job (its status call failed). `stop` stops the device first, so it does not go on
+/// scanning for nobody; the pages it completed are then kept, with the reason as the warning, as after any other
+/// failure once pages have arrived.
+fn lost(mut scan: WindowsScan, root: &Path, completed: u32, error: &windows::core::Error, stop: impl FnOnce()) -> Result<WindowsScan, ScanError> {
+    stop();
+    let reason = describe(error);
+    scan.keep_completed(root, completed, &ScanError::new(reason.kind(), format!("Windows could not start or follow the scan: {reason}")));
+    scan.finish()
 }
 
 fn wait_for_stop(deadline: Instant, mut status: impl FnMut() -> windows::core::Result<AsyncStatus>) -> Option<AsyncStatus> {
@@ -505,11 +550,10 @@ impl WindowsJob {
             let status = match progress(job.Status(), requested.elapsed()) {
                 Ok(status) => status,
                 Err(e) => {
-                    // Stop the device before giving the job up, so it does not go on scanning for nobody.
-                    let _ = job.Cancel();
-                    let _ = wait_for_stop(Instant::now() + Duration::from_secs(3), || job.Status());
-                    let reason = describe(&e);
-                    return Err(ScanError::new(reason.kind(), format!("Windows could not start or follow the scan: {reason}")));
+                    return lost(scan, &root, files.load(Ordering::Acquire), &e, || {
+                        let _ = job.Cancel();
+                        let _ = wait_for_stop(Instant::now() + Duration::from_secs(3), || job.Status());
+                    });
                 }
             };
             if status != AsyncStatus::Started {
@@ -571,6 +615,9 @@ impl WindowsJob {
         match job.GetResults().and_then(|r| r.ScannedFiles()).and_then(|list| Ok((list.Size()?, list))) {
             Ok((count, ordered)) => {
                 report(ScanEvent::WindowsTransfer { files: count, bytes: last.1 });
+                if count == 0 && status == AsyncStatus::Completed {
+                    scan.nothing_delivered();
+                }
                 if count > 0 {
                     if count > 512 {
                         scan.warn("The scan reached the file limit.");
@@ -589,16 +636,7 @@ impl WindowsJob {
                     }
                 }
             }
-            Err(error) if scan.warning.is_none() => {
-                let recovery =
-                    completed_paths(&root, files.load(Ordering::Acquire)).and_then(|paths| read_files(paths.into_iter().map(Ok), &root, &mut scan));
-                let error = describe(&error);
-                scan.failure = Some(error.kind());
-                scan.warning = Some(match recovery {
-                    Ok(()) => error.to_string(),
-                    Err(detail) => format!("{error}. {detail}"),
-                });
-            }
+            Err(error) if scan.warning.is_none() => scan.keep_completed(&root, files.load(Ordering::Acquire), &describe(&error)),
             Err(_) => {}
         }
         scan.finish()
@@ -608,6 +646,15 @@ impl WindowsJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_cancel_while_the_scanner_opens_is_a_cancellation_not_a_timeout() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(10);
+        assert_eq!(opening_stop(true, now, later).map(|e| e.kind()), Some(ErrorKind::Cancelled));
+        assert_eq!(opening_stop(false, later, now).map(|e| e.kind()), Some(ErrorKind::Offline));
+        assert!(opening_stop(false, now, later).is_none(), "still within its time and not cancelled");
+    }
+
     #[test]
     fn a_driver_that_ignores_cancel_cannot_keep_the_result_waiting() {
         let deadline = Instant::now();
@@ -655,6 +702,57 @@ mod tests {
         assert_eq!(format_for(Colour::Gray, supported), Some(ImageScannerFormat::Jpeg));
         assert_eq!(format_for(Colour::Mono, |f| f == ImageScannerFormat::Jpeg), None);
     }
+    #[test]
+    fn a_feeder_job_that_completes_with_no_file_is_an_empty_feeder() {
+        let scan = |source| WindowsScan { files: Vec::new(), pdf: false, dpi: 300.0, deskew: Deskew::NotAsked, source, warning: None, failure: None };
+        let mut feeder = scan(Source::Feeder);
+        feeder.nothing_delivered();
+        assert_eq!(feeder.finish().err().map(|e| e.kind()), Some(ErrorKind::FeederEmpty));
+        // So an automatic scan turns to the glass.
+        let mut tried = Vec::new();
+        let _ = crate::capabilities::feeder_then_glass(Source::Auto, |source| {
+            tried.push(source);
+            let mut job = scan(source);
+            job.nothing_delivered();
+            job.finish()
+        });
+        assert_eq!(tried, [Source::Feeder, Source::Glass]);
+        // A glass job with no file, and a cancelled feeder job, keep their own errors.
+        let mut glass = scan(Source::Glass);
+        glass.nothing_delivered();
+        assert_eq!(glass.finish().err().map(|e| e.kind()), Some(ErrorKind::Other));
+        let mut cancelled = scan(Source::Feeder);
+        cancelled.fail(&ScanError::cancelled());
+        cancelled.nothing_delivered();
+        assert_eq!(cancelled.finish().err().map(|e| e.kind()), Some(ErrorKind::Cancelled));
+    }
+
+    #[test]
+    fn a_job_windows_loses_track_of_keeps_the_pages_it_completed() {
+        let scan = || WindowsScan {
+            files: Vec::new(),
+            pdf: false,
+            dpi: 300.0,
+            deskew: Deskew::Unavailable,
+            source: Source::Feeder,
+            warning: None,
+            failure: None,
+        };
+        let offline = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::write(root.join("page-1.png"), [1, 2, 3]).unwrap();
+        let mut stopped = false;
+        let kept = lost(scan(), &root, 1, &offline, || stopped = true).expect("the completed page is kept");
+        assert!(stopped, "the device is stopped first");
+        assert_eq!(kept.files.len(), 1);
+        assert!(kept.warning.is_some_and(|w| w.contains("could not start or follow")));
+        // With no page completed, the reason is the scan's error.
+        let empty = tempfile::tempdir().unwrap();
+        let error = lost(scan(), &empty.path().canonicalize().unwrap(), 0, &offline, || {}).err().expect("no page");
+        assert_eq!(error.kind(), ErrorKind::Offline);
+    }
+
     #[test]
     fn final_list_reuses_saved_bytes_and_a_partial_list_preserves_the_snapshot() {
         let dir = tempfile::tempdir().unwrap();

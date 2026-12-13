@@ -1,4 +1,4 @@
-use crate::capabilities::Profile;
+use crate::capabilities::{DpiRange, Profile};
 use crate::{Colour, Source};
 
 /// The active options that scanimage prints for a particular source and colour mode.
@@ -42,7 +42,10 @@ impl<'a> Options<'a> {
             .find(|key| self.writable(key) && self.value(key).is_some_and(|line| line.starts_with("[=(yes|no)]")))
     }
 
-    pub fn dpi(&self) -> (Vec<u32>, Vec<&'static str>) {
+    /// The resolutions to offer, the full range they sample when the driver's range is too long to offer whole (so
+    /// a value between the samples is still accepted), and the writable options that set the resolution. An
+    /// explicit list of values has no range.
+    pub fn resolutions(&self) -> (Vec<u32>, Option<DpiRange>, Vec<&'static str>) {
         // Some drivers bind `--resolution` to the X axis and keep an independent `--y-resolution`: set both,
         // so the scan is square at the chosen value instead of keeping the driver's Y default.
         let keys: &[&'static str] = match (self.value("--resolution").is_some(), self.value("--y-resolution").is_some()) {
@@ -52,13 +55,13 @@ impl<'a> Options<'a> {
         };
         let mut domain = Dpi::Range { first: 1, last: i32::MAX as i128, step: 1 };
         let mut flags = Vec::new();
-        let mut preferred = vec![75, 100, 150, 200, 300, 400, 600, 1200];
+        let mut preferred = COMMON_DPI.to_vec();
         if keys.iter().all(|key| self.value(key).is_none()) {
-            return (vec![0], flags);
+            return (vec![0], None, flags);
         }
         for &key in keys {
             let Some(line) = self.value(key) else {
-                return (Vec::new(), Vec::new());
+                return (Vec::new(), None, Vec::new());
             };
             let current = self.current(key).unwrap_or("").trim_end_matches("dpi");
             if let Ok(v) = current.parse() {
@@ -71,11 +74,19 @@ impl<'a> Options<'a> {
                 current
             };
             let Some(next) = Dpi::parse(value).and_then(|axis| domain.intersect(axis)) else {
-                return (Vec::new(), Vec::new());
+                return (Vec::new(), None, Vec::new());
             };
             domain = next;
         }
-        (domain.samples(preferred), flags)
+        let range = match domain {
+            Dpi::Range { first, last, step } if Dpi::long(first, last, step) => u32::try_from(first)
+                .ok()
+                .zip(u32::try_from(last).ok())
+                .zip(u64::try_from(step).ok())
+                .and_then(|((first, last), step)| DpiRange::new(first, last, step)),
+            _ => None,
+        };
+        (domain.samples(preferred), range, flags)
     }
 
     pub fn geometry(&self) -> Option<[(f64, f64); 2]> {
@@ -96,6 +107,41 @@ impl<'a> Options<'a> {
         Some([span("-x")?, span("-y")?])
     }
 }
+
+/// The size in millimetres that a listing shows as the current value of `flag` (`-x`, `-y`).
+pub(super) fn effective_mm(listing: &str, flag: &str) -> Option<f64> {
+    let value = Options(listing).current(flag)?.trim_end_matches("mm").parse::<f64>().ok()?;
+    value.is_finite().then_some(value)
+}
+
+/// The step a listing gives for `flag`, as in `-x 0..320mm (in steps of 20) [200]`.
+pub(super) fn step_mm(listing: &str, flag: &str) -> Option<f64> {
+    let (_, rest) = Options(listing).value(flag)?.split_once("(in steps of ")?;
+    let step = rest.split(')').next()?.trim().trim_end_matches("mm").parse::<f64>().ok()?;
+    (step.is_finite() && step > 0.0).then_some(step)
+}
+
+/// The resolution a listing shows as the current value of `flag` (`--resolution`, `--y-resolution`).
+pub(super) fn effective_dpi(listing: &str, flag: &str) -> Option<f64> {
+    let value = Options(listing).current(flag)?.trim_end_matches("dpi").parse::<f64>().ok()?;
+    value.is_finite().then_some(value)
+}
+
+/// Half a unit in the sixth significant digit: how far a `%g` conversion can round a value scanimage prints.
+fn rounding(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { 0.5 * 10f64.powi(value.abs().log10().floor() as i32 - 5) }
+}
+
+/// One step of SANE's 16.16 fixed-point values.
+const FIXED_QUANTUM: f64 = 1.0 / 65536.0;
+
+/// How far a value scanimage printed can be from the driver's own: its rounding plus one fixed-point step.
+pub(super) fn printed_error(value: f64) -> f64 {
+    rounding(value) + FIXED_QUANTUM
+}
+
+/// The resolutions offered from a long range, and the candidates tried on a range printed inexactly.
+const COMMON_DPI: [u32; 8] = [75, 100, 150, 200, 300, 400, 600, 1200];
 
 enum Dpi {
     List(Vec<u32>),
@@ -125,6 +171,15 @@ impl Dpi {
     fn parse(line: &str) -> Option<Self> {
         let token = line.trim_start_matches("auto|").split_whitespace().next()?.trim_end_matches("dpi");
         if let Some((low, high)) = token.split_once("..") {
+            let step = line.split_once("(in steps of ").and_then(|(_, s)| s.split_once(')')).map(|(s, _)| s.trim().trim_end_matches("dpi"));
+            // scanimage prints a fixed-point range rounded to six significant digits, so a stepped range with a
+            // fraction may not show the driver's own grid. Whole numbers are exact.
+            let whole = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            if let Some(step) = step
+                && !(whole(low) && whole(high) && whole(step))
+            {
+                return Self::plausible(low, high, step);
+            }
             // scanimage prints SANE integer or 16.16 fixed-point values.
             const UNIT: i128 = 65536;
             let fixed = |s: &str| {
@@ -152,6 +207,34 @@ impl Dpi {
         }
     }
 
+    /// The common resolutions and whole ends of a stepped range printed inexactly that lie on its printed grid,
+    /// within what the printing can have rounded. They are candidates only: a job confirms the resolution the
+    /// driver keeps by reading it back.
+    fn plausible(low: &str, high: &str, step: &str) -> Option<Self> {
+        let [low, high, step] = [low, high, step].map(|s| s.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0));
+        let (low, high, step) = (low?, high?, step.filter(|s| *s > 0.0)?);
+        if high < low {
+            return None;
+        }
+        let on_grid = |n: f64| {
+            let k = ((n - low) / step).round().max(0.0);
+            // The driver's step is an exact fixed-point value; only its printing is rounded, once per step taken.
+            let tolerance = printed_error(low) + k * rounding(step);
+            n >= low - printed_error(low) && n <= high + printed_error(high) && (n - (low + k * step)).abs() <= tolerance
+        };
+        let ends = [(low - printed_error(low)).ceil(), (high + printed_error(high)).floor()];
+        let mut values: Vec<u32> = COMMON_DPI
+            .iter()
+            .map(|n| f64::from(*n))
+            .chain(ends)
+            .filter(|n| (1.0..=f64::from(i32::MAX)).contains(n) && on_grid(*n))
+            .map(|n| n as u32)
+            .collect();
+        values.sort_unstable();
+        values.dedup();
+        Some(Self::List(values))
+    }
+
     fn contains(&self, n: u32) -> bool {
         match self {
             Self::List(list) => list.binary_search(&n).is_ok(),
@@ -175,11 +258,16 @@ impl Dpi {
         }
     }
 
+    /// Whether `first, first + step, …, last` is offered as samples rather than whole.
+    fn long(first: i128, last: i128, step: i128) -> bool {
+        (last - first) / step > 32
+    }
+
     fn samples(self, mut preferred: Vec<u32>) -> Vec<u32> {
         match self {
             Self::List(values) => values,
             Self::Range { first, last, step } => {
-                if (last - first) / step <= 32 {
+                if !Self::long(first, last, step) {
                     return (0..=(last - first) / step).map(|i| (first + i * step) as u32).collect();
                 }
                 preferred.extend([first as u32, last as u32]);
@@ -229,7 +317,7 @@ pub(super) struct Mode {
 
 impl Mode {
     pub fn from_options(source: Source, colour: Colour, args: Vec<String>, opts: &Options<'_>) -> Option<Self> {
-        let (resolutions, dpi_flags) = opts.dpi();
+        let (resolutions, range, dpi_flags) = opts.resolutions();
         if resolutions.is_empty() {
             return None;
         }
@@ -244,7 +332,7 @@ impl Mode {
                 max,
                 colours: vec![colour],
                 resolutions: resolutions.into(),
-                ranges: std::sync::Arc::default(),
+                ranges: range.into_iter().collect(),
                 escl: None,
             },
             args,
@@ -259,6 +347,43 @@ impl Mode {
 mod tests {
     use super::*;
     use crate::{Paper, Settings};
+
+    impl Options<'_> {
+        /// The offered resolutions and the options that set them.
+        fn dpi(&self) -> (Vec<u32>, Vec<&'static str>) {
+            let (offered, _, flags) = self.resolutions();
+            (offered, flags)
+        }
+    }
+
+    #[test]
+    fn a_range_printed_inexactly_keeps_its_plausible_whole_resolutions() {
+        // The driver's fixed-point minimum is just under 299.9 and its step just under 0.1: the first step lands on
+        // 300 dpi exactly, but the printed values miss it.
+        let printed = Options("--resolution 299.9..600dpi (in steps of 0.0999908) [300]");
+        assert_eq!(printed.dpi().0, [300]);
+        // Whole numbers are exact, and keep their exact grid.
+        assert_eq!(Options("--resolution 75..300dpi (in steps of 75) [75]").dpi().0, [75, 150, 225, 300]);
+    }
+
+    #[test]
+    fn a_long_driver_range_accepts_values_between_its_offered_samples() {
+        let opts = Options("    --mode Gray [Gray]\n    --resolution 100..1200dpi [300]\n    -x 0..215.9mm [210]\n    -y 0..355.6mm [297]");
+        let mode = Mode::from_options(Source::Glass, Colour::Gray, vec![], &opts).unwrap();
+        let at = |dpi| Settings::new(Source::Glass, dpi, Colour::Gray, Paper::Letter);
+        assert!(!opts.dpi().0.contains(&500), "500 dpi is not one of the offered samples");
+        assert!(mode.profile.region(at(500)).is_some(), "500 dpi is inside the driver's range");
+        assert!(mode.profile.region(at(1201)).is_none() && mode.profile.region(at(99)).is_none());
+        // A stepped range keeps its step, and an explicit list stays discrete.
+        let stepped =
+            Options("    --mode Gray [Gray]\n    --resolution 100..1200dpi (in steps of 10) [300]\n    -x 0..215.9mm [210]\n    -y 0..355.6mm [297]");
+        let mode = Mode::from_options(Source::Glass, Colour::Gray, vec![], &stepped).unwrap();
+        assert!(mode.profile.region(at(510)).is_some() && mode.profile.region(at(505)).is_none());
+        let listed = Options("    --mode Gray [Gray]\n    --resolution 100|200|300|600dpi [300]\n    -x 0..215.9mm [210]\n    -y 0..355.6mm [297]");
+        let mode = Mode::from_options(Source::Glass, Colour::Gray, vec![], &listed).unwrap();
+        assert!(mode.profile.region(at(400)).is_none());
+    }
+
     #[test]
     fn advertised_settings_exclude_inactive_options_and_unsupported_dpi() {
         assert_eq!(Options("--resolution 75..300dpi (in steps of 75) [75]").dpi().0, [75, 150, 225, 300]);

@@ -53,8 +53,9 @@ impl Devices {
         let Some(device) = self.0.get_mut(key) else { return };
         device.busy = false;
         if clean {
-            device.failures = 0;
-            device.until = None;
+            // Nothing is left to protect: the entry goes, so a process that scans many devices keeps no record of
+            // each one it ever used.
+            self.0.remove(key);
         } else {
             device.failures = device.failures.saturating_add(1);
             device.until = Some(now + rest(device.failures));
@@ -89,6 +90,12 @@ impl Lease {
     pub(crate) fn finished(mut self, clean: bool) {
         self.clean = clean;
     }
+
+    /// Record how the job went without ending the lease, for a route that must close its own connection first.
+    #[cfg(windows)]
+    pub(crate) fn outcome(&mut self, clean: bool) {
+        self.clean = clean;
+    }
 }
 
 impl Drop for Lease {
@@ -121,6 +128,22 @@ mod tests {
         devices.begin("b", now).expect("another device is not held by the first one's job");
         devices.end("a", true, now);
         devices.begin("a", now).expect("a clean finish frees the device at once");
+    }
+
+    #[test]
+    fn only_devices_with_a_rest_or_a_job_are_remembered() {
+        let mut devices = Devices::default();
+        let now = Instant::now();
+        for key in ["a", "b", "c"] {
+            devices.begin(key, now).unwrap();
+        }
+        devices.end("a", true, now);
+        devices.end("b", false, now);
+        // "c" is still scanning and "b" rests; "a" finished cleanly and leaves nothing behind.
+        let mut kept: Vec<_> = devices.0.keys().map(String::as_str).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ["b", "c"]);
+        devices.begin("a", now).expect("a forgotten device takes a job as before");
     }
 
     #[test]

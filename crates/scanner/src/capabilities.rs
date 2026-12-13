@@ -47,6 +47,9 @@ pub enum Deskew {
     Accepted,
     /// A feeder scan that could not ask: this route, scanner or driver offers no deskew. The pages are as fed.
     Unavailable,
+    /// Straightening was not wanted, but the driver kept its own straightening on and would not turn it off: the
+    /// pages may be straightened.
+    StillOn,
 }
 
 impl Deskew {
@@ -125,16 +128,30 @@ pub(crate) struct Profile {
 }
 
 /// The square resolutions `first, first + stride, …, last` that both axes of an eSCL range allow.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct DpiRange {
     first: u32,
     last: u32,
     stride: u64,
 }
 
+/// The most distinct long ranges per source an automatic scan's offer compares: a scanner advertises a few, and a
+/// hostile list of thousands would otherwise cost the square of its length.
+const MAX_RANGES: usize = 64;
+
 impl DpiRange {
+    /// The resolutions `first, first + stride, …, last`; `None` unless `0 < first <= last` and `stride > 0`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn new(first: u32, last: u32, stride: u64) -> Option<Self> {
+        (first > 0 && first <= last && stride > 0).then_some(Self { first, last, stride })
+    }
+
     fn contains(self, dpi: u32) -> bool {
         (self.first..=self.last).contains(&dpi) && u64::from(dpi - self.first) % self.stride == 0
+    }
+
+    fn axis(self) -> Axis {
+        Axis { min: self.first.into(), max: self.last.into(), step: self.stride.into() }
     }
 }
 
@@ -230,38 +247,53 @@ fn gcd_coefficient(a: i128, b: i128) -> (i128, i128) {
     (r, x)
 }
 
-fn square_resolutions(range: Node<'_, '_>, values: &mut Vec<u32>, ranges: &mut Vec<DpiRange>) {
-    let (Some(x), Some(y)) = (Axis::read(range, "XResolutionRange"), Axis::read(range, "YResolutionRange")) else { return };
-    let (gcd, inverse) = gcd_coefficient(x.step, y.step);
-    let offset = y.min - x.min;
+/// The values `a` and `b` both allow, as `(first, last, stride)`; `None` when they share none.
+fn overlap(a: Axis, b: Axis) -> Option<(i128, i128, i128)> {
+    let (gcd, inverse) = gcd_coefficient(a.step, b.step);
+    let offset = b.min - a.min;
     if offset % gcd != 0 {
-        return;
+        return None;
     }
-    // The advertised fields are u32. i128 also fits the products of their step sizes.
-    let stride = x.step * (y.step / gcd);
-    let base = x.min + x.step * ((offset / gcd * inverse).rem_euclid(y.step / gcd));
-    let lo = x.min.max(y.min).max(1);
-    let hi = x.max.min(y.max);
+    // The advertised fields are u32, and a kept range's stride is below its u32 span. i128 fits the products.
+    let stride = a.step * (b.step / gcd);
+    let base = a.min + a.step * ((offset / gcd * inverse).rem_euclid(b.step / gcd));
+    let lo = a.min.max(b.min).max(1);
+    let hi = a.max.min(b.max);
     let first = lo + (base - lo).rem_euclid(stride);
-    if first > hi {
-        return;
-    }
-    let last = hi - (hi - first) % stride;
-    if (last - first) / stride < 32 {
-        let mut dpi = first;
-        while dpi <= last {
-            values.push(dpi as u32);
-            dpi += stride;
-        }
-    } else {
-        ranges.push(DpiRange { first: first as u32, last: last as u32, stride: stride as u64 });
+    (first <= hi).then(|| (first, hi - (hi - first) % stride, stride))
+}
+
+/// Whether `first, first + stride, …, last` is too long to offer whole.
+fn long(first: i128, last: i128, stride: i128) -> bool {
+    (last - first) / stride >= 32
+}
+
+/// The resolutions to offer from `first, first + stride, …, last`: every value of a short run; of a long one, its
+/// ends and the common resolutions it holds.
+fn offered(first: i128, last: i128, stride: i128, values: &mut Vec<u32>) {
+    if long(first, last, stride) {
         values.extend([first as u32, last as u32]);
         for dpi in [75, 100, 150, 200, 240, 300, 400, 600, 1200, 2400, 4800] {
             if (first..=last).contains(&dpi) && (dpi - first) % stride == 0 {
                 values.push(dpi as u32);
             }
         }
+    } else {
+        let mut dpi = first;
+        while dpi <= last {
+            values.push(dpi as u32);
+            dpi += stride;
+        }
     }
+}
+
+fn square_resolutions(range: Node<'_, '_>, values: &mut Vec<u32>, ranges: &mut Vec<DpiRange>) {
+    let (Some(x), Some(y)) = (Axis::read(range, "XResolutionRange"), Axis::read(range, "YResolutionRange")) else { return };
+    let Some((first, last, stride)) = overlap(x, y) else { return };
+    if long(first, last, stride) {
+        ranges.push(DpiRange { first: first as u32, last: last as u32, stride: stride as u64 });
+    }
+    offered(first, last, stride, values);
 }
 
 fn profile_dpi(profile: Node<'_, '_>, colour: Colour) -> (Vec<u32>, Vec<DpiRange>) {
@@ -421,12 +453,7 @@ impl Capabilities {
 
     pub fn resolutions(&self, source: Source, colour: Colour) -> Vec<u32> {
         if let Some(part) = source.feeder_part() {
-            let feeder = self.resolutions(part, colour);
-            return if self.automatic(source) {
-                self.resolutions(Source::Glass, colour).into_iter().filter(|dpi| feeder.contains(dpi)).collect()
-            } else {
-                Vec::new()
-            };
+            return if self.automatic(source) { self.common_resolutions(part, colour) } else { Vec::new() };
         }
         // Profiles that share one advertised setting share its list: copy each list once.
         let mut lists = HashSet::new();
@@ -439,6 +466,42 @@ impl Capabilities {
         values.sort_unstable();
         values.dedup();
         values
+    }
+
+    /// The resolutions to offer for an automatic scan: those both the glass and `feeder` take, found from each
+    /// source's full domain, not only from the samples each offers alone (a feeder's 500 dpi is inside a glass's
+    /// 100–1200 in steps of 10, though not one of its samples).
+    fn common_resolutions(&self, feeder: Source, colour: Colour) -> Vec<u32> {
+        let takes = |source: Source, dpi: u32| self.profiles.iter().any(|p| p.mode == source && p.colours.contains(&colour) && p.accepts_dpi(dpi));
+        // A value either source offers, kept when the other source's domain also holds it.
+        let mut values: Vec<u32> = self
+            .resolutions(Source::Glass, colour)
+            .into_iter()
+            .filter(|dpi| takes(feeder, *dpi))
+            .chain(self.resolutions(feeder, colour).into_iter().filter(|dpi| takes(Source::Glass, *dpi)))
+            .collect();
+        // Two long ranges may share values neither offers on its own: offer the samples of their overlap.
+        let (glass, other) = (self.long_ranges(Source::Glass, colour), self.long_ranges(feeder, colour));
+        for a in &glass {
+            for b in &other {
+                if let Some((first, last, stride)) = overlap(a.axis(), b.axis()) {
+                    offered(first, last, stride, &mut values);
+                }
+            }
+        }
+        values.sort_unstable();
+        values.dedup();
+        values
+    }
+
+    /// The distinct long ranges a source advertises in a colour mode, at most [`MAX_RANGES`] of them.
+    fn long_ranges(&self, source: Source, colour: Colour) -> Vec<DpiRange> {
+        let mut ranges: Vec<DpiRange> =
+            self.profiles.iter().filter(|p| p.mode == source && p.colours.contains(&colour)).flat_map(|p| p.ranges.iter().copied()).collect();
+        ranges.sort_unstable();
+        ranges.dedup();
+        ranges.truncate(MAX_RANGES);
+        ranges
     }
 
     fn region(&self, s: Settings) -> Option<(u32, u32)> {

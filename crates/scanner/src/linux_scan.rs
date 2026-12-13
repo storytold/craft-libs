@@ -214,15 +214,18 @@ impl SaneScanner {
             args.push(format!("{flag}={}", settings.dpi));
         }
         let mut integer_alternatives = Vec::new();
+        // Each set size: its flag, where its operand is in `args`, the millimetres the paper needs, and the most the
+        // driver allows.
+        let mut sizes = Vec::new();
         if let Some([x, y]) = m.area {
             let (w, h) = settings.paper.dimensions(m.profile.max);
             let mm = |n: u32, range: (f64, f64)| (f64::from(n) * 25.4 / 300.).clamp(range.0, range.1);
             for (flag, size, range) in [("-x", w, x), ("-y", h, y)] {
                 if range.0 != range.1 {
                     let value = mm(size, range);
-                    let decimal = format!("{value:.3}");
-                    let operand = decimal.trim_end_matches('0').trim_end_matches('.');
-                    args.extend([flag.into(), operand.to_owned()]);
+                    let operand = millimetres(value);
+                    args.extend([flag.into(), operand.clone()]);
+                    sizes.push((flag, args.len() - 1, value, range.1));
                     if operand.contains('.') && range.0.ceil() <= range.1.floor() {
                         integer_alternatives.push((args.len() - 1, value.round().clamp(range.0.ceil(), range.1.floor()).to_string()));
                     }
@@ -236,6 +239,55 @@ impl SaneScanner {
         let straighten = match &m.deskew {
             Some(option) => vec![Some(format!("{option}={}", if asked { "yes" } else { "no" })), None],
             None => vec![None],
+        };
+        // A driver can accept a size and round it down to its own step without failing. Read the sizes back with the
+        // job's own operands; where one falls short of the paper, try the driver's next step up once. A driver whose
+        // listing does not say keeps the validated operands.
+        let covering = |mut job: Vec<String>| -> Result<Covered, ScanError> {
+            let short = || ScanError::new(ErrorKind::Unsupported, "The Linux scanner driver would scan less than the selected paper.");
+            for attempt in 0..2 {
+                let mut read = job.clone();
+                read.extend(["--all-options".into(), "--format=png".into()]);
+                check_stop()?;
+                let listing = validate(&read, &|| check_stop().is_err());
+                check_stop()?;
+                let listing = match listing {
+                    Ok(listing) => listing,
+                    Err(_) if attempt == 0 => return Ok(Ok((job, None))),
+                    Err(error) => return Ok(Err(error)),
+                };
+                // A resolution from a range printed inexactly is a candidate: the driver must keep it as asked.
+                for flag in &m.dpi_flags {
+                    let Some(got) = options::effective_dpi(&listing, flag) else { continue };
+                    if (got - f64::from(settings.dpi)).abs() > options::printed_error(got) {
+                        return Ok(Err(ScanError::new(
+                            ErrorKind::Unsupported,
+                            format!("The Linux scanner driver would scan at {got} dpi, not the chosen {} dpi.", settings.dpi),
+                        )));
+                    }
+                }
+                let mut moved = false;
+                for &(flag, index, wanted, most) in &sizes {
+                    let Some(got) = options::effective_mm(&listing, flag) else { continue };
+                    if got + SIZE_TOLERANCE_MM >= wanted {
+                        continue;
+                    }
+                    let next = options::step_mm(&listing, flag).map(|step| got + step * ((wanted - got) / step).ceil());
+                    match next {
+                        Some(next) if attempt == 0 && next <= most + SIZE_TOLERANCE_MM => {
+                            job[index] = millimetres(next.min(most));
+                            moved = true;
+                        }
+                        _ => return Ok(Err(short())),
+                    }
+                }
+                if !moved {
+                    let straightening =
+                        m.deskew.as_deref().and_then(|option| Options(&listing).current(option)).map(|v| v.eq_ignore_ascii_case("yes"));
+                    return Ok(Ok((job, straightening)));
+                }
+            }
+            Ok(Err(short()))
         };
         // scanimage prints integer and fixed millimetre ranges alike. Validate the exact
         // operands first, then try integer operands only on the axes that need them.
@@ -255,15 +307,24 @@ impl SaneScanner {
                 check_stop()?;
                 let result = validate(&check, &|| check_stop().is_err());
                 check_stop()?;
-                match result {
+                let covered = match result {
                     Ok(_) => {
                         check.truncate(base.len());
+                        covering(check)?
+                    }
+                    Err(error) => Err(error),
+                };
+                match covered {
+                    Ok((check, straightening)) => {
                         return Ok(SaneJob {
                             args: check,
                             glass: None,
                             feeder,
                             source: settings.source,
                             deskew: match (asked, deskew) {
+                                // Not wanted, but the driver kept its own straightening on: it refused the opt-out, or
+                                // remembered the setting where the option could not be sent.
+                                (false, _) if straightening == Some(true) => Deskew::StillOn,
                                 (false, _) => Deskew::NotAsked,
                                 (true, Some(_)) => Deskew::Accepted,
                                 (true, None) => Deskew::Unavailable,
@@ -280,6 +341,20 @@ impl SaneScanner {
         }
         Err(first_error.unwrap_or_else(|| ScanError::new(ErrorKind::Unsupported, "Invalid scan geometry.")))
     }
+}
+
+/// How much a read-back size may fall short of the paper: half a millimetre, about six pixels at 300 dpi, covers
+/// fixed-point rounding without accepting a driver's step.
+const SIZE_TOLERANCE_MM: f64 = 0.5;
+
+/// A job's operands once its read-back covers the paper, with whether the driver's own straightening reads on
+/// (`None` when its listing does not say); or why it cannot.
+type Covered = Result<(Vec<String>, Option<bool>), ScanError>;
+
+/// A size in millimetres as a scanimage operand: three decimals at most, without trailing zeros.
+fn millimetres(value: f64) -> String {
+    let decimal = format!("{value:.3}");
+    decimal.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// One scan mode per colour mode the driver lists for `base`, inspected again where the colour changes them.
@@ -478,6 +553,53 @@ mod geometry_tests {
     }
 
     #[test]
+    fn a_width_the_driver_rounds_down_moves_up_a_step_or_is_refused() {
+        // The fake driver accepts any width but keeps whole 20 mm steps, rounding down, and lists what it kept.
+        let prepare = |scanner: &SaneScanner, most: u32| {
+            let validate = |args: &[String], _: &dyn Fn() -> bool| {
+                let operand = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)?.parse::<f64>().ok());
+                Ok(match args.iter().any(|a| a == "--all-options") {
+                    true => format!(
+                        "-x 0..{most}mm (in steps of 20) [{}]\n-y 0..400mm [{}]\n",
+                        operand("-x").map_or(0.0, |x| (x / 20.0).floor() * 20.0),
+                        operand("-y").unwrap_or(0.0)
+                    ),
+                    false => String::new(),
+                })
+            };
+            scanner.prepare_with(Settings::new(Source::Glass, 300, Colour::Gray, crate::Paper::A4), || false, Instant::now, validate)
+        };
+        let wide = desk_with("-x 0..320mm (in steps of 20) [320]\n-y 0..400mm [400]");
+        let job = prepare(&wide, 320).expect("a job");
+        let width = job.args.iter().position(|a| a == "-x").map(|i| job.args[i + 1].parse::<f64>().unwrap()).unwrap();
+        let kept = (width / 20.0).floor() * 20.0;
+        assert!(kept >= 209.9, "A4 is 210 mm wide; the driver keeps {kept} mm of the {width} mm asked: {:?}", job.args);
+        // A driver whose next step is beyond its widest scan cannot cover the page.
+        let narrow = desk_with("-x 0..215mm (in steps of 20) [215]\n-y 0..400mm [400]");
+        let refused = prepare(&narrow, 215).err().expect("a page the driver would cut is refused");
+        assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
+    }
+
+    #[test]
+    fn a_resolution_the_driver_does_not_keep_is_refused() {
+        // The fake driver reads 300 dpi back as `kept`.
+        let prepare = |kept: &'static str| {
+            let scanner = desk_with("");
+            let validate = move |args: &[String], _: &dyn Fn() -> bool| {
+                Ok(if args.iter().any(|a| a == "--all-options") {
+                    format!("--resolution 299.9..600dpi (in steps of 0.0999908) [{kept}]\n")
+                } else {
+                    String::new()
+                })
+            };
+            scanner.prepare_with(Settings::new(Source::Glass, 300, Colour::Gray, crate::Paper::Full), || false, Instant::now, validate)
+        };
+        assert!(prepare("300").is_ok());
+        let refused = prepare("299.9").err().expect("a resolution the driver changed is refused");
+        assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
+    }
+
+    #[test]
     fn a_feeder_job_turns_on_the_drivers_own_deskew_option_and_a_glass_job_turns_it_off() {
         let scanner = desk_with("--auto-deskew[=(yes|no)] [no]");
         let feeder = prepared(&scanner, Source::Feeder, "");
@@ -490,6 +612,27 @@ mod geometry_tests {
         let as_fed = prepared_with(&scanner, Settings::new(Source::Feeder, 300, Colour::Gray, crate::Paper::Full).with_straightening(false), "");
         assert!(as_fed.args.iter().any(|a| a == "--auto-deskew=no"), "{:?}", as_fed.args);
         assert_eq!(as_fed.deskew, Deskew::NotAsked);
+    }
+
+    #[test]
+    fn a_driver_that_will_not_turn_its_straightening_off_says_so() {
+        // The driver remembers straightening on and refuses `--auto-deskew=no`; its read-back says `kept`.
+        let prepare = |kept: &'static str, settings: Settings| {
+            let scanner = desk_with("--auto-deskew[=(yes|no)] [yes]");
+            let validate = move |args: &[String], _: &dyn Fn() -> bool| {
+                if args.iter().any(|a| a == "--auto-deskew=no") {
+                    return Err(ScanError::new(ErrorKind::Unsupported, "Invalid argument"));
+                }
+                Ok(if args.iter().any(|a| a == "--all-options") { format!("--auto-deskew[=(yes|no)] [{kept}]\n") } else { String::new() })
+            };
+            scanner.prepare_with(settings, || false, Instant::now, validate).expect("a job")
+        };
+        let glass = Settings::new(Source::Glass, 300, Colour::Gray, crate::Paper::Full);
+        let as_fed = Settings::new(Source::Feeder, 300, Colour::Gray, crate::Paper::Full).with_straightening(false);
+        for settings in [glass, as_fed] {
+            assert_eq!(prepare("yes", settings).deskew, Deskew::StillOn, "{:?}", settings.source);
+            assert_eq!(prepare("no", settings).deskew, Deskew::NotAsked, "{:?}", settings.source);
+        }
     }
 
     #[test]
