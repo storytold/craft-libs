@@ -7,11 +7,12 @@
 //! when the OS moves or resizes it. `DockArea` and `FloatingGroup` call them. A native window keeps the
 //! [`Placement`](craft_behavior::placement::Placement) app windows keep, and opens where [`place`] puts it.
 
-use super::{DockConfig, FloatingGroupOutput, PanelSpec};
+use super::{DockConfig, FloatingGroupOutput, PanelSpec, WindowColumn};
+use crate::runtime::frame::{PerViewport, Stored};
 use crate::runtime::windows::{WindowAction, WindowHost, WindowSpec};
 use crate::runtime::{drag, memory, overlay, pointer};
 use craft_behavior::dock::{Action, Floating};
-use craft_behavior::placement::{Defaults, monitor_of, place};
+use craft_behavior::placement::{Defaults, Placement, monitor_of, place};
 use craft_behavior::{Buttons, GesturePhase, Monitor, MonitorKey};
 use craft_host::target::{Os, WindowKind};
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
@@ -281,13 +282,7 @@ pub fn waited(ctx: &Context, opening: &Opening, output: &FloatingGroupOutput) {
 #[doc(hidden)]
 pub fn reported<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, kept: impl FnOnce(Rect) -> Rect) -> Option<Action<P>> {
     let panel = window.panels().next()?;
-    let mut next = WindowHost::of(ctx).placement(viewport, window.native.clone())?;
-    if let (false, false, Some(at)) = (next.maximized, next.fullscreen, next.position()) {
-        let rect = kept(Rect::from_min_size(Pos2::from(at), Vec2::from(next.normal.size)));
-        next.normal.size = rect.size().into();
-        next.normal.pos = rect.min.into();
-        next.position_px = Some([(rect.min.x * next.scale).round() as i32, (rect.min.y * next.scale).round() as i32]);
-    }
+    let next = keeping(WindowHost::of(ctx).placement(viewport, window.native.clone())?, kept);
     let settled = window.native.as_ref().is_some_and(|saved| {
         let near = (0..2).all(|i| (saved.normal.size[i] - next.normal.size[i]).abs() <= SETTLED);
         let mut next = next.clone();
@@ -295,6 +290,140 @@ pub fn reported<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: Viewpor
         near && next == *saved
     });
     (!settled).then(|| Action::set_native(panel.clone(), Some(next)))
+}
+
+/// `next`, the placement of a native window where the OS shows it, with the rect `kept` gives for that rect (outer
+/// top-left corner and inner size, in desktop points), as [`reported`] records it.
+fn keeping(mut next: Placement, kept: impl FnOnce(Rect) -> Rect) -> Placement {
+    if let (false, false, Some(at)) = (next.maximized, next.fullscreen, next.position()) {
+        let rect = kept(Rect::from_min_size(Pos2::from(at), Vec2::from(next.normal.size)));
+        next.normal.size = rect.size().into();
+        next.normal.pos = rect.min.into();
+        next.position_px = Some([(rect.min.x * next.scale).round() as i32, (rect.min.y * next.scale).round() as i32]);
+    }
+    next
+}
+
+/// What the dock kept of a native window when it last drew it ([`recorded`]), which [`native_place`] reads.
+#[derive(Clone, Debug)]
+struct Drawn {
+    /// The window's column, which keeps its expanded rect while collapsed or minimized.
+    column: WindowColumn,
+    /// The window's rect, outer top-left corner and inner size in desktop points, its title row's height and the
+    /// reading direction, as [`WindowColumn::kept`] takes them.
+    rect: Rect,
+    chrome: f32,
+    rtl: bool,
+    /// The placement the dock model holds for the window once the pass's actions are applied.
+    after: Option<Placement>,
+    /// Where the window was once its pass ran, as [`native_place`] reads it until the next pass: the placement an app
+    /// changes part of.
+    seen: Option<Placement>,
+}
+
+impl Drawn {
+    /// The rect `kept` gives for `shown`, the rect the OS shows the window at.
+    fn kept(&self, shown: Rect) -> Rect {
+        self.column.kept(shown, self.rect, self.chrome, self.rtl)
+    }
+
+    /// Whether the dock model holds a placement for `window` other than the one the pass recorded: the app changed it,
+    /// or the host did not take the pass's action.
+    fn edited<P>(&self, window: &Floating<P>) -> bool {
+        window.native.is_some() && window.native != self.after
+    }
+}
+
+/// What the dock kept of the native window a viewport shows, dropped with the viewport.
+#[derive(Default)]
+struct NativePlacement(Option<Drawn>);
+
+impl Stored for NativePlacement {}
+
+/// [`reported`] for the native window `window` that the dock draws in `viewport` this pass, after its pass ran: `column`
+/// keeps its rect, with the window's `rect`, title row height and reading direction, as [`WindowColumn::kept`] takes
+/// them. `None` while the window's move runs (`moving`). An app that changed part of the window's placement in
+/// [`Floating::native`] since the dock last drew did so before the window's pass saw the latest move or resize of the
+/// OS: the window keeps what the app changed and takes the rest from where the OS put it, and is sent there.
+#[doc(hidden)]
+pub fn recorded<P: Clone>(
+    ctx: &Context,
+    window: &Floating<P>,
+    viewport: ViewportId,
+    column: WindowColumn,
+    (rect, chrome, rtl): (Rect, f32, bool),
+    moving: bool,
+) -> Option<Action<P>> {
+    let last = PerViewport::<NativePlacement>::with(ctx, viewport, |kept| kept.0.take());
+    let mut drawn = Drawn { column, rect, chrome, rtl, after: window.native.clone(), seen: None };
+    let action = if moving {
+        None
+    } else if let Some(base) = last.filter(|last| last.edited(window)).and_then(|last| last.seen.or(last.after)) {
+        merged(ctx, window, viewport, &drawn, &base)
+    } else {
+        reported(ctx, window, viewport, |shown| drawn.kept(shown))
+    };
+    if let Some(Action::SetNative { placement, .. }) = &action {
+        drawn.after.clone_from(placement);
+    }
+    drawn.seen = WindowHost::of(ctx).placement(viewport, drawn.after.clone()).map(|seen| keeping(seen, |shown| drawn.kept(shown)));
+    PerViewport::<NativePlacement>::with(ctx, viewport, |kept| kept.0 = Some(drawn));
+    action
+}
+
+/// The action that records the placement of the native window `window`, which the app changed from `base`: the parts
+/// it changed (position, width, height, maximized or full screen) as the app gave them, and the rest where the OS put
+/// the window ([`reported`]). A window that shows at its rect is sent to that placement, which differs from the app's
+/// where the OS moved or resized the window before the app's change reached it.
+fn merged<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, drawn: &Drawn, base: &Placement) -> Option<Action<P>> {
+    let panel = window.panels().next()?;
+    let app = window.native.as_ref()?;
+    let host = WindowHost::of(ctx);
+    let mut next = keeping(host.placement(viewport, window.native.clone())?, |shown| drawn.kept(shown));
+    // A change of half a physical pixel or more, as the window host sends one.
+    let scale = app.scale.max(1.0);
+    let changed = |a: f32, b: f32| (a - b).abs() * scale > SETTLED;
+    let mut at = next.position();
+    match (app.position(), base.position(), at.as_mut()) {
+        (Some(app_at), Some(base_at), Some(at)) => (0..2).filter(|&i| changed(app_at[i], base_at[i])).for_each(|i| at[i] = app_at[i]),
+        (app_at, base_at, _) if app_at != base_at => at = app_at,
+        _ => {}
+    }
+    for i in 0..2 {
+        if changed(app.normal.size[i], base.normal.size[i]) {
+            next.normal.size[i] = app.normal.size[i];
+        }
+    }
+    if let Some(at) = at {
+        next.normal.pos = at;
+    }
+    next.position_px = at.map(|at| at.map(|v| (v * next.scale).round() as i32));
+    if (app.maximized, app.fullscreen) != (base.maximized, base.fullscreen) {
+        (next.maximized, next.fullscreen) = (app.maximized, app.fullscreen);
+    }
+    // A window whose content sets its size (collapsed, minimized or a column with steps) keeps the size it shows at.
+    let column = drawn.column;
+    let shows_rect = column.held.is_none() && column.collapsed.is_none() && column.fitted.is_none() && !next.maximized && !next.fullscreen;
+    if shows_rect {
+        host.keep_merged(viewport, at.map(Pos2::from), Vec2::from(next.normal.size));
+    }
+    (Some(&next) != window.native.as_ref()).then(|| Action::set_native(panel.clone(), Some(next)))
+}
+
+/// The placement of the native window `window`, shown in `viewport` (`DockAreaOutput::windows`), as the dock knows it
+/// before it next draws: a placement the app gave [`Floating::native`] since the dock last drew, else where the window
+/// last saw itself or the dock last sent it, with the expanded size of a collapsed or minimized window. A report
+/// reaches [`Floating::native`] only through the actions of the pass that reads it, so an app that changes part of a
+/// native window's place (its width alone) takes the rest from here. The dock keeps the parts the app changes and
+/// takes the others from a move or resize the OS made that the window had not seen yet. `None` before the dock shows
+/// the window in `viewport` and after the runtime drops the closed viewport.
+pub fn native_place<P>(ctx: &Context, window: &Floating<P>, viewport: ViewportId) -> Option<Placement> {
+    let drawn = PerViewport::<NativePlacement>::with_existing(ctx, viewport, |kept| kept.0.clone()).flatten()?;
+    if drawn.edited(window) {
+        return window.native.clone();
+    }
+    let Some(next) = WindowHost::of(ctx).placement(viewport, window.native.clone()) else { return window.native.clone() };
+    Some(keeping(next, |shown| drawn.kept(shown)))
 }
 
 /// The action that records the place a drop in the main window moves the native window `window` to: `rect`, the

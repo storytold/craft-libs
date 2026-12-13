@@ -467,6 +467,14 @@ impl WindowHost {
         sent & act(&self.ctx, viewport, WindowAction::SetInnerSize(inner))
     }
 
+    /// After `viewport`'s pass, sends its window to position `pos` and inner size `size`, within its size limits, where
+    /// they differ from its known place with the position and size its mount sent in this pass. Nothing goes out while
+    /// the window is minimized, maximized or full screen, or while a move gesture moves it.
+    #[doc(hidden)]
+    pub fn keep_merged(&self, viewport: ViewportId, pos: Option<Pos2>, size: Vec2) {
+        super::viewport::keep_merged(&self.ctx, viewport, pos, size);
+    }
+
     /// The viewport of the container `id` while its window is open.
     pub fn viewport_of(&self, id: Id) -> Option<ViewportId> {
         let viewport = viewports::viewport_id(id);

@@ -72,10 +72,12 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     } else {
         pos.or(open.position)
     };
-    if opened {
+    let mounted_place = if opened {
         // A remembered position initializes a dialog once. Sending it back during an OS drag pins the window.
-        keep_placed(ctx, viewport, pos.filter(|_| !user_moves_dialog), size.filter(|_| open.follows_size));
-    }
+        keep_placed(ctx, viewport, pos.filter(|_| !user_moves_dialog), size.filter(|_| open.follows_size), (None, None))
+    } else {
+        (None, None)
+    };
     let cancel_to = spec.hands_on_cancel.then(|| crate::runtime::egui::pass::current_viewport(ctx));
     let state = shared(ctx, |shared| shared.app);
     let os = os_of(ctx);
@@ -105,6 +107,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         record.captions = captions.clone();
         record.resizable = Some(open.resizable);
         record.min_size = open.limits.0;
+        record.max_size = open.limits.1;
+        record.mounted_place = mounted_place;
         record.moved_by_app = open.moved_by_app;
         record.cancel_to = cancel_to;
         if waits && record.facts.is_none() && record.awaits_palettes_since.is_none() {
@@ -651,23 +655,44 @@ fn note_seen(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
 /// Sends the window to the caller's position `pos` and inner size `size` where they differ from its known place by
 /// more than rounding. Nothing goes out while a move gesture moves the window (it sends the window's place itself),
 /// nor while the window is minimized, maximized or full screen, when a caller keeps its normal place: as its latest
-/// facts tell, or as its own pass saw it at its known place. The facts the root's input lists for a child window can
-/// be passes older than the window's own pass; sending a maximized window its normal place on their word moved it, and
-/// winit on Windows takes a window that is moved out of the maximized state (wordcraft#8838).
-fn keep_placed(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) {
+/// facts tell, or as its own pass saw it at its known place. A position or size already sent in this pass (`queued`)
+/// is where the window goes, whatever its own pass saw since. Returns the position and size it sends. The facts the
+/// root's input lists for a child window can be passes older than the window's own pass; sending a maximized window its
+/// normal place on their word moved it, and winit on Windows takes a window that is moved out of the maximized state
+/// (wordcraft#8838).
+fn keep_placed(
+    ctx: &Context,
+    viewport: ViewportId,
+    pos: Option<Pos2>,
+    size: Option<Vec2>,
+    (queued_pos, queued_size): (Option<Pos2>, Option<Vec2>),
+) -> (Option<Pos2>, Option<Vec2>) {
     let (known, held) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let state = record.facts.is_some_and(|facts| facts.minimized || facts.maximized || facts.fullscreen);
         (record.known, state || record.known_held || record.moved_pointer.is_some())
     });
-    let Some(known) = known.filter(|_| !held) else { return };
+    let Some(mut known) = known.filter(|_| !held) else { return (None, None) };
+    if queued_pos.is_some() || queued_size.is_some() {
+        known = Rect::from_min_size(queued_pos.unwrap_or(known.min), queued_size.unwrap_or(known.size()));
+        PerViewport::<Record>::with(ctx, viewport, |record| record.known = Some(known));
+    }
     // Where the platform tells no window position, the known corner is no position, and none is sent.
-    let pos = pos.filter(|_| base_shell(ctx).window_positions());
-    if let Some(pos) = pos.filter(|pos| differs(ctx, viewport, *pos - known.min)) {
-        act(ctx, viewport, WindowAction::SetOuterPosition(pos));
-    }
-    if let Some(size) = size.filter(|size| differs(ctx, viewport, *size - known.size())) {
-        act(ctx, viewport, WindowAction::SetInnerSize(size));
-    }
+    let shell = base_shell(ctx);
+    let pos = pos.filter(|pos| shell.window_positions() && differs(ctx, viewport, *pos - known.min));
+    let pos = pos.filter(|&pos| act(ctx, viewport, WindowAction::SetOuterPosition(pos)));
+    let size = size.filter(|size| differs(ctx, viewport, *size - known.size()));
+    let size = size.filter(|&size| act(ctx, viewport, WindowAction::SetInnerSize(size)));
+    // On macOS a size goes out with the known top-left corner ([`act`]).
+    let pos = pos.or_else(|| (shell.os == Os::Mac && size.is_some()).then_some(known.min));
+    (pos, size)
+}
+
+/// After the window's pass, sends it to position `pos` and inner size `size`, within its size limits, where they differ
+/// from where it goes: its known place with the position and size its mount sent in this pass ([`keep_placed`]).
+pub(super) fn keep_merged(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Vec2) {
+    let (queued, min, max) = PerViewport::<Record>::with(ctx, viewport, |record| (record.mounted_place, record.min_size, record.max_size));
+    let size = size.min(max.unwrap_or(Vec2::INFINITY)).max(min.unwrap_or(Vec2::ZERO));
+    let _ = keep_placed(ctx, viewport, pos, Some(size), queued);
 }
 
 /// `facts` with the window at its known place, where it has one: the place its caller records.

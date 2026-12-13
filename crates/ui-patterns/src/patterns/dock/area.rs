@@ -3290,10 +3290,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     }
                     // The OS window's place changes in every pass of a move; the workspace records it once, when the move
                     // ends.
-                    if !output.moving {
-                        let reported = native::reported(&ctx, window, viewport, |shown| kept.kept(shown, opening.rect, chrome, scene.rtl));
-                        self.report.actions.extend(reported);
-                    }
+                    let reported = native::recorded(&ctx, window, viewport, kept, (opening.rect, chrome, scene.rtl), output.moving);
+                    self.report.actions.extend(reported);
                 }
             } else if let Some(mut change) = output.placed.filter(|change| change.kind != PlacementKind::Move || change.phase == GesturePhase::Commit)
             {
