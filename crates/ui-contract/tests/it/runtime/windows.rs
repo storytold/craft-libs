@@ -14,7 +14,7 @@ use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo,
 use craft_keymap::{Key, Mods};
 use craft_ui::contract::overlay::Dismiss;
 use craft_ui::contract::{
-    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowContainer as _,
+    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
 };
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::env::{RootEnv, Scale};
@@ -25,7 +25,7 @@ use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, press, release, wheel};
 use craft_ui::testing::windows::{FakeSystem, NoWindows};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, forget_measurements, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use craft_ui_test_kit::windows::{FilesOver, Out, Windows};
 use craft_window::policy::{Decision, Desktop, DesktopKind, Frame, MacInset, Runtime, TitleBarPref};
@@ -1040,6 +1040,54 @@ fn a_popup_window_stays_on_its_palettes_monitor_at_interface_zoom_2() {
     let Some((corner, size)) = placed else { panic!("the popup window was placed") };
     let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 540.0));
     assert!(work.contains_rect(Rect::from_min_size(corner, size)), "the popup at {corner:?} of {size:?} lies on the monitor's {work:?}");
+}
+
+/// The popup window of a centered layer opened in a palette keeps its top edge on the desktop when the layer's content
+/// grows.
+#[trial]
+fn a_centered_popup_window_keeps_its_top_as_its_content_grows() {
+    use craft_behavior::{Monitor, MonitorKey};
+    let system = Arc::new(FakeSystem::new());
+    system.set_monitors(vec![Monitor::new(MonitorKey::new("screen", [1920, 1080]), [0, 0], [1920, 1080], 1.0)]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system));
+    windows.root_info(focus(false));
+    let placed = Rect::from_min_size(Pos2::new(400.0, 400.0), Vec2::new(300.0, 100.0));
+    windows.child_info(ViewportInfo {
+        focused: Some(true),
+        inner_rect: Some(placed),
+        outer_rect: Some(placed),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    });
+    let seen = RefCell::new(Seen::default());
+    let frames = |height: f32| -> Vec<Out> {
+        (0..6)
+            .map(|_| {
+                windows.frame(vec![], vec![], |ui| {
+                    Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                        // The frames carry no input that measures the layer again at its new height.
+                        forget_measurements(ui.ctx());
+                        let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal())).sizing(Sizing::Content);
+                        Modal { common: Common::new(), props }.id_salt("popup").show(ui, |ui, _| {
+                            Probe::new(&seen).size(Vec2::new(120.0, height)).show(ui);
+                        });
+                    });
+                })
+            })
+            .collect()
+    };
+    let opening = frames(100.0);
+    let palette = builder_titled(&opening[0], "tool").0;
+    let popup = opening.iter().find_map(|out| popup_window(out, palette)).expect("the layer shows in a popup window");
+    let built = opening.iter().flat_map(|out| out.builders.iter()).filter(|(id, _)| *id == popup).map(|(_, builder)| builder);
+    let placed = built.filter_map(|builder| builder.position.zip(builder.inner_size)).next_back();
+    let (corner, size) = placed.expect("the popup window was placed");
+    let sent: Vec<ViewportCommand> =
+        frames(200.0).into_iter().flat_map(|out| out.commands).filter(|(id, _)| *id == popup).map(|(_, command)| command).collect();
+    let taller = |command: &ViewportCommand| matches!(command, ViewportCommand::InnerSize(to) if to.y > size.y);
+    assert!(sent.iter().any(taller), "the window grows with its content from {size:?}: {sent:?}");
+    let off_top = |command: &&ViewportCommand| matches!(command, ViewportCommand::OuterPosition(to) if (to.y - corner.y).abs() > 1.0);
+    assert_eq!(sent.iter().find(off_top), None, "its top stays at {corner:?}");
 }
 
 /// A popup a host's dialog shows in a palette, outside any layer's body, shows in a popup window and is still a child
