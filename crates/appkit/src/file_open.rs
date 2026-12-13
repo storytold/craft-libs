@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex, Once};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{ClassType, MainThreadMarker, define_class, msg_send, sel};
+use objc2::mutability::MainThreadOnly;
+use objc2::{ClassType, MainThreadMarker, define_class, msg_send};
 use objc2_app_kit::{NSApplication, NSApplicationDelegate};
 use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString, NSURL};
 
@@ -37,10 +38,12 @@ fn on_open() -> Option<Arc<dyn Fn(Vec<PathBuf>) + Send + Sync>> {
 }
 
 define_class!(
-    struct FileOpenDelegate;
-
     // SAFETY: NSObject has no subclassing requirements, and the class implements no `Drop`.
     #[unsafe(super(NSObject))]
+    // SAFETY: AppKit calls an application delegate's methods on the main thread only, which
+    // the thread kind marks; NSApplicationDelegate is declared MainThreadOnly.
+    #[thread_kind = MainThreadOnly]
+    struct FileOpenDelegate;
 
     // SAFETY: NSObjectProtocol has no additional requirements.
     unsafe impl NSObjectProtocol for FileOpenDelegate {}
@@ -86,9 +89,8 @@ pub fn observe_file_open(mtm: MainThreadMarker, on_open: Arc<dyn Fn(Vec<PathBuf>
 #[cfg(test)]
 mod tests {
     use super::paths;
-    use objc2::AllocAnyThread;
     use objc2::rc::Retained;
-    use objc2::{ClassType, msg_send, sel};
+    use objc2::{ClassType, msg_send};
     use objc2_foundation::{NSArray, NSString, NSURL};
 
     /// A file URL with the given path.
@@ -98,25 +100,32 @@ mod tests {
         unsafe { msg_send![NSURL::class(), fileURLWithPath: &*NSString::from_str(path)] }
     }
 
-    /// A URL that is not a file URL.
-    fn web_url(address: &str) -> Retained<NSURL> {
-        // SAFETY: `initWithString:` is the designated initializer and takes the address as its
-        // one object argument; it returns nil for a malformed string, which the test avoids.
-        unsafe {
-            msg_send![NSURL::alloc(), initWithString: &*NSString::from_str(address)]
-        }
+    /// The URL of the given address string, which may be percent-encoded.
+    fn url(address: &str) -> Retained<NSURL> {
+        // SAFETY: `URLWithString:` is a class method that takes the address as its one object
+        // argument and returns an autoreleased URL, or nil for a malformed string. The test
+        // only passes well-formed addresses, so the nil case is unreachable.
+        let url: Option<Retained<NSURL>> =
+            unsafe { msg_send![NSURL::class(), URLWithString: &*NSString::from_str(address)] };
+        url.expect("the test addresses are well-formed")
     }
 
     #[test]
     fn the_paths_of_only_the_file_urls() {
         let urls = NSArray::from_retained_slice(&[
             file_url("/tmp/photo.dng"),
-            web_url("https://example.com/photo.dng"),
-            file_url("/tmp/with%20space.dng"),
+            url("https://example.com/photo.dng"),
+            file_url("/tmp/with space.dng"),
+            url("file:///tmp/with%20space.dng"),
         ]);
         assert_eq!(
             paths(&urls),
-            ["/tmp/photo.dng", "/tmp/with space.dng"].map(std::path::PathBuf::from)
+            [
+                "/tmp/photo.dng",
+                "/tmp/with space.dng",
+                "/tmp/with space.dng",
+            ]
+            .map(std::path::PathBuf::from)
         );
     }
 }
