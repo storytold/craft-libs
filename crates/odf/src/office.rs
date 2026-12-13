@@ -26,14 +26,11 @@ pub(crate) fn declaration(name: &str) -> Option<&str> {
 
 impl<'a, 'i> OfficeEvents<'a, 'i> {
     pub(crate) fn new(xml: &'i [u8], limits: Limits, inherited: Option<&'a Bindings>) -> Self {
-        Self {
-            events: Options::default().with_limits(limits).events(xml),
-            inherited,
-            bindings: Bindings::new(),
-            undo: Vec::new(),
-            levels: Vec::new(),
-            ended: false,
-        }
+        Self::with_options(xml, Options::default().with_limits(limits), inherited)
+    }
+
+    pub(crate) fn with_options(xml: &'i [u8], options: Options<'static>, inherited: Option<&'a Bindings>) -> Self {
+        Self { events: options.events(xml), inherited, bindings: Bindings::new(), undo: Vec::new(), levels: Vec::new(), ended: false }
     }
 
     pub(crate) fn read(&mut self) -> Result<Option<Event>, craft_xml::Error> {

@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use craft_xml::Event;
+use craft_xml::{Event, Options};
 
 use crate::office::{self, OfficeEvents};
 use crate::{Error, Limits, Package, PackageWriter};
@@ -166,7 +166,7 @@ struct InlinePart {
 
 /// Move inline pictures and formulas into package entries. A single event scan keeps
 /// the lexical ranges and ignores lookalikes in comments, text, and other namespaces.
-fn take_out(xml: &str, files: &mut Vec<(String, Vec<u8>)>, folders: &mut Vec<(String, String)>, max_entry: u64) -> String {
+fn take_out(xml: &str, files: &mut Vec<(String, Vec<u8>)>, folders: &mut Vec<(String, String)>, max_entry: u64) -> Result<String, Error> {
     let mut reader = OfficeEvents::new(xml.as_bytes(), READ_LIMITS, None);
     let mut out = String::with_capacity(xml.len());
     let mut pos = 0;
@@ -215,7 +215,7 @@ fn take_out(xml: &str, files: &mut Vec<(String, Vec<u8>)>, folders: &mut Vec<(St
                         let Some(tag) = xml.get(part.start..part.inner) else { continue };
                         out.push_str(before);
                         if files.len() < MAX_INLINE {
-                            take_object(tag, body, &reader, &mut out, files, folders);
+                            take_object(tag, body, &reader, &mut out, files, folders)?;
                         }
                     }
                     pos = span.end;
@@ -227,7 +227,7 @@ fn take_out(xml: &str, files: &mut Vec<(String, Vec<u8>)>, folders: &mut Vec<(St
     #[cfg(test)]
     SCANNED.with(|s| s.set(s.get().saturating_add(reader.span().end)));
     out.push_str(xml.get(pos..).unwrap_or(""));
-    out
+    Ok(out)
 }
 
 fn take_picture(
@@ -257,15 +257,15 @@ fn take_object(
     out: &mut String,
     files: &mut Vec<(String, Vec<u8>)>,
     folders: &mut Vec<(String, String)>,
-) {
-    let Some(attrs) = tag.strip_prefix("<draw:object").and_then(|s| s.strip_suffix('>')) else { return };
+) -> Result<(), Error> {
+    let Some(attrs) = tag.strip_prefix("<draw:object").and_then(|s| s.strip_suffix('>')) else { return Ok(()) };
     let dir = format!("Object flat{}", files.len() + 1);
     out.push_str("<draw:object");
     HrefPrefix::at(reader).write(out, &format!("./{dir}"));
     out.push_str(attrs);
     out.push_str("/>");
     // A sub-document goes back into its files, a formula into its content.xml.
-    if let Some((mime, parts)) = package_parts(body.trim(), Some(reader.bindings())) {
+    if let Some((mime, parts)) = package_parts(body.trim(), Some(reader.bindings()))? {
         if let Some(mime) = mime {
             folders.push((format!("{dir}/"), mime));
         }
@@ -275,6 +275,7 @@ fn take_object(
     } else {
         files.push((format!("{dir}/content.xml"), body.as_bytes().to_vec()));
     }
+    Ok(())
 }
 
 /// A flat document taken apart.
@@ -299,13 +300,13 @@ pub struct FlatDocument {
 
 /// Takes a flat document apart. At most 10,000 pictures and objects are taken out. A picture
 /// that cannot become a package entry retains its inline markup. Embedded objects over the
-/// count limit are dropped.
+/// count limit are dropped. An unreadable or incomplete part prevents the split.
 pub fn split(bytes: &[u8], limits: &Limits) -> Result<FlatDocument, Error> {
     let xml = std::str::from_utf8(bytes).map_err(|_| Error::Flat("not UTF-8 text"))?;
-    let (mimetype, [content, styles, meta, settings]) = package_parts(xml, None).ok_or(Error::Flat("no office:document"))?;
+    let (mimetype, [content, styles, meta, settings]) = package_parts(xml, None)?.ok_or(Error::Flat("no office:document"))?;
     let (mut files, mut folders) = (Vec::new(), Vec::new());
-    let content = take_out(&content, &mut files, &mut folders, limits.max_entry);
-    let styles = take_out(&styles, &mut files, &mut folders, limits.max_entry);
+    let content = take_out(&content, &mut files, &mut folders, limits.max_entry)?;
+    let styles = take_out(&styles, &mut files, &mut folders, limits.max_entry)?;
     Ok(FlatDocument { mimetype, content, styles, meta, settings, files, folders })
 }
 
@@ -460,22 +461,28 @@ fn flat_document(mime: &str, content: &str, styles: &str, meta: &str, settings: 
 
 /// Split only the Office root's own parts. Copy each part from its original byte span
 /// so that unrelated XML names, attribute values, and embedded markup stay as written.
-fn package_parts(xml: &str, inherited: Option<&BTreeMap<String, String>>) -> Option<(Option<String>, [String; 4])> {
-    let mut reader = OfficeEvents::new(xml.as_bytes(), READ_LIMITS, inherited);
+type PackageParts = (Option<String>, [String; 4]);
+
+fn package_parts(xml: &str, inherited: Option<&BTreeMap<String, String>>) -> Result<Option<PackageParts>, Error> {
+    let options = Options { limits: READ_LIMITS, strict_end_tags: true, ..Options::default() };
+    let mut reader = OfficeEvents::with_options(xml.as_bytes(), options, inherited);
     let (name, attrs) = loop {
-        match reader.read() {
-            Ok(Some(Event::Start { name, attrs })) => break (name, attrs),
-            Ok(Some(_)) => {}
-            Ok(None) | Err(_) => return None,
+        match reader.read().map_err(|_| Error::Flat("cannot read office:document root"))? {
+            Some(Event::Start { name, attrs }) => break (name, attrs),
+            Some(_) => {}
+            None => return Ok(None),
         }
     };
     if reader.element(&name) != Some("document") {
-        return None;
+        return Ok(None);
     }
     let prefix = name.split_once(':').map_or("", |(prefix, _)| prefix);
     let mime = attrs.iter().find(|(k, _)| reader.attribute(k) == Some("mimetype"));
     let mimetype = mime.map(|(_, v)| v.clone());
-    let mut root_attrs = part_attributes(xml.get(reader.span())?, &name, mime.map(|(k, _)| k.as_str()))?;
+    let mut root_attrs = xml
+        .get(reader.span())
+        .and_then(|tag| part_attributes(tag, &name, mime.map(|(k, _)| k.as_str())))
+        .ok_or(Error::Flat("invalid office:document start tag"))?;
     // A nested object's Office declarations can be inherited from the enclosing flat part.
     // Give its generated roots the same Office bindings if they do not declare them already.
     let declared = |prefix: &str| attrs.iter().any(|(key, _)| office::declaration(key) == Some(prefix));
@@ -491,7 +498,7 @@ fn package_parts(xml: &str, inherited: Option<&BTreeMap<String, String>>) -> Opt
     };
     remember(&name);
     let prefix = if prefix.is_empty() { String::new() } else { format!("{prefix}:") };
-    let [meta, settings, fonts, styles, automatic, masters, body] = read_flat_parts(xml, &mut reader, inherited.map(|_| remember));
+    let [meta, settings, fonts, styles, automatic, masters, body] = read_flat_parts(xml, &mut reader, inherited.map(|_| remember))?;
     for prefix in used {
         let ns = if prefix.is_empty() { "xmlns".to_string() } else { format!("xmlns:{prefix}") };
         let _ = write!(root_attrs, " {ns}=\"{}\"", office::URI);
@@ -499,7 +506,7 @@ fn package_parts(xml: &str, inherited: Option<&BTreeMap<String, String>>) -> Opt
     let part = |kind: &str, content: &[&str]| {
         format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<{prefix}{kind}{root_attrs}>{}</{prefix}{kind}>", content.concat())
     };
-    Some((
+    Ok(Some((
         mimetype,
         [
             part("document-content", &[fonts, automatic, body]),
@@ -507,7 +514,7 @@ fn package_parts(xml: &str, inherited: Option<&BTreeMap<String, String>>) -> Opt
             part("document-meta", &[meta]),
             part("document-settings", &[settings]),
         ],
-    ))
+    )))
 }
 
 /// The original root attributes minus the flat document's media type. Look at
@@ -530,11 +537,11 @@ fn part_attributes(tag: &str, name: &str, omit: Option<&str>) -> Option<String> 
     Some(attrs.to_string())
 }
 
-fn read_flat_parts<'i>(xml: &'i str, reader: &mut OfficeEvents<'_, 'i>, mut visit: Option<impl FnMut(&str)>) -> [&'i str; 7] {
+fn read_flat_parts<'i>(xml: &'i str, reader: &mut OfficeEvents<'_, 'i>, mut visit: Option<impl FnMut(&str)>) -> Result<[&'i str; 7], Error> {
     const PARTS: [&str; 7] = ["meta", "settings", "font-face-decls", "styles", "automatic-styles", "master-styles", "body"];
     let mut parts = [""; PARTS.len()];
     let mut open = None;
-    while let Ok(Some(event)) = reader.read() {
+    while let Some(event) = reader.read().map_err(|_| Error::Flat("cannot read office:document parts"))? {
         match event {
             Event::Start { name, attrs } => {
                 if let Some(visit) = &mut visit {
@@ -551,19 +558,23 @@ fn read_flat_parts<'i>(xml: &'i str, reader: &mut OfficeEvents<'_, 'i>, mut visi
                 if let Some((i, start)) = open.take()
                     && parts[i].is_empty()
                 {
-                    parts[i] = xml.get(start..reader.span().end).unwrap_or("");
+                    parts[i] = xml.get(start..reader.span().end).ok_or(Error::Flat("invalid office:document part span"))?;
                 }
             }
-            Event::End { .. } if reader.depth() == 1 => break,
+            Event::End { .. } if reader.depth() == 1 => return Ok(parts),
             _ => {}
         }
     }
-    if let Some((i, start)) = open
-        && parts[i].is_empty()
-    {
-        parts[i] = xml.get(start..).unwrap_or("");
-    }
-    parts
+    Err(Error::Flat("incomplete office:document"))
+}
+
+#[cfg(test)]
+#[test]
+fn flat_part_reader_returns_xml_limit_errors() {
+    let xml = format!("<office:document xmlns:office='{}'><office:body><office:text/></office:body></office:document>", office::URI);
+    let mut reader = OfficeEvents::new(xml.as_bytes(), craft_xml::Limits { max_depth: 2, ..READ_LIMITS }, None);
+    assert!(matches!(reader.read().unwrap(), Some(Event::Start { .. })));
+    assert_eq!(read_flat_parts(&xml, &mut reader, None::<fn(&str)>), Err(Error::Flat("cannot read office:document parts")));
 }
 
 #[cfg(test)]

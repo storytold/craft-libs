@@ -372,6 +372,21 @@ fn flat_split_resolves_office_names_and_keeps_foreign_markup_as_written() {
 }
 
 #[test]
+fn flat_split_requires_the_body_and_root_to_close() {
+    let prefix = format!("<office:document xmlns:office='{}'><office:meta/><office:body><office:text/>", crate::office::URI);
+    let body_end = format!("{prefix}</office:body>");
+    let complete = format!("{body_end}</office:document>");
+    let mismatched = format!("{prefix}</office:document></office:body>");
+    for xml in [&prefix, &body_end, &mismatched] {
+        assert_eq!(flat::split(xml.as_bytes(), &Limits::DEFAULT), Err(Error::Flat("cannot read office:document parts")));
+    }
+
+    let doc = flat::split(complete.as_bytes(), &Limits::DEFAULT).unwrap();
+    assert!(doc.content.ends_with("<office:body><office:text/></office:body></office:document-content>"));
+    assert!(doc.meta.ends_with("<office:meta/></office:document-meta>"));
+}
+
+#[test]
 fn flat_inline_pictures_keep_their_holder_and_unextracted_markup() {
     use base64::Engine as _;
     let payload = format!(r#"<inline:binary-data xmlns:inline="{}">{PNG_B64}</inline:binary-data>"#, crate::office::URI);
