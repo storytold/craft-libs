@@ -677,15 +677,16 @@ impl Lifts {
 #[cfg(feature = "suite")]
 pub(crate) mod trials {
     use super::{Lift, Lifts};
+    use crate::runtime::egui::memory;
     use crate::testing::trial;
-    use egui::{Event, Id, PointerButton, Pos2, Rect, ViewportId};
+    use egui::{Event, PointerButton, Pos2, Rect, ViewportId};
 
     fn lift(owner: ViewportId, id: &str) -> Lift {
         Lift {
             window: ViewportId::from_hash_of(id),
             owner,
-            layer: Id::unique(id),
-            rect: Rect::from_min_size(Pos2::ZERO, egui::Vec2::splat(100.0)),
+            layer: memory::unique(("lift trial", id)),
+            rect: Rect::ZERO,
             ratio: 1.0,
             frame: 0,
             since: 0,
