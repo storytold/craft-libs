@@ -40,13 +40,14 @@ const ROOT_AT: Rect = Rect { min: Pos2::new(100.0, 100.0), max: Pos2::new(300.0,
 const PALETTE_AT: Rect = Rect { min: Pos2::new(200.0, 150.0), max: Pos2::new(600.0, 450.0) };
 const PALETTE_TITLE: &str = "Tools";
 
-/// The palettes' specs: palettes named `PALETTE_TITLE` with `rights`. `least` keeps them no smaller than
-/// `PALETTE_LEAST`; `stepped` lays panel 1's content in a grid, as a toolbar's that never collapses, beside a canvas;
-/// `sized` floats them at `PALETTE_FLOAT`.
+/// The palettes are named `PALETTE_TITLE` and have `rights`. `least` sets their minimum size to `PALETTE_LEAST`.
+/// `most` sets their maximum size to `PALETTE_MOST`. `stepped` lays panel 1's content in a grid, as a toolbar's that
+/// never collapses, beside a canvas. `sized` floats them at `PALETTE_FLOAT`.
 #[derive(Clone, Copy, PlainData)]
 struct Specs {
     rights: Permissions,
     least: bool,
+    most: bool,
     stepped: bool,
     sized: bool,
 }
@@ -54,7 +55,7 @@ struct Specs {
 impl Specs {
     /// Palettes with `rights`.
     fn with(rights: Permissions) -> Tracked<Specs> {
-        Tracked::new(Specs { rights, least: false, stepped: false, sized: false })
+        Tracked::new(Specs { rights, least: false, most: false, stepped: false, sized: false })
     }
 }
 
@@ -64,6 +65,7 @@ impl PanelSpecs<u32> for Specs {
             (true, 1) => PanelSpec::new(PALETTE_TITLE).grid(tools_grid()),
             (true, _) => PanelSpec::new("Canvas"),
             _ if self.least => PanelSpec::new(PALETTE_TITLE).limits(SizeLimits::at_least(PALETTE_LEAST)),
+            _ if self.most => PanelSpec::new(PALETTE_TITLE).limits(SizeLimits::at_most(PALETTE_MOST)),
             _ if self.sized => PanelSpec::new(PALETTE_TITLE).float_size(PALETTE_FLOAT),
             _ => PanelSpec::new(PALETTE_TITLE),
         }
@@ -363,7 +365,7 @@ impl NativeDock {
         let windows = Windows::with(InstallSpec::new(shell, system));
         windows.root_info(info(true, MAIN_AT));
         let workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![2], 0)), vec![palette])));
-        let specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, stepped, sized: false });
+        let specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: false, stepped, sized: false });
         NativeDock {
             windows,
             workspace,
@@ -1546,6 +1548,23 @@ fn an_app_width_in_the_frame_of_an_os_move_keeps_the_reported_place_and_height()
     assert_eq!(recorded.normal.size, [500.0, moved.height()], "with the app's width and the OS's height");
 }
 
+/// When the app widens a native palette past its limit and the OS changes its height, the window and the model use
+/// the maximum width and the height from the OS.
+#[trial]
+fn an_app_width_above_a_native_palettes_limit_is_clamped_in_the_model() {
+    let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
+    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: true, stepped: false, sized: false });
+    let resized = Rect::from_min_size(FLOAT_AT.min, FLOAT_AT.size() + Vec2::new(0.0, 40.0));
+    dock.windows.child_info(info(true, resized));
+    dock.windows.child_listed(Some(info(true, FLOAT_AT)));
+    dock.widen = Some(PALETTE_MOST.x + 100.0);
+    let commands = dock.frame(vec![]).1;
+    let expected = Vec2::new(PALETTE_MOST.x, resized.height());
+    assert_eq!(placed_by(&commands, resized).size(), expected, "the window gets the clamped width and the OS height");
+    let recorded = dock.workspace.layout().floating[0].native.as_ref().expect("the model records the window");
+    assert_eq!(recorded.normal.size, [expected.x, expected.y], "the model records the clamped width and the OS height");
+}
+
 /// The OS moves a native palette and resizes it to the width the app gives it in the same frame, at a new height. The
 /// size the dock sends before the palette's pass sees the resize has the old height, and a later size in that frame
 /// puts back the height the OS gave the window.
@@ -2371,6 +2390,7 @@ fn a_press_in_the_main_window_closes_a_native_palettes_flyout_with_auto_collapse
 struct Least;
 
 const PALETTE_LEAST: Vec2 = Vec2::new(240.0, 160.0);
+const PALETTE_MOST: Vec2 = Vec2::new(500.0, 400.0);
 
 impl DockPanels<u32> for Least {
     fn body(&mut self, _: &u32, _: &mut Ui, _: &mut BodyCx<'_>) {}
@@ -2393,7 +2413,7 @@ fn a_native_palette_is_never_sized_below_its_limits() {
             let _ = DockArea::new(
                 "Native dock",
                 Bind::bound(workspace),
-                &Tracked::new(Specs { rights: Permissions::ALL, least: true, stepped: false, sized: false }),
+                &Tracked::new(Specs { rights: Permissions::ALL, least: true, most: false, stepped: false, sized: false }),
                 &mut Least,
                 DockConfig::default().native_windows(true),
             )
@@ -3491,7 +3511,7 @@ fn a_minimized_native_palettes_tab_torn_off_floats_it_with_room_for_its_body() {
 fn a_native_palettes_tab_torn_off_floats_it_at_its_own_float_size() {
     let system = Arc::new(FakeSystem::new());
     let mut dock = NativeDock::on(Os::Windows, Arc::clone(&system));
-    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, stepped: false, sized: true });
+    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, most: false, stepped: false, sized: true });
     dock.frame(vec![]);
     let window = window_rect(&dock, dock.palette.expect("the palette has its window"));
     assert!((window.size() - PALETTE_FLOAT).length() > 1.0, "the window's size is not the palette's float size: {window:?}");

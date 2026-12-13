@@ -689,10 +689,12 @@ fn keep_placed(
 
 /// After the window's pass, sends it to position `pos` and inner size `size`, within its size limits, where they differ
 /// from where it goes: its known place with the position and size its mount sent in this pass ([`keep_placed`]).
-pub(super) fn keep_merged(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) {
+/// Returns the clamped size even when no size command goes out, or `None` if `size` was omitted.
+pub(super) fn keep_merged(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> Option<Vec2> {
     let (queued, min, max) = PerViewport::<Record>::with(ctx, viewport, |record| (record.mounted_place, record.min_size, record.max_size));
     let size = size.map(|size| size.min(max.unwrap_or(Vec2::INFINITY)).max(min.unwrap_or(Vec2::ZERO)));
     let _ = keep_placed(ctx, viewport, pos, size, queued);
+    size
 }
 
 /// `facts` with the window at its known place, where it has one: the place its caller records.

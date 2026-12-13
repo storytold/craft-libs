@@ -377,9 +377,10 @@ pub fn recorded<P: Clone>(
     action
 }
 
-/// The action that records the placement of the native window `window`, which the app changed from `base`: the
-/// position and size the app changed as it gave them, and the rest, with the window state, where the OS put the window
-/// ([`reported`]). The window is sent to that position, and to that size unless its content sets the size it shows at.
+/// Records the geometry the app changed from `base`, with the remaining geometry and window state from the OS
+/// ([`reported`]). The window is sent to the merged position. When it shows at its rect, the window and the model
+/// use the merged size within the window's size limits. The model records the merged expanded size for a
+/// content-sized window.
 fn merged<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, drawn: &Drawn, base: &Placement) -> Option<Action<P>> {
     let panel = window.panels().next()?;
     let app = window.native.as_ref()?;
@@ -411,7 +412,9 @@ fn merged<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, d
         let rect = Rect::from_min_size(Pos2::from(at), size);
         column.shown(rect, drawn.chrome, drawn.rtl).unwrap_or(rect).min
     });
-    host.keep_merged(viewport, pos, shows_rect.then_some(size));
+    if let Some(size) = host.keep_merged(viewport, pos, shows_rect.then_some(size)) {
+        next.normal.size = size.into();
+    }
     (Some(&next) != window.native.as_ref()).then(|| Action::set_native(panel.clone(), Some(next)))
 }
 

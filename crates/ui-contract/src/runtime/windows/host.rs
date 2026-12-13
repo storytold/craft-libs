@@ -476,9 +476,10 @@ impl WindowHost {
     /// After `viewport`'s pass, sends its window to position `pos` and inner size `size`, within its size limits, where
     /// they differ from its known place with the position and size its mount sent in this pass. `None` skips that
     /// value. The host skips both while the window is minimized, maximized or full screen, or during a move gesture.
+    /// Returns the clamped size even when no size command goes out, or `None` if `size` was omitted.
     #[doc(hidden)]
-    pub fn keep_merged(&self, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) {
-        super::viewport::keep_merged(&self.ctx, viewport, pos, size);
+    pub fn keep_merged(&self, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> Option<Vec2> {
+        super::viewport::keep_merged(&self.ctx, viewport, pos, size)
     }
 
     /// The viewport of the container `id` while its window is open.
