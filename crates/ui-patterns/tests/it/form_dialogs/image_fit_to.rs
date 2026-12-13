@@ -1,0 +1,166 @@
+//! #14772: built-in Image Size fitting, choice transitions and the hosted OK path.
+use std::{cell::RefCell, rc::Rc};
+
+use craft_behavior::PixelSize;
+use craft_ui::contract::Bind;
+use craft_ui::dialog::{DialogHost, DialogResult, StackDialog as _};
+use craft_ui::patterns::form_dialogs::{HostedImageSize, ImageSize, ImageSizeValues, Resample};
+use craft_ui::runtime::env::UnitKind;
+use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers, vec2};
+use serde_json::{Value, json};
+
+const ORIGINAL: PixelSize = PixelSize::new(400, 300);
+type Host = Rc<RefCell<DialogHost>>;
+
+fn build(values: Bind<'_, ImageSizeValues>) -> ImageSize<'_> {
+    ImageSize::new(values)
+}
+
+fn rig(resampling: bool) -> (Fixture, Host) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(HostedImageSize::new(ImageSizeValues::new(ORIGINAL).resampling(resampling).method(Resample::Bilinear), build));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(1400.0, 1000.0)).settle();
+    (fixture, host)
+}
+
+fn fields(host: &Host) -> Value {
+    host.borrow().get::<HostedImageSize>().unwrap().json_fields().unwrap()
+}
+
+fn set(fixture: &Fixture, host: &Host, field: &str, value: Value) {
+    let id = host.borrow().get::<HostedImageSize>().unwrap().id();
+    host.borrow_mut().set_json_field(fixture.ctx(), id, field, value).unwrap();
+}
+
+struct Case {
+    key: &'static str,
+    pixels: PixelSize,
+    width: f64,
+    height: f64,
+    unit: UnitKind,
+    ppi: f64,
+}
+const CASES: [Case; 12] = [
+    Case { key: "pixels960x640", pixels: PixelSize::new(853, 640), width: 853.0, height: 640.0, unit: UnitKind::Pixels, ppi: 144.0 },
+    Case { key: "pixels1024x768", pixels: PixelSize::new(1024, 768), width: 1024.0, height: 768.0, unit: UnitKind::Pixels, ppi: 72.0 },
+    Case { key: "pixels1136x640", pixels: PixelSize::new(853, 640), width: 853.0, height: 640.0, unit: UnitKind::Pixels, ppi: 144.0 },
+    Case { key: "pixels1366x768", pixels: PixelSize::new(1024, 768), width: 1024.0, height: 768.0, unit: UnitKind::Pixels, ppi: 72.0 },
+    Case { key: "a4", pixels: PixelSize::new(2480, 1860), width: 210.0, height: 157.5, unit: UnitKind::Millimetres, ppi: 300.0 },
+    Case { key: "a6", pixels: PixelSize::new(1240, 930), width: 105.0, height: 78.75, unit: UnitKind::Millimetres, ppi: 300.0 },
+    Case { key: "legal", pixels: PixelSize::new(2550, 1913), width: 8.5, height: 6.375, unit: UnitKind::Inches, ppi: 300.0 },
+    Case { key: "letter", pixels: PixelSize::new(2550, 1913), width: 8.5, height: 6.375, unit: UnitKind::Inches, ppi: 300.0 },
+    Case { key: "inches4x6", pixels: PixelSize::new(1200, 900), width: 4.0, height: 3.0, unit: UnitKind::Inches, ppi: 300.0 },
+    Case { key: "inches5x7", pixels: PixelSize::new(1500, 1125), width: 5.0, height: 3.75, unit: UnitKind::Inches, ppi: 300.0 },
+    Case { key: "inches8x10", pixels: PixelSize::new(2400, 1800), width: 8.0, height: 6.0, unit: UnitKind::Inches, ppi: 300.0 },
+    Case { key: "inches11x14", pixels: PixelSize::new(3300, 2475), width: 11.0, height: 8.25, unit: UnitKind::Inches, ppi: 300.0 },
+];
+
+fn assert_case(fixture: &Fixture, host: &Host, case: &Case) {
+    let actual = fields(host);
+    assert_eq!(actual["fitTo"], json!(case.key));
+    assert!((actual["width"].as_f64().unwrap() - case.width).abs() < 1e-8, "{}: {actual}", case.key);
+    assert!((actual["height"].as_f64().unwrap() - case.height).abs() < 1e-8, "{}: {actual}", case.key);
+    assert_eq!(actual["unit"], json!(case.unit));
+    assert_eq!(actual["resolution"], json!(case.ppi));
+    assert_eq!(actual["constrain"], json!(true));
+    let mut dialog = host.borrow_mut();
+    let result = dialog.get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap();
+    assert_eq!(result.size, case.pixels, "{}", case.key);
+}
+
+#[trial]
+fn image_fit_to_keyboard_walks_measured_presets_and_skips_unavailable_rows() {
+    let (mut fixture, host) = rig(true);
+    assert_eq!(fields(&host)["fitTo"], json!("originalSize"));
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(tree.focused_key()), Some("Width"), "the established opening focus remains Width");
+    let fit = fixture.by_label("Fit To").unwrap();
+    let width = fixture.by_label("Width").unwrap();
+    let dimensions = fixture.texts().iter().find(|run| run.text.contains('×') && run.text.contains("400")).unwrap().rect;
+    assert!(dimensions.bottom() <= fit.rect.top() && fit.rect.bottom() <= width.rect.top(), "Fit To sits between Dimensions and Width");
+    fixture.access(AccessActionKind::Focus, &fit).settle();
+    for case in &CASES {
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_case(&fixture, &host, case);
+        assert!(host.borrow().is_open::<HostedImageSize>(), "stepping the dropdown does not accept the dialog");
+    }
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(fields(&host)["fitTo"], json!("custom"), "unavailable Load/Save/Delete and separators are skipped");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_case(&fixture, &host, &CASES[11]);
+    let ok = fixture.by_label("OK").unwrap();
+    fixture.click(&ok).settle();
+    let result = host.borrow_mut().take::<HostedImageSize>().and_then(DialogResult::ok).unwrap();
+    assert_eq!(result.size, CASES[11].pixels);
+    assert_eq!(result.pixels_per_inch, 300.0);
+}
+
+#[trial]
+fn image_fit_to_manual_and_named_field_edits_become_custom() {
+    for field in ["Width", "Height", "Resolution", "method"] {
+        let (mut fixture, host) = rig(true);
+        set(&fixture, &host, "fitTo", json!("letter"));
+        fixture.settle();
+        if field == "method" {
+            fixture.key(Key::Num7, Modifiers::ALT).settle();
+        } else {
+            let target = fixture.by_label(field).unwrap();
+            fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("5").key(Key::Tab, Modifiers::NONE).settle();
+        }
+        assert_eq!(fields(&host)["fitTo"], json!("custom"), "{field}");
+    }
+    for (field, value) in
+        [("width", json!(8.501)), ("height", json!(6.376)), ("resolution", json!(144)), ("resample", json!(Resample::NearestNeighbor))]
+    {
+        let (fixture, host) = rig(true);
+        set(&fixture, &host, "fitTo", json!("letter"));
+        set(&fixture, &host, field, value);
+        assert_eq!(fields(&host)["fitTo"], json!("custom"), "named {field}");
+    }
+}
+
+#[trial]
+fn image_fit_to_original_restores_document_and_alt_reset_restores_opening_values() {
+    let (mut fixture, host) = rig(true);
+    let opening = fields(&host);
+    set(&fixture, &host, "fitTo", json!("letter"));
+    set(&fixture, &host, "resample", json!(Resample::NearestNeighbor));
+    set(&fixture, &host, "fitTo", json!("originalSize"));
+    let original = fields(&host);
+    assert_eq!(original["fitTo"], json!("originalSize"));
+    assert_eq!(original["resolution"], json!(72.0));
+    assert_eq!(original["resample"], json!(Resample::NearestNeighbor), "Original does not change an unmeasured method choice");
+    let result = host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap();
+    assert_eq!(result.size, ORIGINAL);
+    set(&fixture, &host, "fitTo", json!("a4"));
+    fixture.settle();
+    fixture.hold(Modifiers::ALT).idle(2);
+    let reset = fixture.by_label("Reset").unwrap();
+    fixture.click(&reset).idle(2);
+    fixture.hold(Modifiers::NONE).settle();
+    assert_eq!(fields(&host), opening, "Alt+Reset restores the original choice and all opening state");
+    assert!(host.borrow().is_open::<HostedImageSize>());
+}
+
+#[trial]
+fn image_fit_to_preserves_resample_off_and_refuses_unavailable_choices_atomically() {
+    let (mut fixture, host) = rig(false);
+    let before = fields(&host);
+    let id = host.borrow().get::<HostedImageSize>().unwrap().id();
+    for key in CASES.iter().map(|case| case.key).chain(["autoResolution", "loadPreset", "savePreset", "deletePreset", "missing"]) {
+        assert!(host.borrow_mut().set_json_field(fixture.ctx(), id, "fitTo", json!(key)).is_err(), "{key}");
+        assert_eq!(fields(&host), before, "{key}: no partial resolution or unit change");
+    }
+    let fit = fixture.by_label("Fit To").unwrap();
+    fixture.access(AccessActionKind::Focus, &fit).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(fields(&host)["fitTo"], json!("custom"));
+    let result = host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap();
+    assert_eq!(result.size, ORIGINAL);
+    assert_eq!(result.resample, None);
+    assert_eq!(result.pixels_per_inch, 72.0);
+}

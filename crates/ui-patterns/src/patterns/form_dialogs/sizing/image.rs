@@ -14,6 +14,9 @@ use craft_keymap::{Chord, Mods};
 use egui::Ui;
 use serde_json::json;
 
+mod fit;
+use fit::FitTo;
+
 /// What Image Size answers with at OK.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -45,6 +48,7 @@ pub struct ImageSizeValues {
     size: LinkedSize,
     method: Resample,
     scale_styles: bool,
+    fit_to: FitTo,
 }
 
 impl ImageSizeValues {
@@ -72,7 +76,7 @@ impl ImageSizeValues {
     /// The values for a document of `size` pixels, at 72 pixels per inch, in pixels, resampling automatically with
     /// Scale Styles on.
     pub fn new(size: PixelSize) -> Self {
-        ImageSizeValues { size: LinkedSize::new(size), method: Resample::Automatic, scale_styles: true }
+        ImageSizeValues { size: LinkedSize::new(size), method: Resample::Automatic, scale_styles: true, fit_to: FitTo::OriginalSize }
     }
 
     /// The resolution the document opens with, in pixels per inch.
@@ -208,8 +212,12 @@ impl<'a> ImageSize<'a> {
                 show_image_size_options(ui, words, shown, tone, &mut state.scale_styles);
                 kit.readout(ui, &words.dimensions, kit.dimensions(now), tone);
                 kit.refusal(ui, now);
-                kit.sides(ui, &mut state.size);
-                kit.resolution(ui, &mut state.size);
+                show_fit_to(ui, words, state);
+                let edited_sides = kit.sides(ui, &mut state.size);
+                let edited_resolution = kit.resolution(ui, &mut state.size);
+                if edited_sides || edited_resolution {
+                    state.fit_to = FitTo::Custom;
+                }
 
                 if !ui.is_sizing_pass() && overlay::drawing_top_modal(ui.ctx()) {
                     let owner = ui.scope_id().with("resample-keys");
@@ -220,6 +228,7 @@ impl<'a> ImageSize<'a> {
                             let offered = |method: &Resample| entries.iter().any(|entry| entry.value() == Some(method));
                             if let Some(method) = method.filter(|method| state.size.is_resampling() && offered(method)) {
                                 state.method = method;
+                                state.fit_to = FitTo::Custom;
                             }
                         }
                     }
@@ -229,17 +238,31 @@ impl<'a> ImageSize<'a> {
                     let on = Checkbox::new(Bind::given(state.size.is_resampling())).label(words.resample.clone()).id_salt("resample").show(ui);
                     if let Some(on) = on.value().copied() {
                         state.size.resampling(on);
+                        state.fit_to = FitTo::Custom;
                     }
                     if state.size.is_resampling() {
                         let picked = Select::new(words.resample_method.clone(), Bind::given(state.method), &entries).id_salt("method").show(ui);
                         if let Some(method) = picked.value().copied() {
                             state.method = method;
+                            state.fit_to = FitTo::Custom;
                         }
                     }
                 });
             },
             ImageSizeValues::result,
         )
+    }
+}
+
+fn show_fit_to(ui: &mut Ui, words: &super::SizingWords, state: &mut ImageSizeValues) {
+    use crate::form::Field;
+    let entries = FitTo::entries(words, state.size.is_resampling());
+    let choice = Field::new(words.fit_to.clone())
+        .show(ui, |ui, _| Select::new(words.fit_to.clone(), Bind::given(state.fit_to), &entries).id_salt("fit-to").show(ui))
+        .inner
+        .and_then(|output| output.value().copied());
+    if let Some(choice) = choice {
+        state.set_fit_to(choice);
     }
 }
 
@@ -387,6 +410,7 @@ impl StackDialog for HostedImageSize {
         fields.insert("resample".into(), json!(values.size.is_resampling().then_some(values.method)));
         fields.insert("constrain".into(), json!(values.size.is_linked()));
         fields.insert("scaleStyles".into(), json!(values.scale_styles));
+        fields.insert("fitTo".into(), json!(values.fit_to));
         Some(serde_json::Value::Object(fields))
     }
 
@@ -396,13 +420,23 @@ impl StackDialog for HostedImageSize {
         let methods = (self.build)(Bind::bound(&mut self.values)).methods;
         let values = &mut self.values;
         if let Some(done) = set_size_json(&mut values.size, field, &value) {
+            if done.is_ok() && matches!(field, "width" | "height") {
+                values.fit_to = FitTo::Custom;
+            }
             return done;
         }
         let rejects = || FieldRefusal::Rejects(&value).message(field);
         match field {
+            "fitTo" => {
+                let fit = serde_json::from_value::<FitTo>(value.clone()).map_err(|_| rejects())?;
+                if !values.set_fit_to(fit) {
+                    return Err(FieldRefusal::Inactive.message(field));
+                }
+            }
             "resolution" => {
                 let number = value.as_f64().ok_or_else(rejects)?;
                 values.size.set_resolution(number);
+                values.fit_to = FitTo::Custom;
             }
             "resolutionUnit" => {
                 let kind = serde_json::from_value::<UnitKind>(value.clone()).map_err(|_| rejects())?;
@@ -410,7 +444,10 @@ impl StackDialog for HostedImageSize {
                     return Err(rejects());
                 }
             }
-            "resample" if value.is_null() => values.size.resampling(false),
+            "resample" if value.is_null() => {
+                values.size.resampling(false);
+                values.fit_to = FitTo::Custom;
+            }
             "resample" => {
                 let method = serde_json::from_value::<Resample>(value.clone()).map_err(|_| rejects())?;
                 if !methods.is_empty() && !methods.contains(&method) {
@@ -418,6 +455,7 @@ impl StackDialog for HostedImageSize {
                 }
                 values.size.resampling(true);
                 values.method = method;
+                values.fit_to = FitTo::Custom;
             }
             "constrain" => {
                 let on = value.as_bool().ok_or_else(rejects)?;
