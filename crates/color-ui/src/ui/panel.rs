@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use craft_behavior::{EditEvent, GestureId, GesturePhase, IconId, Mixed};
 use craft_cms::convert::CmykConverter;
-use craft_theme::{Channel, ChannelPrecision, ColorModel, HsbModel, LabModel, ModelValues, RgbModel, Srgba};
+use craft_theme::{Channel, ChannelPrecision, ColorModel, HsbModel, LabModel, ModelValues, RgbModel, Srgba, Tokens};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     Bind, CommandSet, Gap, Held, LabelScheme, NoValue, Outcome, Pattern, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, Sizing,
@@ -515,6 +515,7 @@ pub struct ColorPanel<'a> {
     recent: Option<&'a [Srgba]>,
     recent_models: &'a [Option<ModelValues>],
     recent_labels: &'a [Option<Label>],
+    recent_room: usize,
     recent_setup: Option<RecentSetup>,
     gamut: Option<Gamut<'a>>,
 }
@@ -541,6 +542,7 @@ struct Inputs<'a> {
     recent: Option<&'a [Srgba]>,
     recent_models: &'a [Option<ModelValues>],
     recent_labels: &'a [Option<Label>],
+    recent_room: usize,
     recent_setup: Option<&'a RecentSetup>,
 }
 
@@ -562,6 +564,7 @@ impl<'a> ColorPanel<'a> {
             recent: None,
             recent_models: &[],
             recent_labels: &[],
+            recent_room: 0,
             recent_setup: None,
             gamut: None,
         }
@@ -658,6 +661,21 @@ impl<'a> ColorPanel<'a> {
         self
     }
 
+    /// The number of Recent Colors chips the panel keeps height for, the most the host's list holds: the panel stays as
+    /// tall from an empty list to a full one, so a host sized by its content (a dock flyout) does not grow under the
+    /// pointer while colors are picked. 0, the default, keeps none, and the panel grows by a row when the chips wrap.
+    pub fn recent_room(mut self, chips: usize) -> Self {
+        self.recent_room = chips;
+        self
+    }
+
+    /// How much taller than its content a [`FillStroke`](ColorPanelLayout::FillStroke) panel can use under `tokens`: its
+    /// Spectrum ramp grows by this much in a taller host, and the room over that stays empty. A dock gives it as the
+    /// panel's `PanelSpec::flyout_growth`.
+    pub fn growth(tokens: &Tokens) -> f32 {
+        ColorRamp::growth(tokens)
+    }
+
     /// The payload a Recent Colors chip drags.
     pub fn recent_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(usize) -> Option<P> + Send + Sync + 'static) -> Self {
         self.recent_setup = Some(recent_setup(map));
@@ -687,6 +705,7 @@ impl<'a> ColorPanel<'a> {
             recent,
             recent_models,
             recent_labels,
+            recent_room,
             recent_setup,
             gamut,
         } = self;
@@ -732,6 +751,7 @@ impl<'a> ColorPanel<'a> {
                     recent,
                     recent_models,
                     recent_labels,
+                    recent_room,
                     recent_setup: recent_setup.as_ref(),
                 },
                 now: before,

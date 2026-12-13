@@ -490,6 +490,13 @@ pub trait Component: Meta + Sized {
         self.common(Internal::new()).sizing_fill_axis()
     }
 
+    /// The most height a leaf that fills its body's height takes, in points: the room over it stays empty after the
+    /// leaf's last sibling (a color ramp that grows with its panel up to a band's height). A leaf that measures taller
+    /// keeps its measure. No limit by default.
+    fn fill_most(&self, _style: &Self::Style) -> Option<f32> {
+        None
+    }
+
     /// Whether the component's height follows the width it is given (a well held at an aspect): one that fills the
     /// width is measured again at the width its body gave it, so its height is its content's at that width.
     fn height_follows_width(&self) -> bool {
