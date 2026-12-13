@@ -104,6 +104,8 @@ struct Drag {
     start: Point,
     /// The last pointer.
     at: Point,
+    /// The box and pointer when Space began, so outward snapping moves the whole-pixel box without changing its size.
+    space: Option<SpaceMove>,
     /// Past the press slop: `Begin` went out.
     began: bool,
     /// A radial star's inner radius held by Ctrl/Cmd.
@@ -112,6 +114,13 @@ struct Drag {
     sides: u32,
     /// The shape of the last `Update`, for the commit and the paint.
     shape: Option<ShapeGeometry>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SpaceMove {
+    pointer: Point,
+    start: Point,
+    at: Point,
 }
 
 impl ShapeDragTool {
@@ -253,10 +262,27 @@ impl ShapeDragTool {
             return;
         }
         // pc: #13867 (the Frame tool: every move with Space held, the first included, moves the box by the motion).
-        if cx.held(Key::Space) {
+        if drag.box_snap == BoxSnap::Outward {
+            if cx.held(Key::Space) {
+                let space = *drag.space.get_or_insert(SpaceMove { pointer: drag.at, start: drag.start, at: drag.at });
+                let delta = at - space.pointer;
+                let delta = Vec2::new(delta.x.round(), delta.y.round());
+                drag.start = space.start + delta;
+                drag.at = space.at + delta;
+            } else if let Some(space) = drag.space.take() {
+                let delta = at - space.pointer;
+                let delta = Vec2::new(delta.x.round(), delta.y.round());
+                drag.start = space.start + delta;
+                drag.at = space.at + delta;
+            } else {
+                drag.at = at;
+            }
+        } else if cx.held(Key::Space) {
             drag.start += at - drag.at;
+            drag.at = at;
+        } else {
+            drag.at = at;
         }
-        drag.at = at;
         if !drag.began {
             if pos.distance(drag.press) < drag.click_slop {
                 self.drag = Some(drag);
@@ -328,6 +354,7 @@ impl CanvasTool for ShapeDragTool {
             origin,
             start: origin,
             at: origin,
+            space: None,
             began: false,
             inner: None,
             sides: options.sides.clamp(*SIDES.start(), *SIDES.end()),

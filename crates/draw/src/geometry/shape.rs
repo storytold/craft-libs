@@ -236,11 +236,20 @@ pub fn box_drag_with_snap(start: Point, end: Point, rule: BoxRule, snap: BoxSnap
         if rule.from_centre { (start.x - w, start.y - h, w * 2.0, h * 2.0) } else { (start.x, start.y, w, h) }
     };
     let (left, top, right, bottom) = (x0.min(x0 + w), y0.min(y0 + h), x0.max(x0 + w), y0.max(y0 + h));
+    if snap == BoxSnap::Outward && (w == 0.0 || h == 0.0) {
+        return None;
+    }
     let (x, y, w, h) = match snap {
         BoxSnap::Nearest => (left.round(), top.round(), w.abs().round(), h.abs().round()),
         BoxSnap::Outward => {
             let (x, y, right, bottom) = (left.floor(), top.floor(), right.ceil(), bottom.ceil());
-            (x, y, right - x, bottom - y)
+            let (w, h) = (right - x, bottom - y);
+            if rule.square {
+                let side = w.max(h);
+                (x, y, side, side)
+            } else {
+                (x, y, w, h)
+            }
         }
         BoxSnap::Fractional => (left, top, right - left, bottom - top),
     };
