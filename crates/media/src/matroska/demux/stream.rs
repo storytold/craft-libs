@@ -217,16 +217,19 @@ impl<S: ByteSource> Demuxer<S> {
         let t = &self.file.tracks[f.track];
         let mut data = if t.frames_readable() { t.frame_prefix(f.size as u64) } else { Vec::new() };
         let at = data.len();
-        data.resize(at + f.size as usize, 0);
-        let mut io = Io::new(&self.src, &mut self.cache);
         if (f.size as usize) <= WIN / 2 {
+            data.resize(at + f.size as usize, 0);
+            let mut io = Io::new(&self.src, &mut self.cache);
             let b = io.peek(f.offset, f.size as usize)?;
             if b.len() != f.size as usize {
                 return Err(Error::Invalid("frame data past end of file".into()));
             }
             data[at..].copy_from_slice(b);
         } else {
-            self.src.read_at(f.offset, &mut data[at..])?;
+            // Past the window the frame is read through the checked whole-unit read: a damaged
+            // size field past the unit limit or the (possibly shrunk) source is refused before
+            // anything is allocated for it.
+            crate::source::read_into(&self.src, f.offset, u64::from(f.size), &mut data)?;
         }
         Ok(Packet {
             track: f.track,
