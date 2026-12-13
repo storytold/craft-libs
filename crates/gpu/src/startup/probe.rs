@@ -372,7 +372,15 @@ fn display_drivers() -> String {
     String::new()
 }
 
-/// Write [`TEST_FILE`] for a start in `mode` that begins now and is open until it paints or ends.
+/// The headless retry passed. Track the new window so a hang is attributed to its mode.
+#[cfg(all(windows, not(target_arch = "x86")))]
+pub(super) fn open_retry_record(start: &Start) {
+    if start.folder().is_some() {
+        open_record(start, &display_drivers());
+    }
+}
+
+/// Write [`TEST_FILE`] for this start until it paints or ends.
 fn open_record(start: &Start, drivers: &str) {
     let Some(dir) = start.folder() else { return };
     let r = Record { version: start.version.to_string(), mode: start.mode(), drivers: drivers.to_string(), started: unix_now(), open: true };

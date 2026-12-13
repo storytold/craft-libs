@@ -412,6 +412,18 @@ impl Start {
     /// not tried (`next_untried`); `false` when every mode has failed. The error is certain, so
     /// the next mode is saved at once.
     pub fn step_down(&mut self, error: &str) -> bool {
+        self.step_down_with(
+            error,
+            #[cfg(all(windows, not(target_arch = "x86")))]
+            probe::check_opengl,
+        )
+    }
+
+    fn step_down_with(
+        &mut self,
+        error: &str,
+        #[cfg(all(windows, not(target_arch = "x86")))] check_opengl: impl FnOnce(Option<&[OsString]>) -> Result<(), String>,
+    ) -> bool {
         self.failed.push((self.mode, error.to_string()));
         if cfg!(all(windows, not(target_arch = "x86"))) && self.explicit_backend {
             return false;
@@ -424,7 +436,7 @@ impl Start {
         // load an untested OpenGL driver into the window process on retry.
         #[cfg(all(windows, not(target_arch = "x86")))]
         if next == Mode::OpenGl
-            && let Err(reason) = probe::check_opengl(self.child_args.as_deref())
+            && let Err(reason) = check_opengl(self.child_args.as_deref())
         {
             self.add_failure(next, &reason);
             let Some(next) = next_untried(LADDER, next, &tried) else { return false };
@@ -433,6 +445,10 @@ impl Start {
         }
         log::warn!("graphics mode {} failed to start; trying {}", self.mode.name(), next.name());
         self.switch_to(next);
+        #[cfg(all(windows, not(target_arch = "x86")))]
+        if next == Mode::OpenGl {
+            probe::open_retry_record(self);
+        }
         true
     }
 

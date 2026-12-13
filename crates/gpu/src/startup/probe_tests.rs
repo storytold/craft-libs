@@ -327,6 +327,26 @@ fn a_start_that_hung_in_its_window_moves_on_from_its_mode() {
 
 #[cfg(all(windows, not(target_arch = "x86")))]
 #[test]
+fn a_window_retry_tracks_the_gl_hang_until_the_window_paints() {
+    let dir = temp_dir("gl-retry");
+    let mut start = Start::begin_at(Some(&dir), false, None, NOW, 31, V);
+    let (_, test) = counting(|_| Outcome::Passed(Report::default()));
+    assert_eq!(choose_with(&mut start, false, Path::new("app"), "GPU 1.0", test), Ok(()));
+    assert!(start.step_down("default window failed"));
+    assert_eq!(start.mode(), Mode::Dx12);
+    assert!(start.step_down_with("DX12 window failed", |_| Ok(())));
+    assert_eq!(start.mode(), Mode::OpenGl);
+    let read = || read_small(&dir.join(TEST_FILE)).and_then(|t| parse_record(&t));
+    let gl = read().expect("window record");
+    let later = gl.started + HUNG_AFTER.as_secs() + 1;
+    assert_eq!(need(Some(&gl), Mode::OpenGl, V, &gl.drivers, later), Need::LastHung);
+    start.confirm();
+    assert_eq!(need(read().as_ref(), Mode::OpenGl, V, &gl.drivers, later), Need::No);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(all(windows, not(target_arch = "x86")))]
+#[test]
 fn opengl_without_a_data_folder_still_needs_a_passing_child() {
     let exe = Path::new("app");
     let mut forced = Start::begin_at(None, false, Some(Mode::OpenGl), NOW, 21, V);
