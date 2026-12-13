@@ -99,7 +99,8 @@ pub trait StackDialog: Any + Send {
         None
     }
 
-    /// Confirms from the host's UI scope when the host finishes a hidden dialog with an accepted answer.
+    /// Confirms from the host's UI scope, with [`DialogHost::key_env`] values for this dialog's
+    /// [`look_key`](Self::look_key), when the host finishes a hidden dialog with an accepted answer.
     fn confirm_in(&mut self, ui: &Ui) -> Option<Self::Result> {
         self.confirm(ui.ctx())
     }
@@ -729,8 +730,9 @@ impl DialogHost {
 
     /// Closes hidden dialogs with their accepted answers. [`run`](DialogHost::run) shows only the first dialog of an
     /// id. A hidden dialog waits for an ancestor that can finish its accepted answer to close and cancel it.
-    /// If a dialog returns no answer, the host leaves it open and tries the other openings.
-    fn finish_hidden_accepted(&mut self, ui: &Ui) {
+    /// Confirmation inherits the same keyed values as showing the dialog. If a dialog returns no answer, the host
+    /// leaves it open and tries the other openings.
+    fn finish_hidden_accepted(&mut self, ui: &mut Ui) {
         let mut unfinished = Vec::new();
         while let Some(at) = (0..self.open.len()).find(|&at| {
             let dialog = &self.open[at];
@@ -739,7 +741,13 @@ impl DialogHost {
                 && self.position_by_id(dialog.id()) != Some(at)
                 && !self.finishing_ancestor(at)
         }) {
-            let Some(result) = self.open[at].confirm_in_erased(ui) else {
+            let dialog = &mut self.open[at];
+            let values = dialog.look_key().and_then(|key| self.key_values.iter().find(|(at, _)| *at == key)).map(|(_, values)| values.clone());
+            let result = match values {
+                Some(values) => crate::runtime::env::with_env(ui, |overrides| overrides.values = values, |ui| dialog.confirm_in_erased(ui)),
+                None => dialog.confirm_in_erased(ui),
+            };
+            let Some(result) = result else {
                 unfinished.push(self.open[at].serial);
                 continue;
             };
