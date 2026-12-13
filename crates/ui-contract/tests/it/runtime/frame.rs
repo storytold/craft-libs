@@ -85,6 +85,38 @@ fn an_external_modal_discards_new_and_deferred_input() {
     assert_eq!(run(false, vec![press(true)]), ["press"], "normal input resumes when the dialog closes");
 }
 
+/// A control keeps its enabled appearance while the system dialog ends a press that began in the app.
+#[trial]
+fn an_external_modal_cancels_a_press_that_has_already_started() {
+    use craft_behavior::{PressCancel, PressPhase};
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+
+    let mut frames = Frames::new();
+    let seen = RefCell::new(Seen::default());
+    let mut run = |open, events| {
+        set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(open));
+        frames.frame_without_input(events, |ui| {
+            Probe::new(&seen).show(ui);
+        });
+    };
+    run(false, vec![]);
+    run(false, vec![]);
+    let pos = seen.borrow().rect.center();
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    run(false, vec![Event::PointerMoved(pos), button(true)]);
+    assert!(seen.borrow().press.iter().any(|phase| matches!(phase, PressPhase::Down { .. })), "the probe held the first press");
+
+    run(true, vec![button(false)]);
+    assert!(seen.borrow().press.iter().any(|phase| matches!(phase, PressPhase::Cancel { reason: PressCancel::Host, .. })));
+    assert!(seen.borrow().enabled, "the control retains the enabled appearance");
+    assert_eq!(seen.borrow().activations, 0, "the old press cannot become a click behind the dialog");
+
+    run(false, vec![button(true)]);
+    run(false, vec![button(false)]);
+    assert_eq!(seen.borrow().activations, 1, "the control takes a new click when the dialog closes");
+}
+
 /// Pass-local state: inside a pass the pipeline looks up no service in context data per run, and each run reaches the
 /// pass state and the pass's facts through its component tree's binding, so a settled pass of forty command-bound
 /// leaves (each registers the command it shows, a per-viewport record) makes as many lookups and unbound reads as one

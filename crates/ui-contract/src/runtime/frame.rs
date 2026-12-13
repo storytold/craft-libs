@@ -909,6 +909,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     let mut events = Arrived::take(ctx, input);
     let external_modal = external_modal_open(ctx);
     if external_modal {
+        pointer::cancel_press_in(ctx, viewport, craft_behavior::PressCancel::Host);
         input.hovered_files.clear();
         input.dropped_files.clear();
         events.retain(|event| raw_input::kept_under_external_modal(&event.event));

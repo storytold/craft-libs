@@ -132,7 +132,6 @@ pub(crate) fn kept_under_external_modal(event: &Event) -> bool {
             | Event::Key { pressed: false, .. }
             | Event::ModifiersChanged(_)
             | Event::WindowFocused(_)
-            | Event::Ime(egui::ImeEvent::Disabled)
             | Event::ImeResetCompleted { .. }
             | Event::ImeResetRetired { .. }
     )
