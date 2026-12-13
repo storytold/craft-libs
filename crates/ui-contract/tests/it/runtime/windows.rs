@@ -4535,15 +4535,16 @@ fn dropped_window_input_drops_what_a_root_menu_above_a_palette_queued() {
         bed.windows.window_input(policy);
         bed.events.borrow_mut().clear();
         bed.frame(vec![]);
-        let raw = bed.windows.ctx.input_for(ViewportId::ROOT, |input| (input.raw.hovered_files.len(), input.raw.dropped_files.len()));
-        assert_eq!(raw, if live { (1, 1) } else { (0, 0) }, "{policy:?}: the files hovering and dropped");
+        let hovered = bed.windows.ctx.input_for(ViewportId::ROOT, |input| input.raw.hovered_files.len());
+        assert_eq!(hovered, usize::from(live), "{policy:?}: the files hovering");
         let pressed = bed.events.borrow().iter().any(|event| matches!(event, Event::PointerButton { .. }));
         assert_eq!(pressed, live, "{policy:?}: the queued click reaches the main window");
         for _ in 0..3 {
             bed.frame(vec![]);
         }
         assert_eq!(bed.row.borrow().activations, u32::from(live), "{policy:?}: the queued click runs the row");
-        assert_eq!(bed.files.borrow().len(), usize::from(live), "{policy:?}: the queued drop reaches the row");
+        let expected_drop = if live { vec![vec!["image.png".to_owned()]] } else { Vec::new() };
+        assert_eq!(*bed.files.borrow(), expected_drop, "{policy:?}: the queued drop reaches the row once");
         bed.row.borrow_mut().activations = 0;
         let row = bed.row.borrow().rect.center();
         WindowHost::of(&bed.windows.ctx).inject_click(ViewportId::ROOT, row, PointerButton::Primary, 1, Mods::NONE, false);
