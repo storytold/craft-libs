@@ -30,6 +30,8 @@ pub(super) enum ElKind {
 struct El {
     name: String,
     kind: ElKind,
+    /// Resolved CSS `display` has a block outer type (used by child `display: inherit`).
+    display_block: bool,
     fmt: Fmt,
     /// Block or container background declared on this element (e.g. div, p, pre, table, cell),
     /// kept separate from character shading (`fmt.background`) so child elements can explicitly
@@ -244,15 +246,17 @@ pub(super) fn block_kind(n: &str) -> Option<ElKind> {
 /// `inline flow-root`, `none`, `contents`, `table-cell` and the like leave it inline. Only
 /// applied to elements that are inline by default: block elements keep their kind whatever
 /// their `display` says.
-fn generates_block_box(css: &str) -> bool {
-    decls(css).filter(|(k, _)| k == "display").filter_map(|(_, v)| display_is_block(v)).last().unwrap_or(false)
+fn generates_block_box(css: &str, parent_block: bool, default_block: bool) -> bool {
+    decls(css).filter(|(k, _)| k == "display").filter_map(|(_, v)| display_is_block(v, parent_block, default_block)).last().unwrap_or(default_block)
 }
 
 /// `Some(true)` for a `display` value that makes a block-level box, `Some(false)` for any other
 /// value that is valid, `None` for one that isn't.
-fn display_is_block(value: &str) -> Option<bool> {
+fn display_is_block(value: &str, parent_block: bool, default_block: bool) -> Option<bool> {
     let value = value.trim().to_ascii_lowercase();
     match value.as_str() {
+        "inherit" => return Some(parent_block),
+        "revert" | "revert-layer" => return Some(default_block),
         "block" | "list-item" | "flex" | "grid" | "table" | "flow" | "flow-root" | "-webkit-box" | "-webkit-flex" | "-moz-box" | "-ms-flexbox"
         | "-ms-grid" => return Some(true),
         "inline"
@@ -1361,8 +1365,13 @@ impl<'r> Builder<'r> {
             return;
         }
         let css = self.css_of(name, attrs);
+        let parent_block = self.stack.last().is_some_and(|e| e.display_block);
         let mut kind = block_kind(name).unwrap_or(ElKind::Inline);
-        if kind == ElKind::Inline && generates_block_box(&css) {
+        let default_block =
+            matches!(kind, ElKind::Block | ElKind::Heading(_) | ElKind::Quote | ElKind::Pre | ElKind::List(_) | ElKind::Li | ElKind::Table)
+                && !matches!(name, "caption" | "thead" | "tbody" | "tfoot");
+        let display_block = generates_block_box(&css, parent_block, default_block);
+        if kind == ElKind::Inline && display_block {
             // An inline element CSS makes a block (`<span style="display:block">`) starts and
             // ends its own paragraph, as a `div` does; it keeps its inline formatting.
             kind = ElKind::Block;
@@ -1472,6 +1481,7 @@ impl<'r> Builder<'r> {
         self.stack.push(El {
             name: name.to_string(),
             kind,
+            display_block,
             fmt,
             block_background,
             spacing,

@@ -2459,3 +2459,25 @@ fn display_block_from_a_style_sheet() {
         parse("<style>.t{display:block}</style><span class=t style=\"display:inline\">one</span><span class=t style=\"display:inline\">two</span>");
     assert_eq!(plain_texts(&f), vec!["onetwo"]);
 }
+
+#[test]
+fn display_css_wide_keywords_resolve_inherit_and_revert() {
+    for html in [
+        r#"<span><span style="display:block;display:inherit">one</span><span style="display:block;display:inherit">two</span></span>"#,
+        r#"<div style="display:inline"><span style="display:inherit">one</span><span style="display:inherit">two</span></div>"#,
+        r#"<div><span style="display:block;display:revert">one</span><span style="display:block;display:revert">two</span></div>"#,
+        r#"<div><span style="display:block;display:revert-layer">one</span><span style="display:block;display:revert-layer">two</span></div>"#,
+        r#"<div><span style="display:block;display:initial">one</span><span style="display:block;display:unset">two</span></div>"#,
+    ] {
+        assert_eq!(plain_texts(&parse(html)), vec!["onetwo"], "{html}");
+    }
+    for html in [
+        r#"<div><span style="display:inherit">one</span><span style="display:inherit">two</span></div>"#,
+        r#"<span style="display:block"><span style="display:inherit">one</span><span style="display:inherit">two</span></span>"#,
+        r#"<div style="display:inline;display:revert"><span style="display:inherit">one</span><span style="display:inherit">two</span></div>"#,
+    ] {
+        assert_eq!(plain_texts(&parse(html)), vec!["one", "two"], "{html}");
+    }
+    let f = parse(r#"<table><tr><td><span style="display:inherit">one</span><span style="display:inherit">two</span></td></tr></table>"#);
+    assert_eq!(cell_paras(&f)[0][0].iter().map(|p| p.text()).collect::<Vec<_>>(), vec!["onetwo"]);
+}
