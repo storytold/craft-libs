@@ -763,6 +763,41 @@ fn exponent_values_keep_their_channels() {
 }
 
 #[test]
+fn allocation_vars_keep_their_positions() {
+    // Defaults: uniform 0..1, lg2 2^-15..2^6.
+    let uniform = transform_path("!<AllocationTransform> {allocation: uniform}");
+    assert!(uniform.unsupported_list().is_empty());
+    assert!(close(uniform.apply([0.5; 3], false), [0.5; 3], 1e-12));
+    let lg2 = transform_path("!<AllocationTransform> {allocation: lg2}");
+    assert!(lg2.unsupported_list().is_empty());
+    assert!(close(lg2.apply([1.0; 3], false), [15.0 / 21.0; 3], 1e-12));
+    for (body, input, expected) in [
+        ("allocation: uniform, vars: [0, 2]", 1.0, 0.5),
+        ("allocation: lg2, vars: [-8, 4]", 1.0, 8.0 / 12.0),
+        ("allocation: lg2, vars: [-8, 4, 1]", 1.0, 9.0 / 12.0),
+    ] {
+        let path = transform_path(&format!("!<AllocationTransform> {{{body}}}"));
+        assert!(path.unsupported_list().is_empty(), "{body}");
+        assert!(close(path.apply([input; 3], false), [expected; 3], 1e-12), "{body}");
+    }
+    for body in [
+        "allocation: lg2, vars: [-8, oops, 4]",
+        "allocation: lg2, vars: [-8, 4, oops]",
+        "allocation: uniform, vars: [oops, 0, 2]",
+        "allocation: uniform, vars: [0, 2, 1]",
+        "allocation: lg2, vars: [-8, 4, 1, 0]",
+        "allocation: lg2, vars: [-8]",
+        "allocation: uniform, vars: []",
+        "allocation: uniform, vars: [0, inf]",
+        "allocation: uniform, vars: 2",
+    ] {
+        let path = transform_path(&format!("!<AllocationTransform> {{{body}}}"));
+        assert!(!path.unsupported_list().is_empty(), "{body}");
+        assert_eq!(path.apply([1.0; 3], false), [1.0; 3], "{body}");
+    }
+}
+
+#[test]
 fn group_children_must_be_a_list() {
     for body in ["", "children: []"] {
         let path = transform_path(&format!("!<GroupTransform> {{{body}}}"));

@@ -1025,7 +1025,16 @@ impl<F: FileTransform> Xf<F> {
             // third var) onto 0..1.
             "AllocationTransform" => {
                 let lg2 = body.text("allocation").eq_ignore_ascii_case("lg2");
-                let vars = body.get("vars").map(Yaml::nums).unwrap_or_default();
+                // Only an omitted `vars` gets the defaults. A supplied one must be a list of
+                // finite numbers, two (or three for lg2), so no value moves into another's place.
+                let vars = match body.get("vars") {
+                    None => Vec::new(),
+                    Some(Yaml::Seq(entries)) => match entries.iter().map(|y| y.f().filter(|v| v.is_finite())).collect::<Option<Vec<_>>>() {
+                        Some(v) if v.len() == 2 || (lg2 && v.len() == 3) => v,
+                        _ => return Xf::Unsupported("AllocationTransform (invalid vars)".into()),
+                    },
+                    Some(_) => return Xf::Unsupported("AllocationTransform (vars is not a list)".into()),
+                };
                 let (lo, hi) = match vars.as_slice() {
                     [lo, hi, ..] => (*lo, *hi),
                     _ if lg2 => (-15.0, 6.0),
