@@ -607,18 +607,20 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         GridSizes::of(&cx, self)
     }
 
-    /// The height from the grid's top to the bottom of one row of equal cards at `aspect` when no tiles stand: the
-    /// picture at this grid's zoom, what a tile adds around it, and the top inset a first row gets. A host that
-    /// stands `min_rows` of an empty grid takes this for each row
-    /// ([`CollectionProps::missing_row_height`](crate::contract::CollectionProps::missing_row_height)); the width is
-    /// the one `ui` offers, so a card narrower than its zoomed picture counts narrowed.
+    /// The pitch of one row of equal cards at `aspect`: the card at this grid's zoom (picture plus what a tile
+    /// adds around it) and the gap to the next row. A host that stands `min_rows` of an empty grid takes this for
+    /// each missing row ([`CollectionProps::missing_row_height`](crate::contract::CollectionProps::missing_row_height)):
+    /// the floor stacks pitches on the laid rows' measured bottom, which already carries the top inset and the
+    /// gaps between laid rows, so N missing rows reserve N pitches and differ from N laid rows by the one edge
+    /// term (a gap against the two insets), never by more as N grows. The width is the one `ui` offers, so a card
+    /// narrower than its zoomed picture counts narrowed.
     pub fn empty_row_height(&self, ui: &Ui, aspect: f32) -> f32 {
         let style = self.sizes_in(ui);
         let spacing = self.arrange_spacing(&style);
         let around = style.around.get(self.caption, self.detail_line);
         let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 };
         let width = ui.available_width();
-        let mut inset = spacing.inset;
+        let inset = spacing.inset;
         let mut side = style.picture_side(self.factor as f32, self.thumb_size).min((width - 2.0 * inset - around.width()).max(1.0));
         if width.is_finite() && !self.justified {
             match self.column_rule {
@@ -628,12 +630,11 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
                         _ => columns_in(width, side + around.width(), spacing.gap),
                     };
                     side = ((width - (count - 1) as f32 * spacing.gap) / count as f32 - around.width()).max(1.0);
-                    inset = 0.0;
                 }
                 _ => {}
             }
         }
-        style.card(side, aspect, around).y + inset
+        style.card(side, aspect, around).y + spacing.gap
     }
 
     /// The size of the tiles: a factor the host holds, or one the grid steps itself through a binding.

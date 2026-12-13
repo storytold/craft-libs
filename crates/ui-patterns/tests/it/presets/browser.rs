@@ -1261,7 +1261,10 @@ fn a_grid_group_the_source_may_not_rename_opens_no_field() {
 }
 
 /// #8262: `min_rows` stands even when the library is empty, in the height the view's own style gives its rows: an
-/// empty browser reserves what one preset of the same style takes.
+/// empty browser reserves what one preset of the same style takes. A list's rows have no gaps, so its empty and
+/// one-preset floors are equal; a grid's missing rows stack row pitches on the laid row's measured bottom, so its
+/// empty floor differs from the one-preset floor by the one edge term (gap against inset), a few points against a
+/// whole row pitch, whatever the floor.
 #[trial]
 fn an_empty_browser_keeps_its_min_rows_height() {
     fn height(view: PresetView, list_style: PresetListStyle, filled: bool, min_rows: u16) -> f32 {
@@ -1288,8 +1291,9 @@ fn an_empty_browser_keeps_its_min_rows_height() {
         let floored = height(view, style, false, 4);
         let one = height(view, style, true, 4);
         assert!(floored > bare, "{view:?}: min_rows stands with no rows ({bare} -> {floored})");
+        let tolerance = if view == PresetView::List { 0.5 } else { 8.0 };
         assert!(
-            (floored - one).abs() < 0.5,
+            (floored - one).abs() < tolerance,
             "{view:?}: an empty browser reserves the rows one preset of its style takes (empty {floored}, one preset {one})"
         );
     }

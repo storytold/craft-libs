@@ -224,7 +224,7 @@ const COLLECTION: &[Forwarded] = &[
     (
         "missing_row_height",
         "f32",
-        "How tall a row the collection does not have stands when `min_rows` or `max_rows` counts it; unset, the row height.",
+        "How tall a row the collection does not have stands (its pitch) when `min_rows` or `max_rows` counts it; unset, the row height.",
     ),
     (
         "row_height",

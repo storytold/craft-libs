@@ -328,7 +328,11 @@ pub struct CollectionProps {
     pub max_rows: Option<u16>,
     /// How tall a row the collection does not have stands when `min_rows` or `max_rows` counts it; `None` counts it as
     /// `row_height`. A grid's row, or a list's thumbnail row, is taller than its item row height, so a host that
-    /// reserves rows before its source has items names the style's row here.
+    /// reserves rows before its source has items names the style's row here. The value is a row's pitch: what its
+    /// top adds over the row above's top (a list row's height; a grid card plus the gap to the next row). The floor
+    /// stacks one pitch per missing row on the laid rows' measured height, which already carries the first row's
+    /// top inset and the gaps between laid rows — so an empty collection reserves N pitches and differs from N laid
+    /// rows by the one edge term, not by more per row.
     pub missing_row_height: Option<f32>,
     /// How tall the rows are.
     pub row_height: RowHeight,
