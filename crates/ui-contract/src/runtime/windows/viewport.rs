@@ -456,7 +456,10 @@ fn yields_to_root_layers(ctx: &Context, viewport: ViewportId) -> bool {
         let scale = super::host::desktop_scale_of(ctx, &facts);
         Some(Rect::from_min_max(rect.min * scale, rect.max * scale))
     });
-    shared(ctx, |shared| shared.palettes_yield.hides(at))
+    shared(ctx, |shared| {
+        shared.palettes_yield.hides(at)
+            || shared.document_popups.iter().flat_map(|(_, rects)| rects).any(|popup| at.is_none_or(|at| popup.intersects(at)))
+    })
 }
 
 /// What a layer shown in a popup window asks for ([`show_popup`]).

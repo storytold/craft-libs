@@ -642,13 +642,17 @@ pub(crate) fn begin(ctx: &Context) {
 /// (`Seen::reading`) keeps the session, and its targets, until the pass that receives the files: that pass is the
 /// drop's.
 fn os_files(ctx: &Context) {
-    let seen = files::seen(ctx);
     let frame = pass::root_frame_nr(ctx);
     let viewport = pass::current_viewport(ctx);
+    let pointer = os_files_pointer(ctx, viewport, pointer::frame_raw(ctx).pos);
+    let can_take = board(ctx, |board| {
+        board.session.as_ref().is_none_or(|session| session.taken || (session.os && session.dropped.is_none() && !session.waiting_for_pointer))
+    });
+    let seen = files::seen(ctx, pointer, can_take);
     let hovering = !seen.hovered.is_empty();
     // A session whose window closed has no pass left to end it.
     let closed = source_viewport(ctx).is_some_and(|window| !pass::live_viewports(ctx).contains(&window));
-    let position = seen.dropped_at.or_else(|| os_files_pointer(ctx, viewport, pointer::frame_raw(ctx).pos));
+    let position = seen.dropped_at.or(pointer);
     let positioned = position.is_some();
     // A window target can take the drop immediately only if the pointer has not moved since resolution.
     let window_winner = PerViewport::<Targets>::with(ctx, viewport, |targets| targets.winner_window && targets.pointer == position);
@@ -705,7 +709,7 @@ fn os_files(ctx: &Context) {
     });
     // The OS sends the window no pointer events while it drags files over it (winit 0.30), so nothing else asks for
     // the passes that follow the pointer to the target under it.
-    if hovering || repaint {
+    if hovering || repaint || seen.pending {
         crate::runtime::egui::repaint::request(ctx);
     }
 }

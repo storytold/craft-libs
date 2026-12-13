@@ -4101,6 +4101,46 @@ fn a_document_menu_in_a_settled_view_lifts_when_a_palette_opens() {
     }
 }
 
+#[trial]
+fn a_translucent_windows_document_popup_keeps_its_palette_clear() {
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let place = Rect::from_min_size(Pos2::ZERO + MenuUnderPalette::ORIGIN, Vec2::splat(300.0));
+    windows.root_info(ViewportInfo { inner_rect: Some(place), focused: Some(true), ..ViewportInfo::default() });
+    let frame = |menu: bool| {
+        windows.child_info(ViewportInfo { inner_rect: Some(place), outer_rect: Some(place), focused: Some(false), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                if menu {
+                    let mut props = menu_layer();
+                    if let Mount::Layer(overlay) = &mut props.mount {
+                        overlay.opacity = 0.8;
+                    }
+                    Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                        ui.label("Document popup");
+                    });
+                }
+            });
+        })
+    };
+    for _ in 0..4 {
+        frame(false);
+    }
+    let mut shown = true;
+    for index in 0..5 {
+        let out = frame(true);
+        shown = MenuUnderPalette::palette_shown(&out, shown);
+        let (document, _) = builder_titled(&out, "document");
+        assert!(texts_of(&out, document).iter().any(|(text, _)| text == "Document popup"));
+        assert!(!shown, "frame {index}: the overlapping palette stays out of the document popup's way");
+    }
+    for _ in 0..5 {
+        shown = MenuUnderPalette::palette_shown(&frame(false), shown);
+    }
+    assert!(shown, "closing the document popup restores the palette");
+}
+
 fn a_document_menu_lifts_after_its_view_replays(audit: bool) {
     use craft_ui::contract::MemoView;
     use craft_ui::testing::{audit_replays, in_audit_run};
@@ -4308,6 +4348,38 @@ fn a_lifted_file_drop_keeps_its_position_after_the_pointer_moves() {
     }
     assert_eq!(bed.pointer.get(), Some(outside), "the owner still sees the newer pointer movement");
     assert_eq!(*bed.files.borrow(), [vec!["image.png".to_owned()]], "the drop reaches the original row once");
+}
+
+#[trial]
+fn the_owner_keeps_each_lifted_file_drop_with_its_position_and_batch() {
+    let system = Arc::new(FakeSystem::new());
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let bed = MenuUnderPalette::in_windows(Windows::with(InstallSpec::new(shell, system.clone())));
+    bed.open.set(true);
+    for _ in 0..5 {
+        bed.frame(vec![]);
+    }
+    let window = bed.window();
+    let row = bed.row.borrow().rect.center();
+    let outside = Pos2::new(450.0, 350.0);
+    let at = |local: Pos2| {
+        let desktop = local + MenuUnderPalette::ORIGIN;
+        system.set_pointer(Some([desktop.x, desktop.y]));
+    };
+    at(row);
+    bed.frame_with_files(vec![], Some(window), vec![], vec!["first.png".into(), "second.png".into()]);
+    at(outside);
+    bed.frame_with_files(vec![moved(outside)], None, vec![], vec!["outside.png".into()]);
+    at(row);
+    bed.frame_with_files(vec![], Some(window), vec![], vec!["third.png".into()]);
+    for _ in 0..8 {
+        bed.frame(vec![]);
+    }
+    assert_eq!(
+        *bed.files.borrow(),
+        [vec!["first.png".to_owned(), "second.png".to_owned()], vec!["third.png".to_owned()]],
+        "the two row drops stay separate and the direct drop outside the row never reaches it"
+    );
 }
 
 /// A menu row that accepts files at the pointer's place in the owner's points.
@@ -4673,6 +4745,36 @@ fn a_press_in_a_root_menu_above_a_palette_ends_when_the_menu_closes() {
     }
     assert!(!bed.down.get(), "the press ended with the menu's window");
     assert_eq!(bed.row.borrow().activations, 0, "and ran nothing");
+}
+
+#[trial]
+fn a_mac_lift_cancels_the_button_its_owner_received() {
+    for (modifiers, expected) in [(egui::Modifiers::NONE, egui::PointerButton::Primary), (egui::Modifiers::CTRL, egui::PointerButton::Secondary)] {
+        let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+        let system = Arc::new(FakeSystem::new());
+        let bed = MenuUnderPalette::in_windows(Windows::with(InstallSpec::new(shell, system)));
+        bed.open.set(true);
+        for _ in 0..3 {
+            bed.frame(vec![]);
+        }
+        let window = bed.window();
+        let at = bed.row_in(window);
+        let press = Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers };
+        bed.windows.send(window, vec![moved(at), press]);
+        bed.frame(vec![]);
+        bed.frame(vec![]);
+        assert!(bed.events.borrow().iter().any(|event| matches!(event, Event::PointerButton { button, pressed: true, .. } if *button == expected)));
+        bed.events.borrow_mut().clear();
+        bed.open.set(false);
+        for _ in 0..4 {
+            bed.frame(vec![]);
+        }
+        let released: Vec<_> = bed.events.borrow().iter().filter_map(|event| match event {
+            Event::PointerButton { button, pressed: false, .. } => Some(*button),
+            _ => None,
+        }).collect();
+        assert_eq!(released, [expected], "closing the lift releases the button delivered to the owner");
+    }
 }
 
 /// A release in the owner ends a lifted press, so closing the menu later sends no second release.

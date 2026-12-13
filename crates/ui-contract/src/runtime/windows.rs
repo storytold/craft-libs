@@ -42,7 +42,7 @@ pub use host::{KeyEquivalent, WindowFacts, WindowHost};
 pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
 #[cfg(feature = "testing")]
 pub(crate) use lift::has_lift_state;
-pub(crate) use lift::{LiftOpen, begin_liftable, finish_lifted_input, keep_lifted_ghost, lift_layer, lifted_input};
+pub(crate) use lift::{LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_ghost, lift_layer, lifted_input};
 #[cfg(windows)]
 #[doc(hidden)]
 pub use native::route_root;
@@ -146,6 +146,8 @@ pub(crate) struct Shared {
     /// The app-modal and popup layers the root window showed in the last root pass, which the palette windows yield to
     /// ([`PalettesYield::hides`]).
     palettes_yield: PalettesYield,
+    /// Inline popups in Windows document windows, in desktop coordinates.
+    document_popups: Vec<(ViewportId, Vec<Rect>)>,
     /// The layers shown in windows above the palettes ([`lift_layer`]).
     lifts: lift::Lifts,
     /// The app's windows from the one focused longest ago to the one focused last: the stacking order of
@@ -437,7 +439,7 @@ pub(crate) fn set_input(ctx: &Context) {
 /// system reports the buttons it holds, a test or script does not hold the button, and the button is not the primary
 /// press of a touch contact (`touching`), which the system does not report.
 fn let_go_by_system(ctx: &Context, viewport: ViewportId, held: Option<HeldButtons>, button: egui::PointerButton, touching: bool) -> bool {
-    held.is_some_and(|held| !held.contains(held_of(button)))
+    held.is_some_and(|held| !held.contains(held_of(lift::native_held_button(ctx, viewport, button))))
         && !injected::held_button(ctx, viewport, button)
         && !(touching && button == egui::PointerButton::Primary)
 }
@@ -1022,9 +1024,13 @@ fn reshow_cursor(ctx: &Context, viewport: ViewportId) {
 /// The end hook: sets the window's `movable` flag, keeps the root window's placement, writes a changed placement store
 /// once a second, and drops the close requests the viewport mounts did not take in this frame.
 pub(crate) fn end(ctx: &Context) {
-    publish_regions(ctx, pass::current_viewport(ctx));
+    let viewport = pass::current_viewport(ctx);
+    publish_regions(ctx, viewport);
     sync_movable(ctx);
-    if pass::current_viewport(ctx) != ViewportId::ROOT {
+    if viewport != ViewportId::ROOT {
+        if os_of(ctx) == Os::Windows && is_document(ctx, viewport) {
+            follow_document_popups(ctx, viewport);
+        }
         return;
     }
     shared(ctx, |shared| shared.close_requests.clear());
@@ -1467,23 +1473,52 @@ impl PalettesYield {
 /// the palettes stay.
 fn follow_overlays(ctx: &Context) {
     let (modal, popups) = overlay::popups_and_modal(ctx);
-    let root = viewports::current(ctx);
-    let origin = root.inner.map(|inner| inner.min.to_vec2());
-    let scale = host::desktop_scale_of(ctx, &root);
-    let placed = |rect: Rect| {
-        let desktop = rect.translate(origin.filter(|_| rect.is_finite())?);
-        Some(Rect::from_min_max(desktop.min * scale, desktop.max * scale))
-    };
-    // A popup without a size yet (a submenu in the pass that opens it) covers nothing.
-    let covers = |(id, rect): &(Id, Rect)| (rect.is_positive() || !rect.is_finite()) && !lift::is_lifted(ctx, *id);
-    let rects: Option<Vec<Rect>> = popups.into_iter().filter(covers).map(|(_, rect)| placed(rect)).collect();
-    let shows = match rects {
+    let shows = match inline_popup_rects(ctx, popups) {
         Some(popups) if !modal => PalettesYield { all: false, popups },
         _ => PalettesYield { all: true, popups: Vec::new() },
     };
-    if shared(ctx, |shared| std::mem::replace(&mut shared.palettes_yield, shows.clone()) != shows) {
+    let documents = shared(ctx, |shared| !shared.document_popups.is_empty()).then(|| viewports::reported(ctx));
+    if shared(ctx, |shared| {
+        let before = shared.document_popups.len();
+        if let Some(documents) = documents {
+            shared.document_popups.retain(|(owner, _)| documents.iter().any(|(id, facts)| id == owner && !facts.minimized));
+        }
+        std::mem::replace(&mut shared.palettes_yield, shows.clone()) != shows || shared.document_popups.len() != before
+    }) {
         ctx.request_repaint();
     }
+}
+
+fn follow_document_popups(ctx: &Context, owner: ViewportId) {
+    let (_, popups) = overlay::popups_and_modal(ctx);
+    let places = inline_popup_rects(ctx, popups).unwrap_or_else(|| vec![Rect::EVERYTHING]);
+    let changed = shared(ctx, |shared| {
+        let entries = &mut shared.document_popups;
+        let previous = entries.iter().find(|(id, _)| *id == owner).map(|(_, rects)| rects.as_slice()).unwrap_or_default();
+        if previous == places.as_slice() {
+            return false;
+        }
+        entries.retain(|(id, _)| *id != owner);
+        if !places.is_empty() {
+            entries.push((owner, places));
+        }
+        true
+    });
+    if changed {
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
+}
+
+fn inline_popup_rects(ctx: &Context, popups: Vec<(Id, Rect)>) -> Option<Vec<Rect>> {
+    let window = viewports::current(ctx);
+    let origin = window.inner.map(|inner| inner.min.to_vec2());
+    let scale = host::desktop_scale_of(ctx, &window);
+    // A popup without a size yet (a submenu in the pass that opens it) covers nothing.
+    let covers = |(id, rect): &(Id, Rect)| (rect.is_positive() || !rect.is_finite()) && !lift::is_lifted(ctx, *id);
+    popups.into_iter().filter(covers).map(|(_, rect)| {
+        let desktop = rect.translate(origin.filter(|_| rect.is_finite())?);
+        Some(Rect::from_min_max(desktop.min * scale, desktop.max * scale))
+    }).collect()
 }
 
 /// On the root window's focus gain, re-reads the desktop's caption layout and gives the root frame the change.
