@@ -360,6 +360,21 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.scalar_rows.clear();
         stage.routed = routed;
         stage.escape_places = batch.escapes.iter().filter(|escape| !escape.repeat).map(|escape| escape.place).collect();
+        // The releases are the pass's own like the events: a discard pass finds an empty batch and so none.
+        stage.releases = batch
+            .releases
+            .iter()
+            .map(|release| {
+                (
+                    release.key,
+                    super::KeyRelease {
+                        pointer: release.pointer,
+                        escape_before: batch.escapes.iter().any(|escape| !escape.repeat && escape.place < release.place),
+                        presses_before: batch.pointer_presses.iter().filter(|(place, _)| *place < release.place).map(|(_, pos)| *pos).collect(),
+                    },
+                )
+            })
+            .collect();
         stage.events = batch.events;
         stage.key_plain = batch.presses.iter().map(|press| (press.place, !press.mods.alt && !press.mods.ctrl && !press.mods.cmd)).collect();
         stage.claimed = claimed;
