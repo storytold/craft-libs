@@ -712,7 +712,7 @@ fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapt
         state.rows = None;
         return;
     }
-    let rows = adapter::Rows::of(&out.layout, out.layout.full(), rect.min);
+    let rows = adapter::Rows::keep(&mut state.rows, &out.layout, rect.min);
     let text = out.layout.full().to_owned();
     let selection = adapter::selection(&core.ctx, widget).map(|(caret, anchor)| (rows.pos(&text, anchor), rows.pos(&text, caret)));
     *core.text_access.borrow_mut() = Some(text_access::TextFacts {
@@ -727,7 +727,6 @@ fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapt
         lines: rows.lines.clone(),
         selection,
     });
-    state.rows = Some(rows);
 }
 
 /// The component's shown copy of its value, shared.

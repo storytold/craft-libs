@@ -23,6 +23,37 @@ use craft_font_store::{Client, is_font};
 
 const WOFF2: &[u8] = include_bytes!("data/Tiny-glyf.woff2");
 
+#[test]
+fn decodes_woff2_without_the_preview_client() -> Result<(), craft_font_store::Woff2DecodeError> {
+    let sfnt = craft_font_store::decode_woff2(WOFF2)?;
+    assert!(is_font(&sfnt));
+    let mut no_nominal_size = WOFF2.to_vec();
+    no_nominal_size[16..20].fill(0);
+    assert_eq!(craft_font_store::decode_woff2(&no_nominal_size)?, sfnt);
+    assert!(craft_font_store::decode_woff2(&WOFF2[..20]).is_err());
+    assert!(craft_font_store::decode_woff2(&WOFF2[..WOFF2.len() - 1]).is_err());
+    let mut unpadded = WOFF2[..463].to_vec();
+    unpadded[8..12].copy_from_slice(&463_u32.to_be_bytes());
+    assert_eq!(craft_font_store::decode_woff2(&unpadded)?, sfnt);
+    let mut wrong_flavor = WOFF2.to_vec();
+    wrong_flavor[4..8].copy_from_slice(b"BAD!");
+    assert!(craft_font_store::decode_woff2(&wrong_flavor).is_err());
+    let mut extra_stream_byte = WOFF2.to_vec();
+    extra_stream_byte[20..24].copy_from_slice(&390_u32.to_be_bytes());
+    assert!(craft_font_store::decode_woff2(&extra_stream_byte).is_err());
+    let mut private = WOFF2.to_vec();
+    private.extend_from_slice(&[1, 2, 3]);
+    private[8..12].copy_from_slice(&467_u32.to_be_bytes());
+    private[40..44].copy_from_slice(&464_u32.to_be_bytes());
+    private[44..48].copy_from_slice(&3_u32.to_be_bytes());
+    assert_eq!(craft_font_store::decode_woff2(&private)?, sfnt);
+    private[44..48].copy_from_slice(&4_u32.to_be_bytes());
+    assert!(craft_font_store::decode_woff2(&private).is_err());
+    private[44..48].copy_from_slice(&2_u32.to_be_bytes());
+    assert!(craft_font_store::decode_woff2(&private).is_err());
+    Ok(())
+}
+
 fn sha(n: u8) -> String {
     format!("{n:02x}").repeat(32)
 }

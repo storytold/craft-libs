@@ -179,6 +179,8 @@ pub(crate) struct Memory {
     taps: Taps,
     /// Where the pointer's last move went, until the pointer leaves the window.
     last_move: Option<Pos2>,
+    /// The pass whose move changed position or entered the viewport.
+    position_changed: Option<u64>,
 }
 
 /// What one pass's finger events made of the touch.
@@ -435,11 +437,13 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
             None => memory.egui_held_press = None,
         }
         // A move stirs the pass when it goes somewhere other than the last move, or carries a pen or touch reading. A
-        // move that repeats the pointer's position does not.
+        // move that repeats the pointer's position without a new reading does not.
         let mut moved = false;
+        let mut position_changed = false;
         for event in &read.events {
             match event {
                 PointerEvent::Moved { at, sample, .. } => {
+                    position_changed |= memory.last_move != Some(*at);
                     moved |= memory.last_move != Some(*at) || sample.is_some();
                     memory.last_move = Some(*at);
                 }
@@ -447,6 +451,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
                 _ => {}
             }
         }
+        memory.position_changed = position_changed.then_some(pass_nr);
         let mut events = read.events.clone();
         // Every button's press runs on the click run, as a click of any button did in the old apps: a middle-button pan
         // click between two clicks makes the second a triple click. Only a primary press carries its count.
@@ -728,6 +733,20 @@ pub(crate) fn with_frame<R>(ctx: &Context, f: impl FnOnce(Option<&PointerFrame>,
 pub fn frame(ctx: &Context) -> PointerFrame {
     crate::runtime::replay::note_input(ctx, Input::Pointer);
     frame_raw(ctx)
+}
+
+/// Whether a move changed position or entered the viewport in this pass. Repeated positions, key and button
+/// events without movement, and reruns are false. A tracked pointer input, like [`frame`].
+/// A memoized view that reads true runs again next pass to observe the cleared flag; idle false reads may replay.
+pub fn position_changed(ctx: &Context) -> bool {
+    crate::runtime::replay::note_input(ctx, Input::Pointer);
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    let changed = PerViewport::<Memory>::with(ctx, viewport, |memory| memory.position_changed == Some(pass_nr));
+    if changed {
+        crate::runtime::replay::note_unsettled(ctx);
+    }
+    changed
 }
 
 /// The modifiers held in the running pass, with the latched ones (`PointerFrame::mods`). A tracked input: a memoized

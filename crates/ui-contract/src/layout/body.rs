@@ -2835,7 +2835,18 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
             last.filter(|last| band.is_finite() && last.x > 0.0 && last.x < band).map(|last| {
                 let spare = band - last.x;
                 let lead = if align == RowAlign::Center { spare / 2.0 } else { spare };
-                Flow::new(room, rtl).take_start(lead).1.rect()
+                let mut block = Flow::new(room, rtl).take_start(lead).1.rect();
+                // At the end the block is as wide as its children measured, a width taken back out of the band: a
+                // wrapping row gives its end edge half a pixel more, so that rounding does not leave the last child a
+                // hair short of room and send it to a line the row's parent does not show (photocraft#23800).
+                if wrap {
+                    if rtl {
+                        block.min.x -= ONE_LINE_SLACK;
+                    } else {
+                        block.max.x += ONE_LINE_SLACK;
+                    }
+                }
+                block
             })
         }
     };
