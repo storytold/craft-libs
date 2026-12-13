@@ -518,6 +518,19 @@ mod shared_boundary_tests {
     }
 
     #[test]
+    fn extreme_aspect_arcs_reach_their_endpoint_and_keep_the_following_line() {
+        for (source, endpoint) in [
+            ("M0 0 A1e-200 1e200 0 0 1 0 1 L1 1", Point::new(0.0, 1.0)),
+            ("M0 0 A1e200 1e-200 0 0 1 1 0 L1 1", Point::new(1.0, 0.0)),
+        ] {
+            let (path, limited) = parse_path_data_bounded(source, 3);
+            assert!(!limited, "a representable short arc should keep its continuation: {source}");
+            assert!(matches!(path.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(_, _, arc_end), PathEl::LineTo(line_end)]
+                if *arc_end == endpoint && *line_end == Point::new(1.0, 1.0)));
+        }
+    }
+
+    #[test]
     fn quarter_turns_use_one_cubic_each_and_keep_the_supplied_endpoint() {
         let destination = Point::new(10000.0, 10000.0);
         let short = "M0 0 A10000 10000 0 0 1 10000 10000";
