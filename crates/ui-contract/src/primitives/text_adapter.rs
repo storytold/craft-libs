@@ -13,7 +13,7 @@ use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, NavMove, Part
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Ui};
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// How a typing run ended, as the adapter saw it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,15 +262,28 @@ fn host_breaks(options: &TextOptions) -> bool {
 /// The rows of a laid-out text as AccessKit lines, with the byte where each starts in the text.
 #[derive(Clone)]
 pub(crate) struct Rows {
-    pub lines: Vec<Line>,
+    pub lines: Arc<[Line]>,
     starts: Vec<usize>,
     /// The text the rows were laid out over: the text AccessKit last read.
     text: String,
+    galley: Weak<egui::Galley>,
+    origin: Pos2,
 }
 
 impl Rows {
+    /// Reuse the reported row geometry only while its layout, text and placement agree.
+    pub(crate) fn keep<'a>(cached: &'a mut Option<Self>, layout: &TextLayout, origin: Pos2) -> &'a Self {
+        if cached
+            .as_ref()
+            .is_some_and(|rows| !Weak::ptr_eq(&rows.galley, &Arc::downgrade(&layout.galley)) || rows.origin != origin || rows.text != layout.full())
+        {
+            *cached = None;
+        }
+        cached.get_or_insert_with(|| Self::of(layout, layout.full(), origin))
+    }
+
     /// The rows of `layout` over `text`, placed from `origin`. A newline between two rows belongs to neither.
-    pub(crate) fn of(layout: &TextLayout, text: &str, origin: Pos2) -> Rows {
+    fn of(layout: &TextLayout, text: &str, origin: Pos2) -> Rows {
         let (mut lines, mut starts, mut at) = (Vec::new(), Vec::new(), 0);
         for (row, rect, runs) in layout.row_lines() {
             starts.push(at);
@@ -281,7 +294,7 @@ impl Rows {
             let runs = runs.into_iter().map(|run| Run { bytes: run.bytes, rtl: run.rtl, positions: run.positions, widths: run.widths }).collect();
             lines.push(Line { text: row, rect: rect.translate(origin.to_vec2()), runs });
         }
-        Rows { lines, starts, text: text.to_owned() }
+        Rows { lines: lines.into(), starts, text: text.to_owned(), galley: Arc::downgrade(&layout.galley), origin }
     }
 
     /// The character index of `pos` in the text the rows were laid out over.
@@ -1053,4 +1066,38 @@ fn record_access_edits(ctx: &egui::Context, owner: egui::Id, state: &mut TextSta
         changes.iter().map(|&(start, removed, inserted)| crate::runtime::access::text::Splice::replacement(start, removed, inserted)).collect();
     saved.record(&report, before, after, &changes);
     state.access_edits = Some(Arc::new(saved));
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod tests {
+    use super::{Arc, Context, Pos2, Rows, TextLayout, TextPos};
+    use crate::testing::trial;
+
+    #[trial]
+    fn accessible_rows_reuse_geometry_until_text_layout_or_origin_changes() {
+        let ctx = Context::default();
+        let mut output = ctx.run_pass(Default::default(), |ctx| {
+            let full = "First line\nمرحبا";
+            let galley = |width| ctx.fonts_mut(|fonts| fonts.layout(full.to_owned(), egui::FontId::default(), egui::Color32::PLACEHOLDER, width));
+            let layout = TextLayout::new(galley(f32::INFINITY), false, full.to_owned());
+            let mut cached = None;
+            let original = Rows::keep(&mut cached, &layout, Pos2::ZERO).lines.clone();
+            let repeated = Rows::keep(&mut cached, &layout, Pos2::ZERO);
+            assert!(Arc::ptr_eq(&original, &repeated.lines), "unchanged layout should reuse the same row geometry");
+            assert_eq!(repeated.reported_text(), full);
+            assert_eq!(repeated.reported_chars(TextPos::new(1, 'م'.len_utf8())), 12);
+
+            let origin = Pos2::new(10.0, 24.0);
+            let moved = Rows::keep(&mut cached, &layout, origin);
+            assert_eq!(moved.lines[0].rect.min, original[0].rect.min + origin.to_vec2());
+
+            let wrapped = TextLayout::new(galley(25.0), false, full.to_owned());
+            let reflowed = Rows::keep(&mut cached, &wrapped, Pos2::ZERO);
+            assert!(reflowed.lines.len() > original.len() && !Arc::ptr_eq(&original, &reflowed.lines));
+
+            let replaced = TextLayout::new(layout.galley.clone(), true, "Changed source".to_owned());
+            assert_eq!(Rows::keep(&mut cached, &replaced, Pos2::ZERO).reported_text(), "Changed source");
+        });
+        output.textures_delta.clear();
+    }
 }
