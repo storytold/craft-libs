@@ -6,6 +6,8 @@
 use crate::OutputColor;
 use crate::{Duplex, rgb};
 
+/// `dmSize`, the length of the public part.
+const SIZE_AT: usize = 68;
 /// `dmFields`, the bits that say which public fields hold a value.
 const FIELDS_AT: usize = 72;
 /// `dmColor`: `DMCOLOR_MONOCHROME` (1) or `DMCOLOR_COLOR` (2).
@@ -21,6 +23,13 @@ fn word(bytes: &[u8], at: usize) -> Option<i16> {
     bytes.get(at..at + 2).map(|w| i16::from_le_bytes([w[0], w[1]]))
 }
 
+/// The public part, `dmSize` bytes. A field past its end is not in the settings: the bytes there
+/// belong to the driver's private part.
+fn public_part(bytes: &[u8]) -> &[u8] {
+    let size = bytes.get(SIZE_AT..SIZE_AT + 2).map_or(0, |w| usize::from(u16::from_le_bytes([w[0], w[1]])));
+    &bytes[..size.min(bytes.len())]
+}
+
 /// The public fields the DEVMODE says it sets; none when it is too short to say.
 fn fields(bytes: &[u8]) -> u32 {
     bytes.get(FIELDS_AT..FIELDS_AT + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -29,7 +38,7 @@ fn fields(bytes: &[u8]) -> u32 {
 /// Whether the settings print grey (`Some(true)`) or in colour (`Some(false)`); `None` when they
 /// leave colour to the driver's other settings.
 pub(crate) fn grey(dev_mode: &rgb::DevMode) -> Option<bool> {
-    let bytes = dev_mode.as_bytes();
+    let bytes = public_part(dev_mode.as_bytes());
     if fields(bytes) & DM_COLOR == 0 {
         return None;
     }
@@ -45,13 +54,15 @@ pub(crate) fn duplex(dev_mode: &rgb::DevMode) -> Option<Duplex> {
     declared_duplex(dev_mode).ok().flatten()
 }
 
-// DevMode validates that the public DEVMODE has at least 156 bytes, including dmDuplex.
+// DevMode accepts a public part from 76 bytes, which ends before dmDuplex; such settings leave
+// two-sided to the driver even when dmFields names it.
 fn declared_duplex(dev_mode: &rgb::DevMode) -> Result<Option<Duplex>, crate::Error> {
-    let public = dev_mode.as_bytes();
+    let public = public_part(dev_mode.as_bytes());
     if fields(public) & DM_DUPLEX == 0 {
         return Ok(None);
     }
     match word(public, DUPLEX_AT) {
+        None => Ok(None),
         Some(1) => Ok(Some(Duplex::Off)),
         Some(2) => Ok(Some(Duplex::LongEdge)),
         Some(3) => Ok(Some(Duplex::ShortEdge)),
@@ -88,14 +99,14 @@ pub(crate) fn with_queue_duplex<'a>(
 /// The settings with their public colour overridden, everything else, the driver's
 /// private part included, as it was. A driver that converts its DEVMODE to a PrintTicket reads
 /// the public colour, so a colour mode chosen in its dialog cannot come back as the job's colour
-/// over a grayscale the job asks for. The settings as they are when they are too short to hold
-/// the colour field (no driver writes such settings).
+/// over a grayscale the job asks for. The settings as they are when their public part is too
+/// short to hold the colour field.
 #[cfg(any(test, windows))]
 pub(crate) fn with_color(dev_mode: &rgb::DevMode, color: OutputColor) -> rgb::DevMode {
-    let mut bytes = dev_mode.as_bytes().to_vec();
-    if bytes.len() < COLOR_AT + 2 {
+    if public_part(dev_mode.as_bytes()).len() < COLOR_AT + 2 {
         return dev_mode.clone();
     }
+    let mut bytes = dev_mode.as_bytes().to_vec();
     let flags = (fields(&bytes) | DM_COLOR).to_le_bytes();
     bytes[FIELDS_AT..FIELDS_AT + 4].copy_from_slice(&flags);
     let value = match color {

@@ -542,6 +542,50 @@ fn a_rotate_view_drag_follows_the_pointer_in_a_flipped_view_and_shift_steps_fift
     assert!((rotation - (rotation / 15.0).round() * 15.0).abs() < 1e-6, "Shift lands the angle on 15 degree steps, got {rotation}");
 }
 
+/// The button and the key often change between two frames: the release is judged by the modifiers its own event carried,
+/// not by the ones held when the pass runs.
+#[trial]
+fn a_rotate_view_release_steps_by_the_shift_its_button_event_carried() {
+    let steps = |rotation: f64| (rotation - (rotation / 15.0).round() * 15.0).abs() < 1e-6;
+    let up = |at: Pos2, modifiers: Modifiers| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers };
+    let start = || {
+        let rig = Rig::new(RotateViewTool::default(), |room| CanvasView::new(room, Point::new(600.0, 450.0), 0.5));
+        let c = rig.centre();
+        let turn = 37f32.to_radians();
+        (rig, c + egui::vec2(100.0, 0.0), c + egui::vec2(100.0 * turn.cos(), 100.0 * turn.sin()))
+    };
+
+    // Shift goes up after the button, in the same frame.
+    let (mut rig, from, to) = start();
+    rig.fixture.hold(Modifiers::SHIFT);
+    rig.press(from);
+    rig.drag_to(from, to, 6, FRAME);
+    rig.fixture.hold(Modifiers::NONE).frame(vec![up(to, Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)]).idle(2);
+    let rotation = rig.view().rotation;
+    assert!(rotation != 0.0 && steps(rotation), "the release keeps the step of the Shift it carried, got {rotation}");
+
+    // The whole drag, the release and Shift going up arrive in one frame: the drag starts in that pass, and the press
+    // reports its release in the next one.
+    let (mut rig, from, to) = start();
+    rig.fixture.hold(Modifiers::SHIFT);
+    rig.press(from);
+    rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::moved(to), up(to, Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)]);
+    let rotation = rig.view().rotation;
+    assert!(rotation != 0.0 && steps(rotation), "the drag's start is stepped, got {rotation}");
+    rig.fixture.idle(2);
+    let rotation = rig.view().rotation;
+    assert!(rotation != 0.0 && steps(rotation), "the late release is stepped, got {rotation}");
+
+    // Shift goes down after the button came up: it is not the release's. The release names Alt, which does nothing to
+    // the drag, since the fixture gives a button event without modifiers the held ones.
+    let (mut rig, from, to) = start();
+    rig.press(from);
+    rig.drag_to(from, to, 6, FRAME);
+    rig.fixture.hold(Modifiers::SHIFT).frame(vec![up(to, Modifiers::ALT)]).idle(2);
+    let rotation = rig.view().rotation;
+    assert!(!steps(rotation), "a later Shift does not step the release, got {rotation}");
+}
+
 #[trial]
 fn a_flicked_hand_release_glides_and_stops_only_when_fast() {
     // Drags 8 passes of `step` points, waits `pause` seconds, releases; returns whether the view kept moving after the
