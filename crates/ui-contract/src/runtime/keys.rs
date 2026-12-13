@@ -595,7 +595,7 @@ pub(crate) mod hold_mnemonic_tests {
             crate::testing::windows::set_os(&frames.ctx, os);
             frames.commands(input.clone());
             let seen = RefCell::new(Vec::new());
-            let bar = egui::Id::unique("holdMnemonicTrial.menu");
+            let bar = crate::runtime::egui::memory::unique("holdMnemonicTrial.menu");
             let mut show = |ui: &mut egui::Ui| {
                 focus::register_menu_bar(ui.ctx(), bar, false, false);
                 seen.borrow_mut().extend(take_menu_keys(ui.ctx()));

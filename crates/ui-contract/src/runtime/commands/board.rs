@@ -2759,7 +2759,7 @@ pub(crate) fn end(ctx: &Context) {
 #[cfg(feature = "suite")]
 pub(crate) mod raw_focus_tests {
     use super::{
-        AppCatalog, Chord, CommandChain, CommandDef, CommandInput, CommandRef, CommandScope, CommandState, Context, Dispatch, Id, Layout, ModalRule,
+        AppCatalog, Chord, CommandChain, CommandDef, CommandInput, CommandRef, CommandScope, CommandState, Context, Dispatch, Layout, ModalRule,
         Trigger, ViewportId, app_runs_now, chord_input, focus, hold_runs_now, install, register_instance, set_input, with,
     };
     use crate::testing::trial;
@@ -2777,6 +2777,8 @@ pub(crate) mod raw_focus_tests {
     }
 
     fn raw_shortcut_eligibility(hold: bool) -> Result<(), String> {
+        use crate::runtime::egui::memory::unique;
+
         let command = CommandRef::new("rawFocus.command");
         let chord = Chord::new(craft_keymap::Mods::ALT, craft_keymap::Key::Num1);
         let ctx = Context::default();
@@ -2789,7 +2791,7 @@ pub(crate) mod raw_focus_tests {
             .with_default(craft_keymap::Binding::new(trigger));
         let catalog = AppCatalog::new(vec![def], 1).map_err(|error| format!("{error:?}"))?;
         set_input(&ctx, &CommandInput::new().catalog(catalog).holds(Some(0.3)));
-        let [a, b] = [Id::unique("disabled"), Id::unique("enabled")];
+        let [a, b] = [unique("disabled"), unique("enabled")];
         for (id, enabled) in [(a, false), (b, true)] {
             register_instance(&ctx, scope, id);
             with(&ctx, |board| {
@@ -2798,7 +2800,7 @@ pub(crate) mod raw_focus_tests {
             });
         }
         for (old, recorded, enabled) in [(Some(a), b, true), (Some(b), a, false), (None, b, true)] {
-            let stop = Id::unique("focus");
+            let stop = unique("focus");
             focus::with_viewport(&ctx, ViewportId::ROOT, |state| state.record.focused = Some(stop));
             with(&ctx, |board| {
                 board.here.focused = old.map_or_else(Vec::new, |old| vec![(ViewportId::ROOT, vec![old])]);
