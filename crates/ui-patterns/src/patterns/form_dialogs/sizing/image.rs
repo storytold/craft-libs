@@ -45,6 +45,9 @@ pub struct ImageSizeValues {
     size: LinkedSize,
     method: Resample,
     scale_styles: bool,
+    /// The unit the Dimensions line reads in, picked in its menu: it changes only that line, not the fields or the
+    /// result. Pixels at every opening.
+    dimensions_unit: UnitKind,
 }
 
 impl ImageSizeValues {
@@ -72,7 +75,7 @@ impl ImageSizeValues {
     /// The values for a document of `size` pixels, at 72 pixels per inch, in pixels, resampling automatically with
     /// Scale Styles on.
     pub fn new(size: PixelSize) -> Self {
-        ImageSizeValues { size: LinkedSize::new(size), method: Resample::Automatic, scale_styles: true }
+        ImageSizeValues { size: LinkedSize::new(size), method: Resample::Automatic, scale_styles: true, dimensions_unit: UnitKind::Pixels }
     }
 
     /// The resolution the document opens with, in pixels per inch.
@@ -146,6 +149,8 @@ impl SizeForm for ImageSizeValues {
 ///   dialog's own settings.
 /// - With Resample off the pixel count is fixed: the width and height in pixels or percent are disabled, and a
 ///   physical size changes the resolution.
+/// - The Dimensions line reads the pixel size in the unit picked in the menu before it (Pixels at each opening); the
+///   menu changes only that line and is greyed while Resample is off.
 /// - OK is refused while a side is under 1 or over `MAX_DOCUMENT_SIDE` pixels.
 /// - Values: the `values` binding holds them; the app builds them with [`ImageSizeValues::new`] when it opens the
 ///   dialog.
@@ -206,7 +211,7 @@ impl<'a> ImageSize<'a> {
                     words.size_was.fill(&[("size", size.as_str()), ("old", kit.file_size(original, bytes_per_pixel).as_str())])
                 };
                 show_image_size_options(ui, words, shown, tone, &mut state.scale_styles);
-                kit.readout(ui, &words.dimensions, kit.dimensions(now), tone);
+                show_dimensions(ui, &kit, &state.size, &mut state.dimensions_unit, tone);
                 kit.refusal(ui, now);
                 kit.sides(ui, &mut state.size);
                 kit.resolution(ui, &mut state.size);
@@ -241,6 +246,42 @@ impl<'a> ImageSize<'a> {
             ImageSizeValues::result,
         )
     }
+}
+
+/// The Dimensions line: a chevron menu of the units, greyed while Resample is off, before the size in the unit picked.
+fn show_dimensions(ui: &mut Ui, kit: &Kit, size: &LinkedSize, unit: &mut UnitKind, tone: Option<craft_theme::variant::Tone>) {
+    use crate::buttons::IconButton;
+    use crate::contract::{PopupKind, Trigger};
+    use crate::display::Text;
+    use crate::form::Field;
+    use crate::menu::{Menu, MenuItem};
+    use craft_behavior::IconId;
+
+    let words = kit.words();
+    Field::new(words.dimensions.clone()).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            let label = words.dimensions_unit.clone();
+            let chevron = IconButton::new(IconId::new("chevron_down"))
+                .label(label.clone())
+                .tooltip(label.clone())
+                .id_salt("dimensions-unit")
+                .popup(PopupKind::Menu)
+                .enabled(size.is_resampling())
+                .show(ui);
+            let _ = Menu::new(label).opened_by(&chevron, Trigger::Click).show(ui, |ui, _| {
+                for &kind in kit.dimension_units() {
+                    if MenuItem::new(kit.unit_name(kind)).check(*unit == kind).show(ui).ran {
+                        *unit = kind;
+                    }
+                }
+            });
+            let text = Text::new(kit.dimensions(size, *unit));
+            match tone {
+                Some(tone) => text.tone(tone).show(ui),
+                None => text.show(ui),
+            };
+        });
+    });
 }
 
 fn show_image_size_options(ui: &mut Ui, words: &super::SizingWords, size: String, tone: Option<craft_theme::variant::Tone>, scale_styles: &mut bool) {

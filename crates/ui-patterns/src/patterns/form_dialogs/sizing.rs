@@ -37,6 +37,8 @@ craft_ui::words! {
         /// `{size}` is the new file size, `{old}` the one the dialog opened with.
         size_was: template "sizing.sizeWas" = "{size} (was {old})";
         dimensions: "sizing.dimensions" = "Dimensions";
+        /// The name of the menu before the dimensions that picks the unit they read in.
+        dimensions_unit: "sizing.dimensionsUnit" = "Dimensions unit";
         /// `{width}` and `{height}` are the sides with their unit.
         dimensions_value: template "sizing.dimensionsValue" = "{width} × {height}";
         current_size: "sizing.currentSize" = "Current Size";
@@ -390,10 +392,30 @@ impl Kit {
         self.units.file_size(bytes.max(0.0).round() as u64)
     }
 
-    /// `size` as "width × height" with the pixel unit.
-    pub(super) fn dimensions(&self, size: PixelSize) -> String {
-        let (width, height) = (self.units.pixels(f64::from(size.width)), self.units.pixels(f64::from(size.height)));
+    /// The pixel size `size` edits as "width × height" in `unit`, with the unit's digits: Percent of the opening size,
+    /// a length through the resolution being edited and the model's points per inch. A unit that is not a pixel or
+    /// length unit reads pixels.
+    pub(super) fn dimensions(&self, size: &LinkedSize, unit: UnitKind) -> String {
+        let (now, original) = (size.pixels(), size.original());
+        let side = |pixels: u32, extent: u32| {
+            let pixels = f64::from(pixels);
+            match unit.from_pixels(pixels, f64::from(extent), size.pixels_per_inch(), size.points_in_an_inch()) {
+                Some(n) => self.units.show(unit, n),
+                None => self.units.pixels(pixels),
+            }
+        };
+        let (width, height) = (side(now.width, original.width), side(now.height, original.height));
         self.words.dimensions_value.fill(&[("width", width.as_str()), ("height", height.as_str())])
+    }
+
+    /// The units the Dimensions line's menu offers, in its order: Image Size's length units.
+    pub(super) fn dimension_units(&self) -> &'static [UnitKind] {
+        &IMAGE_LENGTH_UNITS
+    }
+
+    /// The unit's name as a list of units shows it.
+    pub(super) fn unit_name(&self, kind: UnitKind) -> Label {
+        self.units.name(kind)
     }
 
     /// `pixels` in the pixel unit.
