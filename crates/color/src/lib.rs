@@ -143,14 +143,12 @@ impl Primaries {
     /// and whether they only approximate the code. Every reader takes this one reading, so a file
     /// gets the same primaries whichever reader opens it.
     ///
-    /// Codes 1, 5, 6, 9 and 12 are exact, as [`Primaries::from_code`] reads them. Code 11, DCI-P3,
-    /// is [`Primaries::P3D65`], approximated: its red, green and blue are the same, and only the
-    /// white point differs. Code 7, SMPTE 240M, is `None`, as the readers take it: the primaries
-    /// come from another source or the reader's default. Every other code is `None`.
+    /// The codes [`Primaries::from_code`] reads are exact. Code 11, DCI-P3, is
+    /// [`Primaries::P3D65`], approximated: its red, green and blue are the same, and only the
+    /// white point differs. Every other code is `None`.
     pub fn nearest_from_code(c: u8) -> Option<(Primaries, bool)> {
         match c {
             11 => Some((Primaries::P3D65, true)),
-            7 => None,
             _ => Primaries::from_code(c).map(|p| (p, false)),
         }
     }
@@ -943,14 +941,15 @@ mod tests {
         }
     }
 
-    /// H.273 table 2: only DCI-P3 is read as primaries it is not, and SMPTE 240M is left unread.
+    /// H.273 table 2: only DCI-P3 is read as primaries it is not. SMPTE 240M (7) has the same
+    /// primaries as SMPTE 170M (6).
     #[test]
     fn every_primaries_code_reads_as_its_nearest_primaries() {
         for c in 0..=u8::MAX {
             let want = match c {
                 1 => Some((Primaries::Bt709, false)),
                 5 => Some((Primaries::Bt601_625, false)),
-                6 => Some((Primaries::Bt601_525, false)),
+                6 | 7 => Some((Primaries::Bt601_525, false)),
                 9 => Some((Primaries::Bt2020, false)),
                 11 => Some((Primaries::P3D65, true)),
                 12 => Some((Primaries::P3D65, false)),
