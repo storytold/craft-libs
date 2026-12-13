@@ -15,7 +15,7 @@ use egui::Ui;
 
 use crate::ui::adjust::sliders::{Run, editor_group, lifted, read, words};
 use crate::ui::adjust::style::{mix, tones};
-use crate::ui::adjust::{AdjustContext, AdjustField, AdjustTrack};
+use crate::ui::adjust::{AdjustContext, AdjustField, AdjustTrack, AdjustWords};
 
 /// A Channel Mixer value: per output channel the Red, Green, Blue and Constant percentages.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -78,10 +78,12 @@ impl ChannelMixer {
 }
 
 /// Whole percent without a positive sign. Negative totals retain their existing unit formatting.
-fn total_text(units: &Units, total: f64) -> String {
+fn total_text(units: &Units, words: &AdjustWords, total: f64) -> String {
     let whole = total.round();
-    if whole < 0.0 {
-        units.text(UnitKind::Percent, whole, 0..=0)
+    if total < 0.0 {
+        // Keep the previous signed formatter even for a negative imported value that rounds to zero.
+        let text = units.text(UnitKind::Percent, whole, 0..=0);
+        if whole < 0.0 { text } else { words.plus.fill(&[("n", &text)]) }
     } else {
         let number = units.number_ungrouped(whole, 0..=0);
         let (before, after) = units.affixes(UnitKind::Percent);
@@ -185,7 +187,7 @@ impl<'a> ChannelMixerEditor<'a> {
             }
             let total = ChannelMixer::total(row);
             let warn = total_warns(total);
-            let text = total_text(&units, total);
+            let text = total_text(&units, &words, total);
             let mut readout = Field::new(words.total.clone()).id_salt("total").value(text.clone());
             if warn {
                 readout = readout.tooltip(words.total_over.fill(&[("value", &text)]));
