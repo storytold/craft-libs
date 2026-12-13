@@ -392,6 +392,115 @@ pub struct Session {
     pub folder: Option<std::path::PathBuf>,
 }
 
+/// A [`Session`] as it is written ([`Session::as_saved`]). It writes the same fields, in the same
+/// order and with the same omissions, as `Session`'s derived serialization, with only the
+/// declared version and following groups' attributes changed.
+pub(crate) struct SavedSession<'a>(&'a Session);
+
+impl serde::Serialize for SavedSession<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        // Every field is named, so a field added to `Session` doesn't build until it is written here.
+        let Session {
+            format_version: _,
+            name,
+            sample_rate,
+            bit_depth,
+            frame_rate,
+            timecode_start,
+            tempo,
+            key_signatures,
+            tracks,
+            sources,
+            videos,
+            busses,
+            outputs,
+            markers,
+            groups,
+            group_attribute_defaults,
+            auto_names,
+            edit,
+            next_id,
+            comments,
+            midi_originals,
+            room_tone,
+            pool: _,
+            folder: _,
+        } = self.0;
+        let len = 20 + usize::from(group_attribute_defaults.is_some()) + usize::from(room_tone.is_some());
+        let mut s = serializer.serialize_struct("Session", len)?;
+        s.serialize_field("format_version", &self.0.saved_format_version())?;
+        s.serialize_field("name", name)?;
+        s.serialize_field("sample_rate", sample_rate)?;
+        s.serialize_field("bit_depth", bit_depth)?;
+        s.serialize_field("frame_rate", frame_rate)?;
+        s.serialize_field("timecode_start", timecode_start)?;
+        s.serialize_field("tempo", tempo)?;
+        s.serialize_field("key_signatures", key_signatures)?;
+        s.serialize_field("tracks", tracks)?;
+        s.serialize_field("sources", sources)?;
+        s.serialize_field("videos", videos)?;
+        s.serialize_field("busses", busses)?;
+        s.serialize_field("outputs", outputs)?;
+        s.serialize_field("markers", markers)?;
+        s.serialize_field("groups", &SavedGroups(groups, group_attribute_defaults.as_deref()))?;
+        match group_attribute_defaults {
+            Some(defaults) => s.serialize_field("group_attribute_defaults", defaults)?,
+            None => s.skip_field("group_attribute_defaults")?,
+        }
+        s.serialize_field("auto_names", auto_names)?;
+        s.serialize_field("edit", edit)?;
+        s.serialize_field("next_id", next_id)?;
+        s.serialize_field("comments", comments)?;
+        s.serialize_field("midi_originals", midi_originals)?;
+        match room_tone {
+            Some(room_tone) => s.serialize_field("room_tone", room_tone)?,
+            None => s.skip_field("room_tone")?,
+        }
+        s.end()
+    }
+}
+
+/// The session's groups as written: a group that follows the defaults writes them, borrowed, as its
+/// `attributes`.
+struct SavedGroups<'a>(&'a [Group], Option<&'a [String]>);
+
+impl serde::Serialize for SavedGroups<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|group| SavedGroup(group, self.1)))
+    }
+}
+
+struct SavedGroup<'a>(&'a Group, Option<&'a [String]>);
+
+impl serde::Serialize for SavedGroup<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        // Every field is named, so a field added to `Group` doesn't build until it is written here.
+        let Group { id, name, letter, members, edit, mix, active, color, attributes, use_defaults } = self.0;
+        let attributes = match self.1 {
+            Some(defaults) if *use_defaults => defaults,
+            _ => attributes.as_slice(),
+        };
+        let mut s = serializer.serialize_struct("Group", 9 + usize::from(*use_defaults))?;
+        s.serialize_field("id", id)?;
+        s.serialize_field("name", name)?;
+        s.serialize_field("letter", letter)?;
+        s.serialize_field("members", members)?;
+        s.serialize_field("edit", edit)?;
+        s.serialize_field("mix", mix)?;
+        s.serialize_field("active", active)?;
+        s.serialize_field("color", color)?;
+        s.serialize_field("attributes", attributes)?;
+        if *use_defaults {
+            s.serialize_field("use_defaults", use_defaults)?;
+        } else {
+            s.skip_field("use_defaults")?;
+        }
+        s.end()
+    }
+}
+
 /// Older SoundCraft builds repaired an in-range but invalid sample rate after reading a session.
 /// `craft-time` validates `SampleRate` during serde, so keep that file compatibility at this
 /// domain boundary while retaining strict serde validation for direct `SampleRate` use.
@@ -779,26 +888,15 @@ impl Session {
     /// with those defaults as its `attributes`, so a reader that ignores `use_defaults` links what
     /// this one does.
     pub fn to_json(&self) -> Result<String, SessionError> {
-        serde_json::to_string_pretty(&*self.as_saved()).map_err(|e| SessionError::Format(e.to_string()))
+        serde_json::to_string_pretty(&self.as_saved()).map_err(|e| SessionError::Format(e.to_string()))
     }
 
-    /// This session as it is written: borrowed when it already declares the version
-    /// [`Self::saved_format_version`] picks, otherwise a copy that declares it. Every writer
-    /// serializes this, so the version in the file is the one the content needs.
-    pub(crate) fn as_saved(&self) -> std::borrow::Cow<'_, Session> {
-        let version = self.saved_format_version();
-        let stale = |g: &Group| g.use_defaults && self.group_attribute_defaults.as_ref().is_some_and(|d| *d != g.attributes);
-        if version == self.format_version && !self.groups.iter().any(stale) {
-            return std::borrow::Cow::Borrowed(self);
-        }
-        let mut session = self.clone();
-        session.format_version = version;
-        if let Some(defaults) = &self.group_attribute_defaults {
-            for g in session.groups.iter_mut().filter(|g| g.use_defaults) {
-                g.attributes.clone_from(defaults);
-            }
-        }
-        std::borrow::Cow::Owned(session)
+    /// This session as it is written, serialized by reference so saving copies nothing: it
+    /// declares the version [`Self::saved_format_version`] picks, and a group that follows the
+    /// defaults carries them as its `attributes`. Every writer serializes this, so the version in
+    /// the file is the one the content needs.
+    pub(crate) fn as_saved(&self) -> SavedSession<'_> {
+        SavedSession(self)
     }
 
     /// The lowest format version that can read this document back. Older readers cannot
