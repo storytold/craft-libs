@@ -3237,6 +3237,27 @@ fn a_secondary_click_during_a_drag_carries_the_modifiers_of_its_press() {
     assert_eq!(last, Some(Mods::NONE), "the next right-click has its own press");
 }
 
+/// A right-click during a drag asks with its own press's modifiers when its release shares a pass with the next secondary
+/// press: one that comes up in the frame where the next goes down, and one that goes down and comes up in one frame,
+/// whose release arrives with the next frame.
+#[trial]
+fn a_secondary_click_during_a_drag_keeps_its_press_modifiers_within_one_pass() {
+    let log = Log::default();
+    let mut rig = Rig::new(Probe::new("main", &log), &log, None);
+    let at = rig.centre();
+    let menu = at + BY;
+    let secondary = |pressed, modifiers| Event::PointerButton { pos: menu, button: egui::PointerButton::Secondary, pressed, modifiers };
+    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(menu)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::SHIFT), secondary(false, Modifiers::NONE)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::ALT)]);
+    rig.fixture.frame(vec![secondary(false, Modifiers::NONE), secondary(true, Modifiers::NONE)]);
+    rig.fixture.frame(vec![secondary(false, Modifiers::SHIFT)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::ALT), secondary(false, Modifiers::NONE)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::SHIFT), secondary(false, Modifiers::NONE)]).idle(2);
+    let mods: Vec<Mods> = rig.contexts.borrow().iter().map(|request| request.mods).collect();
+    assert_eq!(mods, [Mods::SHIFT, Mods::ALT, Mods::NONE, Mods::ALT, Mods::SHIFT], "each right-click asks with the modifiers of its own press");
+}
+
 #[trial]
 fn a_secondary_click_the_tool_did_not_take_asks_for_the_menu() {
     let log = Log::default();

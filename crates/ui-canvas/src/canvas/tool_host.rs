@@ -1733,13 +1733,15 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// The canvas background's press phase of this pass. A pass carries one phase, so a press that moved or
     /// released in the pass it began in starts here.
     fn phase(&mut self, press: &PressState, frame: &PointerFrame) {
-        if frame.press.is_some_and(|press| press.button == PointerButton::Secondary) {
-            self.state.secondary_mods = frame.press_mods;
-        }
-        // A right-click during the gesture asks for the menu where it came up; the gesture goes on.
+        // A right-click during the gesture asks for the menu where it came up; the gesture goes on. Its release comes a
+        // pass after its press at the earliest, and can share a pass with the next secondary press, so the request reads
+        // the kept modifiers before that press replaces them.
         if let Some(at) = press.context {
             let mods = self.state.secondary_mods.unwrap_or(frame.mods);
             self.response.context = Some(ContextRequest { at, mods, momentary: self.momentary, source: ContextSource::Pointer });
+        }
+        if frame.press.is_some_and(|press| press.button == PointerButton::Secondary) {
+            self.state.secondary_mods = frame.press_mods;
         }
         if press.phase.is_press() {
             self.state.rehover = true;
