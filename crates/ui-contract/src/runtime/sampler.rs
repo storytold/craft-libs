@@ -431,8 +431,10 @@ pub(crate) fn hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -
     if here {
         hole.covers = PerViewport::<Seen>::with(ctx, hole.viewport, |seen| seen.hole.as_ref().map(|seen| seen.covers.clone()).unwrap_or_default());
     }
+    let external_modal = crate::runtime::frame::external_modal_open(ctx);
     let barred = here && overlay::top_modal_in(ctx, hole.viewport).is_some();
     let (mut space, mut over) = Service::<Registry>::run(ctx, |registry| (registry.space, registry.over));
+    space &= !external_modal;
     let before = events.len();
     let os = crate::runtime::windows::os_of(ctx);
     let latin = &input.latin_layout_chars;
@@ -445,6 +447,10 @@ pub(crate) fn hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -
             Event::ModifiersChanged(modifiers) => held = Mods::from_egui(modifiers, os),
             Event::PointerButton { pos, .. } if here => over = hole.answers(*pos),
             _ => {}
+        }
+        // The system dialog interrupts a canvas pan. Follow the pointer so the next Space press uses its position.
+        if external_modal {
+            return true;
         }
         match raw_input::key_event(event, os, latin, held) {
             KeyEvent::Press { input: key, .. } if is_space(&key) && (space || over) => {
@@ -463,5 +469,5 @@ pub(crate) fn hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -
     });
     hole.space = space;
     Service::<Registry>::run(ctx, |registry| (registry.space, registry.over) = (space, over));
-    (Some(hole), events.len() != before)
+    ((!external_modal).then_some(hole), events.len() != before)
 }

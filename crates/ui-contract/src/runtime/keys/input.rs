@@ -785,7 +785,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     // one.
     let alt_code_ended = raw_input::take_alt_code_ended(ctx, viewport);
     // The canvas a modal layer keeps open takes the events its reach admits and nothing else (`runtime::sampler`).
-    let (hole, trimmed) = if crate::runtime::frame::external_modal_open(ctx) { (None, false) } else { sampler::hook(ctx, input, events) };
+    let (hole, trimmed) = sampler::hook(ctx, input, events);
     // The buttons egui holds from the passes before, so a release the window hook added after this stage (a button the
     // platform let go, or the end of a move or resize the OS ran) counts as one. A button the system already reports up
     // is let go before this input's events, though the window hook adds its release after them, unless the input has a

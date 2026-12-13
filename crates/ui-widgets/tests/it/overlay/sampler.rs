@@ -426,9 +426,19 @@ fn releasing_space_behind_a_system_dialog_ends_the_canvas_pan_hold() {
     scene.assert_dialog_holds(&frames);
     assert!(!scene.took(PointerButton::Primary), "a bare primary press stays blocked when the system dialog closes");
 
+    set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(true));
+    frames.frame_without_input(vec![], |ui| scene.show(ui));
     scene.frame(&mut frames, vec![key_press(Key::Space, Modifiers::NONE)]);
     scene.drag(&mut frames, at, by);
-    assert!(scene.took(PointerButton::Primary), "a new Space press gives the canvas the pan again");
+    assert!(scene.took(PointerButton::Primary), "a fresh Space press works without moving the pointer");
+    scene.frame(&mut frames, vec![key_release(Key::Space, Modifiers::NONE)]);
+    scene.forget_canvas();
+
+    set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(true));
+    frames.frame_without_input(vec![moved(OPENER.center())], |ui| scene.show(ui));
+    scene.frame(&mut frames, vec![key_press(Key::Space, Modifiers::NONE)]);
+    scene.drag(&mut frames, at, by);
+    assert!(!scene.took(PointerButton::Primary), "Space pressed after the pointer left the canvas stays out of the canvas");
 }
 
 /// A modal opened from a dialog that keeps the canvas, and keeping the same canvas (a Color Picker opened from a color
