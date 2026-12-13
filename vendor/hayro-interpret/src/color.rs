@@ -367,6 +367,12 @@ impl ColorSpace {
         matches!(self.0.as_ref(), ColorSpaceType::Pattern(_))
     }
 
+    /// Craft patch: whether this is `DeviceGray` or `DeviceRGB`, the spaces whose samples a codec may
+    /// give as sRGB.
+    pub(crate) fn is_device_gray_or_rgb(&self) -> bool {
+        matches!(self.0.as_ref(), ColorSpaceType::DeviceGray | ColorSpaceType::DeviceRgb)
+    }
+
     /// Return `true` if the current color space is an indexed color space.
     pub(crate) fn is_indexed(&self) -> bool {
         match self.0.as_ref() {
