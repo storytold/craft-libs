@@ -261,7 +261,7 @@ fn a_rewritten_bigtiff_keeps_directories_and_long8_values_on_8_bytes() {
     // Only the rewritten files: the machine's own order, interleaved, is the `tiff` encoder's
     // output as it is.
     let rewritten =
-        ORDERS.into_iter().filter(|&(order, pixels)| pixels == TiffPixelOrder::PerChannel || order.is_little() != tiff_writes_little_endian());
+        ORDERS.into_iter().filter(|&(order, pixels)| pixels == TiffPixelOrder::PerChannel || order.is_little() != cfg!(target_endian = "little"));
     for (order, pixels) in rewritten {
         for compression in COMPRESSIONS {
             let case = format!("{order:?} {pixels:?} {compression:?}");
