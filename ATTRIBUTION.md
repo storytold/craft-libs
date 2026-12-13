@@ -143,6 +143,24 @@ and the exact transfer revision are recorded in each vendored crate's SOURCE.jso
 | `crates/tablet/src/xi.rs`, `crates/tablet/src/x11.rs` (adapted: reduced to pressure, events keyed by `sourceid`) | PhotoCraft contributors; TextureCraft contributors | [PhotoCraft `crates/tablet`](https://github.com/storytold/photocraft/tree/b609bc7d3c6bae486d80a21bfb32d25c990bd954/crates/tablet/src) at `b609bc7`, via [storytold/texturecraft#818](https://github.com/storytold/texturecraft/pull/818) | MIT OR Apache-2.0 |
 | `crates/wayland/src/tablet.rs` (the fallback crosshair cursor, rewritten: drawn straight into `wl_shm` ARGB8888) | PhotoCraft contributors (mqf080-bit) | [storytold/photocraft#12133](https://github.com/storytold/photocraft/pull/12133) at `7583f7d77994c5c19e1912317c1054ed3e5c0bab`, `crates/tablet/src/wl.rs` `crosshair` | MIT OR Apache-2.0 |
 
+### Hungarian proofing regression data
+
+`crates/proof/tests/data/hu/` contains 69 small test rows for the synthetic
+pack defined in `crates/proof/tests/hungarian.rs`, not bundled dictionaries.
+Commit `07011ab66cac4563eddc04dab390a85ee21548e5` replaced the larger recorded
+corpus from DesignCraft #1484, prepared by Veress Róbert (macrobi) with AI
+assistance and human DTP review. Eight current word/value pairs also appear in
+that earlier corpus; the [fixture README](crates/proof/tests/data/hu/README.md)
+and [source record](crates/proof/tests/data/hu/sources.json) describe the
+overlap and the test inputs.
+
+The larger external corpus is not part of the current test inputs. Its
+proposed oracle validation is pending policy approval. The adjacent source
+credits and MPL-2.0 (Magyar Ispell) and MPL-1.1 (Huhyphn) texts are retained
+for that historical/proposed work. Production Hungarian data comes separately
+from the pinned hu Language pack in craft-i18n, with that pack's own source and
+licence notices.
+
 ## Binary Apple property lists
 
 `crates/plist` is extracted from `storytold/craft-anything` (`crates/formats/src/plist.rs` and checked byte reads), at source main `88d1d9cac852aec1c7fd97886db451e005e49d2a`. MIT OR Apache-2.0; source license texts are retained in the crate. Primary import Git authors preserve Brandon Thomas, BFlat, RRFZ and Afloat. Regression imports preserve BFlat. XML, JSON projection, calendar formatting and app policy were not imported into the public API.
