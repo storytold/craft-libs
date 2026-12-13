@@ -670,7 +670,7 @@ pub fn family_rows(
     language: &str,
 ) -> Vec<FamilyRow> {
     let (folder, collator) = (craft_i18n::Folder::new(language), craft_i18n::Collator::new(language));
-    let listing = rank::Listing { query, settings, filters, language, served: &[], sets };
+    let listing = rank::Listing { query, search_styles: false, settings, filters, language, served: &[], sets };
     rank::list(catalog, infos, &listing, &rank::Language { folder: &folder, collator: &collator }, true).0
 }
 
@@ -1094,6 +1094,10 @@ pub struct FontPicker<'a> {
     /// How the list is laid out: the library picker, or Word's plain font box.
     #[prop]
     kind: FontPickerKind,
+    /// Search the library list by family and style and offer individual faces as results. Hosts that apply the
+    /// reported `picked_style` can enable this while keeping the family list when no query is typed.
+    #[prop]
+    search_styles: bool,
     /// What a click on the closed field's name does.
     #[prop]
     name_click: NameClick,
@@ -1164,6 +1168,7 @@ impl<'a> FontPicker<'a> {
             properties: false,
             filter_layout: FilterLayout::default(),
             kind: FontPickerKind::default(),
+            search_styles: false,
             name_click: NameClick::default(),
             actions: &[],
             shown_as: None,
@@ -1416,8 +1421,9 @@ impl<'a> FontPicker<'a> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
         let language = ui_language(&cx.env);
-        let listing = rank::Listing { query: "", settings, filters, language: &language, served: &[], sets: self.sets };
-        let (mut rows, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
+        let listing = rank::Listing { query: "", search_styles: false, settings, filters, language: &language, served: &[], sets: self.sets };
+        let (found, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
+        let mut rows = found.families;
         if pending {
             return None;
         }

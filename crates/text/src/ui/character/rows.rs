@@ -452,6 +452,7 @@ pub(crate) fn family_field_keyed(
     if let Some(source) = picker {
         let shown = Field::new(words.family.clone()).side(hidden_side()).show(ui, |ui, _| {
             let mut field = FontPicker::new(words.family.clone(), Bind::given(value.clone()), source.catalog)
+                .search_styles(source.search_styles)
                 .served(source.served)
                 .sets(source.sets)
                 .scripts(source.scripts)

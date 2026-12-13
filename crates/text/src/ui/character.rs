@@ -450,6 +450,8 @@ pub struct FontPickerSource<'a> {
     pub host: &'a [HostFontGroup<'a>],
     /// The key of the host row shown as the field's value.
     pub current_host: Option<String>,
+    /// Whether a typed query can match and pick individual font styles.
+    pub search_styles: bool,
 }
 
 #[cfg(feature = "font-picker")]
@@ -467,6 +469,7 @@ impl<'a> FontPickerSource<'a> {
             filter_layout: FilterLayout::default(),
             host: &[],
             current_host: None,
+            search_styles: false,
         }
     }
 
@@ -521,6 +524,12 @@ impl<'a> FontPickerSource<'a> {
     /// The layout of the picker's filter area.
     pub fn filter_layout(mut self, layout: FilterLayout) -> Self {
         self.filter_layout = layout;
+        self
+    }
+
+    /// Search the family and style names and show the matching faces for a typed query.
+    pub fn search_styles(mut self, search_styles: bool) -> Self {
+        self.search_styles = search_styles;
         self
     }
 }
