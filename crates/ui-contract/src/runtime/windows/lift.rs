@@ -674,9 +674,10 @@ impl Lifts {
     }
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(feature = "suite")]
+mod trials {
     use super::{Lift, Lifts};
+    use crate::testing::trial;
     use egui::{Event, Id, PointerButton, Pos2, Rect, ViewportId};
 
     fn lift(owner: ViewportId, id: &str) -> Lift {
@@ -696,7 +697,8 @@ mod tests {
         }
     }
 
-    #[test]
+    /// A release or new press in a neighboring lift updates only the same owner's hold of that button.
+    #[trial]
     fn a_button_crossing_lifts_leaves_one_hold_in_its_owner() {
         let root = ViewportId::ROOT;
         let document = ViewportId::from_hash_of("document");
