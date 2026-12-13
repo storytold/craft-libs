@@ -1299,6 +1299,12 @@ pub(crate) fn held_press_read(ctx: &Context) -> (bool, Option<Pos2>) {
     ctx.input(|input| (input.pointer.any_pressed(), if input.pointer.any_down() { input.pointer.press_origin() } else { None }))
 }
 
+/// A point far enough from the held native press to end it without a click.
+pub(crate) fn cancelled_click_position(ctx: &Context, viewport: ViewportId) -> Option<Pos2> {
+    let distance = ctx.options(|options| options.input_options.max_click_dist) + 1.0;
+    ctx.input_for(viewport, |input| input.pointer.press_origin()).map(|origin| origin + egui::vec2(distance, 0.0))
+}
+
 /// A plain Left or Right arrow press reached egui this pass, with no modifier held.
 pub(crate) fn plain_horizontal_arrow_pressed(ctx: &Context) -> bool {
     ctx.input(|input| input.modifiers.is_none() && (input.key_pressed(Key::ArrowLeft) || input.key_pressed(Key::ArrowRight)))

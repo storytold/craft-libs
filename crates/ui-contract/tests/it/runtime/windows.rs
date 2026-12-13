@@ -4769,10 +4769,15 @@ fn a_mac_lift_cancels_the_button_its_owner_received() {
         for _ in 0..4 {
             bed.frame(vec![]);
         }
-        let released: Vec<_> = bed.events.borrow().iter().filter_map(|event| match event {
-            Event::PointerButton { button, pressed: false, .. } => Some(*button),
-            _ => None,
-        }).collect();
+        let released: Vec<_> = bed
+            .events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                Event::PointerButton { button, pressed: false, .. } => Some(*button),
+                _ => None,
+            })
+            .collect();
         assert_eq!(released, [expected], "closing the lift releases the button delivered to the owner");
     }
 }
@@ -5336,9 +5341,11 @@ fn a_windows_popup_with_an_open_fade_stays_visible_until_its_lift_opens() {
 
     let mut frames = Vec::new();
     let paints_row = |out: &Out, viewport| {
-        out.texts.iter().filter(|(window, _)| *window == viewport).flat_map(|(_, texts)| texts).any(|text| {
-            text.text == "Fading row" && text.visible_bounds.is_positive()
-        })
+        out.texts
+            .iter()
+            .filter(|(window, _)| *window == viewport)
+            .flat_map(|(_, texts)| texts)
+            .any(|text| text.text == "Fading row" && text.visible_bounds.is_positive())
     };
     for _ in 0..20 {
         let out = frame(true);

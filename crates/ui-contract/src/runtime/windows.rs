@@ -575,8 +575,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
     let cancel_press = lost.iter().any(|button| cancelled.contains(button));
     let disarm_click = if cancel_press {
         crate::runtime::pointer::cancel_press_in(ctx, viewport, craft_behavior::PressCancel::Host);
-        let distance = ctx.options(|options| options.input_options.max_click_dist) + 1.0;
-        ctx.input_for(viewport, |input| input.pointer.press_origin()).map(|origin| origin + egui::vec2(distance, 0.0))
+        raw_input::cancelled_click_position(ctx, viewport)
     } else {
         None
     };
@@ -1515,10 +1514,14 @@ fn inline_popup_rects(ctx: &Context, popups: Vec<(Id, Rect)>) -> Option<Vec<Rect
     let scale = host::desktop_scale_of(ctx, &window);
     // A popup without a size yet (a submenu in the pass that opens it) covers nothing.
     let covers = |(id, rect): &(Id, Rect)| (rect.is_positive() || !rect.is_finite()) && !lift::is_lifted(ctx, *id);
-    popups.into_iter().filter(covers).map(|(_, rect)| {
-        let desktop = rect.translate(origin.filter(|_| rect.is_finite())?);
-        Some(Rect::from_min_max(desktop.min * scale, desktop.max * scale))
-    }).collect()
+    popups
+        .into_iter()
+        .filter(covers)
+        .map(|(_, rect)| {
+            let desktop = rect.translate(origin.filter(|_| rect.is_finite())?);
+            Some(Rect::from_min_max(desktop.min * scale, desktop.max * scale))
+        })
+        .collect()
 }
 
 /// On the root window's focus gain, re-reads the desktop's caption layout and gives the root frame the change.

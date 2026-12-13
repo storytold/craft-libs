@@ -784,8 +784,14 @@ pub(super) fn take_cancelled_buttons(ctx: &Context, owner: ViewportId) -> Vec<Po
 /// The OS samples the physical button even when the owner mapped its press to another button.
 pub(super) fn native_held_button(ctx: &Context, owner: ViewportId, delivered: PointerButton) -> PointerButton {
     shared(ctx, |shared| {
-        shared.lifts.shown.iter().filter(|lift| lift.owner == owner).flat_map(|lift| &lift.down)
-            .find(|held| held.delivered == delivered).map_or(delivered, |held| held.native)
+        shared
+            .lifts
+            .shown
+            .iter()
+            .filter(|lift| lift.owner == owner)
+            .flat_map(|lift| &lift.down)
+            .find(|held| held.delivered == delivered)
+            .map_or(delivered, |held| held.native)
     })
 }
 

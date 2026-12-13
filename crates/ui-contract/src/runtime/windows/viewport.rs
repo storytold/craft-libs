@@ -84,7 +84,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let owner = crate::runtime::egui::pass::current_viewport(ctx);
     let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
     let waits_for_opening_frame = os == Os::Windows && base_shell(ctx).window_positions();
-    let waits = open.app_modal && !opened && (waits_for_opening_frame || palette_on_top(ctx, viewport));
+    let waits = open.app_modal
+        && !opened
+        && (waits_for_opening_frame || palette_on_top(ctx, viewport) || shared(ctx, |shared| shared.lowered_anew));
     let (standing, window_state) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let recreated = tool_window_recreated(os, record.tool_window, tool_window);
         // A window saved maximized opens maximized, over the saved normal size it opens at, which it comes back to when
@@ -250,9 +252,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     // window waits for the palettes it lowers too, so it never shows under one.
     let waiting_since = PerViewport::<Record>::with(ctx, viewport, |record| record.awaits_palettes_since);
     let waiting_to_reveal = waiting_since.is_some_and(|since| {
-        // A palette can first mount later in the opening frame. On Windows the dialog has
-        // to wait for that frame's mounts before deciding that no palette stands above it.
-        (waits_for_opening_frame && frame == since) || (frame < since.saturating_add(PALETTES_LOWER_WITHIN) && palette_on_top(ctx, viewport))
+        // Window commands from one output can reach the system in either order. The palette's
+        // lowering must leave in an earlier frame than the dialog's reveal.
+        frame == since || (frame < since.saturating_add(PALETTES_LOWER_WITHIN) && palette_on_top(ctx, viewport))
     });
     let (reveal, changed) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let changed = std::mem::replace(&mut record.hidden, hidden) != hidden;

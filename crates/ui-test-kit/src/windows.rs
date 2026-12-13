@@ -543,8 +543,7 @@ impl Windows {
     /// Whether `window`, one that stands above the ordinary windows, came to the front of those after `other` did. Two
     /// that came in one pass's output have no order, so neither is in front.
     pub fn in_front(&self, window: ViewportId, other: ViewportId) -> bool {
-        let came =
-            |id: ViewportId| STACK.with(|stack| stack.borrow().windows.iter().find(|(held, _)| *held == id).map(|(_, window)| window.raised));
+        let came = |id: ViewportId| STACK.with(|stack| stack.borrow().windows.iter().find(|(held, _)| *held == id).map(|(_, window)| window.raised));
         came(window).zip(came(other)).is_some_and(|(window, other)| window > other)
     }
 
