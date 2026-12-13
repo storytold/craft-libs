@@ -89,7 +89,7 @@ impl LayerMemory {
 
     /// The layer hangs from an anchor in this pass: a float it becomes later centers afresh.
     pub(super) fn forget_top(&mut self) {
-        // self.opened_at = None;
+        self.opened_at = None;
     }
 }
 
