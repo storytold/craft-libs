@@ -676,6 +676,10 @@ impl<'a> SaveForWebDialog<'a> {
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> SaveForWebOutput {
+        self.show_with_bound_restore(ui, true)
+    }
+
+    fn show_with_bound_restore(self, ui: &mut Ui, restore_bound_reduction: bool) -> SaveForWebOutput {
         let SaveForWebDialog {
             name,
             size,
@@ -894,7 +898,10 @@ impl<'a> SaveForWebDialog<'a> {
             }
 
             // Choosing another encode or changing the reduction drops the host's edits of the generated table.
-            if adopted_variant || options.reduction() != before.0.reduction() {
+            let reduction = options.reduction();
+            let bound_reduction_changed =
+                restore_bound_reduction && live.preview_options.as_ref().is_some_and(|requested| requested.reduction() != reduction);
+            if adopted_variant || reduction != before.0.reduction() || bound_reduction_changed {
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
             }
             if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before {

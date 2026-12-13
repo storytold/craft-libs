@@ -700,6 +700,16 @@ fn variant_adoption_keeps_a_newer_pane_selection_and_requires_a_plain_click() {
     }
 
     let alternative = variant_target(&fixture, "Optimized 2: ");
+    let point = alternative.rect.center();
+    fixture.frame(vec![
+        egui::Event::PointerMoved(point),
+        egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::ALT },
+    ]);
+    fixture.frame(vec![egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT }]);
+    fixture.advance(1.0).settle();
+    assert_eq!(settings.borrow().quality, 60, "release modifiers still apply when the pass has no held modifiers");
+
+    let alternative = variant_target(&fixture, "Optimized 2: ");
     let original = variant_target(&fixture, "Original: ");
     fixture.click(&alternative).click(&original);
     assert_eq!(settings.borrow().quality, 60, "adoption waits until the deadline");
@@ -711,6 +721,32 @@ fn variant_adoption_keeps_a_newer_pane_selection_and_requires_a_plain_click() {
     let alternative = variant_target(&fixture, "Optimized 2: ");
     fixture.click(&alternative).advance(1.0).settle();
     assert_eq!(*selected.borrow(), WebPane::Encoded(0), "an isolated click selects Optimized");
+}
+
+#[trial]
+fn bound_color_reduction_restores_table_edits() {
+    let mut options = SaveForWebOptions::default();
+    options.format = WebFormat::Png8;
+    options.colors = 128;
+    let settings = Rc::new(RefCell::new(options));
+    let shown_settings = settings.clone();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let shown_events = events.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let output =
+            SaveForWebDialog::new("poster.psd", IMAGE, WebPictures::new().original(texture()), Bind::bound(&mut *shown_settings.borrow_mut()))
+                .show(ui);
+        shown_events.borrow_mut().extend(output.table.into_iter().map(|event| event.edit));
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle();
+
+    settings.borrow_mut().interlaced = true;
+    fixture.settle();
+    assert!(events.borrow().is_empty());
+
+    settings.borrow_mut().colors = 64;
+    fixture.settle();
+    assert_eq!(*events.borrow(), [ColorTableEdit::Restore]);
 }
 
 #[trial]
@@ -766,7 +802,7 @@ fn programmatic_save_waits_for_the_pending_variant() {
 
 #[trial]
 fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
-    for confirm_again in [false, true] {
+    for (confirm_again, footer_done) in [(false, false), (true, false), (true, true)] {
         let (host, mut fixture) = ready_four_up(WebFormat::Png24);
         let pane = variant_target(&fixture, "Optimized 3: ");
         fixture.click(&pane);
@@ -778,6 +814,11 @@ fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
             assert_eq!(host.held_state(id), Some(craft_ui::dialog::HeldOk::Waiting));
             id
         };
+        host.borrow_mut().set_json_field(fixture.ctx(), id, "choice", "save".into()).unwrap();
+        if footer_done {
+            let done = fixture.by_label("Done").expect("the Done button");
+            fixture.click(&done);
+        }
         fixture.advance(1.0).frame(Vec::new());
         assert_eq!(host.borrow().held_state(id), Some(craft_ui::dialog::HeldOk::Accepted));
         if confirm_again {
@@ -863,7 +904,7 @@ fn save_and_done_resolve_pending_selection_first() {
 #[trial]
 fn choosing_a_four_up_variant_applies_its_settings_and_keeps_the_slices() {
     let mut slices = slices();
-    slices[1] = slices[1].automatic(true);
+    slices[1] = WebSlice::new(2, Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0))).automatic(true);
     let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).slices(slices));
     let four_up = fixture.by_label("4-Up").expect("the 4-Up tab");
     fixture.click(&four_up).idle(4);

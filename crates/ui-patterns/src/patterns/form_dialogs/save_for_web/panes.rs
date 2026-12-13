@@ -225,11 +225,12 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         }
         let shown = preview.show(ui);
         reported.refit |= shown.double_clicked;
-        let hit = shown.clicked.and_then(|point| slice_at(panes.slices, point));
-        let mods = crate::runtime::pointer::mods(ui.ctx());
+        let mods = crate::runtime::pointer::frame(ui.ctx()).click_mods;
         let add = mods.shift;
+        let alternative = matches!((live.view, pane), (WebView::FourUp, WebPane::Encoded(1 | 2)));
+        let hit = shown.clicked.and_then(|point| slice_at(panes.slices, point, alternative && !add));
         if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
-            if let Some(slice) = hit.filter(|slice| add || !slice.automatic) {
+            if let Some(slice) = hit {
                 reported.slice = Some(SliceClick { number: slice.number, add });
             } else if !(add || mods.ctrl || mods.cmd || mods.alt) && shown.single_clicked && variant_ready(panes, live, index) {
                 reported.variant = Some(VariantChoice { index, wait_for_refit: true });
@@ -262,8 +263,8 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
 }
 
 /// The slice a click at `point` (in document pixels) hit: the one drawn last of those that hold it.
-fn slice_at(slices: &[WebSlice], point: Pos2) -> Option<&WebSlice> {
-    slices.iter().rev().find(|slice| slice.rect.contains(point))
+fn slice_at(slices: &[WebSlice], point: Pos2, explicit_only: bool) -> Option<&WebSlice> {
+    slices.iter().rev().find(|slice| (!explicit_only || !slice.automatic) && slice.rect.contains(point))
 }
 
 /// Outlines each slice over the picture with its number; a selected slice has the thicker outline. `picture` is the

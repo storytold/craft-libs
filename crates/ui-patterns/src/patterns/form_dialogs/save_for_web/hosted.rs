@@ -8,8 +8,8 @@ use super::model::{
 };
 use super::options::apply_preset;
 use super::{
-    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice, WebView,
-    ZOOM_RANGE, hex, parse_hex, result_of, save_request,
+    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice,
+    WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
 };
 use crate::contract::Bind;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
@@ -50,7 +50,7 @@ pub struct HostedSaveForWeb {
     requests: HostRequests,
     saving: bool,
     variant_pending: bool,
-    confirm_after_variant: bool,
+    confirm_after_variant: Option<FinishAction>,
     accepted_after_variant: Option<(Option<u64>, SaveForWebResult)>,
     /// Whether the dialog is open: bound to the dialog's `opened` prop.
     open: bool,
@@ -227,7 +227,7 @@ impl HostedSaveForWeb {
             requests: HostRequests::new(),
             saving: false,
             variant_pending: false,
-            confirm_after_variant: false,
+            confirm_after_variant: None,
             accepted_after_variant: None,
             open: true,
             slices: Vec::new(),
@@ -326,7 +326,7 @@ impl HostedSaveForWeb {
     /// The host cancelled its picker or file dialog: the requests not taken yet are dropped and Save… works again.
     pub fn cancel_requests(&mut self) {
         self.accepted_after_variant = None;
-        self.confirm_after_variant = false;
+        self.confirm_after_variant = None;
         self.saving = false;
         self.requests.cancel();
     }
@@ -349,6 +349,25 @@ fn parsed<T: serde::de::DeserializeOwned>(field: &str, value: &Value) -> Result<
     serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(value).message(field))
 }
 
+impl HostedSaveForWeb {
+    fn finish(&mut self, action: FinishAction) -> Option<SaveForWebResult> {
+        let path = match action {
+            FinishAction::Done => None,
+            FinishAction::Save => {
+                let Some(path) = self.path.clone() else {
+                    if !self.saving {
+                        self.requests.request_path(save_request(&self.name, self.options.format));
+                        self.saving = true;
+                    }
+                    return None;
+                };
+                Some(path)
+            }
+        };
+        Some(result_of(self.options.clone(), path, self.options.output_size(self.size), self.view, self.remember.clone()))
+    }
+}
+
 impl StackDialog for HostedSaveForWeb {
     type Result = SaveForWebResult;
 
@@ -359,22 +378,15 @@ impl StackDialog for HostedSaveForWeb {
         if let Some((_, result)) = self.accepted_after_variant.take() {
             return Some(result);
         }
+        if self.confirm_after_variant.is_some() {
+            return None;
+        }
+        let action = if std::mem::take(&mut self.done) { FinishAction::Done } else { FinishAction::Save };
         if self.variant_pending {
-            self.confirm_after_variant = true;
+            self.confirm_after_variant = Some(action);
             return None;
         }
-        self.confirm_after_variant = false;
-        if std::mem::take(&mut self.done) {
-            return Some(result_of(self.options.clone(), None, self.options.output_size(self.size), self.view, self.remember.clone()));
-        }
-        let Some(path) = self.path.clone() else {
-            if !self.saving {
-                self.requests.request_path(save_request(&self.name, self.options.format));
-                self.saving = true;
-            }
-            return None;
-        };
-        Some(result_of(self.options.clone(), Some(path), self.options.output_size(self.size), self.view, self.remember.clone()))
+        self.finish(action)
     }
 
     fn take_color_request(&mut self) -> Option<ColorRequest> {
@@ -390,7 +402,7 @@ impl StackDialog for HostedSaveForWeb {
         if self.accepted_after_variant.is_some() {
             Some(HeldOk::Accepted)
         } else {
-            (self.saving || self.confirm_after_variant).then_some(HeldOk::Waiting)
+            (self.saving || self.confirm_after_variant.is_some()).then_some(HeldOk::Waiting)
         }
     }
 
@@ -581,7 +593,8 @@ impl StackDialog for HostedSaveForWeb {
                 inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
                 ..dialog
             };
-            dialog.show(ui)
+            // Hosted field setters already report reduction changes to the host.
+            dialog.show_with_bound_restore(ui, false)
         };
         if !measuring {
             self.variant_pending = shown.variant_pending;
@@ -608,10 +621,18 @@ impl StackDialog for HostedSaveForWeb {
         self.zoom = shown.zoom;
         self.selection = shown.selection;
         self.optimize_state = shown.optimize_state;
-        if !measuring && shown.result.is_none() && shown.closed.is_none() && self.confirm_after_variant && !self.variant_pending {
-            if !self.done && self.optimize_state.is_some() {
-                self.confirm_after_variant = false;
-            } else if let Some(result) = self.confirm(ui.ctx()) {
+        if !measuring
+            && !self.variant_pending
+            && shown.closed.is_none()
+            && let Some(action) = self.confirm_after_variant.take()
+        {
+            let accepted = match (action, shown.result.as_ref()) {
+                (FinishAction::Done, Some(result)) if result.path.is_none() => shown.result.take(),
+                (FinishAction::Save, None) if self.optimize_state.is_some() => None,
+                (_, None) => self.finish(action),
+                _ => None,
+            };
+            if let Some(result) = accepted {
                 // The automation control channel polls accepted answers before the next dialog pass closes them.
                 self.accepted_after_variant = Some((frame, result));
                 ui.ctx().request_repaint();
