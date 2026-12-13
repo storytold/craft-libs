@@ -2039,7 +2039,10 @@ fn the_sample_text_dropdown_picks_what_every_sample_shows() {
     assert_eq!(settings.borrow().sample_text.as_deref(), Some("word"), "the choice is kept in the settings");
     assert!(fx.by_label("Inter: Abc").is_some(), "the row follows the chosen sample text");
     assert!(fx.by_label("Inter: Hello").is_none(), "no row keeps the earlier text");
-    assert!(fx.texts().iter().any(|painted| painted.text == "Abc"), "the banner shows the chosen text");
+    let banner = fx.by_label("Font preview: Inter").expect("the banner names the current family").rect;
+    let in_banner = |text: &str| fx.texts().iter().any(|painted| painted.text == text && banner.contains(painted.rect.center()));
+    assert!(in_banner("Abc"), "the banner shows the chosen text");
+    assert!(!in_banner("Hello"), "the banner no longer shows the earlier text");
 
     let stored = |key: &str| {
         let mut settings = FontPickerSettings::default();
