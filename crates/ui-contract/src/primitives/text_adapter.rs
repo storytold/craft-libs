@@ -273,9 +273,10 @@ pub(crate) struct Rows {
 impl Rows {
     /// Reuse the reported row geometry only while its layout, text and placement agree.
     pub(crate) fn keep<'a>(cached: &'a mut Option<Self>, layout: &TextLayout, origin: Pos2) -> &'a Self {
-        if cached.as_ref().is_some_and(|rows| {
-            !Weak::ptr_eq(&rows.galley, &Arc::downgrade(&layout.galley)) || rows.origin != origin || rows.text != layout.full()
-        }) {
+        if cached
+            .as_ref()
+            .is_some_and(|rows| !Weak::ptr_eq(&rows.galley, &Arc::downgrade(&layout.galley)) || rows.origin != origin || rows.text != layout.full())
+        {
             *cached = None;
         }
         cached.get_or_insert_with(|| Self::of(layout, layout.full(), origin))
@@ -1077,9 +1078,7 @@ mod tests {
         let ctx = Context::default();
         let _ = ctx.run_pass(Default::default(), |ctx| {
             let full = "First line\nمرحبا";
-            let galley = |width| {
-                ctx.fonts_mut(|fonts| fonts.layout(full.to_owned(), egui::FontId::default(), egui::Color32::WHITE, width))
-            };
+            let galley = |width| ctx.fonts_mut(|fonts| fonts.layout(full.to_owned(), egui::FontId::default(), egui::Color32::WHITE, width));
             let layout = TextLayout::new(galley(f32::INFINITY), false, full.to_owned());
             let mut cached = None;
             let original = Rows::keep(&mut cached, &layout, Pos2::ZERO).lines.clone();
