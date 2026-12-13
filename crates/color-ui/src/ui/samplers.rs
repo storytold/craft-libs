@@ -490,6 +490,9 @@ pub struct SamplerReadout {
     pub rgb: [u8; 3],
     /// The colour in CMYK percent through the document's converter.
     pub cmyk: [u8; 4],
+    /// The Info panel substitutes `!` for the CMYK percent sign when the host marks this sample. Off by default;
+    /// the numeric channels and other readout widgets retain their existing behavior.
+    pub cmyk_out_of_gamut: bool,
     /// The colour in Lab (L 0 to 100, a and b -128 to 127), rounded, when the host fills it: the RAW samplers while
     /// Show Lab Color Readouts is on. `None` by default.
     pub lab: Option<[i16; 3]>,
@@ -499,13 +502,20 @@ impl SamplerReadout {
     /// The readout of point number `number` at `position` with the given 8-bit `rgb` and CMYK percent: how a host whose
     /// colours come from its own engine fills the rows.
     pub fn from_values(number: usize, position: [i64; 2], rgb: [u8; 3], cmyk: [u8; 4]) -> SamplerReadout {
-        SamplerReadout { number, position, rgb, cmyk, lab: None }
+        SamplerReadout { number, position, rgb, cmyk, cmyk_out_of_gamut: false, lab: None }
+    }
+
+    /// Marks this sample's CMYK values in the Info panel without changing them.
+    #[must_use]
+    pub const fn with_cmyk_out_of_gamut(mut self, warning: bool) -> Self {
+        self.cmyk_out_of_gamut = warning;
+        self
     }
 
     /// The readout of point `index` at `position` with `color`, CMYK through `cmyk`. A channel that is not finite
     /// reads as 0 and the rest is clamped.
     pub fn new(index: usize, position: [f64; 2], color: Srgba, cmyk: &CmykConverter) -> SamplerReadout {
-        let InfoColor { rgb, cmyk } = InfoColor::new(color, cmyk);
+        let InfoColor { rgb, cmyk, .. } = InfoColor::new(color, cmyk);
         SamplerReadout::from_values(index + 1, position.map(|v| v.floor() as i64), rgb, cmyk)
     }
 }
