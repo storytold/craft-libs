@@ -47,6 +47,35 @@
 //!
 //! Applying the same relay order from any replica that saw the same prefix
 //! produces the same tree. The resolver is pure and has no clock.
+//!
+//! # The wire surface
+//!
+//! The `serde` feature (off by default) gives the vocabulary one JSON shape:
+//!
+//! - a key is its string (`"9"`, `"alice/g2"`), `Node` is
+//!   `{"kind":"object"|"group","id":"…"}`;
+//! - `ZOrder` is tagged by `anchor`: `{"anchor":"back"}`, `{"anchor":"front"}`,
+//!   `{"anchor":"before"|"after","shape":<key>}`;
+//! - `Place` is `{"parent"?:<key>,"order":<ZOrder>}`, the parent absent for the
+//!   root;
+//! - `StructureOp` is tagged by `op` (`move`/`group`/`ungroup`) and `ChangeSet`
+//!   is `{"base":<u64>,"ops":[…]}`.
+//!
+//! `ZOrder<K>` and `Place<K, G>` take the consumer's key types, defaulting to
+//! [`Node`] and [`GroupId`]. An app whose keys carry more than the contract's
+//! opaque string (a slide beside the object, say) instantiates them with its own
+//! key and keeps the same JSON; the resolver always runs on [`Node`].
+//!
+//! # Who mints a group id
+//!
+//! The authoring session mints the [`GroupId`] before it submits, and the id
+//! travels in [`StructureOp::Group`]; the resolver never mints one, so every
+//! replica applies the id the author chose. A session that needs a fresh id
+//! uses [`GroupId::mint`]; an app whose engine allocates ids deterministically
+//! from the document it applies (a counter over the applied state) may instead
+//! name the id the engine will allocate, because the same prefix yields the
+//! same id on every replica. Ids are opaque and single-use: a dissolved id is a
+//! tombstone and a later op naming it is refused.
 
 mod tree;
 
@@ -54,10 +83,15 @@ pub use tree::Tree;
 
 use std::fmt;
 
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
+
 macro_rules! key {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+        #[cfg_attr(feature = "serde", serde(transparent))]
         pub struct $name(String);
 
         impl $name {
@@ -99,8 +133,20 @@ key!(
     GroupId
 );
 
+impl GroupId {
+    /// Mint an id an author can carry in [`StructureOp::Group`]: `actor` names
+    /// the session, `ordinal` is that session's own counter. Two authors never
+    /// collide and no coordinator is needed; the format is a recommendation,
+    /// because the resolver treats the id as an opaque string.
+    pub fn mint(actor: &str, ordinal: u64) -> Self {
+        Self(format!("{actor}/g{ordinal}"))
+    }
+}
+
 /// One child of a container: a leaf object or a group.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "kind", content = "id", rename_all = "camelCase"))]
 pub enum Node {
     Object(ObjectId),
     Group(GroupId),
@@ -126,25 +172,32 @@ impl fmt::Display for Node {
 }
 
 /// Where a node goes among its new siblings, back to front.
+///
+/// `K` is the key the consumer addresses a sibling by: [`Node`] for the
+/// resolver, an app's own key when its wire carries more than the contract's
+/// opaque string. The JSON is tagged by `anchor` and names the sibling in
+/// `shape`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ZOrder {
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "anchor", rename_all = "camelCase"))]
+pub enum ZOrder<K = Node> {
     /// The first child, painted below every sibling.
     Back,
     /// The last child, painted above every sibling.
     Front,
     /// Immediately behind this sibling.
-    Before(Node),
+    Before { shape: K },
     /// Immediately in front of this sibling.
-    After(Node),
+    After { shape: K },
 }
 
-impl fmt::Display for ZOrder {
+impl<K: fmt::Display> fmt::Display for ZOrder<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ZOrder::Back => f.write_str("back"),
             ZOrder::Front => f.write_str("front"),
-            ZOrder::Before(node) => write!(f, "before {node}"),
-            ZOrder::After(node) => write!(f, "after {node}"),
+            ZOrder::Before { shape } => write!(f, "before {shape}"),
+            ZOrder::After { shape } => write!(f, "after {shape}"),
         }
     }
 }
@@ -154,15 +207,23 @@ impl fmt::Display for ZOrder {
 /// Parent and z are one value on purpose. A reparent is always also a z
 /// decision, so two concurrent placements of one node cannot leave its parent
 /// from one command and its z from another.
+///
+/// `K` is the sibling key (see [`ZOrder`]) and `G` the parent key, [`GroupId`]
+/// for the resolver. Both default to the resolver's types.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Place {
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct Place<K = Node, G = GroupId> {
     /// `None` is the root container: a slide, a page, the canvas.
-    pub parent: Option<GroupId>,
-    pub order: ZOrder,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub parent: Option<G>,
+    pub order: ZOrder<K>,
 }
 
 /// One ordered operation of the structured-command path.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "op", rename_all = "camelCase"))]
 pub enum StructureOp {
     /// Put a node in a whole placement.
     Move { node: Node, to: Place },
@@ -180,6 +241,7 @@ pub enum StructureOp {
 /// stale-base check before submitting; the resolver orders by call order and
 /// does not compare it, because the relay has already done that.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct ChangeSet {
     pub base: u64,
     pub ops: Vec<StructureOp>,

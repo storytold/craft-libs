@@ -137,7 +137,7 @@ impl Tree {
             }
         }
         match &to.order {
-            ZOrder::Before(anchor) | ZOrder::After(anchor) => {
+            ZOrder::Before { shape: anchor } | ZOrder::After { shape: anchor } => {
                 if anchor == node {
                     return Err(Conflict::AnchorIsNode(anchor.clone()));
                 }
@@ -159,8 +159,10 @@ impl Tree {
             match &to.order {
                 ZOrder::Back => 0,
                 ZOrder::Front => children.len(),
-                ZOrder::Before(anchor) => children.iter().position(|child| child == anchor).ok_or_else(|| Conflict::UnknownAnchor(anchor.clone()))?,
-                ZOrder::After(anchor) => {
+                ZOrder::Before { shape: anchor } => {
+                    children.iter().position(|child| child == anchor).ok_or_else(|| Conflict::UnknownAnchor(anchor.clone()))?
+                }
+                ZOrder::After { shape: anchor } => {
                     children.iter().position(|child| child == anchor).ok_or_else(|| Conflict::UnknownAnchor(anchor.clone()))? + 1
                 }
             }

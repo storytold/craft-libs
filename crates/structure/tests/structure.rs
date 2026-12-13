@@ -109,13 +109,13 @@ fn a_placement_is_atomic_so_parent_and_z_cannot_mix() {
 
     // A later command places A wholesale again: its parent comes from this
     // command, not from the first one, and so does its z.
-    apply(&mut tree, vec![StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::After(object("B")) } }]);
+    apply(&mut tree, vec![StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::After { shape: object("B") } } }]);
     assert_eq!(names(tree.root()), ["B", "A", "G"]);
     assert_eq!(names(tree.children(&group("G")).expect("G")), ["C"]);
 
     // The reverse relay order gives the other whole placement, never a mixture.
     let mut reversed = grouped();
-    apply(&mut reversed, vec![StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::After(object("B")) } }]);
+    apply(&mut reversed, vec![StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::After { shape: object("B") } } }]);
     apply(&mut reversed, vec![StructureOp::Move { node: object("A"), to: Place { parent: Some(group("G")), order: ZOrder::Front } }]);
     assert_eq!(names(reversed.root()), ["B", "G"]);
     assert_eq!(names(reversed.children(&group("G")).expect("G")), ["C", "A"]);
@@ -128,7 +128,7 @@ fn an_anchor_that_moved_elsewhere_is_refused_not_guessed() {
     apply(&mut tree, vec![StructureOp::Move { node: object("B"), to: Place { parent: Some(group("G")), order: ZOrder::Front } }]);
 
     let refused = tree
-        .apply(&set(vec![StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::Before(object("B")) } }]))
+        .apply(&set(vec![StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::Before { shape: object("B") } } }]))
         .expect_err("the anchor moved");
     assert_eq!(refused, Refused { index: 0, conflict: Conflict::AnchorMoved { anchor: object("B"), expected: None, found: Some(group("G")) } });
     // A stays where it was; the resolver never appends it silently.
@@ -142,7 +142,7 @@ fn a_change_set_applies_all_operations_or_none() {
     let refused = tree
         .apply(&set(vec![
             StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::Front } },
-            StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::Before(object("Z")) } },
+            StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::Before { shape: object("Z") } } },
         ]))
         .expect_err("the second operation names no anchor");
 
@@ -205,10 +205,10 @@ fn front_and_back_name_the_edges_and_before_and_after_name_a_sibling() {
     apply(&mut tree, vec![StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::Front } }]);
     assert_eq!(names(tree.root()), ["C", "B", "A"]);
 
-    apply(&mut tree, vec![StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::Before(object("C")) } }]);
+    apply(&mut tree, vec![StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::Before { shape: object("C") } } }]);
     assert_eq!(names(tree.root()), ["A", "C", "B"]);
 
-    apply(&mut tree, vec![StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::After(object("B")) } }]);
+    apply(&mut tree, vec![StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::After { shape: object("B") } } }]);
     assert_eq!(names(tree.root()), ["C", "B", "A"]);
 }
 
@@ -216,7 +216,7 @@ fn front_and_back_name_the_edges_and_before_and_after_name_a_sibling() {
 fn a_node_cannot_be_its_own_anchor() {
     let mut tree = Tree::new(vec![object("A"), object("B")]).expect("tree");
     let refused = tree
-        .apply(&set(vec![StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::After(object("A")) } }]))
+        .apply(&set(vec![StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::After { shape: object("A") } } }]))
         .expect_err("the anchor is the node");
     assert_eq!(refused.conflict, Conflict::AnchorIsNode(object("A")));
 }
@@ -246,4 +246,82 @@ fn a_deleted_node_is_unknown_and_never_resurrected() {
         tree.apply(&set(vec![StructureOp::Move { node: object("A"), to: Place { parent: None, order: ZOrder::Front } }])).expect_err("A is gone");
     assert_eq!(refused.conflict, Conflict::UnknownNode(object("A")));
     assert_eq!(names(tree.root()), ["B"]);
+}
+
+/// The author mints a group id and the replica applies it: the resolver never
+/// invents one, so two sessions minting at the same counter step do not collide
+/// and a dissolved id stays retired.
+#[test]
+fn the_author_mints_a_group_id_and_the_replica_applies_it() {
+    let ada = GroupId::mint("ada", 1);
+    let bo = GroupId::mint("bo", 1);
+    assert_ne!(ada, bo, "two sessions at the same counter step do not collide");
+
+    let mut tree = Tree::new(vec![object("A"), object("B"), object("C")]).expect("tree");
+    apply(&mut tree, vec![StructureOp::Group { group: ada.clone(), members: vec![object("A"), object("B")] }]);
+    assert_eq!(names(tree.root()), [ada.as_str(), "C"], "the minted id is the group's key, in the topmost member's slot");
+
+    apply(&mut tree, vec![StructureOp::Ungroup { group: ada.clone() }]);
+    let reused =
+        tree.apply(&set(vec![StructureOp::Group { group: ada.clone(), members: vec![object("C")] }])).expect_err("a dissolved id is single-use");
+    assert_eq!(reused.conflict, Conflict::GroupIdRetired(ada));
+}
+
+/// A consumer with a key of its own (a slide beside the object) instantiates
+/// the wire vocabulary and keeps one JSON shape; the resolver still runs on
+/// `Node`.
+#[cfg(feature = "serde")]
+#[test]
+fn an_app_key_instantiates_the_wire_vocabulary() {
+    use serde::{Deserialize, Serialize};
+    use serde_json::json;
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SlideKey {
+        slide: u32,
+        shape: u32,
+    }
+
+    let key = SlideKey { slide: 7, shape: 11 };
+    let order: ZOrder<SlideKey> = ZOrder::After { shape: key.clone() };
+    assert_eq!(serde_json::to_value(&order).expect("order"), json!({"anchor": "after", "shape": {"slide": 7, "shape": 11}}));
+    let back: ZOrder<SlideKey> = serde_json::from_value(json!({"anchor": "after", "shape": {"slide": 7, "shape": 11}})).expect("order");
+    assert_eq!(back, order);
+
+    let place: Place<SlideKey, SlideKey> = Place { parent: Some(key.clone()), order: ZOrder::Front };
+    assert_eq!(serde_json::to_value(&place).expect("place"), json!({"parent": {"slide": 7, "shape": 11}, "order": {"anchor": "front"}}));
+    let root: Place<SlideKey, SlideKey> = serde_json::from_value(json!({"order": {"anchor": "back"}})).expect("root place");
+    assert_eq!(root, Place { parent: None, order: ZOrder::Back }, "an absent parent is the root");
+}
+
+/// The contract's own wire: keys are strings, `Node` names its kind, ops are
+/// tagged by `op` and the change set carries its base.
+#[cfg(feature = "serde")]
+#[test]
+fn the_contract_wire_round_trips() {
+    use serde_json::json;
+
+    let set = ChangeSet {
+        base: 12,
+        ops: vec![
+            StructureOp::Move { node: object("A"), to: Place { parent: Some(group("G")), order: ZOrder::Before { shape: object("B") } } },
+            StructureOp::Group { group: group("N"), members: vec![object("C"), object("D")] },
+            StructureOp::Ungroup { group: group("N") },
+        ],
+    };
+    let value = serde_json::to_value(&set).expect("change set");
+    assert_eq!(
+        value,
+        json!({
+            "base": 12,
+            "ops": [
+                {"op": "move", "node": {"kind": "object", "id": "A"}, "to": {"parent": "G", "order": {"anchor": "before", "shape": {"kind": "object", "id": "B"}}}},
+                {"op": "group", "group": "N", "members": [{"kind": "object", "id": "C"}, {"kind": "object", "id": "D"}]},
+                {"op": "ungroup", "group": "N"}
+            ]
+        })
+    );
+    let back: ChangeSet = serde_json::from_value(value).expect("change set");
+    assert_eq!(back, set);
 }
