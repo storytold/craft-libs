@@ -408,16 +408,8 @@ impl PrintSection {
     }
 
     /// Shows the section with its rows over `values`. Its rows' requests and a title button's press go into `requests`.
-    fn show(
-        &self,
-        ui: &mut Ui,
-        at: usize,
-        inline: bool,
-        values: &mut DialogFields,
-        requests: &mut HostRequests,
-        help: Option<&RefCell<Option<HoverHelp>>>,
-        shown_help: Option<&Label>,
-    ) {
+    fn show(&self, ui: &mut Ui, at: usize, inline: bool, values: &mut DialogFields, requests: &mut HostRequests, description: DescriptionPass<'_>) {
+        let DescriptionPass { help, shown: shown_help } = description;
         // Declared before `section`, whose controls closure borrows it.
         let mut pressed = None;
         // A document dialog's rows: the captions at the row start, the heading a small caption over them.
@@ -850,6 +842,12 @@ impl Outcome for PrintPreviewOutput {
 
 /// What the dialog keeps between passes for the values the host does not bind.
 type HoverHelp = (String, egui::Id, Label);
+
+/// The current pass's help collector and the sentence allocated for its Description area.
+struct DescriptionPass<'a> {
+    help: Option<&'a RefCell<Option<HoverHelp>>>,
+    shown: Option<&'a Label>,
+}
 
 #[derive(Clone, Debug, Default)]
 struct Own {
@@ -1340,7 +1338,7 @@ impl<'a> PrintDialog<'a> {
                             Section::fixed(words.printer_setup.clone()).id_salt("printer").show(ui, |ui, _| printer(ui));
                         }
                         for (at, section) in sections.iter().enumerate() {
-                            section.show(ui, at, document, values, requests, help, shown_help.as_ref());
+                            section.show(ui, at, document, values, requests, DescriptionPass { help, shown: shown_help.as_ref() });
                         }
                     };
                     // The sheet preview, the pager under it in the `Document` layout, the readout and the notes.
@@ -1438,7 +1436,7 @@ impl<'a> PrintDialog<'a> {
                                                 }
                                             });
                                             for &(at, section) in &fixed {
-                                                section.show(ui, at, false, values, requests, help, shown_help.as_ref());
+                                                section.show(ui, at, false, values, requests, DescriptionPass { help, shown: shown_help.as_ref() });
                                             }
                                         });
                                         SectionGroup::report_shown(ui, "above", &above.output);
@@ -1454,7 +1452,14 @@ impl<'a> PrintDialog<'a> {
                                         region.show(ui, |ui, _| {
                                             Stack::new().fill_width().scroll(Scroll::vertical()).show(ui, |ui, _| {
                                                 for &(at, section) in &folding {
-                                                    section.show(ui, at, false, values, requests, help, shown_help.as_ref());
+                                                    section.show(
+                                                        ui,
+                                                        at,
+                                                        false,
+                                                        values,
+                                                        requests,
+                                                        DescriptionPass { help, shown: shown_help.as_ref() },
+                                                    );
                                                 }
                                             });
                                         });

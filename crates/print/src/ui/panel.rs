@@ -202,13 +202,13 @@ pub struct PrintPanel<'a> {
 fn page_rows(
     ui: &mut Ui,
     words: &PrintWords,
-    page: Option<egui::Vec2>,
-    page_error: Option<&str>,
+    page: (Option<egui::Vec2>, Option<&str>),
     settings_clicked: &mut bool,
     turned: &mut Option<bool>,
     descriptions: bool,
     help: &RefCell<Option<(Id, Label)>>,
 ) {
+    let (page, page_error) = page;
     Field::new(words.print_settings.clone()).id_salt("driver").show(ui, |ui, _| {
         let button = explained(Button::new(words.print_settings.clone()).id_salt("print-settings"), descriptions, &words.driver_help).show(ui);
         note_help(&button, descriptions, &words.driver_help, help);
@@ -422,7 +422,7 @@ impl<'a> PrintPanel<'a> {
                     });
                 });
                 if driver == DriverControls::Page {
-                    page_rows(ui, &words, page, page_error.as_deref(), &mut settings_clicked, &mut turned, descriptions, &help);
+                    page_rows(ui, &words, (page, page_error.as_deref()), &mut settings_clicked, &mut turned, descriptions, &help);
                 }
                 return (now != before).then_some((before, now));
             }
@@ -508,7 +508,7 @@ impl<'a> PrintPanel<'a> {
                 Text::new(note).shade(Shade::Muted).show(ui);
             }
             if driver == DriverControls::Page {
-                page_rows(ui, &words, page, page_error.as_deref(), &mut settings_clicked, &mut turned, descriptions, &help);
+                page_rows(ui, &words, (page, page_error.as_deref()), &mut settings_clicked, &mut turned, descriptions, &help);
             }
             (now != before).then_some((before, now))
         });
