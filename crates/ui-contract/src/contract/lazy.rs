@@ -84,6 +84,17 @@ impl Lazy {
         }
     }
 
+    fn grid_run(&self, ctx: &egui::Context, env: &Env, (sizing, real): (bool, bool), view: Option<lazy::View>) -> Option<lazy::GridRun> {
+        let grid = env.grid.filter(|_| self.culls && view.is_some())?;
+        if real {
+            Some(lazy::GridRun::Layout(grid))
+        } else if sizing {
+            crate::layout::body::grid_width_track(ctx, env).map(|track| lazy::GridRun::Width { track, least: env.least })
+        } else {
+            None
+        }
+    }
+
     /// The one runner of a `Lazy` child and a memoized view (`MemoView`), named `name` in the count trials: runs `add`,
     /// replays the kept run of a memoized view keyed `key`, or takes the extent of a child out of view. `env` is the
     /// env installed for `ui`.
@@ -123,6 +134,7 @@ impl Lazy {
         let grid_fill = cell.is_some_and(|cell| cell.fill);
         let wrap_line = memo.then(|| crate::layout::view_line(ui, &env, id)).flatten();
         let owner = view.map(|view| view.owner);
+        let grid = self.grid_run(&ctx, &env, (sizing, real), view);
         // A run around this one that is replayed later keeps the child's entry.
         replay::journal(&ctx, || (owner, id), |ctx, &(owner, id)| lazy::keep(ctx, owner, id));
         let mut planned_wrap = None;
@@ -146,7 +158,8 @@ impl Lazy {
                     down_by(ui, bounds, (height - centered.height) / 2.0).intersects(view.rect.intersect(clip))
                 })
             };
-            match lazy::decide(&ctx, id, &view, at, (sizing, settled_top_row), estimate, wrapping_line_visible) {
+            let decision = lazy::decide(&ctx, id, &view, at, (sizing, settled_top_row), estimate, wrapping_line_visible);
+            match grid_probe_decision(&ctx, (id, key), grid, decision) {
                 Decision::Run(planned) => planned_wrap = planned,
                 Decision::Skip(size) => {
                     let (slot, reported) = skipped_slot(&ctx, id, size, wrap_line.and_then(|line| line.height).filter(|_| real));
@@ -304,7 +317,7 @@ impl Lazy {
             let registered = real.then(|| record.as_ref().map_or_else(|| focus::transcript(&ctx, mark), |record| record.focus.clone()));
             let measured =
                 lazy::Measured { size: rect.size(), key: stored_key, room: available, flow: place.flow, fills, content_fills, content_facts };
-            lazy::shown(&ctx, owner, id, sizing, (measured, handed), registered);
+            lazy::shown(&ctx, owner, id, sizing, (measured, handed), registered, grid);
         }
         if let Some(view) = view
             && real
@@ -354,6 +367,30 @@ fn replay_kept_run(
         // the extent this call takes, never from rects in it.
         lazy::kept_output(ctx, id)
     }
+}
+
+/// A skipped cell contributes its remembered minimum in an intrinsic Grid track. A least probe refreshes an
+/// obsolete minimum instead of dropping the constraint. Other layouts keep the child's ordinary extent.
+fn grid_probe_decision(ctx: &egui::Context, (id, key): (egui::Id, Key), grid: Option<lazy::GridRun>, decision: Decision) -> Decision {
+    let (Some(lazy::GridRun::Width { track, least }), Decision::Skip(size)) = (grid, decision) else { return decision };
+    let width = match lazy::grid_width(ctx, id, key, track, least) {
+        lazy::GridWidth::Unknown => {
+            if least {
+                0.0
+            } else {
+                size.x
+            }
+        }
+        lazy::GridWidth::Remembered(width) => {
+            if least {
+                width
+            } else {
+                size.x.max(width)
+            }
+        }
+        lazy::GridWidth::Refresh => return Decision::Run(None),
+    };
+    Decision::Skip(Vec2::new(width, size.y))
 }
 
 /// The extent a child out of view takes: `size`, or, in a real run on a wrapping row's line of `line_height`, the
@@ -515,13 +552,14 @@ fn wrapping_width(ui: &Ui, env: &Env) -> Option<f32> {
 fn visibility_rect(ui: &Ui, env: &Env, (id, key): (egui::Id, Key), available: Rect) -> impl Fn(Vec2) -> [Option<Rect>; 3] {
     let memo = matches!(key, Key::Memo(..));
     let (width, row) = if memo { decided_extent(ui, env, id, key, available) } else { (None, None) };
+    let cull_offset = Vec2::new(0.0, crate::layout::body::grid_cull_offset(ui, env));
     let rtl = ui.layout().prefer_right_to_left();
     let line = (memo && in_wrapping_row(ui, env)).then(|| (flow_region(ui, env), ui.min_rect().bottom() + ui.spacing().item_spacing.y));
     // The next line as the row wraps a child there: in a row of finite line width, once its current line has begun.
     let next = line.filter(|_| wrapping_width(ui, env).is_some()).and_then(|_| crate::layout::wrapped_region(ui, env, f32::INFINITY));
     move |size: Vec2| {
         let size = Vec2::new(width.map_or(size.x, |width| width.max(size.x)), size.y);
-        let rect = row_bounds(Rect::from_min_size(at_start(available, rtl, size), size), row);
+        let rect = row_bounds(Rect::from_min_size(at_start(available, rtl, size), size), row).translate(cull_offset);
         let current = |mut rect: Rect| {
             if let Some((_, next_top)) = line {
                 rect.max.y = rect.max.y.max(next_top);
