@@ -57,9 +57,32 @@ use space::{ACES_CG, ACES2065_1, D65, P3, REC709, REC2020, Space, Tf, matrix, sp
 pub trait FileTransform: Clone + std::fmt::Debug {
     fn load(src: &str, dir: &Path, search: &[String]) -> Option<Arc<Self>>;
     fn apply(&self, rgb: [f32; 3], interpolation: u32, inverse: bool, ccc_id: &str) -> [f32; 3];
+
+    /// Like [`load`](Self::load), but says why a file was not loaded. Only
+    /// [`FileLoad::Missing`] lets a look alternative (`A | B`) fall back to the next one; a
+    /// refusal is reported and the alternative is kept. The default calls `load` and treats
+    /// `None` as a refusal.
+    fn load_file(src: &str, dir: &Path, search: &[String]) -> FileLoad<Self> {
+        match Self::load(src, dir, search) {
+            Some(xf) => FileLoad::Loaded(xf),
+            None => FileLoad::Refused(String::new()),
+        }
+    }
 }
 
-/// Use for self-contained configs. External file steps are reported as missing.
+/// What [`FileTransform::load_file`] found for a file a configuration names.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum FileLoad<F> {
+    Loaded(Arc<F>),
+    /// The file is not there: a look alternative that needs it falls back to the next one.
+    Missing,
+    /// The host did not load the file (its policy, a decoding error, a limit…), with the reason
+    /// if it has one: reported, never a reason to fall back.
+    Refused(String),
+}
+
+/// Use for self-contained configs. External file steps are reported as not loaded.
 #[derive(Debug, Clone)]
 pub enum NoFiles {}
 
@@ -893,7 +916,12 @@ impl<F: FileTransform> Xf<F> {
                     _ => 1,
                 };
                 let ccc = body.get("cccid").or_else(|| body.get("ccc_id")).and_then(Yaml::str).unwrap_or("").to_string();
-                let xf = F::load(&src, dir, search);
+                let xf = match F::load_file(&src, dir, search) {
+                    FileLoad::Loaded(xf) => Some(xf),
+                    FileLoad::Missing => None,
+                    FileLoad::Refused(why) if why.is_empty() => return Xf::Unsupported(format!("FileTransform (could not load `{src}`)")),
+                    FileLoad::Refused(why) => return Xf::Unsupported(format!("FileTransform (could not load `{src}`: {why})")),
+                };
                 Xf::File { src, xf, interp, ccc }
             }
             "ExponentTransform" => match checked_vec3_of(body.get("value"), 1.0) {
@@ -1077,6 +1105,16 @@ impl<F: FileTransform> Xf<F> {
                 v
             }
             Xf::Named(_) | Xf::Unsupported(_) => c,
+        }
+    }
+
+    /// Whether a step needs a file the host reported missing ([`FileLoad::Missing`]).
+    fn needs_missing_file(&self) -> bool {
+        match self {
+            Xf::File { xf: None, .. } => true,
+            Xf::Inverse(x) => x.needs_missing_file(),
+            Xf::Group(v) => v.iter().any(Xf::needs_missing_file),
+            _ => false,
         }
     }
 
@@ -1538,18 +1576,22 @@ impl<'c, F: FileTransform> Build<'c, F> {
         self.look_sequence(cur, spec, false, depth)
     }
 
-    fn look_sequence(&mut self, mut cur: &'c ConfigSpace<F>, spec: &str, reverse: bool, depth: usize) -> &'c ConfigSpace<F> {
+    fn look_sequence(&mut self, cur: &'c ConfigSpace<F>, spec: &str, reverse: bool, depth: usize) -> &'c ConfigSpace<F> {
         if spec.trim().is_empty() {
             return cur;
         }
         // Resolve a complete alternative before emitting any steps. Never keep half a grade.
+        // An alternative whose steps need a file the host reported missing is taken back, and
+        // the next one is tried; when none works, the first one with all its looks stays.
+        let start = self.out.len();
+        let mut first_missing: Option<(Vec<Xf<F>>, &'c ConfigSpace<F>)> = None;
         let mut selected = Vec::new();
         'alternatives: for sequence in spec.split('|') {
             selected.clear();
             for token in sequence.split([',', ':']).map(str::trim).filter(|s| !s.is_empty()) {
                 let Some(left) = self.budget.checked_sub(1) else {
                     self.full = true;
-                    return cur;
+                    break 'alternatives;
                 };
                 self.budget = left;
                 let Some(look) = self.cfg.look(token.trim_start_matches(['-', '+'])) else {
@@ -1558,18 +1600,37 @@ impl<'c, F: FileTransform> Build<'c, F> {
                 };
                 selected.push((token.starts_with('-') ^ reverse, look));
             }
-            if !selected.is_empty() {
-                break;
+            if selected.is_empty() {
+                continue;
+            }
+            if reverse {
+                selected.reverse();
+            }
+            let end = self.sequence(cur, &selected, depth);
+            if self.full || !self.out[start..].iter().any(Xf::needs_missing_file) {
+                return end;
+            }
+            let steps = self.out.split_off(start);
+            first_missing.get_or_insert((steps, end));
+        }
+        match first_missing {
+            Some((steps, end)) => {
+                self.out.truncate(start);
+                self.out.extend(steps);
+                end
+            }
+            None if self.full => cur,
+            None => {
+                self.push(Xf::Unsupported(format!("Look `{spec}` (not in the config)")));
+                cur
             }
         }
-        if selected.is_empty() {
-            self.push(Xf::Unsupported(format!("Look `{spec}` (not in the config)")));
-            return cur;
-        }
-        if reverse {
-            selected.reverse();
-        }
-        for (inverse, look) in selected {
+    }
+
+    /// Apply the looks of one alternative from space `cur`, each in its process space; the
+    /// space the colours end in.
+    fn sequence(&mut self, mut cur: &'c ConfigSpace<F>, selected: &[(bool, &'c Look<F>)], depth: usize) -> &'c ConfigSpace<F> {
+        for &(inverse, look) in selected {
             if self.full {
                 break;
             }

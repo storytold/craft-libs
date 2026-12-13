@@ -94,6 +94,100 @@ looks:
     }
 }
 
+/// Looks whose first alternative lifts by 0.1 and then needs the LUT `{shot}`; the second is a
+/// plain cube. `back` runs the same looks inverted.
+fn shot_config<F: FileTransform>(shot: &str) -> Config<F> {
+    let text = format!(
+        r#"
+colorspaces:
+  - {{name: lin}}
+  - {{name: graded, to_reference: !<LookTransform> {{src: lin, dst: lin, looks: 'shot, contrast | neutral'}}}}
+  - {{name: back, from_reference: !<LookTransform> {{src: lin, dst: lin, looks: 'shot, contrast | neutral'}}}}
+  - {{name: neutral_only, to_reference: !<LookTransform> {{src: lin, dst: lin, looks: neutral}}}}
+  - {{name: no_alternative, to_reference: !<LookTransform> {{src: lin, dst: lin, looks: 'shot, contrast | absent'}}}}
+looks:
+  - !<Look> {{name: shot, process_space: lin, transform: !<GroupTransform> {{children: [!<MatrixTransform> {{offset: [0.1,0.1,0.1,0]}}, !<FileTransform> {{src: {shot}}}]}}}}
+  - !<Look> {{name: contrast, process_space: lin, transform: !<ExponentTransform> {{value: 2}}}}
+  - !<Look> {{name: neutral, process_space: lin, transform: !<ExponentTransform> {{value: 3}}}}
+"#
+    );
+    Config::parse(&text, Path::new(".")).unwrap()
+}
+
+fn graded<F: FileTransform>(cfg: &Config<F>, space: &str) -> (Vec<String>, [f64; 3]) {
+    let path = cfg.path(cfg.space(space).unwrap(), cfg.space("lin").unwrap());
+    (path.unsupported_list(), path.apply([0.5; 3], false))
+}
+
+/// A host LUT that halves; says why it does not load the other files.
+#[derive(Clone, Debug)]
+struct Outcomes;
+impl FileTransform for Outcomes {
+    fn load(_: &str, _: &Path, _: &[String]) -> Option<Arc<Self>> {
+        Some(Arc::new(Outcomes))
+    }
+    fn load_file(src: &str, _: &Path, _: &[String]) -> FileLoad<Self> {
+        match src {
+            "missing.cube" => FileLoad::Missing,
+            "refused.cube" => FileLoad::Refused("outside the project".into()),
+            _ => FileLoad::Loaded(Arc::new(Outcomes)),
+        }
+    }
+    fn apply(&self, rgb: [f32; 3], _: u32, _: bool, _: &str) -> [f32; 3] {
+        rgb.map(|v| v * 0.5)
+    }
+}
+
+/// A host that only implements `load`: `half.cube` halves, nothing else loads.
+#[derive(Clone, Debug)]
+struct Legacy;
+impl FileTransform for Legacy {
+    fn load(src: &str, _: &Path, _: &[String]) -> Option<Arc<Self>> {
+        (src == "half.cube").then(|| Arc::new(Legacy))
+    }
+    fn apply(&self, rgb: [f32; 3], _: u32, _: bool, _: &str) -> [f32; 3] {
+        rgb.map(|v| v * 0.5)
+    }
+}
+
+#[test]
+fn missing_look_file_falls_back_to_the_next_alternative() {
+    let cfg = shot_config::<Outcomes>("missing.cube");
+    let (neutral_report, neutral) = graded(&cfg, "neutral_only");
+    assert!(neutral_report.is_empty());
+    let (report, colour) = graded(&cfg, "graded");
+    assert!(report.is_empty(), "{report:?}");
+    assert_eq!(colour, neutral);
+    let (report, colour) = graded(&cfg, "back");
+    assert!(report.is_empty(), "{report:?}");
+    assert!(close(colour, [0.5f64.powf(1.0 / 3.0); 3], 1e-12));
+    // With no alternative to fall back to, the first one stays and its missing file is reported.
+    let (report, colour) = graded(&cfg, "no_alternative");
+    assert!(report.iter().any(|r| r.contains("missing.cube")), "{report:?}");
+    assert!(close(colour, [0.36; 3], 1e-12));
+}
+
+#[test]
+fn refused_and_legacy_look_files_do_not_fall_back() {
+    let found = shot_config::<Outcomes>("found.cube");
+    let (report, colour) = graded(&found, "graded");
+    assert!(report.is_empty(), "{report:?}");
+    assert!(close(colour, [0.09; 3], 1e-6));
+
+    let refused = shot_config::<Outcomes>("refused.cube");
+    let (report, colour) = graded(&refused, "graded");
+    assert!(report.iter().any(|r| r.contains("refused.cube") && r.contains("outside the project")), "{report:?}");
+    assert!(close(colour, [0.36; 3], 1e-12));
+
+    let legacy = shot_config::<Legacy>("absent.cube");
+    let (report, colour) = graded(&legacy, "graded");
+    assert!(report.iter().any(|r| r.contains("absent.cube")), "{report:?}");
+    assert!(close(colour, [0.36; 3], 1e-12));
+    let (report, colour) = graded(&shot_config::<Legacy>("half.cube"), "graded");
+    assert!(report.is_empty(), "{report:?}");
+    assert!(close(colour, [0.09; 3], 1e-6));
+}
+
 #[test]
 fn cdl_reads_xml_text_without_treating_processing_instructions_as_grades() {
     let values = parse_cdl_xml(
