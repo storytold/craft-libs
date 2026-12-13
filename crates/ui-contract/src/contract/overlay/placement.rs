@@ -288,7 +288,8 @@ pub(super) struct Placed {
 }
 
 /// The pure placement of the anchored forms; the centre or the given position for floats, kept inside the safe rect
-/// within the overlay's bounds (`within_bounds`) by the keep rule moves follow (`Overlay::drag_bounds`). A float that
+/// within the overlay's bounds (`within_bounds`) by the keep rule moves follow (`Overlay::drag_bounds`). A centered
+/// float keeps the top edge it opened at (`memory`, [`LayerMemory::kept_top`]) as its height changes. A float that
 /// keeps only its title strip inside has the room it would have with the whole of it inside, so a move past an edge
 /// leaves its size as it was. An anchored layer takes its side by its size: below its anchor, above when the room below
 /// is too short and the room above is larger, and keeps that side while it stays open, asks for the same side, and the
@@ -296,12 +297,21 @@ pub(super) struct Placed {
 /// neither side keeps its height within the bounds and slides over the anchor. Before its size is known (a popup's
 /// first, hidden pass) it takes no side and its body is offered `content_room`, so the size it measures decides the
 /// side.
-pub(super) fn placement(ctx: &Context, layer: &Layer<'_>, covers: bool, size: Option<egui::Vec2>, bounds: Rect, anchor: Rect) -> Placed {
+pub(super) fn placement(
+    ctx: &Context,
+    layer: &Layer<'_>,
+    covers: bool,
+    size: Option<egui::Vec2>,
+    bounds: Rect,
+    anchor: Rect,
+    memory: &mut LayerMemory,
+) -> Placed {
     let rtl = layer.env.layer_direction().is_rtl();
     let gap = layer.env.tokens.space.inset.screen;
     let cap = cap(layer.overlay, bounds, anchor, gap);
     match &layer.overlay.place {
         Place::Anchored { side, align, flips_across, offset, clear, .. } => {
+            memory.forget_top();
             let kept = off_edge(layer.overlay, layer_bounds(layer, bounds), anchor, layer.env.tokens.space.pad.regular);
             let Some(size) = size else {
                 let room = content_room(layer.overlay, covers, bounds, kept, anchor, rtl, gap);
@@ -328,8 +338,11 @@ pub(super) fn placement(ctx: &Context, layer: &Layer<'_>, covers: bool, size: Op
         }
         Place::Float(float) => {
             let kept = within_bounds(layer.overlay, bounds);
-            let size = size.unwrap_or(egui::Vec2::ZERO);
-            let min = float.top_left_in(kept, size);
+            let mut min = float.top_left_in(kept, size.unwrap_or_default());
+            if size.is_some() && float.is_centered() {
+                min.y = memory.kept_top(ctx, kept, min.y);
+            }
+            let size = size.unwrap_or_default();
             let rect = Rect::from_min_size(min, size);
             let at = layer.overlay.drag_bounds.keep(rect, kept, &layer.env.tokens).min;
             let inside = crate::contract::body::keep_inside(rect, kept).min;
