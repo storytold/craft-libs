@@ -522,6 +522,18 @@ fn valid_date(s: &str) -> bool {
     }
 }
 
+/// Whether `s` is a whole `xsd:dateTime` (`cp:lastPrinted`): a date and a time, not a date
+/// alone, where `24:00:00` ends the day as XML Schema allows.
+fn valid_date_time(s: &str) -> bool {
+    if s.as_bytes().get(10) != Some(&b'T') {
+        return false;
+    }
+    match s.get(11..19) {
+        Some("24:00:00") => valid_date(&format!("{}00:00:00{}", &s[..11], &s[19..])),
+        _ => valid_date(s),
+    }
+}
+
 /// A copy of the presentation with every slide pointing at a layout that exists.
 fn sanitized<'p>(p: &'p Presentation, defaults: &dyn Defaults) -> std::borrow::Cow<'p, Presentation> {
     let mut need = p.masters.is_empty() || p.masters.iter().any(|m| m.layouts.is_empty());
@@ -1357,7 +1369,7 @@ fn core_xml(p: &Presentation) -> Vec<u8> {
         }
     }
     // An xsd:dateTime with no type attribute (ECMA-376 Part 2, 11.1).
-    if valid_date(&pr.last_printed) {
+    if valid_date_time(&pr.last_printed) {
         w.leaf("cp:lastPrinted", &[], &pr.last_printed);
     }
     w.close();

@@ -476,4 +476,12 @@ fn core_properties_survive_a_save() {
     let bytes = craft_pptx::export(&deck(), &Plain).unwrap();
     let back = craft_pptx::import(&bytes, &Plain).unwrap();
     assert_eq!(back.props, craft_pptx::Properties::default());
+    // `cp:lastPrinted` is an xsd:dateTime: the end of a day, `24:00:00`, is kept, and a date with
+    // no time is not written.
+    for (value, kept) in [("2026-11-30T24:00:00Z", true), ("2026-11-30", false), ("2026-11-30T25:00:00Z", false)] {
+        let mut p = deck();
+        p.props.last_printed = value.into();
+        let back = craft_pptx::import(&craft_pptx::export(&p, &Plain).unwrap(), &Plain).unwrap();
+        assert_eq!(back.props.last_printed, if kept { value } else { "" }, "{value}");
+    }
 }
