@@ -390,6 +390,9 @@ fn changing_fonts_discards_a_hidden_grid_cells_old_width() {
         let mut definitions = frames.ctx.fonts(|fonts| fonts.definitions().clone());
         definitions.families.insert(egui::FontFamily::Name("grid width trial".into()), Vec::new());
         frames.ctx.set_fonts(definitions);
+        // A direct egui change leaves the outer body's style key alone. Run its next
+        // sizing pass without clearing the lazy cell's retained width.
+        craft_ui::testing::forget_measurements(&frames.ctx);
     }));
 }
 
