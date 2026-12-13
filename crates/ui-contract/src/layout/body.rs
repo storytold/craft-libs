@@ -2191,6 +2191,17 @@ pub(crate) fn flow_region(ui: &Ui, env: &Env) -> Rect {
     cell.unwrap_or_else(|| ui.available_rect_before_wrap())
 }
 
+/// Fresh Grid sweeps measure rows at a provisional origin. A lazy cell can still use the heights
+/// of earlier rows to decide whether it reaches the scroll viewport.
+pub(crate) fn grid_cull_offset(ui: &Ui, env: &Env) -> f32 {
+    env.grid.map_or(0.0, |body| {
+        pass_state::with::<Cursors, _>(ui.ctx(), |cursors| match cursors.0.get(&body) {
+            Some(Cursor::Grid(grid)) => grid.next_cull_offset(),
+            _ => 0.0,
+        })
+    })
+}
+
 /// The width a child placed under `env` takes alone in the `Row` body that places it: the room the row is offered,
 /// whatever its earlier children took, unbounded in a body that scrolls along x. `None` outside such a row.
 pub(crate) fn row_alone_room(env: &Env) -> Option<f32> {
@@ -2413,7 +2424,7 @@ fn run_grid<R>(
                         sweep(&mut first, env, seed, columns, &|flow| cursor(columns, &none, flow).each_alone());
                     (inner, measured, first.min_rect(), short, unsettled)
                 },
-                |out| seeded || out.4.is_none(),
+                |out| !out.3 && (seeded || out.4.is_none()),
             );
             // Under a body sized from its content, a grid whose width shared by weight would lay a fill column out
             // narrower than its cells took asks its columns for their least as a short grid does, unless every leaf
@@ -2455,7 +2466,7 @@ fn run_grid<R>(
     let least = crate::contract::keeping_ids(&ctx, || {
         let least = layout_memory::probing(&ctx, || {
             let mut least = laid_out_child(ui, layout);
-            sweep(&mut least, &probe, None, columns, &|flow| GridCursor::unbounded(flow, columns, gap)).1.columns
+            sweep(&mut least, &probe, None, columns, &|flow| GridCursor::unbounded(flow, columns, gap).with_cull_rows(&measured.rows)).1.columns
         });
         (least, true)
     });

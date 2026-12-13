@@ -4,6 +4,7 @@
 use craft_behavior::{ColumnWidth, PartKey};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, ContainerProps, MemoProps, MemoView, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft_ui::display::Text;
 use craft_ui::layout_components::Grid;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::focus::{FocusTarget, request};
@@ -303,6 +304,70 @@ fn a_column_change_of_lazy_grid_cells_runs_only_the_cells_in_view() {
             }
         }
     }
+}
+
+/// A single grid culls rows at their own positions, including in the first sizing sweep.
+#[trial]
+fn a_fresh_multirow_grid_culls_lazy_cells_at_their_rows() {
+    const CELLS: usize = 24;
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::fill(1.0); 2];
+    let runs = [const { Cell::new(0) }; CELLS];
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("multirow_lazy").show(ui, |ui, _| {
+                Grid::new(COLUMNS).show(ui, |ui, _| {
+                    for (index, runs) in runs.iter().enumerate() {
+                        craft_ui::contract::Lazy::new(index, HUNDRED).show(ui, |ui| {
+                            runs.set(runs.get() + 1);
+                            Block::new(Vec2::new(LINE.x, HUNDRED)).show(ui);
+                        });
+                    }
+                });
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.frame(vec![], &mut show);
+    assert!(runs[0].get() > 0 && runs[1].get() > 0, "both cells in the first row run");
+    assert_eq!(runs[CELLS - 1].get(), 0, "the last row starts outside the view");
+    for _ in 0..10 {
+        wheel_at(&mut frames, ORIGIN + VIEW / 2.0, -BIG_STEP, &mut show);
+    }
+    assert!(runs[CELLS - 1].get() > 0, "the last row runs when scrolled into view");
+}
+
+/// Text can wrap much more in the minimum-width sweep than in the layout shown on screen.
+/// A visible cell beneath it still supplies the width that tells the grid to stack.
+#[trial]
+fn a_visible_lazy_cell_can_make_a_grid_stack_during_the_width_probe() {
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content; 2];
+    let first = Cell::new(Rect::NOTHING);
+    let second = Cell::new(Rect::NOTHING);
+    let paragraph = "word ".repeat(48);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("minimum_width_grid").show(ui, |ui, _| {
+                Grid::new(COLUMNS).show(ui, |ui, _| {
+                    let text = Text::new(paragraph.clone()).show(ui);
+                    let block = Block::new(Vec2::new(VIEW.x * 0.62, LINE.y)).show(ui);
+                    if !ui.is_sizing_pass() {
+                        first.set(text.rect);
+                        second.set(block.rect);
+                    }
+                    craft_ui::contract::Lazy::new("visible_lower_row", LINE.y).show(ui, |ui| {
+                        Block::new(Vec2::new(VIEW.x * 0.62, LINE.y)).show(ui);
+                    });
+                    Block::new(Vec2::new(LINE.y, LINE.y)).show(ui);
+                });
+            });
+        });
+    };
+    Frames::new().frame(vec![], &mut show);
+    let (text, cell) = (first.get(), second.get());
+    assert!(
+        text.is_finite() && cell.is_finite() && (cell.left() - text.left()).abs() < 1.0 && cell.top() >= text.bottom(),
+        "the two wide columns stack below the paragraph: {text:?} and {cell:?}"
+    );
 }
 
 /// Regression: a Lazy card that fills its grid cell took the cell the row's kept measure gave it, so content that grew
