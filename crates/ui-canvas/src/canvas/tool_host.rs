@@ -1759,7 +1759,31 @@ impl<'a, 't: 'a> Run<'a, 't> {
             self.state.detached_session = None;
         }
         match press.phase {
-            PressPhase::Idle => self.state.spent = false,
+            PressPhase::Idle => {
+                self.state.spent = false;
+                // A canvas control over the edge band owns the pointer there (the scrollbars sit in
+                // the band), so no Hover phase reaches the tool: a tool that autoscrolls on hover
+                // still gets its hover and the scroll while the pointer rests in the band, as it
+                // does just inside it (photocraft#23923).
+                if self.hover_scrolls
+                    && self.state.gesture.is_none()
+                    && self.lent.is_none()
+                    && self.momentary.is_none()
+                    && frame.buttons.is_empty()
+                    && let Some(pos) = frame.pos
+                    && self.edge_depth(pos).is_some()
+                    && !pointer::shapes_at(self.ctx, pos)
+                        .iter()
+                        .any(|(owner, part)| *owner != self.canvas && part.is_some_and(|part| part.key == super::BACKGROUND))
+                    && !overlay::any_open(self.ctx, OpenFilter::Keys)
+                {
+                    let pointer = ToolPointer::new(pos, PointerButton::Primary, frame.time)
+                        .kind(frame.kind)
+                        .mods(frame.mods)
+                        .sample(frame.sample.unwrap_or(PointerSample::new(1.0)));
+                    self.hover(pointer);
+                }
+            }
             PressPhase::Hover => {
                 self.state.spent = false;
                 // A pointer that stands still keeps the position its last move gave the tool. One that rests in
