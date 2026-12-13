@@ -2,7 +2,7 @@ use crate::startup::*;
 use egui_wgpu::wgpu::{self, Backends};
 use std::path::{Path, PathBuf};
 
-const WINDOWS: &[Mode] = &[Mode::Default, Mode::Dx12, Mode::Software];
+const WINDOWS: &[Mode] = &[Mode::Default, Mode::Dx12, Mode::OpenGl, Mode::Software];
 const LINUX: &[Mode] = &[Mode::Default, Mode::LowPower, Mode::Software];
 const MACOS: &[Mode] = &[Mode::Default];
 
@@ -80,7 +80,8 @@ fn two_failed_starts_in_a_row_move_on_to_the_next_mode_and_keep_it() {
     assert_eq!(mode_after(None, &[dead(Mode::Default)], WINDOWS), (Mode::Default, 1, false));
     // the second in a row moves on: DX12, then software
     assert_eq!(mode_after(saved(Mode::Default, 1), &[dead(Mode::Default)], WINDOWS), (Mode::Dx12, 0, true));
-    assert_eq!(mode_after(saved(Mode::Dx12, 1), &[dead(Mode::Dx12)], WINDOWS), (Mode::Software, 0, true));
+    assert_eq!(mode_after(saved(Mode::Dx12, 1), &[dead(Mode::Dx12)], WINDOWS), (Mode::OpenGl, 0, true));
+    assert_eq!(mode_after(saved(Mode::OpenGl, 1), &[dead(Mode::OpenGl)], WINDOWS), (Mode::Software, 0, true));
     // on Linux the integrated GPU comes before software
     assert_eq!(mode_after(saved(Mode::Default, 1), &[dead(Mode::Default)], LINUX), (Mode::LowPower, 0, true));
     assert_eq!(mode_after(saved(Mode::LowPower, 1), &[dead(Mode::LowPower)], LINUX), (Mode::Software, 0, true));
@@ -331,7 +332,10 @@ fn an_explicit_backend_leaves_the_data_folder_alone() {
     let mut start = Start::begin_at(Some(&dir), true, None, NOW, 90, "test");
     assert_eq!(start.mode(), Mode::Default);
     start.confirm();
-    let _ = start.step_down("test failure");
+    let changed = start.step_down("test failure");
+    if cfg!(all(windows, not(target_arch = "x86"))) {
+        assert!(!changed, "a failed explicit backend must not fall through to another API");
+    }
     assert_eq!(start.reset_to_default(), Ok(()));
     assert_eq!(state_of(&dir), saved(last, 1));
     assert_eq!(attempt_files(&dir), 0);

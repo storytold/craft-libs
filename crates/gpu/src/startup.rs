@@ -11,14 +11,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use egui_wgpu::wgpu;
 
 pub mod probe;
+#[cfg(any(test, all(windows, not(target_arch = "x86"))))]
+mod windows;
 
 /// One graphics start-up configuration.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
-    /// The platform's usual choice ([`crate::configure`]).
+    /// The platform's first choice.
     Default,
     /// DirectX 12 only.
     Dx12,
+    /// Hardware OpenGL, tested separately from DirectX to isolate driver crashes.
+    #[cfg(any(test, all(windows, not(target_arch = "x86"))))]
+    OpenGl,
     /// The low-power GPU.
     LowPower,
     /// A software rasterizer.
@@ -26,11 +31,13 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// The mode's name: `default`, `dx12`, `low-power` or `software`.
+    /// The mode's name in the saved state and on the command line.
     pub fn name(self) -> &'static str {
         match self {
             Self::Default => "default",
             Self::Dx12 => "dx12",
+            #[cfg(any(test, all(windows, not(target_arch = "x86"))))]
+            Self::OpenGl => "opengl",
             Self::LowPower => "low-power",
             Self::Software => "software",
         }
@@ -43,7 +50,10 @@ impl Mode {
 }
 
 /// The modes this platform steps through, from the first choice down.
-#[cfg(windows)]
+#[cfg(all(windows, not(target_arch = "x86")))]
+pub const LADDER: &[Mode] = &[Mode::Default, Mode::Dx12, Mode::OpenGl, Mode::Software];
+/// Keep the 32-bit GL default: DX12 pipeline creation fails there.
+#[cfg(all(windows, target_arch = "x86"))]
 pub const LADDER: &[Mode] = &[Mode::Default, Mode::Dx12, Mode::Software];
 /// The modes this platform steps through, from the first choice down.
 #[cfg(target_os = "macos")]
@@ -52,14 +62,20 @@ pub const LADDER: &[Mode] = &[Mode::Default];
 #[cfg(not(any(windows, target_os = "macos")))]
 pub const LADDER: &[Mode] = &[Mode::Default, Mode::LowPower, Mode::Software];
 
-/// Applies `mode` to `setup`: `Default` is [`crate::configure`]; the fallback modes restrict to their safe backends and
-/// run the same indirect-validation rule and DirectX 12 shader compiler.
+/// Apply the same policy to the test child and the window. On 64-bit Windows
+/// only the final automatic mode may use a software adapter.
 pub fn apply(setup: &mut egui_wgpu::WgpuSetupCreateNew, mode: Mode) {
     if mode != Mode::Default {
         crate::device::configure_indirect_validation(setup);
     }
     match mode {
+        #[cfg(all(windows, not(target_arch = "x86")))]
+        Mode::Default | Mode::Dx12 | Mode::OpenGl => windows::configure(setup, mode, wgpu::Backends::from_env()),
+        #[cfg(not(all(windows, not(target_arch = "x86"))))]
         Mode::Default => crate::device::configure(setup),
+        #[cfg(all(test, not(all(windows, not(target_arch = "x86")))))]
+        Mode::OpenGl => windows::configure(setup, mode, None),
+        #[cfg(not(all(windows, not(target_arch = "x86"))))]
         Mode::Dx12 => {
             crate::device::configure_dx12_compiler(setup);
             setup.instance_descriptor.backends = wgpu::Backends::DX12;
@@ -254,6 +270,11 @@ static NEXT_ATTEMPT: AtomicU32 = AtomicU32::new(0);
 /// This launch's graphics mode and its files in the data folder.
 #[derive(Debug)]
 pub struct Start {
+    /// A backend selected by the user must not change on a window creation error.
+    explicit_backend: bool,
+    /// Keep the launch profile for a later window-only failure after a successful probe.
+    #[cfg(all(windows, not(target_arch = "x86")))]
+    child_args: Option<Vec<OsString>>,
     /// [`STATE_FILE`]; `None` without a data folder or with `WGPU_BACKEND` set.
     state: Option<PathBuf>,
     /// This start's attempt file (with `state`).
@@ -285,7 +306,17 @@ impl Start {
         let forced = forced.map(|m| if LADDER.contains(&m) { m } else { first });
         let reset = Arc::new(AtomicBool::new(false));
         let Some(dir) = data_dir.filter(|_| !explicit_backend) else {
-            return Self { state: None, attempt: None, mode: forced.unwrap_or(Mode::Default), reset, failed: Vec::new(), version };
+            return Self {
+                explicit_backend,
+                #[cfg(all(windows, not(target_arch = "x86")))]
+                child_args: None,
+                state: None,
+                attempt: None,
+                mode: forced.unwrap_or(Mode::Default),
+                reset,
+                failed: Vec::new(),
+                version,
+            };
         };
         let state = dir.join(STATE_FILE);
         let attempts_dir = dir.join(ATTEMPTS_DIR);
@@ -326,7 +357,17 @@ impl Start {
         {
             log::warn!("can't write {file}: {e}");
         }
-        let start = Self { state: Some(state), attempt: None, mode: next.mode, reset, failed: Vec::new(), version };
+        let start = Self {
+            explicit_backend,
+            #[cfg(all(windows, not(target_arch = "x86")))]
+            child_args: None,
+            state: Some(state),
+            attempt: None,
+            mode: next.mode,
+            reset,
+            failed: Vec::new(),
+            version,
+        };
         start.with_new_attempt(&attempts_dir, now, pid)
     }
 
@@ -372,10 +413,25 @@ impl Start {
     /// the next mode is saved at once.
     pub fn step_down(&mut self, error: &str) -> bool {
         self.failed.push((self.mode, error.to_string()));
+        if cfg!(all(windows, not(target_arch = "x86"))) && self.explicit_backend {
+            return false;
+        }
         let tried: Vec<Mode> = self.failed.iter().map(|(m, _)| *m).collect();
         let Some(next) = next_untried(LADDER, self.mode, &tried) else {
             return false;
         };
+        // The headless probe can pass and the real surface still fail. Don't
+        // load an untested OpenGL driver into the window process on retry.
+        #[cfg(all(windows, not(target_arch = "x86")))]
+        if next == Mode::OpenGl
+            && let Some(args) = &self.child_args
+            && let Err(reason) = probe::check_opengl(args)
+        {
+            self.add_failure(next, &reason);
+            let Some(next) = next_untried(LADDER, next, &tried) else { return false };
+            self.switch_to(next);
+            return true;
+        }
         log::warn!("graphics mode {} failed to start; trying {}", self.mode.name(), next.name());
         self.switch_to(next);
         true

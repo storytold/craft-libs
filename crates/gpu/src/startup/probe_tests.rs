@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
 
-const WINDOWS: &[Mode] = &[Mode::Default, Mode::Dx12, Mode::Software];
+const WINDOWS: &[Mode] = &[Mode::Default, Mode::Dx12, Mode::OpenGl, Mode::Software];
 const LINUX: &[Mode] = &[Mode::Default, Mode::Software];
 const V: &str = "1.2.3";
 const NOW: u64 = 1_000_000;
@@ -39,10 +39,10 @@ fn a_start_tests_its_mode_when_anything_changed_or_the_last_start_hung() {
 
 #[test]
 fn the_modes_tested_follow_the_fallback_and_skip_one_that_hung() {
-    assert_eq!(candidates(WINDOWS, Mode::Default, false, false), vec![Mode::Default, Mode::Dx12, Mode::Software]);
-    assert_eq!(candidates(WINDOWS, Mode::Default, true, false), vec![Mode::Dx12, Mode::Software], "the hung mode does not come back");
-    assert_eq!(candidates(WINDOWS, Mode::Software, false, false), vec![Mode::Software, Mode::Default, Mode::Dx12]);
-    assert_eq!(candidates(WINDOWS, Mode::Dx12, true, false), vec![Mode::Software, Mode::Default]);
+    assert_eq!(candidates(WINDOWS, Mode::Default, false, false), vec![Mode::Default, Mode::Dx12, Mode::OpenGl, Mode::Software]);
+    assert_eq!(candidates(WINDOWS, Mode::Default, true, false), vec![Mode::Dx12, Mode::OpenGl, Mode::Software], "the hung mode does not come back");
+    assert_eq!(candidates(WINDOWS, Mode::Software, false, false), vec![Mode::Software, Mode::Default, Mode::Dx12, Mode::OpenGl]);
+    assert_eq!(candidates(WINDOWS, Mode::Dx12, true, false), vec![Mode::OpenGl, Mode::Software, Mode::Default]);
     assert_eq!(candidates(LINUX, Mode::Default, false, false), vec![Mode::Default, Mode::Software]);
     // `--graphics`: only that mode
     assert_eq!(candidates(WINDOWS, Mode::Dx12, false, true), vec![Mode::Dx12]);
@@ -325,6 +325,65 @@ fn a_start_that_hung_in_its_window_moves_on_from_its_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(all(windows, not(target_arch = "x86")))]
+#[test]
+fn a_saved_gl_mode_that_cannot_be_tested_falls_back_without_loading_the_driver() {
+    let dir = temp_dir("gl-not-run");
+    let mut start = Start::begin_at(Some(&dir), false, Some(Mode::OpenGl), NOW, 19, V);
+    let (seen, test) = counting(|_| Outcome::NotRun("access denied".to_string()));
+    assert_eq!(choose_with(&mut start, false, Path::new("app"), "", test), Ok(()));
+    assert_eq!(*seen.borrow(), [Mode::OpenGl, Mode::Software]);
+    assert_eq!(start.mode(), Mode::Software);
+    start.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(all(windows, not(target_arch = "x86")))]
+#[test]
+fn saved_software_survives_an_upgrade_until_reset_then_gl_wins_before_warp() {
+    let dir = temp_dir("upgrade-gl");
+    let exe = Path::new("app");
+    Start::begin_at(Some(&dir), false, Some(Mode::Software), NOW, 20, "old").confirm();
+    let mut saved = Start::begin_at(Some(&dir), false, None, NOW + 1, 21, V);
+    let (seen, test) = counting(|_| Outcome::Passed(Report::default()));
+    assert_eq!(choose_with(&mut saved, false, exe, "", test), Ok(()));
+    assert_eq!(*seen.borrow(), [Mode::Software]);
+    saved.confirm();
+
+    let mut reset = Start::begin_at(Some(&dir), false, Some(Mode::Default), NOW + 2, 22, V);
+    let (seen, test) = counting(|mode| match mode {
+        Mode::OpenGl | Mode::Software => Outcome::Passed(Report::default()),
+        _ => Outcome::Failed(Report::default()),
+    });
+    assert_eq!(choose_with(&mut reset, true, exe, "", test), Ok(()));
+    assert_eq!(*seen.borrow(), [Mode::Default, Mode::Dx12, Mode::OpenGl]);
+    reset.confirm();
+    let again = Start::begin_at(Some(&dir), false, None, NOW + 3, 23, V);
+    assert_eq!(again.mode(), Mode::OpenGl);
+    again.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(all(windows, not(target_arch = "x86")))]
+#[test]
+fn reset_to_default_still_reaches_warp_after_an_opengl_driver_crash() {
+    let dir = temp_dir("reset-warp");
+    let mut start = Start::begin_at(Some(&dir), false, Some(Mode::Default), NOW, 23, V);
+    let (seen, test) = counting(|mode| match mode {
+        Mode::Software => Outcome::Passed(Report::default()),
+        Mode::OpenGl => Outcome::Died(Report::default(), Some(-1)),
+        _ => Outcome::Failed(Report::default()),
+    });
+    assert_eq!(choose_with(&mut start, true, Path::new("app"), "", test), Ok(()));
+    assert_eq!(seen.borrow().iter().map(|m| m.name()).collect::<Vec<_>>(), ["default", "dx12", "opengl", "software"]);
+    assert_eq!(start.mode(), Mode::Software);
+    start.confirm();
+    let again = Start::begin_at(Some(&dir), false, None, NOW + 1, 24, V);
+    assert_eq!(again.mode(), Mode::Software);
+    again.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn no_mode_passing_or_a_chosen_mode_failing_returns_the_message() {
     let dir = temp_dir("choose-none");
@@ -337,10 +396,11 @@ fn no_mode_passing_or_a_chosen_mode_failing_returns_the_message() {
     assert!(msg.iter().all(|(_, error)| error.contains("device")));
     start.finish();
     // `--graphics`: only that mode, and its failure is the message.
-    let mut forced = Start::begin_at(Some(&dir), false, Some(Mode::Default), NOW, 16, env!("CARGO_PKG_VERSION"));
+    let chosen = LADDER.last().copied().unwrap_or(Mode::Default);
+    let mut forced = Start::begin_at(Some(&dir), false, Some(chosen), NOW, 16, env!("CARGO_PKG_VERSION"));
     let (seen, test) = counting(|_| Outcome::Failed(Report { error: Some("no adapter".to_string()), ..Report::default() }));
     let msg = choose_with(&mut forced, true, exe, "", test).err().unwrap_or_default();
-    assert_eq!(*seen.borrow(), vec![Mode::Default]);
+    assert_eq!(*seen.borrow(), vec![chosen]);
     assert!(msg.iter().any(|(_, error)| error.contains("no adapter")));
     forced.finish();
     // Without a data folder there is nothing to compare with: start as before.

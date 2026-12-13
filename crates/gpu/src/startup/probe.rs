@@ -398,14 +398,18 @@ pub(super) fn close_record(dir: &Path, mode: Mode) {
 
 /// Before this process loads a graphics driver (Windows), test `start`'s mode in a child process
 /// when `need` says so, and move `start` to the first mode that passes. `forced`
-/// (`--graphics`) tests only that mode; `WGPU_BACKEND` skips the test. `child_args` follow the
+/// (`--graphics`) tests only that mode except for a reset to default on 64-bit Windows.
+/// `WGPU_BACKEND` skips the test. `child_args` follow the
 /// mode on the child's command line (`child_command`): what the app hands its child, such as
 /// the launch profile it runs under; most apps pass none. The error contains the failed modes and
 /// their diagnostics.
 pub fn choose(start: &mut Start, forced: bool, _log: Option<&Path>, child_args: &[OsString]) -> Result<(), Vec<(Mode, String)>> {
-    let explicit_backend = wgpu::Backends::from_env().is_some();
-    if !cfg!(windows) || explicit_backend {
+    if !cfg!(windows) || start.explicit_backend {
         return Ok(());
+    }
+    #[cfg(all(windows, not(target_arch = "x86")))]
+    {
+        start.child_args = Some(child_args.to_vec());
     }
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
@@ -414,7 +418,21 @@ pub fn choose(start: &mut Start, forced: bool, _log: Option<&Path>, child_args: 
             return Ok(());
         }
     };
+    // A panic relaunch passes the next mode via --graphics. It is still an
+    // automatic attempt: let a failed GL child continue to software.
+    #[cfg(all(windows, not(target_arch = "x86")))]
+    let forced = forced && !(start.mode() == Mode::OpenGl && std::env::var_os("CRAFT_GRAPHICS_RELAUNCHED").is_some());
     choose_with(start, forced, &exe, &display_drivers(), |exe, mode| run_test(child_command(exe, mode, child_args), TIMEOUT))
+}
+
+/// Guard a window retry that wasn't reached by the original test child.
+#[cfg(all(windows, not(target_arch = "x86")))]
+pub(super) fn check_opengl(args: &[OsString]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    match run_test(child_command(&exe, Mode::OpenGl, args), TIMEOUT) {
+        Outcome::Passed(_) => Ok(()),
+        other => Err(outcome_text(&other)),
+    }
 }
 
 /// The test-start child's command: `exe` [`CHILD_ARG`] `mode`, then `child_args`, which
@@ -442,6 +460,9 @@ pub(super) fn choose_with(
         open_record(&dir, start.mode(), &drivers, start.version);
         return Ok(());
     }
+    // FilmCraft passes forced=true for every --graphics value. "default"
+    // resets the saved preference and must still be able to reach WARP.
+    let forced = forced && !(cfg!(all(windows, not(target_arch = "x86"))) && start.mode() == Mode::Default);
     let skip_current = needed == Need::LastHung && !forced;
     if skip_current {
         let hung = "the last start passed its graphics test but never showed its window";
@@ -473,7 +494,13 @@ pub(super) fn test_modes(
                     r.chosen.as_deref().map(|a| format!(" on {a}")).unwrap_or_default()
                 );
             }
-            // The test itself could not run: start as before rather than not at all.
+            // Never load an untested GL driver in the window process.
+            #[cfg(all(windows, not(target_arch = "x86")))]
+            Outcome::NotRun(_) if mode == Mode::OpenGl => {
+                start.add_failure(mode, &outcome_text(&outcome));
+                continue;
+            }
+            // Other modes can still start if the test itself could not run.
             Outcome::NotRun(e) => log::warn!("graphics test start for {} could not run: {e}; starting without it", mode.name()),
             other => {
                 let text = outcome_text(other);
