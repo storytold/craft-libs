@@ -38,11 +38,12 @@ struct Model {
     gone: bool,
     show_gone: bool,
     zoom_description: String,
+    snap_description: String,
 }
 
 impl Default for Model {
     fn default() -> Self {
-        Model { snap: false, tablet: false, gone: false, show_gone: true, zoom_description: ZOOM.to_owned() }
+        Model { snap: false, tablet: false, gone: false, show_gone: true, zoom_description: ZOOM.to_owned(), snap_description: SNAP.to_owned() }
     }
 }
 
@@ -53,7 +54,7 @@ impl PreferencesModel for Model {
                 "general",
                 "General",
                 vec![
-                    RowSpec::new("snap", "Snap to grid", RowKind::Bool(self.snap)).description(SNAP).help(HELP),
+                    RowSpec::new("snap", "Snap to grid", RowKind::Bool(self.snap)).description(&self.snap_description).help(HELP),
                     RowSpec::new("zoom", "Zoom with wheel", RowKind::Bool(false)).description(&self.zoom_description),
                     RowSpec::new("off", "Pen pressure", RowKind::Bool(false)).description(OFF).enabled(false),
                     RowSpec::new("tablet", "Tablet input", RowKind::CustomRows).description(TABLET),
@@ -304,6 +305,87 @@ fn a_long_description_leaves_room_for_the_page() {
     assert!(galley.top() >= clip.top() - 1.0, "the start of the description is visible: {galley:?} in {clip:?}");
     assert!(galley.bottom() > clip.bottom(), "the description extends below the clip: {galley:?} in {clip:?}");
     assert!(line.height() > one_line && clip.height() <= 3.0 * one_line + 1.0, "the description shows a few caption lines: {line:?} in {clip:?}");
+}
+
+/// The full text position relative to its viewport, including the part scrolled out of view.
+fn caption_offset(fixture: &Fixture, text: &str) -> f32 {
+    let run = fixture.texts().iter().find(|run| run.text == text).expect("the caption is painted");
+    assert!(run.rect.height() > run.clip.height(), "the caption overflows its viewport");
+    run.clip.top() - run.rect.top()
+}
+
+/// Scrolls the caption with the wheel and verifies that settling does not discard the reading position.
+fn scroll_caption(fixture: &mut Fixture, text: &str) {
+    let run = fixture.texts().iter().find(|run| run.text == text).expect("the caption is painted");
+    let pointer = run.rect.intersect(run.clip).center();
+    fixture.frame(vec![
+        moved(pointer),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -80.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    fixture.settle();
+    let offset = caption_offset(fixture, text);
+    assert!(offset > 10.0, "the caption scrolls down: {offset}");
+    fixture.frame(Vec::new());
+    fixture.settle();
+    assert!((caption_offset(fixture, text) - offset).abs() < 1.0, "the same description keeps its reading position");
+}
+
+/// Switching between overflowing descriptions starts each at the top, even on returning to the first.
+#[trial]
+fn changing_the_description_resets_its_scroll_position() {
+    for layout in [PreferencesLayout::Paged, PreferencesLayout::Classic, PreferencesLayout::Cards, PreferencesLayout::ClassicFooter] {
+        let (mut fixture, model) = window_at_height(layout, true, true, 400.0);
+        let first = [ZOOM; 16].join(" ");
+        let second = first.replace("Zooms", "Moves");
+        model.borrow_mut().snap_description.clone_from(&first);
+        model.borrow_mut().zoom_description.clone_from(&second);
+        for (label, text) in [("Snap to grid", &first), ("Zoom with wheel", &second), ("Snap to grid", &first)] {
+            let row = control(&fixture, label);
+            point(&mut fixture, row.rect.center());
+            assert!(caption_offset(&fixture, text).abs() < 1.0, "{layout:?}: the new description starts at the top");
+            scroll_caption(&mut fixture, text);
+        }
+    }
+}
+
+/// Updating the selected row's text resets scrolling too, without a hover or focus change.
+#[trial]
+fn updating_the_selected_description_resets_its_scroll_position() {
+    let (mut fixture, model) = window(true, true);
+    let first = [ZOOM; 16].join(" ");
+    model.borrow_mut().zoom_description.clone_from(&first);
+    let row = control(&fixture, "Zoom with wheel");
+    point(&mut fixture, row.rect.center());
+    scroll_caption(&mut fixture, &first);
+    let second = first.replace("Zooms", "Moves");
+    model.borrow_mut().zoom_description.clone_from(&second);
+    fixture.frame(Vec::new());
+    fixture.settle();
+    assert!(caption_offset(&fixture, &second).abs() < 1.0, "updated text starts at the top");
+    scroll_caption(&mut fixture, &second);
+}
+
+/// Clearing the line and returning starts at the top rather than restoring a stale offset.
+#[trial]
+fn clearing_the_description_forgets_its_scroll_position() {
+    let (mut fixture, model) = window(true, true);
+    let text = [ZOOM; 16].join(" ");
+    model.borrow_mut().zoom_description.clone_from(&text);
+    let row = control(&fixture, "Zoom with wheel");
+    point(&mut fixture, row.rect.center());
+    scroll_caption(&mut fixture, &text);
+    let plain = control(&fixture, "Plain row");
+    point(&mut fixture, plain.rect.center());
+    assert!(!painted(&fixture, &text), "a row without a description clears the caption");
+    let row = control(&fixture, "Zoom with wheel");
+    point(&mut fixture, row.rect.center());
+    assert!(caption_offset(&fixture, &text).abs() < 1.0, "the description starts at the top after clearing");
 }
 
 /// AccessKit focus announces the description once while the line keeps following the pointer.

@@ -167,6 +167,7 @@ pub struct PreferencesWindow<'a> {
     /// Shows the description ([`RowSpec::description`](super::RowSpec::description)) under the page and above the
     /// buttons. The line names the row with a visible focus ring or the row under the pointer, in that order. Text
     /// wraps and scrolls beyond three caption lines or one third of the page's available height, whichever is less.
+    /// Scrolling starts at the top whenever the description changes.
     /// The line keeps naming that row while the pointer is between rows or off them. It clears when the row is no
     /// longer shown or the line names a row without a description. The live region announces the description once
     /// each time focus enters its row, regardless of whether the ring shows. By default, each description shows
@@ -192,8 +193,15 @@ struct Session<'h, 'b, H: ?Sized> {
     reset: bool,
 }
 
-/// The memory part of the description line under the page: the text it showed in the last pass.
+/// The memory part of the description line under the page.
 const DESCRIPTION_PART: &str = "description line";
+
+/// Each change gets a fresh scroll identity, including a return to a previously shown description.
+#[derive(Clone, Debug, Default)]
+struct DescriptionMemory {
+    text: Option<Label>,
+    revision: u64,
+}
 
 impl<H: PreferencesDraft + ?Sized> Session<'_, '_, H> {
     /// Clears search and moves `step` places from the shown page through all pages, wrapping at either end.
@@ -453,7 +461,7 @@ impl<'a> PreferencesWindow<'a> {
                 // While a nested dialog is open only the page is disabled: the nested dialog drawn after it takes input.
                 let (mut color_request, mut page, mut pages) = (None, None, Vec::new());
                 // The page fills the space above the description. Both layout passes use the last description.
-                let last = cx.memory_at::<Option<Label>>(DESCRIPTION_PART).clone();
+                let last = cx.memory_at::<DescriptionMemory>(DESCRIPTION_PART).clone();
                 let mut description = None;
                 Stack::new().fill().enabled(!nested).show(ui, |ui, body| {
                     let mut shown_page = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout);
@@ -467,16 +475,20 @@ impl<'a> PreferencesWindow<'a> {
                     let shown = shown_page.show(ui, &mut *session.host);
                     (color_request, page, pages) = (shown.pick_color, shown.page, shown.pages);
                     description = shown.description;
-                    if let Some(text) = last.as_ref().filter(|_| descriptions) {
+                    if let Some(text) = last.text.as_ref().filter(|_| descriptions) {
                         let three_lines = Text::new("M\nM\nM").role(TypeRole::Caption).measure_in(ui, Proposal::Ideal).y;
                         let height = three_lines.min(body.rect.height().max(0.0) / 3.0);
-                        Stack::new().fill_width().scroll(Scroll::vertical()).room_height(height).show(ui, |ui, _| {
-                            Text::new(text.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-                        });
+                        Stack::new().id_salt((DESCRIPTION_PART, last.revision)).fill_width().scroll(Scroll::vertical()).room_height(height).show(
+                            ui,
+                            |ui, _| {
+                                Text::new(text.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                            },
+                        );
                     }
                 });
-                if description != last && !ui.is_sizing_pass() {
-                    *cx.memory_at::<Option<Label>>(DESCRIPTION_PART) = description;
+                if description != last.text && !ui.is_sizing_pass() {
+                    *cx.memory_at::<DescriptionMemory>(DESCRIPTION_PART) =
+                        DescriptionMemory { text: description, revision: last.revision.wrapping_add(1) };
                     request_repaint(ui.ctx());
                 }
                 if let Some(request) = color_request {
