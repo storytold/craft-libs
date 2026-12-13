@@ -33,9 +33,14 @@ pub(super) struct ChannelDrag<K> {
     pub(super) grabbed: K,
 }
 
-/// Delete takes saved channels, a layer mask or an opted-in process colour.
+/// Delete takes saved channels, a layer mask, or a process colour or Quick Mask when the host opts in.
 fn deletable<K>(row: &ChannelRow<K>) -> bool {
-    row.can_delete_color() || !matches!(row.kind, ChannelKind::Composite | ChannelKind::Color | ChannelKind::QuickMask(_))
+    match row.kind {
+        ChannelKind::Composite => false,
+        ChannelKind::Color => row.can_delete_color(),
+        ChannelKind::QuickMask(_) => row.quick_mask_footer,
+        _ => true,
+    }
 }
 
 // Photoshop's order from the end edge.
@@ -72,6 +77,7 @@ pub(super) fn show_footer<K: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let delete_target = targeted_for_delete(rows);
     let delete_enabled = delete_target.is_some_and(deletable);
     let deletable_keys: Vec<K> = rows.iter().filter(|row| deletable(row)).map(|row| row.key.clone()).collect();
+    let save_enabled = !rows.iter().any(|row| row.quick_mask_footer && matches!(row.kind, ChannelKind::QuickMask(_)));
     let from_list = move |drag: &ChannelDrag<K>| drag.list == list;
     let icon = |name: &'static str| IconSpec::svg(IconId::new(name));
     let actions = [
@@ -80,7 +86,7 @@ pub(super) fn show_footer<K: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             .takes_drops_disabled(true)
             .accepts_drops(move |drag: &ChannelDrag<K>| from_list(drag) && deletable_keys.contains(&drag.grabbed)),
         FooterAction::new(icon("plus"), words.new.clone()).accepts_drops(from_list),
-        FooterAction::new(icon("rect_dashed"), words.save_selection.clone()),
+        FooterAction::new(icon("rect_dashed"), words.save_selection.clone()).enabled(save_enabled),
         FooterAction::new(icon("ellipse_dashed"), words.load_selection.clone()).accepts_drops(from_list),
     ];
     let out = FooterBar::actions(actions).show_footer(ui);

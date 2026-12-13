@@ -188,7 +188,19 @@ fn hpgl_program() {
     j.operations.push(Operation { holder: 2, paths: square(), ..Operation::default() });
     j.origin_down_mm = 1.0;
     j.origin_right_mm = 2.0;
-    assert_eq!(lines(hpgl::encode(&j)), "IN; SP1; PU80,400; PD480,400,480,0,80,0,80,400; SP2; PU80,400; PD480,400,480,0,80,0,80,400; PU; SP0;");
+    assert_eq!(lines(hpgl::encode(&j)), "IN; SP1; PU80,440; PD480,440,480,40,80,40,80,440; SP2; PU80,440; PD480,440,480,40,80,40,80,440; PU; SP0;");
+}
+
+#[test]
+fn the_job_origin_places_the_cut_in_every_language() {
+    let mut j = job(square(), None, None);
+    j.origin_down_mm = 2.5;
+    // y-up languages: the lowest point sits origin_down_mm above the device origin.
+    assert_eq!(lines(hpgl::encode(&j)), "IN; SP1; PU0,500; PD400,500,400,100,0,100,0,500; PU; SP0;");
+    assert_eq!(lines(dmpl::encode(&j)), ";: EC1 U0,492 D394,492,394,98,0,98,0,492 U0,0 @");
+    // Feed-first languages: the cut moves down, and the park stays below its lowest point.
+    assert_eq!(lines(gpgl::encode(&j)), "M25,0 D25,100 D125,100 D125,0 D25,0 M125,0");
+    assert!(lines(silhouette::encode(&Setup::default(), &j)).ends_with(" M50,0 D50,200 D250,200 D250,0 D50,0 M250,0 SO0"));
 }
 
 #[test]
@@ -197,6 +209,120 @@ fn dmpl_program() {
     assert_eq!(p.transcript().join(" "), ";: EC1 U197,394 D591,394,591,0,197,0,197,394 U787,394 D1181,0,787,0 U0,0 @");
     assert_eq!(p.framing, Framing::Newline);
     assert_eq!(p.to_stream(), b";:\nEC1\nU197,394\nD591,394,591,0,197,0,197,394\nU787,394\nD1181,0,787,0\nU0,0\n@\n".to_vec());
+}
+
+#[test]
+fn hpgl_tool_settings() {
+    // Speed, force and acceleration follow the pen select, each only when set.
+    let mut j = job(square(), Some(14), Some(30));
+    j.operations[0].settings.acceleration = Some(2);
+    let mut pen = Operation { holder: 2, pen: true, paths: square(), ..Operation::default() };
+    pen.settings.speed = Some(20);
+    j.operations.push(pen);
+    let body = "PU0,400; PD400,400,400,0,0,0,0,400;";
+    assert_eq!(lines(hpgl::encode(&j)), format!("IN; SP1; VS30; FS14; AS2; {body} SP2; VS20; {body} PU; SP0;"));
+    // The blade offset goes out in 0.025 mm units, for blades only.
+    let setup = hpgl::Setup { blade_offset: true, ..hpgl::Setup::default() };
+    assert_eq!(lines(hpgl::encode_with(&setup, &j)), format!("IN; SP1; VS30; FS14; AS2; FC36,0; {body} SP2; VS20; {body} PU; SP0;"));
+    // Passes and overcut are traced as the other languages trace them.
+    let mut j = job(vec![vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]], None, None);
+    j.operations[0].settings.passes = 2;
+    j.operations[0].settings.overcut_mm = 1.0;
+    let once = "PU0,400; PD400,400,440,400,400,400,400,0;";
+    assert_eq!(lines(hpgl::encode(&j)), format!("IN; SP1; {once} {once} PU; SP0;"));
+}
+
+#[test]
+fn hpgl_tool_settings_out_of_range_are_refused() {
+    let mut j = job(square(), None, None);
+    let blade = |offset: f64| {
+        let mut j = j.clone();
+        j.operations[0].settings.blade_offset_mm = offset;
+        hpgl::encode_with(&hpgl::Setup { blade_offset: true, ..hpgl::Setup::default() }, &j)
+    };
+    assert!(blade(hpgl::MAX_BLADE_OFFSET_MM).is_ok());
+    assert_eq!(blade(hpgl::MAX_BLADE_OFFSET_MM + 0.01), Err(Error::BladeOffset(hpgl::MAX_BLADE_OFFSET_MM + 0.01)));
+    assert_eq!(blade(-0.1), Err(Error::BladeOffset(-0.1)));
+    // A pen's offset is not sent, so it is not checked.
+    j.operations[0].pen = true;
+    j.operations[0].settings.blade_offset_mm = -1.0;
+    assert!(hpgl::encode_with(&hpgl::Setup { blade_offset: true, ..hpgl::Setup::default() }, &j).is_ok());
+    j.operations[0].settings.acceleration = Some(0);
+    assert_eq!(hpgl::encode(&j), Err(Error::Acceleration(0)));
+
+    let j = job(square(), None, None);
+    let with = |s: hpgl::Setup| hpgl::encode_with(&s, &j);
+    let d = hpgl::Setup::default();
+    assert_eq!(with(hpgl::Setup { feed_before_mm: -1.0, ..d }), Err(Error::Feed(-1.0)));
+    assert_eq!(with(hpgl::Setup { feed_after_mm: hpgl::MAX_FEED_MM + 1.0, ..d }), Err(Error::Feed(hpgl::MAX_FEED_MM + 1.0)));
+    assert!(matches!(with(hpgl::Setup { feed_after_mm: f64::NAN, ..d }), Err(Error::Feed(_))));
+    assert!(matches!(with(hpgl::Setup { band_mm: f64::INFINITY, ..d }), Err(Error::Band(_))));
+    assert_eq!(with(hpgl::Setup { band_mm: -5.0, ..d }), Err(Error::Band(-5.0)));
+}
+
+#[test]
+fn hpgl_feeds_and_bands() {
+    let d = hpgl::Setup::default();
+    // Feeds before and after, in plotter units; nothing else changes.
+    let feeds = hpgl::Setup { feed_before_mm: 20.0, feed_after_mm: 50.0, ..d };
+    assert_eq!(lines(hpgl::encode_with(&feeds, &job(square(), None, None))), "IN; PG800; SP1; PU0,400; PD400,400,400,0,0,0,0,400; PU; SP0; PG2000;");
+    // A band at least as long as the design gives the plain program.
+    let plain = lines(hpgl::encode(&job(design(), None, None)));
+    assert_eq!(lines(hpgl::encode_with(&hpgl::Setup { band_mm: 10.0, ..d }, &job(design(), None, None))), plain);
+    // A 10 mm square in 4 mm bands: three bands, a feed of one band between them, each band
+    // flipped about its own bottom edge 4 mm below its top (the last band's is past the design).
+    let banded = hpgl::encode_with(&hpgl::Setup { band_mm: 4.0, ..d }, &job(square(), None, None)).unwrap();
+    assert_eq!(
+        banded.transcript().join(" "),
+        "IN; SP1; PU0,160; PD400,160,400,0; PU0,0; PD0,160; \
+         PU; PG160; SP1; PU400,160; PD400,0; PU0,0; PD0,160; \
+         PU; PG160; SP1; PU400,160; PD400,80,0,80,0,160; PU; SP0;"
+    );
+    assert_eq!(banded.bbox_mm, Some((0.0, 0.0, 10.0, 10.0)));
+    // A band length is rounded to whole plotter units, for the clipping as for the feeds.
+    let rounded = hpgl::encode_with(&hpgl::Setup { band_mm: 4.01, ..d }, &job(square(), None, None)).unwrap();
+    assert_eq!(rounded, banded);
+    assert_eq!(hpgl::encode_with(&hpgl::Setup { band_mm: 0.01, ..d }, &job(square(), None, None)), Err(Error::Band(0.01)));
+    // A job with no geometry is refused the same way, and is empty with a valid band.
+    assert_eq!(hpgl::encode_with(&hpgl::Setup { band_mm: 0.01, ..d }, &job(vec![], None, None)), Err(Error::Band(0.01)));
+    assert_eq!(hpgl::encode_with(&hpgl::Setup { band_mm: 4.0, ..d }, &job(vec![], None, None)), Ok(Program::default()));
+    // A first operation without a force that a later one sets is refused in more than one band,
+    // where it would cut a later band with the other's force. One band keeps it.
+    let mut mixed = job(square(), None, None);
+    mixed.operations.push(Operation { holder: 2, paths: square(), ..Operation::default() });
+    mixed.operations[1].settings.force = Some(50);
+    assert_eq!(hpgl::encode_with(&hpgl::Setup { band_mm: 4.0, ..d }, &mixed), Err(Error::BandSettings("force")));
+    assert!(hpgl::encode_with(&hpgl::Setup { band_mm: 10.0, ..d }, &mixed).is_ok());
+    // A bounding-box job sends only its first operation, so the others' settings do not count.
+    let mut outline = mixed.clone();
+    outline.bbox_only = true;
+    assert!(hpgl::encode_with(&hpgl::Setup { band_mm: 4.0, ..d }, &outline).is_ok());
+    // An unset operation that cuts nothing in the later bands does not count.
+    let mut top = mixed.clone();
+    top.operations[0].paths = vec![vec![(0.0, 0.0), (10.0, 0.0)]];
+    assert!(hpgl::encode_with(&hpgl::Setup { band_mm: 4.0, ..d }, &top).is_ok());
+    // An unset operation after one that sets the force gets that force in every band.
+    mixed.operations.swap(0, 1);
+    assert!(hpgl::encode_with(&hpgl::Setup { band_mm: 4.0, ..d }, &mixed).is_ok());
+    // A design three bands tall is three bands, whatever the millimetre arithmetic gives.
+    let three = hpgl::encode_with(&hpgl::Setup { band_mm: 100.1, ..d }, &job(vec![vec![(0.0, 0.0), (0.0, 300.3)]], None, None)).unwrap();
+    assert_eq!(three.transcript().iter().filter(|l| l.starts_with("PG")).count(), 2);
+}
+
+#[test]
+fn hpgl_band_limits() {
+    let d = hpgl::Setup::default();
+    // 256 bands of 4 mm (160 plotter units) fill 1,024 mm.
+    let height = 4.0 * hpgl::MAX_BANDS as f64;
+    let tall = job(vec![vec![(0.0, 0.0), (0.0, height)]], None, None);
+    let max = 4.0;
+    assert!(hpgl::encode_with(&hpgl::Setup { band_mm: max, ..d }, &tall).is_ok());
+    let over = hpgl::encode_with(&hpgl::Setup { band_mm: max - 0.025, ..d }, &tall);
+    assert!(matches!(over, Err(Error::TooManyBands(n)) if n > hpgl::MAX_BANDS));
+    // Points made at band edges are capped too: 8,000 strokes across 256 bands.
+    let zigzag: Path = (0..8_000).map(|i| (f64::from(i), if i % 2 == 0 { 0.0 } else { height })).collect();
+    let many = job(vec![zigzag], None, None);
+    assert!(matches!(hpgl::encode_with(&hpgl::Setup { band_mm: max, ..d }, &many), Err(Error::TooManyBandPoints(_))));
 }
 
 #[test]

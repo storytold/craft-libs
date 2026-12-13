@@ -4,8 +4,8 @@ use craft_behavior::PixelSize;
 use craft_ui::contract::{Bind, Role, SaveKey};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    ExportAsDialog, ExportAsResult, ExportOptions, ExportOptionsKind, ExportSize, FormatOptions, FormatOptionsDialog, HostedExportAs,
-    HostedFormatOptions, JpegOptions, OutputPathRow, Resample, ScaleRow, ScaleSize, SizeEstimate,
+    ExportAsDialog, ExportAsResult, ExportFormat, ExportMetadata, ExportOptions, ExportOptionsKind, ExportSize, FormatOptions, FormatOptionsDialog,
+    HostedExportAs, HostedFormatOptions, JpegOptions, OutputPathRow, Resample, ScaleRow, ScaleSize, SizeEstimate,
 };
 use craft_ui::runtime::requests::PathRequest;
 use craft_ui::testing::focus::AccessActionKind;
@@ -87,6 +87,122 @@ fn export_as_picks_a_format_and_constrains_the_size_by_its_check_box() {
     assert!(!options.borrow().lock_aspect, "the check box turns the constraint off");
     type_width(&mut fixture, "900");
     assert_eq!(options.borrow().size, ExportSize::pixels(900, 400), "unconstrained, the height stays");
+}
+
+/// The formats of a host that names its own Quality steps for JPG; WebP names none.
+fn stepped_formats() -> Vec<ExportFormat> {
+    vec![ExportFormat::new("jpg", "JPG").quality(true).quality_scale(1..=7), ExportFormat::new("webp", "WebP").quality(true)]
+}
+
+/// A format that names Quality steps captions the two ends of its row and holds an edit to them, and
+/// opens a quality outside them on the nearer end. A format that names none keeps the 1 to 100 row,
+/// captions and all.
+#[trial]
+fn a_format_that_names_quality_steps_holds_its_row_to_them() {
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    options.borrow_mut().format = "jpg".to_owned();
+    options.borrow_mut().quality = 85;
+    let shared = Rc::clone(&options);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shared.borrow_mut();
+        let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(stepped_formats()).show(ui);
+    });
+    fixture.settle();
+    assert_eq!(options.borrow().quality, 7, "the opening 85 lands on the scale's last step");
+    let shown = painted(&fixture);
+    assert!(shown.iter().any(|text| text == "Low") && shown.iter().any(|text| text == "High"), "the row captions the two ends: {shown:?}");
+
+    // The number field: the row's slider, before it on the line, carries the same name, and a click on it would set the
+    // value under the pointer.
+    let type_quality = |fixture: &mut Fixture, text: &str| {
+        let quality = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Quality"))
+            .expect("the quality field");
+        fixture.click(&quality).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.type_text(text);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+    };
+    type_quality(&mut fixture, "12");
+    assert_eq!(options.borrow().quality, 7, "a typed 12 stays on the last step");
+    type_quality(&mut fixture, "3");
+    assert_eq!(options.borrow().quality, 3, "a step inside the scale stays as typed");
+
+    let format = fixture.by_label("Format").expect("the format select");
+    fixture.click(&format).settle();
+    let webp = fixture.by_label("WebP").expect("the select offers WebP");
+    fixture.click(&webp).settle();
+    type_quality(&mut fixture, "100");
+    assert_eq!(options.borrow().quality, 100, "WebP keeps the 1 to 100 percent row");
+    let shown = painted(&fixture);
+    assert!(!shown.iter().any(|text| text == "Low"), "WebP's row shows no scale captions: {shown:?}");
+}
+
+/// Switching INTO a format that names Quality steps takes the app's default quality for that format
+/// and clamps it into the scale: the default 85 becomes the scale's last step. The framework does not
+/// know any app's own steps, so an app that wants an older, wider quality to land on its nearest step
+/// maps it before opening the dialog.
+#[trial]
+fn switching_into_a_stepped_format_clamps_the_quality_it_is_given() {
+    let formats = vec![
+        ExportFormat::new("png", "PNG").transparency(true),
+        ExportFormat::new("jpg", "JPG").quality(true).quality_scale(1..=7),
+        ExportFormat::new("webp", "WebP").quality(true),
+        ExportFormat::new("avif", "AVIF").quality(true).quality_scale(1..=7),
+    ];
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    let shared = Rc::clone(&options);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shared.borrow_mut();
+        let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(formats.clone()).show(ui);
+    });
+    fixture.settle();
+    assert_eq!(
+        (options.borrow().format.as_str(), options.borrow().quality),
+        ("png", 85),
+        "the format the dialog opens on keeps the app's percent quality"
+    );
+    let format = fixture.by_label("Format").expect("the format select");
+    fixture.click(&format).settle();
+    let jpg = fixture.by_label("JPG").expect("the select offers JPG");
+    fixture.click(&jpg).settle();
+    assert_eq!(options.borrow().format, "jpg");
+    assert_eq!(options.borrow().quality, 7, "the switch clamps the 85 into the scale, at its last step");
+
+    let pick = |fixture: &mut Fixture, name: &str| {
+        let format = fixture.by_label("Format").expect("the format select");
+        fixture.click(&format).settle();
+        let item = fixture.by_label(name).unwrap_or_else(|| panic!("the select offers {name}"));
+        fixture.click(&item).settle();
+    };
+    pick(&mut fixture, "WebP");
+    assert_eq!(options.borrow().quality, 85, "WebP takes its own percent default");
+    pick(&mut fixture, "AVIF");
+    assert_eq!(options.borrow().format, "avif");
+    assert_eq!(options.borrow().quality, 7, "a stepped format with no default of its own clamps the quality it is given too");
+}
+
+/// The scale holds the settings a host comes back with, from a preset or its last-used memory, and
+/// leaves a format without one at 1 to 100.
+#[trial]
+fn the_quality_scale_fits_the_settings_a_host_comes_back_with() {
+    let formats = stepped_formats();
+    let fitted = |format: &str, quality: u8| {
+        let mut options = ExportOptions::default();
+        options.format = format.to_owned();
+        options.quality = quality;
+        options.fitted(&formats, &[], document()).quality
+    };
+    assert_eq!((fitted("jpg", 85), fitted("jpg", 0), fitted("jpg", 4)), (7, 1, 4), "a stepped format keeps its quality inside its steps");
+    assert_eq!((fitted("webp", 85), fitted("webp", 140), fitted("webp", 0)), (85, 100, 1), "a format without a scale keeps 1 to 100");
+    let reversed = [ExportFormat::new("jpg", "JPG").quality(true).quality_scale(std::ops::RangeInclusive::new(7, 1))];
+    assert_eq!(reversed[0].quality_steps(), 1..=7, "a scale named back to front holds the same steps");
+    let mut options = ExportOptions::default();
+    options.format = "jpg".to_owned();
+    options.quality = 85;
+    assert_eq!(options.fitted(&reversed, &[], document()).quality, 7, "and fits a quality into them without a panic");
 }
 
 /// The JPEG options dialog over `quality`, recording what OK answers.
@@ -333,4 +449,100 @@ fn export_as_offers_only_the_apps_resample_methods() {
     assert!(dialog.set_json_field(fixture.ctx(), "resample", "lanczos".into()).is_err(), "an unlisted method is refused");
     dialog.set_json_field(fixture.ctx(), "resample", "bicubic".into()).expect("a listed method is taken");
     assert_eq!(dialog.options().resample, Resample::Bicubic);
+}
+
+/// Export As over `options` for a `source`-sized document.
+fn export_as(source: PixelSize, options: &Rc<RefCell<ExportOptions>>) -> Fixture {
+    let shared = Rc::clone(options);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shared.borrow_mut();
+        let _ = ExportAsDialog::new("Poster", source, Bind::bound(&mut *current)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.settle();
+    fixture
+}
+
+/// Types `text` into the field named `label` and commits it.
+fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
+    let field = fixture.by_label(label).expect("the field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text(text);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+}
+
+/// The warning under the size while it was rounded or held to the limits.
+const INEXACT: &str = "The size could not be met exactly as typed and was rounded or limited. For an exact size, use Canvas Size or scale the layer.";
+
+/// storytold/photocraft#13729: Metadata is None or Copyright and Contact Info, two radio buttons; settings saved with
+/// the earlier EXIF or All open on Copyright and Contact Info, so they never write the whole packet.
+#[trial]
+fn metadata_is_none_or_copyright_and_the_earlier_choices_load_as_copyright() {
+    for earlier in [ExportMetadata::Exif, ExportMetadata::All] {
+        let mut options = ExportOptions::default();
+        options.metadata = earlier;
+        assert_eq!(options.fitted(&ExportFormat::standard(), &[], document()).metadata, ExportMetadata::Copyright, "{earlier:?}");
+    }
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    let mut fixture = export_as(document(), &options);
+    assert!(fixture.by_label("EXIF").is_none(), "no EXIF choice");
+    let copyright = fixture.by_label("Copyright and Contact Info").expect("the second radio button");
+    let none = fixture.by_label("None").expect("the first radio button");
+    assert!(none.center().y < copyright.center().y, "None comes first");
+    fixture.click(&copyright).settle();
+    assert_eq!(options.borrow().metadata, ExportMetadata::Copyright);
+}
+
+/// storytold/photocraft#13738: Scale takes decimals and stops at 7500 percent; a size rounded to whole pixels or held
+/// to the limit shows the warning, an exact one does not.
+#[trial]
+fn scale_takes_decimals_up_to_7500_percent_and_warns_when_it_rounds_or_clamps() {
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    let mut fixture = export_as(document(), &options);
+    type_into(&mut fixture, "Scale", "33.3");
+    let ExportSize::Scale(scale) = options.borrow().size else { panic!("a scale") };
+    assert!(scale > 33.0 && scale < 34.0, "decimals kept: {scale}");
+    assert!(fixture.by_label(INEXACT).is_some(), "1200 × 33.3 % is not whole: the warning");
+    type_into(&mut fixture, "Scale", "250");
+    assert_eq!(options.borrow().size, ExportSize::Scale(250.0));
+    assert!(fixture.by_label(INEXACT).is_none(), "an exact size clears it");
+    type_into(&mut fixture, "Scale", "9000");
+    assert_eq!(options.borrow().size, ExportSize::Scale(7500.0), "held to 7500 percent");
+    assert!(fixture.by_label(INEXACT).is_some(), "and says so");
+    let mut over = ExportOptions::default();
+    over.size = ExportSize::Scale(7500.0);
+    assert_eq!(over.fitted(&ExportFormat::standard(), &[], document()).size, ExportSize::Scale(7500.0), "a remembered 7500 percent loads");
+}
+
+/// storytold/photocraft#13738: on a source whose 7500 percent passes the pixel limit, a preset from Scale's list past
+/// it applies held to the limit, with the warning; with Constrain Proportions a typed side is held so the linked side
+/// stays inside the limit too.
+#[trial]
+fn a_scale_preset_and_a_linked_side_past_the_pixel_limit_are_held_to_it() {
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    let mut fixture = export_as(PixelSize::new(100_000, 100_000), &options);
+    let scale = fixture.by_label("Scale").expect("the scale field");
+    fixture.click(&scale).settle();
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    let preset = fixture.by_label("500%").expect("the preset list");
+    fixture.click(&preset).settle();
+    assert_eq!(options.borrow().size, ExportSize::Scale(300.0), "300000 pixels is the limit");
+    assert!(fixture.by_label(INEXACT).is_some());
+
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    let mut fixture = export_as(PixelSize::new(100, 10_000), &options);
+    type_into(&mut fixture, "Width", "4000");
+    assert_eq!(options.borrow().size, ExportSize::pixels(3000, 300_000), "the linked height stops at the pixel limit");
+    assert!(fixture.by_label(INEXACT).is_some());
+
+    // A valid Scale result one pixel past the linked limit (7498 % of 1 × 4001 is 75 × 299995) is left alone; an edit
+    // of the side is held to the limit, 74 pixels.
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    let mut fixture = export_as(PixelSize::new(1, 4001), &options);
+    type_into(&mut fixture, "Scale", "7498");
+    fixture.idle(4);
+    assert_eq!(options.borrow().size, ExportSize::Scale(7498.0), "left alone");
+    type_into(&mut fixture, "Width", "200");
+    assert_eq!(options.borrow().size, ExportSize::pixels(74, 296_074), "held to the linked limit");
 }

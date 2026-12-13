@@ -264,3 +264,40 @@ fn a_shell_can_center_its_toasts() {
     let card = layers.iter().find(|rect| rect.contains(text.center())).expect("the toast layer contains its text");
     assert!((card.center().x - fixture.shown().center().x).abs() < 1.0, "the notice is centred: {card:?}");
 }
+
+/// A decision notice (`PostedNotice::card`) shows its action and a Close as buttons on its card, with no close glyph:
+/// Close ends it as closed and the action as its action.
+#[trial]
+fn a_decision_card_ends_by_its_close_button_or_its_action() {
+    use craft_ui::notices::{NoticeCenter, NoticeEnd, PostedNotice};
+    use craft_ui::runtime::access::Role;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let window = WindowKey::new("decision-card-shell");
+    let ends = Rc::new(RefCell::new(Vec::new()));
+    let (shell, seen) = (window.clone(), ends.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        seen.borrow_mut().extend(NoticeCenter::new().window(shell.clone()).show(ui).ends);
+        AppShell::embedded(shell.clone()).body(|_, _, _| {}).show(ui, &mut ());
+    });
+    fixture.room(egui::Vec2::new(800.0, 600.0));
+    fixture.settle();
+    let ctx = fixture.ctx().clone();
+    let center = NoticeCenter::new().window(window.clone());
+    let notice = PostedNotice::new("Safe graphics mode").card().sticky().message("An earlier start failed.").action("Use Default Graphics");
+    for close_it in [true, false] {
+        let id = center.post(&ctx, &notice, &[]).expect("no key silences the notice");
+        fixture.settle();
+        assert!(fixture.by_label("Dismiss").is_none(), "a decision card has no close glyph");
+        let action = fixture.by_label("Use Default Graphics").expect("the action shows");
+        let close = fixture.by_label("Close").expect("the card ends with a Close button");
+        assert_eq!(fixture.tree().role_of(close.node), Some(Role::BUTTON), "Close is a button");
+        assert_eq!(fixture.tree().role_of(action.node), Some(Role::BUTTON), "the action is a button");
+        assert!(close.rect.left() > action.rect.right() || close.rect.top() >= action.rect.bottom(), "Close comes after the action");
+        let (target, ended) = if close_it { (close, NoticeEnd::Closed(id)) } else { (action, NoticeEnd::Action(id)) };
+        fixture.click(&target).settle();
+        assert!(toast::cards(&ctx, &window).is_empty(), "the button ends the card");
+        assert!(ends.borrow().contains(&ended), "the end is {ended:?}: {:?}", ends.borrow());
+    }
+}

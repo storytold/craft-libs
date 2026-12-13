@@ -130,8 +130,8 @@ fn layers_under(ctx: &Context, point: Pos2, skipped: Option<LayerId>) -> Vec<Lay
 }
 
 /// The screen rects of the layers that lie over `layer` in the layer order, without `layer`'s own sublayers and the
-/// modal scrim `scrim`: what can hide a canvas from a pointer.
-pub(crate) fn rects_over(ctx: &Context, layer: LayerId, scrim: Option<LayerId>) -> Vec<Rect> {
+/// modal scrims `scrims`: what can hide a canvas from a pointer.
+pub(crate) fn rects_over(ctx: &Context, layer: LayerId, scrims: &[LayerId]) -> Vec<Rect> {
     let own = |other: LayerId| {
         other == layer || ctx.memory(|memory| memory.areas().parent_layer(other) == Some(layer) || memory.areas().parent_layer(layer) == Some(other))
     };
@@ -141,7 +141,7 @@ pub(crate) fn rects_over(ctx: &Context, layer: LayerId, scrim: Option<LayerId>) 
     let above: std::collections::HashSet<LayerId> = order.into_iter().skip(skip).collect();
     interactive_layers(ctx, None)
         .into_iter()
-        .filter(|(other, _)| above.contains(other) && !own(*other) && Some(*other) != scrim)
+        .filter(|(other, _)| above.contains(other) && !own(*other) && !scrims.contains(other))
         .map(|(_, rect)| rect)
         .collect()
 }
@@ -251,6 +251,14 @@ pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: imp
     inner
 }
 
+/// Runs `body` once: in the body layer `layer` when there is one (`show_body_layer`), else in `ui`.
+pub(crate) fn show_in_body_layer(ctx: &Context, ui: &mut egui::Ui, layer: Option<BodyLayer>, body: &mut dyn FnMut(&mut egui::Ui)) {
+    match layer {
+        Some(layer) => show_body_layer(ctx, layer, body),
+        None => body(ui),
+    }
+}
+
 /// The transform of a body zoomed by `scale` about its top left `at` and moved by `offset`.
 pub(crate) fn body_transform(at: Pos2, scale: f32, offset: Vec2) -> TSTransform {
     TSTransform::new(at.to_vec2() * (1.0 - scale) + offset, scale)
@@ -263,6 +271,11 @@ pub(crate) fn body_map(at: Pos2, scale: f32, offset: Vec2) -> LayerMap {
 
 /// An egui layer, as the runtime's shape records name it.
 pub type LayerKey = egui::LayerId;
+
+/// The top layer at `point`, excluding the window's background layer.
+pub fn layer_above_background_at(ctx: &Context, point: Pos2) -> Option<LayerKey> {
+    ctx.layer_id_at(point).filter(|layer| layer.order != Order::Background)
+}
 
 /// How an overlay layer ranks among egui's orders, bottom to top: the one place the runtime chooses an `Order`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -688,4 +701,20 @@ pub(crate) fn open_host_popup(ctx: &Context, id: egui::Id) {
 #[cfg(feature = "suite")]
 pub(crate) fn host_popup_open(ctx: &Context, id: egui::Id) -> bool {
     egui::Popup::is_id_open(ctx, id)
+}
+
+/// How much `ctx` scales `layer`, 1 for a layer it does not transform.
+pub(crate) fn layer_scale(ctx: &Context, layer: LayerId) -> f32 {
+    ctx.layer_transform_to_global(layer).map(|transform| transform.scaling).filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(1.0)
+}
+
+/// How far in `layer`'s points a shape's feathered edge spans when tessellated on `layer` (`0.0` when feathering is
+/// off).
+pub(crate) fn feather_reach(ctx: &Context, layer: LayerId) -> f32 {
+    let options = ctx.tessellation_options(|options| *options);
+    if !options.feathering {
+        return 0.0;
+    }
+    let pixels_per_point = (ctx.pixels_per_point() * layer_scale(ctx, layer)).max(f32::EPSILON);
+    options.feathering_size_in_pixels.max(0.0) / pixels_per_point
 }
