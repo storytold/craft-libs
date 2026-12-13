@@ -71,7 +71,8 @@ fn refusing_a_child_removes_its_saved_stacking_and_focus() {
         kit.refuse(child);
         let out = kit.frame(Vec::new(), Vec::new(), |ui| {
             ui.ctx().show_viewport_immediate(ordinary, ViewportBuilder::default(), |_, _| {});
-            ui.ctx().show_viewport_immediate(child, window.clone(), |_, _| panic!("the child was refused"));
+            let shown = ui.ctx().try_show_viewport_immediate(child, window.clone(), |_, _| panic!("the child was refused"));
+            assert!(shown.is_none(), "the renderer refused the child");
         });
         assert_eq!(kit.refused_attempts(child), 1);
         assert!(out.builders.iter().any(|(id, _)| *id == child), "the request remains in egui's output");

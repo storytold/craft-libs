@@ -3639,6 +3639,7 @@ fn a_root_menu_above_a_palette_shows_its_cursor() {
         bed.frame(vec![]);
         let window = bed.window();
         bed.cursor.replace(Some(Cursor::Painted(PaintedCursor::Hidden)));
+        bed.frame(vec![]);
         let out = bed.frame(vec![]);
         let asked = |viewport: ViewportId| out.cursors.iter().rev().find(|(id, _)| *id == viewport).map(|(_, icon)| *icon);
         let expected = if hides { egui::CursorIcon::None } else { egui::CursorIcon::Default };
@@ -3649,6 +3650,7 @@ fn a_root_menu_above_a_palette_shows_its_cursor() {
     let window = bed.window();
     let asked = |cursor: Cursor| {
         bed.cursor.replace(Some(cursor));
+        bed.frame(vec![]);
         let out = bed.frame(vec![]);
         out.cursors.iter().find(|(id, _)| *id == window).map(|(_, icon)| *icon)
     };
@@ -3659,6 +3661,25 @@ fn a_root_menu_above_a_palette_shows_its_cursor() {
         Some(egui::CursorIcon::PointingHand),
         "the badged cursor uses its base in the menu window"
     );
+}
+
+/// A lift follows the owner's final cursor even when the winning request comes after the lift is mounted.
+#[trial]
+fn a_menu_lift_follows_a_later_cursor_request_in_its_owner() {
+    let bed = MenuUnderPalette::open();
+    let window = bed.window();
+    bed.cursor.replace(Some(Cursor::System(CursorIcon::PointingHand)));
+    bed.owner_cursor.set(Some(CursorIcon::Crosshair));
+    let asked = |out: &Out, viewport: ViewportId| out.cursors.iter().rev().find(|(id, _)| *id == viewport).map(|(_, icon)| *icon);
+    let changed = bed.frame(vec![]);
+    assert_eq!(asked(&changed, ViewportId::ROOT), Some(egui::CursorIcon::Crosshair));
+    assert!(changed.root_repaint.is_zero(), "the changed winner schedules the lift to update");
+    let settled = bed.frame(vec![]);
+    assert_eq!(asked(&settled, window), Some(egui::CursorIcon::Crosshair));
+
+    bed.owner_cursor.set(None);
+    bed.frame(vec![]);
+    assert_eq!(asked(&bed.frame(vec![]), window), Some(egui::CursorIcon::PointingHand));
 }
 
 /// A palette window that opens under a menu already open shows once the menu shows above it, and the menu's window
@@ -3709,6 +3730,8 @@ struct MenuUnderPalette {
     pointer: Cell<Option<Pos2>>,
     /// The cursor the menu's body asks for.
     cursor: RefCell<Option<Cursor>>,
+    /// A later cursor request in the main window.
+    owner_cursor: Cell<Option<CursorIcon>>,
     /// The primary-selection pastes the main window receives.
     pasted: RefCell<Vec<(Pos2, String)>>,
     /// The file drops the menu's row receives.
@@ -3745,6 +3768,7 @@ impl MenuUnderPalette {
             down: Cell::new(false),
             pointer: Cell::new(None),
             cursor: RefCell::new(None),
+            owner_cursor: Cell::new(None),
             pasted: RefCell::new(Vec::new()),
             files: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
@@ -3805,6 +3829,9 @@ impl MenuUnderPalette {
                         craft_ui::runtime::cursor::request(ui.ctx(), cursor, craft_behavior::CursorPriority::Part);
                     }
                 });
+            }
+            if let Some(icon) = self.owner_cursor.get() {
+                craft_ui::runtime::cursor::request(ui.ctx(), Cursor::System(icon), craft_behavior::CursorPriority::Drag);
             }
         };
         match over {
@@ -5068,6 +5095,49 @@ fn a_passive_popups_window_lets_the_pointer_through() {
             assert!(takes_pointer || builder.active == Some(false), "a passive popup's window opens without the focus");
         }
     }
+}
+
+/// On Windows the owner paints the opening fade while the overlapping palette yields to it.
+#[trial]
+fn a_windows_popup_with_an_open_fade_stays_visible_until_its_lift_opens() {
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    let palette = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+    let frame = |open| {
+        windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if open {
+                let overlay = layer_at_the_menu(Overlay::menu().motion(craft_ui::runtime::motion::spec::OPEN_FADE));
+                let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                Modal { common: Common::new(), props }.id_salt("fading popup").show(ui, |ui, _| {
+                    ui.label("Fading row");
+                });
+            }
+        })
+    };
+    for _ in 0..4 {
+        frame(false);
+    }
+    let mut shown = true;
+    let mut inline = false;
+    let mut lifted = false;
+    for _ in 0..30 {
+        let out = frame(true);
+        shown = MenuUnderPalette::palette_shown(&out, shown);
+        lifted = MenuUnderPalette::lifted(&out).is_some();
+        let paints_in_owner = out.shapes.iter().any(|(id, shapes)| {
+            *id == ViewportId::ROOT
+                && shapes
+                    .iter()
+                    .any(|shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == "Fading row" && text.opacity_factor > 0.0))
+        });
+        inline |= !lifted && !shown && paints_in_owner;
+    }
+    assert!(inline, "the overlapping palette yields while the opening popup paints inline");
+    assert!(lifted && shown, "after the fade the popup lifts and the palette returns");
 }
 
 /// A passive popup can become interactive without reopening its native window.
