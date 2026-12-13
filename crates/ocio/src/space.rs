@@ -71,8 +71,14 @@ impl Tf {
             Tf::Pq => {
                 let (m1, m2, c1, c2, c3) = pq_consts();
                 let e = v.max(0.0).powf(1.0 / m2);
-                let l = ((e - c1).max(0.0) / (c2 - c3 * e)).powf(1.0 / m1);
-                l * 100.0
+                // Keep extended highlights above code 1.0, saturating at the half-float
+                // ceiling used by the OCIO PQ display inverse before the pole.
+                let denominator = c2 - c3 * e;
+                if denominator <= 0.0 {
+                    return 65504.0;
+                }
+                let l = ((e - c1).max(0.0) / denominator).powf(1.0 / m1);
+                (l * 100.0).min(65504.0)
             }
         }
     }

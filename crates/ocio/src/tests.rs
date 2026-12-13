@@ -1,4 +1,115 @@
 use super::*;
+
+#[test]
+fn pq_extended_codes_stay_finite_and_saturate() {
+    let peak = Tf::Pq.decode(1.0);
+    assert!(Tf::Pq.decode(1.1) > peak);
+    for v in [1.99, 2.0, Tf::Pq.encode(f64::MAX)] {
+        assert_eq!(Tf::Pq.decode(v), 65504.0);
+    }
+}
+
+#[test]
+fn negative_srgb_uses_the_linear_toe_unless_mirror_is_requested() {
+    // OpenColorIO 2.6, DISPLAY - CIE-XYZ-D65_to_sRGB on a negative D65 grey.
+    let display = builtin::<NoFiles>("DISPLAY - CIE-XYZ-D65_to_sRGB").unwrap();
+    let grey = rgb_white_xyz().map(|c| c * -0.214);
+    assert!(close(display.apply(grey, false), [-2.7655; 3], 0.001));
+    let default = transform_path("!<ExponentWithLinearTransform> {gamma: 2.4, offset: 0.055}");
+    let mirror = transform_path("!<ExponentWithLinearTransform> {gamma: 2.4, offset: 0.055, style: mirror}");
+    assert!(close(default.apply([-0.214; 3], true), [-2.7655; 3], 0.001));
+    assert!(close(mirror.apply([-0.214; 3], true), [-0.5; 3], 0.001));
+}
+
+#[test]
+fn yaml_preserves_scalar_content_and_sequence_siblings() {
+    let y = parse_yaml("a: |-\n  Title\n\n    # note\n  % text\nb: >-\n  a\n  b\n\n  c\nc:\n-\n- x\n- y\n");
+    assert_eq!(y.text("a"), "Title\n\n  # note\n% text");
+    assert_eq!(y.text("b"), "a b\nc");
+    assert!(matches!(y.get("c").unwrap().seq(), [Yaml::Null, Yaml::Str(x), Yaml::Str(y)] if x=="x" && y=="y"));
+    let cfg = Config::<NoFiles>::parse("colorspaces: [{name: \"Camera\n  #1\"}, {name: Camera's Log}]", Path::new(".")).unwrap();
+    assert_eq!(cfg.space_names(), ["Camera #1", "Camera's Log"]);
+}
+
+#[test]
+fn partial_or_malformed_vectors_are_unsupported() {
+    for xf in [
+        "!<CDLTransform> {slope: [2, 3]}",
+        "!<LogAffineTransform> {log_side_offset: [1, nope, 3]}",
+        "!<ExponentWithLinearTransform> {gamma: [2, NaN, 3]}",
+        "!<ExponentTransform> {value: [1, 2]}",
+    ] {
+        let path = transform_path(xf);
+        assert!(!path.unsupported_list().is_empty(), "{xf}");
+        assert_eq!(path.apply([0.5; 3], false), [0.5; 3]);
+    }
+}
+
+#[test]
+fn default_role_and_authored_views_are_explicit() {
+    let cfg = Config::<NoFiles>::parse(
+        r#"
+roles: {scene_linear: lin}
+colorspaces:
+  - {name: scene_linear}
+  - {name: lin}
+  - {name: raw, isdata: true}
+  - {name: test, to_reference: !<DisplayViewTransform> {src: lin, display: d, view: Typo}}
+displays:
+  d:
+    - !<View> {name: v, colorspace: raw, looks: bright}
+looks:
+  - !<Look> {name: bright, process_space: lin, transform: !<ExponentTransform> {value: 2}}
+"#,
+        Path::new("."),
+    )
+    .unwrap();
+    let lin = cfg.space("lin").unwrap();
+    assert_eq!(cfg.working_space(None).unwrap().name, "lin");
+    assert_eq!(cfg.working_space(Some("scene_linear")).unwrap().name, "scene_linear");
+    assert!(!cfg.path(cfg.space("test").unwrap(), lin).unsupported_list().is_empty());
+    assert_eq!(cfg.display_path(lin, "d", "v").apply([0.5; 3], false), [0.5; 3]);
+}
+
+#[test]
+fn complete_look_alternatives_and_authored_inverses() {
+    let cfg = Config::<NoFiles>::parse(
+        r#"
+colorspaces:
+  - {name: lin}
+  - {name: first, to_reference: !<LookTransform> {src: lin, dst: lin, looks: 'A | B,A'}}
+  - {name: fallback, to_reference: !<LookTransform> {src: lin, dst: lin, looks: 'B,Missing | -A'}}
+  - {name: inverse, from_reference: !<GroupTransform> {children: [!<LookTransform> {src: lin, dst: lin, looks: 'A,B'}]}}
+looks:
+  - !<Look> {name: A, process_space: lin, transform: !<ExponentTransform> {value: 2}, inverse_transform: !<ExponentTransform> {value: 3}}
+  - !<Look> {name: B, process_space: lin, transform: !<MatrixTransform> {offset: [0.1,0.1,0.1,0]}}
+"#,
+        Path::new("."),
+    )
+    .unwrap();
+    for (name, expected) in [("first", 0.25), ("fallback", 0.125), ("inverse", 0.064)] {
+        let path = cfg.path(cfg.space(name).unwrap(), cfg.space("lin").unwrap());
+        assert!(path.unsupported_list().is_empty());
+        assert!(close(path.apply([0.5; 3], false), [expected; 3], 1e-9), "{name}");
+    }
+}
+
+#[test]
+fn cdl_reads_xml_text_without_treating_processing_instructions_as_grades() {
+    let values = parse_cdl_xml(
+        r#"<?note <ColorCorrection id="skip"/> ?>
+        <ColorCorrection id="A>B"><Slope>&#50; 3 4</Slope ><Saturation>&#x32;</Saturation></ColorCorrection >
+        <ColorCorrection id="next"/>"#,
+    );
+    assert_eq!(values.len(), 2);
+    assert_eq!(values[0].0, "A>B");
+    assert_eq!(values[0].1.slope, [2., 3., 4.]);
+    assert_eq!(values[0].1.sat, 2.);
+    assert_eq!(values[1].0, "next");
+    let cdl = Cdl { slope: [1e-10; 3], ..Default::default() };
+    assert!(close(cdl.invert(cdl.apply([0.5; 3], false), false), [0.5; 3], 1e-9));
+}
+
 const CONFIG: &str = r#"
 ocio_profile_version: 2
 
@@ -362,6 +473,8 @@ fn range_path(body: &str) -> Xf {
 #[test]
 fn invalid_range_bounds_are_reported() {
     for body in [
+        "min_in_value: 1, max_in_value: 0, min_out_value: 0, max_out_value: 1",
+        "min_in_value: 0, max_in_value: 1, min_out_value: 1, max_out_value: 0",
         "",
         "style: noClamp",
         "min_in_value: 0",

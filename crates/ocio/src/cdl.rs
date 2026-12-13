@@ -37,33 +37,55 @@ impl Cdl {
     pub fn invert(&self, c: [f64; 3], clamp: bool) -> [f64; 3] {
         let c = if clamp { c.map(|v| v.clamp(0.0, 1.0)) } else { c };
         let l = c[0] * LUMA[0] + c[1] * LUMA[1] + c[2] * LUMA[2];
-        let s = if self.sat.abs() < 1e-9 { 1e-9 } else { self.sat };
+        let s = if self.sat == 0.0 { 1e-9 } else { self.sat };
         let o = c.map(|v| l + (v - l) / s);
         let mut r = [0.0; 3];
         for i in 0..3 {
             let v = if clamp { o[i].clamp(0.0, 1.0) } else { o[i] };
-            let pw = self.power[i].max(1e-9);
+            let pw = if self.power[i] > 0.0 { self.power[i] } else { 1e-9 };
             let u = if v >= 0.0 { v.powf(1.0 / pw) } else { v };
-            let sl = if self.slope[i].abs() < 1e-9 { 1e-9 } else { self.slope[i] };
+            let sl = if self.slope[i] == 0.0 { 1e-9 } else { self.slope[i] };
             r[i] = (u - self.offset[i]) / sl;
         }
         if clamp { r.map(|v| v.clamp(0.0, 1.0)) } else { r }
     }
 }
 
-fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
-    let open = xml.find(&format!("<{name}"))?;
-    let gt = open + xml[open..].find('>')?;
-    if xml[..gt].ends_with('/') {
-        return Some("");
+// A '>' in a quoted attribute belongs to its value.
+fn open_end(after: &str) -> Option<(&str, &str)> {
+    let mut quote = None;
+    for (i, ch) in after.char_indices() {
+        match quote {
+            Some(q) if q == ch => quote = None,
+            None if matches!(ch, '"' | '\'') => quote = Some(ch),
+            None if ch == '>' => return Some((&after[..i], &after[i + 1..])),
+            _ => {}
+        }
     }
-    let close = xml[gt..].find(&format!("</{name}>"))? + gt;
-    Some(&xml[gt + 1..close])
+    None
 }
 
-fn nums3(s: &str) -> Option<[f64; 3]> {
-    let v: Vec<f64> = s.split_whitespace().filter_map(|t| t.parse().ok()).collect();
-    (v.len() >= 3).then(|| [v[0], v[1], v[2]])
+fn close_tag<'a>(body: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
+    for (i, _) in body.match_indices(&format!("</{name}")) {
+        if let Some(tail) = body[i + 2 + name.len()..].trim_start().strip_prefix('>') {
+            return Some((&body[..i], tail));
+        }
+    }
+    None
+}
+
+fn tag(xml: &str, name: &str) -> Option<String> {
+    let (_, after) = xml.split_once(&format!("<{name}"))?;
+    let (attrs, body) = open_end(after)?;
+    if attrs.trim_end().ends_with('/') {
+        return None;
+    }
+    Some(decode_text(close_tag(body, name)?.0))
+}
+
+fn nums3(s: String) -> Option<[f64; 3]> {
+    let mut nums = s.split_whitespace().map(str::parse);
+    Some([nums.next()?.ok()?, nums.next()?.ok()?, nums.next()?.ok()?])
 }
 
 fn parse_cc(block: &str) -> Cdl {
@@ -84,7 +106,7 @@ fn parse_cc(block: &str) -> Cdl {
 }
 
 // Decode once: an escaped ampersand must not start a second reference.
-fn decode_id(value: &str) -> String {
+fn decode_text(value: &str) -> String {
     let mut parts = value.split('&');
     let mut out = parts.next().unwrap_or_default().to_string();
     for part in parts {
@@ -138,10 +160,12 @@ pub fn parse_cdl_xml(xml: &str) -> Vec<(String, Cdl)> {
         if let Some(data) = tail.strip_prefix("![CDATA[") {
             // Keep text (including numeric values) without interpreting embedded markup.
             let (text, after) = data.split_once("]]>").unwrap_or((data, ""));
-            cleaned.push_str(&text.replace('<', "&lt;"));
+            cleaned.push_str(&text.replace('&', "&amp;").replace('<', "&lt;"));
             rest = after;
         } else if let Some(comment) = tail.strip_prefix("!--") {
             rest = comment.split_once("-->").map_or("", |(_, after)| after);
+        } else if let Some(instruction) = tail.strip_prefix('?') {
+            rest = instruction.split_once("?>").map_or("", |(_, after)| after);
         } else {
             cleaned.push('<');
             rest = tail;
@@ -154,13 +178,13 @@ pub fn parse_cdl_xml(xml: &str) -> Vec<(String, Cdl)> {
         if !after.starts_with(['>', '/']) && !after.starts_with(char::is_whitespace) {
             continue;
         }
-        let Some((head, body)) = after.split_once('>') else { break };
-        let id = decode_id(correction_id(head).unwrap_or_default());
+        let Some((head, body)) = open_end(after) else { break };
+        let id = decode_text(correction_id(head).unwrap_or_default());
         if head.trim_end().ends_with('/') {
             out.push((id, Cdl::default()));
             rest = body;
         } else {
-            let (block, tail) = body.split_once("</ColorCorrection>").unwrap_or((body, ""));
+            let (block, tail) = close_tag(body, "ColorCorrection").unwrap_or((body, ""));
             out.push((id, parse_cc(block)));
             rest = tail;
         }

@@ -27,7 +27,7 @@
 //!   `log_side_offset`, `lin_side_slope`, `lin_side_offset`, also accepted in camel case), `CDLTransform` (`slope`, `offset`,
 //!   `power`, `sat`, `style`, unclamped by default in v2), `RangeTransform` (`min_in_value` with
 //!   `min_out_value`, `max_in_value` with `max_out_value`, or both pairs; a single pair must have
-//!   equal values, two pairs different input values; clamping unless `style: noClamp`), `AllocationTransform`
+//!   equal values, two pairs increasing inputs and nondecreasing outputs; clamping unless `style: noClamp`), `AllocationTransform`
 //!   (`allocation: uniform | lg2`, `vars`), `ColorSpaceTransform` (`src`, `dst`, `data_bypass`),
 //!   `LookTransform` (`src`, `dst`, `looks`), `DisplayViewTransform` (`src`, `display`, `view`,
 //!   `looks_bypass`, `data_bypass`), `BuiltinTransform` (the styles [`builtin`] lists) and
@@ -151,28 +151,6 @@ fn quote_start(bytes: &[u8], i: usize) -> bool {
     i == 0 || bytes[i - 1].is_ascii_whitespace() || matches!(bytes[i - 1], b'[' | b'{' | b',' | b':')
 }
 
-/// Strip a trailing comment (a `#` outside quotes, at the start or after whitespace).
-fn strip_comment(line: &str) -> &str {
-    let mut escaped = false;
-    let (mut sq, mut dq) = (false, false);
-    let b = line.as_bytes();
-    for (i, &c) in b.iter().enumerate() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match c {
-            b'\\' if dq => escaped = true,
-            b'\'' if sq && b.get(i + 1) == Some(&b'\'') => escaped = true,
-            b'\'' if !dq && (sq || quote_start(b, i)) => sq = !sq,
-            b'"' if !sq => dq = !dq,
-            b'#' if !sq && !dq && (i == 0 || b[i - 1].is_ascii_whitespace()) => return &line[..i],
-            _ => {}
-        }
-    }
-    line
-}
-
 fn unquote(s: &str) -> String {
     let t = s.trim();
     if t.len() >= 2 {
@@ -255,8 +233,8 @@ struct Balance {
 }
 
 impl Balance {
-    /// Takes in the next piece of the fragment and returns the balance so far.
-    fn feed(&mut self, s: &str) -> i32 {
+    /// Remove trailing comments with the same quote state used to count brackets.
+    fn content<'a>(&mut self, s: &'a str) -> &'a str {
         let mut escaped = false;
         for (i, c) in s.char_indices() {
             if escaped {
@@ -267,12 +245,18 @@ impl Balance {
                 '\\' if self.dq => escaped = true,
                 '\'' if self.sq && s.as_bytes().get(i + 1) == Some(&b'\'') => escaped = true,
                 '\'' if !self.dq && (self.sq || quote_start(s.as_bytes(), i)) => self.sq = !self.sq,
+                '#' if !self.sq && !self.dq && (i == 0 || s.as_bytes()[i - 1].is_ascii_whitespace()) => return &s[..i],
                 '"' if !self.sq => self.dq = !self.dq,
                 '{' | '[' if !self.sq && !self.dq => self.d = self.d.saturating_add(1),
                 '}' | ']' if !self.sq && !self.dq => self.d = self.d.saturating_sub(1),
                 _ => {}
             }
         }
+        s
+    }
+
+    fn feed(&mut self, s: &str) -> i32 {
+        self.content(s);
         self.d
     }
 }
@@ -407,6 +391,50 @@ fn tag_name(t: &str) -> String {
     t.trim().trim_start_matches('!').trim_start_matches('<').trim_end_matches('>').to_string()
 }
 
+fn block_marker(s: &str) -> bool {
+    matches!(s, "|" | "|-" | "|+" | ">" | ">-" | ">+")
+}
+
+// Read before stripping comments. An indented '#' or '%' is part of the text.
+fn block_text(lines: &mut std::iter::Peekable<std::str::Lines<'_>>, parent: usize, marker: &str) -> String {
+    let mut out = String::new();
+    let mut base = None;
+    let mut blanks = 0;
+    let mut previous_plain = false;
+    while let Some(&raw) = lines.peek() {
+        if raw.trim().is_empty() {
+            blanks += 1;
+            lines.next();
+            continue;
+        }
+        let indent = raw.len() - raw.trim_start_matches(' ').len();
+        if indent <= parent || indent < *base.get_or_insert(indent) {
+            break;
+        }
+        lines.next();
+        let line = &raw[base.unwrap_or(indent)..];
+        let plain = !line.starts_with([' ', '\t']);
+        if marker.starts_with('>') && previous_plain && plain {
+            if blanks == 0 {
+                out.push(' ');
+            }
+        } else if !out.is_empty() {
+            out.push('\n');
+        }
+        out.extend(std::iter::repeat_n('\n', blanks));
+        blanks = 0;
+        out.push_str(line);
+        previous_plain = plain;
+    }
+    if !marker.ends_with('-') && !out.is_empty() {
+        out.push('\n');
+    }
+    if marker.ends_with('+') {
+        out.extend(std::iter::repeat_n('\n', blanks));
+    }
+    out
+}
+
 struct Lines {
     invalid: std::cell::Cell<bool>,
     /// (indent, content without comment), blank lines removed.
@@ -417,9 +445,15 @@ impl Lines {
     fn new(text: &str) -> Lines {
         let mut v = Vec::new();
         let (mut started, mut ended, mut invalid) = (false, false, false);
-        for line in text.lines() {
-            let line = strip_comment(line).trim_end();
-            if line.is_empty() || line.trim_start().starts_with('%') {
+        let mut lines = text.lines().peekable();
+        let mut balance = Balance::default();
+        while let Some(raw) = lines.next() {
+            let continuation = balance.d > 0;
+            if !continuation {
+                balance = Balance::default();
+            }
+            let line = balance.content(raw).trim_end();
+            if line.is_empty() || (!continuation && line.trim_start().starts_with('%')) {
                 continue;
             }
             if ended || (line == "---" && (started || !v.is_empty())) {
@@ -429,7 +463,18 @@ impl Lines {
             match line {
                 "---" => started = true,
                 "..." => ended = true,
-                _ => v.push((line.len() - line.trim_start().len(), line.trim_start().to_string())),
+                _ => {
+                    let c = line.trim_start();
+                    let indent = line.len() - c.len();
+                    v.push((indent, c.to_string()));
+                    if !continuation && c.ends_with(['|', '>', '-', '+']) {
+                        let entry = c.strip_prefix("- ").map(str::trim_start).unwrap_or(c);
+                        let (parent, marker) = split_key(entry).map_or((indent, entry), |(_, value)| (line.len() - entry.len(), value));
+                        if block_marker(marker) {
+                            v.push((parent + 1, block_text(&mut lines, parent, marker)));
+                        }
+                    }
+                }
             }
         }
         Lines { v, invalid: std::cell::Cell::new(invalid) }
@@ -446,16 +491,14 @@ impl Lines {
                 _ => Yaml::Null,
             };
         }
-        if rest == "|" || rest == ">" || rest.starts_with("|-") || rest.starts_with(">-") || rest.starts_with("|+") || rest.starts_with(">+") {
-            let mut out = vec![];
-            while let Some((ind, c)) = self.v.get(*i) {
-                if *ind <= indent {
-                    break;
-                }
-                out.push(c.clone());
+        if block_marker(rest) {
+            if let Some((ind, text)) = self.v.get(*i)
+                && *ind > indent
+            {
                 *i += 1;
+                return Yaml::Str(text.clone());
             }
-            return Yaml::Str(out.join(if rest.starts_with('>') { " " } else { "\n" }));
+            return Yaml::Str(String::new());
         }
         if rest.starts_with('!') && !rest.contains('{') && !rest.contains('[') {
             let tag = tag_name(rest);
@@ -510,6 +553,8 @@ impl Lines {
                 if split_key(&rest).is_some() && !rest.starts_with('{') && !rest.starts_with('!') {
                     let inner = indent + 1 + (c.len() - 1 - c[1..].trim_start().len());
                     items.push(self.map_from(Some(rest), inner.max(indent + 2), i, depth + 1));
+                } else if rest.is_empty() && self.v.get(*i).is_none_or(|(next, _)| *next <= indent) {
+                    items.push(Yaml::Null);
                 } else {
                     items.push(self.value(&rest, indent, i, depth));
                 }
@@ -643,7 +688,7 @@ impl RangeXf {
     /// range that is not empty when there are both.
     fn has_valid_bounds(&self) -> bool {
         match (self.min_in.zip(self.min_out), self.max_in.zip(self.max_out)) {
-            (Some((a0, _)), Some((a1, _))) => (a1 - a0).abs() > 1e-12,
+            (Some((a0, b0)), Some((a1, b1))) => a1 - a0 > 1e-12 && b1 >= b0,
             (Some((a, b)), None) => a == b && self.max_in.is_none() && self.max_out.is_none(),
             (None, Some((a, b))) => a == b && self.min_in.is_none() && self.min_out.is_none(),
             (None, None) => false,
@@ -696,17 +741,7 @@ impl RangeXf {
     }
 }
 
-fn vec3_of(y: Option<&Yaml>, d: f64) -> [f64; 3] {
-    let v = y.map(Yaml::nums).unwrap_or_default();
-    match v.as_slice() {
-        [] => [d; 3],
-        [a] | [a, _] => [*a; 3],
-        [a, b, c, ..] => [*a, *b, *c],
-    }
-}
-
-/// Like [`vec3_of`], but `None` when the value is there and any entry is not a finite number
-/// (or there is none), instead of leaving that entry out and moving the later ones up.
+/// A missing parameter takes the default. Reject a partial vector instead of shifting channels.
 fn checked_vec3_of(y: Option<&Yaml>, d: f64) -> Option<[f64; 3]> {
     fn entries(y: &Yaml) -> Option<Vec<f64>> {
         let num = |y: &Yaml| y.f().filter(|v| v.is_finite());
@@ -719,9 +754,9 @@ fn checked_vec3_of(y: Option<&Yaml>, d: f64) -> Option<[f64; 3]> {
     }
     let Some(y) = y else { return Some([d; 3]) };
     match entries(y)?.as_slice() {
-        [] => None,
-        [a] | [a, _] => Some([*a; 3]),
-        [a, b, c, ..] => Some([*a, *b, *c]),
+        [a] => Some([*a; 3]),
+        [a, b, c] | [a, b, c, _] => Some([*a, *b, *c]),
+        _ => None,
     }
 }
 
@@ -865,19 +900,25 @@ impl<F: FileTransform> Xf<F> {
                 Some(value) => Xf::Exponent(value),
                 None => return Xf::Unsupported("ExponentTransform (invalid value)".into()),
             },
-            "ExponentWithLinearTransform" => Xf::ExponentLinear {
-                gamma: vec3_of(body.get("gamma"), 1.0),
-                offset: vec3_of(body.get("offset"), 0.0),
-                mirror: body.text("style").eq_ignore_ascii_case("mirror"),
-            },
+            "ExponentWithLinearTransform" => {
+                let (Some(gamma), Some(offset)) = (checked_vec3_of(body.get("gamma"), 1.0), checked_vec3_of(body.get("offset"), 0.0)) else {
+                    return Xf::Unsupported("ExponentWithLinearTransform (invalid gamma or offset)".into());
+                };
+                Xf::ExponentLinear { gamma, offset, mirror: body.text("style").eq_ignore_ascii_case("mirror") }
+            }
             "LogTransform" => Xf::Log { base: body.get("base").and_then(Yaml::f).unwrap_or(2.0) },
-            "LogAffineTransform" => Xf::LogAffine {
-                base: body.get("base").and_then(Yaml::f).unwrap_or(2.0),
-                log_slope: vec3_of(body.get("log_side_slope").or_else(|| body.get("logSideSlope")), 1.0),
-                log_offset: vec3_of(body.get("log_side_offset").or_else(|| body.get("logSideOffset")), 0.0),
-                lin_slope: vec3_of(body.get("lin_side_slope").or_else(|| body.get("linSideSlope")), 1.0),
-                lin_offset: vec3_of(body.get("lin_side_offset").or_else(|| body.get("linSideOffset")), 0.0),
-            },
+            "LogAffineTransform" => {
+                let param = |key, alias, d| checked_vec3_of(body.get(key).or_else(|| body.get(alias)), d);
+                let (Some(log_slope), Some(log_offset), Some(lin_slope), Some(lin_offset)) = (
+                    param("log_side_slope", "logSideSlope", 1.0),
+                    param("log_side_offset", "logSideOffset", 0.0),
+                    param("lin_side_slope", "linSideSlope", 1.0),
+                    param("lin_side_offset", "linSideOffset", 0.0),
+                ) else {
+                    return Xf::Unsupported("LogAffineTransform (invalid slope or offset)".into());
+                };
+                Xf::LogAffine { base: body.get("base").and_then(Yaml::f).unwrap_or(2.0), log_slope, log_offset, lin_slope, lin_offset }
+            }
             "CDLTransform" => {
                 let clamp = match body.text("style").to_ascii_lowercase().as_str() {
                     "" => false,
@@ -885,12 +926,12 @@ impl<F: FileTransform> Xf<F> {
                     "noclamp" | "no_clamp" | "cdl_no_clamp" => false,
                     style => return Xf::Unsupported(format!("CDLTransform (unknown style {style})")),
                 };
-                let cdl = Cdl {
-                    slope: vec3_of(body.get("slope"), 1.0),
-                    offset: vec3_of(body.get("offset"), 0.0),
-                    power: vec3_of(body.get("power"), 1.0),
-                    sat: body.get("sat").and_then(Yaml::f).unwrap_or(1.0),
+                let (Some(slope), Some(offset), Some(power)) =
+                    (checked_vec3_of(body.get("slope"), 1.0), checked_vec3_of(body.get("offset"), 0.0), checked_vec3_of(body.get("power"), 1.0))
+                else {
+                    return Xf::Unsupported("CDLTransform (invalid slope, offset or power)".into());
                 };
+                let cdl = Cdl { slope, offset, power, sat: body.get("sat").and_then(Yaml::f).unwrap_or(1.0) };
                 if !v2 && body.text("style").is_empty() && cdl.power != [1.0; 3] {
                     // OCIO v1 only clips negatives entering a non-identity power.
                     // Keeping the stages separate also reverses them in the right order.
@@ -1265,7 +1306,15 @@ impl<F: FileTransform> Config<F> {
     /// Choose the requested working space or the scene_linear role. Data
     /// channels and display spaces cannot serve as a scene working space.
     pub fn working_space(&self, requested: Option<&str>) -> Result<&ConfigSpace<F>, String> {
-        let name = requested.unwrap_or("scene_linear");
+        let name = match requested {
+            Some(name) => name,
+            None => self
+                .roles
+                .iter()
+                .find(|(role, _)| role.eq_ignore_ascii_case("scene_linear"))
+                .map(|(_, name)| name.as_str())
+                .ok_or("No scene_linear role")?,
+        };
         self.space(name).filter(|s| !s.is_data && !s.display).ok_or_else(|| format!("No scene working space named {name}"))
     }
 
@@ -1352,15 +1401,21 @@ impl<'c, F: FileTransform> Build<'c, F> {
         let start = self.out.len();
         match x {
             Xf::Group(list) => {
-                for child in list {
+                for i in 0..list.len() {
                     if self.full {
                         break;
                     }
-                    self.xf(child, false, depth);
+                    self.xf(&list[if inverse { list.len() - 1 - i } else { i }], inverse, depth);
+                }
+                return;
+            }
+            Xf::Inverse(x) => return self.xf(x, !inverse, depth),
+            Xf::Named(n) => {
+                self.named(n, inverse, depth);
+                if matches!(**n, Named::Look { .. }) {
+                    return;
                 }
             }
-            Xf::Inverse(x) => self.xf(x, true, depth),
-            Xf::Named(n) => self.named(n, depth),
             leaf => self.push(leaf.clone()),
         }
         if inverse && let Some(steps) = self.out.get_mut(start..) {
@@ -1383,7 +1438,7 @@ impl<'c, F: FileTransform> Build<'c, F> {
         s
     }
 
-    fn named(&mut self, n: &Named, depth: usize) {
+    fn named(&mut self, n: &Named, inverse: bool, depth: usize) {
         if depth >= MAX_NAMED_DEPTH {
             self.push(Xf::Unsupported(format!("transforms nested more than {MAX_NAMED_DEPTH} deep")));
             return;
@@ -1405,11 +1460,20 @@ impl<'c, F: FileTransform> Build<'c, F> {
             }
             Named::Look { src, dst, looks } => {
                 let (Some(a), Some(b)) = (self.space(src, "LookTransform"), self.space(dst, "LookTransform")) else { return };
-                let cur = self.looks(a, looks, depth);
+                let (a, b) = if inverse { (b, a) } else { (a, b) };
+                let cur = self.look_sequence(a, looks, inverse, depth);
                 self.path(cur, b, depth);
             }
             Named::DisplayView { src, display, view, looks_bypass, data_bypass } => {
                 let Some(a) = self.space(src, "DisplayViewTransform") else { return };
+                if !self
+                    .cfg
+                    .view(display, view)
+                    .is_some_and(|(d, v)| d.eq_ignore_ascii_case(display.trim()) && v.name.eq_ignore_ascii_case(view.trim()))
+                {
+                    self.push(Xf::Unsupported(format!("DisplayViewTransform (unknown display or view {display}/{view})")));
+                    return;
+                }
                 self.display_view(a, display, view, *looks_bypass, *data_bypass, depth);
             }
         }
@@ -1470,32 +1534,45 @@ impl<'c, F: FileTransform> Build<'c, F> {
 
     /// Apply a look string from space `cur`, each look in its process space; the space the
     /// colours end in.
-    fn looks(&mut self, mut cur: &'c ConfigSpace<F>, spec: &str, depth: usize) -> &'c ConfigSpace<F> {
-        for item in spec.split([',', ':']).map(str::trim).filter(|t| !t.is_empty()) {
-            if self.full {
-                break;
-            }
-            let (inverse, names) = match item.strip_prefix('-') {
-                Some(n) => (true, n),
-                None => (false, item.trim_start_matches('+')),
-            };
-            // `A | B`: the first look the config has.
-            let mut found = None;
-            for name in names.split('|') {
+    fn looks(&mut self, cur: &'c ConfigSpace<F>, spec: &str, depth: usize) -> &'c ConfigSpace<F> {
+        self.look_sequence(cur, spec, false, depth)
+    }
+
+    fn look_sequence(&mut self, mut cur: &'c ConfigSpace<F>, spec: &str, reverse: bool, depth: usize) -> &'c ConfigSpace<F> {
+        if spec.trim().is_empty() {
+            return cur;
+        }
+        // Resolve a complete alternative before emitting any steps. Never keep half a grade.
+        let mut selected = Vec::new();
+        'alternatives: for sequence in spec.split('|') {
+            selected.clear();
+            for token in sequence.split([',', ':']).map(str::trim).filter(|s| !s.is_empty()) {
                 let Some(left) = self.budget.checked_sub(1) else {
                     self.full = true;
                     return cur;
                 };
                 self.budget = left;
-                found = self.cfg.look(name);
-                if found.is_some() {
-                    break;
-                }
+                let Some(look) = self.cfg.look(token.trim_start_matches(['-', '+'])) else {
+                    selected.clear();
+                    continue 'alternatives;
+                };
+                selected.push((token.starts_with('-') ^ reverse, look));
             }
-            let Some(look) = found else {
-                self.push(Xf::Unsupported(format!("Look `{}` (not in the config)", names.trim())));
-                continue;
-            };
+            if !selected.is_empty() {
+                break;
+            }
+        }
+        if selected.is_empty() {
+            self.push(Xf::Unsupported(format!("Look `{spec}` (not in the config)")));
+            return cur;
+        }
+        if reverse {
+            selected.reverse();
+        }
+        for (inverse, look) in selected {
+            if self.full {
+                break;
+            }
             let Some(ps) = self.space(&look.process_space, "Look process space") else { continue };
             self.path(cur, ps, depth);
             cur = ps;
@@ -1517,14 +1594,23 @@ impl<'c, F: FileTransform> Build<'c, F> {
             self.push(Xf::Unsupported(format!("display `{display}` (the config has no displays)")));
             return;
         };
+        let name = if v.view_transform.is_empty() {
+            &v.colorspace
+        } else if v.display_colorspace == "<USE_DISPLAY_NAME>" {
+            dname
+        } else {
+            &v.display_colorspace
+        };
+        let Some(dcs) = self.space(name, "View") else { return };
+        if data_bypass && dcs.is_data {
+            return;
+        }
         let cur = if looks_bypass { input } else { self.looks(input, &v.looks, depth) };
         if v.view_transform.is_empty() {
-            if let Some(cs) = self.space(&v.colorspace, "View") {
-                if data_bypass {
-                    self.path(cur, cs, depth);
-                } else {
-                    self.convert(cur, cs, depth);
-                }
+            if data_bypass {
+                self.path(cur, dcs, depth);
+            } else {
+                self.convert(cur, dcs, depth);
             }
             return;
         }
@@ -1532,8 +1618,6 @@ impl<'c, F: FileTransform> Build<'c, F> {
             self.push(Xf::Unsupported(format!("View (no view transform `{}`)", v.view_transform)));
             return;
         };
-        let dcs_name = if v.display_colorspace == "<USE_DISPLAY_NAME>" { dname } else { v.display_colorspace.as_str() };
-        let Some(dcs) = self.space(dcs_name, "View") else { return };
         // To the view transform's input reference, through it to the display reference, then
         // to the display colour space.
         let scene = vt.scene();
@@ -1545,10 +1629,8 @@ impl<'c, F: FileTransform> Build<'c, F> {
             (None, Some(x)) => self.xf(x, true, depth),
             _ => {}
         }
-        if !data_bypass || !dcs.is_data {
-            self.bridge(true, dcs.display, depth);
-            self.ref_to_space(dcs, depth);
-        }
+        self.bridge(true, dcs.display, depth);
+        self.ref_to_space(dcs, depth);
     }
 }
 
