@@ -131,14 +131,7 @@ impl Lazy {
                 crate::contract::queue_child_reveal(&ctx, view.owner, id);
             }
             if let Decision::Skip(size) = lazy::decide(&ctx, id, &view, at, sizing, estimate) {
-                let size = if env.least && env.grid.is_some() {
-                    // A width from the normal grid may have come from a wider wrapped layout.
-                    // Only a measure in this minimum-width flow can contribute a skipped width.
-                    let flow = flow_around(&ctx, &env, memo, id, sizing);
-                    Vec2::new(lazy::measured_width(&ctx, id, key, flow).unwrap_or(0.0), size.y)
-                } else {
-                    size
-                };
+                let size = grid_probe_size(&ctx, &env, (id, key), size, || flow_around(&ctx, &env, memo, id, sizing));
                 let (slot, reported) = skipped_slot(&ctx, id, size, wrap_line.and_then(|line| line.height).filter(|_| real));
                 let took = place_skipped(ui, &env, (id, memo), view_rect(ui, &env, available, slot), (size, reported.y));
                 if real {
@@ -317,6 +310,16 @@ fn replay_kept_run(
         // The kept real run's output, laid out in that run's room and flow: a caller that measures sizes from
         // the extent this call takes, never from rects in it.
         lazy::kept_output(ctx, id)
+    }
+}
+
+/// A normal Grid width may come from a wider wrapped layout. A skipped child contributes only a
+/// measure from the same minimum-width flow to a Grid width probe.
+fn grid_probe_size(ctx: &egui::Context, env: &Env, (id, key): (egui::Id, Key), size: Vec2, flow: impl FnOnce() -> Flow) -> Vec2 {
+    if env.least && env.grid.is_some() {
+        Vec2::new(lazy::measured_width(ctx, id, key, flow()).unwrap_or(0.0), size.y)
+    } else {
+        size
     }
 }
 
