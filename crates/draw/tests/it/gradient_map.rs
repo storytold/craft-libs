@@ -61,3 +61,98 @@ fn gradient_map_names_the_current_preset_and_shows_how_to_add_a_stop() {
     assert!(active.dither);
     visible(&fixture, "Custom");
 }
+
+struct DialogHost {
+    value: GradientMap,
+    edit_requests: usize,
+}
+fn dialog_editor() -> (Fixture, Rc<RefCell<DialogHost>>) {
+    let stops = |color| GradientStops::new(vec![ColorStop::new(0.0, color), ColorStop::new(1.0, Srgba::WHITE)]);
+    let presets = [GradientGroup::new("Basics", vec![GradientItem::new("Blue to White", stops(Srgba::rgb(0.0, 0.0, 1.0)))])];
+    let host = Rc::new(RefCell::new(DialogHost { value: GradientMap::new(stops(Srgba::rgb(1.0, 0.0, 0.0)), false, true), edit_requests: 0 }));
+    let held = host.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = held.borrow_mut();
+        let out = GradientMapEditor::new("Gradient Map", &host.value).presets(&presets).dialog(true).show(ui);
+        if out.edit_requested {
+            host.edit_requests += 1;
+        }
+        if let Some(event) = out.event {
+            event.apply(&mut host.value);
+        }
+    });
+    fixture.room(egui::vec2(500.0, 400.0)).settle();
+    (fixture, host)
+}
+
+#[trial]
+fn dialog_preview_center_and_keyboard_activate_editor_without_exposing_stops() {
+    use egui::{Key, Modifiers};
+    let (mut fixture, host) = dialog_editor();
+    assert!(fixture.by_label("Color stop 1 of 2").is_none());
+    assert!(fixture.by_label("Location").is_none());
+    let strip = fixture.by_label("Gradient stops").unwrap();
+    let arrow = fixture.by_label("Preset").unwrap();
+    assert!(strip.rect.width() > arrow.rect.width());
+    assert!(strip.rect.right() <= arrow.rect.left());
+    fixture.click(&strip).settle();
+    assert_eq!(host.borrow().edit_requests, 1);
+    assert!(craft_ui::runtime::overlay::open_popups(fixture.ctx()).is_empty());
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(host.borrow().edit_requests, 2, "the strip is a keyboard-operable editor button");
+}
+
+#[trial]
+fn dialog_arrow_picks_live_stays_open_and_enter_or_escape_only_closes_the_picker() {
+    use egui::{Key, Modifiers};
+    let (mut fixture, host) = dialog_editor();
+    let arrow = fixture.by_label("Preset").unwrap();
+    fixture.click(&arrow).settle();
+    let preset = fixture.by_label("Blue to White").unwrap();
+    fixture.click(&preset).settle();
+    assert_eq!(host.borrow().value.stops.color[0].color, Srgba::rgb(0.0, 0.0, 1.0));
+    assert!(!craft_ui::runtime::overlay::open_popups(fixture.ctx()).is_empty());
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(craft_ui::runtime::overlay::open_popups(fixture.ctx()).is_empty());
+    let kept = host.borrow().value.clone();
+    fixture.click(&arrow).settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(craft_ui::runtime::overlay::open_popups(fixture.ctx()).is_empty());
+    assert_eq!(host.borrow().value, kept);
+    assert_eq!(host.borrow().edit_requests, 0, "the arrow never opens the editor");
+}
+
+fn strip_end_inks(fixture: &Fixture) -> (egui::Color32, egui::Color32) {
+    let strip = fixture.by_label("Gradient stops").unwrap();
+    fixture
+        .frame_shapes()
+        .iter()
+        .find_map(|shape| {
+            let egui::Shape::Mesh(mesh) = shape else { return None };
+            if !strip.rect.contains_rect(mesh.calc_bounds())
+                || !mesh.vertices.iter().any(|v| v.color == egui::Color32::RED)
+                || !mesh.vertices.iter().any(|v| v.color == egui::Color32::WHITE)
+            {
+                return None;
+            }
+            Some((
+                mesh.vertices.iter().min_by(|a, b| a.pos.x.total_cmp(&b.pos.x)).unwrap().color,
+                mesh.vertices.iter().max_by(|a, b| a.pos.x.total_cmp(&b.pos.x)).unwrap().color,
+            ))
+        })
+        .expect("the preview paints the sampled ramp")
+}
+
+#[trial]
+fn dialog_reverse_changes_only_strip_direction_and_keeps_original_stop_order() {
+    let (mut fixture, host) = dialog_editor();
+    let stops = host.borrow().value.stops.clone();
+    let before = strip_end_inks(&fixture);
+    let reverse = fixture.by_label("Reverse").unwrap();
+    fixture.click(&reverse).settle();
+    let after = strip_end_inks(&fixture);
+    assert_ne!(before, after);
+    assert_eq!(before, (after.1, after.0));
+    assert_eq!(host.borrow().value.stops, stops);
+    assert!(host.borrow().value.dither);
+}

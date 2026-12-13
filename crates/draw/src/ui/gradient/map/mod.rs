@@ -10,12 +10,13 @@ pub(crate) mod stories;
 use craft_behavior::{EditEvent, Mixed};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
-use craft_ui::layout_components::Stack;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{PickerField, PresetFns, PresetPicker, PresetRow, PresetSource};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::sections::GroupBox;
 use craft_ui::style::TypeRole;
 use craft_ui::{patterns::presets::ThumbInfo, primitives::ContentPainterCx};
 use egui::{Rect, Response, Ui};
@@ -26,7 +27,7 @@ use craft_color_ui::ui::gradient::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{GradientGroup, GradientRef, palette::item_of};
+use super::{GradientGroup, GradientRef, GradientSwatch, palette::item_of};
 
 const MAX_STOPS: usize = 64;
 const MIN_STOPS: usize = 2;
@@ -60,6 +61,8 @@ craft_ui::words! {
     pub struct GradientMapWords {
         /// The editor's group.
         gradient_map: "gradientMap.title" = "Gradient Map";
+        mapping: "gradientMap.mapping" = "Mapping";
+        options: "gradientMap.options" = "Options";
         /// The stop bar.
         stops: "gradientMap.stops" = "Gradient stops";
         /// The preset picker.
@@ -89,6 +92,8 @@ pub struct GradientMapOutput {
     pub color_requested: Option<StopColor>,
     /// Import .GRD was chosen: the host opens its file dialog. The value is unchanged.
     pub import: bool,
+    /// The dialog preview was activated: open a transactional editor for the current stops.
+    pub edit_requested: bool,
 }
 
 /// Photoshop's Gradient Map editor: top to bottom the preset picker (a pick replaces the stops with the preset's colour
@@ -105,16 +110,22 @@ pub struct GradientMapEditor<'a> {
     /// Samples the stop bar's ramp; the default sampler of colour-only rows by default.
     #[prop]
     sampler: Option<&'a Sampler>,
+    /// A preview field and options instead of the inline stop editor; off by default.
+    #[prop]
+    dialog: bool,
 }
 
 impl<'a> GradientMapEditor<'a> {
     /// An editor named `label` of `value`.
     pub fn new(label: impl Into<Label>, value: &'a GradientMap) -> Self {
-        GradientMapEditor { label: label.into(), value, presets: &[], sampler: None }
+        GradientMapEditor { label: label.into(), value, presets: &[], sampler: None, dialog: false }
     }
 
     /// Shows the editor across the available width.
     pub fn show(self, ui: &mut Ui) -> GradientMapOutput {
+        if self.dialog {
+            return self.show_dialog(ui);
+        }
         let words = Env::of(ui).words::<GradientMapWords>();
         let base = self.value.clone();
         let label: Arc<str> = Arc::from(words.gradient_map.as_str());
@@ -180,7 +191,74 @@ impl<'a> GradientMapEditor<'a> {
                 event = Some(set(GradientMap { dither, ..base.clone() }));
             }
         });
-        GradientMapOutput { response: shown.output, event, color_requested, import }
+        GradientMapOutput { response: shown.output, event, color_requested, import, edit_requested: false }
+    }
+    fn show_dialog(self, ui: &mut Ui) -> GradientMapOutput {
+        let words = Env::of(ui).words::<GradientMapWords>();
+        let base = self.value.clone();
+        let mut event = None;
+        let mut edit_requested = false;
+        let mut import = false;
+        let shown = Stack::new().label(self.label.clone()).show(ui, |ui, _| {
+            GroupBox::new(words.mapping.clone(), None).show(ui, |ui, cx| {
+                let source = PresetSource::new(self.presets, PresetFns::new(preset_rows).thumb(paint_preset));
+                let matches = |key: GradientRef| {
+                    preset_colors(self.presets, key)
+                        .is_some_and(|colors| colors.map(|s| s.with_tag(0)).eq(base.stops.color.iter().map(|s| s.with_tag(0))))
+                };
+                let current = cx.keep::<PickedPreset>().0.filter(|key| matches(*key)).or_else(|| {
+                    self.presets
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(group, g)| (0..g.items.len()).map(move |item| GradientRef::Item { group, item }))
+                        .find(|key| matches(*key))
+                });
+                let mut picked = None;
+                Row::new().show(ui, |ui, _| {
+                    let mut strip = GradientSwatch::new(words.stops.clone(), &base.stops)
+                        .rows(StopRows::ColorOnly)
+                        .reverse(base.reverse)
+                        .has_popup()
+                        .sizing(Sizing::FillWidth);
+                    if let Some(sampler) = self.sampler {
+                        strip = strip.sampler(sampler);
+                    }
+                    edit_requested = strip.show(ui).clicked;
+                    picked = Some(
+                        PresetPicker::new(words.preset.clone(), Bind::given(current), &source, Bind::kept())
+                            .field(PickerField::Name)
+                            .display_name(Label::Empty)
+                            .placeholder(Label::Empty)
+                            .face_sizing(Sizing::Content)
+                            .action_rows([words.import_presets.clone()])
+                            .keep_open()
+                            .show(ui),
+                    );
+                });
+                let Some(picked) = picked else { return };
+                import = picked.action == Some(0);
+                if let Some(key) = picked.picked
+                    && let Some(colors) = preset_colors(self.presets, key)
+                {
+                    cx.keep::<PickedPreset>().0 = Some(key);
+                    event = Some(EditEvent::set(
+                        Mixed::Same(base.clone()),
+                        GradientMap { stops: GradientStops::new(colors.collect()), ..base.clone() },
+                        words.gradient_map.as_str().into(),
+                        None,
+                    ));
+                }
+            });
+            GroupBox::new(words.options.clone(), None).show(ui, |ui, _| {
+                let mut next = base.clone();
+                let dither = Checkbox::new(Bind::bound(&mut next.dither)).label(words.dither.clone()).access_key('d').show(ui);
+                let reverse = Checkbox::new(Bind::bound(&mut next.reverse)).label(words.reverse.clone()).access_key('r').show(ui);
+                if !dither.events.is_empty() || !reverse.events.is_empty() {
+                    event = Some(EditEvent::set(Mixed::Same(base.clone()), next, words.gradient_map.as_str().into(), None));
+                }
+            });
+        });
+        GradientMapOutput { response: shown.output, event, color_requested: None, import, edit_requested }
     }
 }
 
