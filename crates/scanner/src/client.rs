@@ -555,9 +555,9 @@ impl Scanner {
             });
             let result = if cancelled() { Err(ScanError::cancelled()) } else { result };
             // A job the background reads saw scan an image found paper, however empty the tray reads at the end: it is
-            // not an empty feeder, and no glass job follows it.
+            // not an empty feeder, and no glass job follows it. That it sent no document is said only when none arrived.
             let result = match (result, polled_images.into_inner()) {
-                (Err(error), scanned) if scanned > 0 && error.kind() == ErrorKind::FeederEmpty => {
+                (Err(error), scanned) if scanned > 0 && output.documents.is_empty() && error.kind() == ErrorKind::FeederEmpty => {
                     let plural = if scanned == 1 { "" } else { "s" };
                     Err(format!("The scanner reported {scanned} scanned image{plural}, but sent no document.").into())
                 }
@@ -568,6 +568,9 @@ impl Scanner {
             // pages but says so, and the scanner rests as after a failed job.
             // The lease lasts through the release, so a failed job's rest starts once its cleanup is done.
             let released = if result.is_ok() { release() } else { cleanup.unwrap_or_else(release) };
+            // The cancel is asked once after the release, and that answer decides both whether the glass follows and
+            // what the scan reports: a check that answers yes only once cannot stop the glass yet go unsaid.
+            let stopped = cancelled();
             // The scanner took the feeder job and then found the tray empty before a first page. Once that job is
             // confirmed gone, an automatic scan takes the glass under the same lease, as if the tray had read empty; an
             // unconfirmed release keeps the error, so no second job joins one that may still run.
@@ -575,7 +578,7 @@ impl Scanner {
                 && feeder
                 && released
                 && output.documents.is_empty()
-                && !cancelled()
+                && !stopped
                 && result.as_ref().is_err_and(|e| e.kind() == ErrorKind::FeederEmpty)
             {
                 settings = settings.with_source(Source::Glass);
@@ -586,8 +589,8 @@ impl Scanner {
             // are kept, the cancel is said after the transfer's own error if it failed, and the scanner rests as after
             // any job that did not end cleanly.
             let result = match result {
-                Ok(()) if cancelled() => Err(ScanError::cancelled()),
-                Err(error) if error.kind() != ErrorKind::Cancelled && cancelled() => {
+                Ok(()) if stopped => Err(ScanError::cancelled()),
+                Err(error) if error.kind() != ErrorKind::Cancelled && stopped => {
                     Err(ScanError::new(ErrorKind::Cancelled, format!("{} {}", error.message(), ScanError::cancelled().message())))
                 }
                 result => result,
@@ -908,6 +911,21 @@ impl Scanner {
                                 }
                             }
                         }
+                        // A count heard while the job ran never confirms it, but one larger than what arrived, and than
+                        // any finished count, shows a page or document may be missing: the PDFs are kept, with that said.
+                        let (earlier, documents) = (scanned.get(), output.documents.len());
+                        if state.completed
+                            && self.countable(verified_pages)
+                            && earlier > state.images.unwrap_or(0)
+                            && count(earlier, verified_pages, documents, self.image_count) == Count::Missing
+                        {
+                            return Err(if self.image_count == ImageCount::Documents {
+                                format!("While the job ran, the scanner reported {earlier} scanned documents, but {documents} PDF documents arrived.")
+                            } else {
+                                format!("While the job ran, the scanner reported {earlier} scanned images, but the received PDFs contain {verified_pages} pages.")
+                            }
+                            .into());
+                        }
                         return Ok(());
                     }
                     // A finished job that counted images but sent none lost them: the tray being empty now does not
@@ -977,8 +995,6 @@ impl Scanner {
     /// timed-out request. A job that ended with the feeder empty, having sent nothing and, by any status read
     /// (`scanned`), scanned nothing, found no paper: an empty feeder, as on the ordinary path ([`explained`]).
     fn final_check(&self, job: &JobLocation, feeder: bool, end: Instant, received: (usize, usize), scanned: u32) -> Result<(), ScanError> {
-        let (verified_pages, documents) = received;
-        let budget = end.saturating_duration_since(Instant::now());
         // The transfer agent may have been shut down to end a request at the window's edge.
         let fresh = Self {
             base: self.base.clone(),
@@ -988,11 +1004,22 @@ impl Scanner {
             agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver::default()),
             edge: Edge::default(),
         };
-        let state = if budget.is_zero() {
-            State::default()
-        } else {
-            in_time(fresh.status_within(job, feeder, budget).unwrap_or_default(), end, Instant::now())
-        };
+        self.final_verdict(end, received, scanned, |budget| fresh.status_within(job, feeder, budget), Instant::now)
+    }
+
+    /// [`Self::final_check`]'s decision: `read` makes the status read within the budget left before `end`, and `now`
+    /// tells the time before it and once it is ready.
+    fn final_verdict(
+        &self,
+        end: Instant,
+        received: (usize, usize),
+        scanned: u32,
+        read: impl FnOnce(Duration) -> Option<State>,
+        now: impl Fn() -> Instant,
+    ) -> Result<(), ScanError> {
+        let (verified_pages, documents) = received;
+        let budget = end.saturating_duration_since(now());
+        let state = if budget.is_zero() { State::default() } else { in_time(read(budget).unwrap_or_default(), end, now()) };
         if let Some(error) = state.problem {
             return Err(error);
         }
@@ -1899,13 +1926,71 @@ mod transfer_tests {
     }
 
     #[test]
+    fn a_larger_count_heard_while_the_job_ran_is_said_when_the_finished_job_gives_none() {
+        // The scanner is busy and says two documents are scanned so far; one PDF arrives, the next request finds no
+        // document, and the finished job gives no count. The PDF is kept, with the possible shortfall said.
+        let run = |earlier: u32| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let options = ScannerOptions { image_count: ImageCount::Documents, ..ScannerOptions::default() };
+            let scan = Scanner::with_options(&listener.local_addr().unwrap().to_string(), &options).unwrap();
+            let job = scan.job_location("one").unwrap();
+            let worker = std::thread::spawn(move || {
+                for path in ["busy", "processing", "page", "gone", "finished"] {
+                    let mut s = accept_request(&listener, path);
+                    let mut reader = BufReader::new(&s);
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let status = matches!(path, "processing" | "finished");
+                    assert!(line.contains(if status { "/ScannerStatus " } else { "/NextDocument " }), "expected {path}, got {line}");
+                    loop {
+                        line.clear();
+                        if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let job = |state: &str| {
+                        let xml = format!("<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri>{state}</JobInfo></ScannerStatus>");
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}", xml.len())
+                    };
+                    let processing = format!("<JobState>Processing</JobState><ImagesCompleted>{earlier}</ImagesCompleted>");
+                    let reply = match path {
+                        "busy" => "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                        "processing" => job(&processing),
+                        "page" => "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A".to_owned(),
+                        "gone" => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                        _ => job("<JobState>Completed</JobState>"),
+                    };
+                    s.write_all(reply.as_bytes()).unwrap();
+                }
+            });
+            let mut output = Acquisition::default();
+            let result = scan.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, TransferLimits::default());
+            worker.join().unwrap();
+            assert_eq!(output.documents, [b"%PDF-A"]);
+            result
+        };
+        let short = run(2);
+        assert!(short.as_ref().is_err_and(|e| e.message().contains("reported 2 scanned documents")), "a possible shortfall went unsaid: {short:?}");
+        // An earlier count of one, as many as arrived, leaves the job clean.
+        assert!(run(1).is_ok());
+    }
+
+    #[test]
     fn a_final_status_ready_only_after_the_window_says_nothing() {
-        let empty = || State { empty: true, ..State::default() };
-        let end = Instant::now();
-        assert!(in_time(empty(), end, end - Duration::from_millis(1)).empty, "a status ready in time was not used");
-        // Received just before the end, ready just after it: an empty tray it reports could still lead to the glass.
-        assert!(!in_time(empty(), end, end).empty, "a status ready at the window's end was used");
-        assert!(!in_time(empty(), end, end + Duration::from_millis(1)).empty, "a late status was used");
+        let scanner = Scanner::new("127.0.0.1:9").unwrap();
+        let end = Instant::now() + Duration::from_secs(1);
+        // Nothing arrived and nothing was scanned; the final read, begun in time, says the tray is empty and becomes
+        // ready at `ready`.
+        let verdict = |ready: Instant| {
+            let clock = std::cell::Cell::new(end - Duration::from_millis(500));
+            let now = || clock.replace(ready);
+            scanner.final_verdict(end, (0, 0), 0, |_| Some(State { empty: true, ..State::default() }), now)
+        };
+        let in_time = verdict(end - Duration::from_millis(1));
+        assert!(in_time.as_ref().is_err_and(|e| e.kind() == ErrorKind::FeederEmpty), "a status ready in time was not used: {in_time:?}");
+        // Begun before the end, ready at it: an empty tray it reports could still lead to the glass.
+        let at_end = verdict(end);
+        assert!(at_end.as_ref().is_err_and(|e| e.kind() != ErrorKind::FeederEmpty), "a status ready at the window's end was used: {at_end:?}");
     }
 
     #[test]

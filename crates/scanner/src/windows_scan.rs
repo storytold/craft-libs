@@ -752,12 +752,18 @@ fn lost(
             scan.failed_with(&error, recovery);
         }
         None => {
-            // The pages read before the stop keep their place; those the device finished during it follow.
+            // The pages read before the stop keep their place; those the device finished during it follow, even when
+            // the read before the stop failed. Its reason is kept, and a different one from the later read is added.
             let saved: Vec<std::ffi::OsString> = scan.files.iter().map(|(name, _)| name.into()).collect();
-            let recovery = read_first.and_then(|()| {
-                let more = completed_after(root, &saved, completed()).map_err(ScanError::from)?;
-                read_files(saved.iter().map(|name| Ok(root.join(name))).chain(more.into_iter().map(Ok)), root, &mut scan)
-            });
+            let after = completed_after(root, &saved, completed())
+                .map_err(ScanError::from)
+                .and_then(|more| read_files(saved.iter().map(|name| Ok(root.join(name))).chain(more.into_iter().map(Ok)), root, &mut scan));
+            let recovery = match (read_first, after) {
+                (Ok(()), after) => after,
+                (Err(first), Ok(())) => Err(first),
+                (Err(first), Err(later)) if later.message() == first.message() => Err(first),
+                (Err(first), Err(later)) => Err(ScanError::new(first.kind(), format!("{} {}", first.message(), later.message()))),
+            };
             scan.failed_with(&error, recovery);
         }
     }
@@ -1969,6 +1975,38 @@ mod tests {
         let names: Vec<_> = kept.files.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["page-1.png", "page-2.png"], "a page went with the driver's file, or the later one was dropped");
         assert_eq!(kept.files[0].1, [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_lost_job_whose_first_page_cannot_be_read_still_keeps_the_page_completed_during_the_stop() {
+        let offline = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // A first page over the per-file limit, sized without writing its bytes.
+        fs::File::create(root.join("page-1.png")).unwrap().set_len(129 * 1024 * 1024).unwrap();
+        let scan = WindowsScan {
+            files: Vec::new(),
+            pdf: false,
+            dpi: 300.0,
+            deskew: Deskew::Unavailable,
+            source: Source::Feeder,
+            warning: None,
+            failure: None,
+        };
+        // A volume without hard links, and a driver that removes its completed file once stopped while the device
+        // completes a second page.
+        let no_links = |_: &Path, _: u32| Err::<HeldFiles, _>("hard links are not supported".to_owned());
+        let completed = std::cell::Cell::new(1);
+        let stop = || {
+            fs::remove_file(root.join("page-1.png")).unwrap();
+            fs::write(root.join("page-2.png"), [4, 5, 6]).unwrap();
+            completed.set(2);
+            true
+        };
+        let kept = lost(scan, &root, no_links, || completed.get(), &offline, stop, |_| {}).expect("the page completed during the stop is kept");
+        assert_eq!(kept.files, [("page-2.png".to_owned(), vec![4, 5, 6])]);
+        let warning = kept.warning.unwrap_or_default();
+        assert!(warning.contains("data limit"), "the first page's failure is not said: {warning}");
     }
 
     #[test]

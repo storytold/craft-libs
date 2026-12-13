@@ -495,28 +495,75 @@ pub(crate) fn answering(respond: impl Fn(&str) -> Vec<u8> + Send + 'static, serv
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
             };
-            stream.set_nonblocking(false).unwrap();
-            let mut request = BufReader::new(stream);
-            let mut line = String::new();
-            request.read_line(&mut line).unwrap();
-            let mut length = 0;
-            loop {
-                let mut header = String::new();
-                if request.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
-                    break;
-                }
-                if let Some((key, value)) = header.split_once(':')
-                    && key.eq_ignore_ascii_case("content-length")
-                {
-                    length = value.trim().parse().unwrap();
-                }
-            }
-            let mut body = vec![0; length];
-            let _ = request.read_exact(&mut body);
-            let _ = request.into_inner().write_all(&respond(&line));
+            answer_one(stream, &respond);
         }
     });
     (scanner, server)
+}
+
+/// Read one request from `stream` and write `respond`'s answer to its request line.
+fn answer_one(stream: std::net::TcpStream, respond: &dyn Fn(&str) -> Vec<u8>) {
+    stream.set_nonblocking(false).unwrap();
+    let mut request = BufReader::new(stream);
+    let mut line = String::new();
+    request.read_line(&mut line).unwrap();
+    let mut length = 0;
+    loop {
+        let mut header = String::new();
+        if request.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
+            break;
+        }
+        if let Some((key, value)) = header.split_once(':')
+            && key.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    let _ = request.read_exact(&mut body);
+    let _ = request.into_inner().write_all(&respond(&line));
+}
+
+/// As [`answering`], but each request is answered on a thread of its own, so a reply held back does not keep the
+/// requests after it waiting.
+fn answering_concurrently(respond: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static, serving: Duration) -> (Scanner, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let respond = std::sync::Arc::new(respond);
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + serving;
+        let mut handlers = Vec::new();
+        while Instant::now() < deadline {
+            let Ok((stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let respond = respond.clone();
+            handlers.push(std::thread::spawn(move || answer_one(stream, &*respond)));
+        }
+        for handler in handlers {
+            handler.join().unwrap();
+        }
+    });
+    (scanner, server)
+}
+
+/// A one-way signal between a fake scanner's request threads: opened once, waited for within a bound.
+#[derive(Default)]
+struct Gate(std::sync::Mutex<bool>, std::sync::Condvar);
+
+impl Gate {
+    fn open(&self) {
+        *self.0.lock().unwrap() = true;
+        self.1.notify_all();
+    }
+
+    /// Whether the gate opened within `bound`.
+    fn wait(&self, bound: Duration) -> bool {
+        let open = self.1.wait_timeout_while(self.0.lock().unwrap(), bound, |open| !*open).unwrap();
+        *open.0
+    }
 }
 
 #[test]
@@ -551,27 +598,34 @@ fn a_feeder_job_the_scanner_accepted_without_confirming_is_not_followed_by_a_gla
 fn an_image_only_the_background_status_read_saw_keeps_an_empty_tray_from_turning_to_the_glass() {
     let posts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = posts.clone();
-    let statuses = std::sync::atomic::AtomicUsize::new(0);
-    // Paper is loaded when asked. The first page request is slow, so the background status read comes first and hears
-    // the job scan an image; the page then fails, and every later status says the tray is empty and leaves the job out.
-    let (scanner, server) = answering(
+    let polled = std::sync::Arc::new(Gate::default());
+    let (paging, answered) = (AtomicBool::new(false), AtomicBool::new(false));
+    // Paper is loaded when asked. The first page request is held until a status read has heard the job scan an image;
+    // the client waits on that request meanwhile, so that read is the background one. The page then fails, and every
+    // later status says the tray is empty and leaves the job out, so no read of the client's own carries the count.
+    let gate = polled.clone();
+    let (scanner, server) = answering_concurrently(
         move |line| {
             let reply = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
             if line.starts_with("POST") {
                 counted.fetch_add(1, Ordering::AcqRel);
                 b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
             } else if line.contains("NextDocument") {
-                std::thread::sleep(Duration::from_millis(1100));
+                paging.store(true, Ordering::Release);
+                assert!(gate.wait(Duration::from_secs(5)), "the background status read never came");
                 b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
             } else if line.contains("ScannerStatus") {
-                reply(match statuses.fetch_add(1, Ordering::AcqRel) {
-                    0 => "<ScannerStatus><AdfState>ScannerAdfLoaded</AdfState></ScannerStatus>",
-                    1 => {
-                        "<ScannerStatus><AdfState>ScannerAdfLoaded</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri>\
-                          <JobState>Processing</JobState><ImagesCompleted>1</ImagesCompleted></JobInfo></ScannerStatus>"
-                    }
-                    _ => "<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState></ScannerStatus>",
-                })
+                if !paging.load(Ordering::Acquire) {
+                    return reply("<ScannerStatus><AdfState>ScannerAdfLoaded</AdfState></ScannerStatus>");
+                }
+                if answered.swap(true, Ordering::AcqRel) {
+                    return reply("<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState></ScannerStatus>");
+                }
+                gate.open();
+                reply(
+                    "<ScannerStatus><AdfState>ScannerAdfLoaded</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri>\
+                      <JobState>Processing</JobState><ImagesCompleted>1</ImagesCompleted></JobInfo></ScannerStatus>",
+                )
             } else {
                 b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
             }
@@ -584,6 +638,85 @@ fn an_image_only_the_background_status_read_saw_keeps_an_empty_tray_from_turning
     assert!(error.message().contains("1 scanned image"), "{error}");
     server.join().unwrap();
     assert_eq!(posts.load(Ordering::Acquire), 1, "a glass job followed a feeder job that found paper");
+}
+
+#[test]
+fn a_pdf_that_arrived_is_not_called_no_document_when_a_later_page_fails() {
+    let polled = std::sync::Arc::new(Gate::default());
+    let answered = AtomicBool::new(false);
+    let pages = std::sync::atomic::AtomicUsize::new(0);
+    // One PDF arrives. The next page request is answered only once the background status read has heard the job scan
+    // an image; it then fails, and the status the client reads for it says the tray is empty and leaves the job out.
+    let gate = polled.clone();
+    let (scanner, server) = answering_concurrently(
+        move |line| {
+            let empty = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes();
+            let reply = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
+            if line.starts_with("POST") {
+                b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            } else if line.contains("NextDocument") {
+                if pages.fetch_add(1, Ordering::AcqRel) == 0 {
+                    return b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A".to_vec();
+                }
+                assert!(gate.wait(Duration::from_secs(5)), "the background status read never came");
+                empty("500 Internal Server Error")
+            } else if line.contains("ScannerStatus") {
+                if answered.swap(true, Ordering::AcqRel) {
+                    return reply("<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState></ScannerStatus>");
+                }
+                gate.open();
+                reply(
+                    "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState>\
+                     <ImagesCompleted>1</ImagesCompleted></JobInfo></ScannerStatus>",
+                )
+            } else {
+                empty("204 No Content")
+            }
+        },
+        Duration::from_secs(4),
+    );
+    let scan = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).expect("the PDF is kept");
+    server.join().unwrap();
+    assert_eq!(scan.documents, [b"%PDF-A"]);
+    let warning = scan.warning.unwrap_or_default();
+    assert!(!warning.contains("sent no document"), "a scan that returned a PDF says no document arrived: {warning}");
+}
+
+#[test]
+fn a_cancel_heard_once_after_an_empty_feeders_release_both_stops_the_glass_and_is_said() {
+    let posts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = posts.clone();
+    let released = std::sync::Arc::new(AtomicBool::new(false));
+    let deleted = released.clone();
+    let statuses = std::sync::atomic::AtomicUsize::new(0);
+    // The tray reads loaded, the feeder job finds it empty, and the job is released. The caller's cancel check answers
+    // yes once, the first time it is asked after the release, as one that consumes a notification does.
+    let (scanner, server) = answering(
+        move |line| {
+            let empty = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes();
+            let reply = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
+            if line.starts_with("POST") {
+                counted.fetch_add(1, Ordering::AcqRel);
+                b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            } else if line.contains("NextDocument") {
+                empty("404 Not Found")
+            } else if line.contains("ScannerStatus") {
+                let tray = if statuses.fetch_add(1, Ordering::AcqRel) == 0 { "ScannerAdfLoaded" } else { "ScannerAdfEmpty" };
+                reply(&format!("<ScannerStatus><AdfState>{tray}</AdfState></ScannerStatus>"))
+            } else {
+                deleted.store(true, Ordering::Release);
+                empty("204 No Content")
+            }
+        },
+        Duration::from_secs(2),
+    );
+    let heard = AtomicBool::new(false);
+    let cancelled = || released.load(Ordering::Acquire) && !heard.swap(true, Ordering::AcqRel);
+    let auto = Settings { source: Source::AutoDuplex, ..duplex() };
+    let error = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, cancelled, |_| {}).expect_err("cancelled");
+    server.join().unwrap();
+    assert_eq!(posts.load(Ordering::Acquire), 1, "a glass job followed a cancel");
+    assert_eq!(error.kind(), ErrorKind::Cancelled, "the cancel that stopped the glass job was not said: {error}");
 }
 
 #[test]

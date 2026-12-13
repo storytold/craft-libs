@@ -665,9 +665,11 @@ Breaking (migrate as shown):
 - An automatic eSCL scan whose feeder is emptied after the status read scans the glass under the same job lease.
   This covers both a feeder job the scanner refuses and one it takes and then finds empty before a first page,
   once that job's release is confirmed. A resting or busy scanner is not asked its status first, and a scan
-  cancelled before it starts asks nothing. A feeder job that counted scanned images but sent none, or that fails
+  cancelled before it starts asks nothing. A cancel heard once after an empty feeder's job is released both keeps
+  the glass job from starting and is reported. A feeder job that counted scanned images but sent none, or that fails
   while still processing, is an error, not an empty feeder, so no glass job follows it; an image only the background
-  status read heard counts too. Neither is a job creation the scanner did not confirm, such as a redirect, or a
+  status read heard counts too, and a scan that kept a PDF before a later page failed is not said to have sent no
+  document. Neither is a job creation the scanner did not confirm, such as a redirect, or a
   TWAIN page transfer that finds no paper (an explicit TWAIN feeder scan still fails as `FeederEmpty` then). A SANE
   scan cancelled while its pages are collected is a cancellation, not an empty feeder. An eSCL cancel that arrives
   while a finished job is being released keeps the pages, says so in `warning`, and rests the scanner, also after a
@@ -685,7 +687,8 @@ Breaking (migrate as shown):
   image count counts. With it unknown, a count that may mean every page or one document missing keeps the PDFs and
   says in `warning` that the scan could not be confirmed complete; a cancel at the end adds to that warning
   rather than replacing it. A count of documents is checked with or without a PDF inspector. Only the finished job's
-  own count confirms what arrived; a count read while the job was still processing does not.
+  own count confirms what arrived; a count read while the job was still processing does not. A finished job that
+  gives no count, after a larger one was heard while it ran, says that pages may be missing.
 - `Capabilities::resolutions_complete` says whether `resolutions` is the whole offer. An automatic source compares
   every resolution range of the glass with the feeder's, within a bounded amount of work. Past that bound the list
   may be missing values, and this returns `false` instead of the list silently coming back short. A resolution list
@@ -718,7 +721,8 @@ Breaking (migrate as shown):
   the driver's reason instead of reading as an unsupported format or colour. The last transfer report counts the
   bytes of a job that finished before its first progress sample. A job Windows loses track of on a volume without
   hard links has its completed pages read before it is stopped, and the pages finished during a stop are counted
-  against the completed total, so an unfinished file is not taken for one.
+  against the completed total, so an unfinished file is not taken for one. They are kept even when a page could not
+  be read before the stop, whose reason stays in `warning`.
 - A SANE driver that cannot open a device another program took fails as `Busy`. Resolution axes that share a
   grid but none of its offered values still offer resolutions both accept. A read-only deskew option is never sent,
   but is read back, so a driver that keeps straightening on reports `Deskew::StillOn`, and one that reads on when
@@ -728,7 +732,8 @@ Breaking (migrate as shown):
   already in place when a scan is cancelled is kept, and none past the driver's count is read after a cancel. A
   helper a failed or stopped driver started is stopped with it, also when the scan is cancelled while its pages are
   collected. A driver the system reaped first, as when the host ignores SIGCHLD, is never signalled by its old group
-  number, and its query is an error, as whether it succeeded is lost.
+  number, and its query is an error, as whether it succeeded is lost. A scan cancelled before its driver started
+  leaves the device free, with no rest.
 - Discovery offers a scanner only once its TXT record was read or asked for without an answer, so no scan path is
   guessed for one never asked. It accepts names of up to 255 bytes before the terminating zero (RFC 6762), keeps a
   reply's other records when one record's target cannot be read, and takes only the first occurrence of a TXT key

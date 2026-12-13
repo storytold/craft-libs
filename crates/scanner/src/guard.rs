@@ -154,7 +154,7 @@ impl Lease {
 
     /// End the lease as its job went, if [`Lease::sent`] said one was sent; otherwise as [`Lease::unused`], so a scan
     /// stopped before its first submission starts no rest.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "linux", test))]
     pub(crate) fn ended(mut self, clean: bool) {
         self.clean = clean;
     }

@@ -244,7 +244,9 @@ impl SaneJob {
         if cancelled() {
             return Err(ScanError::cancelled());
         }
-        let lease = guard::lease(&self.device)?;
+        // Until a driver starts, the lease ends as unused: a scan cancelled before any attempt reached the scanner
+        // starts no rest. Once one starts, the feeder's included, it ends as a job does.
+        let mut lease = guard::lease(&self.device)?.before_sending();
         let SaneJob { args, glass, feeder, source, deskew, dpi, device } = self;
         // scanimage says the feeder has no documents only once asked to scan it.
         let result = crate::capabilities::feeder_then_glass(source, |chosen| {
@@ -252,13 +254,27 @@ impl SaneJob {
                 (Some((glass, straightened)), Source::Glass) => (glass.clone(), false, *straightened),
                 _ => (args.clone(), feeder, deskew),
             };
-            SaneJob { args, glass: None, feeder, source: chosen, deskew, dpi, device: device.clone() }.run(command(), &cancelled, &report)
+            let attempt = SaneJob { args, glass: None, feeder, source: chosen, deskew, dpi, device: device.clone() };
+            attempt.run_started(command(), &cancelled, &report, &mut || lease.sent())
         });
-        lease.finished(result.as_ref().is_ok_and(|scan| scan.warning.is_none()));
+        lease.ended(result.as_ref().is_ok_and(|scan| scan.warning.is_none()));
         result
     }
 
-    fn run(self, mut cmd: std::process::Command, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
+    /// [`Self::run_started`] for a test that needs no word of the driver starting.
+    #[cfg(test)]
+    fn run(self, cmd: std::process::Command, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
+        self.run_started(cmd, cancelled, report, &mut || {})
+    }
+
+    /// Run one attempt; `started` is called once its driver process is running, before anything else.
+    fn run_started(
+        self,
+        mut cmd: std::process::Command,
+        cancelled: impl Fn() -> bool,
+        report: impl Fn(ScanEvent) + Sync,
+        started: &mut dyn FnMut(),
+    ) -> Result<SaneScan, ScanError> {
         // Every attempt, the glass after an empty feeder included, starts only if the scan is not cancelled by then.
         if cancelled() {
             return Err(ScanError::cancelled());
@@ -277,6 +293,7 @@ impl SaneJob {
             .map_err(launch_error)?;
         // From here on, any early end of `run`, a callback's panic included, stops and reaps the driver.
         let mut driver = Driver::new(child);
+        started();
         report(ScanEvent::Scanning);
         let mut pipe = driver.child.stderr.take().ok_or("Could not read scan progress.")?;
         let mut warning = None;
@@ -549,6 +566,31 @@ mod tests {
             let Err(error) = job.acquire_with(once(cmd), || false, |_| {}) else { panic!("{message}: a scan was returned") };
             assert_eq!(error.kind(), kind, "{message}: {error}");
         }
+    }
+
+    #[test]
+    fn a_scan_cancelled_before_its_driver_starts_leaves_the_device_free() {
+        let device = format!("sane-test-{}", line!());
+        let job =
+            SaneJob { args: vec![], glass: None, feeder: false, source: Source::Glass, deskew: Deskew::NotAsked, dpi: 300, device: device.clone() };
+        // Not cancelled when the scan is asked for; cancelled by the time its one attempt would start the driver.
+        let asked = std::cell::Cell::new(0);
+        let cancelled = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        };
+        let started = std::sync::atomic::AtomicBool::new(false);
+        let cmd = || {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", "exit 0"]);
+            cmd
+        };
+        let error = job.acquire_with(cmd, cancelled, |_| started.store(true, std::sync::atomic::Ordering::Release)).err().expect("a cancelled scan");
+        assert_eq!(error.kind(), ErrorKind::Cancelled, "{error}");
+        assert!(!started.load(std::sync::atomic::Ordering::Acquire), "the driver was started after the cancel");
+        let next = guard::lease(&device);
+        assert!(next.is_ok(), "a scan that never reached the scanner made it rest: {:?}", next.err());
+        next.unwrap().unused();
     }
 
     #[test]
