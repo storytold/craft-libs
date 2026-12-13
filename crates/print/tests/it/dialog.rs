@@ -968,3 +968,115 @@ fn a_landscape_press_in_the_panes_layout_reaches_the_app() {
     fixture.idle(2);
     assert_eq!(on_print(&host, HostedPrint::take_turned), Some(Some(true)), "the press reaches the app");
 }
+
+// Current-control descriptions: synthetic labels and sentences, independent of any printer driver.
+// An original long host-supplied German label exercises localization growth and wrapping.
+const HOVER_SCALE: &str = "Passe die Druckgröße an, ohne die Bilddaten zu verändern, und verwende dabei die Maßeinheiten, die im Druckdialog für dieses Dokument ausgewählt sind.";
+const HOVER_OFFSET: &str = "Move the image away from the paper edge.";
+const HOVER_MARK: &str = "Add a registration target to the printed page.";
+
+fn description_rig(descriptions: bool) -> Fixture {
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::default();
+    let printers = vec![Printer::new("Office")];
+    let color = PrintSection::new(
+        "Color Management",
+        vec![
+            Param::new("showExtra", "Show extra", ParamKind::bool(true)),
+            Param::new("extra", "Extra setting", ParamKind::text("unchanged"))
+                .tooltip("Explain the currently visible extra setting.")
+                .visible_when("showExtra", true),
+            Param::new("scale", "Scale", ParamKind::number(Some(0.0), Some(200.0), 100.0, 1.0, 0)).tooltip(HOVER_SCALE),
+            Param::new("offset", "Offset", ParamKind::number(Some(0.0), Some(100.0), 0.0, 1.0, 0)).tooltip(HOVER_OFFSET).beside().disabled(),
+        ],
+    )
+    .folded(true);
+    let color = if descriptions { color.description() } else { color };
+    let sections = vec![
+        color,
+        PrintSection::new("Printing Marks", vec![Param::new("mark", "Registration target", ParamKind::bool(false)).tooltip(HOVER_MARK)]).folded(true),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into());
+        let _ = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields))
+            .sections(&sections)
+            .layout(PrintLayout::Panes)
+            .sheet(&sheet)
+            .driver(DriverControls::Properties)
+            .show(ui);
+    });
+    fixture.room(vec2(1600.0, 1400.0));
+    fixture.settle();
+    fixture
+}
+
+fn description_paints(fixture: &Fixture, text: &str) -> bool {
+    fixture.texts().iter().any(|run| run.text == text)
+}
+
+#[trial]
+fn print_hover_description_is_opt_in_and_tracks_later_rows_then_clears() {
+    let ordinary = description_rig(false);
+    assert!(ordinary.by_label("Description").is_none());
+    let mut fixture = description_rig(true);
+    let description = fixture.by_label("Description").expect("description subsection");
+    let scale = fixture.by_label("Scale").expect("scale field");
+    assert!(description.rect.top() > scale.rect.bottom(), "description follows color controls");
+    for (label, sentence) in
+        [("Copies", "Set how many copies of the document to print."), ("Scale", HOVER_SCALE), ("Registration target", HOVER_MARK)]
+    {
+        let target = fixture.by_label(label).expect("the source control");
+        fixture.frame(vec![pointer::moved(target.center())]);
+        assert!(description_paints(&fixture, sentence), "current help for {label}");
+        if label == "Scale" {
+            let paragraph = fixture.texts().iter().find(|run| run.text == sentence).expect("the whole localized paragraph");
+            assert!(paragraph.rect.height() > target.rect.height(), "long help wraps onto several lines");
+            assert!(paragraph.clip.contains_rect(paragraph.rect), "wrapped help fits the reserved area");
+        }
+        assert!(fixture.tree().description_of(target.node).is_some_and(|text| text.contains(sentence)), "accessible help for {label}");
+        fixture.frame(vec![pointer::moved(pos2(2.0, 2.0))]);
+        assert!(!description_paints(&fixture, sentence), "pointer leave clears {label}");
+    }
+}
+
+#[trial]
+fn print_hover_description_keeps_disabled_help_and_drops_collapsed_targets() {
+    let mut fixture = description_rig(true);
+    let offset = fixture.by_label("Offset").expect("disabled field");
+    fixture.frame(vec![pointer::moved(offset.center())]);
+    assert!(description_paints(&fixture, HOVER_OFFSET), "disabled rows keep an explanation");
+    let target = fixture.by_label("Registration target").expect("later mark");
+    fixture.frame(vec![pointer::moved(target.center())]);
+    assert!(description_paints(&fixture, HOVER_MARK));
+    let tree = fixture.tree();
+    let disclosure = fixture
+        .by_role(craft_ui::contract::Role::BUTTON)
+        .into_iter()
+        .find(|node| tree.name_of(node.node) == Some("Printing Marks"))
+        .expect("the real disclosure");
+    assert_eq!(tree.expanded_of(disclosure.node), Some(true));
+    let heading = fixture
+        .by_role(craft_ui::contract::Role::HEADING)
+        .into_iter()
+        .find(|node| tree.name_of(node.node) == Some("Printing Marks"))
+        .expect("the disclosure's heading");
+    fixture.click(&heading).settle();
+    assert_eq!(fixture.tree().expanded_of(disclosure.node), Some(false), "heading click really collapses the section");
+    assert!(fixture.by_label("Registration target").is_none());
+    fixture.frame(vec![pointer::moved(target.center())]);
+    assert!(!description_paints(&fixture, HOVER_MARK), "collapsed source leaves no stale help");
+    assert!(!description_paints(&fixture, HOVER_OFFSET), "neither does the old disabled source");
+}
+
+#[trial]
+fn print_hover_description_does_not_retain_a_hidden_source() {
+    let mut fixture = description_rig(true);
+    let extra = fixture.by_label("Extra setting").expect("visible conditional row");
+    fixture.frame(vec![pointer::moved(extra.center())]);
+    assert!(description_paints(&fixture, "Explain the currently visible extra setting."));
+    let show = fixture.by_label("Show extra").expect("visibility control");
+    fixture.click(&show).settle();
+    assert!(fixture.by_label("Extra setting").is_none());
+    fixture.frame(vec![pointer::moved(extra.center())]);
+    assert!(!description_paints(&fixture, "Explain the currently visible extra setting."));
+}
