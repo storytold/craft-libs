@@ -311,6 +311,19 @@ mod tests {
 
     const APP: AppInfo = AppInfo { id: "test", name: "Test", version: "1.0" };
 
+    #[test]
+    fn scripted_non_save_picks_return_the_path_from_a_save_answer() {
+        let files = ScriptedFiles::held();
+        let path = std::path::PathBuf::from("/docs/chosen");
+        for request in [PickRequest::open("import"), PickRequest::open_many("import"), PickRequest::folder("import")] {
+            let id = files.pick(request);
+            assert_eq!(files.answer_next(Picked::Saved { path: path.clone(), file_type: Some(0) }), Ok(()));
+            assert_eq!(files.take_answer(id), Some(Picked::Paths(vec![path.clone()])));
+        }
+        assert!(files.written().is_empty(), "non-save picks write nothing");
+        assert!(files.file(&path).is_none());
+    }
+
     /// A write to a path set with `failing_writes` returns the refused-write error and keeps what the path held; every
     /// other path writes: a refusal that wrote anyway, or that refused every path, would test a failed save on the
     /// wrong path.
@@ -353,20 +366,16 @@ mod tests {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let dir = std::env::temp_dir().join(format!("craft-host-exists-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
+            let scratch = craft_testkit::TempDir::new("craft-host-exists").unwrap();
+            let dir = scratch.path();
             let on_disk = dir.join("present.pdf");
             let absent = dir.join("absent.pdf");
-            let _ = std::fs::remove_file(&on_disk);
-            let _ = std::fs::remove_file(&absent);
             let disk = NoPickFiles::default();
             assert!(!disk.exists(&on_disk));
             assert!(!disk.exists(&absent));
             assert_eq!(disk.write(&on_disk, b"data", WriteIntent::SaveAs), Ok(false));
             assert!(disk.exists(&on_disk), "NoPickFiles reports a written file on disk");
             assert!(!disk.exists(&absent), "NoPickFiles reports a missing path as absent");
-            let _ = std::fs::remove_file(&on_disk);
-            let _ = std::fs::remove_dir(&dir);
         }
     }
 
