@@ -167,6 +167,10 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
 }
 
 impl<T: LayerTree> ItemSource<LayerRowKey<T::Id>> for LayerRows<'_, T> {
+    fn indexed_auto_rows(&self) -> bool {
+        self.model.positions.len() == self.model.rows.len()
+    }
+
     fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
         match &self.model.rows[at].key {
             LayerRowKey::Layer(id) if *column == EYE => self.tree.info(id).visible,

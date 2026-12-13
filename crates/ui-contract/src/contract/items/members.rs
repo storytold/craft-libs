@@ -158,6 +158,36 @@ pub(super) fn with_item_hashes<K: Clone + Eq + std::hash::Hash + Send + Sync + '
     })
 }
 
+/// Visits the assigned item hashes of an indexed source. Measurements belong to these keys,
+/// so rows that have never been shown require neither a hash nor a lookup in layout memory.
+pub(super) fn indexed_item_hashes<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(
+    ctx: &Context,
+    id: Id,
+    source: &dyn craft_behavior::ItemSource<K>,
+    mut visit: impl FnMut(usize, u64),
+) {
+    let stored = crate::runtime::memory::sub(id, "item_key_slots");
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    let pass_nr = crate::runtime::egui::pass::pass_nr(ctx, viewport);
+    crate::runtime::memory::with_shown::<KeySlots<K>, _>(ctx, id, stored, |slots| {
+        slots.count_pass((viewport, pass_nr));
+        let passes = slots.passes;
+        for (&hash, (key, seen)) in &mut slots.first {
+            if let Some(at) = source.index_of(key) {
+                *seen = passes;
+                visit(at, slotted(hash, 0));
+            }
+        }
+        for (&hash, keys) in &slots.shared {
+            for (slot, key) in keys.iter().enumerate() {
+                if let Some(at) = source.index_of(key) {
+                    visit(at, slotted(hash, slot));
+                }
+            }
+        }
+    });
+}
+
 /// [`item_hash`] without recording `key`: the place `key` would take among the keys of its hash, read from the
 /// collection's held keys without copying them. A key the collection did not ask for in its recent passes reads the
 /// place it would take if asked for next.
