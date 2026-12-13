@@ -103,9 +103,6 @@ pub const MAX_NAMED_DEPTH: usize = 16;
 /// Most steps one conversion has.
 pub const MAX_OPS: usize = 4096;
 
-/// How the report of a file the host did not load begins (see [`Xf::needs_refused_file`]).
-const NOT_LOADED: &str = "FileTransform (could not load ";
-
 // ---------------------------------------------------------------- YAML subset
 
 /// A parsed YAML node.
@@ -256,6 +253,7 @@ struct Balance {
     sq: bool,
     dq: bool,
     d: i32,
+    escaped_break: bool,
 }
 
 impl Balance {
@@ -283,6 +281,7 @@ impl Balance {
 
     fn feed(&mut self, s: &str) -> i32 {
         self.content(s);
+        self.escaped_break = self.dq && s.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
         self.d
     }
 }
@@ -421,8 +420,12 @@ fn block_marker(s: &str) -> bool {
     matches!(s, "|" | "|-" | "|+" | ">" | ">-" | ">+")
 }
 
+fn flow_value(s: &str) -> bool {
+    s.starts_with(['{', '[']) || (s.starts_with('!') && s.contains(['{', '[']))
+}
+
 // Read before stripping comments. An indented '#' or '%' is part of the text.
-fn block_text(lines: &mut std::iter::Peekable<std::str::Lines<'_>>, parent: usize, marker: &str) -> String {
+fn block_text(lines: &mut std::iter::Peekable<std::str::Lines<'_>>, parent: usize, marker: &str, ends_in_break: bool) -> String {
     let mut out = String::new();
     let mut base = None;
     let mut blanks = 0;
@@ -452,7 +455,8 @@ fn block_text(lines: &mut std::iter::Peekable<std::str::Lines<'_>>, parent: usiz
         out.push_str(line);
         previous_plain = plain;
     }
-    if !marker.ends_with('-') && !out.is_empty() {
+    // str::lines strips the terminator. At EOF only keep a break that was actually there.
+    if !marker.ends_with('-') && !out.is_empty() && (lines.peek().is_some() || ends_in_break || blanks > 0) {
         out.push('\n');
     }
     if marker.ends_with('+') {
@@ -493,11 +497,15 @@ impl Lines {
                     let c = line.trim_start();
                     let indent = line.len() - c.len();
                     v.push((indent, c.to_string()));
-                    if !continuation && c.ends_with(['|', '>', '-', '+']) {
+                    if !continuation && (balance.d > 0 || c.ends_with(['|', '>', '-', '+'])) {
                         let entry = c.strip_prefix("- ").map(str::trim_start).unwrap_or(c);
                         let (parent, marker) = split_key(entry).map_or((indent, entry), |(_, value)| (line.len() - entry.len(), value));
+                        // A bracket inside a plain scalar belongs to the scalar.
+                        if !flow_value(marker) {
+                            balance = Balance::default();
+                        }
                         if block_marker(marker) {
-                            v.push((parent + 1, block_text(&mut lines, parent, marker)));
+                            v.push((parent + 1, block_text(&mut lines, parent, marker, text.ends_with('\n'))));
                         }
                     }
                 }
@@ -534,7 +542,7 @@ impl Lines {
             };
             return Yaml::Tagged(tag, Box::new(inner));
         }
-        if rest.starts_with('{') || rest.starts_with('[') || (rest.starts_with('!') && (rest.contains('{') || rest.contains('['))) {
+        if flow_value(rest) {
             // Flow collections may continue on the next lines.
             let mut text = rest.to_string();
             let mut bal = Balance::default();
@@ -542,7 +550,11 @@ impl Lines {
             while open > 0
                 && let Some((_, next)) = self.v.get(*i)
             {
-                text.push(' ');
+                if bal.escaped_break {
+                    text.pop();
+                } else {
+                    text.push(' ');
+                }
                 text.push_str(next);
                 open = bal.feed(next);
                 *i += 1;
@@ -681,6 +693,12 @@ pub enum Xf<F: FileTransform = NoFiles> {
     /// A transform that names other parts of the config, replaced by their transforms when a
     /// conversion is built ([`Config::path`]).
     Named(Box<Named>),
+    /// The host declined this file. Keep the outcome distinct from an absent file
+    /// until look selection is complete, independent of how the message is worded.
+    RefusedFile {
+        src: String,
+        reason: String,
+    },
     /// An unsupported transform (by tag): identity.
     Unsupported(String),
 }
@@ -714,7 +732,10 @@ impl RangeXf {
     /// range that is not empty when there are both.
     fn has_valid_bounds(&self) -> bool {
         match (self.min_in.zip(self.min_out), self.max_in.zip(self.max_out)) {
-            (Some((a0, b0)), Some((a1, b1))) => a1 - a0 > 1e-12 && b1 >= b0,
+            (Some((a0, b0)), Some((a1, b1))) => {
+                let (input, output) = (a1 - a0, b1 - b0);
+                input.is_finite() && input > 1e-12 && output.is_finite() && output >= 0.0
+            }
             (Some((a, b)), None) => a == b && self.max_in.is_none() && self.max_out.is_none(),
             (None, Some((a, b))) => a == b && self.min_in.is_none() && self.min_out.is_none(),
             (None, None) => false,
@@ -840,8 +861,8 @@ fn m3<F: FileTransform>(m: [[f64; 3]; 3]) -> Xf<F> {
 }
 
 /// The sRGB curve as OCIO defines it: ExponentWithLinearTransform with gamma 2.4, offset 0.055.
-fn srgb_curve<F: FileTransform>() -> Xf<F> {
-    Xf::ExponentLinear { gamma: [2.4; 3], offset: [0.055; 3], mirror: false }
+fn srgb_curve<F: FileTransform>(mirror: bool) -> Xf<F> {
+    Xf::ExponentLinear { gamma: [2.4; 3], offset: [0.055; 3], mirror }
 }
 
 /// A BuiltinTransform by its documented `style` (case-insensitive), built from the published
@@ -862,8 +883,9 @@ pub fn builtin<F: FileTransform>(style: &str) -> Option<Xf<F>> {
         "UTILITY - ACES-AP1_TO_LINEAR-REC709_BFD" => Some(m3(matrix(&ACES_CG, &lin(REC709)))),
         "ACESCCT_TO_ACES2065-1" => Some(Xf::Group(vec![Xf::Curve(Tf::AcesCct), m3(matrix(&ACES_CG, &ACES2065_1))])),
         "ACESCC_TO_ACES2065-1" => Some(Xf::Group(vec![Xf::Curve(Tf::AcesCc), m3(matrix(&ACES_CG, &ACES2065_1))])),
-        "DISPLAY - CIE-XYZ-D65_TO_SRGB" => display(REC709, srgb_curve()),
-        "DISPLAY - CIE-XYZ-D65_TO_DISPLAYP3" => display(P3, srgb_curve()),
+        // The two OCIO display styles differ below black.
+        "DISPLAY - CIE-XYZ-D65_TO_SRGB" => display(REC709, srgb_curve(false)),
+        "DISPLAY - CIE-XYZ-D65_TO_DISPLAYP3" => display(P3, srgb_curve(true)),
         "DISPLAY - CIE-XYZ-D65_TO_REC.1886-REC.709" => display(REC709, gamma(2.4)),
         "DISPLAY - CIE-XYZ-D65_TO_REC.1886-REC.2020" => display(REC2020, gamma(2.4)),
         "DISPLAY - CIE-XYZ-D65_TO_G2.2-REC.709" => display(REC709, gamma(2.2)),
@@ -882,6 +904,12 @@ impl<F: FileTransform> Xf<F> {
             other => other,
         };
         let inverse = body.text("direction").eq_ignore_ascii_case("inverse");
+        // Only an omitted parameter gets the default.
+        let number = |key, default| match body.get(key) {
+            None => Some(default),
+            Some(y) => y.f().filter(|v| v.is_finite()),
+        };
+        let base = || number("base", 2.0).filter(|&v| v > 0.0 && v != 1.0);
         let xf = match tag {
             "MatrixTransform" => {
                 let numbers = |key: &str, sizes: [usize; 2]| -> Option<Vec<f64>> {
@@ -922,8 +950,7 @@ impl<F: FileTransform> Xf<F> {
                 let xf = match F::load_file(&src, dir, search) {
                     FileLoad::Loaded(xf) => Some(xf),
                     FileLoad::Missing => None,
-                    FileLoad::Refused(why) if why.is_empty() => return Xf::Unsupported(format!("{NOT_LOADED}`{src}`)")),
-                    FileLoad::Refused(why) => return Xf::Unsupported(format!("{NOT_LOADED}`{src}`: {why})")),
+                    FileLoad::Refused(reason) => return Xf::RefusedFile { src, reason },
                 };
                 Xf::File { src, xf, interp, ccc }
             }
@@ -937,7 +964,10 @@ impl<F: FileTransform> Xf<F> {
                 };
                 Xf::ExponentLinear { gamma, offset, mirror: body.text("style").eq_ignore_ascii_case("mirror") }
             }
-            "LogTransform" => Xf::Log { base: body.get("base").and_then(Yaml::f).unwrap_or(2.0) },
+            "LogTransform" => match base() {
+                Some(base) => Xf::Log { base },
+                None => return Xf::Unsupported("LogTransform (invalid base)".into()),
+            },
             "LogAffineTransform" => {
                 let param = |key, alias, d| checked_vec3_of(body.get(key).or_else(|| body.get(alias)), d);
                 let (Some(log_slope), Some(log_offset), Some(lin_slope), Some(lin_offset)) = (
@@ -948,7 +978,11 @@ impl<F: FileTransform> Xf<F> {
                 ) else {
                     return Xf::Unsupported("LogAffineTransform (invalid slope or offset)".into());
                 };
-                Xf::LogAffine { base: body.get("base").and_then(Yaml::f).unwrap_or(2.0), log_slope, log_offset, lin_slope, lin_offset }
+                let Some(base) = base() else { return Xf::Unsupported("LogAffineTransform (invalid base)".into()) };
+                if log_slope.contains(&0.0) || lin_slope.contains(&0.0) {
+                    return Xf::Unsupported("LogAffineTransform (zero slope)".into());
+                }
+                Xf::LogAffine { base, log_slope, log_offset, lin_slope, lin_offset }
             }
             "CDLTransform" => {
                 let clamp = match body.text("style").to_ascii_lowercase().as_str() {
@@ -962,7 +996,8 @@ impl<F: FileTransform> Xf<F> {
                 else {
                     return Xf::Unsupported("CDLTransform (invalid slope, offset or power)".into());
                 };
-                let cdl = Cdl { slope, offset, power, sat: body.get("sat").and_then(Yaml::f).unwrap_or(1.0) };
+                let Some(sat) = number("sat", 1.0) else { return Xf::Unsupported("CDLTransform (invalid saturation)".into()) };
+                let cdl = Cdl { slope, offset, power, sat };
                 if !v2 && body.text("style").is_empty() && cdl.power != [1.0; 3] {
                     // OCIO v1 only clips negatives entering a non-identity power.
                     // Keeping the stages separate also reverses them in the right order.
@@ -1107,7 +1142,7 @@ impl<F: FileTransform> Xf<F> {
                 }
                 v
             }
-            Xf::Named(_) | Xf::Unsupported(_) => c,
+            Xf::Named(_) | Xf::Unsupported(_) | Xf::RefusedFile { .. } => c,
         }
     }
 
@@ -1125,7 +1160,7 @@ impl<F: FileTransform> Xf<F> {
     /// from [`FileTransform::load`]).
     fn needs_refused_file(&self) -> bool {
         match self {
-            Xf::Unsupported(why) => why.starts_with(NOT_LOADED),
+            Xf::RefusedFile { .. } => true,
             Xf::Inverse(x) => x.needs_refused_file(),
             Xf::Group(v) => v.iter().any(Xf::needs_refused_file),
             _ => false,
@@ -1135,6 +1170,10 @@ impl<F: FileTransform> Xf<F> {
     fn unsupported(&self, out: &mut Vec<String>, inverse: bool) {
         match self {
             Xf::Unsupported(t) => out.push(t.clone()),
+            Xf::RefusedFile { src, reason } => {
+                let separator = if reason.is_empty() { "" } else { ": " };
+                out.push(format!("FileTransform (could not load `{src}`{separator}{reason})"));
+            }
             Xf::Inverse(x) => x.unsupported(out, !inverse),
             Xf::Group(v) => v.iter().for_each(|x| x.unsupported(out, inverse)),
             Xf::Matrix { m, .. } if inverse && mat3_inverse(m).is_none() => {
@@ -1464,7 +1503,7 @@ impl<'c, F: FileTransform> Build<'c, F> {
             Xf::Inverse(x) => return self.xf(x, !inverse, depth),
             Xf::Named(n) => {
                 self.named(n, inverse, depth);
-                if matches!(**n, Named::Look { .. }) {
+                if matches!(**n, Named::Look { .. } | Named::Space { .. }) {
                     return;
                 }
             }
@@ -1475,7 +1514,7 @@ impl<'c, F: FileTransform> Build<'c, F> {
             for s in steps.iter_mut() {
                 *s = match std::mem::replace(s, Xf::Group(vec![])) {
                     Xf::Inverse(x) => *x,
-                    x @ Xf::Unsupported(_) => x,
+                    x @ (Xf::Unsupported(_) | Xf::RefusedFile { .. }) => x,
                     x => Xf::Inverse(Box::new(x)),
                 };
             }
@@ -1504,6 +1543,8 @@ impl<'c, F: FileTransform> Build<'c, F> {
         match n {
             Named::Space { src, dst, data_bypass } => {
                 let (Some(a), Some(b)) = (self.space(src, "ColorSpaceTransform"), self.space(dst, "ColorSpaceTransform")) else { return };
+                // Choose the return transforms authored for these spaces before building the path.
+                let (a, b) = if inverse { (b, a) } else { (a, b) };
                 if *data_bypass {
                     self.path(a, b, depth);
                 } else {
@@ -1602,12 +1643,16 @@ impl<'c, F: FileTransform> Build<'c, F> {
         let mut selected = Vec::new();
         'alternatives: for sequence in spec.split('|') {
             selected.clear();
-            for token in sequence.split([',', ':']).map(str::trim).filter(|s| !s.is_empty()) {
+            // Even an empty alternative has one token and costs a resolution.
+            for token in sequence.split([',', ':']).map(str::trim) {
                 let Some(left) = self.budget.checked_sub(1) else {
                     self.full = true;
                     break 'alternatives;
                 };
                 self.budget = left;
+                if token.is_empty() {
+                    continue;
+                }
                 let Some(look) = self.cfg.look(token.trim_start_matches(['-', '+'])) else {
                     selected.clear();
                     continue 'alternatives;

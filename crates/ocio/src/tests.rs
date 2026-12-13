@@ -15,6 +15,8 @@ fn negative_srgb_uses_the_linear_toe_unless_mirror_is_requested() {
     let display = builtin::<NoFiles>("DISPLAY - CIE-XYZ-D65_to_sRGB").unwrap();
     let grey = rgb_white_xyz().map(|c| c * -0.214);
     assert!(close(display.apply(grey, false), [-2.7655; 3], 0.001));
+    let p3 = builtin::<NoFiles>("DISPLAY - CIE-XYZ-D65_to_DisplayP3").unwrap();
+    assert!(close(p3.apply(grey, false), [-0.5; 3], 0.001));
     let default = transform_path("!<ExponentWithLinearTransform> {gamma: 2.4, offset: 0.055}");
     let mirror = transform_path("!<ExponentWithLinearTransform> {gamma: 2.4, offset: 0.055, style: mirror}");
     assert!(close(default.apply([-0.214; 3], true), [-2.7655; 3], 0.001));
@@ -29,6 +31,71 @@ fn yaml_preserves_scalar_content_and_sequence_siblings() {
     assert!(matches!(y.get("c").unwrap().seq(), [Yaml::Null, Yaml::Str(x), Yaml::Str(y)] if x=="x" && y=="y"));
     let cfg = Config::<NoFiles>::parse("colorspaces: [{name: \"Camera\n  #1\"}, {name: Camera's Log}]", Path::new(".")).unwrap();
     assert_eq!(cfg.space_names(), ["Camera #1", "Camera's Log"]);
+}
+
+#[test]
+fn block_endings_are_only_kept_when_present() {
+    for marker in ["|", "|+", ">", ">+"] {
+        let text = format!("a: {marker}\n  text");
+        assert_eq!(parse_yaml(&text).text("a"), "text");
+        assert_eq!(parse_yaml(&(text + "\r\n")).text("a"), "text\n");
+    }
+}
+
+#[test]
+fn plain_brackets_do_not_start_a_flow() {
+    let y = parse_yaml("family: Camera [\nname: |-\n  Lin\n  Grade");
+    assert_eq!(y.text("name"), "Lin\nGrade");
+}
+
+#[test]
+fn escaped_and_folded_flow_breaks_differ() {
+    let cfg = Config::<NoFiles>::parse(
+        r#"colorspaces: [{name: "Camera\
+  #1"}, {name: "Camera
+  #2"}, {name: "Camera\\
+  #3"}]"#,
+        Path::new("."),
+    )
+    .unwrap();
+    assert_eq!(cfg.space_names(), ["Camera#1", "Camera #2", "Camera\\ #3"]);
+}
+
+#[test]
+fn invalid_log_and_cdl_parameters_are_reported() {
+    for xf in [
+        "!<LogTransform> {base: 1}",
+        "!<LogTransform> {base: -2}",
+        "!<LogAffineTransform> {base: 0}",
+        "!<LogAffineTransform> {base: inf}",
+        "!<LogAffineTransform> {base: typo}",
+        "!<LogAffineTransform> {log_side_slope: [1, 0, 1], direction: inverse}",
+        "!<LogAffineTransform> {linSideSlope: 0}",
+        "!<CDLTransform> {sat: NaN}",
+        "!<CDLTransform> {sat: oops}",
+    ] {
+        let path = transform_path(xf);
+        assert!(!path.unsupported_list().is_empty(), "{xf}");
+        assert_eq!(path.apply([0.5; 3], false), [0.5; 3]);
+    }
+    assert!(close(transform_path("!<LogTransform> {base: 0.5}").apply([0.5; 3], false), [1.; 3], 1e-12));
+}
+
+#[test]
+fn inverse_space_reference_chooses_the_authored_return_path() {
+    let cfg = Config::<NoFiles>::parse(
+        r#"
+colorspaces:
+  - {name: lin}
+  - {name: grade, to_reference: !<ExponentTransform> {value: 2}, from_reference: !<ExponentTransform> {value: 3}}
+  - {name: test, to_reference: !<ColorSpaceTransform> {src: grade, dst: lin, direction: inverse}}
+"#,
+        Path::new("."),
+    )
+    .unwrap();
+    let lin = cfg.space("lin").unwrap();
+    let expected = cfg.convert(lin, cfg.space("grade").unwrap(), [0.5; 3]);
+    assert_eq!(cfg.convert(cfg.space("test").unwrap(), lin, [0.5; 3]), expected);
 }
 
 #[test]
@@ -186,6 +253,15 @@ fn refused_and_legacy_look_files_do_not_fall_back() {
     let (report, colour) = graded(&shot_config::<Legacy>("half.cube"), "graded");
     assert!(report.is_empty(), "{report:?}");
     assert!(close(colour, [0.09; 3], 1e-6));
+}
+
+#[test]
+fn unsupported_tag_text_is_not_a_host_refusal() {
+    let mut cfg = shot_config::<Outcomes>("missing.cube");
+    let shot = cfg.looks.iter_mut().find(|look| look.name == "shot").unwrap();
+    let file = shot.transform.take().unwrap();
+    shot.transform = Some(Xf::Group(vec![file, Xf::Unsupported("FileTransform (could not load `label`)".into())]));
+    assert_eq!(graded(&cfg, "graded"), graded(&cfg, "neutral_only"));
 }
 
 #[test]
@@ -591,6 +667,8 @@ fn range_path(body: &str) -> Xf {
 #[test]
 fn invalid_range_bounds_are_reported() {
     for body in [
+        "min_in_value: -1e308, max_in_value: 1e308, min_out_value: 0, max_out_value: 1",
+        "min_in_value: 0, max_in_value: 1, min_out_value: -1e308, max_out_value: 1e308",
         "min_in_value: 1, max_in_value: 0, min_out_value: 0, max_out_value: 1",
         "min_in_value: 0, max_in_value: 1, min_out_value: 1, max_out_value: 0",
         "",
@@ -708,6 +786,12 @@ fn look_alternatives_spend_the_resolution_budget() {
     build.budget = 1;
     build.looks(cfg.space("lin").unwrap(), "absent|missing", 0);
     assert!(build.full);
+    for spec in ["||missing", ",,missing"] {
+        let mut build = Build::new(&cfg);
+        build.budget = 1;
+        build.looks(cfg.space("lin").unwrap(), spec, 0);
+        assert!(build.full, "{spec}");
+    }
 }
 
 #[test]
