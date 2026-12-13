@@ -56,6 +56,7 @@ fn is_fronted_adverb(lower: &str) -> bool {
 
 /// The same auxiliary twice around its subject pronoun (`har jeg har`, `skulle han skulle`).
 fn doubled_auxiliary(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
+    let soms = latest_som(text, ws);
     for (k, t) in ws.windows(3).enumerate() {
         let [(a0, b0), (a1, b1), (a2, b2)] = t else { continue };
         let (Some(w0), Some(g0), Some(w1), Some(g1), Some(w2)) =
@@ -106,7 +107,7 @@ fn doubled_auxiliary(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
         // `De som til tross for alt har den har fått beskjed`: a relative clause earlier in the
         // sentence, however long, may have its own verb here, with the comma that ends it missing.
         // Only a `som` in the same sentence counts (`Som før. I dag har jeg har vært der` is the slip).
-        if som_earlier_in_sentence(text, ws, k) {
+        if k.checked_sub(2).and_then(|p| soms.get(p)).zip(soms.get(k)).is_some_and(|((s0, som), (s1, _))| s0 == s1 && som.is_some()) {
             continue;
         }
         // `Ho skulle ho skulle koma`: the subject is doubled too, so both words go (`Ho skulle
@@ -122,19 +123,24 @@ fn doubled_auxiliary(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
     }
 }
 
-/// Is there a `som` two or more words before `ws[k]`, in the same sentence (no `.`, `!` or `?`
-/// between)?
-fn som_earlier_in_sentence(text: &str, ws: &[(usize, usize)], k: usize) -> bool {
-    for p in (0..k).rev() {
-        let (Some((s, e)), Some((next, _))) = (ws.get(p), ws.get(p + 1)) else { return false };
-        if text.get(*e..*next).is_none_or(|gap| gap.contains(['.', '!', '?'])) {
-            return false;
+/// For each word in `ws`, the number of its sentence (counting `.`, `!` and `?` between words) and
+/// the index of the latest `som` at or before it in that sentence, in one pass over the text.
+fn latest_som(text: &str, ws: &[(usize, usize)]) -> Vec<(usize, Option<usize>)> {
+    let mut found = Vec::with_capacity(ws.len());
+    let (mut sentence, mut som) = (0, None);
+    for (j, (s, e)) in ws.iter().enumerate() {
+        let ends_sentence =
+            j.checked_sub(1).and_then(|p| ws.get(p)).is_some_and(|(_, prev)| text.get(*prev..*s).is_none_or(|gap| gap.contains(['.', '!', '?'])));
+        if ends_sentence {
+            sentence += 1;
+            som = None;
         }
-        if p + 2 <= k && text.get(*s..*e).is_some_and(|w| w.eq_ignore_ascii_case("som")) {
-            return true;
+        if text.get(*s..*e).is_some_and(|w| w.eq_ignore_ascii_case("som")) {
+            som = Some(j);
         }
+        found.push((sentence, som));
     }
-    false
+    found
 }
 
 /// The word-order checks, in any order (the caller sorts).
