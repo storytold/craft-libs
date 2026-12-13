@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-audio: check a WAV file from its header alone
+
+- `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers
+  up to the first `data` chunk, and at most 40 bytes of each `fmt ` chunk. The `WavHeader` it returns gives the format
+  tag, the extensible sub-format GUID, channels, rate, container bits, the data offset, the declared data length and
+  the data the file actually holds, and whether the file is integer PCM: tag 1, or `WAVE_FORMAT_EXTENSIBLE` with the
+  whole PCM sub-format GUID (`wav_range::SUBTYPE_PCM`), not only its first two bytes.
+- Chunks are padded to even sizes. A `fmt ` chunk shorter than 16 bytes or running past the end of the file is a
+  truncation error, as are `data` before any `fmt `, a zero channel count, rate or sample size, and no `data` within
+  `wav_range::MAX_HEADER_CHUNKS` (4096) chunks. RF64 and RIFX are refused; `WavRange` still reads RF64.
+
 ### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
 
 - A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole

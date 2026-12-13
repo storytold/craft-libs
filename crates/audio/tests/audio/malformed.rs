@@ -205,6 +205,7 @@ proptest! {
         f.extend_from_slice(&body);
         let _ = probe(&f, None);
         let _ = decode(&f, None);
+        let _ = craft_audio::wav_range::probe_header(f.as_slice());
     }
 
 }

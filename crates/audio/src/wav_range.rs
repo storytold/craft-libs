@@ -1,6 +1,7 @@
 //! Range-backed PCM WAVE reader and canonical 16-bit writer.
 //!
 //! Reads chunk headers and only the requested sample range; it never loads a whole file.
+//! [`probe_header`] reads the header alone, for a caller that only checks a file.
 
 use crate::{AudioError, Result};
 use craft_media::ByteSource;
@@ -21,7 +22,7 @@ fn le16(b: &[u8], o: usize) -> u16 {
 fn le32(b: &[u8], o: usize) -> u32 {
     b.get(o..o.saturating_add(4)).and_then(|s| s.try_into().ok()).map_or(0, u32::from_le_bytes)
 }
-fn read_range(source: &impl ByteSource, off: u64, len: usize) -> Result<Vec<u8>> {
+fn read_range<S: ByteSource + ?Sized>(source: &S, off: u64, len: usize) -> Result<Vec<u8>> {
     let mut bytes = vec![0; len];
     source.read_at(off, &mut bytes)?;
     Ok(bytes)
@@ -150,6 +151,104 @@ impl<S: ByteSource> WavRange<S> {
     }
 }
 
+/// Most chunks [`probe_header`] walks before it gives up looking for `data`.
+pub const MAX_HEADER_CHUNKS: usize = 4096;
+/// `fmt ` bytes [`probe_header`] reads: the extensible layout ends with its sub-format at byte 40.
+const FMT_READ: u64 = 40;
+/// The integer PCM sub-format GUID of `WAVE_FORMAT_EXTENSIBLE` (KSDATAFORMAT_SUBTYPE_PCM), as stored.
+pub const SUBTYPE_PCM: [u8; 16] = [1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
+
+/// What a RIFF/WAVE header declares, from [`probe_header`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WavHeader {
+    /// `wFormatTag` as written: 1 integer PCM, 3 float, `0xFFFE` extensible, or any other tag.
+    pub format_tag: u16,
+    /// The extensible sub-format GUID, when the tag is `0xFFFE` and the chunk is long enough to hold it.
+    pub sub_format: Option<[u8; 16]>,
+    /// Channel count; never zero.
+    pub channels: u16,
+    /// Sample rate in Hz; never zero.
+    pub rate: u32,
+    /// Container bits per sample (`wBitsPerSample`); never zero.
+    pub bits: u16,
+    /// Integer PCM: tag 1, or extensible with the full [`SUBTYPE_PCM`] GUID. When `fmt ` repeats
+    /// before `data`, the fields above come from the last one and this holds only if every one was
+    /// integer PCM.
+    pub integer_pcm: bool,
+    /// Byte offset of the first sample.
+    pub data_offset: u64,
+    /// Data length the chunk header declares; in a truncated file it runs past the end.
+    pub data_len: u64,
+    /// Data bytes the source actually holds: `data_len` cut at the end of the source.
+    pub data_in_file: u64,
+}
+
+impl WavHeader {
+    /// Bytes per frame: channels times whole bytes per sample (12-bit samples take 2 bytes).
+    pub fn frame_bytes(&self) -> u64 {
+        u64::from(self.channels) * u64::from(self.bits.div_ceil(8))
+    }
+    /// Whole frames in the declared data length.
+    pub fn frames(&self) -> u64 {
+        self.data_len.checked_div(self.frame_bytes()).unwrap_or(0)
+    }
+}
+
+/// Read a RIFF/WAVE header without loading sample data: the 12-byte file header, chunk headers up
+/// to the first `data` chunk, and at most 40 bytes of each `fmt ` chunk.
+///
+/// Accepts any format tag and reports [`WavHeader::integer_pcm`]; the caller decides what it
+/// plays. RF64 and RIFX are refused (use [`WavRange`] for RF64). Chunks are padded to even sizes.
+/// A `fmt ` chunk shorter than 16 bytes or running past the end of the source is a truncation
+/// error; `data` before any `fmt `, a zero channel count, rate or sample size, and no `data` within
+/// [`MAX_HEADER_CHUNKS`] chunks are errors too. A `data` chunk running past the end is reported,
+/// not refused: compare [`WavHeader::data_in_file`] with [`WavHeader::data_len`].
+pub fn probe_header<S: ByteSource + ?Sized>(source: &S) -> Result<WavHeader> {
+    let len = source.len();
+    if len < 12 {
+        return Err(AudioError::Malformed("not a RIFF/WAVE file".into()));
+    }
+    let mut head = [0u8; 12];
+    source.read_at(0, &mut head)?;
+    if &head[..4] != b"RIFF" || &head[8..] != b"WAVE" {
+        return Err(AudioError::Unsupported("only RIFF/WAVE headers are probed".into()));
+    }
+    let mut pos: u64 = 12;
+    let mut fmt: Option<WavHeader> = None;
+    let mut integer_pcm = true;
+    for _ in 0..MAX_HEADER_CHUNKS {
+        let Some(body) = pos.checked_add(8).filter(|&b| b <= len) else { break };
+        let mut hdr = [0u8; 8];
+        source.read_at(pos, &mut hdr)?;
+        let size = u64::from(le32(&hdr, 4));
+        match &hdr[0..4] {
+            b"fmt " => {
+                if size < 16 || size > len - body {
+                    return Err(AudioError::Malformed("truncated WAV fmt chunk".into()));
+                }
+                let b = read_range(source, body, size.min(FMT_READ) as usize)?;
+                let tag = le16(&b, 0);
+                let sub_format = b.get(24..40).and_then(|s| <[u8; 16]>::try_from(s).ok()).filter(|_| tag == 0xFFFE);
+                integer_pcm &= tag == 1 || sub_format == Some(SUBTYPE_PCM);
+                let (channels, rate, bits) = (le16(&b, 2), le32(&b, 4), le16(&b, 14));
+                fmt =
+                    Some(WavHeader { format_tag: tag, sub_format, channels, rate, bits, integer_pcm, data_offset: 0, data_len: 0, data_in_file: 0 });
+            }
+            b"data" => {
+                let f = fmt.ok_or_else(|| AudioError::Malformed("WAV data before fmt chunk".into()))?;
+                if f.channels == 0 || f.rate == 0 || f.bits == 0 {
+                    return Err(AudioError::Malformed("invalid WAV format".into()));
+                }
+                return Ok(WavHeader { integer_pcm, data_offset: body, data_len: size, data_in_file: size.min(len - body), ..f });
+            }
+            _ => {}
+        }
+        pos = body.saturating_add(size).saturating_add(size & 1);
+    }
+    Err(AudioError::Malformed("WAV data chunk not found".into()))
+}
+
 fn ixml_time_reference(x: &[u8]) -> Option<u64> {
     let text = String::from_utf8_lossy(x);
     let field = |tag: &str| -> Option<u64> {
@@ -219,5 +318,176 @@ mod tests {
         }
         bytes.extend_from_slice(&base[36..]);
         assert_eq!(WavRange::open(bytes.as_slice(), 64, 384_000).unwrap().time_reference, Some((1 << 32) + 5));
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Records every read, to show the probe stays out of the sample data.
+    struct Reads<'a>(&'a [u8], Mutex<Vec<(u64, usize)>>);
+    impl ByteSource for Reads<'_> {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((offset, buf.len()));
+            self.0.read_at(offset, buf)
+        }
+    }
+
+    fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut v = id.to_vec();
+        v.extend((body.len() as u32).to_le_bytes());
+        v.extend(body);
+        if body.len() & 1 == 1 {
+            v.push(0);
+        }
+        v
+    }
+    fn fmt(tag: u16, channels: u16, bits: u16, extra: &[u8]) -> Vec<u8> {
+        let mut f = tag.to_le_bytes().to_vec();
+        f.extend(channels.to_le_bytes());
+        f.extend(48_000u32.to_le_bytes());
+        f.extend((48_000 * u32::from(channels) * u32::from(bits / 8)).to_le_bytes());
+        f.extend((channels * bits / 8).to_le_bytes());
+        f.extend(bits.to_le_bytes());
+        f.extend(extra);
+        chunk(b"fmt ", &f)
+    }
+    /// Extensible tail: cbSize 22, valid bits, channel mask, then the sub-format GUID.
+    fn extensible(bits: u16, guid: [u8; 16]) -> Vec<u8> {
+        let mut e = 22u16.to_le_bytes().to_vec();
+        e.extend(bits.to_le_bytes());
+        e.extend(3u32.to_le_bytes());
+        e.extend(guid);
+        e
+    }
+    fn riff(chunks: &[Vec<u8>]) -> Vec<u8> {
+        let mut v = b"RIFF\0\0\0\0WAVE".to_vec();
+        chunks.iter().for_each(|c| v.extend(c));
+        v
+    }
+    /// A `data` chunk header declaring `len` bytes, followed by `present` of them.
+    fn data(len: u32, present: usize) -> Vec<u8> {
+        let mut v = b"data".to_vec();
+        v.extend(len.to_le_bytes());
+        v.extend(vec![0x55; present]);
+        v
+    }
+
+    // Ported from SoundCraft's `wav_info` test, plus the data placement it did not report.
+    #[test]
+    fn headers_are_read_without_sample_data() {
+        let bytes = riff(&[chunk(b"JUNK", &[0; 3]), fmt(1, 2, 24, &[]), data(6 * 1000, 600)]);
+        let src = Reads(&bytes, Mutex::default());
+        let h = probe_header(&src).unwrap();
+        assert_eq!((h.channels, h.rate, h.bits, h.frames()), (2, 48_000, 24, 1000));
+        assert!(h.integer_pcm);
+        assert_eq!(h.data_offset, (bytes.len() - 600) as u64);
+        let reads = src.1.lock().unwrap();
+        assert!(reads.iter().all(|&(off, n)| off + n as u64 <= h.data_offset), "{reads:?}");
+        assert!(probe_header(b"RIFX\0\0\0\0WAVE".as_slice()).is_err());
+    }
+
+    #[test]
+    fn float_is_reported_and_integer_is_eligible() {
+        let float = probe_header(riff(&[fmt(3, 1, 32, &[]), data(400, 0)]).as_slice()).unwrap();
+        let int = probe_header(riff(&[fmt(1, 1, 32, &[]), data(400, 0)]).as_slice()).unwrap();
+        assert!(!float.integer_pcm && int.integer_pcm);
+        assert_eq!(float.frames(), int.frames());
+    }
+
+    #[test]
+    fn extensible_needs_the_whole_pcm_guid() {
+        let probe = |guid: [u8; 16]| probe_header(riff(&[fmt(0xFFFE, 2, 16, &extensible(16, guid)), data(4, 4)]).as_slice()).unwrap();
+        assert!(probe(SUBTYPE_PCM).integer_pcm);
+        let mut float = SUBTYPE_PCM;
+        float[0] = 3;
+        assert!(!probe(float).integer_pcm);
+        // the first two bytes still say PCM; a damaged tail of the GUID is not PCM
+        let mut tail = SUBTYPE_PCM;
+        tail[15] ^= 1;
+        let damaged = probe(tail);
+        assert!(!damaged.integer_pcm);
+        assert_eq!(damaged.sub_format, Some(tail));
+        // an extensible chunk too short to hold the GUID is not PCM either
+        let short = probe_header(riff(&[fmt(0xFFFE, 2, 16, &[0, 0]), data(4, 4)]).as_slice()).unwrap();
+        assert!(!short.integer_pcm && short.sub_format.is_none());
+    }
+
+    #[test]
+    fn odd_chunks_are_padded() {
+        let padded = riff(&[chunk(b"LIST", &[7; 5]), fmt(1, 1, 16, &[]), data(2, 2)]);
+        assert_eq!(probe_header(padded.as_slice()).unwrap().channels, 1);
+        // the same file without the pad byte misaligns every later chunk header
+        let pad = 12 + 8 + 5;
+        assert_eq!(padded[pad], 0);
+        let unpadded = [&padded[..pad], &padded[pad + 1..]].concat();
+        assert!(probe_header(unpadded.as_slice()).is_err());
+    }
+
+    #[test]
+    fn truncated_headers_are_errors() {
+        let bytes = riff(&[chunk(b"JUNK", &[0; 3]), fmt(0xFFFE, 2, 24, &extensible(24, SUBTYPE_PCM)), data(600, 0)]);
+        assert!(probe_header(bytes.as_slice()).is_ok());
+        for n in 0..bytes.len() {
+            assert!(probe_header(&bytes[..n]).is_err(), "prefix of {n} bytes");
+        }
+        let fmt_body = 12 + 12 + 8;
+        let cut = probe_header(&bytes[..fmt_body + 10]);
+        assert!(matches!(&cut, Err(AudioError::Malformed(m)) if m.contains("truncated")), "{cut:?}");
+        let short = riff(&[chunk(b"fmt ", &[1, 0, 1, 0, 0x80, 0xbb, 0, 0, 0, 0, 0, 0, 0, 0]), data(2, 2)]);
+        assert!(matches!(probe_header(short.as_slice()), Err(AudioError::Malformed(m)) if m.contains("truncated")));
+    }
+
+    #[test]
+    fn truncated_data_is_reported_not_refused() {
+        let h = probe_header(riff(&[fmt(1, 2, 16, &[]), data(4000, 40)]).as_slice()).unwrap();
+        assert!(h.data_in_file < h.data_len);
+        assert_eq!(h.frames(), 1000);
+    }
+
+    #[test]
+    fn oversized_fmt_reads_stay_bounded() {
+        // a fmt chunk claiming far more than the file holds is a truncation error, not an allocation
+        let mut huge = riff(&[fmt(1, 1, 16, &[]), data(2, 2)]);
+        huge[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        let src = Reads(&huge, Mutex::default());
+        assert!(matches!(probe_header(&src), Err(AudioError::Malformed(m)) if m.contains("truncated")));
+        // a long fmt chunk that is present is read only as far as the extensible layout
+        let long = riff(&[fmt(0xFFFE, 1, 16, &[extensible(16, SUBTYPE_PCM), vec![9; 200]].concat()), data(2, 2)]);
+        let src = Reads(&long, Mutex::default());
+        assert!(probe_header(&src).unwrap().integer_pcm);
+        assert!(src.1.lock().unwrap().iter().all(|&(_, n)| n as u64 <= FMT_READ));
+    }
+
+    #[test]
+    fn data_past_the_chunk_limit_is_not_found() {
+        let file = |junk: usize| {
+            let mut c = vec![fmt(1, 1, 16, &[])];
+            c.extend(std::iter::repeat_n(chunk(b"JUNK", &[]), junk));
+            c.push(data(2, 2));
+            riff(&c)
+        };
+        assert!(probe_header(file(MAX_HEADER_CHUNKS - 2).as_slice()).is_ok());
+        let far = probe_header(file(MAX_HEADER_CHUNKS).as_slice());
+        assert!(matches!(&far, Err(AudioError::Malformed(m)) if m.contains("not found")), "{far:?}");
+    }
+
+    #[test]
+    fn a_later_fmt_does_not_clear_an_earlier_refusal() {
+        let mixed = probe_header(riff(&[fmt(3, 1, 32, &[]), fmt(1, 1, 16, &[]), data(2, 2)]).as_slice()).unwrap();
+        assert_eq!(mixed.bits, 16);
+        assert!(!mixed.integer_pcm);
+    }
+
+    #[test]
+    fn data_needs_a_usable_fmt_first() {
+        assert!(probe_header(riff(&[data(2, 2), fmt(1, 1, 16, &[])]).as_slice()).is_err());
+        assert!(probe_header(riff(&[fmt(1, 0, 16, &[]), data(2, 2)]).as_slice()).is_err());
+        assert!(probe_header(riff(&[fmt(1, 1, 16, &[])]).as_slice()).is_err());
     }
 }
