@@ -142,6 +142,11 @@ const POWERSHELL: &str = r"WindowsPowerShell\v1.0\powershell.exe";
 #[cfg(windows)]
 const ICACLS: &str = "icacls.exe";
 
+#[cfg(all(test, windows))]
+thread_local! {
+    static TOOL_STARTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// A tool Windows ships, started by its full path. Started by bare name, a `whoami.exe`,
 /// `powershell.exe` or `icacls.exe` found first (next to the app, or earlier on the search path)
 /// would answer instead, and `whoami`'s answer is what every check here trusts.
@@ -152,6 +157,8 @@ const ICACLS: &str = "icacls.exe";
 #[cfg(windows)]
 fn system_tool(relative: &str) -> std::process::Command {
     use std::os::windows::process::CommandExt as _;
+    #[cfg(test)]
+    TOOL_STARTS.set(TOOL_STARTS.get() + 1);
     /// `CREATE_NO_WINDOW`, from the Windows process creation flags.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let root = std::env::var_os("SystemRoot").map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), std::path::PathBuf::from);
@@ -645,6 +652,19 @@ mod tests {
     #[cfg(windows)]
     fn user() -> String {
         current_user_sid().unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn creating_a_private_file_checks_its_acl_with_one_tool_start() {
+        let dir = crate::temp::TempDir::new("craft-owner-only-start").unwrap();
+        let path = dir.path().join("connection.json");
+        let me = user();
+        let before = TOOL_STARTS.get();
+        create_private_file(&path, &me, b"connection data").unwrap();
+        assert_eq!(TOOL_STARTS.get() - before, 1, "the creator also checks its resulting ACL");
+        assert_eq!(std::fs::read(&path).unwrap(), b"connection data");
+        assert_eq!(foreign_access(&sddl_of(&path).unwrap(), &me), None);
     }
 
     #[test]
