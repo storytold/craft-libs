@@ -316,11 +316,7 @@ fn replay_kept_run(
 /// A normal Grid width may come from a wider wrapped layout. A skipped child contributes only a
 /// measure from the same minimum-width flow to a Grid width probe.
 fn grid_probe_size(ctx: &egui::Context, env: &Env, (id, key): (egui::Id, Key), size: Vec2, flow: impl FnOnce() -> Flow) -> Vec2 {
-    if env.least && env.grid.is_some() {
-        Vec2::new(lazy::measured_width(ctx, id, key, flow()).unwrap_or(0.0), size.y)
-    } else {
-        size
-    }
+    if env.least && env.grid.is_some() { Vec2::new(lazy::measured_width(ctx, id, key, flow()).unwrap_or(0.0), size.y) } else { size }
 }
 
 /// The extent a child out of view takes: `size`, or, in a real run on a wrapping row's line of `line_height`, the
