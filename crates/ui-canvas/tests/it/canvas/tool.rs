@@ -3220,6 +3220,23 @@ fn a_secondary_click_during_a_drag_asks_for_the_menu_and_the_drag_goes_on() {
     assert_eq!(rig.contexts.borrow().len(), 1, "and asks no more");
 }
 
+/// The menu a right-click during a drag asks for carries the modifiers of its own press, as one outside a drag does.
+#[trial]
+fn a_secondary_click_during_a_drag_carries_the_modifiers_of_its_press() {
+    let log = Log::default();
+    let mut rig = Rig::new(Probe::new("main", &log), &log, None);
+    let at = rig.centre();
+    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]);
+    rig.fixture.hold(Modifiers::SHIFT).frame_held(vec![pointer::secondary(at + BY, true)]);
+    rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::secondary(at + BY, false)]);
+    let mods: Vec<Mods> = rig.contexts.borrow().iter().map(|request| request.mods).collect();
+    assert_eq!(mods, [Mods::SHIFT], "Shift was held at the press and not at the release");
+    rig.fixture.frame_held(vec![pointer::secondary(at + BY, true)]);
+    rig.fixture.hold(Modifiers::SHIFT).frame_held(vec![pointer::secondary(at + BY, false)]);
+    let last = rig.contexts.borrow().last().map(|request| request.mods);
+    assert_eq!(last, Some(Mods::NONE), "the next right-click has its own press");
+}
+
 #[trial]
 fn a_secondary_click_the_tool_did_not_take_asks_for_the_menu() {
     let log = Log::default();

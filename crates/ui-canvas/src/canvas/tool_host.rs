@@ -426,6 +426,8 @@ struct HostState {
     time: Option<f64>,
     /// The open secondary press the tool refused or the momentary Hand took: its release asks for the canvas menu.
     secondary: Option<SecondaryPress>,
+    /// The modifiers of the latest secondary press: the menu a right-click during a gesture asks for carries them.
+    secondary_mods: Option<Mods>,
     /// The tip the tool's last hover asked for: the tool answers again only when the pointer moves, so it stands
     /// while the pointer rests, until a press, a gesture or the pointer leaving drops it.
     tip: Option<Tooltip>,
@@ -1731,9 +1733,13 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// The canvas background's press phase of this pass. A pass carries one phase, so a press that moved or
     /// released in the pass it began in starts here.
     fn phase(&mut self, press: &PressState, frame: &PointerFrame) {
+        if frame.press.is_some_and(|press| press.button == PointerButton::Secondary) {
+            self.state.secondary_mods = frame.press_mods;
+        }
         // A right-click during the gesture asks for the menu where it came up; the gesture goes on.
         if let Some(at) = press.context {
-            self.response.context = Some(ContextRequest { at, mods: press.mods, momentary: self.momentary, source: ContextSource::Pointer });
+            let mods = self.state.secondary_mods.unwrap_or(frame.mods);
+            self.response.context = Some(ContextRequest { at, mods, momentary: self.momentary, source: ContextSource::Pointer });
         }
         if press.phase.is_press() {
             self.state.rehover = true;
