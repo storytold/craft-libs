@@ -210,6 +210,23 @@ fn an_auth_line_that_completes_after_the_deadline_is_refused() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// An expired auth prefix closes on the partial-line limit, even when authentication has time left.
+#[test]
+fn an_auth_prefix_expires_before_the_auth_deadline() {
+    let limits = Limits { partial_line: Duration::from_millis(100), auth_deadline: Duration::from_secs(30), ..Limits::default() };
+    let (server, socket, token, dir) = boot_with("authprefix", limits);
+    let mut s = UnixStream::connect(&socket).unwrap();
+    let line = auth_line(&token);
+    s.write_all(&line.as_bytes()[..20]).unwrap();
+    // The longer auth deadline would outlast this read timeout without the partial-line guard.
+    let (text, closed) = read_until_closed(&mut s, 3);
+    assert!(text.contains("authentication required"), "{text:?}");
+    assert!(!text.contains("\"authenticated\""), "{text:?}");
+    assert!(closed, "the expired auth prefix stayed open: {text:?}");
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// a peer that starts a line and stalls is cut at the partial-line deadline.
 #[test]
 fn a_stalled_partial_line_is_closed() {
@@ -289,6 +306,23 @@ fn an_auth_line_split_across_the_read_poll_is_kept() {
     s.write_all(&line.as_bytes()[20..]).unwrap();
     let mut reader = BufReader::new(s);
     assert!(next_line(&mut reader).contains("authenticated"));
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Retrying a timely partial auth line must still validate its token.
+#[test]
+fn a_split_auth_line_with_the_wrong_token_is_refused() {
+    let (server, socket, _token, dir) = boot("authsplitwrong");
+    let mut s = UnixStream::connect(&socket).unwrap();
+    let line = auth_line("wrong-token");
+    s.write_all(&line.as_bytes()[..20]).unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    s.write_all(&line.as_bytes()[20..]).unwrap();
+    let (text, closed) = read_until_closed(&mut s, 3);
+    assert!(text.contains("authentication required"), "{text:?}");
+    assert!(!text.contains("\"authenticated\""), "{text:?}");
+    assert!(closed, "the invalid auth line stayed open: {text:?}");
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
 }

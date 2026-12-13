@@ -4,10 +4,10 @@
 use craft_behavior::Sense;
 use craft_theme::TypeRole;
 use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role};
-use craft_ui::primitives::TextRun;
+use craft_ui::primitives::{TextRun, Wrap};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Corners, DataColor, Metrics, StyleColor, StyleCx, SurfaceKind};
-use egui::{Color32, Pos2, Rect, Vec2};
+use craft_ui::style::{ComponentStyle, Corners, Metrics, StyleColor, StyleCx, SurfaceKind};
+use egui::{Pos2, Rect, Vec2};
 
 use crate::panel::faces::{self, Sample};
 use crate::panel::specimen::SampleFace;
@@ -38,8 +38,8 @@ pub(crate) struct FontPreviewBannerStyle {
 }
 
 /// The preview at the top of the font list: a well (`SurfaceKind::Sunken`) as wide as the list, the family's name in
-/// the caption role and under it `text` in the family's face, one line cut at the end. Until the face is ready the band
-/// stays empty. The label names it for a screen reader.
+/// the caption role and under it `text` in the family's face, each one line cut at the end. Until the face is ready the
+/// band stays empty. The label names it for a screen reader.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
 pub(crate) struct FontPreviewBanner<'a> {
@@ -85,19 +85,11 @@ impl Component for FontPreviewBanner<'_> {
         Sense::empty()
     }
 
-    /// As wide as the name or the sample, whichever is wider, in the room less the padding (it fills the width the flow
-    /// offers beyond that); as high as the padding, the name line, the gap and the sample band.
+    /// It asks for its padding alone across and fills the width the flow offers, so the menu around it keeps its width
+    /// whichever family's name and sample it shows; as high as the padding, the name line, the gap and the sample band.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
-        let inner = cx.room.map(|room| (room - 2.0 * style.pad).max(0.0));
-        let sample = self.face.ready(cx).map_or(0.0, |font| {
-            let ink = DataColor::new(Color32::PLACEHOLDER);
-            let sample = Sample::new(self.text, &font, style.band * SAMPLE_EM, ink);
-            faces::sample_line(|doc| cx.layout_doc(doc), sample, style.band, inner).layout.size().x
-        });
-        let name = TextRun::new(self.name).role(TypeRole::Caption);
-        let name = inner.map_or_else(|| cx.layout(&name), |width| cx.layout_at(&name, width)).size().x;
-        Vec2::new(2.0 * style.pad + sample.max(name), 2.0 * style.pad + style.name_line + style.gap + style.band)
+        Vec2::new(2.0 * style.pad, 2.0 * style.pad + style.name_line + style.gap + style.band)
     }
 
     fn fills(&self) -> Option<craft_behavior::Axis> {
@@ -109,7 +101,7 @@ impl Component for FontPreviewBanner<'_> {
         ui.draw().surface(cx.rect, SurfaceKind::Sunken, Corners::All);
         let inner = cx.rect.shrink(style.pad);
         let name = Rect::from_min_size(inner.min, Vec2::new(inner.width(), style.name_line));
-        ui.draw().text(name, &TextRun::new(self.name).role(TypeRole::Caption).color(style.name));
+        ui.draw().text(name, &TextRun::new(self.name).role(TypeRole::Caption).wrap(Wrap::Elide).color(style.name));
         let band = Rect::from_min_max(Pos2::new(inner.left(), name.bottom() + style.gap), inner.max);
         let points = style.band * SAMPLE_EM;
         let painter = ui.content_painter(cx);

@@ -4,7 +4,7 @@
 //! its `update`, and paints the lane in its `paint`. The row's value is the [`ClipEdit`] the lane's drags edit, so a
 //! drag is the row's one gesture.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use std::sync::Arc;
@@ -35,7 +35,7 @@ use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind
 use crate::markers::MarkerColor;
 use crate::model::{ClipId, ClipInfo, EditPointInfo, TrackId, ValueLineInfo};
 use crate::time::{Tick, TimeRange};
-use crate::timecode::format_time;
+use crate::timecode::append_time;
 
 /// The locked hatch's line spacing, as a share of the control height.
 const HATCH_STEP_SHARE: f32 = 0.25;
@@ -497,6 +497,8 @@ pub struct ClipLaneEvents {
     pub context: Option<(ContextTarget, Rect, Option<Pos2>)>,
     /// An edge click picked this edit point; `true` when Shift adds it to the selection.
     pub edit_point: Option<(EditPointInfo, bool)>,
+    /// The edit point whose edge was double-clicked.
+    pub open_edit_point: Option<EditPointInfo>,
     /// A click on the lane's backdrop picked the gap at this time.
     pub gap: Option<Tick>,
     /// A Track Select press at this time; `true` for the backward tool.
@@ -724,8 +726,9 @@ pub enum ClipFill {
 ///   `Pressed`, #259).
 /// - A click picks a clip: a click replaces, Shift toggles, Cmd/Ctrl toggles without linked partners (Premiere's),
 ///   reported as a [`SelectionChange`]; a double-click and a secondary click are reported. A click on an edge picks
-///   that edit point (Shift adds). A click on empty space picks the gap there and clears the selection (Shift or
-///   Cmd/Ctrl keeps it); a drag from it sweeps a marquee (Alt leaves the linked partners out).
+///   that edit point (Shift adds), and a double-click opens it. A click on empty space picks the gap there and clears
+///   the selection, the edit points' too (Shift or Cmd/Ctrl keeps it); a drag from it sweeps a marquee (Alt leaves the
+///   linked partners out).
 /// - Track Select reports the press time and moves what the host picked; Hand and a middle drag pan; Zoom reports a
 ///   click's time (Alt: out); Pen adds keys on the value lines.
 /// - A locked track draws stripes over its clips (over its whole lane under [`TimelineLook::Video`]) and its clips take
@@ -814,6 +817,57 @@ pub struct ClipLane<'a> {
     events: ClipLaneEvents,
     /// The lane on its own's gesture event of the pass.
     edit: Option<EditEvent<ClipEdit>>,
+}
+
+/// Which clips can touch each side of a cut. A sole owner is excluded from
+/// its own hit test. Multiple distinct owners always include another clip.
+struct CutOwners(HashMap<(ClipEdge, Tick), Option<ClipId>>);
+
+impl CutOwners {
+    fn new(clips: &[ClipInfo<'_>]) -> Self {
+        let mut cuts = HashMap::with_capacity(clips.len() * 2);
+        for clip in clips {
+            for edge in [(ClipEdge::In, clip.range.start), (ClipEdge::Out, clip.range.end())] {
+                let owner = cuts.entry(edge).or_insert(Some(clip.id));
+                if *owner != Some(clip.id) {
+                    *owner = None;
+                }
+            }
+        }
+        Self(cuts)
+    }
+
+    fn touches(&self, clip: &ClipInfo<'_>, edge: ClipEdge) -> bool {
+        let opposite = match edge {
+            ClipEdge::In => (ClipEdge::Out, clip.range.start),
+            ClipEdge::Out => (ClipEdge::In, clip.range.end()),
+        };
+        self.0.get(&opposite).is_some_and(|owner| *owner != Some(clip.id))
+    }
+}
+
+#[cfg(test)]
+#[craft_ui::testing::trial]
+fn cut_owners_match_the_other_clip_rule_without_reordering_the_lane() {
+    // Moved clips can paint out of time order. Repeated ids must not count
+    // as neighbours, and more than one clip can occupy an endpoint.
+    let clips: Vec<_> = [(1, 5, 10), (4, 17, 17), (1, 10, 15), (3, 0, 5), (2, 1, 5), (5, 14, 16), (4, 17, 19)]
+        .into_iter()
+        .map(|(id, start, end)| ClipInfo { id: ClipId(id), range: TimeRange::from_bounds(Tick(start), Tick(end)), ..Default::default() })
+        .collect();
+    let cuts = CutOwners::new(&clips);
+    for clip in &clips {
+        for edge in [ClipEdge::In, ClipEdge::Out] {
+            let expected = clips.iter().any(|other| {
+                other.id != clip.id
+                    && match edge {
+                        ClipEdge::In => other.range.end() == clip.range.start,
+                        ClipEdge::Out => other.range.start == clip.range.end(),
+                    }
+            });
+            assert_eq!(cuts.touches(clip, edge), expected, "{:?} {edge:?}", clip.id);
+        }
+    }
 }
 
 impl<'a> ClipLane<'a> {
@@ -941,6 +995,7 @@ impl<'a> ClipLane<'a> {
             }
         }
         let trims = self.tool.trims(&look.zones);
+        let cuts = (trims && !self.locked && !self.edges_inside).then(|| CutOwners::new(&self.clips));
         for clip in &self.clips {
             let Some(body) = geometry.body(clip) else { continue };
             let part = cx.part(CLIP.at(clip.id.0), body).sense(sense).priority(CLIP_PRIORITY).nudges().inactive(!clip.enabled);
@@ -964,14 +1019,7 @@ impl<'a> ClipLane<'a> {
                 }
                 // Where another clip touches the cut, each edge claims only its own clip's side of it, so the pointer's
                 // winner matches `edge_at` (inside beats outside).
-                let touched = self.edges_inside
-                    || self.clips.iter().any(|other| {
-                        other.id != clip.id
-                            && match edge {
-                                ClipEdge::In => other.range.end() == clip.range.start,
-                                ClipEdge::Out => other.range.start == clip.range.end(),
-                            }
-                    });
+                let touched = self.edges_inside || cuts.as_ref().is_some_and(|cuts| cuts.touches(clip, edge));
                 let (before, after) = match (edge, touched) {
                     (ClipEdge::In, true) => (0.0, zone),
                     (ClipEdge::Out, true) => (zone, 0.0),
@@ -1019,7 +1067,11 @@ impl<'a> ClipLane<'a> {
                 node.full_key(format!("{key}.{}.{}", self.clip_word, clip.id.0));
             }
             node.name = Name::Text(clip.name.to_owned());
-            node.value(format!("{} {}", format_time(clip.range.start, &axis.format), format_time(clip.range.duration, &axis.format)));
+            let mut value = String::with_capacity(25);
+            append_time(&mut value, clip.range.start, &axis.format);
+            value.push(' ');
+            append_time(&mut value, clip.range.duration, &axis.format);
+            node.value(value);
         }
         // A copy's ghost has no parts: its node takes its bounds from the drawn body.
         for (clip, body) in self.copies.iter().filter_map(|clip| Some((clip, geometry.body(clip)?))) {
@@ -1079,7 +1131,10 @@ impl<'a> ClipLane<'a> {
                     pressing = Some((Some(clip), result.press));
                 }
                 if result.press.double_pressed() {
-                    events.open = Some(clip);
+                    // A double click on an edge opens its edit point, unless the press grabs the clip there.
+                    let picks = key != CLIP && self.tool.picks() && !result.press.mods.shift;
+                    events.open_edit_point = if picks { geometry.edit_point(&result.press) } else { None };
+                    events.open = events.open_edit_point.is_none().then_some(clip);
                 }
             }
         }
@@ -1333,7 +1388,7 @@ impl<'a> ClipLane<'a> {
             {
                 events.gap = Some(geometry.axis.tick_at(pos.x, geometry.lane.left()));
             }
-            if !press.mods.shift && !press.mods.cmd && !self.selection.is_empty() {
+            if !press.mods.shift && !press.mods.cmd && !(self.selection.is_empty() && self.edit_points.is_empty()) {
                 events.select = Some(SelectionChange::Clear);
             }
             return;
@@ -1346,11 +1401,7 @@ impl<'a> ClipLane<'a> {
             .filter_map(|part| cx.part_if_declared(part).map(|result| result.press))
             .find(primary_click);
         if let Some(press) = edge_click.filter(|_| picks) {
-            if let Some(start) = press.phase.start()
-                && let Grab::Edge { clip, edge, kind, .. } = geometry.grab(start.origin.x, press.mods)
-            {
-                events.edit_point = Some((EditPointInfo::new(clip, edge, kind), press.mods.shift));
-            }
+            events.edit_point = geometry.edit_point(&press).map(|point| (point, press.mods.shift));
             return;
         }
         for clip in &self.clips {
@@ -1381,10 +1432,8 @@ impl<'a> ClipLane<'a> {
         if events.context.is_some() {
             return;
         }
-        let mut parts: Vec<(Option<&ClipInfo<'_>>, PartRef)> = vec![(None, BACKDROP.into())];
-        for clip in &self.clips {
-            parts.extend([CLIP, CLIP_START, CLIP_END].map(|key| (Some(clip), key.at(clip.id.0))));
-        }
+        let parts = std::iter::once((None, PartRef::from(BACKDROP)))
+            .chain(self.clips.iter().flat_map(|clip| [CLIP, CLIP_START, CLIP_END].map(|key| (Some(clip), key.at(clip.id.0)))));
         for (clip, part) in parts {
             let Some((at, by_pointer)) = context_menu(cx, part) else { continue };
             events.context = if by_pointer {
@@ -1450,13 +1499,6 @@ impl<'a> ClipLane<'a> {
                 if let Some(content) = &self.content {
                     (content.0)(&ui.content_painter(cx), face, *body, clip);
                 }
-                let name_color = if self.output_off && self.fill == ClipFill::Caption {
-                    cx.resolve(&Stateful::new(name_look.off.disabled))
-                } else if *ghost {
-                    cx.resolve(name_look)
-                } else {
-                    cx.resolve_part(CLIP.at(clip.id.0), name_look)
-                };
                 // A video editor's name stands in the clip's name band, from the part of the clip in view; the standard
                 // one a pad in from the clip's top, in the rest of its height.
                 let room = if look.video {
@@ -1466,6 +1508,13 @@ impl<'a> ClipLane<'a> {
                     Rect::from_min_max(pos2(body.left() + look.pad, body.top() + look.pad), pos2(body.right() - look.pad, body.bottom()))
                 };
                 if room.width() > 0.0 {
+                    let name_color = if self.output_off && self.fill == ClipFill::Caption {
+                        cx.resolve(&Stateful::new(name_look.off.disabled))
+                    } else if *ghost {
+                        cx.resolve(name_look)
+                    } else {
+                        cx.resolve_part(CLIP.at(clip.id.0), name_look)
+                    };
                     // The clip's name is its part's: cut, it is not the lane's or the row's tooltip.
                     let name = TextRun::new(clip.name).role(TypeRole::Caption).color(name_color).elide();
                     face_draw.text(room, &name);
@@ -1901,6 +1950,14 @@ impl Lane<'_> {
                     }
             })
             .map(|other| other.id)
+    }
+
+    /// The edit point that `press` grabbed where it went down, of the kind its trim would be.
+    fn edit_point(&self, press: &PressState) -> Option<EditPointInfo> {
+        match self.grab(press.phase.start()?.origin.x, press.mods) {
+            Grab::Edge { clip, edge, kind, .. } => Some(EditPointInfo::new(clip, edge, kind)),
+            _ => None,
+        }
     }
 
     /// What a press of the tool at `x` grabs (FilmCraft `timeline_hit.rs:283` `grab_at`): the edge and the trim

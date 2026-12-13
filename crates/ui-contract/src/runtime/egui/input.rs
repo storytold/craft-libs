@@ -102,7 +102,6 @@ impl HeldInput {
     }
 
     /// Whether events wait for the next frame.
-    #[cfg(feature = "testing")]
     pub(crate) fn holds(&self) -> bool {
         !self.events.is_empty()
     }
@@ -200,6 +199,24 @@ pub(crate) fn withdraw(ctx: &Context, places: &[usize], texts: &[usize]) -> Vec<
         let mut gone = gone.into_iter();
         input.events.retain(|_| !gone.next().unwrap_or(false));
         open
+    })
+}
+
+/// `event`, reported by a window that shows a layer of another one, as that one's: at the same place, `by` away in its
+/// points after dividing positions by `ratio`. The keys go only with `keys`, while the reporting window has the focus;
+/// what is about the reporting window itself gives `None`.
+pub(crate) fn for_owner(event: Event, by: egui::Vec2, ratio: f32, keys: bool) -> Option<Event> {
+    Some(match event {
+        Event::PointerMoved(pos) => Event::PointerMoved(pos / ratio + by),
+        Event::MiddleClickPaste { pos, text } => Event::MiddleClickPaste { pos: pos / ratio + by, text },
+        Event::PointerButton { pos, button, pressed, modifiers } => Event::PointerButton { pos: pos / ratio + by, button, pressed, modifiers },
+        Event::Touch { device_id, id, phase, pos, force } => Event::Touch { device_id, id, phase, pos: pos / ratio + by, force },
+        Event::MouseWheel { unit: MouseWheelUnit::Point, delta, modifiers, phase, source } => {
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: delta / ratio, modifiers, phase, source }
+        }
+        Event::PointerGone | Event::MouseMoved(_) | Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_) => event,
+        Event::Key { .. } | Event::Text(_) | Event::Ime(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::ModifiersChanged(_) if keys => event,
+        _ => return None,
     })
 }
 
@@ -1088,6 +1105,18 @@ pub(crate) fn push_release(input: &mut RawInput, button: egui::PointerButton, po
     input.events.push(Event::PointerButton { pos, button, pressed: false, modifiers: egui::Modifiers::NONE });
 }
 
+/// Whether `event` changes which keys the window holds: a key event or a focus change.
+pub(crate) fn moves_keys(event: &Event) -> bool {
+    matches!(event, Event::Key { .. } | Event::WindowFocused(_))
+}
+
+/// The release of the key held as `physical` that types `typed`, with the modifiers held in `viewport`.
+pub(crate) fn key_release(ctx: &Context, viewport: ViewportId, physical: Key, typed: Option<Key>) -> Arrived {
+    let modifiers = ctx.input_for(viewport, |state| state.modifiers);
+    let event = Event::Key { key: typed.unwrap_or(physical), physical_key: Some(physical), pressed: false, repeat: false, modifiers };
+    Arrived { event, at: None, reported: None, physical_pointer: false }
+}
+
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last
 /// position any pointer event named.
 pub(crate) fn follow_buttons(events: &[Event], down: &mut Vec<egui::PointerButton>, last: &mut Option<Pos2>) {
@@ -1340,6 +1369,12 @@ pub(crate) fn button_down(ctx: &Context) -> bool {
 /// Whether a pointer button went down in this pass and where the press held down began, while a button is down.
 pub(crate) fn held_press_read(ctx: &Context) -> (bool, Option<Pos2>) {
     ctx.input(|input| (input.pointer.any_pressed(), if input.pointer.any_down() { input.pointer.press_origin() } else { None }))
+}
+
+/// A point far enough from the held native press to end it without a click.
+pub(crate) fn cancelled_click_position(ctx: &Context, viewport: ViewportId) -> Option<Pos2> {
+    let distance = ctx.options(|options| options.input_options.max_click_dist) + 1.0;
+    ctx.input_for(viewport, |input| input.pointer.press_origin()).map(|origin| origin + egui::vec2(distance, 0.0))
 }
 
 /// A plain Left or Right arrow press reached egui this pass, with no modifier held.
