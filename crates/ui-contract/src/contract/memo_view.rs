@@ -210,6 +210,7 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
                         }
                         None => follows.then_some(key),
                     };
+                    scoped.levelled_cache = scoped.levelled_cache.combine(run.view_cache);
                 }),
             );
             let out = show(&mut props, ui);

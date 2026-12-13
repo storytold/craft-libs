@@ -21,6 +21,15 @@ pub trait EnvValue: Clone + PartialEq + MemoProps + Send + Sync + 'static {
     fn style_hash(&self) -> Option<u64> {
         None
     }
+
+    /// Feeds the parts of the value that affect pure inline layout probes (`levelled_scope_key`).
+    ///
+    /// Defaults to [`MemoProps::key`]; values carrying window-resize geometry override this so resize-only rect
+    /// changes do not invalidate `LevelledCache`.
+    #[doc(hidden)]
+    fn levelled_key(&self, key: &mut MemoKey) {
+        self.key(key);
+    }
 }
 
 /// Marker for values `style` may read. `Hash`, because the value is folded into the style key.
@@ -42,11 +51,19 @@ fn keyer<T: EnvValue>(value: &(dyn Any + Send + Sync), key: &mut MemoKey) {
     }
 }
 
+fn levelled_keyer<T: EnvValue>(value: &(dyn Any + Send + Sync), key: &mut MemoKey) {
+    if let Some(value) = value.downcast_ref::<T>() {
+        value.levelled_key(key);
+    }
+}
+
 #[derive(Clone, Default)]
 struct ValueEntries {
     map: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
     /// How each value feeds a key, by type.
     keyers: HashMap<TypeId, Keyer>,
+    /// How each value feeds a `levelled_scope_key`, by type.
+    levelled_keyers: HashMap<TypeId, Keyer>,
     /// Geometry that only enters a memoized view's key when it read it.
     read_keyers: HashMap<TypeId, Keyer>,
     /// The hash of each style-affecting value, by type.
@@ -90,6 +107,7 @@ impl AppValues {
         entries.map.insert(TypeId::of::<T>(), Arc::new(value));
         let keyers = if Self::read_types().contains(&TypeId::of::<T>()) { &mut entries.read_keyers } else { &mut entries.keyers };
         keyers.insert(TypeId::of::<T>(), keyer::<T>);
+        entries.levelled_keyers.insert(TypeId::of::<T>(), levelled_keyer::<T>);
         entries.rehash();
         self
     }
@@ -102,6 +120,11 @@ impl AppValues {
     /// Feeds the eagerly keyed values into `key`, independent of the order they were set in.
     pub(crate) fn key(&self, key: &mut MemoKey) -> usize {
         self.feed(key, self.entries.keyers.iter())
+    }
+
+    /// Like [`Self::key`], omitting window-resize geometry for `levelled_scope_key`.
+    pub(crate) fn levelled_key(&self, key: &mut MemoKey) -> usize {
+        self.feed(key, self.entries.levelled_keyers.iter())
     }
 
     pub(crate) fn has_read_keys(&self) -> bool {
@@ -151,6 +174,9 @@ impl AppValues {
             entries.map.insert(*ty, Arc::clone(value));
             if let Some(keyer) = other.entries.keyers.get(ty) {
                 entries.keyers.insert(*ty, *keyer);
+            }
+            if let Some(keyer) = other.entries.levelled_keyers.get(ty) {
+                entries.levelled_keyers.insert(*ty, *keyer);
             }
             if let Some(keyer) = other.entries.read_keyers.get(ty) {
                 entries.read_keyers.insert(*ty, *keyer);
