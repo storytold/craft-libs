@@ -702,3 +702,19 @@ pub(crate) fn open_host_popup(ctx: &Context, id: egui::Id) {
 pub(crate) fn host_popup_open(ctx: &Context, id: egui::Id) -> bool {
     egui::Popup::is_id_open(ctx, id)
 }
+
+/// How much `ctx` scales `layer`, 1 for a layer it does not transform.
+pub(crate) fn layer_scale(ctx: &Context, layer: LayerId) -> f32 {
+    ctx.layer_transform_to_global(layer).map(|transform| transform.scaling).filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(1.0)
+}
+
+/// How far in `layer`'s points a shape's feathered edge spans when tessellated on `layer` (`0.0` when feathering is
+/// off).
+pub(crate) fn feather_reach(ctx: &Context, layer: LayerId) -> f32 {
+    let options = ctx.tessellation_options(|options| *options);
+    if !options.feathering {
+        return 0.0;
+    }
+    let pixels_per_point = (ctx.pixels_per_point() * layer_scale(ctx, layer)).max(f32::EPSILON);
+    options.feathering_size_in_pixels.max(0.0) / pixels_per_point
+}

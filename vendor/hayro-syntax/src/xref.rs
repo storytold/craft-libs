@@ -1126,7 +1126,10 @@ fn find_last_xref_pos_controlled(data: &[u8], control: Option<&crate::cancel::Co
     finder.jump(pos);
     finder.forward_tag(needle)?;
     finder.skip_white_spaces_and_comments();
-    finder.read_without_context::<i32>()?.try_into().ok()
+    // Craft patch: the offset is read as `usize`, not `i32`: a file past 2 GiB (2147483647 bytes) has a
+    // `startxref` that an `i32` refuses, and the file was then taken for damaged and rebuilt by
+    // scanning all of it.
+    finder.read_without_context::<usize>()
 }
 
 const STARTXREF_TAIL: usize = 4096;
@@ -1363,7 +1366,8 @@ fn populate_xref_controlled<'a>(data: &'a [u8], pos: usize, xref_map: &mut XrefM
 // `indirectPrev.pdf`), that is the offset; otherwise its object number is (tiff2pdf, in JHOVE's
 // PDF-HUL-157 files), as other readers take it.
 fn prev_offset(data: &[u8], trailer: &Dict<'_>, own: &XrefMap) -> Option<usize> {
-    if let Some(prev) = trailer.get::<i32>(PREV) {
+    // Craft patch: as for `startxref`, an offset past 2 GiB is an offset (`i64`, then `usize`).
+    if let Some(prev) = trailer.get::<i64>(PREV) {
         return usize::try_from(prev).ok();
     }
 
@@ -1374,7 +1378,7 @@ fn prev_offset(data: &[u8], trailer: &Dict<'_>, own: &XrefMap) -> Option<usize> 
             let mut reader = Reader::new(data);
             reader.jump(*at);
             reader
-                .read_with_context::<IndirectObject<i32>>(&ReaderContext::dummy_with_control(trailer.ctx().decode_limits(), trailer.ctx().control().cloned()))
+                .read_with_context::<IndirectObject<i64>>(&ReaderContext::dummy_with_control(trailer.ctx().decode_limits(), trailer.ctx().control().cloned()))
                 .filter(|o| o.id() == &id)
                 .map(|o| o.get())
                 .filter(|p| *p >= 0)
@@ -1382,7 +1386,7 @@ fn prev_offset(data: &[u8], trailer: &Dict<'_>, own: &XrefMap) -> Option<usize> 
         _ => None,
     };
 
-    usize::try_from(held.unwrap_or(r.obj_number)).ok()
+    usize::try_from(held.unwrap_or(i64::from(r.obj_number))).ok()
 }
 
 /// Maximum number of allowed xref `Prev` pointers before we abort.
@@ -1495,13 +1499,20 @@ fn populate_from_xref_table<'a>(
 
     // In hybrid files, entries in `XRefStm` should have higher priority, therefore we insert them
     // after looking at `PREV`.
-    if let Some(xref_stm) = trailer.get::<i32>(XREF_STM) {
-        populate_xref_impl_inner(data, xref_stm as usize, insert_map, visited, limits, reader.control().cloned())?;
+    if let Some(xref_stm) = xref_stm_offset(&trailer) {
+        populate_xref_impl_inner(data, xref_stm, insert_map, visited, limits, reader.control().cloned())?;
     }
 
     merge_entries_controlled(insert_map, own, reader.control())?;
 
     Some(trailer.data())
+}
+
+/// The offset of a hybrid file's cross-reference stream (`/XRefStm`). It is read as `i64`, as
+/// `startxref` and `/Prev` are, so an offset past 2 GiB is read and not skipped. A negative or too
+/// large one is `usize::MAX`: no section is there, and reading it fails as an out-of-range offset does.
+fn xref_stm_offset(trailer: &Dict<'_>) -> Option<usize> {
+    trailer.get::<i64>(XREF_STM).map(|offset| usize::try_from(offset).unwrap_or(usize::MAX))
 }
 
 fn populate_from_xref_stream<'a>(
@@ -2580,6 +2591,49 @@ mod tests {
     fn find_last_xref_uses_last_startxref() {
         let pdf = b"%PDF-1.0\nstartxref\n5\n%%EOF\nstartxref\n42\n%%EOF";
         assert_eq!(find_last_xref_pos(pdf), Some(42));
+    }
+
+    #[test]
+    fn find_last_xref_reads_an_offset_past_2_gib() {
+        // `i32::MAX` is 2147483647: a file larger than that has a `startxref` an `i32` can't hold,
+        // and reading it as one made the whole file look damaged.
+        let pdf = b"%PDF-1.7\nstartxref\n3000000000\n%%EOF";
+        assert_eq!(find_last_xref_pos(pdf), Some(3_000_000_000));
+    }
+
+    #[test]
+    fn prev_reads_an_offset_past_2_gib() {
+        let data = b"<< /Size 2 /Prev 3000000000 >>";
+        let trailer = Reader::new(data).read_with_context::<Dict<'_>>(&ReaderContext::dummy()).unwrap();
+        assert_eq!(prev_offset(data, &trailer, &XrefMap::default()), Some(3_000_000_000));
+    }
+
+    #[test]
+    fn prev_as_reference_to_an_object_holding_an_offset_past_2_gib_reads_that_offset() {
+        // Object 5 holds the offset; read as a number that `i32` can't hold, `Prev` would be taken
+        // for the object number instead.
+        let data = b"5 0 obj\n3000000000\nendobj\n";
+        let mut own = XrefMap::default();
+        own.insert(ObjectIdentifier::new(5, 0), EntryType::Normal(0));
+        let src = b"<< /Size 6 /Prev 5 0 R >>";
+        let trailer = Reader::new(src).read_with_context::<Dict<'_>>(&ReaderContext::dummy()).unwrap();
+        assert_eq!(prev_offset(data, &trailer, &own), Some(3_000_000_000));
+    }
+
+    #[test]
+    fn xref_stm_reads_an_offset_past_2_gib() {
+        let data = b"<< /Size 2 /XRefStm 3000000000 >>";
+        let trailer = Reader::new(data).read_with_context::<Dict<'_>>(&ReaderContext::dummy()).unwrap();
+        assert_eq!(xref_stm_offset(&trailer), Some(3_000_000_000));
+    }
+
+    #[test]
+    fn xref_stm_that_is_negative_is_out_of_range() {
+        let data = b"<< /Size 2 /XRefStm -1 >>";
+        let trailer = Reader::new(data).read_with_context::<Dict<'_>>(&ReaderContext::dummy()).unwrap();
+        assert_eq!(xref_stm_offset(&trailer), Some(usize::MAX));
+        let none = Reader::new(b"<< /Size 2 >>").read_with_context::<Dict<'_>>(&ReaderContext::dummy()).unwrap();
+        assert_eq!(xref_stm_offset(&none), None);
     }
 
     #[test]

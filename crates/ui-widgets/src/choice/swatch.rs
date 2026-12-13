@@ -14,9 +14,10 @@ use crate::primitives::{
 };
 use crate::runtime::focus::FocusShape;
 use crate::runtime::requests::ColorRequest;
-use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, UiTokens, resolve_style};
+use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, RuleWidth, State, StateMix, StateSet, StyleColor, StyleCx, UiTokens, resolve_style};
 use craft_behavior::{EditEvents, IconId, Metrics, Mixed, PointerButton, PressPhase, Sense, Value};
 use craft_theme::{Hsb, Rgba, Srgba, Stateful, States, over};
+use egui::emath::GuiRounding as _;
 use egui::{Color32, ColorImage, CornerRadius, Mesh, Pos2, Rect, Response, Shape, Vec2, pos2};
 use std::any::Any;
 use std::sync::Arc;
@@ -509,37 +510,113 @@ impl CellMarks {
 /// The share of a ring well's shorter side its band of colour takes.
 pub const RING_SHARE: f32 = 0.3;
 
-/// The thickness of a ring well's band of colour: [`RING_SHARE`] of the well's shorter side, the same on every side.
+/// [`RING_SHARE`] of the well's shorter side, before it is rounded to the whole pixels a ring's band is drawn with.
+#[deprecated(note = "use `RingWell::new(draw, well).band`, the band as it is drawn")]
 #[must_use]
 pub fn ring_band(well: Rect) -> f32 {
     well.width().min(well.height()) * RING_SHARE
 }
 
-/// Paints `color` as a ring in `well`: a band of the colour round the edge, open in the middle, each side with the
-/// edge and the inner edge (`SwatchStyle::inner_edge`) that stand out from the colour, in `state`.
+/// A ring well on the pixel grid: the well, the band of colour and the outlines lie on whole physical pixels, so the
+/// band is equally thick on every side and ends where the outline round the open middle does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RingWell {
+    /// The well, its edges on whole pixels.
+    pub well: Rect,
+    /// The thickness of the band on every side, in points: [`RING_SHARE`] of the shorter side of the well as given to
+    /// [`RingWell::new`], rounded to whole pixels, at least one. Moving the well does not change it.
+    pub band: f32,
+    /// The open middle: the well less its band. `None` in a well so small that the band covers it.
+    pub hole: Option<Rect>,
+    /// The width of each outline, in points: the whole pixels `stroke.thin` covers, at least one. Rounded down, so at a
+    /// fractional scale the outlines take no more of the band than `stroke.thin` does.
+    line: f32,
+}
+
+impl RingWell {
+    /// The ring of `well` on the display `draw` paints to: `well` snapped to whole pixels, with a band taken from the
+    /// size of `well` alone, and an open middle when the snapped well has room inside the band.
+    #[must_use]
+    pub fn new(draw: &Draw<'_>, well: Rect) -> Self {
+        let pixel = draw.width(StrokeWidth::Hairline);
+        // To a thousandth of a pixel: the same size at another position can differ by a rounding error, which would
+        // tip a band of exactly half a pixel over (15 pixels at 0.3 is 4.5).
+        let side_pixels = (well.width().min(well.height()) / pixel * 1e3).round() / 1e3;
+        let well = well.round_to_pixels(1.0 / pixel);
+        let band = (side_pixels * RING_SHARE).round().max(1.0) * pixel;
+        let hole = well.shrink(band);
+        // Half a pixel: a hole of no pixels can come out a rounding error wide.
+        let open = hole.width() > 0.5 * pixel && hole.height() > 0.5 * pixel;
+        // A hair over, so a whole number of pixels does not round down by a rounding error.
+        let line = (draw.width(StrokeWidth::Thin) / pixel + 1e-3).floor().max(1.0) * pixel;
+        RingWell { well, band, hole: open.then_some(hole), line }
+    }
+
+    /// Returns the corners of the open middle, concentric with a well whose corners are `radius`.
+    pub fn hole_corners(&self, radius: CornerRadius) -> CornerRadius {
+        offset_corners(radius, -self.band)
+    }
+
+    /// The ring whose outer outline, which lies outside its well, ends at the edges of `cell`.
+    fn inside(draw: &Draw<'_>, cell: Rect) -> Self {
+        let outer = RingWell::new(draw, cell);
+        RingWell::new(draw, outer.well.shrink(outer.line))
+    }
+}
+
+/// Adds `amount` points to each corner, rounding and clamping each radius as [`UiTokens::corner`] does.
+fn offset_corners(radius: CornerRadius, amount: f32) -> CornerRadius {
+    let corner = |value: u8| UiTokens::corner(f32::from(value) + amount).nw;
+    CornerRadius { nw: corner(radius.nw), ne: corner(radius.ne), sw: corner(radius.sw), se: corner(radius.se) }
+}
+
+/// Paints `color` as a ring in `well` ([`RingWell`]): a band of the colour round the edge, open in the middle, each side
+/// with the edge and the inner edge (`SwatchStyle::inner_edge`) that stand out from the colour, in `state`.
 pub fn paint_ring(draw: &Draw<'_>, well: Rect, color: Srgba, style: &SwatchStyle, state: &StateSet, radius: CornerRadius) {
-    let shape = PaintShape::Rect(well, radius);
-    draw.stroke(&shape, DataWidth::points(ring_band(well)), DataColor::new(Color32::from(color)));
+    let ring = RingWell::new(draw, well);
+    let fill = DataColor::new(Color32::from(color));
+    let pixel = draw.width(StrokeWidth::Hairline);
+    let (mut rect, mut corners, mut remaining) = (ring.well, radius, ring.band);
+    // Inside strokes widen nonzero corners smaller than their width. Each stroke ends at the tightest remaining
+    // corner or the band's inner edge, and the next starts there without overlapping it. Rounded corners may stay
+    // nonzero below one pixel per point, but each stroke consumes at least one pixel until the band is complete.
+    loop {
+        let smallest = [corners.nw, corners.ne, corners.sw, corners.se].into_iter().filter(|&corner| corner > 0).min();
+        let width = smallest.map_or(remaining, |corner| RuleWidth::Points(f32::from(corner)).points(1.0 / pixel).min(remaining));
+        draw.stroke(&PaintShape::Rect(rect, corners), DataWidth::points(width), fill);
+        remaining -= width;
+        // Half a pixel: the widths are whole pixels, so what is left is none or a pixel at least.
+        if remaining < 0.5 * pixel {
+            break;
+        }
+        rect = rect.shrink(width);
+        corners = offset_corners(corners, -width);
+    }
     paint_ring_edges(draw, well, Some(color), style, state, radius);
 }
 
 /// Paints the outlines of a ring well: on each side of the band (round the well and round its open middle), the edge
 /// and the inner edge (`SwatchStyle::inner_edge`) that stand out from `color`, or from the mixed well for `None`, in
 /// `state`. [`paint_ring`] draws them over a solid band; a host that fills the band with another paint (a gradient,
-/// a pattern, No Color) draws them over its own band.
+/// a pattern, No Color) draws them over its own band, as [`RingWell`] places it. A band too thin for both lines round the
+/// middle gets only the edge there, or neither.
 pub fn paint_ring_edges(draw: &Draw<'_>, well: Rect, color: Option<Srgba>, style: &SwatchStyle, state: &StateSet, radius: CornerRadius) {
-    let band = ring_band(well);
-    let line = draw.width(StrokeWidth::Thin);
+    let RingWell { well, band, hole, line } = RingWell::new(draw, well);
+    let width = DataWidth::points(line);
     let contrast = style.inner_edge(color);
     let edge = state.resolve(&style.edge);
-    let shape = PaintShape::Rect(well, radius);
-    draw.stroke(&shape, StrokeWidth::Thin, contrast);
-    draw.stroke(&PaintShape::Rect(well.expand(line), UiTokens::corner(f32::from(radius.nw) + line)), StrokeWidth::Thin, edge);
-    let hole = well.shrink(band);
-    // The hole's corners are concentric with the well's: square for a square well, round for a round one.
-    let corner = |grow: f32| UiTokens::corner((f32::from(radius.nw) - band + grow).max(0.0));
-    draw.stroke(&PaintShape::Rect(hole.expand(2.0 * line), corner(2.0 * line)), StrokeWidth::Thin, contrast);
-    draw.stroke(&PaintShape::Rect(hole.expand(line), corner(line)), StrokeWidth::Thin, edge);
+    draw.stroke(&PaintShape::Rect(well, radius), width, contrast);
+    draw.stroke(&PaintShape::Rect(well.expand(line), offset_corners(radius, line)), width, edge);
+    let Some(hole) = hole else { return };
+    // Beside the line inside the well's edge, a thin band has room for fewer lines round the hole, or for none.
+    let room = (band / line + 1e-3).floor();
+    if room >= 3.0 {
+        draw.stroke(&PaintShape::Rect(hole.expand(2.0 * line), offset_corners(radius, -band + 2.0 * line)), width, contrast);
+    }
+    if room >= 2.0 {
+        draw.stroke(&PaintShape::Rect(hole.expand(line), offset_corners(radius, -band + line)), width, edge);
+    }
 }
 
 impl<T: Value + 'static> Component for Swatch<T> {
@@ -773,7 +850,7 @@ impl Face<'_> {
             match ring {
                 // The ring's outline sits outside its well, so the well is taken in by one line to keep the outline in the rect.
                 Some(color) => {
-                    let inner = well.shrink(draw.width(StrokeWidth::Thin));
+                    let inner = RingWell::inside(draw, well).well;
                     paint_ring(draw, inner, color, style, self.state, self.radius(inner));
                 }
                 None => draw.stroke(&edge, StrokeWidth::Thin, self.state.resolve(&style.edge)),

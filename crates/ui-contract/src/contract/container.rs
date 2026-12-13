@@ -471,6 +471,44 @@ pub enum MoveBandCursor {
     Arrow,
 }
 
+/// How much of the container's padding a ruled stacked header keeps above its row, and as much again between the row
+/// and the rule, so the row stands centered between the top edge and the rule. It applies to a stacked header with a
+/// rule and no fill, and shares out the padding the container applies above its regions: none where its padding edges
+/// leave the top unpadded. A `HeaderRegion::rule_gap` and a rule above the header add their own bands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HeaderRoom {
+    /// Half the padding above the row and half under it: the header is as high as one padding and its row, so a dense
+    /// panel or pane keeps its height.
+    #[default]
+    Half,
+    /// The whole padding above the row and again under it: a dialog's title row, whose close x then stands as far from
+    /// the top edge as from the end edge. Where the container's room is too short for its header, its footer, its end
+    /// region and a control row of its body (`size.control.md`), or the body's own height when shorter, as shown,
+    /// with this room, the header keeps `Half`'s room instead.
+    Full,
+}
+
+impl HeaderRoom {
+    /// The share of the container's padding the header keeps above its row and under it.
+    pub(crate) fn share(self) -> f32 {
+        match self {
+            HeaderRoom::Half => HALF_ROOM,
+            HeaderRoom::Full => 1.0,
+        }
+    }
+
+    /// The share the header keeps where the container's room is too short for its whole share: [`HeaderRoom::Half`]'s,
+    /// or its own when that is less.
+    pub(crate) fn least_share(self) -> f32 {
+        self.share().min(HALF_ROOM)
+    }
+}
+
+/// The share of the padding a [`HeaderRoom::Half`] header keeps above and under its row: half, so the two together are
+/// the one padding a header had above it.
+const HALF_ROOM: f32 = 0.5;
+
 /// A header region, filled by `Container::header`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -480,8 +518,11 @@ pub struct HeaderRegion {
     /// moves the window or layer.
     pub band: DragBand,
     /// Whether a rule separates the header from the body, in a band of its own between them. An inline header has no
-    /// rule.
+    /// rule. A stacked header with a rule and no fill stands centered between the container's top edge and the rule, with
+    /// the room [`room`](Self::room) gives above and under its row.
     pub rule: bool,
+    /// The room above and under a ruled stacked header's row, as a share of the container's padding.
+    pub room: HeaderRoom,
     /// The space between a stacked header and its rule, none by default: with it the rule stands off the header's
     /// content as the body does on its other side. Without a rule it takes no room.
     pub rule_gap: Option<Gap>,
@@ -522,6 +563,7 @@ impl HeaderRegion {
             fill: None,
             inset: Pad::None,
             gap: None,
+            room: HeaderRoom::Half,
             os_title: false,
         }
     }
@@ -548,6 +590,12 @@ impl HeaderRegion {
     /// The space between a stacked header and the body.
     pub const fn gap(mut self, gap: Gap) -> Self {
         self.gap = Some(gap);
+        self
+    }
+
+    /// The room above and under a ruled stacked header's row.
+    pub const fn room(mut self, room: HeaderRoom) -> Self {
+        self.room = room;
         self
     }
 
@@ -826,11 +874,13 @@ pub struct Scroll {
     pub indicator: ScrollIndicator,
     /// Whether an overlay bar also shows while the pointer is away from the container.
     pub at_rest: bool,
+    /// The distance a vertical overlay bar keeps from the container's end edge, in points ([`Scroll::clear`]).
+    pub clear: f32,
 }
 
 impl Scroll {
     const fn on(axes: ScrollAxes) -> Scroll {
-        Scroll { axes, anchor: ScrollAnchor::Start, notch: Notch::Lines(3.0), indicator: ScrollIndicator::Bar, at_rest: false }
+        Scroll { axes, anchor: ScrollAnchor::Start, notch: Notch::Lines(3.0), indicator: ScrollIndicator::Bar, at_rest: false, clear: 0.0 }
     }
 
     /// Shows the overflow along y as scroll strips instead of a bar.
@@ -860,6 +910,14 @@ impl Scroll {
     /// another indicator already shows at rest.
     pub const fn at_rest(mut self) -> Scroll {
         self.at_rest = true;
+        self
+    }
+
+    /// Keeps a vertical overlay bar `clear` points inside the container's end edge, as far as the end padding reaches,
+    /// for a container whose edge something else takes the pointer at: a docked rail's lies under the divider that
+    /// resizes its column. A bar of another indicator stays at the edge.
+    pub const fn clear(mut self, clear: f32) -> Scroll {
+        self.clear = clear;
         self
     }
 
@@ -1059,6 +1117,10 @@ pub struct ContainerProps {
     pub position: Option<SetPosition>,
     /// The focus scope of an `Inline`, `Pane` or `FullWindow` mount.
     pub focus: FocusPolicy,
+    /// The container wraps another container and marks no body in its focus scope: the body of the container inside
+    /// it is the scope's body, so Tab and a layer's first focus reach that body before its header (a flyout around a
+    /// docked group, whose header holds the tab strip and the host's buttons).
+    pub passes_body: bool,
     /// Collapse configuration; the initial state seeds the open slot.
     pub collapse: Option<Collapse>,
     /// The spacing between the children of the body.
@@ -1114,6 +1176,8 @@ pub struct ContainerProps {
     pub collection_body: bool,
     /// The labelled rows of the body share the widest label as one column.
     pub label_column: bool,
+    /// The labelled rows of a named body read the label column of the group around ([`joins_labels`](Self::joins_labels)).
+    pub joins_labels: bool,
     /// A lead slot before a beside label (`Container::lead`), for one icon-only control (an inspector's keyframe
     /// toggle). It hangs in the room before the row's start edge (an inspector's indent under a section's disclosure),
     /// so every label of a group keeps its column whether or not its field has a lead; the room is the caller's.
@@ -1194,6 +1258,7 @@ impl ContainerProps {
             window_keys: WindowKeys { band: None, grips: Vec::new() },
             position: None,
             focus: FocusPolicy::NONE,
+            passes_body: false,
             collapse: None,
             body_gap: Gap::Row,
             least_width: None,
@@ -1217,6 +1282,7 @@ impl ContainerProps {
             outer_edit: false,
             collection_body: false,
             label_column: false,
+            joins_labels: false,
             lead: false,
             fit_rank: None,
             labels: None,
@@ -1362,6 +1428,13 @@ impl ContainerProps {
         self
     }
 
+    /// The container marks no body in its focus scope, and the body of the container it wraps is the scope's body
+    /// ([`ContainerProps::passes_body`]).
+    pub const fn passes_body(mut self, on: bool) -> Self {
+        self.passes_body = on;
+        self
+    }
+
     /// Collapse configuration.
     pub const fn collapse(mut self, collapse: Collapse) -> Self {
         self.collapse = Some(collapse);
@@ -1494,6 +1567,14 @@ impl ContainerProps {
     /// their lead column of marks and icons through it.
     pub const fn label_column(mut self, on: bool) -> Self {
         self.label_column = on;
+        self
+    }
+
+    /// The labelled rows of a container with a label of its own read the label column of the group around it, as the
+    /// rows of a plain stack or section do. With a label column of its own ([`label_column`](Self::label_column)) the
+    /// body keeps that column.
+    pub const fn joins_labels(mut self, on: bool) -> Self {
+        self.joins_labels = on;
         self
     }
 

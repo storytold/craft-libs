@@ -118,6 +118,37 @@ fn a_keyed_title_names_the_title_that_opens_its_menu() {
     assert!(fixture.by_label("Cut").is_some() && fixture.by_label("New").is_none(), "the keyed title opened its own menu");
 }
 
+/// A move from the menu body directly onto another title switches on that very frame.
+#[trial]
+fn a_pointer_moves_from_an_open_menu_to_another_title_in_one_event() {
+    use craft_ui::testing::pointer;
+
+    let mut rig = rig(Direction::Ltr);
+    rig.fixture.os(Os::Windows).settle();
+    let file = rig.fixture.by_label("File").expect("the File title");
+    let edit = rig.fixture.by_label("Edit").expect("the Edit title");
+    rig.fixture.click(&file);
+    rig.fixture.settle();
+    let save = rig.fixture.by_label("Save").expect("the File menu's Save row");
+    rig.fixture.frame(vec![pointer::moved(save.center())]).settle();
+    assert!(rig.open("Save") && !rig.open("Cut"), "the pointer in File leaves File open");
+    rig.fixture.frame(vec![pointer::moved(edit.center())]);
+    assert!(rig.open("Cut") && !rig.open("Save"), "one move onto Edit switches from File to Edit");
+}
+
+/// A pointer left on Edit does not steal a menu opened with the keyboard.
+#[trial]
+fn a_stationary_pointer_does_not_switch_a_menu_opened_from_the_keyboard() {
+    use craft_ui::testing::pointer;
+
+    let mut rig = rig(Direction::Ltr);
+    rig.fixture.os(Os::Windows).settle();
+    let edit = rig.fixture.by_label("Edit").expect("the Edit title");
+    rig.fixture.frame(vec![pointer::moved(edit.center())]).settle();
+    rig.fixture.key(Key::F, Modifiers::ALT).settle();
+    assert!(rig.open("Save") && !rig.open("Cut"), "Alt+F leaves File open while the pointer rests on Edit");
+}
+
 /// A menu a title click opened takes the letter a row marks: the row runs and the run closes the menu.
 #[trial]
 fn a_letter_runs_the_row_it_marks_in_a_menu_a_title_click_opened() {
