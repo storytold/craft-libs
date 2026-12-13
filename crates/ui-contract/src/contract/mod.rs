@@ -146,7 +146,7 @@ use run::ShowAt;
 use std::hash::Hash;
 use std::ops::Deref;
 
-pub use crate::runtime::drag::{DragPreview, DropMark, DropTarget, DropZone, OsFile, OsFiles, WindowDropTarget};
+pub use crate::runtime::drag::{DragPreview, DropMark, DropTarget, DropZone, NameBeside, OsFile, OsFiles, WindowDropTarget};
 pub(crate) use body::MOVE_BAND;
 pub use craft_behavior::ColumnKey;
 pub use craft_behavior::DropOperation;

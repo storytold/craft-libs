@@ -326,7 +326,7 @@ impl PressPhase {
 pub struct PressState {
     /// The phase.
     pub phase: PressPhase,
-    /// The modifiers held.
+    /// The modifiers held; in a `Down` or `Release` phase, the ones the button's own event carried.
     pub mods: Mods,
     /// Pressure and tilt of the current contact.
     pub sample: Option<PointerSample>,
