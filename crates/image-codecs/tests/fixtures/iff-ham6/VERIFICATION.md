@@ -1,6 +1,6 @@
 # HAM6 generated-fixture verification
 
-## Evidence propagation â€” 2026-12-13
+## Evidence propagation — 2026-12-13
 
 This record imports the documentation correction at [`dde865655694`](https://github.com/storytold/craft-libs/commit/dde865655694b3c829f4ee318e16514fa523447d).
 No tests, reference comparisons or desktop checks were rerun for this
@@ -12,7 +12,7 @@ belong to the later DRNG implementation at [`fb2691f9dbbf`](https://github.com/s
 not to a new validation run on this receiving branch. In particular,
 the HAM8/DRNG test coverage is not a claim about the HAM6-only PR.
 
-## Evidence correction â€” 2026-12-12
+## Evidence correction — 2026-12-12
 
 The earlier version of this record cited three images from the VahlenkampArt
 archive, whose custom terms restrict sale. Those inputs do not meet the sample
@@ -29,7 +29,7 @@ These are synthetic specification checks, not historical-file or native desktop
 verification. Historical compatibility with eligible inputs remains unverified
 by this record. No decoder, fixture or expected-pixel bytes were changed.
 
-## Fresh independent RGB check â€” 2026-12-12
+## Fresh independent RGB check — 2026-12-12
 
 The original `generate.py` was copied to a separate directory and run with
 `python -I generate.py`. Its manifest and all ten binary input/expected files

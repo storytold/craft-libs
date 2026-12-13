@@ -1,6 +1,6 @@
-# HAM8 verification â€” 2026-12-11
+# HAM8 verification — 2026-12-11
 
-## Evidence propagation â€” 2026-12-13
+## Evidence propagation — 2026-12-13
 
 This record imports the documentation correction at [`dde865655694`](https://github.com/storytold/craft-libs/commit/dde865655694b3c829f4ee318e16514fa523447d).
 No tests, reference comparisons or desktop checks were rerun for this
@@ -26,7 +26,7 @@ external decoder implementation source was used. The file control planes are
 reordered for the documented hardware plane convention. Emulator screenshots
 supply the RGB measurements.
 
-All four original 17 Ã— 7 fixtures match their literal RGB expectations exactly.
+All four original 17 × 7 fixtures match their literal RGB expectations exactly.
 Each of the seven runs, including hires calibration and stronger lowres/hires
 row-reset controls, compares 182,784 expanded RGB bytes with zero differences.
 The stronger controls repeat the final command to the right edge, leaving a
@@ -38,7 +38,7 @@ FFmpeg's six-bit replication produces blue 4 instead. Its earlier discrepancy
 of 61 out of 357 RGB bytes per fixture is preserved as a reference limitation;
 the expected values were not changed to match it.
 
-## Evidence correction â€” 2026-12-12
+## Evidence correction — 2026-12-12
 
 The earlier historical/native section cited VahlenkampArtB and TallShip archive
 inputs without establishing eligibility under `docs/clean-room.md`. The
