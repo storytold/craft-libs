@@ -557,7 +557,8 @@ fn create_private_file_until(
     }
     let checked = sent.and_then(|()| {
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let (account, sddl) = stdout.split_once('\n').ok_or_else(|| std::io::Error::other("PowerShell did not return the private file's owner and access list"))?;
+        let (account, sddl) =
+            stdout.split_once('\n').ok_or_else(|| std::io::Error::other("PowerShell did not return the private file's owner and access list"))?;
         let account = account.trim();
         if account.is_empty() {
             return Err(std::io::Error::other("PowerShell did not return the private file owner's SID"));
