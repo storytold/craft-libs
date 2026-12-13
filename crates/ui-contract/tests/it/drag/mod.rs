@@ -175,7 +175,7 @@ fn a_named_drag_shows_its_name_inside_a_region_mark_and_nothing_without_a_mark()
     let over = texts(&shapes);
     assert!(over.len() == 1 && SLOT.contains_rect(over[0]), "the name shows once, inside the region: {over:?}");
     let (_, chip) = name_chip(&shapes).expect("the name lies on a chip");
-    assert!(SLOT.contains_rect(chip) && chip.area() < SLOT.area(), "the chip {chip:?} is part of the region {SLOT:?}");
+    assert!(inside_outline(SLOT).contains_rect(chip), "the chip {chip:?} stays inside the outline of the region {SLOT:?}");
     frames.frame(vec![release(SLOT.center())], &mut show);
 }
 
@@ -276,6 +276,12 @@ fn mark_reach() -> (f32, f32) {
     let tokens = Env::of_root(&frames.ctx).tokens.clone();
     let ppp = frames.ctx.pixels_per_point();
     (RuleWidth::Points(tokens.stroke.thick).points(ppp), RuleWidth::Points(tokens.stroke.thin).points(ppp))
+}
+
+/// The part of `region` inside its mark's painted outline: the band and the halo on both sides of it.
+fn inside_outline(region: Rect) -> Rect {
+    let (band, halo) = mark_reach();
+    region.shrink(band + 2.0 * halo)
 }
 
 /// A target that keeps the name off an area shows it on a chip beside that area, level with the pointer, on the side
@@ -411,7 +417,8 @@ fn a_name_wider_than_its_region_shows_beside_it_or_cut_inside_it() {
     let cut = Rect::from_min_size(Pos2::new(0.0, 100.0), Vec2::new(chip.width(), 200.0));
     let shapes = named_over(Vec2::new(cut.width(), 400.0), cut, DropMark::region(cut), None);
     let (name, inside) = name_chip(&shapes).expect("the name shows cut inside the region");
-    assert!(cut.contains_rect(inside) && inside.contains_rect(name), "the name {name:?} and its chip {inside:?} stay in {cut:?}");
+    let clear = inside_outline(cut);
+    assert!(clear.contains_rect(inside) && inside.contains_rect(name), "the name {name:?} and its chip {inside:?} stay in {clear:?}");
 
     let strip = Rect::from_min_size(Pos2::new(0.0, 100.0), Vec2::new(60.0, 200.0));
     let shapes = named_over(Vec2::new(strip.width(), 400.0), strip, DropMark::region(strip), Some(NameBeside::new(strip)));
@@ -423,16 +430,23 @@ fn a_name_wider_than_its_region_shows_beside_it_or_cut_inside_it() {
     assert!(texts(&shapes).is_empty(), "a name cut past reading shows: {:?}", texts(&shapes));
 }
 
-/// A short region as wide as the window fits the chip and the mark's outline without adding the chip's padding again.
+/// A short region as wide as the window fits the chip clear of the mark's painted outline (its band and the halo on
+/// both sides of it) without adding the chip's padding again; a region a point shorter shows no name.
 #[trial]
 fn a_name_fits_in_a_short_region_with_room_for_its_chip_and_outline() {
     let (band, halo) = mark_reach();
-    let reach = band + halo;
+    // The outline's centerline lies half a band and a halo inside the region, and its band and halo reach as far again.
+    let reach = band + 2.0 * halo;
     let (_, whole) = name_chip(&named_over(ROOMY, SLOT, DropMark::region(SLOT), None)).expect("the whole name shows");
     let region = Rect::from_min_size(Pos2::ZERO, Vec2::new(ROOMY.x, whole.height() + 2.0 * reach));
     let shapes = named_over(ROOMY, SLOT, DropMark::region(region), None);
     let (name, chip) = name_chip(&shapes).expect("the name shows inside the short region");
-    assert!(region.contains_rect(chip) && chip.contains_rect(name), "the name {name:?} and chip {chip:?} stay in {region:?}");
+    let clear = inside_outline(region);
+    assert!(clear.contains_rect(chip) && chip.contains_rect(name), "the name {name:?} and chip {chip:?} stay off the outline, in {clear:?}");
+
+    let shorter = Rect::from_min_size(Pos2::ZERO, region.size() - Vec2::new(0.0, 1.0));
+    let shapes = named_over(ROOMY, SLOT, DropMark::region(shorter), None);
+    assert!(texts(&shapes).is_empty(), "no name covers the outline of a region too short for it: {:?}", texts(&shapes));
 }
 
 /// A region too short for a chip shows its name cut beside it when neither side fits the whole name.
@@ -467,13 +481,14 @@ fn a_name_in_a_region_lies_under_the_line_the_payload_goes_in_at() {
     let to = Pos2::new(region.left() + 20.0, region.top() + 40.0);
     let mark = DropMark::region_at(region, Pos2::new(to.x, region.top()), to);
     let (_, chip) = name_chip(&named_over(ROOMY, region, mark, None)).expect("the name lies on a chip");
-    assert!(region.contains_rect(chip) && chip.top() >= to.y, "the chip {chip:?} lies under the line's end {to:?} in {region:?}");
+    let clear = inside_outline(region);
+    assert!(clear.contains_rect(chip) && chip.top() >= to.y, "the chip {chip:?} lies under the line's end {to:?} in {clear:?}");
 
     // A line down the whole region leaves no room under it: the chip goes past the line inside the region.
     let foot = Pos2::new(to.x, region.bottom());
     let mark = DropMark::region_at(region, Pos2::new(to.x, region.top()), foot);
     let (_, chip) = name_chip(&named_over(ROOMY, region, mark, None)).expect("the name lies on a chip");
-    assert!(region.contains_rect(chip) && chip.left() > foot.x, "the chip {chip:?} lies past the line at {foot:?} in {region:?}");
+    assert!(clear.contains_rect(chip) && chip.left() > foot.x, "the chip {chip:?} lies past the line at {foot:?} in {clear:?}");
 }
 
 /// A line down a region as wide as the window leaves the name inside on the roomier side of the line.
@@ -486,7 +501,8 @@ fn a_name_in_a_window_wide_region_lies_past_the_line() {
         let mark = DropMark::region_at(region, Pos2::new(x, region.top()), Pos2::new(x, region.bottom()));
         let shapes = named_over_in_direction(ROOMY, region, mark, None, direction);
         let (name, chip) = name_chip(&shapes).expect("the name lies on a chip past the line");
-        assert!(region.contains_rect(chip) && chip.contains_rect(name), "{direction:?}: the name {name:?} and chip {chip:?} stay in {region:?}");
+        let clear = inside_outline(region);
+        assert!(clear.contains_rect(chip) && chip.contains_rect(name), "{direction:?}: the name {name:?} and chip {chip:?} stay in {clear:?}");
         let past = if direction.is_rtl() { chip.right() < x } else { chip.left() > x };
         assert!(past, "{direction:?}: the chip {chip:?} lies past the line at {x}");
 
@@ -496,7 +512,8 @@ fn a_name_in_a_window_wide_region_lies_past_the_line() {
         let mark = DropMark::region_at(region, Pos2::new(x, region.top()), Pos2::new(x, region.bottom()));
         let shapes = named_over_in_direction(Vec2::new(region.width(), ROOMY.y), region, mark, None, direction);
         let (name, chip) = name_chip(&shapes).expect("the cut name lies on a chip before the line");
-        assert!(region.contains_rect(chip) && chip.contains_rect(name), "{direction:?}: the name {name:?} and chip {chip:?} stay in {region:?}");
+        let clear = inside_outline(region);
+        assert!(clear.contains_rect(chip) && chip.contains_rect(name), "{direction:?}: the name {name:?} and chip {chip:?} stay in {clear:?}");
         let before = if direction.is_rtl() { chip.left() > x } else { chip.right() < x };
         assert!(before && chip.width() < whole.width(), "{direction:?}: the cut chip {chip:?} lies before the line at {x}");
     }

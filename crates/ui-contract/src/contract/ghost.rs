@@ -291,22 +291,21 @@ impl<'a> NameChip<'a> {
 
     /// The line's painted band and halo, kept clear of the chip, with half an inline gap of spacing across the line.
     fn line_rect(&self, [from, to]: [Pos2; 2]) -> Rect {
-        let (width, halo) = mark_reach(self.tokens, self.ppp);
         let spacing = self.tokens.space.gap.inline / 2.0;
         let across = if (to.x - from.x).abs() >= (to.y - from.y).abs() { vec2(0.0, spacing) } else { vec2(spacing, 0.0) };
-        Rect::from_two_pos(from, to).expand(width / 2.0 + halo).expand2(across)
+        Rect::from_two_pos(from, to).expand(mark_half(self.tokens, self.ppp)).expand2(across)
     }
 
     /// Shows the chip inside the region `area` a drop would take: at the reading start of its top, inside the mark's
-    /// painted outline and the window, and under `line`, where the payload goes in. Only the painted band width and
-    /// halo inset the region; the chip carries its own padding. If there is no room under the line and the
+    /// painted outline and the window, and under `line`, where the payload goes in. Only the outline's band and the
+    /// halo on both sides of it inset the region; the chip carries its own padding. If there is no room under the line and the
     /// chip would cover it, it takes the roomier side of the line inside the region. It tries the whole name inside,
     /// the whole name beside the area, the name cut inside, then cut beside it. No name shows where none has room for
     /// its readable least without covering the line. Beside the area, it moves under the line or above it when needed.
     fn show_in(&self, area: Rect, line: Option<[Pos2; 2]>) {
         let gap = self.tokens.space.gap.inline;
-        let (width, halo) = mark_reach(self.tokens, self.ppp);
-        let mut inner = area.shrink(width + halo).intersect(self.window);
+        // The outline's centerline lies one half reach inside the area, and its band and halo reach as far again.
+        let mut inner = area.shrink(2.0 * mark_half(self.tokens, self.ppp)).intersect(self.window);
         let line = line.map(|line| self.line_rect(line));
         if let Some(under) = line.map(|line| line.max.y + gap / 2.0)
             && under > inner.min.y
@@ -415,15 +414,21 @@ fn mark_reach(tokens: &UiTokens, ppp: f32) -> (f32, f32) {
     (rule_look(tokens, RuleKind::DropMark).width.points(ppp), RuleWidth::Points(tokens.stroke.thin).points(ppp))
 }
 
+/// How far the drop mark's band and halo reach to each side of its centerline, in points at the window's scale.
+fn mark_half(tokens: &UiTokens, ppp: f32) -> f32 {
+    let (width, halo) = mark_reach(tokens, ppp);
+    width / 2.0 + halo
+}
+
 /// The drop mark: bands of the drop rule on a halo of the panel surface one thin stroke wide, so the mark reads over
 /// any content. An area mark is the same band along the inside of its rect; a region is also washed with the rule's
 /// colour, so the area the payload takes reads as one piece, and carries its line band.
 fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
     let look = rule_look(tokens, RuleKind::DropMark);
     let ppp = painter.ctx().pixels_per_point();
-    let (width, halo) = mark_reach(tokens, ppp);
+    let (width, half) = (mark_reach(tokens, ppp).0, mark_half(tokens, ppp));
     let outline = |rect: Rect| {
-        let inside = rect.shrink(width / 2.0 + halo);
+        let inside = rect.shrink(half);
         let corners = [inside.left_top(), inside.right_top(), inside.right_bottom(), inside.left_bottom()];
         (0..corners.len()).map(move |at| (corners[at], corners[(at + 1) % corners.len()]))
     };
@@ -439,7 +444,7 @@ fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
     // Every halo before any band, so the halo of one side never covers the band of the side before it.
     let panel = crate::style::rgba_color(tokens.color.surface.panel);
     for &segment in &segments {
-        painter.rect_filled(band(segment, width / 2.0 + halo), CornerRadius::ZERO, panel);
+        painter.rect_filled(band(segment, half), CornerRadius::ZERO, panel);
     }
     for &segment in &segments {
         painter.rect_filled(band(segment, width / 2.0), CornerRadius::ZERO, look.color);
