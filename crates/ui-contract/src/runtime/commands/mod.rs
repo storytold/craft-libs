@@ -447,6 +447,7 @@ impl ResolvedCommand {
 
 /// What the app's gate allows a command to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GateDecision {
     /// The command follows its ordinary state and routing rules.
     Allow,
