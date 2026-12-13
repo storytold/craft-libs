@@ -462,12 +462,27 @@ impl LinkedSize {
     /// a physical unit the print size stays and the pixels follow the resolution (a side still on its paper is rounded
     /// from the paper); otherwise the pixel count stays.
     pub fn set_resolution(&mut self, value: f64) {
-        if !value.is_finite() {
+        if value.is_finite() {
+            self.set_ppi(value * self.resolution_factor(), !is_pixel_unit(self.unit));
+        }
+    }
+
+    /// Sets the print resolution even while the fields show pixels or percent.
+    pub(super) fn set_print_resolution(&mut self, pixels_per_inch: f64) {
+        if !pixels_per_inch.is_finite() {
             return;
         }
-        let ppi = (value * self.resolution_factor()).clamp(*PPI_RANGE.start(), *PPI_RANGE.end());
+        if self.resampling {
+            self.paper =
+                Some([Side::Width, Side::Height].map(|side| self.paper_side(side).unwrap_or_else(|| pixels_along(self.current, side) / self.ppi)));
+        }
+        self.set_ppi(pixels_per_inch, true);
+    }
+
+    fn set_ppi(&mut self, ppi: f64, preserve_print_size: bool) {
+        let ppi = ppi.clamp(*PPI_RANGE.start(), *PPI_RANGE.end());
         let old = self.ppi;
-        if self.resampling && !is_pixel_unit(self.unit) && old > 0.0 {
+        if self.resampling && preserve_print_size && old > 0.0 {
             let pixels = |side: Side| self.paper_side(side).map_or(pixels_along(self.current, side) * ppi / old, |inches| inches * ppi);
             let (width, height) = (pixels(Side::Width), pixels(Side::Height));
             self.current.width = clamp_pixels(width, self.current.width);

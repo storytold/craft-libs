@@ -12,6 +12,7 @@ pub(crate) mod export;
 pub(crate) mod files;
 pub(crate) mod hosted;
 pub(crate) mod image_fit_to;
+pub(crate) mod image_size_auto_resolution;
 pub(crate) mod image_unit_order;
 pub(crate) mod list_manager;
 pub(crate) mod long_value;

@@ -40,6 +40,15 @@ craft_ui::words! {
         fit_to: "sizing.fitTo" = "Fit To";
         original_size: "sizing.originalSize" = "Original Size";
         auto_resolution: "sizing.autoResolution" = "Auto Resolution…";
+        auto_resolution_title: "sizing.autoResolutionTitle" = "Auto Resolution";
+        screen_ruling: "sizing.screenRuling" = "Screen ruling";
+        screen_ruling_unit: "sizing.screenRulingUnit" = "Screen ruling unit";
+        lines_per_inch: "sizing.linesPerInch" = "Lines per inch";
+        lines_per_centimetre: "sizing.linesPerCentimetre" = "Lines per centimeter";
+        screen_quality: "sizing.screenQuality" = "Quality";
+        screen_quality_draft: "sizing.screenQualityDraft" = "Draft";
+        screen_quality_good: "sizing.screenQualityGood" = "Good";
+        screen_quality_best: "sizing.screenQualityBest" = "Best";
         fit_960: "sizing.fit960" = "960 × 640 px 144 ppi";
         fit_1024: "sizing.fit1024" = "1024 × 768 px 72 ppi";
         fit_1136: "sizing.fit1136" = "1136 × 640 px 144 ppi";

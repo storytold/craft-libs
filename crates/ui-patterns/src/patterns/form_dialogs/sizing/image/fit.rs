@@ -76,7 +76,7 @@ impl FitTo {
         matches!(self, Self::OriginalSize | Self::Custom) || (resampling && self.preset().is_some())
     }
 
-    pub(super) fn entries(words: &SizingWords, resampling: bool) -> Vec<Entry<Self>> {
+    pub(super) fn entries(words: &SizingWords, resampling: bool, can_open_auto: bool) -> Vec<Entry<Self>> {
         use FitTo::{
             A4, A6, AutoResolution, Custom, DeletePreset, Inches4x6, Inches5x7, Inches8x10, Inches11x14, Legal, Letter, LoadPreset, OriginalSize,
             Pixels960x640, Pixels1024x768, Pixels1136x640, Pixels1366x768, SavePreset,
@@ -94,7 +94,11 @@ impl FitTo {
             if index != 0 {
                 entries.push(Entry::separator());
             }
-            entries.extend(group.iter().map(|choice| Entry::new(*choice, choice.label(words)).enabled(choice.available(resampling))));
+            entries.extend(group.iter().map(|&choice| {
+                let action = choice == AutoResolution;
+                let enabled = choice.available(resampling) || (action && can_open_auto && resampling);
+                Entry::new(choice, choice.label(words)).enabled(enabled).stepped(!action)
+            }));
         }
         entries
     }
