@@ -789,10 +789,10 @@ impl Component for TimelineRuler<'_> {
             needs_render: cx.color(c.data.red),
             on_disk: cx.color(c.data.blue),
             label: TextLook::new(LABEL_ROLE, Stateful::new(cx.color(c.text.muted))),
-            // a video editor's tick body is the label line over the ticks, and its render bar thinner
+            // a video editor's tick body is the label line over the ticks, and its render bar deep enough to tell its colours
             body: if video { cx.tokens.typography.get(LABEL_ROLE).line_height + cx.tokens.size.handle.md } else { body_height(cx.tokens) },
             band: handle,
-            render: if video { cx.tokens.stroke.thick } else { cx.tokens.stroke.heavy },
+            render: if video { cx.tokens.stroke.thick * 2.0 } else { cx.tokens.stroke.heavy },
             head_width: cx.tokens.size.icon.glyph_sm,
             head_height: cx.tokens.size.icon.sm,
             head_side: handle,
