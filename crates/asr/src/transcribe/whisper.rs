@@ -35,7 +35,7 @@ use std::sync::Mutex;
 use crate::transcribe::{Transcript, Word};
 use candle_core::Tensor;
 
-use crate::transcribe::{Options, ProgressFn, SpeechError, Transcriber, sample_tick};
+use crate::transcribe::{Options, ProgressFn, Report, SpeechError, Transcriber, sample_tick};
 use model::{Config, Model};
 use tokenizer::Tokenizer;
 
@@ -331,6 +331,10 @@ impl Transcriber for Whisper {
     }
 
     fn transcribe(&self, audio: &[f32], opts: &Options, progress: ProgressFn) -> Result<Transcript, SpeechError> {
+        self.transcribe_reported(audio, opts, progress).map(|(t, _)| t)
+    }
+
+    fn transcribe_reported(&self, audio: &[f32], opts: &Options, progress: ProgressFn) -> Result<(Transcript, Report), SpeechError> {
         let mut m = self.model.lock().unwrap_or_else(|e| e.into_inner());
         let n_mels = m.cfg.num_mel_bins;
         let content_frames = audio.len() / SAMPLES_PER_FRAME;
@@ -404,17 +408,11 @@ impl Transcriber for Whisper {
         let mut t = Transcript { language: language.unwrap_or_else(|| "en".into()), source: self.id.clone(), speakers: Vec::new(), words };
         t.normalize();
         crate::transcribe::vad::tighten_words(audio, &mut t.words);
-        if opts.diarize && !t.words.is_empty() {
-            if !progress(0.96, "Labelling speakers") {
-                return Err(SpeechError::Cancelled);
-            }
-            let p = crate::transcribe::diarize::Params { max_speakers: opts.max_speakers, ..Default::default() };
-            crate::transcribe::diarize::diarize_cancellable(audio, &mut t, &p, progress)?;
-        }
+        let labelling = crate::transcribe::label_speakers(audio, &mut t, opts, progress)?;
         if !progress(1.0, "Done") {
             return Err(SpeechError::Cancelled);
         }
-        Ok(t)
+        Ok((t, Report { labelling }))
     }
 }
 
