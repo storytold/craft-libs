@@ -1290,17 +1290,13 @@ pub(crate) fn end_pass(ctx: &Context) {
     }
     let modal_at = top_modal.filter(|entry| !entry.window).and_then(|entry| order.iter().position(|layer| *layer == entry.layer));
     with_pass(ctx, |pass| pass.modal_order = modal_at.map(|at| (at, order)));
-    let any = {
-        let here = top_modal.is_some();
-        here || modal_elsewhere(ctx, viewport)
-    };
+    let any = top_modal.is_some() || modal_viewport(ctx, viewport).is_some();
     commands::set_modal_open(ctx, any, viewport, top_modal.map(|entry| entry.id));
 }
 
-/// Whether a modal layer in another viewport blocks `viewport` (`modal_viewport`): the app-modal fact the input hook
-/// (H3), key ownership and the command state read.
+/// Whether a modal outside `viewport` blocks its input: a system dialog or a modal layer in another viewport.
 pub(crate) fn modal_elsewhere(ctx: &Context, viewport: ViewportId) -> bool {
-    modal_viewport(ctx, viewport).is_some()
+    crate::runtime::frame::external_modal_open(ctx) || modal_viewport(ctx, viewport).is_some()
 }
 
 /// Records that the input hook dropped a press for `viewport` because a modal is open elsewhere.
