@@ -719,25 +719,65 @@ impl Document {
         self.entries = Arc::new(XrefIndex::Materialized(Arc::new(entries.clone()), Arc::default()));
         self.cache.lock().map_err(|_| CosError::Poisoned)?.clear();
         *self.object_notes.lock().map_err(|_| CosError::Poisoned)? = ObjectNotes::default();
-        // Objects inside object streams.
+        // Objects inside object streams. The renderer enters a stream's members where the
+        // stream stands in the file, so which entry a number ends with depends on the order of
+        // its headers and the streams that hold it: a member replaces anything but a plain body,
+        // so the last stream holding it wins (#8441); a real `N 0 obj` replaces a member; a
+        // header of another generation stands in for `N 0` only while the slot is empty or holds
+        // another stand-in, so it does not displace a member read before it (#8439).
+        let read_at: BTreeMap<u32, u64> = entries
+            .iter()
+            .filter_map(|(&num, e)| match e {
+                XrefEntry::InFile { offset, .. } => Some((num, *offset)),
+                _ => None,
+            })
+            .collect();
+        objstms.sort_unstable();
+        objstms.dedup();
+        // Per member number: (offset of the stream, stream, index) for every stream holding it.
+        let mut held_in: BTreeMap<u32, Vec<(u64, u32, u32)>> = BTreeMap::new();
         for num in objstms {
-            if let Ok(o) = self.try_get(num)
+            if let Some(&at) = read_at.get(&num)
+                && let Ok(o) = self.try_get(num)
                 && let Object::Stream(s) = &*o
                 && s.dict.name(b"Type") == Some(b"ObjStm")
                 && let Ok(stm) = self.objstm(num)
             {
                 for (idx, member) in stm.index.iter().enumerate() {
                     if let Some((inner, _)) = member {
-                        entries.entry(*inner).or_insert(XrefEntry::InStream { stream: num, index: idx as u32 });
+                        held_in.entry(*inner).or_default().push((at, num, idx as u32));
                     }
                 }
+            }
+        }
+        let mut headers_of: BTreeMap<u32, Vec<(u64, i32)>> = BTreeMap::new();
+        for &(num, offset, _, _, as_drawn) in &headers {
+            if held_in.contains_key(&num) {
+                headers_of.entry(num).or_default().push((offset, as_drawn));
+            }
+        }
+        // Numbers whose scanned body a member replaced.
+        let mut replaced = Vec::new();
+        for (inner, streams) in held_in {
+            if let Some((stream, index)) = member_kept(headers_of.get(&inner).map_or(&[][..], Vec::as_slice), &streams)
+                && entries.insert(inner, XrefEntry::InStream { stream, index }).is_some()
+            {
+                replaced.push(inner);
             }
         }
         let object_count = entries.len();
         let entries = Arc::new(entries);
         self.entries = Arc::new(XrefIndex::Materialized(entries.clone(), Arc::default()));
-        // Failures from the scan stand: the members added change no scanned entry, and a
-        // `/Length` found only now cannot make a stream unreadable.
+        // Failures from the scan stand for the bodies still in the index: a `/Length` found only
+        // now cannot make a stream unreadable. What the scan noted about a body a member replaced
+        // no longer describes the number.
+        {
+            let mut notes = self.object_notes.lock().map_err(|_| CosError::Poisoned)?;
+            for num in replaced {
+                notes.unreadable.objects.remove(&num);
+                notes.repaired.objects.remove(&num);
+            }
+        }
         self.cache.lock().map_err(|_| CosError::Poisoned)?.clear();
         // Trailer: the last `trailer` dictionary or cross-reference stream dictionary with a
         // usable /Root (last in the file, whichever kind), else the catalog itself. One whose
@@ -935,6 +975,42 @@ impl Document {
         self.entries = Arc::new(XrefIndex::Materialized(Arc::new(index), Arc::default()));
         self.cache.lock().map_err(|_| CosError::Poisoned)?.clear();
         Ok(unsettled)
+    }
+}
+
+/// Whether the renderer's rebuilt table ends with number N in an object stream, and in which:
+/// `headers` are N's object headers (offset, generation as the renderer reads it) and `streams`
+/// the object streams holding N (offset of the stream's header, stream, index), each in any order.
+/// Walked in file order as `fallback_xref_map_inner` does: a real `N 0 obj` takes the slot, a
+/// header of another generation takes it only while it is empty or holds another such stand-in,
+/// and a stream's member takes it unless it holds a plain body.
+fn member_kept(headers: &[(u64, i32)], streams: &[(u64, u32, u32)]) -> Option<(u32, u32)> {
+    enum Event {
+        Header(i32),
+        Member(u32, u32),
+    }
+    enum Slot {
+        Empty,
+        Body,
+        StandIn,
+        Member(u32, u32),
+    }
+    let mut events: Vec<(u64, Event)> = headers.iter().map(|&(at, generation)| (at, Event::Header(generation))).collect();
+    events.extend(streams.iter().map(|&(at, stream, index)| (at, Event::Member(stream, index))));
+    events.sort_by_key(|(at, _)| *at);
+    let mut slot = Slot::Empty;
+    for (_, event) in events {
+        slot = match (event, slot) {
+            (Event::Header(0), _) => Slot::Body,
+            (Event::Header(_), Slot::Empty | Slot::StandIn) => Slot::StandIn,
+            (Event::Header(_), kept) => kept,
+            (Event::Member(..), kept @ (Slot::Body | Slot::StandIn)) => kept,
+            (Event::Member(stream, index), Slot::Empty | Slot::Member(..)) => Slot::Member(stream, index),
+        };
+    }
+    match slot {
+        Slot::Member(stream, index) => Some((stream, index)),
+        _ => None,
     }
 }
 
