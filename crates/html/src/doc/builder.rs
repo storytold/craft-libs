@@ -237,6 +237,70 @@ pub(super) fn block_kind(n: &str) -> Option<ElKind> {
     })
 }
 
+/// Whether the CSS makes the element a block-level box: the last `display` declaration with a
+/// value this knows (CSS drops one it doesn't) has a block outer type: `block`, `list-item`,
+/// `flex`, `grid`, `table`, `flow-root`, some vendor-prefixed forms, and the two-value forms
+/// (`block flow`, `flow-root list-item`, `block flex`, ...). `inline`, `inline-block`,
+/// `inline flow-root`, `none`, `contents`, `table-cell` and the like leave it inline. Only
+/// applied to elements that are inline by default: block elements keep their kind whatever
+/// their `display` says.
+fn generates_block_box(css: &str) -> bool {
+    decls(css).filter(|(k, _)| k == "display").filter_map(|(_, v)| display_is_block(v)).last().unwrap_or(false)
+}
+
+/// `Some(true)` for a `display` value that makes a block-level box, `Some(false)` for any other
+/// value that is valid, `None` for one that isn't.
+fn display_is_block(value: &str) -> Option<bool> {
+    let value = value.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "block" | "list-item" | "flex" | "grid" | "table" | "flow-root" | "-webkit-box" | "-webkit-flex" | "-moz-box" | "-ms-flexbox"
+        | "-ms-grid" => return Some(true),
+        "inline"
+        | "inline-block"
+        | "inline-flex"
+        | "inline-grid"
+        | "inline-table"
+        | "none"
+        | "contents"
+        | "run-in"
+        | "ruby"
+        | "ruby-base"
+        | "ruby-text"
+        | "ruby-base-container"
+        | "ruby-text-container"
+        | "table-row"
+        | "table-cell"
+        | "table-caption"
+        | "table-row-group"
+        | "table-header-group"
+        | "table-footer-group"
+        | "table-column"
+        | "table-column-group"
+        | "-webkit-inline-box"
+        | "-moz-inline-box"
+        | "-webkit-inline-flex"
+        | "-ms-inline-flexbox"
+        | "-ms-inline-grid" => return Some(false),
+        _ => {}
+    }
+    // Two or three values: an outer type (`block`, `inline`, `run-in`) and an inner one
+    // (`flow`, `flow-root`, `table`, `flex`, `grid`, `ruby`), or `list-item` with either. An
+    // omitted outer type is `block` (`inline` for `ruby`).
+    let words: Vec<&str> = value.split_whitespace().collect();
+    if words.len() < 2
+        || words.len() > 3
+        || !words
+            .iter()
+            .all(|w| matches!(*w, "block" | "inline" | "run-in" | "flow" | "flow-root" | "table" | "flex" | "grid" | "ruby" | "list-item"))
+    {
+        return None;
+    }
+    Some(match words.iter().find(|w| matches!(**w, "block" | "inline" | "run-in")) {
+        Some(outer) => *outer == "block",
+        None => !words.contains(&"ruby"),
+    })
+}
+
 /// Closes an open `p` (HTML's "close a p element" on block starts).
 fn is_row_group(name: &str) -> bool {
     matches!(name, "thead" | "tbody" | "tfoot")
@@ -1229,7 +1293,7 @@ impl<'r> Builder<'r> {
             fmt.color.get_or_insert(craft_wordmodel::Rgb(0, 0, 0));
             fmt.size = PAGE_HEADING_SIZES.get(usize::from(n.clamp(1, 6)) - 1).copied();
         }
-        if kind != ElKind::Inline {
+        if kind != ElKind::Inline && name != "mark" {
             // CSS background does not inherit from inline ancestors to non-inline elements (#1786).
             // HTML bgcolor presentational attribute supplies the initial background, which can be
             // overridden or cleared by CSS declarations in apply_style.
@@ -1248,7 +1312,13 @@ impl<'r> Builder<'r> {
         // backgrounds are saved to `block_background` for paragraph shading on block containers,
         // explicit child inheritance (`background: inherit`), and table cell shading, while
         // character shading `fmt.background` is kept `None`.
-        let block_background = if kind != ElKind::Inline { fmt.background.take() } else { None };
+        let mut block_background = if kind != ElKind::Inline { fmt.background.take() } else { None };
+        if name == "mark" {
+            // A `mark` made a block by its `display` still highlights its text, not the paragraph.
+            if let Some(bg) = block_background.take() {
+                fmt.background = Some(bg);
+            }
+        }
         let has_root_bg =
             block_background.is_some() || self.stack.iter().any(|e| matches!(e.name.as_str(), "body" | "html") && e.block_background.is_some());
         if !self.page && matches!(name, "body" | "html") && has_root_bg {
@@ -1266,12 +1336,9 @@ impl<'r> Builder<'r> {
         let is_table_part = matches!(name, "tr" | "td" | "th");
         let in_table = self.tables.len() < model::MAX_DEPTH;
         self.close_implicitly(name, is_table_part);
-        if name == "a"
-            && !self.in_head()
-            && let Some(id) = attr(attrs, "id").or_else(|| attr(attrs, "name")).filter(|s| !s.is_empty())
-        {
-            self.start_para().inlines.push(Inline::Anchor(id.to_string()));
-        }
+        // The anchor of an `a` goes into the paragraph the element starts, so it is pushed once
+        // the element's kind has flushed the one before.
+        let anchor = if name == "a" && !self.in_head() { attr(attrs, "id").or_else(|| attr(attrs, "name")).filter(|s| !s.is_empty()) } else { None };
         if self.start_special(name, attrs) {
             return;
         }
@@ -1279,9 +1346,18 @@ impl<'r> Builder<'r> {
             return;
         }
         if self.stack.len() >= MAX_STACK {
+            if let Some(id) = anchor {
+                self.start_para().inlines.push(Inline::Anchor(id.to_string()));
+            }
             return;
         }
+        let css = self.css_of(name, attrs);
         let mut kind = block_kind(name).unwrap_or(ElKind::Inline);
+        if kind == ElKind::Inline && generates_block_box(&css) {
+            // An inline element CSS makes a block (`<span style="display:block">`) starts and
+            // ends its own paragraph, as a `div` does; it keeps its inline formatting.
+            kind = ElKind::Block;
+        }
         if matches!(kind, ElKind::Table | ElKind::Tr | ElKind::Cell) && !in_table {
             kind = ElKind::Block;
         }
@@ -1291,7 +1367,9 @@ impl<'r> Builder<'r> {
         if kind != ElKind::Inline {
             self.flush();
         }
-        let css = self.css_of(name, attrs);
+        if let Some(id) = anchor {
+            self.start_para().inlines.push(Inline::Anchor(id.to_string()));
+        }
         let ElementStyle { mut fmt, block_background, align, preserve, page_break, page_break_after } = self.element_style(name, attrs, kind, &css);
         match kind {
             ElKind::Table => self.tables.push(TableB {

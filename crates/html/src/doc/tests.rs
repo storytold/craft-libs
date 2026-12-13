@@ -2297,3 +2297,137 @@ fn the_fragment_leaves_code_and_table_cells_unspaced() {
     assert!(fragment.contains("One") && fragment.contains("code"), "{fragment}");
     assert!(!fragment.contains("margin-"), "{fragment}");
 }
+
+// Inline elements whose CSS says `display: block` (a browser's copy of a page that styles its
+// spans that way) start and end their own paragraph, as a `div` does (storytold/wordcraft#6193).
+// The first two inputs are what Firefox puts on the clipboard.
+
+fn plain_texts(f: &Flow) -> Vec<String> {
+    paras(f).iter().map(|p| p.text()).collect()
+}
+
+#[test]
+fn display_block_spans_are_separate_paragraphs() {
+    let f = parse(r#"<span style="display: block;">Title one</span><span style="display: block;">Title two</span>"#);
+    assert_eq!(plain_texts(&f), vec!["Title one", "Title two"]);
+    let f = parse("<span style=\"display: block;\">Title one</span>\n  <span style=\"display: block;\">Title two</span>");
+    assert_eq!(plain_texts(&f), vec!["Title one", "Title two"]);
+}
+
+#[test]
+fn display_block_keeps_the_elements_inline_formatting() {
+    let f = parse(r#"<b style="display: block;">Title one</b><b style="display: block;">Title two</b>"#);
+    let ps = paras(&f);
+    assert_eq!(ps.len(), 2);
+    assert!(ps.iter().all(|p| all_bold(p)));
+    let f = parse(r#"<a style="display:block" href="http://x/">one</a><a style="display:block" href="http://y/">two</a>"#);
+    let ps = paras(&f);
+    assert_eq!(ps.len(), 2);
+    assert!(matches!(&ps[0].inlines[0], Inline::Text(t, f) if t == "one" && f.link.as_deref() == Some("http://x/")));
+    assert!(matches!(&ps[1].inlines[0], Inline::Text(t, f) if t == "two" && f.link.as_deref() == Some("http://y/")));
+}
+
+#[test]
+fn display_block_span_splits_the_text_around_it() {
+    let f = parse(r#"<p>before <span style="display:block">middle</span> after</p><p>next</p>"#);
+    assert_eq!(plain_texts(&f), vec!["before", "middle", "after", "next"]);
+    let f = parse(r#"before <span style="color:red;display:block">middle</span> after"#);
+    assert_eq!(plain_texts(&f), vec!["before", "middle", "after"]);
+}
+
+#[test]
+fn display_block_whitespace_and_empty_spans_make_no_paragraphs() {
+    let f = parse(
+        "<span style=\"display:block\">a</span>\n\n \t<span style=\"display:block\"></span>\r\n<span style=\"display:block\"> </span> <span style=\"display:block\">b</span>\n",
+    );
+    assert_eq!(plain_texts(&f), vec!["a", "b"]);
+}
+
+#[test]
+fn display_block_nests_in_lists_cells_and_other_blocks() {
+    // In a list item the lines stay in its paragraph, joined by line breaks, as with `div`s.
+    let f = parse(r#"<ul><li>x<span style="display:block">one</span><span style="display:block">two</span></li></ul>"#);
+    let g = parse("<ul><li>x<div>one</div><div>two</div></li></ul>");
+    assert_eq!(plain_texts(&f), plain_texts(&g));
+    assert_eq!(plain_texts(&f), vec!["x\none\ntwo"]);
+    let f = parse(r#"<table><tr><td><span style="display:block">one</span><span style="display:block">two</span></td><td>c</td></tr></table>"#);
+    let cells = cell_paras(&f);
+    assert_eq!(cells[0][0].iter().map(|p| p.text()).collect::<Vec<_>>(), vec!["one", "two"]);
+    assert_eq!(cells[0][1][0].text(), "c");
+    let f = parse(r#"<span style="display:block">a<div>inner</div>b<span style="display:block">c</span>d</span>e"#);
+    assert_eq!(plain_texts(&f), vec!["a", "inner", "b", "c", "d", "e"]);
+    let f = parse(r#"<a href="http://x/"><span style="display:block">one</span><span style="display:block">two</span></a>"#);
+    assert_eq!(plain_texts(&f), vec!["one", "two"]);
+}
+
+#[test]
+fn display_block_in_pre_and_misnested_markup_keeps_the_text() {
+    let f = parse("<pre>a<span style=\"display:block\">b</span>c</pre>d");
+    assert_eq!(plain_texts(&f), vec!["a", "b", "c", "d"]);
+    // The end tags don't match the start tags: nothing is lost and nothing panics.
+    let f = parse(r#"<b>x<span style="display:block">y</b>z</span>w</span><span style="display:block">v"#);
+    assert_eq!(plain_texts(&f), vec!["x", "y", "zw", "v"]);
+    let f = parse(r#"<span style="display:block"><i>a</span>b</i>"#);
+    assert_eq!(plain_texts(&f), vec!["a", "b"]);
+}
+
+#[test]
+fn display_values_that_are_not_blocks_leave_inline_elements_inline() {
+    for css in ["display:inline", "display: inline-block", "color:red", "display:block;display:inline", "display:none", "display:contents"] {
+        let f = parse(&format!("<span style=\"{css}\">one</span><span style=\"{css}\">two</span>"));
+        assert_eq!(plain_texts(&f), vec!["onetwo"], "{css}");
+    }
+    for css in [
+        "display:flex",
+        "display:GRID",
+        "display:list-item",
+        "display:table",
+        "display:flow-root",
+        "color:red;display:inline;display:block !important",
+    ] {
+        let f = parse(&format!("<span style=\"{css}\">one</span><span style=\"{css}\">two</span>"));
+        assert_eq!(plain_texts(&f), vec!["one", "two"], "{css}");
+    }
+}
+
+#[test]
+fn display_block_anchor_starts_the_block_it_names() {
+    let f = parse(r#"<p>Intro text <a id="target" style="display:block">Target</a> after</p>"#);
+    let ps = paras(&f);
+    assert_eq!(plain_texts(&f), vec!["Intro text", "Target", "after"]);
+    assert!(!ps[0].inlines.iter().any(|i| matches!(i, Inline::Anchor(_))));
+    assert!(matches!(&ps[1].inlines[0], Inline::Anchor(id) if id == "target"));
+}
+
+#[test]
+fn display_block_mark_keeps_its_highlight() {
+    let f = parse(r#"<mark style="display:block">hi</mark>"#);
+    let ps = paras(&f);
+    assert_eq!(ps.len(), 1);
+    assert!(matches!(&ps[0].inlines[0], Inline::Text(t, f) if t == "hi" && f.background == Some(craft_wordmodel::Rgb(255, 255, 0))));
+}
+
+#[test]
+fn an_invalid_display_value_is_ignored_and_two_value_forms_are_read() {
+    for css in ["display:block;display:foo", "display:block flow", "display:block flow-root", "display:flow-root list-item", "display:block flex"] {
+        let f = parse(&format!("<span style=\"{css}\">one</span><span style=\"{css}\">two</span>"));
+        assert_eq!(plain_texts(&f), vec!["one", "two"], "{css}");
+    }
+    for css in ["display:inline flow-root", "display:inline flex", "display:inline;display:foo", "display:inline list-item"] {
+        let f = parse(&format!("<span style=\"{css}\">one</span><span style=\"{css}\">two</span>"));
+        assert_eq!(plain_texts(&f), vec!["onetwo"], "{css}");
+    }
+}
+
+#[test]
+fn display_block_from_a_style_sheet() {
+    let f = parse("<style>.t{display:block}</style><span class=t>one</span><span class=t>two</span>");
+    assert_eq!(plain_texts(&f), vec!["one", "two"]);
+    let f = parse(
+        "<style>.t{display:block !important}</style><span class=t style=\"display:inline\">one</span><span class=t style=\"display:inline\">two</span>",
+    );
+    assert_eq!(plain_texts(&f), vec!["one", "two"]);
+    let f =
+        parse("<style>.t{display:block}</style><span class=t style=\"display:inline\">one</span><span class=t style=\"display:inline\">two</span>");
+    assert_eq!(plain_texts(&f), vec!["onetwo"]);
+}
