@@ -1078,7 +1078,7 @@ pub(crate) mod tests {
         let ctx = Context::default();
         let mut output = ctx.run_pass(Default::default(), |ctx| {
             let full = "First line\nمرحبا";
-            let galley = |width| ctx.fonts_mut(|fonts| fonts.layout(full.to_owned(), egui::FontId::default(), egui::Color32::WHITE, width));
+            let galley = |width| ctx.fonts_mut(|fonts| fonts.layout(full.to_owned(), egui::FontId::default(), egui::Color32::PLACEHOLDER, width));
             let layout = TextLayout::new(galley(f32::INFINITY), false, full.to_owned());
             let mut cached = None;
             let original = Rows::keep(&mut cached, &layout, Pos2::ZERO).lines.clone();
@@ -1087,8 +1087,9 @@ pub(crate) mod tests {
             assert_eq!(repeated.reported_text(), full);
             assert_eq!(repeated.reported_chars(TextPos::new(1, 'م'.len_utf8())), 12);
 
-            let moved = Rows::keep(&mut cached, &layout, Pos2::new(10.0, 24.0));
-            assert_eq!(moved.lines[0].rect.min, original[0].rect.min + egui::vec2(10.0, 24.0));
+            let origin = Pos2::new(10.0, 24.0);
+            let moved = Rows::keep(&mut cached, &layout, origin);
+            assert_eq!(moved.lines[0].rect.min, original[0].rect.min + origin.to_vec2());
 
             let wrapped = TextLayout::new(galley(25.0), false, full.to_owned());
             let reflowed = Rows::keep(&mut cached, &wrapped, Pos2::ZERO);
