@@ -11,7 +11,7 @@ use crate::patterns::presets::{PresetId, PresetLibrary};
 use crate::primitives::{ContentPainterCx, IconSpec, StrokeWidth};
 use crate::runtime::env::{Env, EnvValue, Label, UnitKind};
 use crate::style::TypeRole;
-use crate::tabs::{Tab, TabKind, TabStrip};
+use crate::tabs::{DialogTabLook, Tab, TabStrip};
 use crate::tile_grid::{CardText, ColumnRule, Tile, TileGrid};
 use craft_behavior::{DisplayOrder, IconId, ItemSource, Selection, SelectionChange, keyed};
 use egui::epaint::PathShape;
@@ -150,10 +150,11 @@ pub(super) fn tabs<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, read:
     let env = Env::of(ui);
     let source = keyed(&tabs, |tab| *tab).with_text(|tab| env.view().resolve(&tab_title(*tab, read.categories, words)).into());
     let icons = env.get::<PresetCardLook>() == PresetCardLook::CategoryGlyph && !ui.is_sizing_pass();
-    let strip = TabStrip::new(words.tabs.clone()).kind(TabKind::Text).shown(session.tab).show_items(ui, &source, &mut |tab, _| {
-        let item = Tab::new(tab_title(*tab, read.categories, words));
-        if icons { item.icon(IconId::new(category_icon(&tab.key(read.tabs, read.categories)).unwrap_or("file"))) } else { item }
-    });
+    let strip =
+        TabStrip::new(words.tabs.clone()).kind(env.get::<DialogTabLook>().kind()).shown(session.tab).show_items(ui, &source, &mut |tab, _| {
+            let item = Tab::new(tab_title(*tab, read.categories, words));
+            if icons { item.icon(IconId::new(category_icon(&tab.key(read.tabs, read.categories)).unwrap_or("file"))) } else { item }
+        });
     left.tab = strip.picked;
     for event in strip.response.events {
         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
@@ -168,7 +169,7 @@ pub(super) fn tabs<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, read:
 pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, values: &S, read: &Read<'_, S>, left: &mut Left<S>) {
     let words = read.words;
     let tab = left.tab.unwrap_or(session.tab);
-    let cards = cards_of(tab, read.library, read.recent_items, &card_cx(session, values, read));
+    let cards = cards_of(tab, read.tabs, read.library, read.recent_items, &card_cx(session, values, read));
     let selected = if tab == session.tab { selected_of(tab, session, values, &cards) } else { None };
     let selection = selected.map_or_else(|| Selection::new(Vec::new(), None, None), Selection::single);
     let stamp = stamp_of(tab, cards.len());
@@ -217,12 +218,13 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
             // Square pictures fill their cards: a grid whose every card paints its own picture takes their aspect.
             .aspect(if read.pictures.is_some() && !cards.is_empty() && cards.iter().all(|card| card.picture.is_some()) { 1.0 } else { 2.0 });
         if matches!(look, PresetCardLook::Glyph | PresetCardLook::CategoryGlyph) {
-            // The glyphs need less room than pages: four cards to a row.
+            // Use the Recent column count as a sizing hint. FillRow can fit fewer cards in compact dialogs.
             grid = grid.card_columns(RECENT_COLUMNS);
         }
         if items {
-            // Four cards to a row in the pane's room, as the preset cards fill it.
-            grid = grid.card_columns(RECENT_COLUMNS);
+            // Four cards to a row in the pane's room, as the preset cards fill it, also where the compact dialog's pane fits
+            // three preset cards.
+            grid = grid.card_columns(RECENT_COLUMNS).column_rule(ColumnRule::Exactly(RECENT_COLUMNS));
         }
         let shown = grid.select(SelectMode::Single).detail_line().rows_stamp(stamp).selection(Bind::given(selection)).show_items(
             ui,
@@ -250,6 +252,8 @@ fn route<E, S: DocumentSettings>(events: Vec<CollectionEvent<usize, E>>, cards: 
                     pick(left, cards, *index, false);
                 }
             }
+            // A click on the card already shown selected (one the details match) applies it as well.
+            CollectionEvent::Picked { key, .. } => pick(left, cards, key, false),
             CollectionEvent::Activate(index) => pick(left, cards, index, true),
             CollectionEvent::Delete(keys) => left.delete.extend(keys.iter().filter_map(|index| cards.get(*index).and_then(saved_id))),
             _ => {}
@@ -264,12 +268,18 @@ fn pick<S: DocumentSettings>(left: &mut Left<S>, cards: &[DocumentCard<S>], inde
     left.picked = Some(Picked { card: card.clone(), index, activated });
 }
 
-/// The position the grid shows selected: the card picked in the tab, else the recent document the details show.
+/// The position the grid shows selected: the card picked in the tab, else the card the details show. The Recent tab
+/// shows the recent document the details make; another tab shows the card `shows_card` names, else a card whose
+/// settings equal the details, else the first card that makes the same document.
 fn selected_of<S: DocumentSettings>(tab: TabId, session: &Session<S>, values: &S, cards: &[DocumentCard<S>]) -> Option<usize> {
     match session.card {
         Some(at) => (at < cards.len()).then_some(at),
         None if tab == TabId::Recent => cards.iter().position(|card| card.source == CardSource::Recent && card.settings.same_document(values)),
-        None => cards.iter().position(|card| values.shows_card(&card.settings)),
+        None => cards
+            .iter()
+            .position(|card| values.shows_card(&card.settings))
+            .or_else(|| cards.iter().position(|card| card.settings == *values))
+            .or_else(|| cards.iter().position(|card| card.settings.same_document(values))),
     }
 }
 
@@ -337,9 +347,22 @@ fn tab_title<P>(tab: TabId, categories: &[PresetCategory<P>], words: &NewDocumen
     }
 }
 
-/// The cards `tab` lists.
-fn cards_of<S: DocumentSettings>(tab: TabId, library: &PresetLibrary<S>, recent_items: bool, cx: &CardCx<'_, S>) -> Vec<DocumentCard<S>> {
+/// The cards `tab` of a dialog of `tabs` lists. The all-cards tab of a `Presets` dialog without categories lists the
+/// default size cards of the Recent tab, without the recent documents or the clipboard's size.
+fn cards_of<S: DocumentSettings>(
+    tab: TabId,
+    tabs: DocumentTabs,
+    library: &PresetLibrary<S>,
+    recent_items: bool,
+    cx: &CardCx<'_, S>,
+) -> Vec<DocumentCard<S>> {
     match tab {
+        TabId::Category(0) if tabs == DocumentTabs::Presets && cx.presets.is_empty() => {
+            let defaults = CardCx { recents: &[], ..*cx };
+            let mut cards = S::recent_cards(&defaults);
+            cards.retain(|card| matches!(card.source, CardSource::Preset { .. }));
+            cards
+        }
         TabId::Category(at) => {
             cx.presets.get(at).map_or_else(Vec::new, |category| category.presets.iter().map(|preset| S::preset_card(preset, cx)).collect())
         }
@@ -462,7 +485,7 @@ pub enum PresetCardLook {
     /// A line-art glyph in content ink on `Page`'s flat card: a sheet with a folded corner in the preset's
     /// orientation, a clipboard on the Clipboard card. PhotoCraft's preset cards.
     Glyph,
-    /// Glyph's flat cards and four-column layout, with icons on category tabs, Saved rows, and
+    /// Glyph's flat cards and responsive layout, with icons on category tabs, Saved rows, and
     /// known preset cards. Clipboard keeps its glyph, and host-provided artwork takes precedence.
     CategoryGlyph,
 }

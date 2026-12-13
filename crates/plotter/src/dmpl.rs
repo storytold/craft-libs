@@ -1,11 +1,12 @@
 //! Houston Instrument DMPL, as sign cutters take it.
 //!
-//! The stream is `;:` and `EC1` (0.001 in resolution), then per path `Ux,y` to its start and one
-//! `Dx,y,…` through the rest, then `U0,0` and `@`. One command per line. The origin is
+//! The stream selects DM/PL with `;:`, sets 0.001 in resolution with `EC1`, and selects absolute
+//! addressing with `A`. Each path uses `Ux,y` to its start and one `Dx,y,…` through the rest,
+//! then the stream ends with `U0,0` and `@`. One command per line. The origin is
 //! bottom-left and y points up, so the design is flipped about its bottom edge. Tool holders,
 //! force and speed are not addressed.
 //!
-//! This framing was not checked against a published manual: treat it as experimental.
+//! See Summa's programmer's guide, section 2.1, for addressing and vector commands.
 
 use crate::{Command, Error, Framing, Job, Program, y_up};
 
@@ -18,7 +19,7 @@ pub fn encode(job: &Job) -> Result<Program, Error> {
         return Ok(Program::default());
     };
     let p = y_up(job, prepared.bbox_mm.2, UNITS_PER_MM);
-    let mut c = vec![Command::Raw(";:".to_string()), Command::Raw("EC1".to_string())];
+    let mut c = vec![Command::Raw(";:".to_string()), Command::Raw("EC1".to_string()), Command::Raw("A".to_string())];
     for path in prepared.operations.iter().flatten() {
         let Some((first, rest)) = path.split_first() else {
             continue;

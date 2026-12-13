@@ -23,6 +23,68 @@ use egui::{Color32, ColorImage, Key, Modifiers, Pos2, TouchPhase, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+#[trial]
+fn a_fitted_view_refits_on_resize_and_a_kept_zoom_does_not() {
+    use craft_behavior::PixelSize;
+    use craft_ui::canvas::Rulers;
+
+    let view = Rc::new(Cell::new(FullWindowView::new()));
+    let output = Rc::new(Cell::new(None));
+    let rerun = Rc::new(Cell::new(false));
+    let passes = Rc::new(Cell::new(0));
+    let room = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let (held, observed, again, counted, outer) = (view.clone(), output.clone(), rerun.clone(), passes.clone(), room.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut options = NavigationOptions::default();
+        options.wheel = WheelScheme::Zoom;
+        options.animated_zoom = false;
+        let rect = ui.available_rect_before_wrap();
+        outer.set(rect);
+        if again.get() {
+            counted.set(counted.get() + 1);
+        }
+        let shown = held.get().settled(rect, PixelSize::new(2000, 1500), ui.pixels_per_point(), &ZoomScheme::PHOTOSHOP);
+        let mut zero = Point::ZERO;
+        let result = Canvas::new("Document")
+            .view(shown.view())
+            .fitted(shown.is_fit())
+            .document(shown.target())
+            .navigation(options)
+            .with_rulers(Some(Rulers::new("Rulers", Bind::bound(&mut zero))))
+            .show(ui, |_, _| {});
+        if let Some(next) = result.output.view {
+            observed.set(Some(next));
+            held.set(shown.took(next));
+        } else {
+            held.set(shown);
+        }
+        if again.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("exercise a second pass without the wheel input");
+        }
+    });
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+    let first = view.get();
+    assert!(first.is_fit());
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    let fitted = view.get();
+    assert!(fitted.is_fit() && fitted.device_zoom() > first.device_zoom());
+    let rect = fitted.view().rect;
+    assert!(rect.min.x > room.get().min.x && rect.min.y > room.get().min.y, "rulers inset the fitted view");
+    let corners = fitted.view().quad(craft_behavior::kurbo::Rect::new(0.0, 0.0, 2000.0, 1500.0));
+    assert!(corners.into_iter().all(|p| rect.expand(0.1).contains(p)));
+    fixture.frame(vec![pointer::moved(rect.center())]);
+    output.set(None);
+    rerun.set(true);
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    rerun.set(false);
+    assert!(passes.get() >= 2, "the wheel frame ran a second pass");
+    let zoomed = view.get();
+    assert!(output.get().is_some_and(|next| next.zoom != fitted.view().zoom));
+    assert!(!zoomed.is_fit() && zoomed.device_zoom() > fitted.device_zoom());
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    assert!((view.get().device_zoom() - zoomed.device_zoom()).abs() < 1e-6);
+}
+
 /// A canvas over a large document with Touchpad Glide set to `touchpad_glide`, whose view starts 210 points short of
 /// the document's right edge with the pointer over it, so a fast [`swipe`] (150 points) lifts 60 points short of it:
 /// the fixture and the view it shows.
@@ -428,11 +490,17 @@ fn ctrl_wheel_sideways_scrolls_whole_notches_sideways_and_a_trackpad_still_zooms
             let before = view.get();
             wheel_line(&mut fixture, &view, -1.0, lead);
             let sideways = view.get();
-            assert_eq!(sideways.zoom, before.zoom, "{os:?} {scheme:?}: a Cmd/Ctrl notch does not zoom");
-            assert!(
-                (sideways.center.x - before.center.x - line).abs() < 1e-3 && sideways.center.y == before.center.y,
-                "{os:?} {scheme:?}: a Cmd/Ctrl notch scrolls one line sideways: {before:?} -> {sideways:?}"
-            );
+            let ctrl_zooms = os == Platform::Windows && scheme == WheelScheme::Zoom;
+            if ctrl_zooms {
+                assert!((sideways.zoom / before.zoom - 1.0 / WheelNavigation::NOTCH).abs() < 1e-6);
+                assert_eq!(sideways.center, before.center);
+            } else {
+                assert_eq!(sideways.zoom, before.zoom, "{os:?} {scheme:?}: a Cmd/Ctrl notch does not zoom");
+                assert!(
+                    (sideways.center.x - before.center.x - line).abs() < 1e-3 && sideways.center.y == before.center.y,
+                    "{os:?} {scheme:?}: a Cmd/Ctrl notch scrolls one line sideways: {before:?} -> {sideways:?}"
+                );
+            }
             let at = view.get();
             fixture.frame(vec![pointer::moved(at.rect.center())]);
             fixture.frame(vec![egui::Event::MouseWheel {
@@ -498,10 +566,15 @@ fn ctrl_wheel_sideways_scrolls_whole_notches_sideways_and_a_trackpad_still_zooms
                 fixture.advance(GESTURE_GAP);
                 fixture.frame(vec![line_event(1.0, lead)]);
                 let fresh = view.get();
-                assert!(
-                    fresh.zoom == rounded.zoom && fresh.center.x != rounded.center.x && fresh.center.y == rounded.center.y,
-                    "{os:?} {scheme:?} {second}: a new whole-notch gesture scrolls sideways: {rounded:?} -> {fresh:?}"
-                );
+                if ctrl_zooms {
+                    assert!((fresh.zoom / rounded.zoom - WheelNavigation::NOTCH).abs() < 1e-6);
+                    assert_eq!(fresh.center, rounded.center);
+                } else {
+                    assert!(
+                        fresh.zoom == rounded.zoom && fresh.center.x != rounded.center.x && fresh.center.y == rounded.center.y,
+                        "{os:?} {scheme:?} {second}: a new whole-notch gesture scrolls sideways: {rounded:?} -> {fresh:?}"
+                    );
+                }
             }
         }
         let (mut fixture, view, _, _) = wheel_rig(os, NavigationOptions::default());
@@ -2128,6 +2201,41 @@ fn a_middle_drag_started_on_the_canvas_keeps_panning_it_outside() {
     fixture.frame(vec![pointer::moved(outside)]);
     assert_ne!(view.get().center, inside, "the canvas keeps panning with the pointer outside it");
     middle(&mut fixture, outside, false);
+}
+
+/// Platforms can report the last movement and the button going up in the same frame.
+#[trial]
+fn middle_pan_reaches_the_release_position_on_background_and_content() {
+    for over_content in [false, true] {
+        let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+        let shown = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut given = shown.get();
+            given.rect = ui.available_rect_before_wrap();
+            let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |ui, body| {
+                if over_content {
+                    ui.interact(body.rect, egui::Id::unique("app content"), egui::Sense::click_and_drag());
+                }
+            });
+            shown.set(canvas.output.view.unwrap_or(given));
+        });
+        fixture.settle();
+        let initial = view.get();
+        let at = initial.rect.center();
+        middle(&mut fixture, at, true);
+        fixture.frame(vec![pointer::moved(at + Vec2::new(24.0, -12.0))]);
+        assert_eq!(view.get().center, Point::new(1976.0, 2012.0), "the held drag pans (content: {over_content})");
+        let end = at + Vec2::new(114.0, 33.0);
+        fixture.frame(vec![
+            pointer::moved(end),
+            egui::Event::PointerButton { pos: end, button: egui::PointerButton::Middle, pressed: false, modifiers: Modifiers::NONE },
+            pointer::moved(end + Vec2::new(30.0, 20.0)),
+        ]);
+        let expected = Point::new(1886.0, 1967.0);
+        assert_eq!(view.get().center, expected, "the drag ends at the release point (content: {over_content})");
+        fixture.idle(2);
+        assert_eq!(view.get().center, expected, "the release displacement is applied once");
+    }
 }
 
 #[trial]

@@ -81,7 +81,8 @@ macOS it folds into `cmd` (`Chord::effective`).
 - `Chord::parse` also reads common aliases (`⇧⌘Z`, `opt+left`, `Ctrl+Cmd+M`).
 - `Chord::display(Platform)` gives `⇧⌘Z` on macOS and `Ctrl+Shift+Z` elsewhere.
 - `chord::foreign::read_foreign` reads key text written by other applications (Windows or Mac
-  modifier names, numeric keypad keys).
+  modifier names, numeric keypad keys, and the French AZERTY characters with no key of their own,
+  such as `Ctrl+À`, read as the key that types them there).
 
 ## Keyboard layouts
 

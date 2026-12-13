@@ -262,7 +262,7 @@ pub(super) struct Layers<'a> {
 impl<'a> Layers<'a> {
     /// The layers of `graph`: its annotation slices and the selected annotation its binding holds.
     pub(super) fn of<E: 'static>(graph: &NodeGraph<'a, E>) -> Self {
-        let selected = graph.annotation_selection.as_ref().and_then(|bind| bind.value().copied().flatten());
+        let selected = graph.held.annotation;
         Layers { backdrops: graph.backdrops, notes: graph.notes, markers: graph.markers, selected }
     }
 
@@ -382,7 +382,7 @@ impl<'a> Layers<'a> {
         zoom: CanvasTransform,
         origin: Pos2,
         cx: &mut Cx<'_, NodeGraph<'_, E>>,
-        annotations: Option<&mut Bind<'_, Option<AnnotationKey>>>,
+        mut annotations: Option<&mut Bind<'_, Option<AnnotationKey>>>,
         nodes: Option<&mut Bind<'_, Selection<NodeId>>>,
     ) -> Vec<AnnotationEvent> {
         let mut events = Vec::new();
@@ -408,7 +408,13 @@ impl<'a> Layers<'a> {
             }
             self.gesture(press, key, resize, (zoom, origin, min), cx, &mut events);
         }
-        let current = annotations.as_ref().map_or(self.selected, |bind| bind.value().copied().flatten());
+        let current = match annotations.as_mut() {
+            Some(bind) => match bind.reborrow().read(&mut *cx) {
+                Some(Mixed::Same(held)) => held,
+                _ => None,
+            },
+            None => self.selected,
+        };
         // The collection's own press: a press on a node or on empty space, not one on a wire or on a control over the graph.
         let elsewhere = pressed.is_none() && matches!(cx.press().phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary);
         let label = cx.core.label_arc();

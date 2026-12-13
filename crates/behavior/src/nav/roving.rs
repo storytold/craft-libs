@@ -43,6 +43,8 @@ pub struct Roving {
     /// Whether Left and Right with the lead modifier (Ctrl, Cmd on macOS; `lead_step`) reach the focused member instead
     /// of moving the focus: a table header moves its column with them.
     pub keeps_lead_moves: bool,
+    /// Whether a move with `MoveMods.extend` reaches the focused member instead of moving the focus.
+    pub keeps_extend_moves: bool,
 }
 
 /// Which arrow keys a roving group moves its lead with.
@@ -74,6 +76,7 @@ impl Roving {
             hands_back: false,
             no_lead: false,
             keeps_lead_moves: false,
+            keeps_extend_moves: false,
         }
     }
 
@@ -126,6 +129,12 @@ impl Roving {
         self
     }
 
+    /// A move with `MoveMods.extend` reaches the focused member (the twin of `keeps_lead_moves`).
+    pub const fn keeps_extend_moves(mut self) -> Self {
+        self.keeps_extend_moves = true;
+        self
+    }
+
     /// Whether the focused member is no lead: the next move starts at an end, as from a group with no lead.
     pub const fn no_lead(mut self, on: bool) -> Self {
         self.no_lead = on;
@@ -147,6 +156,7 @@ impl Roving {
     /// `keeps_lead_moves`.
     pub const fn takes(&self, mv: NavMove, mods: MoveMods) -> bool {
         match mv {
+            _ if self.keeps_extend_moves && mods.extend => false,
             _ if self.keeps_lead_moves && lead_step(mv, mods).is_some() => false,
             NavMove::PageUp | NavMove::PageDown => self.page.is_some() && !mods.lead,
             NavMove::Start | NavMove::End => self.home_end,
