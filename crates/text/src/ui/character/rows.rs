@@ -113,7 +113,7 @@ impl Lengths<'_> {
 
     /// Both knobs: the field carries `key` and, with `decimals`, writes up to that many decimals and reports the
     /// clamped out-of-range value with its ends at exactly that many.
-    fn row_keyed_alert(
+    pub(super) fn row_keyed_alert(
         &self,
         ui: &mut Ui,
         spec: LengthRow<'_>,
@@ -186,11 +186,17 @@ impl Lengths<'_> {
 
     /// A field over a number that is not a length: its event and the preset row picked. The field fills its grid cell.
     pub(crate) fn plain(&self, ui: &mut Ui, spec: PlainRow<'_>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
-        self.plain_keyed(ui, spec, None)
+        let (events, picked, _) = self.plain_keyed_alert(ui, spec, None);
+        (events, picked)
     }
 
-    /// As [`plain`](Self::plain), the field carrying the document `key` a host focuses it by.
-    pub(crate) fn plain_keyed(&self, ui: &mut Ui, spec: PlainRow<'_>, key: Option<DocKey>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
+    /// As [`plain`](Self::plain), with a document focus key and the report of a typed clamp.
+    pub(super) fn plain_keyed_alert(
+        &self,
+        ui: &mut Ui,
+        spec: PlainRow<'_>,
+        key: Option<DocKey>,
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
         let PlainRow { label, side, value, range, percent, presets, disabled } = spec;
         let units = self.units;
         let shown = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -207,7 +213,7 @@ impl Lengths<'_> {
                 None => field,
             };
             let out = disabled_for(field, &label, disabled.as_ref()).show(ui);
-            (out.edit.events, out.preset)
+            (out.edit.events, out.preset, out.out_of_range)
         });
         shown.inner.unwrap_or_default()
     }

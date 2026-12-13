@@ -4,6 +4,53 @@ use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, vec2};
 
 #[trial]
+fn character_committed_clamps_report_the_value_from_each_field() {
+    use craft_text::ui::character::CharacterChange;
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let cases = [
+        ("Font size", "0", CharacterChange::Size(0.01), 0.01, Some(UnitKind::Points)),
+        ("Leading", "0", CharacterChange::Leading(Leading::Fixed(0.01)), 0.01, Some(UnitKind::Points)),
+        ("Tracking", "-2000", CharacterChange::Tracking(-1000.0), -1000.0, None),
+        ("Vertical scale", "5000", CharacterChange::VerticalScale(1000.0), 1000.0, Some(UnitKind::Percent)),
+        ("Horizontal scale", "5000", CharacterChange::HorizontalScale(1000.0), 1000.0, Some(UnitKind::Percent)),
+        ("Baseline shift", "-9000", CharacterChange::BaselineShift(-1296.0), -1296.0, Some(UnitKind::Points)),
+    ];
+    for (name, typed, expected, kept, unit) in cases {
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let alerts = Rc::new(RefCell::new(Vec::new()));
+        let (edits, reports) = (changes.clone(), alerts.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues {
+                size: Some(18.0),
+                leading: Some(Leading::Fixed(36.0)),
+                tracking: Some(0.0),
+                vertical_scale: Some(100.0),
+                horizontal_scale: Some(100.0),
+                baseline_shift: Some(0.0),
+                ..CharacterValues::default()
+            };
+            let out = CharacterControls::new("Character", &values, &[], &[]).fine_point_metrics(true).show(ui);
+            edits.borrow_mut().extend(out.edits.iter().filter_map(|edit| edit.value().cloned()));
+            reports.borrow_mut().extend(out.range_alerts);
+        });
+        fixture.room(vec2(402.0, 800.0)).settle();
+        let field = fixture.by_label(name).expect("the number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        assert!(alerts.borrow().is_empty(), "{name}: no alert while typing");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(changes.borrow().last(), Some(&expected), "{name}: the clamped edit");
+        let alerts = alerts.borrow();
+        let [alert] = alerts.as_slice() else { panic!("{name}: expected one committed range alert, got {alerts:?}") };
+        assert_eq!(alert.kept, kept, "{name}: reported limit");
+        assert_eq!(alert.unit_kind, unit, "{name}: reported display unit");
+    }
+}
+
+#[trial]
 fn character_leading_accepts_its_own_display_unit() {
     use craft_text::ui::{DocUnit, character::CharacterChange};
     use craft_ui::runtime::env::UnitKind;
