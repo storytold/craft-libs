@@ -509,6 +509,62 @@ fn the_closed_fields_wheel_steps_one_family_per_line_through_the_filtered_order_
     assert_eq!(seen.borrow().picks, [(all[2].clone(), None)]);
 }
 
+/// Escape during a wheel run over the closed field puts the family back, and the notches left in that wheel gesture
+/// neither step a family nor reach a host row; the next gesture does.
+#[trial]
+fn after_escape_the_rest_of_a_wheel_gesture_reaches_no_family_and_no_host_row() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let host = vec![vec![HostFontRow::action("load", "Load font file")]];
+    let (mut fx, seen) = rig_with_host(three_faces(), vec![], host, None);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert_eq!(seen.borrow().family, all[1], "the notch steps the family");
+    fx.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(seen.borrow().family, all[0], "Escape puts the family back");
+    fx.frame(vec![wheel_lines(1.0)]);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[0], "the rest of the gesture steps no family");
+    assert!(seen.borrow().host_picks.is_empty(), "and runs no host row: {:?}", seen.borrow().host_picks);
+    assert!(seen.borrow().picks.is_empty(), "nothing is picked: {:?}", seen.borrow().picks);
+
+    fx.frame(vec![wheel_lines(1.0)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().host_picks, ["load"], "the next gesture reaches the host row");
+}
+
+/// A device that cancels the wheel gesture Escape ended, in the pass of a backward notch, hands the picker a `Cancel`
+/// share that still counts the gesture's end; the notch folded into it does not reach the host row.
+#[trial]
+fn after_escape_a_cancel_share_of_the_wheel_gesture_reaches_no_host_row() {
+    let cancel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::Vec2::ZERO,
+        phase: egui::TouchPhase::Cancel,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let host = vec![vec![HostFontRow::action("load", "Load font file")]];
+    let (mut fx, seen) = rig_with_host(three_faces(), vec![], host, None);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert_eq!(seen.borrow().family, all[1], "the notch steps the family");
+    fx.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(seen.borrow().family, all[0], "Escape puts the family back");
+    fx.frame(vec![wheel_lines(1.0), cancel]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[0], "the canceled gesture steps no family");
+    assert!(seen.borrow().host_picks.is_empty(), "and runs no host row: {:?}", seen.borrow().host_picks);
+    assert!(seen.borrow().picks.is_empty(), "nothing is picked: {:?}", seen.borrow().picks);
+
+    fx.frame(vec![wheel_lines(1.0)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().host_picks, ["load"], "the next gesture reaches the host row");
+}
+
 /// A huge or non-finite wheel delta takes at most one pass over the stops. The step counter fails the test on the
 /// first step past the last stop, so a walk that would run on stops there.
 #[trial]
@@ -1983,7 +2039,10 @@ fn the_sample_text_dropdown_picks_what_every_sample_shows() {
     assert_eq!(settings.borrow().sample_text.as_deref(), Some("word"), "the choice is kept in the settings");
     assert!(fx.by_label("Inter: Abc").is_some(), "the row follows the chosen sample text");
     assert!(fx.by_label("Inter: Hello").is_none(), "no row keeps the earlier text");
-    assert!(fx.texts().iter().any(|painted| painted.text == "Abc"), "the banner shows the chosen text");
+    let banner = fx.by_label("Font preview: Inter").expect("the banner names the current family").rect;
+    let in_banner = |text: &str| fx.texts().iter().any(|painted| painted.text == text && banner.contains(painted.rect.center()));
+    assert!(in_banner("Abc"), "the banner shows the chosen text");
+    assert!(!in_banner("Hello"), "the banner no longer shows the earlier text");
 
     let stored = |key: &str| {
         let mut settings = FontPickerSettings::default();

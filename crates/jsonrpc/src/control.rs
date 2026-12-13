@@ -1,8 +1,23 @@
 //! Bounded compatibility framing for single-line `{id, method, params}` control requests.
-//! This is not JSON-RPC: replies use `{id, ok, result}` or `{id, ok, error}` and every
-//! request, including one without an id, receives a reply. Method routing stays with the caller.
+//! Every request, including one without an id, receives a control reply in the form
+//! `{id, ok, result}` or `{id, ok, error}`. This module builds replies with [`ok_reply`]
+//! and [`error_reply`]. The `craft-control-protocol` crate re-exports both helpers and reads
+//! their replies with `craft_control_protocol::reply_result`. Method routing stays with the caller.
 use serde_json::{Value, json};
 use std::fmt::Display;
+
+/// A successful reply, `{"ok": true, "result": result}`, which
+/// `craft_control_protocol::reply_result` reads as `Ok(result)`. The server adds the request's `id`.
+pub fn ok_reply(result: Value) -> Value {
+    json!({"ok": true, "result": result})
+}
+
+/// A failed reply, `{"ok": false, "error": message}`, which
+/// `craft_control_protocol::reply_result` reads as `Err(message)`. The server adds the request's
+/// `id` when it read one.
+pub fn error_reply(message: &str) -> Value {
+    json!({"ok": false, "error": message})
+}
 
 /// Process one bounded control line. Blank lines yield no response. Missing `params` becomes null;
 /// arbitrary JSON ids are echoed and malformed JSON has a null id, matching the legacy protocol.
@@ -24,13 +39,21 @@ pub fn process_line<E: Display>(line: &str, max_bytes: usize, dispatch: impl FnO
     };
     let params = value.get("params").cloned().unwrap_or(Value::Null);
     Some(match dispatch(method, &params) {
-        Ok(result) => json!({"id": id, "ok": true, "result": result}).to_string(),
+        Ok(result) => with_id(ok_reply(result), id),
         Err(e) => error(id, &e.to_string()),
     })
 }
 
 fn error(id: Option<Value>, message: &str) -> String {
-    json!({"id": id, "ok": false, "error": message}).to_string()
+    with_id(error_reply(message), id)
+}
+
+/// Add the request's `id` to `reply`, or a null `id` when the request had none, and encode it.
+fn with_id(mut reply: Value, id: Option<Value>) -> String {
+    if let Some(object) = reply.as_object_mut() {
+        object.insert("id".into(), id.unwrap_or(Value::Null));
+    }
+    reply.to_string()
 }
 
 #[cfg(test)]

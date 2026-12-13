@@ -630,13 +630,15 @@ impl Component for PointPicker<'_> {
             now = with_axis(&now, axis, next);
             cx.set(now);
         }
-        if self.wheel_steps
-            && let Some(wheel) = cx.take_wheel()
-            && !running
-            && let Some((axis, next)) = self.wheeled(&wheel, self.placed(&now))
-        {
-            now = with_axis(&now, axis, next);
-            cx.set(now);
+        if self.wheel_steps {
+            if running {
+                let _ = cx.take_wheel();
+            } else if let Some(wheel) = cx.take_value_wheel()
+                && let Some((axis, next)) = self.wheeled(&wheel, self.placed(&now))
+            {
+                now = with_axis(&now, axis, next);
+                cx.set(now);
+            }
         }
         for (axis, key) in AXES.into_iter().enumerate() {
             if let Some(next) = cx.intents().take_set_value_at(key).filter(|next| next.is_finite() && !running) {

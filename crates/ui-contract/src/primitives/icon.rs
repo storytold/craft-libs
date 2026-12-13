@@ -275,6 +275,20 @@ impl From<IconId> for IconSpec<'_> {
     }
 }
 
+impl crate::runtime::drag::NameBeside {
+    /// Puts `icon` before the name; `None` shows the name alone.
+    #[must_use]
+    pub fn icon(mut self, icon: impl Into<Option<IconSpec<'static>>>) -> Self {
+        self.icon = icon.into().map(crate::runtime::drag::ChipIcon::new);
+        self
+    }
+
+    /// The icon before the name, which [`icon`](Self::icon) set.
+    pub(crate) fn icon_spec(&self) -> Option<&IconSpec<'static>> {
+        self.icon.as_ref().and_then(|icon| icon.get::<IconSpec<'static>>())
+    }
+}
+
 /// Whether the built-in catalog or a registered app icon set has an icon named `id`.
 pub fn has_icon(id: &IconId) -> bool {
     svg_set::lookup(id.name()).is_some()
