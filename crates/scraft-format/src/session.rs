@@ -1586,7 +1586,7 @@ mod tests {
         session.sources[0].format = crate::FileFormat::Mxf;
         let text = session.to_json().unwrap();
         assert!(version(&session).as_u64() > before.as_u64(), "an MXF source needs a newer reader");
-        assert_eq!(version(&session), serde_json::json!(Session::FORMAT_VERSION));
+        assert_eq!(version(&session), serde_json::json!(3));
         assert_eq!(Session::from_json(&text).unwrap().sources, session.sources);
     }
 
