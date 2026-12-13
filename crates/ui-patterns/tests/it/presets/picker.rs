@@ -82,6 +82,50 @@ fn a_click_picks_and_closes_and_escape_closes_keeping_the_value() {
     assert!(fixture.by_role(Role::DIALOG).is_empty(), "and closes the popover");
 }
 
+/// With `edit_face`, the focused field asks for the editor by keyboard (Ctrl+Enter) as the thumbnail
+/// does by pointer, and plain Enter still opens the presets.
+#[trial]
+fn an_edit_face_picker_asks_for_the_editor_by_keyboard() {
+    #[derive(Default)]
+    struct EditHost {
+        edits: u32,
+        open: bool,
+    }
+    let host = Rc::new(RefCell::new(EditHost::default()));
+    let shown = Rc::clone(&host);
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| vec![PresetRow::item(CORAL, "Coral", 0), PresetRow::item(TEAL, "Teal", 0)].into_iter().map(pictured).collect()),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut value = Some(CORAL);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let out = PresetPicker::new("Swatch", Bind::bound(&mut value), &rows, Bind::bound(&mut state)).edit_face().show(ui);
+        if out.edit_requested {
+            host.edits += 1;
+        }
+        host.open = out.open;
+    });
+    fixture.room(Vec2::new(1200.0, 800.0));
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+
+    // Focus the field; Escape closes the popover the click opened, leaving focus on the field.
+    fixture.click(&field).idle(3);
+    assert!(!fixture.by_role(Role::DIALOG).is_empty(), "the click opens the presets");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(3);
+    assert!(fixture.by_role(Role::DIALOG).is_empty() && !host.borrow().open, "Escape closes the popover");
+
+    fixture.key(Key::Enter, Modifiers::COMMAND).idle(3);
+    assert_eq!(host.borrow().edits, 1, "Ctrl+Enter asks the host for the editor");
+    assert!(fixture.by_role(Role::DIALOG).is_empty() && !host.borrow().open, "and does not open the presets");
+
+    fixture.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert!(!fixture.by_role(Role::DIALOG).is_empty(), "plain Enter still opens the presets");
+    assert_eq!(host.borrow().edits, 1, "without asking for the editor again");
+}
+
 /// A field's popover is the field's dropdown: a list of presets far taller than the window stops at the dropdown's share
 /// of it, as a select's list does, and scrolls the rest, instead of running down to the window's edge.
 #[trial]
