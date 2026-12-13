@@ -1337,6 +1337,10 @@ fn core_xml(p: &Presentation) -> Vec<u8> {
         ("dc:description", &pr.comments),
         ("cp:category", &pr.category),
         ("cp:lastModifiedBy", &pr.last_modified_by),
+        ("dc:language", &pr.language),
+        ("cp:contentStatus", &pr.content_status),
+        ("dc:identifier", &pr.identifier),
+        ("cp:version", &pr.version),
     ] {
         if !v.is_empty() {
             w.leaf(tag, &[], v);
@@ -1351,6 +1355,10 @@ fn core_xml(p: &Presentation) -> Vec<u8> {
             w.text(v);
             w.close();
         }
+    }
+    // An xsd:dateTime with no type attribute (ECMA-376 Part 2, 11.1).
+    if valid_date(&pr.last_printed) {
+        w.leaf("cp:lastPrinted", &[], &pr.last_printed);
     }
     w.close();
     w.into_bytes()
