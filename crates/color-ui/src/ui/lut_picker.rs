@@ -331,8 +331,9 @@ impl Component for LutPicker<'_> {
             match event.value() {
                 Some(Row::Load) => self.load_asked |= matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }),
                 Some(Row::Choice(_)) => adopted.push(event.clone()),
-                // Escape closing the list puts the value back: the preview it showed ends with it.
-                None if matches!(event, EditEvent::Cancel { .. }) => adopted.push(event.clone()),
+                // The gesture of a preview, with the Escape that closes the list and puts the value back: a cancel
+                // ends only a gesture that began in this component.
+                None if matches!(event, EditEvent::Begin { .. } | EditEvent::Cancel { .. }) => adopted.push(event.clone()),
                 None => {}
             }
         }
