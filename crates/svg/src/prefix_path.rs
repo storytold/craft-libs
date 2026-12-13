@@ -563,13 +563,17 @@ mod shared_boundary_tests {
         // The second ellipse needs its axes enlarged to span the chord. Its scale factor
         // alone is not representable, but both of the enlarged radii are finite.
         let enlarged_radius = (5e-15 * 1e-15) / f64::from_bits(1);
-        for (source, minor, major) in [("M0 0 A1e-200 3e123 0 0 1 2e-200 0 L1 1", 1e-200, 3e123),
-            ("M0 0 A5e-324 1e-15 0 0 1 1e-14 0 L1 1", 5e-15, enlarged_radius)] {
+        for (source, minor, major) in
+            [("M0 0 A1e-200 3e123 0 0 1 2e-200 0 L1 1", 1e-200, 3e123), ("M0 0 A5e-324 1e-15 0 0 1 1e-14 0 L1 1", 5e-15, enlarged_radius)]
+        {
             let (path, limited) = parse_path_data_bounded(source, 4);
             assert!(!limited, "{source}");
-            assert!(matches!(path.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(_, _, half), PathEl::CurveTo(_, _, arc_end), PathEl::LineTo(line_end)]
+            assert!(
+                matches!(path.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(_, _, half), PathEl::CurveTo(_, _, arc_end), PathEl::LineTo(line_end)]
                     if (half.x / minor - 1.0).abs() < 1e-14 && (half.y.abs() / major - 1.0).abs() < 1e-14
-                        && *arc_end == Point::new(2.0 * minor, 0.0) && *line_end == Point::new(1.0, 1.0)), "{source}: {path:?}");
+                        && *arc_end == Point::new(2.0 * minor, 0.0) && *line_end == Point::new(1.0, 1.0)),
+                "{source}: {path:?}"
+            );
         }
     }
 
