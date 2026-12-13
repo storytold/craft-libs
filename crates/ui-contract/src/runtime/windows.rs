@@ -617,9 +617,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
             record.synthesized_releases.push(primary);
         }
         if cancel_press
-            && let Some(last_pointer) = input.events[..original_events].iter().rposition(|event| {
-                matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::PointerGone)
-            })
+            && let Some(last_pointer) = input.events[..original_events]
+                .iter()
+                .rposition(|event| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::PointerGone))
             && matches!(input.events[last_pointer], egui::Event::PointerGone)
         {
             // End the press before the pointer leaves. A release after a leave puts egui's pointer back in the owner.
