@@ -444,6 +444,12 @@ comments label them `Craft patch (flatten)`.
 | hayro-interpret `types.rs`, `x_object.rs` | `RasterImage::with_inks`: an image's samples in its own space's inks (`InkImage`), `/Decode` and `/Matte` applied, transfer functions left out, with its alpha at the alpha's own size |
 | hayro-interpret `interpret/mod.rs` | The `sh` operator drops the shading's `/Background`, which only a shading pattern paints (ISO 32000-2 §8.7.4.5.1) |
 
+Marked content language, marked `Craft patch (language)` in hayro-interpret `device.rs` and
+`interpret/mod.rs`: `Device::language` receives the `/Lang` text string of a `BDC` sequence's
+property list (ISO 32000-2 §14.9.2), inline or named in the resources' `/Properties`, right after
+`begin_marked_content` and `actual_text`. It defaults to a no-op. Test:
+`marked_content_tests::a_sequences_language_reaches_the_device`.
+
 Repair scan, ported from PdfCraft [4a0b1dd1](https://github.com/storytold/pdfcraft/commit/4a0b1dd15)
 (hayro-syntax patch 34, `xref.rs`, #5580): in a table rebuilt by scanning the file, an object whose
 header names a generation the reference does not (`3 99999 obj`, or `3 18446744073709551616 obj` as in

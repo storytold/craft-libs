@@ -901,10 +901,12 @@ pub struct CharacterControls<'a> {
     families: &'a [String],
     styles: &'a [String],
     /// The unit the length fields show (Preferences › Units & Rulers › Type) and what converts it: the document's
-    /// resolution for pixels. Values stay in points. Default points.
+    /// resolution for pixels, and the unit a bare number typed into them is in ([`DocUnit::bare_in`]). Values stay in
+    /// points. Default points.
     #[prop]
     unit: DocUnit,
-    /// Leading's own display and input unit. The default uses the same unit as font size.
+    /// Leading's own display and input unit, with its bare-number unit ([`DocUnit::bare_in`]). The default uses the
+    /// same unit as font size.
     #[prop]
     leading_unit: Option<DocUnit>,
     /// Shows the Superscript and Subscript toggles (Photoshop; off by default, PhotoCraft has no superscript).
@@ -1006,7 +1008,9 @@ impl<'a> CharacterControls<'a> {
         let leading_lengths = Lengths { unit: leading_unit, ..lengths };
 
         let size_presets = size_menu(&units, unit);
-        let leading_sizes = (leading_unit != unit).then(|| size_menu(&units, leading_unit));
+        // The menus write in the shown unit, so a leading unit that differs only in its bare-number unit shares them.
+        let leading_sizes =
+            (leading_unit.kind != unit.kind || leading_unit.pixels_per_inch != unit.pixels_per_inch).then(|| size_menu(&units, leading_unit));
         let leading_presets = leading_menu(&words, values.leading, leading_sizes.as_deref().unwrap_or(&size_presets));
         let tracking_presets = number_presets(&units, TRACKING_PRESETS.iter().copied());
         let kerning_presets: Vec<Entry<NumberPick>> = [

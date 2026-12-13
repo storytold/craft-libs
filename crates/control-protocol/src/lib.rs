@@ -1,5 +1,6 @@
 //! Authenticated JSON-lines request framing and dispatch for local control services.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
+pub use craft_jsonrpc::control::{error_reply, ok_reply};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -264,7 +265,7 @@ fn serve<R: Read, W: Write>(
         if !admitted && expired(reader.get_ref()) {
             return;
         }
-        let _ = send(&mut out, &json!({"ok": false, "error": reject}));
+        let _ = send(&mut out, &error_reply(&reject));
         return;
     }
 }
@@ -377,6 +378,36 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({"id": 7, "token": null, "method": "status", "params": {"a": 1}}));
         assert_eq!(reply_result(&json!({"ok": true})).unwrap(), Value::Null);
         assert_eq!(reply_result(&json!({"ok": false, "error": "busy"})).unwrap_err(), "busy");
+    }
+    #[test]
+    fn reply_builders_match_what_clients_read() {
+        assert_eq!(ok_reply(json!([1, 2])), json!({"ok": true, "result": [1, 2]}));
+        assert_eq!(error_reply("busy"), json!({"ok": false, "error": "busy"}));
+        assert_eq!(reply_result(&ok_reply(json!({"a": 1}))).unwrap(), json!({"a": 1}));
+        assert_eq!(reply_result(&error_reply("busy")).unwrap_err(), "busy");
+        // A rejection is the same error reply, without an id.
+        let mut out = Vec::new();
+        serve_lines(&b"[]\n"[..], &mut out, "secret", 1024, |_, _| panic!("must not dispatch"));
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(reply, error_reply("not a control request (expected a JSON object); closing the connection"));
+    }
+    #[test]
+    fn replies_are_control_protocol_replies() {
+        use craft_jsonrpc::control::process_line;
+
+        let call =
+            |method: &str, params: &Value| -> Result<Value, &'static str> { if method == "echo" { Ok(params.clone()) } else { Err("unknown") } };
+        let reply = |line: &str| serde_json::from_str::<Value>(&process_line(line, 100, call).unwrap()).unwrap();
+        let ok = reply(r#"{"id":"a","method":"echo","params":{"x":1}}"#);
+        let mut expected = ok_reply(json!({"x": 1}));
+        expected.as_object_mut().unwrap().insert("id".into(), "a".into());
+        assert_eq!(ok, expected);
+        assert_eq!(reply_result(&ok).unwrap(), json!({"x": 1}));
+        let failed = reply(r#"{"id":2,"method":"nope"}"#);
+        let mut expected = error_reply("unknown");
+        expected.as_object_mut().unwrap().insert("id".into(), 2.into());
+        assert_eq!(failed, expected);
+        assert_eq!(reply_result(&failed).unwrap_err(), "unknown");
     }
     #[test]
     fn validates_session_token_shape() {
