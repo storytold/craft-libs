@@ -12,6 +12,16 @@ pub fn valid_token(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// `a == b` for two session tokens, taking the same time wherever they differ. Tokens of
+/// different lengths never match.
+pub fn tokens_match(a: &str, b: &str) -> bool {
+    bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+/// How long a new connection has to send its first request with the token. A client connects when
+/// it has a request to send; one that sends nothing in this time loses the connection.
+pub const TOKEN_WAIT: Duration = Duration::from_secs(5);
+
 /// A new session token that [`valid_token`] accepts: 32 bytes from the operating system's random
 /// source, as lowercase hexadecimal. `None` when the system cannot supply random bytes.
 #[cfg(not(target_arch = "wasm32"))]
@@ -67,7 +77,7 @@ fn parse_line(bytes: &[u8], token: &str) -> Line {
     };
     // Authenticate every request before constructing or enqueueing a ControlRequest. A valid
     // earlier request must not authorize a later one with a missing or incorrect credential.
-    let authenticated = obj.get("token").and_then(Value::as_str).is_some_and(|supplied| bool::from(supplied.as_bytes().ct_eq(token.as_bytes())));
+    let authenticated = obj.get("token").and_then(Value::as_str).is_some_and(|supplied| tokens_match(supplied, token));
     if !authenticated {
         return Line::Reject("control authentication failed; closing the connection".into());
     }
@@ -244,7 +254,7 @@ fn serve<R: Read, W: Write>(
                     if let Some(o) = r.as_object_mut() {
                         o.insert("id".into(), id);
                     }
-                    if write_line(&mut out, &r).is_err() {
+                    if send(&mut out, &r).is_err() {
                         return;
                     }
                     continue;
@@ -254,7 +264,7 @@ fn serve<R: Read, W: Write>(
         if !admitted && expired(reader.get_ref()) {
             return;
         }
-        let _ = write_line(&mut out, &json!({"ok": false, "error": reject}));
+        let _ = send(&mut out, &json!({"ok": false, "error": reject}));
         return;
     }
 }
@@ -263,7 +273,7 @@ fn serve<R: Read, W: Write>(
 /// value writes each string, number and separator separately, which is one system call apiece on
 /// an unbuffered socket. The buffer holds at most `REPLY_BUFFER` bytes, so a large reply is not
 /// copied whole before it is sent.
-fn write_line(out: &mut impl Write, reply: &Value) -> std::io::Result<()> {
+pub fn send(out: &mut impl Write, reply: &Value) -> std::io::Result<()> {
     const REPLY_BUFFER: usize = 64 * 1024;
     let mut buffered = BufWriter::with_capacity(REPLY_BUFFER, out);
     serde_json::to_writer(&mut buffered, reply).map_err(std::io::Error::other)?;
@@ -373,6 +383,26 @@ mod tests {
         assert!(valid_token(&"aB09".repeat(16)));
         assert!(!valid_token(&"a".repeat(63)));
         assert!(!valid_token(&"g".repeat(64)));
+    }
+    #[test]
+    fn tokens_match_only_the_same_token() {
+        assert!(tokens_match("abc123", "abc123"));
+        assert!(tokens_match("", ""));
+        assert!(!tokens_match("abc123", "abc124"));
+        assert!(!tokens_match("abc123", "abc12"));
+        assert!(!tokens_match("abc12", "abc123"));
+        assert!(!tokens_match("", "a"));
+    }
+    #[test]
+    fn send_writes_one_compact_line() {
+        let mut out = Vec::new();
+        send(&mut out, &json!({"ok": true, "result": {"a": [1, 2]}})).unwrap();
+        send(&mut out, &json!({"ok": false, "error": "busy"})).unwrap();
+        let text = std::str::from_utf8(&out).unwrap();
+        assert!(text.ends_with('\n'));
+        assert!(!text.contains(' '));
+        let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines, [json!({"ok": true, "result": {"a": [1, 2]}}), json!({"ok": false, "error": "busy"})]);
     }
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
