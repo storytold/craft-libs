@@ -29,6 +29,9 @@ const CORNER: PartKey = PartKey::new("corner");
 /// An edge node of a plane: `EDGE.at(plane * 4 + edge)`, edges counted top, right, bottom, left.
 const EDGE: PartKey = PartKey::new("edge");
 
+/// The paste's bottom-right resize handle, available only in Scale Paste mode with a usable placement.
+const SCALE_PASTE: PartKey = PartKey::new("scale-paste");
+
 /// What the planes control reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -145,6 +148,14 @@ impl Component for VanishingPlanes<'_> {
                 }
             }
         }
+        if let Some((frame, placed)) = snap.scale_paste {
+            let corner = frame.apply(craft_behavior::kurbo::Point::new(placed.x1, placed.y1));
+            let centre = space.view.to_screen(corner);
+            cx.part(SCALE_PASTE.at(0), HitShape::Rect(Rect::from_center_size(centre, Vec2::splat(24.0))))
+                .sense(Sense::DRAG)
+                .priority(HitPriority::new(HitLevel::Handle, u8::MAX))
+                .cursor(CursorIcon::ResizeNwSe);
+        }
         cx.roving(Roving::new(NavShape::Flat).page(Some(1)));
     }
 
@@ -158,6 +169,7 @@ impl Component for VanishingPlanes<'_> {
             [p.x, p.y]
         };
         let mut presses: Vec<(Node, PressState)> = Vec::new();
+        let scale_press = cx.part_if_declared(SCALE_PASTE.at(0)).map(|result| result.press).filter(|press| press.phase.is_press());
         for i in 0..snap.planes.len() {
             for index in 0..4 {
                 for (node, key) in [(Node::Corner(i, index), CORNER), (Node::Edge(i, index), EDGE)] {
@@ -172,6 +184,19 @@ impl Component for VanishingPlanes<'_> {
         let focused = cx.active_part().filter(|part| part.key == CORNER).and_then(|part| part.index).map(|index| index as usize);
         let nudge = focused.and_then(|_| cx.intents().take_nudge());
         self.pass.with(&mut |work| {
+            if let Some(press) = scale_press {
+                match press.phase {
+                    PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
+                        work.gesture = Some(next_gesture_id(work.ctx));
+                        work.scale_down(doc(start.origin), &words);
+                        work.gesture = None;
+                    }
+                    PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => work.drag_to(doc(pos), dead),
+                    PressPhase::Release { pos, .. } => work.release_at(doc(pos), dead),
+                    PressPhase::Cancel { .. } => work.editor.cancel(work.session, CancelReason::Escape),
+                    _ => {}
+                }
+            }
             for (node, press) in &presses {
                 match press.phase {
                     PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
@@ -253,6 +278,11 @@ impl Component for VanishingPlanes<'_> {
                     None => value,
                 });
             }
+        }
+        if snap.scale_paste.is_some() {
+            let node = access.node(SCALE_PASTE.at(0), Role::GRAPHICS_OBJECT);
+            node.name = Name::Text(words.scale_paste.as_str().to_owned());
+            node.description = Some(format!("{}: {:.0}%", words.width.as_str(), snap.paste_width * 100.0));
         }
     }
 

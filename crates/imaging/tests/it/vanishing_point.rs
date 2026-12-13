@@ -11,7 +11,8 @@ use craft_behavior::kurbo::Point;
 use craft_behavior::{EditEvent, PixelSize};
 use craft_imaging::ui::vanishing_point::{
     PlaneCheck, PlaneEdge, StampLimits, TornPlane, VanishingPlane, VanishingPointCommand, VanishingPointEvent, VanishingPointOpen,
-    VanishingPointSession, VanishingPointSource, VanishingPointWorkspace, VanishingPreviewRequest, VanishingScene, VanishingTool, slide_edge,
+    VanishingPointSession, VanishingPointSettings, VanishingPointSource, VanishingPointWorkspace, VanishingPreviewRequest, VanishingScene,
+    VanishingTool, slide_edge,
 };
 use craft_imaging::ui::wide_angle::PreviewDone;
 use craft_ui::canvas::{PixelRect, RasterSource};
@@ -118,6 +119,7 @@ impl VanishingScene for Flat {
 /// A solid layer with the scene its planes live in.
 struct Layer {
     scene: Flat,
+    has_clipboard: bool,
 }
 
 impl RasterSource for Layer {
@@ -152,7 +154,7 @@ impl VanishingPointSource for Layer {
     }
 
     fn paste(&self) -> Option<&dyn RasterSource> {
-        None
+        self.has_clipboard.then_some(self)
     }
 
     fn preview_job(&self, _: &VanishingPreviewRequest) -> Job<PreviewDone, String> {
@@ -179,10 +181,21 @@ fn with_workspace<T>(app: &Rc<RefCell<App>>, f: impl FnOnce(&VanishingPointWorks
 
 /// The workspace over `session` with `tool` picked and `verdicts` for the planes, settled.
 fn open_with(tool: VanishingTool, session: VanishingPointSession, verdicts: Vec<PlaneCheck>, limits: StampLimits) -> (Fixture, Rc<RefCell<App>>) {
-    let mut workspace = VanishingPointWorkspace::new(VanishingPointOpen::new(LAYER, "Photo", limits).session(session));
+    open_with_clipboard(tool, session, verdicts, limits, false, VanishingPointSettings::default())
+}
+
+fn open_with_clipboard(
+    tool: VanishingTool,
+    session: VanishingPointSession,
+    verdicts: Vec<PlaneCheck>,
+    limits: StampLimits,
+    has_clipboard: bool,
+    settings: VanishingPointSettings,
+) -> (Fixture, Rc<RefCell<App>>) {
+    let mut workspace = VanishingPointWorkspace::new(VanishingPointOpen::new(LAYER, "Photo", limits).session(session).settings(settings));
     workspace.tool(tool);
     let mut host = DialogHost::new();
-    host.open(HostedWorkspace::new(workspace, Arc::new(Layer { scene: Flat { verdicts } })));
+    host.open(HostedWorkspace::new(workspace, Arc::new(Layer { scene: Flat { verdicts }, has_clipboard })));
     let app = Rc::new(RefCell::new(App { host, events: Vec::new(), closed: None, rerun: false }));
     let shown = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
@@ -242,6 +255,77 @@ fn draw_plane(fixture: &mut Fixture) {
     }
 }
 
+fn skewed_plane() -> VanishingPlane {
+    VanishingPlane::new([[300.0, 250.0], [500.0, 250.0], [520.0, 350.0], [280.0, 350.0]])
+}
+
+#[trial]
+fn scale_paste_keeps_its_opposite_corner_and_metric_aspect_and_is_one_cancellable_edit() {
+    let mut held = VanishingPointSession::default();
+    held.planes.push(skewed_plane());
+    let mut held_settings = VanishingPointSettings::default();
+    held_settings.paste = true;
+    let (mut without_clipboard, _) = open_with_clipboard(VanishingTool::EditPlane, held, Vec::new(), LIMITS, false, held_settings);
+    without_clipboard.key(Key::T, Modifiers::COMMAND).settle();
+    assert!(without_clipboard.by_label("Scale Paste").is_none(), "no resize handle appears without a clipboard image");
+
+    let mut invalid = VanishingPointSession::default();
+    invalid.planes.push(skewed_plane());
+    let mut invalid_settings = VanishingPointSettings::default();
+    invalid_settings.paste = true;
+    let (mut invalid_plane, _) = open_with_clipboard(VanishingTool::EditPlane, invalid, vec![PlaneCheck::Invalid], LIMITS, true, invalid_settings);
+    invalid_plane.key(Key::T, Modifiers::COMMAND).settle();
+    assert!(invalid_plane.by_label("Scale Paste").is_none(), "an invalid perspective plane does not expose the resize handle");
+
+    let mut input = VanishingPointSession::default();
+    input.planes.push(skewed_plane());
+    input.paste = craft_imaging::ui::vanishing_point::PasteImage::new([0.25, 0.25], 0.5);
+    let mut settings = VanishingPointSettings::default();
+    settings.paste = true;
+    let (mut fixture, app) = open_with_clipboard(VanishingTool::EditPlane, input, Vec::new(), LIMITS, true, settings);
+    fixture.key(Key::T, Modifiers::COMMAND).settle();
+
+    let handle = fixture.by_label("Scale Paste").expect("a valid paste exposes its named resize handle").center();
+    click(&mut fixture, handle);
+    assert_eq!(session(&app).paste.width, 0.5, "a click without a drag does not resize");
+    app.borrow_mut().events.clear();
+
+    let before = session(&app).paste;
+    let anchor = before.at;
+    let plane = skewed_plane();
+    let corners = plane.corners;
+    let top_left = fixture.by_label("Plane 1, top-left corner").expect("the plane corner exposes its screen position").center();
+    let top_right = fixture.by_label("Plane 1, top-right corner").expect("the plane corner exposes its screen position").center();
+    let screen_scale = (top_right.x - top_left.x) / (corners[1][0] - corners[0][0]) as f32;
+    let length = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let aspect = length(corners[0], corners[1]) / length(corners[0], corners[3]) * 600.0 / 800.0;
+    let target_width = 0.65;
+    let projected = plane
+        .homography()
+        .expect("the skewed plane has a usable homography")
+        .apply(Point::new(anchor[0] + target_width, anchor[1] + aspect * target_width));
+    let target = top_left + Vec2::new(((projected.x - corners[0][0]) as f32) * screen_scale, ((projected.y - corners[0][1]) as f32) * screen_scale);
+    drag(&mut fixture, handle, target);
+    let resized = session(&app).paste;
+    assert!((resized.width - target_width).abs() < 0.01, "the skewed plane's projected diagonal sets the metric width: {resized:?}");
+    assert_eq!(resized.at, anchor, "the opposite corner stays fixed");
+    let seen = phases(&app);
+    assert_eq!((seen.get(0).copied(), seen.last().copied()), (Some("paste begin"), Some("paste commit")), "one edit wraps the drag: {seen:?}");
+
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(session(&app).paste, before, "one undo restores the original paste");
+    fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+    assert_eq!(session(&app).paste, resized, "redo restores the resized paste");
+
+    let current = session(&app).paste;
+    let handle = fixture.by_label("Scale Paste").expect("the resize handle remains available").center();
+    fixture.frame(vec![pointer::moved(handle)]);
+    fixture.frame(vec![pointer::press(handle)]);
+    fixture.frame(vec![pointer::moved(handle + Vec2::new(50.0, 35.0))]);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(session(&app).paste, current, "cancel restores the committed paste");
+}
+
 fn session(app: &Rc<RefCell<App>>) -> VanishingPointSession {
     with_workspace(app, |workspace| workspace.session().clone())
 }
@@ -259,6 +343,11 @@ fn phase(event: &VanishingPointEvent) -> &'static str {
             ("planes", EditEvent::Commit { .. }) => "planes commit",
             ("planes", EditEvent::Cancel { .. }) => "planes cancel",
             ("planes", EditEvent::Set { .. }) => "planes set",
+            ("paste", EditEvent::Begin { .. }) => "paste begin",
+            ("paste", EditEvent::Update { .. }) => "paste update",
+            ("paste", EditEvent::Commit { .. }) => "paste commit",
+            ("paste", EditEvent::Cancel { .. }) => "paste cancel",
+            ("paste", EditEvent::Set { .. }) => "paste set",
             ("stamp", EditEvent::Begin { .. }) => "stamp begin",
             ("stamp", EditEvent::Commit { .. }) => "stamp commit",
             _ => "other",
@@ -378,7 +467,7 @@ fn drawn_and_torn() -> serde_json::Value {
 #[trial]
 fn the_command_writes_and_reads_the_engines_planes_and_strokes() {
     let (mut fixture, app) = open(VanishingTool::EditPlane);
-    let layer = Layer { scene: Flat { verdicts: Vec::new() } };
+    let layer = Layer { scene: Flat { verdicts: Vec::new() }, has_clipboard: false };
     let ctx = fixture.ctx().clone();
     let set = |field: &str, value: serde_json::Value| {
         let mut app = app.borrow_mut();

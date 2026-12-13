@@ -3,7 +3,7 @@
 //! The owner's answer (decisions, "Step 7 questions" 2): Vanishing Point opens in its own window, as in Photoshop;
 //! PhotoCraft ran it on the main canvas. [`VanishingPointWorkspace`] is a [`FullWindowDialog`] with the title strip
 //! "Vanishing Point (layer, 66%)", the full-width options bar ([`VanishingPointBar`]), the tool strip (Edit Plane V,
-//! Create Plane C, Stamp S, then Hand H and Zoom Z), the canvas, and a narrow side column with only OK and Cancel at
+//! Create Plane C, Stamp S, then Hand H, Zoom Z and Scale Paste Cmd+T), the canvas, and a narrow side column with only OK and Cancel at
 //! its bottom (Photoshop has no side panel and PhotoCraft's bar ends in check and ban buttons; the owner's answer
 //! keeps the column, which also holds the preview's status).
 //!
@@ -425,6 +425,9 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                     }
                     // A tool key's release picks nothing.
                     let Some(pick) = command.pick().filter(|_| fired.phase != FirePhase::Release) else { continue };
+                    if pick == Pick::ScalePaste && work.paste_placement().is_none() {
+                        continue;
+                    }
                     let slot = state.slots.iter().find(|slot| slot.tools.iter().any(|entry| entry.id == pick));
                     let tools: Vec<_> = slot.into_iter().flat_map(|slot| slot.tools.iter()).collect();
                     let current = Pick::of(work.strip, work.editor.tool());
@@ -469,6 +472,7 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                 let (checkerboard, navigation, strip) = (*checkerboard, *navigation, *strip);
                 let pass = editor.pass(&ctx, session, settings, scene, source);
                 let paste = source.paste().filter(|_| !strokes || source.stamp_preview().is_none()).zip(pass.paste_placement());
+                let can_scale_paste = paste.is_some();
 
                 let shown = Row::new()
                     .fill()
@@ -477,7 +481,7 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                         if let Some(next) = rail.last_used {
                             *state.last_used = next;
                         }
-                        chosen = rail.select.filter(|pick| *pick != current);
+                        chosen = rail.select.filter(|pick| *pick != current && (*pick != Pick::ScalePaste || can_scale_paste));
                         let mut canvas = FullWindowCanvas::new(Bind::bound(&mut state.view), image)
                             .checkerboard(checkerboard)
                             .navigation(navigation)
@@ -616,10 +620,10 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
     }
 }
 
-/// The strip: Edit Plane (V), Create Plane (C), Stamp (S), a gap, Hand (H) and Zoom (Z); each slot runs the tool's
+/// The strip: Edit Plane (V), Create Plane (C), Stamp (S), a gap, Hand (H), Zoom (Z) and Scale Paste (Cmd+T); each slot runs the tool's
 /// command, which has its label, icon and letter.
 fn slots() -> Vec<ToolSlot<Pick>> {
-    [Pick::EditPlane, Pick::CreatePlane, Pick::Stamp, Pick::Hand, Pick::Zoom]
+    [Pick::EditPlane, Pick::CreatePlane, Pick::Stamp, Pick::Hand, Pick::Zoom, Pick::ScalePaste]
         .into_iter()
         .zip(0_u32..)
         .map(|(pick, id)| {
@@ -663,6 +667,7 @@ impl VanishingPointWorkspace {
         self.cancel_gesture(ctx, state, CancelReason::Removed, out);
         let (strip, tool) = pick.picks();
         self.strip = strip;
+        self.editor.scale_paste = pick == Pick::ScalePaste;
         if let Some(tool) = tool {
             self.editor.set_tool(tool);
         }

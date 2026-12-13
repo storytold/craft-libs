@@ -13,6 +13,7 @@ craft_ui::words! {
         grid_size: "vanishingPoint.gridSize" = "Grid Size";
         paste: "vanishingPoint.paste" = "Paste";
         width: "vanishingPoint.width" = "Width";
+        scale_paste: "vanishingPoint.scalePaste" = "Scale Paste";
         new_layer: "vanishingPoint.newLayer" = "New Layer";
         corner_part: template "vanishingPoint.cornerPart" = "Plane {n}, {corner}";
         top_left: "vanishingPoint.topLeft" = "top-left corner";

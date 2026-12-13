@@ -283,6 +283,8 @@ pub(super) enum VanishingDrag {
     Edge { plane: usize, edge: usize, at_press: Homography },
     /// The pasted image and the pointer's offset from its top-left in plane coordinates.
     Paste { offset: [f64; 2] },
+    /// Resizes the paste along its metric-aspect diagonal with its top-left fixed.
+    PasteScale { frame: Homography, offset: [f64; 2], start: [f64; 2], anchor: [f64; 2], aspect: f64, moved: bool },
     /// The far edge node of a torn plane: depth, or with Alt its angle, once it left `start`.
     Torn { plane: usize, rotate: bool, start: [f64; 2], moved: bool },
     /// A clone stroke.
@@ -305,6 +307,8 @@ pub(super) enum DragStart {
 #[derive(Debug)]
 pub struct VanishingPointEditor {
     pub(super) tool: VanishingTool,
+    /// The workspace-local mode that exposes the paste resize handle.
+    pub(super) scale_paste: bool,
     pub(super) pending: Vec<[f64; 2]>,
     pub(super) selected: Option<usize>,
     pub(super) drag: Option<(GestureId, VanishingDrag)>,
@@ -323,6 +327,7 @@ impl VanishingPointEditor {
     pub fn new(limits: StampLimits) -> Self {
         Self {
             tool: VanishingTool::CreatePlane,
+            scale_paste: false,
             pending: Vec::new(),
             selected: None,
             drag: None,
@@ -436,7 +441,7 @@ impl VanishingPointEditor {
                 session.aligned_from = aligned;
                 Some(VanishingPointEvent::Stamp(EditEvent::cancel(id, reason, Some(craft_behavior::Mixed::Same(first)))))
             }
-            (VanishingDrag::Paste { .. }, Some(DragStart::Paste(before))) => {
+            (VanishingDrag::Paste { .. } | VanishingDrag::PasteScale { .. }, Some(DragStart::Paste(before))) => {
                 session.paste = before;
                 Some(VanishingPointEvent::Paste(EditEvent::cancel(id, reason, Some(craft_behavior::Mixed::Same(before)))))
             }

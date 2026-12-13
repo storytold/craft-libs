@@ -13,6 +13,7 @@ use craft_ui::runtime::env::Label;
 use super::{DragStart, PlaneEdit, StampStroke, VanishingDrag, VanishingPointEditor, VanishingPointSession, VanishingPointSettings};
 use super::{VanishingPointEvent, VanishingTool};
 use crate::ui::vanishing_point::VanishingPointSource;
+use crate::ui::vanishing_point::bar::PASTE_WIDTH;
 use crate::ui::vanishing_point::planes::{MAX_PLANES, PlaneCheck, PlaneEdge, TornPlane, VanishingPlane, VanishingScene, fit_torn, slide_edge};
 use crate::ui::vanishing_point::words::VanishingPointWords;
 
@@ -164,6 +165,30 @@ impl Work<'_> {
         let q = h.inverse()?.apply(at(p));
         let (a, b) = (self.session.paste.at, [self.session.paste.at[0] + ext[0], self.session.paste.at[1] + ext[1]]);
         ((a[0]..=b[0]).contains(&q.x) && (a[1]..=b[1]).contains(&q.y)).then_some([a[0] - q.x, a[1] - q.y])
+    }
+
+    /// Begins a metric-aspect resize from the placed image's bottom-right corner. The opposite corner stays fixed.
+    pub fn scale_down(&mut self, p: [f64; 2], words: &VanishingPointWords) {
+        if self.gesture.is_none() || !self.editor.scale_paste {
+            return;
+        }
+        let Some((frame, placed)) = self.paste_placement() else { return };
+        let Some(inverse) = frame.inverse() else { return };
+        let q = inverse.apply(at(p));
+        let anchor = self.session.paste.at;
+        let before = self.session.paste;
+        if !before.width.is_finite() || before.width < *PASTE_WIDTH.start() / 100.0 || before.width > *PASTE_WIDTH.end() / 100.0 {
+            return;
+        }
+        let corner = [placed.x1, placed.y1];
+        let aspect = (corner[1] - anchor[1]) / before.width;
+        if !q.x.is_finite() || !q.y.is_finite() || !aspect.is_finite() || aspect <= 0.0 {
+            return;
+        }
+        self.editor.selected = self.paste_plane();
+        let name = label(words.paste_width_step.as_str());
+        let drag = VanishingDrag::PasteScale { frame, offset: [corner[0] - q.x, corner[1] - q.y], start: p, anchor, aspect, moved: false };
+        self.begin_drag(drag, DragStart::Paste(before), |id| VanishingPointEvent::Paste(EditEvent::begin(id, Mixed::Same(before), name, None)));
     }
 
     fn begin_drag(&mut self, drag: VanishingDrag, before: DragStart, event: impl FnOnce(craft_behavior::GestureId) -> VanishingPointEvent) {
@@ -401,6 +426,31 @@ impl Work<'_> {
                     })
                 })
             }
+            VanishingDrag::PasteScale { frame, offset, start, anchor, aspect, moved } => {
+                // A click is not a resize. Keep the width range policy while preserving the exact opposite corner.
+                let moved = moved || (p[0] - start[0]).hypot(p[1] - start[1]) > dead;
+                if let Some((_, VanishingDrag::PasteScale { moved: current, .. })) = &mut self.editor.drag {
+                    *current = moved;
+                }
+                if !moved {
+                    None
+                } else {
+                    frame.inverse().and_then(|inverse| {
+                        let q = inverse.apply(at(p));
+                        let corner = [q.x + offset[0], q.y + offset[1]];
+                        let diagonal = [corner[0] - anchor[0], corner[1] - anchor[1]];
+                        let width = (diagonal[0] + diagonal[1] * aspect) / (1.0 + aspect * aspect);
+                        if !width.is_finite() || anchor != self.session.paste.at {
+                            return None;
+                        }
+                        let width = width.clamp(*PASTE_WIDTH.start() / 100.0, *PASTE_WIDTH.end() / 100.0);
+                        (width != self.session.paste.width).then(|| {
+                            self.session.paste.width = width;
+                            VanishingPointEvent::Paste(EditEvent::update(id, self.session.paste))
+                        })
+                    })
+                }
+            }
             VanishingDrag::Stamp => {
                 if self.stamp_to(p) {
                     self.session.strokes.last().map(|s| VanishingPointEvent::Stamp(EditEvent::update(id, s.clone())))
@@ -421,7 +471,7 @@ impl Work<'_> {
             (VanishingDrag::Stamp, Some(DragStart::Stamp(_, first))) => {
                 self.session.strokes.last().map(|s| VanishingPointEvent::Stamp(EditEvent::commit(id, Mixed::Same(first), s.clone())))
             }
-            (VanishingDrag::Paste { .. }, Some(DragStart::Paste(before))) => {
+            (VanishingDrag::Paste { .. } | VanishingDrag::PasteScale { .. }, Some(DragStart::Paste(before))) => {
                 Some(VanishingPointEvent::Paste(EditEvent::commit(id, Mixed::Same(before), self.session.paste)))
             }
             (_, Some(DragStart::Planes(before))) => Some(VanishingPointEvent::Planes(EditEvent::commit(id, Mixed::Same(before), self.plane_edit()))),

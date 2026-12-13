@@ -28,12 +28,15 @@ pub enum VanishingPointCommands {
     /// Zoom.
     #[command(modal = "in_dialogs", label = "Zoom Tool", icon = "zoom_in", kind = "tool", default = "Z")]
     Zoom,
+    /// Scale the pasted image while keeping its opposite corner fixed.
+    #[command(modal = "in_dialogs", label = "Scale Paste Tool", icon = "resize", kind = "tool", default = "Cmd+T")]
+    ScalePaste,
     /// Opens the form that adds a plane from its four corners.
     #[command(modal = "in_dialogs", label = "New Plane…", icon = "plus")]
     NewPlane,
 }
 
-/// A button of the strip: the editor's three tools, Hand and Zoom.
+/// A button of the strip: the editor's three tools, Hand, Zoom and Scale Paste.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum VanishingPointStripTool {
@@ -44,6 +47,8 @@ pub enum VanishingPointStripTool {
     Hand,
     /// The Zoom tool.
     Zoom,
+    /// Scale the pasted image.
+    ScalePaste,
 }
 
 /// A slot of the strip.
@@ -54,6 +59,7 @@ pub(super) enum Pick {
     Stamp,
     Hand,
     Zoom,
+    ScalePaste,
 }
 
 impl Pick {
@@ -62,6 +68,7 @@ impl Pick {
         match (strip, tool) {
             (VanishingPointStripTool::Hand, _) => Pick::Hand,
             (VanishingPointStripTool::Zoom, _) => Pick::Zoom,
+            (VanishingPointStripTool::ScalePaste, _) => Pick::ScalePaste,
             (VanishingPointStripTool::Editor, VanishingTool::EditPlane) => Pick::EditPlane,
             (VanishingPointStripTool::Editor, VanishingTool::CreatePlane) => Pick::CreatePlane,
             (VanishingPointStripTool::Editor, VanishingTool::Stamp) => Pick::Stamp,
@@ -76,6 +83,7 @@ impl Pick {
             Pick::Stamp => (VanishingPointStripTool::Editor, Some(VanishingTool::Stamp)),
             Pick::Hand => (VanishingPointStripTool::Hand, None),
             Pick::Zoom => (VanishingPointStripTool::Zoom, None),
+            Pick::ScalePaste => (VanishingPointStripTool::ScalePaste, None),
         }
     }
 }
@@ -89,6 +97,7 @@ impl VanishingPointCommands {
             Pick::Stamp => VanishingPointCommands::Stamp,
             Pick::Hand => VanishingPointCommands::Hand,
             Pick::Zoom => VanishingPointCommands::Zoom,
+            Pick::ScalePaste => VanishingPointCommands::ScalePaste,
         }
     }
 
@@ -100,6 +109,7 @@ impl VanishingPointCommands {
             VanishingPointCommands::Stamp => Pick::Stamp,
             VanishingPointCommands::Hand => Pick::Hand,
             VanishingPointCommands::Zoom => Pick::Zoom,
+            VanishingPointCommands::ScalePaste => Pick::ScalePaste,
             _ => return None,
         })
     }
