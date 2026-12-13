@@ -201,3 +201,34 @@ fn length_suffixes_survive_a_different_bare_unit_in_every_look() {
         }
     }
 }
+
+/// Deleting the number from a length field's typed text puts back the length from before the typing, in every look,
+/// though the unit left in the text is one the field reads.
+#[trial]
+fn deleting_the_number_beside_a_read_unit_puts_the_length_back() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberLook;
+    use std::rc::Rc;
+
+    for look in [NumberLook::Centred, NumberLook::Inline, NumberLook::Plain] {
+        let value = Rc::new(Cell::new(Some(START)));
+        let v = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = v.get();
+            let picas = LengthUnits::new(UnitKind::Points, UnitKind::Picas, 144.0);
+            NumberField::length("Width", Bind::bound(&mut now), picas).show(ui);
+            v.set(now);
+        });
+        fixture.root_value(look);
+        fixture.settle();
+        let field = fixture.by_label("Width").expect("the field");
+        fixture.click(&field).settle();
+        // Over the number "6" (72 pt in picas); any unit after it stays.
+        fixture.key(Key::Home, Modifiers::NONE).settle();
+        fixture.key(Key::ArrowRight, Modifiers::SHIFT).settle();
+        fixture.type_text("7").settle();
+        assert!((value.get().unwrap_or_default() - 84.0).abs() < SAME, "{look:?}: 7 picas applies as typed: {:?}", value.get());
+        fixture.key(Key::Backspace, Modifiers::NONE).settle();
+        assert_eq!(value.get(), Some(START), "{look:?}: the unit alone puts the length back");
+    }
+}

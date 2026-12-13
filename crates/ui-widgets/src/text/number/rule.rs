@@ -324,10 +324,14 @@ impl<V: NumberValue> Ruled<V> {
 
     /// `text` without display-only affixes. Keep a suffix registered with the reader: removing it would turn an
     /// explicit unit into the bare-number unit. A suffix that only ends a longer unit stays too ("30mm" keeps mm).
+    /// The affixes with no number between them are empty text.
     fn unwritten<'a>(&self, text: &'a str) -> &'a str {
         let Some((before, after)) = &self.affixes else { return text };
         let text = text.trim();
         let text = text.strip_prefix(before.trim()).unwrap_or(text);
+        if text.trim() == after.trim() {
+            return "";
+        }
         if matches!(self.inner.reader().read_tagged(&format!("1 {}", after.trim()), None), Ok((_, Some(_)))) {
             return text;
         }
