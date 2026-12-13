@@ -68,6 +68,11 @@ pub fn write_3dl(lut: &LutFile, metadata: &Metadata<'_>) -> Result<String, LutEr
     writeln!(output, "#Created by: {}\n#Description: {}", metadata.creator, metadata.description)
         .map_err(|_| error("could not format LUT header"))?;
     copyright(&mut output, metadata)?;
+    if lut.size == 3 {
+        // Three shaper numbers also look like a node row. Declare the 2^1+1 grid and
+        // output depth explicitly so readers can distinguish its 27 nodes from the shaper.
+        output.push_str("3DMESH\nMesh 1 12\n");
+    }
     for i in 0..lut.size {
         if i != 0 {
             output.push(' ');

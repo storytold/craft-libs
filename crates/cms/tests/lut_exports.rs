@@ -68,6 +68,26 @@ fn three_dl_low_amplitude_uses_existing_standard_twelve_bit_policy() {
 }
 
 #[test]
+fn three_dl_three_point_exports_declare_the_shaper_and_round_trip_without_it_too() {
+    for lut in [LutFile::identity(3).unwrap(), invert(3)] {
+        let text = write_3dl(&lut, &metadata()).unwrap();
+        assert!(text.contains("3DMESH\nMesh 1 12\n0 512 1023\n"));
+        let with_shaper = parse_3dl(&text).unwrap();
+        let without_shaper = parse_3dl(&text.replacen("0 512 1023\n", "", 1)).unwrap();
+        assert_eq!(with_shaper.size, 3);
+        assert_eq!(without_shaper.size, 3);
+        assert_eq!(with_shaper.data, without_shaper.data);
+        for (actual, expected) in with_shaper.data.iter().zip(&lut.data) {
+            assert!((actual - expected).abs() <= 1.0 / 4095.0);
+        }
+    }
+    // A node-only headerless 3-point table must still keep its first numeric triple.
+    let text = write_3dl(&LutFile::identity(3).unwrap(), &metadata()).unwrap();
+    let node_only = text.replace("3DMESH\nMesh 1 12\n0 512 1023\n", "");
+    assert_eq!(parse_3dl(&node_only).unwrap().size, 3);
+}
+
+#[test]
 fn csp_has_identity_pre_luts_and_matches_cube_rows() {
     let lut = invert(7);
     let text = write_csp(&lut, &metadata()).unwrap();
@@ -132,12 +152,11 @@ fn device_link_has_v21_rgb_header_and_measured_tag_types() {
         assert_eq!(&bytes[80..84], b"Crft");
         let tags = tags(&bytes);
         let signatures: Vec<_> = tags.iter().map(|(sig, _)| *sig).collect();
-        if copyright.is_empty() {
-            assert_eq!(signatures, [b"desc", b"pseq", b"A2B0"]);
-        } else {
-            assert_eq!(signatures, [b"desc", b"cprt", b"pseq", b"A2B0"]);
-            assert_eq!(&tags[1].1[..8], b"text\0\0\0\0");
-        }
+        assert_eq!(signatures, [b"desc", b"cprt", b"pseq", b"A2B0"]);
+        assert_eq!(&tags[1].1[..8], b"text\0\0\0\0");
+        let mut copyright_text = copyright.as_bytes().to_vec();
+        copyright_text.push(0);
+        assert_eq!(&tags[1].1[8..], copyright_text, "the required tag keeps the caller's exact text, including empty");
         assert_eq!(&tags[0].1[..4], b"desc");
         assert_eq!(tags[tags.len() - 2].1, b"pseq\0\0\0\0\0\0\0\0");
         let lut = tags.last().unwrap().1;

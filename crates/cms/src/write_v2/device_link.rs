@@ -12,14 +12,15 @@ pub struct RgbDeviceLink<'a> {
     pub table: &'a Clut,
     /// ASCII description, at most 1024 bytes, without NUL.
     pub description: &'a str,
-    /// Optional ASCII copyright text, at most 1024 bytes, without NUL.
+    /// ASCII copyright text, at most 1024 bytes, without NUL; may be empty.
+    /// The required `cprt` tag is emitted even when no wording is supplied.
     pub copyright: &'a str,
     /// Caller-supplied ICC date fields: year, month, day, hour, minute, second.
     pub date: [u16; 6],
 }
 
 impl<'a> RgbDeviceLink<'a> {
-    /// Create parameters with no copyright and an unspecified timestamp (all zero fields).
+    /// Create parameters with empty copyright text and an unspecified timestamp (all zero fields).
     pub fn new(table: &'a Clut, description: &'a str) -> Self {
         Self { table, description, copyright: "", date: [0; 6] }
     }
@@ -72,7 +73,8 @@ pub fn rgb_device_link(params: &RgbDeviceLink<'_>) -> Result<Vec<u8>, CmsError> 
     }
     let tags = [
         Some((*b"desc", super::desc_tag(params.description))),
-        (!params.copyright.is_empty()).then(|| (*b"cprt", super::text_tag(params.copyright))),
+        // ICC 3.3 §6.3.4.1, Table 28 requires copyrightTag; wording remains caller-owned.
+        Some((*b"cprt", super::text_tag(params.copyright))),
         Some((*b"pseq", b"pseq\0\0\0\0\0\0\0\0".to_vec())),
         Some((*b"A2B0", lut)),
     ];
