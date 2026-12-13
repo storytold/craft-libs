@@ -2211,6 +2211,7 @@ dependencies = [
  "craft-cdr",
  "craft-codepage",
  "crc32fast",
+ "encoding_rs",
  "flate2",
  "proptest",
 ]
