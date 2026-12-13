@@ -737,11 +737,16 @@ pub fn frame(ctx: &Context) -> PointerFrame {
 
 /// Whether a move changed position or entered the viewport in this pass. Repeated positions, key and button
 /// events without movement, and reruns are false. A tracked pointer input, like [`frame`].
+/// A memoized view that reads true runs again next pass to observe the cleared flag; idle false reads may replay.
 pub fn position_changed(ctx: &Context) -> bool {
     crate::runtime::replay::note_input(ctx, Input::Pointer);
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
-    PerViewport::<Memory>::with(ctx, viewport, |memory| memory.position_changed == Some(pass_nr))
+    let changed = PerViewport::<Memory>::with(ctx, viewport, |memory| memory.position_changed == Some(pass_nr));
+    if changed {
+        crate::runtime::replay::note_unsettled(ctx);
+    }
+    changed
 }
 
 /// The modifiers held in the running pass, with the latched ones (`PointerFrame::mods`). A tracked input: a memoized
