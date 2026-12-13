@@ -16,6 +16,7 @@ use craft_ui::patterns::presets::{PresetPicker, PresetSource, PresetState};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units, WheelScope, with_env};
 use craft_ui::runtime::requests::ColorRequest;
+use craft_ui::sections::{HeaderStrength, Section};
 use craft_ui::text::{NumberField, RangeAlert};
 use craft_ui::value_drag::AngleDial;
 use egui::Ui;
@@ -123,6 +124,8 @@ pub(super) struct PageOutput {
 ///   `fill_default`, not as an edit.
 /// - `Contour`: a [`ContourField`] with the Anti-aliased check of the field's `anti_alias` key.
 /// - `Check`: a `Checkbox`.
+/// - `Heading`: a fixed caption `Section` titled with the row's label, holding the rows up to the next heading; rows
+///   before the first heading stand on the page.
 ///
 /// Under the fields, Make Default and Reset to Default at the trailing end. A value of the wrong type for its field
 /// (only reachable when the host builds a bad draft) shows one line, [`LayerStyleWords::invalid_value`] naming the
@@ -139,8 +142,17 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
             return;
         }
         let shown = input.instance.params.over(&input.spec.defaults);
-        for field in &input.spec.fields {
+        let is_heading = |field: &EffectField| matches!(field.kind, FieldKind::Heading);
+        let mut runs = input.spec.fields.split(is_heading);
+        for field in runs.next().unwrap_or_default() {
             field_row(ui, input, field, &shown, &mut out);
+        }
+        for (heading, rows) in input.spec.fields.iter().filter(|field| is_heading(field)).zip(runs) {
+            Section::fixed(field_label(input, heading)).strength(HeaderStrength::Caption).id_salt(heading.key.as_ref()).show(ui, |ui, _| {
+                for field in rows {
+                    field_row(ui, input, field, &shown, &mut out);
+                }
+            });
         }
         Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
             if clicked(&Button::new(input.words.reset_to_default.clone()).id_salt("reset").show(ui)) {
@@ -359,7 +371,8 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .id_salt(key)
                 .show(ui, |ui, _| {
                     let mut field = ContourField::new(name.clone(), Bind::given(contour.clone()), &rows, Bind::<PresetState<ContourKey>>::kept())
-                        .user(input.user_contours);
+                        .user(input.user_contours)
+                        .sampler(input.sampler);
                     if anti_alias.is_some() {
                         field = field.anti_alias(Bind::bound(&mut checked));
                     }
@@ -383,6 +396,8 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let check = Checkbox::new(Bind::given(shown.bool(key).unwrap_or(false))).label(label.clone()).id_salt(key).show(ui);
             push_edit(&mut out.edit, style_edit(&check, input.style, |v| param(StyleValue::Bool(*v))));
         }
+        // `effect_page` draws a heading as the title of its group.
+        FieldKind::Heading => {}
     }
 }
 
@@ -403,5 +418,6 @@ fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s E
             wrong(&field.key, |v| matches!(v, StyleValue::Contour(_)))
                 || anti_alias.as_deref().is_some_and(|k| wrong(k, |v| matches!(v, StyleValue::Bool(_))))
         }
+        FieldKind::Heading => false,
     })
 }

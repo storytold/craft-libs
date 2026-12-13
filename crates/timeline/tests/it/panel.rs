@@ -12,7 +12,9 @@ use craft_timeline::ui::{
     ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool, TrackSwitch,
 };
 use craft_timeline::ui::{HeaderLayout, SwitchFaces, stack};
-use craft_timeline::{ActionId, ActionKind, ClipEdge, ClipEdit, ClipId, ClipInfo, MasterVolume, SourcePatch, TimeRange, TimelineModel, TrackAction};
+use craft_timeline::{
+    ActionId, ActionKind, ClipEdge, ClipEdit, ClipId, ClipInfo, EditPointInfo, MasterVolume, SourcePatch, TimeRange, TimelineModel, TrackAction,
+};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, TrackId, TrackInfo, TrackKind, TrackPane, TrimKind};
 use craft_ui::buttons::{Button, IconButton, SwitchTones, ToggleButton};
 use craft_ui::contract::{DragPreview, OsFiles, Props as _, Role, Show as _};
@@ -60,6 +62,8 @@ struct Sequence {
     view: TimeView,
     playhead: Tick,
     selection: Vec<ClipId>,
+    /// The selected edit points.
+    picked: Vec<EditPointInfo>,
     /// The clips that are switched off.
     disabled: Vec<ClipId>,
     edits: Vec<TimelineEdit>,
@@ -108,6 +112,8 @@ struct Sequence {
     through_edits: Vec<ClipId>,
     /// Mark In and Mark Out.
     in_out: (Option<Tick>, Option<Tick>),
+    /// A second header line under each track's name.
+    detail: Option<&'static str>,
     /// Whether snapping is on.
     snap: bool,
 }
@@ -127,6 +133,10 @@ impl TimelineModel for Sequence {
 
     fn markers(&self) -> &[craft_timeline::Marker] {
         &self.markers
+    }
+
+    fn edit_point_selection(&self) -> Vec<EditPointInfo> {
+        self.picked.clone()
     }
 
     fn in_out(&self) -> (Option<Tick>, Option<Tick>) {
@@ -163,7 +173,7 @@ impl TimelineModel for Sequence {
                 solo: (*kind == TrackKind::Audio).then_some(false),
                 source_patch: (self.source_patch == Some(*id)).then(|| SourcePatch::new(PATCHED_SOURCE, true)),
                 actions: self.actions.iter().find(|(track, _)| track == id).map(|(_, actions)| *actions).unwrap_or(&[]),
-                detail: None,
+                detail: self.detail,
             })
             .collect()
     }
@@ -304,6 +314,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         edits: Vec::new(),
         clips: vec![(ClipId(1), V1, span(CLIP_START_SECONDS, 6.0)), (ClipId(2), A1, span(CLIP_START_SECONDS, 6.0))],
         media: Vec::new(),
+        picked: Vec::new(),
         locked: Vec::new(),
         height: None,
         heights: Vec::new(),
@@ -327,6 +338,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         transitions: Vec::new(),
         through_edits: Vec::new(),
         in_out: (None, None),
+        detail: None,
         snap: false,
     }));
     let shown = sequence.clone();
@@ -867,6 +879,53 @@ const PLAIN_ACTIONS: &[TrackAction<'static>] = &[TrackAction::new(KEYFRAMES, "ke
 /// A header button whose secondary click opens one entry.
 const MENU_ACTIONS: &[TrackAction<'static>] = &[TrackAction::new(VOICEOVER, "mic", VOICEOVER_LABEL).menu(VOICEOVER_MENU)];
 
+/// On a two-line row under the labelled header the switches beside the name stand on the upper line, and the name's
+/// press area (the name and the detail line under the switches) leaves them their clicks.
+#[trial]
+fn a_click_on_a_switch_of_a_two_line_row_toggles_it() {
+    let mut panel = panel();
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
+    panel.fixture.root_value(craft_timeline::ui::HeaderLayout::LabelTarget);
+    panel.set(|sequence| {
+        sequence.height = Some(60.0);
+        sequence.detail = Some("Video 1");
+    });
+    panel.fixture.settle();
+    let (v1, a1) = (panel.row("V1"), panel.row("A1"));
+    let line = [(v1, "Toggle track targeting"), (v1, "Toggle Track Lock"), (v1, "Toggle Track Output"), (a1, "Mute Track"), (a1, "Solo Track")];
+    for (row, switch) in line {
+        let cell = panel.in_row(switch, row);
+        panel.clear();
+        // targeting and lock stand the row's height; the others are drawn on the upper line
+        let upper = !matches!(switch, "Toggle track targeting" | "Toggle Track Lock");
+        let at = if upper { Pos2::new(cell.center().x, cell.center().y - 8.0) } else { cell.center() };
+        panel.fixture.click_at(at);
+        assert_eq!(panel.switches(), 1, "a click on {switch} at {at:?} toggles it");
+    }
+}
+
+/// The detail line under the switches is still the header's: a double click there toggles the track's height.
+#[trial]
+fn a_double_click_on_the_detail_line_toggles_the_tracks_height() {
+    let mut panel = panel();
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
+    panel.fixture.root_value(craft_timeline::ui::HeaderLayout::LabelTarget);
+    panel.set(|sequence| {
+        sequence.height = Some(60.0);
+        sequence.detail = Some("Video 1");
+    });
+    panel.fixture.settle();
+    let v1 = panel.row("V1");
+    let output = panel.in_row("Toggle Track Output", v1);
+    panel.clear();
+    let at = Pos2::new(output.center().x, output.center().y + 8.0);
+    panel.fixture.click_at(at);
+    panel.fixture.click_at(at);
+    panel.fixture.settle();
+    assert!(panel.edits().iter().any(|edit| matches!(edit, TimelineEdit::TrackHeight { .. })), "{:?}", panel.edits());
+    assert_eq!(panel.switches(), 0, "the detail line toggles no switch");
+}
+
 /// A hovering drop that previews a transition's span reports the span as a node keyed under the timeline's key and
 /// named by its label, as a band's part is, inside the tracks; it goes once the drag drops.
 #[trial]
@@ -1062,6 +1121,37 @@ fn edge_clicks_pick_edit_points_and_gap_clicks_pick_the_gap() {
         "the click between the clips picks V1's gap there: {gaps:?}"
     );
     assert!(panel.selection().is_empty(), "the gap click clears the clip selection");
+
+    // With no clip selected, the click still clears: an edit point may be.
+    panel.set(|sequence| {
+        sequence.picked = vec![EditPointInfo::new(ClipId(1), ClipEdge::Out, TrimKind::Trim)];
+        sequence.edits.clear();
+    });
+    panel.fixture.click_at(between);
+    assert!(panel.edits().iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Clear, .. })), "it clears the edit point");
+}
+
+/// A double click on an edge opens its edit point, not the clip; one on the clip's body opens the clip.
+#[trial]
+fn a_double_click_on_an_edge_opens_its_edit_point() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0))]);
+    let opened = |panel: &mut Panel, at: Pos2| -> Vec<String> {
+        panel.clear();
+        panel.fixture.click_at(at);
+        panel.fixture.click_at(at);
+        let edits = panel.edits().into_iter();
+        edits
+            .filter_map(|edit| match edit {
+                TimelineEdit::OpenEditPoint(point) => Some(format!("{:?} of {:?}", point.edge, point.clip)),
+                TimelineEdit::OpenClip(clip) => Some(format!("{clip:?}")),
+                _ => None,
+            })
+            .collect()
+    };
+    let (edge, body) = (panel.at(V1, 6.0) - Vec2::new(EDGE_INSET, 0.0), panel.at(V1, 4.0));
+    assert_eq!(opened(&mut panel, edge), vec!["Out of ClipId(1)"]);
+    assert_eq!(opened(&mut panel, body), vec!["ClipId(1)"]);
 }
 
 /// The target of a secondary click at `at`.

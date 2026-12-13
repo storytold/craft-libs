@@ -165,12 +165,41 @@ pub async fn open_async(
     request: &Request<'_>,
 ) -> Result<Opened, OpenError> {
     let (adapters, candidates) = adapters_for(instance, surface, preference).await;
+    let fallbacks = if cfg!(target_arch = "wasm32") { &[][..] } else { std::slice::from_ref(instance) };
+    open_listed(fallbacks, surface, preference, request, &adapters, &candidates).await
+}
+
+/// Choose among headless instances with isolated backend contexts using the usual adapter and retry order.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_headless_instances(instances: &[Instance], preference: &Preference, request: &Request<'_>) -> Result<Opened, OpenError> {
+    if let [instance] = instances {
+        return open(instance, None, preference, request);
+    }
+
+    let mut adapters = Vec::new();
+    let mut candidates = Vec::new();
+    for instance in instances {
+        let (listed, described) = list(instance, None);
+        adapters.extend(listed);
+        candidates.extend(described);
+    }
+    pollster::block_on(open_listed(instances, None, preference, request, &adapters, &candidates))
+}
+
+async fn open_listed(
+    fallback_instances: &[Instance],
+    surface: Option<&Surface<'_>>,
+    preference: &Preference,
+    request: &Request<'_>,
+    adapters: &[Adapter],
+    candidates: &[Candidate],
+) -> Result<Opened, OpenError> {
     // Whether drawing is in software depends on the adapter that opens, which `finish` knows.
     let mut notices: Vec<Notice> =
-        select(&candidates, preference).map(|s| s.notices).unwrap_or_default().into_iter().filter(|n| *n != Notice::SoftwareOnly).collect();
-    let order = ranked(&candidates, preference);
+        select(candidates, preference).map(|s| s.notices).unwrap_or_default().into_iter().filter(|n| *n != Notice::SoftwareOnly).collect();
+    let order = ranked(candidates, preference);
     if let Some(first) = order.first() {
-        log_choice(&candidates, *first, preference.power());
+        log_choice(candidates, *first, preference.power());
     }
     let mut tried: Vec<&Candidate> = Vec::new();
     for index in order {
@@ -188,7 +217,7 @@ pub async fn open_async(
     }
     // wgpu's fallback adapter, unless the loop above already tried it. In a browser the request
     // below would ask for the same adapter again.
-    if cfg!(not(target_arch = "wasm32")) {
+    for instance in fallback_instances {
         let options = wgpu::RequestAdapterOptions { force_fallback_adapter: true, compatible_surface: surface, ..Default::default() };
         let fallback = instance.request_adapter(&options).await.ok().map(|a| (Candidate::of(&a, surface), a));
         if let Some((candidate, adapter)) = fallback.filter(|(c, _)| !tried.contains(&c)) {
@@ -204,7 +233,7 @@ pub async fn open_async(
     if notices.iter().any(|n| matches!(n, Notice::DeviceFailed { .. })) {
         return Err(OpenError::NoDevice(notices));
     }
-    let left_out = left_out(&candidates);
+    let left_out = left_out(candidates);
     if left_out.is_empty() { Err(OpenError::NoAdapter) } else { Err(OpenError::UnsafeDriver(left_out)) }
 }
 

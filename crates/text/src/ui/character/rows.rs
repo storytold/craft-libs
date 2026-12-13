@@ -14,7 +14,7 @@ use craft_ui::primitives::{Glyph, IconSpec};
 use craft_ui::runtime::env::{Label, UnitKind, Units};
 use craft_ui::runtime::memory;
 use craft_ui::style::UiTokens;
-use craft_ui::text::{NamedOr, NumberField, NumberPick, NumberValue};
+use craft_ui::text::{NamedOr, NumberField, NumberPick, NumberValue, RangeAlert};
 use egui::{Color32, Id, IdSalt, Painter, Rect, Shape, Stroke, Ui, vec2};
 
 #[cfg(feature = "font-picker")]
@@ -91,10 +91,19 @@ impl Lengths<'_> {
         }
     }
 
-    /// A field over a length in points, shown in the unit: its event in points and the preset row picked. The field
-    /// fills its grid cell.
-    pub(crate) fn row(&self, ui: &mut Ui, spec: LengthRow<'_>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
-        self.row_keyed(ui, spec, None)
+    /// A field over a length in points, shown in the unit: its event in points, the preset row picked, and the
+    /// report of a typed value that committed outside the range and was clamped (the field's `out_of_range`,
+    /// never for an arrow, wheel or scrub step). The row itself shows nothing for the clamp: it hands the report
+    /// to the host to word as an alert. `decimals` writes the field's number at up to that many decimals, without
+    /// trailing zeros ([`NumberField::max_decimals`]: "12 pt", "0.01 pt"), and the report names its range's ends at
+    /// exactly that many; `None` keeps the unit's own display. The field fills its grid cell.
+    pub(crate) fn row_with_alert(
+        &self,
+        ui: &mut Ui,
+        spec: LengthRow<'_>,
+        decimals: Option<usize>,
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
+        self.row_keyed_alert(ui, spec, None, decimals, false)
     }
 
     /// As [`row`](Self::row), the field carrying the document `key` a host focuses it by.
@@ -105,6 +114,20 @@ impl Lengths<'_> {
     /// As [`row_keyed`](Self::row_keyed); with `auto` the field holds no number and reads "(Auto)" in place of the
     /// value (an automatic leading over several font sizes). A number typed or stepped still reports as usual.
     fn row_shown(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>, auto: bool) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
+        let (events, picked, _) = self.row_keyed_alert(ui, spec, key, None, auto);
+        (events, picked)
+    }
+
+    /// Every knob: the field carries `key`; with `decimals` it writes up to that many decimals and reports the
+    /// clamped out-of-range value with its ends at exactly that many; with `auto` it reads as [`row_shown`](Self::row_shown).
+    fn row_keyed_alert(
+        &self,
+        ui: &mut Ui,
+        spec: LengthRow<'_>,
+        key: Option<DocKey>,
+        decimals: Option<usize>,
+        auto: bool,
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = if auto { Mixed::Same(None) } else { value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value)))) };
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -120,10 +143,26 @@ impl Lengths<'_> {
                 Some(key) => field.doc_key(key),
                 None => field,
             };
+            let field = match decimals {
+                Some(decimals) => field.max_decimals(decimals),
+                None => field,
+            };
             let out = disabled_for(field, &label, disabled.as_ref()).show(ui);
-            (out.edit.events, out.preset)
+            let alert = out.out_of_range.map(|mut alert| {
+                if let Some(decimals) = decimals {
+                    alert.decimals = decimals..=decimals;
+                }
+                alert
+            });
+            (out.edit.events, out.preset, alert)
         });
         field.inner.unwrap_or_default()
+    }
+
+    /// [`Lengths::row_with_alert`] without the out-of-range report and at the unit's own display decimals: the row
+    /// stays silent about a clamped typed value, as every caller but the type bar's size field keeps it.
+    pub(crate) fn row(&self, ui: &mut Ui, spec: LengthRow<'_>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
+        self.row_keyed(ui, spec, None)
     }
 
     /// The kerning field: a number or the name of a presets row (Metrics, Optical). The field fills its grid cell.

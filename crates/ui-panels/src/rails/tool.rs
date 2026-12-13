@@ -5,8 +5,8 @@ use super::flyout::{FlyoutButton, SlotEdit};
 use super::words::RailWords;
 use crate::buttons::{ActiveLook, IconButton};
 use crate::contract::{
-    Access, Common, Component, Container, ContainerProps, Cx, FooterRegion, Gap, NoValue, Outcome, Pad, Pointer as _, Props as _, Role, Scroll,
-    Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    Access, Common, Component, Container, ContainerProps, Cx, FooterRegion, Gap, LeastWidth, NoValue, Outcome, Pad, Pointer as _, Props as _, Role,
+    Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::contract::{BodyCx, BodyLayout, MemoProps, MemoView, Outbox, PlainData, ThemeScope, Tracked};
 use crate::display::{Elide, Shade, TargetMark, Text};
@@ -35,8 +35,8 @@ pub(crate) mod stories;
 #[cfg(feature = "suite")]
 pub(crate) mod trials;
 
-use data::row_groups;
 pub use data::{LastUsed, RailTool, SlotId, ToolSlot, ToolTips, remembered, shown_tool, visible_slots};
+use data::{row_groups, shown_of};
 use drag::RailDrop;
 pub(crate) use drag::SlotDrop;
 pub use drag::{DropAt, ToolDrag, ToolDropped, drop_in_slot};
@@ -440,6 +440,9 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
         let (columns, mut ran) = (self.columns, None);
         Stack::new()
             .fill_width()
+            // A least width makes the rail measure the stack again across the width its slots settle on, so a footer
+            // item whose height follows its width (a swatch pair that fills it) is measured as tall as it shows.
+            .least_width(LeastWidth::Points(1))
             .footer(|ui, _| footer(ui, RailFooter { columns }))
             .footer_rule()
             .footer_gap(Gap::Inline)
@@ -522,8 +525,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                         let props = SlotProps {
                                             slots,
                                             index: *index,
-                                            current,
-                                            last_used,
+                                            current: slot.tools.iter().any(|tool| tool.id == *current).then_some(current),
+                                            last_used: last_used.get(slot.id),
                                             hidden,
                                             editing,
                                             opens,
@@ -680,13 +683,16 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
 }
 
 /// What one slot's memoized view reads: the slot (by its index among the host's slots), the tool state its button
-/// shows, the rows of its tools that wear the mark or are revealed, and an outbox for what the button reports.
+/// shows, the rows of its tools that wear the mark or are revealed, and an outbox for what the button reports. The
+/// tool state is the slot's own, so a tool switch reruns only the slots it moves.
 #[derive(MemoProps)]
 struct SlotProps<'a, T: PlainData> {
     slots: &'a Tracked<Vec<ToolSlot<T>>>,
     index: usize,
-    current: &'a T,
-    last_used: &'a Tracked<LastUsed<T>>,
+    /// The host's current tool while the slot holds it.
+    current: Option<&'a T>,
+    /// The tool the slot remembers.
+    last_used: Option<&'a T>,
     hidden: Option<&'a Tracked<Vec<T>>>,
     editing: bool,
     opens: Side,
@@ -723,8 +729,8 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
     } else {
         Cow::Owned(tools.iter().map(|tool| (*tool).clone()).collect())
     };
-    let shown = shown_tool(current, slot.id, &tools, last_used, enabled)?;
-    let selected = tools.iter().any(|tool| tool.id == *current);
+    let shown = shown_of(current, last_used, &tools, enabled)?;
+    let selected = current.is_some_and(|current| tools.iter().any(|tool| tool.id == *current));
     let mut button = FlyoutButton::new(&owned, &shown.id)
         .id_salt(("slot", slot.id))
         .selected(selected)

@@ -335,22 +335,26 @@ fn device_status_surfaces_loss_even_with_nothing_pending() {
     assert!(matches!(ctx.device_status(), Err(GpuFault::DeviceLost(_))), "device.destroy() must surface through device_status() alone");
 }
 
-/// Every context and probe requests its adapter from one process-wide instance, so opening
-/// contexts on several threads does not load and unload the Vulkan drivers once per context. No
-/// adapter is needed: an instance exists even on a host with no usable backend.
+/// Primary drivers stay loaded across threads. A headless EGL context belongs to one worker.
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 #[test]
-fn every_context_and_probe_shares_one_wgpu_instance() {
-    let first = crate::native::instance().expect("the noop backend is compiled");
-    let again = std::thread::spawn(crate::native::instance).join().expect("instance() on another thread").expect("the noop backend is compiled");
-    assert_eq!(first, again, "a second call, from another thread, must return the same instance");
-    assert_eq!(Some(first), crate::native::instance(), "a later call must return the same instance");
+fn native_workers_share_primary_drivers_and_own_separate_gl_contexts() {
+    let open = |backends| crate::native::with_instances(backends, |instances| instances.first().cloned(), |_| false);
+    let enabled = wgpu::Instance::enabled_backend_features();
+    let primary = crate::native::selected_backends() - wgpu::Backends::GL;
+    let primary = if primary.is_empty() { enabled & wgpu::Backends::NOOP } else { primary };
+    for backends in [primary, enabled & wgpu::Backends::GL].into_iter().filter(|mask| !mask.is_empty()) {
+        let first = open(backends).unwrap();
+        let again = std::thread::spawn(move || open(backends)).join().unwrap().unwrap();
+        assert_eq!(first == again, backends != wgpu::Backends::GL);
+        assert_eq!(Some(first) == open(backends), backends != wgpu::Backends::GL);
+    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 #[test]
 fn no_compiled_backend_returns_no_instance() {
-    assert!(crate::native::instance_with_backends(wgpu::Backends::empty()).is_none());
+    assert!(crate::native::with_instances(wgpu::Backends::empty(), |instances| instances.is_empty(), |_| false));
 }
 
 /// Same two guarantees on a real device: empty buffers round-trip (the readback resolves without
@@ -465,26 +469,27 @@ mod device_from_craft_gpu_device {
 
     #[test]
     fn the_default_device_is_the_one_craft_gpu_device_opens() {
-        let (caps, backing) = native::create_device_on(&noop()).expect("the noop adapter opens");
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::NOOP;
+        let empty = wgpu::Instance::new(desc);
+        let (caps, backing) = native::create_device_on(&[empty.clone(), noop()]).expect("the second instance has an adapter");
         let Backing::Device(d) = &backing else { panic!("a device backing") };
         assert_eq!(caps, craft_gpu_device::device_caps(&d.device));
         assert!(caps.software, "{caps:?}");
         assert!(d.health.is_ok() && d.health.device_status().is_ok());
         // no adapter at all: the staging path
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::NOOP;
-        assert!(native::create_device_on(&wgpu::Instance::new(desc)).is_none());
+        assert!(native::create_device_on(&[empty]).is_none());
     }
 
     #[test]
     fn the_probe_reports_the_adapter_craft_gpu_device_picks() {
         let opened = opened();
-        let caps = native::probe_caps_on(&noop());
+        let caps = native::probe_caps_on(&[noop()]);
         assert_eq!(caps.device_name, opened.candidate.name);
         assert!(caps.software && caps.features.is_empty(), "{caps:?}");
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::NOOP;
-        assert_eq!(native::probe_caps_on(&wgpu::Instance::new(desc)).device_name, "no-adapter");
+        assert_eq!(native::probe_caps_on(&[wgpu::Instance::new(desc)]).device_name, "no-adapter");
     }
 
     #[test]
