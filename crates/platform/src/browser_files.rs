@@ -355,6 +355,7 @@ impl Files for BrowserFiles {
             dialog = dialog.add_filter(filter.name.as_str(), &filter.extensions);
         }
         let by_reference = request.by_reference;
+        let max_read_bytes = request.max_read_bytes;
         let id = self.start(request);
         let (state, wake, limits) = (Arc::clone(&self.state), self.wake.clone(), self.limits);
         spawn_local(async move {
@@ -371,8 +372,11 @@ impl Files for BrowserFiles {
             }
             // Several files waiting to be taken stay under a byte cap, checked on each file's size before it is read.
             let handles: Vec<_> = handles.into_iter().take(limits.files).collect();
-            let files = read_picked(handles, many, limits.pending_bytes, || lock(&state).held_bytes()).await;
-            let picked = if files.is_empty() { Picked::Cancelled } else { Picked::Contents(files) };
+            let picked = match read_picked(handles, many, limits.pending_bytes, max_read_bytes, || lock(&state).held_bytes()).await {
+                Ok(files) if files.is_empty() => Picked::Cancelled,
+                Ok(files) => Picked::Contents(files),
+                Err(error) => Picked::Failed(error),
+            };
             finish(&state, &wake, id, picked);
         });
         id

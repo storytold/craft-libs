@@ -72,6 +72,8 @@ pub struct PickRequest {
     pub save_as: bool,
     /// The browser answers in [`Files::take_handles`] with files it holds and has not read; native services ignore it.
     pub by_reference: bool,
+    /// The most bytes the browser may read from each chosen file. Picks by reference and native paths do not read file contents.
+    pub max_read_bytes: Option<usize>,
 }
 
 /// A file the browser holds (picked by reference or dropped): its name and size, with no bytes read. `key` indexes the
@@ -101,6 +103,7 @@ impl PickRequest {
             fallback: false,
             save_as: false,
             by_reference: false,
+            max_read_bytes: None,
         }
     }
 
@@ -179,6 +182,12 @@ impl PickRequest {
         self.by_reference = true;
         self
     }
+
+    /// Refuses a browser file before reading it if its size exceeds `limit`.
+    pub fn max_read_bytes(mut self, limit: usize) -> Self {
+        self.max_read_bytes = Some(limit);
+        self
+    }
 }
 
 /// The ticket of a pending pick; the answer carries it back.
@@ -208,7 +217,7 @@ pub enum Picked {
     /// the text is the technical cause, not a sentence for the user. A feature without a status
     /// line to report on treats it as nothing chosen.
     Unavailable(String),
-    /// A chosen save path that could not be written; the message is the system's.
+    /// A chosen file could not be read or written; the message explains why.
     Failed(String),
     /// A save the browser handed to the user as a download, under this file name. The page holds no
     /// file of the document, so it names nothing the app could reopen.
