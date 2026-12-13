@@ -27,6 +27,21 @@ pub fn applied_actions(ctx: &egui::Context) -> Vec<(egui::ViewportId, crate::run
     crate::runtime::windows::take_sent(ctx)
 }
 
+/// Whether any lifted-layer state belongs to `owner`.
+pub fn has_lift_state(ctx: &egui::Context, owner: egui::ViewportId) -> bool {
+    crate::runtime::windows::has_lift_state(ctx, owner)
+}
+
+/// Whether `viewport` was opened to show a lifted layer of its opener.
+pub fn is_lifted(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    crate::runtime::windows::is_lifted(ctx, viewport)
+}
+
+/// Whether the first hit-test routing attempt happened before the viewport revealed, if routing was attempted.
+pub fn first_route_while_hidden(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<bool> {
+    crate::runtime::windows::first_route_while_hidden(ctx, viewport)
+}
+
 /// Whether the app runs the move of `viewport`'s window from its move band (`Overlay::moved_by_app`), as the window
 /// host knows it in the running pass.
 pub fn moved_by_app(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
