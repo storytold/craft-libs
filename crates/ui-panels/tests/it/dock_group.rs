@@ -614,11 +614,11 @@ fn a_narrow_groups_drag_band_leaves_room_for_the_hosts_header_items() {
     }
 }
 
-// Underline tabs: as a group narrows, the drag band narrows to its least before any tab is cut, for one tab, one after a
-// host item, and several, and a cut name reaches up to the panel menu button. Plain tabs are still cut beside the whole
-// band.
+// Underline and Block tabs keep full titles until the drag band reaches its least. Check single tabs,
+// several tabs, and a host item. An Underline title that is cut reaches up to the panel menu button.
+// Plain tabs keep the original balance between the drag band and the available title width.
 #[trial]
-fn underline_tabs_keep_their_titles_until_the_drag_band_is_at_its_least() {
+fn dock_tab_titles_keep_their_room_until_the_drag_band_is_at_its_least() {
     use craft_behavior::IconId;
     use craft_theme::Size;
     use craft_ui::buttons::IconButton;
@@ -654,10 +654,13 @@ fn underline_tabs_keep_their_titles_until_the_drag_band_is_at_its_least() {
     };
     let (ltr, rtl) = ((Size::Compact, Direction::Ltr), (Size::Comfortable, Direction::Rtl));
     let (lone, several) = (&["Audio Meters"][..], &["Project", "Media Browser", "Effects"][..]);
+    let character = &["Character", "Paragraph"][..];
     for (look, names, host, at) in [
         (PanelTabLook::Underline, lone, false, ltr),
         (PanelTabLook::Underline, lone, true, rtl),
         (PanelTabLook::Underline, several, false, rtl),
+        (PanelTabLook::Block, character, false, ltr),
+        (PanelTabLook::Block, character, true, rtl),
         (PanelTabLook::Plain, several, false, ltr),
     ] {
         let case = format!("{look:?}, {names:?}, host item {host}, {at:?}");
