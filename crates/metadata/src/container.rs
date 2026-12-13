@@ -653,6 +653,7 @@ mod tests {
         assert_eq!(m.title.as_deref(), Some("Sunset"));
         assert_eq!(m.rating, Some(4)); // XMP overrides EXIF rating 3
         assert_eq!(m.keywords, vec!["alpha".to_string(), "beta".to_string()]); // from IPTC
+        assert_eq!(m.headline.as_deref(), Some("A headline"));
         assert_eq!(m.caption.as_deref(), Some("A caption"));
     }
 
