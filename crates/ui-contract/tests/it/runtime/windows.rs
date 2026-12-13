@@ -1746,16 +1746,18 @@ fn a_palette_stands_behind_a_dialogs_own_window_once_the_app_is_idle() {
         let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
         windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
         let place = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0)));
+        let mounted = std::cell::Cell::new((false, false));
         let frame = |menu: bool, dialog: bool| {
+            mounted.set((false, false));
             windows.child_info(ViewportInfo { focused: Some(false), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
             windows.frame(vec![], vec![], |ui| {
                 Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
                 if menu {
-                    Modal { common: Common::new(), props: menu_layer() }.id_salt("menu").show(ui, |_, _| {});
+                    Modal { common: Common::new(), props: menu_layer() }.id_salt("menu").show(ui, |_, _| mounted.set((true, mounted.get().1)));
                 }
                 if dialog {
                     let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
-                    Modal { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
+                    Modal { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |_, _| mounted.set((mounted.get().0, true)));
                 }
             })
         };
@@ -1773,8 +1775,12 @@ fn a_palette_stands_behind_a_dialogs_own_window_once_the_app_is_idle() {
         let settle = |dialog: bool| {
             let mut told = Vec::new();
             let mut opens = None;
-            for _ in 0..60 {
-                let out = frame(false, dialog);
+            for index in 0..60 {
+                let alongside_menu = index == 0 && dialog && before == Before::MenuOpen;
+                let out = frame(alongside_menu, dialog);
+                if alongside_menu {
+                    assert_eq!(mounted.get(), (true, true), "the menu and the dialog both mount in the opening frame");
+                }
                 let tool = builder_titled(&out, "tool").0;
                 let own = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("dialog"));
                 opens = opens.or(own.map(|(_, builder)| builder.visible));
@@ -5011,6 +5017,41 @@ fn a_passive_popups_window_lets_the_pointer_through() {
             assert!(takes_pointer || builder.active == Some(false), "a passive popup's window opens without the focus");
         }
     }
+}
+
+/// A passive popup can become interactive without reopening its native window.
+#[trial]
+fn a_lift_updates_pointer_passthrough_when_its_popup_becomes_interactive() {
+    let windows = on_x11();
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    let palette = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+    let frame = |interactive| {
+        windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            let overlay = if interactive {
+                Overlay::menu()
+            } else {
+                let mut overlay = Overlay::status(desktop, egui::Align2::LEFT_TOP);
+                overlay.rank = craft_ui::runtime::overlay::Rank::Popup;
+                overlay
+            };
+            let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(overlay)));
+            Modal { common: Common::new(), props }.id_salt("popup").show(ui, |_, _| {});
+        })
+    };
+    for _ in 0..5 {
+        frame(false);
+    }
+    let passive = frame(false);
+    let (id, builder) = MenuUnderPalette::lifted(&passive).expect("the passive popup has a window");
+    assert_eq!(builder.mouse_passthrough, Some(true));
+    let interactive = frame(true);
+    let (current, builder) = MenuUnderPalette::lifted(&interactive).expect("the interactive popup still has its window");
+    assert_eq!(current, id);
+    assert_eq!(builder.mouse_passthrough, Some(false));
+    assert!(interactive.commands.contains(&(id, ViewportCommand::MousePassthrough(false))));
 }
 
 /// A layer opened from a menu that shows above a palette shows above the menu's window where it covers it, and a

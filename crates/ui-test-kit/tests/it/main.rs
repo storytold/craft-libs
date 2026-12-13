@@ -55,6 +55,31 @@ fn a_placed_transparent_root_child_keeps_scripted_geometry() {
     }
 }
 
+#[test]
+fn refusing_a_child_removes_its_saved_stacking_and_focus() {
+    for previously_open in [false, true] {
+        let kit = Windows::new();
+        let child = ViewportId::from_hash_of("raised child");
+        let ordinary = ViewportId::from_hash_of("ordinary child");
+        let window = ViewportBuilder::default().with_title("raised child").with_window_level(WindowLevel::AlwaysOnTop);
+        if previously_open {
+            open(&kit, &[("ordinary child", ViewportBuilder::default()), ("raised child", window.clone())]);
+            kit.focus(child);
+            assert!(kit.in_front(child, ordinary));
+            assert_eq!(kit.facts(child).focused, Some(true));
+        }
+        kit.refuse(child);
+        let out = kit.frame(Vec::new(), Vec::new(), |ui| {
+            ui.ctx().show_viewport_immediate(ordinary, ViewportBuilder::default(), |_, _| {});
+            ui.ctx().show_viewport_immediate(child, window.clone(), |_, _| panic!("the child was refused"));
+        });
+        assert_eq!(kit.refused_attempts(child), 1);
+        assert!(out.builders.iter().any(|(id, _)| *id == child), "the request remains in egui's output");
+        assert!(!kit.in_front(child, ordinary), "the refused child has no stacking state");
+        assert_ne!(kit.facts(child).focused, Some(true), "the refused child holds no focus");
+    }
+}
+
 /// Files over a named child reach only that child, though another child's pass runs before its own.
 #[test]
 fn files_over_a_named_child_reach_only_it() {

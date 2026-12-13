@@ -298,6 +298,16 @@ fn render_child(ctx: &Context, viewport: egui::ImmediateViewport<'_>) {
         true
     });
     if refused {
+        let window = viewport.ids.this;
+        CHILDREN.with(|children| children.borrow_mut().retain(|id| *id != window));
+        OWN_INFO.with(|own| own.borrow_mut().retain(|(id, _)| *id != window));
+        BUILDERS.with(|kept| kept.borrow_mut().retain(|(id, _)| *id != window));
+        STACK.with(|stack| stack.borrow_mut().windows.retain(|(id, _)| *id != window));
+        FOCUSED.with(|focused| {
+            if focused.get() == Some(window) {
+                focused.set(None);
+            }
+        });
         return;
     }
     patch_window(ctx, viewport.ids, viewport.builder);

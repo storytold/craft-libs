@@ -302,11 +302,10 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     if over_lifted != Some(true) && !palettes.iter().any(|palette| palette.place.is_none_or(|place| place.intersects(placed))) {
         return;
     }
-    // While the app is away the palettes stand among the ordinary windows, behind the other app's, and a window above
-    // them would stay over that app. A window on Windows has no transparency: a layer that fades shows over black in it.
-    // The layer shows in its own window alone meanwhile, and above the palettes after.
+    // While the app is away the palettes stand among the ordinary windows behind the other app's windows.
+    // The popup stays in its owner until the app returns.
     let windows = os_of(ctx) == Os::Windows;
-    if app_away(ctx) || (open.fading && windows) {
+    if app_away(ctx) {
         shared(ctx, |shared| {
             let resting = &mut shared.lifts.resting;
             resting.retain(|(of, layer, _)| (*of, *layer) != (owner, open.id));
@@ -314,9 +313,9 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         });
         return;
     }
-    // A popup with its own translucency stays in its owner on Windows, where it can blend with
-    // that window's background. The overlapping palette still yields to the inline popup.
-    if windows && open.opacity < 1.0 {
+    // An opening or translucent popup stays in its owner on Windows, where it can blend with the
+    // background. Overlapping palettes yield while the popup opens, and ignore an exiting popup.
+    if windows && (open.fading || open.opacity < 1.0) {
         return;
     }
     let id = sub(open.id, "lifted");

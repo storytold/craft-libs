@@ -208,14 +208,13 @@ fn a_submenu_above_a_palette_keeps_the_palette_and_runs_its_row() {
 }
 
 /// On Windows, where a window has no transparency, the window that shows a menu above a palette closes as the menu starts
-/// to fade out. Elsewhere that window fades with the menu. The palette shows in every frame on both.
+/// to fade out. During the opening fade the palette yields to the menu in its owner. Elsewhere the lift fades in place.
 #[trial]
 fn a_menu_above_a_palette_fades_out_in_the_main_window_alone_on_windows() {
     let [linux, windows] = [Os::Linux, Os::Windows].map(|os| {
         let bar = Bar::on(os, Rect::from_min_max(Pos2::new(0.0, 30.0), Pos2::new(700.0, 500.0)));
         let title = Bar::at(&bar.frame(vec![]), ViewportId::ROOT, "File").expect("the bar shows File");
         bar.run(vec![moved(title)], 1, "over File");
-        bar.run(vec![press(title)], 1, "File pressed");
         let row_alpha = |out: &Out, window: ViewportId| {
             let (_, shapes) = out.shapes.iter().rev().find(|(id, _)| *id == window)?;
             shapes.iter().find_map(|shape| {
@@ -228,26 +227,33 @@ fn a_menu_above_a_palette_fades_out_in_the_main_window_alone_on_windows() {
                 Some(text.opacity_factor * f32::from(ink.a()))
             })
         };
-        let frames = |events: Vec<Event>, when: &str| {
-            let first = bar.run(events, 1, when);
-            std::iter::once(first)
-                .chain((0..40).map(|_| bar.run(vec![], 1, when)))
-                .map(|out| {
-                    let lifts = Bar::lifted(&out);
-                    (lifts.len(), row_alpha(&out, ViewportId::ROOT), lifts.into_iter().find_map(|window| row_alpha(&out, window)))
-                })
-                .collect::<Vec<_>>()
+        let sample = |out: Out| {
+            let lifts = Bar::lifted(&out);
+            (lifts.len(), row_alpha(&out, ViewportId::ROOT), lifts.into_iter().find_map(|window| row_alpha(&out, window)), bar.shown.get())
         };
-        let opening = frames(vec![release(title)], "File opens");
-        let Some(&(1, _, Some(open_alpha))) = opening.last() else { panic!("{os:?}: the open menu paints its row above the palette") };
-        let closing = frames(vec![key_press(Key::Escape, Modifiers::NONE)], "File closes");
-        assert_eq!(closing.last(), Some(&(0, None, None)), "{os:?}: the closed menu has neither a window nor a painted row");
+        let frames =
+            |events: Vec<Event>| std::iter::once(sample(bar.frame(events))).chain((0..40).map(|_| sample(bar.frame(vec![])))).collect::<Vec<_>>();
+        let mut opening = vec![sample(bar.frame(vec![press(title)]))];
+        opening.extend(frames(vec![release(title)]));
+        let Some(&(1, _, Some(open_alpha), Some(true))) = opening.last() else {
+            panic!("{os:?}: the open menu and palette both show");
+        };
+        let closing = frames(vec![key_press(Key::Escape, Modifiers::NONE)]);
+        assert_eq!(closing.last(), Some(&(0, None, None, Some(true))), "{os:?}: the closed menu has no painted row and the palette shows");
+        assert!(closing.iter().all(|(_, _, _, palette)| *palette == Some(true)), "{os:?}: the palette stays visible during dismissal");
         if os == Os::Windows {
-            let fading_in_owner =
-                closing.iter().any(|(lifts, opacity, _)| *lifts == 0 && opacity.is_some_and(|alpha| alpha > 0.0 && alpha < open_alpha));
-            assert!(fading_in_owner, "the menu still paints with intermediate opacity in its owner after the lift closes: {closing:?}");
+            let fades_without_a_lift =
+                |lifts: usize, opacity: Option<f32>| lifts == 0 && opacity.is_some_and(|alpha| alpha > 0.0 && alpha < open_alpha);
+            assert!(
+                opening.iter().any(|&(lifts, opacity, _, palette)| fades_without_a_lift(lifts, opacity) && palette == Some(false)),
+                "the palette yields while the unlifted menu fades in: {opening:?}"
+            );
+            assert!(
+                closing.iter().any(|&(lifts, opacity, _, _)| fades_without_a_lift(lifts, opacity)),
+                "the menu still paints with intermediate opacity in its owner after the lift closes: {closing:?}"
+            );
         }
-        closing.iter().map(|(lifts, _, _)| lifts).sum::<usize>()
+        closing.iter().map(|(lifts, _, _, _)| lifts).sum::<usize>()
     });
     // The frame that reads Escape still shows the open menu.
     assert!(windows <= 2 && linux > 4, "the window shows for {windows} frames after Escape on Windows, {linux} elsewhere");
