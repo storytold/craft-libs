@@ -576,6 +576,19 @@ mod tests {
     }
 
     #[test]
+    fn a_dnx_frame_with_colour_volume_0_takes_the_matrix_of_its_size() {
+        use craft_video::dnx;
+        // Colour volume 0 is also what DNx headers without the field carry, so it states no matrix.
+        let matrix = |lines| {
+            let p = dnx::Frame::new(16, lines, dnx::ChromaFormat::Yuv422, 10, false);
+            assert_eq!(p.color_volume, dnx::ColorVolume::Bt709);
+            compositor_frame(DecodedFrame::try_from(p).unwrap(), Tick::ZERO).unwrap().color.matrix
+        };
+        assert_eq!(matrix(1080), Matrix::Bt709);
+        assert_eq!(matrix(576), Matrix::Bt601);
+    }
+
+    #[test]
     fn the_sample_aspect_ratio_carries_over_and_buffers_respect_the_limit() {
         let luma = Plane::packed(64, 64, 8, Samples::U8(vec![0; 64 * 64])).unwrap();
         let mut frame = DecodedFrame::new(64, 64, ColorFamily::Gray, Subsampling::S444, vec![luma], None).unwrap();

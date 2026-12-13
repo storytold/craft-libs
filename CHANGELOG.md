@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-video: a DNx frame whose colour volume is 0 states no matrix
+
+- A decoded DNxHD / DNxHR Y′CbCr frame whose header colour volume (`CLV`) is 0 has an unspecified matrix (H.273
+  code 2), not BT.709 (1). Headers without the field, and encoders that leave it unset, carry 0 too, so BT.2020
+  DNxHR often has it, and a reader that let the frame's matrix win over the container's decoded such a file with
+  the BT.709 matrix. The container's matrix applies, or the reader's default when there is none:
+  `craft_media_source::compositor_frame` gives a frame of 720 lines or more BT.709 and a smaller one BT.601.
+  RGB frames and colour volumes 1, 2 and 3 keep their tags (0, 9, 10 and 2). FilmCraft's VC-3 reader already
+  reads 0 this way.
+- `dnx::Frame::try_from(&VideoFrame)` gives an unspecified matrix colour volume 0 (`ColorVolume::Bt709`) instead of
+  `OutOfBand`, so a decoded frame whose colour volume was 0 converts back to 0. The encoder writes
+  `EncoderConfig::color_volume`, as before.
+
 ### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
 
 - A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole
