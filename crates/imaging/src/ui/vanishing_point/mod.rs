@@ -684,7 +684,7 @@ impl VanishingPointWorkspace {
         for event in events {
             match event {
                 VanishingPointEvent::Planes(event) => self.record_event(event),
-                VanishingPointEvent::Paste(event) => self.record_event(event),
+                VanishingPointEvent::Paste(event) => self.record_paste_event(event),
                 VanishingPointEvent::Stamp(event) => self.record_event(event),
                 // Settings and refusals are not history steps.
                 VanishingPointEvent::Settings(_) | VanishingPointEvent::Refused(_) => {}
@@ -716,6 +716,22 @@ impl VanishingPointWorkspace {
                 self.revision += 1;
             }
             _ => {}
+        }
+    }
+
+    /// Records each paste value carried by a `Set`, even when several arrive in one pass. The control has already
+    /// applied every value to `session` by the time this pass drains its events, so recording `session` for each one
+    /// would collapse the intermediate undo steps.
+    fn record_paste_event(&mut self, event: &EditEvent<PasteImage>) {
+        if let EditEvent::Set { after, label, .. } = event {
+            let before = Mixed::Same(self.recorded.clone());
+            let mut next = self.recorded.clone();
+            next.paste = *after;
+            self.history.record(&EditEvent::set(before, next.clone(), label.clone(), None));
+            self.recorded = next;
+            self.revision += 1;
+        } else {
+            self.record_event(event);
         }
     }
 }

@@ -246,14 +246,12 @@ impl Component for VanishingPlanes<'_> {
                     work.gesture = None;
                 }
             }
-            if scale_focused {
-                if let Some((direction, mods)) = nudge {
-                    let step = if mods.shift { 10.0 } else { 1.0 };
-                    let width = work.session.paste.width + f64::from(direction.x + direction.y) * step / 100.0;
-                    work.gesture = Some(next_gesture_id(work.ctx));
-                    work.set_paste_width(width, &words);
-                    work.gesture = None;
-                }
+            if scale_focused && let Some((direction, mods)) = nudge {
+                let step = if mods.shift { 10.0 } else { 1.0 };
+                let width = work.session.paste.width + f64::from(direction.x + direction.y) * step / 100.0;
+                work.gesture = Some(next_gesture_id(work.ctx));
+                work.set_paste_width(width, &words);
+                work.gesture = None;
             }
             if let Some(value) = set_width {
                 work.gesture = Some(next_gesture_id(work.ctx));

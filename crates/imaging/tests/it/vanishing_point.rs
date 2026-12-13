@@ -20,7 +20,8 @@ use craft_ui::contract::Job;
 use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace, HostedWorkspace};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
-use craft_ui::testing::{AccessActionKind, Fixture, pointer, trial};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Vec2};
 
 /// The layer's size in document pixels.
@@ -356,6 +357,13 @@ fn scale_paste_resize_handle_is_focusable_and_keyboard_adjustable() {
     fixture.access(AccessActionKind::SetValue(75.0), &handle).settle();
     assert!((session(&app).paste.width - 0.75).abs() < f64::EPSILON, "the accessible slider can set the width");
     assert_eq!(session(&app).paste.at, before.at, "setting width preserves the same anchor");
+
+    fixture.access(AccessActionKind::SetValue(50.0), &handle).settle();
+    let increment = || access_request_on(AccessActionKind::Increment, &handle);
+    fixture.frame(vec![increment(), increment()]);
+    assert!((session(&app).paste.width - 0.52).abs() < f64::EPSILON, "both queued increments apply in order");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert!((session(&app).paste.width - 0.51).abs() < f64::EPSILON, "one undo restores the preceding queued increment");
 
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert_ne!(
