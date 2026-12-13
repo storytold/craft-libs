@@ -581,6 +581,20 @@ impl WindowHost {
         inner.contains(desktop).then(|| Pos2::ZERO + (desktop - inner.min))
     }
 
+    /// The native pointer in this window's coordinates, using the window's scale when the system gave pixels.
+    pub(crate) fn system_pointer_in(&self, viewport: ViewportId) -> Option<Pos2> {
+        let pixels = shared(&self.ctx, |shared| shared.system_pointer_pixels);
+        let desktop = match pixels {
+            Some(pixels) => {
+                let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
+                let zoom = facts.zoom.unwrap_or_else(|| self.ctx.zoom_factor());
+                pixels / (desktop_scale_of(&self.ctx, &facts) * zoom)
+            }
+            None => system_pointer(&self.ctx)?,
+        };
+        self.desktop_in(viewport, desktop)
+    }
+
     /// The inner rect of `viewport`'s window on the desktop, as the window last reported it.
     fn inner_on_desktop(&self, viewport: ViewportId) -> Option<Rect> {
         PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts.and_then(|facts| facts.inner))

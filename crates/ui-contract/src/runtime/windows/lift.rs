@@ -527,7 +527,7 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
         let hovered = std::mem::take(&mut input.hovered_files);
         let dropped = std::mem::take(&mut input.dropped_files);
         // The OS can drag files without pointer events, so its desktop pointer supplies their place when available.
-        let position = super::system_pointer(ctx).and_then(|at| WindowHost::of(ctx).desktop_in(owner, at));
+        let position = WindowHost::of(ctx).system_pointer_in(owner);
         let windows = os_of(ctx) == Os::Windows;
         let sent = shared(ctx, |shared| {
             let queued = shared.lifts.events.len();

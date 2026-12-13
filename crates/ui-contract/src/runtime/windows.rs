@@ -92,6 +92,8 @@ pub(crate) struct Shared {
     store: Option<Arc<Mutex<Store>>>,
     /// The system pointer read in `set_input`.
     system_pointer: Option<Pos2>,
+    /// The same reading in physical desktop pixels, when the platform has them.
+    system_pointer_pixels: Option<Pos2>,
     /// The mouse buttons and the command modifier as the system told them in `set_input`; `None` where it does not.
     system_buttons: Option<HeldButtons>,
     system_command: Option<bool>,
@@ -399,7 +401,7 @@ fn keep_root_frame(shared: &mut Shared, decision: Decision, layouts: LayoutWatch
 pub(crate) fn set_input(ctx: &Context) {
     let system = shared(ctx, |shared| shared.system.clone());
     let zoom = ctx.zoom_factor();
-    let pointer = system.as_ref().and_then(|system| system.desktop_pointer()).map(|[x, y]| Pos2::new(x, y) / zoom);
+    let pointer = system.as_ref().and_then(|system| system.desktop_pointer_sample());
     let buttons = system.as_ref().and_then(|system| system.buttons_held());
     let command = system.as_ref().and_then(|system| system.command_held());
     let mut discard = false;
@@ -408,7 +410,8 @@ pub(crate) fn set_input(ctx: &Context) {
         discard |= ime::take_discard(ctx, viewport);
     }
     shared(ctx, |shared| {
-        shared.system_pointer = pointer;
+        shared.system_pointer = pointer.map(|sample| Pos2::from(sample.points) / zoom);
+        shared.system_pointer_pixels = pointer.and_then(|sample| sample.pixels.map(Pos2::from));
         shared.system_buttons = buttons;
         shared.system_command = command;
         shared.input_zoom = Some(zoom);

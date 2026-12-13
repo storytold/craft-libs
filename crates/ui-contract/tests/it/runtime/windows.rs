@@ -3698,6 +3698,7 @@ fn a_palette_opened_under_an_open_menu_of_the_root_shows() {
 struct MenuUnderPalette {
     windows: Windows,
     palette: Cell<Rect>,
+    child_scale: Cell<Option<f32>>,
     open: Cell<bool>,
     opacity: Cell<f32>,
     /// The menu's row: its rect in the main window, and its activations.
@@ -3736,6 +3737,7 @@ impl MenuUnderPalette {
         let bed = MenuUnderPalette {
             windows,
             palette: Cell::new(Rect::from_min_size(Pos2::ZERO + Self::ORIGIN, Vec2::splat(300.0))),
+            child_scale: Cell::new(None),
             open: Cell::new(false),
             opacity: Cell::new(1.0),
             row: RefCell::new(Seen::default()),
@@ -3766,7 +3768,13 @@ impl MenuUnderPalette {
     /// A frame with files over the child `over`'s window, or the main window's for `None`.
     fn frame_with_files(&self, root: Vec<Event>, over: Option<ViewportId>, hovered: Vec<egui::HoveredFile>, dropped: Vec<String>) -> Out {
         let palette = Some(self.palette.get());
-        self.windows.child_info(ViewportInfo { focused: Some(false), inner_rect: palette, outer_rect: palette, ..ViewportInfo::default() });
+        self.windows.child_info(ViewportInfo {
+            focused: Some(false),
+            inner_rect: palette,
+            outer_rect: palette,
+            native_pixels_per_point: self.child_scale.get(),
+            ..ViewportInfo::default()
+        });
         let ui = |ui: &mut egui::Ui| {
             ui.ctx().input(|input| {
                 self.events.borrow_mut().extend(input.events.iter().cloned());
@@ -4184,6 +4192,49 @@ fn a_wheel_reaching_a_lift_before_its_mouse_move_uses_the_menu_pointer() {
     let events = bed.events.borrow();
     assert_eq!(events.iter().filter(|event| matches!(event, Event::MouseWheel { .. })).count(), 1, "the next wheel reaches the owner once");
     assert!(!events.iter().any(|event| matches!(event, Event::PointerMoved(_))), "the known lift pointer needs no extra movement");
+}
+
+/// A system-reported pointer over a 200% lift reaches its 100% owner before the first pointer move.
+#[trial]
+fn a_mixed_dpi_lift_uses_the_owners_coordinates_for_wheel_and_file_input() {
+    use craft_window::system::DesktopPointer;
+
+    for files in [false, true] {
+        let system = Arc::new(FakeSystem::new());
+        let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+        let bed = MenuUnderPalette::in_windows(Windows::with(InstallSpec::new(shell, system.clone())));
+        bed.child_scale.set(Some(2.0));
+        bed.palette.set(Rect::from_min_size(Pos2::ZERO + MenuUnderPalette::ORIGIN / 2.0, Vec2::splat(150.0)));
+        bed.open.set(true);
+        for _ in 0..5 {
+            bed.frame(vec![]);
+        }
+        let window = bed.window();
+        assert_eq!(bed.windows.facts(window).native_pixels_per_point, Some(2.0));
+        let row = bed.row.borrow().rect.center();
+        let desktop = row + MenuUnderPalette::ORIGIN;
+        system.set_pointer_sample(DesktopPointer { points: [desktop.x / 2.0, desktop.y / 2.0], pixels: Some([desktop.x, desktop.y]) });
+        if files {
+            let hover = || vec![egui::HoveredFile { path: Some("image.png".into()), ..Default::default() }];
+            for _ in 0..3 {
+                bed.frame_with_files(vec![], Some(window), hover(), vec![]);
+            }
+            bed.frame_with_files(vec![], Some(window), vec![], vec!["image.png".to_owned()]);
+        } else {
+            bed.windows.send(window, vec![wheel(-30.0)]);
+        }
+        for _ in 0..3 {
+            bed.frame(vec![]);
+        }
+        assert_eq!(bed.pointer.get(), Some(row), "the owner reads the pointer at the lifted row");
+        if files {
+            assert_eq!(*bed.files.borrow(), [vec!["image.png".to_owned()]], "the row receives the file once");
+        } else {
+            let events = bed.events.borrow();
+            let wheel_at = events.iter().position(|event| matches!(event, Event::MouseWheel { .. })).expect("the owner receives the wheel");
+            assert!(events[..wheel_at].iter().rev().any(|event| matches!(event, Event::PointerMoved(at) if *at == row)));
+        }
+    }
 }
 
 /// A menu row that accepts files at the pointer's place in the owner's points.
