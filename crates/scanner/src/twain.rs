@@ -1,0 +1,707 @@
+//! Scanners with a classic TWAIN driver (a TWAIN "Source"), through the TWAIN Data Source Manager the user installed.
+//! Written from the [TWAIN 2.4 Specification](https://github.com/twain/twain-specification/tree/master/versions/2.4)
+//! (TWAIN Working Group, 2015). Chapter 3 gives the session states this walks, chapter 12 the Windows details.
+//!
+//! The manager (TWAINDSM.dll) and the driver it loads run inside this process and are not part of this crate:
+//! it loads the manager from the Windows system folder at run time and ships, links and reads none of it. The calls
+//! that cross into them are in the private `ffi` module; this file is safe code that negotiates a scan and runs it. A 64-bit app can
+//! use only 64-bit TWAIN drivers.
+
+mod ffi;
+
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
+
+use self::ffi::{Session, TWRC_BUSY, TWRC_CANCEL, TWRC_SCANNERLOCKED};
+use crate::capabilities::Profile;
+use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, ScanEvent, Settings, Source, guard};
+
+// Capabilities, item types and values (specification chapter 8).
+const CAP_XFERCOUNT: u16 = 0x0001;
+const ICAP_PIXELTYPE: u16 = 0x0101;
+const ICAP_UNITS: u16 = 0x0102;
+const ICAP_XFERMECH: u16 = 0x0103;
+const CAP_FEEDERENABLED: u16 = 0x1002;
+const CAP_FEEDERLOADED: u16 = 0x1003;
+/// Tells the Source the application accepts an image width or length of -1 in TW_IMAGEINFO (TW_BOOL).
+const ICAP_UNDEFINEDIMAGESIZE: u16 = 0x112D;
+/// Turns automatic deskew correction on and off (TW_BOOL).
+const ICAP_AUTOMATICDESKEW: u16 = 0x1151;
+const CAP_DUPLEX: u16 = 0x1012;
+const CAP_DUPLEXENABLED: u16 = 0x1013;
+const ICAP_PHYSICALWIDTH: u16 = 0x1111;
+const ICAP_PHYSICALHEIGHT: u16 = 0x1112;
+const ICAP_XRESOLUTION: u16 = 0x1118;
+const ICAP_YRESOLUTION: u16 = 0x1119;
+const TWTY_INT16: u16 = 0x0001;
+const TWTY_UINT16: u16 = 0x0004;
+const TWTY_BOOL: u16 = 0x0006;
+const TWTY_FIX32: u16 = 0x0007;
+const TWON_ARRAY: u16 = 3;
+const TWON_ENUMERATION: u16 = 4;
+const TWON_ONEVALUE: u16 = 5;
+const TWON_RANGE: u16 = 6;
+const TWUN_INCHES: u32 = 0;
+const TWSX_NATIVE: u32 = 0;
+
+/// The most pages, bytes per page and bytes in all that one scan keeps, as for the other drivers.
+const MAX_PAGES: usize = 512;
+const MAX_PAGE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_SCAN_BYTES: usize = 512 * 1024 * 1024;
+/// How long a scanner may take to deliver a page, including warming up its lamp.
+const PAGE_WAIT: Duration = Duration::from_secs(120);
+
+/// The manager serves one session per process here: the driver's notifications arrive in one slot.
+static SESSION: Mutex<()> = Mutex::new(());
+
+fn exclusive() -> Result<MutexGuard<'static, ()>, ScanError> {
+    match SESSION.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => {
+            Err(ScanError::new(ErrorKind::Busy, "Another TWAIN scan is already running in this app. Let it finish first."))
+        }
+    }
+}
+
+/// An installed TWAIN driver.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TwainSource {
+    /// The driver's product name, which [`TwainScanner::open`] takes.
+    pub name: String,
+    pub manufacturer: String,
+}
+
+/// The installed TWAIN drivers. Runs a TWAIN session on the calling thread.
+pub fn installed() -> Result<Vec<TwainSource>, ScanError> {
+    let _one = exclusive()?;
+    let mut session = Session::open()?;
+    Ok(session.sources().into_iter().map(|(name, manufacturer)| TwainSource { name, manufacturer }).collect())
+}
+
+/// A capability container's numeric items (TW_ONEVALUE, TW_ENUMERATION, TW_ARRAY or TW_RANGE).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Container {
+    One(u32),
+    List(Vec<u32>),
+    Range { min: u32, max: u32, step: u32 },
+}
+
+impl Container {
+    fn current(&self) -> Option<u32> {
+        match self {
+            Self::One(value) => Some(*value),
+            Self::List(values) => values.first().copied(),
+            Self::Range { .. } => None,
+        }
+    }
+}
+
+/// The size in bytes of an item of a TWTY_ type.
+fn item_size(item_type: u16) -> Option<usize> {
+    match item_type {
+        0x0000 | 0x0003 => Some(1),
+        0x0001 | 0x0004 | 0x0006 => Some(2),
+        0x0002 | 0x0005 | 0x0007 => Some(4),
+        0x0008 => Some(16),
+        0x0009 => Some(34),
+        0x000A => Some(66),
+        0x000B => Some(130),
+        0x000C => Some(256),
+        0x000F => Some(size_of::<usize>()),
+        _ => None,
+    }
+}
+
+fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn item_at(bytes: &[u8], at: usize, size: usize) -> Option<u32> {
+    let item = bytes.get(at..at + size)?;
+    Some(item.iter().rev().fold(0, |value, &byte| (value << 8) | u32::from(byte)))
+}
+
+/// The length of a container whose first six bytes are `head`, or `None` for one this does not read.
+pub(crate) fn container_len(con_type: u16, head: &[u8]) -> Option<usize> {
+    let size = item_size(u16_at(head, 0)?)?;
+    let count = || usize::try_from(u32_at(head, 2)?).ok().filter(|&n| n <= 1024);
+    match con_type {
+        TWON_ONEVALUE => Some(2 + size.max(4)),
+        TWON_RANGE if size <= 4 => Some(22),
+        TWON_ENUMERATION => Some(14 + count()? * size),
+        TWON_ARRAY => Some(6 + count()? * size),
+        _ => None,
+    }
+}
+
+/// A container's numeric items; `None` for text, frames or a malformed container.
+pub(crate) fn parse_container(con_type: u16, bytes: &[u8]) -> Option<Container> {
+    let size = item_size(u16_at(bytes, 0)?).filter(|&size| size <= 4)?;
+    let list = |start: usize| -> Option<Vec<u32>> {
+        let count = usize::try_from(u32_at(bytes, 2)?).ok().filter(|&n| n <= 1024)?;
+        (0..count).map(|i| item_at(bytes, start + i * size, size)).collect()
+    };
+    match con_type {
+        TWON_ONEVALUE => Some(Container::One(item_at(bytes, 2, size)?)),
+        TWON_ENUMERATION => list(14).map(Container::List),
+        TWON_ARRAY => list(6).map(Container::List),
+        TWON_RANGE => Some(Container::Range { min: u32_at(bytes, 2)?, max: u32_at(bytes, 6)?, step: u32_at(bytes, 10)? }),
+        _ => None,
+    }
+}
+
+/// A TW_FIX32 as the 32 bits of a container item: `Whole` in the low half, `Frac` in the high half.
+fn fix32(value: f64) -> u32 {
+    // The specification's FloatToFix32 (chapter 4).
+    let value = (value * 65536.0 + 0.5) as i32;
+    ((value >> 16) as u32 & 0xffff) | (((value & 0xffff) as u32) << 16)
+}
+
+fn from_fix32(bits: u32) -> f64 {
+    f64::from((bits & 0xffff) as u16 as i16) + f64::from(bits >> 16) / 65536.0
+}
+
+/// The square resolutions to offer from a FIX32 resolution container: every listed value, or the usual values
+/// (and both ends) of a range that its step reaches.
+fn dpi_choices(container: &Container) -> Vec<u32> {
+    let mut values: Vec<u32> = match container {
+        Container::One(bits) => vec![from_fix32(*bits).round() as u32],
+        Container::List(items) => items.iter().map(|&bits| from_fix32(bits).round() as u32).collect(),
+        Container::Range { min, max, step } => {
+            let (min, max, step) = (from_fix32(*min), from_fix32(*max), from_fix32(*step));
+            [min.round(), max.round(), 75., 100., 150., 200., 240., 300., 400., 600., 1200., 2400.]
+                .into_iter()
+                .filter(|&dpi| {
+                    let steps = if step > 0.0 { (dpi - min) / step } else { 0.0 };
+                    dpi >= min.round() && dpi <= max.round() && (steps - steps.round()).abs() * step.max(1.0) <= 0.5
+                })
+                .map(|dpi| dpi as u32)
+                .collect()
+        }
+    };
+    values.retain(|&dpi| dpi > 0);
+    values.sort_unstable();
+    values.dedup();
+    values
+}
+
+/// The length of a packed DIB (header, colour masks, palette and pixels) from its first 40 header bytes, refusing
+/// one that is malformed or larger than `limit`.
+pub(crate) fn dib_len(head: &[u8], limit: usize) -> Result<usize, ScanError> {
+    const UNREADABLE: &str = "The TWAIN driver sent a page in a form this cannot read.";
+    let header = u32_at(head, 0).ok_or(UNREADABLE)? as u64;
+    let width = i64::from(u32_at(head, 4).ok_or(UNREADABLE)? as i32);
+    let height = i64::from(u32_at(head, 8).ok_or(UNREADABLE)? as i32).unsigned_abs();
+    let bits = u64::from(u16_at(head, 14).ok_or(UNREADABLE)?);
+    let compression = u32_at(head, 16).ok_or(UNREADABLE)?;
+    let stated = u64::from(u32_at(head, 20).ok_or(UNREADABLE)?);
+    let used = u64::from(u32_at(head, 32).ok_or(UNREADABLE)?);
+    if !(40..=124).contains(&header) || width <= 0 || height == 0 || ![1, 4, 8, 16, 24, 32].contains(&bits) {
+        return Err(UNREADABLE.into());
+    }
+    let pixels = match compression {
+        // BI_RGB and BI_BITFIELDS rows are padded to four bytes.
+        0 | 3 => (width as u64).checked_mul(bits).and_then(|row| row.checked_add(31)).map(|row| row / 32 * 4).and_then(|row| row.checked_mul(height)),
+        _ if stated > 0 => Some(stated),
+        _ => None,
+    }
+    .ok_or(UNREADABLE)?;
+    let table = if bits <= 8 { 1u64 << bits } else { 256 };
+    let palette = if used > 0 {
+        used
+    } else if bits <= 8 {
+        table
+    } else {
+        0
+    };
+    if palette > table {
+        return Err(UNREADABLE.into());
+    }
+    let masks = if compression == 3 && header == 40 { 12 } else { 0 };
+    let total = header + masks + palette * 4 + pixels;
+    match usize::try_from(total) {
+        Ok(total) if total <= limit => Ok(total),
+        _ => Err(ScanError::new(ErrorKind::Limit, "A scanned page is larger than the data limit.")),
+    }
+}
+
+/// A BMP file holding a packed DIB.
+fn bmp(dib: &[u8]) -> Option<Vec<u8>> {
+    let header = u32_at(dib, 0)?;
+    let bits = u16_at(dib, 14)?;
+    let compression = u32_at(dib, 16)?;
+    let used = u32_at(dib, 32)?;
+    let palette = if used > 0 {
+        used
+    } else if bits <= 8 {
+        1 << bits
+    } else {
+        0
+    };
+    let masks = if compression == 3 && header == 40 { 12 } else { 0 };
+    let offset = 14 + header + masks + palette * 4;
+    let size = u32::try_from(14 + dib.len()).ok()?;
+    let mut file = Vec::with_capacity(14 + dib.len());
+    file.extend_from_slice(b"BM");
+    file.extend_from_slice(&size.to_le_bytes());
+    file.extend_from_slice(&[0; 4]);
+    file.extend_from_slice(&offset.to_le_bytes());
+    file.extend_from_slice(dib);
+    Some(file)
+}
+
+/// A failed TWAIN call said plainly: its return code and, for TWRC_FAILURE, its condition code.
+pub(crate) fn condition(rc: u16, code: Option<u16>) -> ScanError {
+    use ErrorKind::{Busy, Cancelled, CoverOpen, DoubleFeed, FeederEmpty, NotInstalled, Offline, Other, PaperJam, Unsupported};
+    let (kind, text) = match (rc, code) {
+        (TWRC_BUSY, _) => (Busy, "The scanner is busy with another job. Let it finish before scanning again."),
+        (TWRC_SCANNERLOCKED, _) => (Busy, "The scanner is locked. Unlock it at the device and scan again."),
+        (TWRC_CANCEL, _) => (Cancelled, "The scan was cancelled at the scanner."),
+        (_, Some(2)) => (Other, "There is not enough memory for the scan."),
+        (_, Some(3)) => (NotInstalled, "The TWAIN driver is not installed correctly."),
+        (_, Some(4)) => (Busy, "The TWAIN driver is already in use by another program."),
+        (_, Some(6 | 13 | 14 | 15)) => (Unsupported, "The TWAIN driver does not support that setting."),
+        (_, Some(10)) => (Unsupported, "The TWAIN driver refused that value."),
+        (_, Some(11)) => (Other, "The TWAIN driver was asked for something out of order."),
+        (_, Some(12)) => (Other, "The TWAIN driver lost track of the scanner."),
+        (_, Some(16)) => (Other, "The TWAIN driver refused access."),
+        (_, Some(20)) => (PaperJam, "The paper jammed. Clear the jam and scan again."),
+        (_, Some(21)) => (DoubleFeed, "Two sheets fed at once. Load the pages again and scan."),
+        (_, Some(23)) => (Offline, "The scanner is not connected or is turned off."),
+        (_, Some(24)) => (CoverOpen, "A cover or door on the scanner is open. Close it and scan again."),
+        (_, Some(25)) => (Other, "A page has a damaged corner. Check the pages and scan again."),
+        (_, Some(26)) => (Other, "The scanner could not focus."),
+        (_, Some(27)) => (Other, "The page is too light to scan."),
+        (_, Some(28)) => (Other, "The page is too dark to scan."),
+        (_, Some(29)) => (FeederEmpty, "There is no paper to scan. Load the pages and scan again."),
+        (_, Some(code)) if code != 0 && code != 1 && code != 5 => {
+            return ScanError::new(Other, format!("The TWAIN driver reported condition {code}."));
+        }
+        _ => (Other, "The TWAIN driver reported an error."),
+    };
+    ScanError::new(kind, text)
+}
+
+/// What a waiting session heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Notice {
+    Ready,
+    Close,
+    Cancelled,
+    TimedOut,
+}
+
+/// One native transfer.
+pub(crate) enum Transfer {
+    Page { dib: Vec<u8>, dpi: f64 },
+    Cancelled,
+}
+
+/// Capability negotiation in state 4.
+trait Negotiate {
+    fn get(&mut self, cap: u16, current: bool) -> Result<Container, ScanError>;
+    fn set(&mut self, cap: u16, item_type: u16, value: u32) -> Result<bool, ScanError>;
+    fn set_area(&mut self, width: f64, height: f64) -> Result<(f64, f64), ScanError>;
+}
+
+/// An enabled Source's transfers, states 5 to 7.
+trait Driver {
+    fn enable(&mut self) -> Result<bool, ScanError>;
+    fn wait(&mut self, deadline: Instant, cancelled: &dyn Fn() -> bool) -> Notice;
+    fn transfer(&mut self, limit: usize) -> Result<Transfer, ScanError>;
+    fn end_transfer(&mut self) -> Result<i16, ScanError>;
+    fn discard(&mut self);
+    fn disable(&mut self);
+}
+
+impl Negotiate for Session {
+    fn get(&mut self, cap: u16, current: bool) -> Result<Container, ScanError> {
+        Session::get(self, cap, current)
+    }
+    fn set(&mut self, cap: u16, item_type: u16, value: u32) -> Result<bool, ScanError> {
+        Session::set(self, cap, item_type, value)
+    }
+    fn set_area(&mut self, width: f64, height: f64) -> Result<(f64, f64), ScanError> {
+        Session::set_area(self, width, height)
+    }
+}
+
+impl Driver for Session {
+    fn enable(&mut self) -> Result<bool, ScanError> {
+        Session::enable(self)
+    }
+    fn wait(&mut self, deadline: Instant, cancelled: &dyn Fn() -> bool) -> Notice {
+        Session::wait(self, deadline, cancelled)
+    }
+    fn transfer(&mut self, limit: usize) -> Result<Transfer, ScanError> {
+        Session::transfer(self, limit)
+    }
+    fn end_transfer(&mut self) -> Result<i16, ScanError> {
+        Session::end_transfer(self)
+    }
+    fn discard(&mut self) {
+        Session::discard(self);
+    }
+    fn disable(&mut self) {
+        Session::disable(self);
+    }
+}
+
+fn pixel_type(colour: Colour) -> u32 {
+    match colour {
+        Colour::Colour => 2,
+        Colour::Gray => 1,
+        Colour::Mono => 0,
+    }
+}
+
+/// The largest scan area in three-hundredths of an inch, with ICAP_UNITS in inches.
+fn area(d: &mut impl Negotiate) -> Option<(u32, u32)> {
+    let mut side = |cap| Some((from_fix32(d.get(cap, true).ok()?.current()?) * 300.0).floor()).filter(|&v| v >= 1.0).map(|v| v as u32);
+    Some((side(ICAP_PHYSICALWIDTH)?, side(ICAP_PHYSICALHEIGHT)?))
+}
+
+/// Select a source on the driver; whether it took it.
+fn select(d: &mut impl Negotiate, mode: Source, has_feeder: bool) -> bool {
+    if mode == Source::Glass {
+        return !has_feeder || d.set(CAP_FEEDERENABLED, TWTY_BOOL, 0) == Ok(true);
+    }
+    if !has_feeder || d.set(CAP_FEEDERENABLED, TWTY_BOOL, 1) != Ok(true) {
+        return false;
+    }
+    if mode == Source::Feeder {
+        // A driver without two-sided scanning has no such setting to turn off.
+        let _ = d.set(CAP_DUPLEXENABLED, TWTY_BOOL, 0);
+        return true;
+    }
+    d.get(CAP_DUPLEX, true).ok().and_then(|c| c.current()).is_some_and(|kind| kind != 0) && d.set(CAP_DUPLEXENABLED, TWTY_BOOL, 1) == Ok(true)
+}
+
+/// The sources, colour modes, resolutions and scan areas the driver offers.
+fn probe(d: &mut impl Negotiate) -> Vec<Profile> {
+    let _ = d.set(ICAP_UNITS, TWTY_UINT16, TWUN_INCHES);
+    let has_feeder = d.get(CAP_FEEDERENABLED, true).is_ok();
+    let mut profiles = Vec::new();
+    for mode in [Source::Glass, Source::Feeder, Source::Duplex] {
+        if !select(d, mode, has_feeder) {
+            continue;
+        }
+        let Some(max) = area(d) else { continue };
+        for colour in [Colour::Colour, Colour::Gray, Colour::Mono] {
+            if d.set(ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(colour)) != Ok(true) {
+                continue;
+            }
+            let x = d.get(ICAP_XRESOLUTION, false).map(|c| dpi_choices(&c)).unwrap_or_default();
+            let y = d.get(ICAP_YRESOLUTION, false).map(|c| dpi_choices(&c)).unwrap_or_else(|_| x.clone());
+            let resolutions: Vec<u32> = x.into_iter().filter(|dpi| y.contains(dpi)).collect();
+            if !resolutions.is_empty() {
+                profiles.push(Profile {
+                    mode,
+                    min: (1, 1),
+                    max,
+                    colours: vec![colour],
+                    resolutions: resolutions.into(),
+                    ranges: Arc::default(),
+                    escl: None,
+                });
+            }
+        }
+    }
+    profiles
+}
+
+/// Whether the driver's deskew setting currently reads TRUE.
+fn deskew_on(d: &mut impl Negotiate) -> bool {
+    d.get(ICAP_AUTOMATICDESKEW, true).ok().and_then(|c| c.current()).is_some_and(|value| value != 0)
+}
+
+/// Ask a feeder's driver to straighten its pages, and whether it will. Only the value read back counts: a driver
+/// may answer TWRC_CHECKSTATUS, which leaves the application to read what it did (TWAIN 2.4 chapter 7). Some
+/// drivers take deskew only once the application accepts an undefined image size (ICAP_AUTOMATICDESKEW, chapter
+/// 10); that is safe here because a page's size is read from its own header, not from TW_IMAGEINFO.
+fn straighten(d: &mut impl Negotiate) -> Deskew {
+    fn ask(d: &mut impl Negotiate) -> bool {
+        let _ = d.set(ICAP_AUTOMATICDESKEW, TWTY_BOOL, 1);
+        deskew_on(d)
+    }
+    if ask(d) {
+        return Deskew::Accepted;
+    }
+    if d.set(ICAP_UNDEFINEDIMAGESIZE, TWTY_BOOL, 1) == Ok(true) {
+        if ask(d) {
+            return Deskew::Accepted;
+        }
+        // It did not help, so the driver keeps its usual image sizes.
+        let _ = d.set(ICAP_UNDEFINEDIMAGESIZE, TWTY_BOOL, 0);
+    }
+    Deskew::Unavailable
+}
+
+/// Ask the driver for exactly these settings, refusing what it would change.
+/// A feeder scan also asks the driver to straighten its pages; a driver without that setting still scans, and the
+/// answer says so.
+fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
+    let need = |result: Result<bool, ScanError>, what: &str| match result {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ScanError::new(ErrorKind::Unsupported, format!("The TWAIN driver did not accept {what}."))),
+        Err(e) => {
+            // The driver's own reason, such as a jam or an open cover, says more than "not accepted".
+            let kind = if e.kind() == ErrorKind::Other { ErrorKind::Unsupported } else { e.kind() };
+            Err(ScanError::new(kind, format!("The TWAIN driver did not accept {what}: {e}")))
+        }
+    };
+    need(d.set(ICAP_XFERMECH, TWTY_UINT16, TWSX_NATIVE), "a native transfer")?;
+    need(d.set(ICAP_UNITS, TWTY_UINT16, TWUN_INCHES), "inches")?;
+    let feeder = s.source != Source::Glass;
+    match d.set(CAP_FEEDERENABLED, TWTY_BOOL, u32::from(feeder)) {
+        Err(_) if !feeder => {}
+        other => need(other, "the selected source")?,
+    }
+    if feeder {
+        let duplex = s.source == Source::Duplex;
+        match d.set(CAP_DUPLEXENABLED, TWTY_BOOL, u32::from(duplex)) {
+            Err(_) if !duplex => {}
+            other => need(other, "two-sided scanning")?,
+        }
+    }
+    // Automatic features go on before the scan area is set (ICAP_AUTOMATICCROPUSESFRAME, TWAIN 2.4 chapter 10).
+    let mut deskew = match feeder && s.straighten {
+        true => straighten(d),
+        false => {
+            // Only a feeder's pages are straightened, and only when asked; a driver may remember the setting from an
+            // earlier session.
+            let _ = d.set(ICAP_AUTOMATICDESKEW, TWTY_BOOL, 0);
+            Deskew::NotAsked
+        }
+    };
+    // -1 asks for every page in the feeder.
+    need(d.set(CAP_XFERCOUNT, TWTY_INT16, if feeder { u32::MAX } else { 1 }), "the page count")?;
+    need(d.set(ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(s.colour)), "the colour mode")?;
+    for cap in [ICAP_XRESOLUTION, ICAP_YRESOLUTION] {
+        let _ = d.set(cap, TWTY_FIX32, fix32(f64::from(s.dpi)));
+        let taken = d.get(cap, true).ok().and_then(|c| c.current()).map(from_fix32);
+        if !taken.is_some_and(|dpi| (dpi - f64::from(s.dpi)).abs() <= 0.5) {
+            let taken = taken.map_or_else(|| "no resolution".into(), |dpi| format!("{dpi} dpi"));
+            return Err(ScanError::new(ErrorKind::Unsupported, format!("The TWAIN driver selected {taken} for the requested {} dpi.", s.dpi)));
+        }
+    }
+    let maximum = area(d).ok_or("The TWAIN driver did not report its scan area.")?;
+    let (width, height) = s.paper.dimensions(maximum);
+    let (width, height) = (f64::from(width) / 300.0, f64::from(height) / 300.0);
+    let taken = d.set_area(width, height)?;
+    // A smaller area would cut the page off rather than scan it.
+    if taken.0 + 1.0 / 300.0 < width || taken.1 + 1.0 / 300.0 < height {
+        return Err(ScanError::new(ErrorKind::Unsupported, "The selected paper size is larger than the TWAIN driver's scan area."));
+    }
+    // A driver may turn deskew off again for the size or other settings chosen after it.
+    if deskew == Deskew::Accepted && !deskew_on(d) {
+        deskew = Deskew::Unavailable;
+    }
+    if feeder && d.get(CAP_FEEDERLOADED, true).ok().and_then(|c| c.current()) == Some(0) {
+        return Err(ScanError::new(ErrorKind::FeederEmpty, "The feeder is empty. Load the pages and scan again."));
+    }
+    Ok(deskew)
+}
+
+/// A scan from a TWAIN driver: one BMP file per page, in the order the driver sent them.
+#[non_exhaustive]
+pub struct TwainScan {
+    pub files: Vec<(String, Vec<u8>)>,
+    pub warning: Option<String>,
+    pub dpi: f64,
+    /// Whether the driver agreed to straighten a feeder scan's pages.
+    pub deskew: Deskew,
+    /// The source the pages came from: for an automatic source, the feeder (one side or both) or the glass it
+    /// turned to.
+    pub source: Source,
+    /// The first failure, whose kind a scan with no page reports.
+    failure: Option<ErrorKind>,
+}
+
+impl TwainScan {
+    fn fail(&mut self, error: &ScanError) {
+        self.failure.get_or_insert(error.kind());
+        self.warn(error.message());
+    }
+
+    fn warn(&mut self, message: &str) {
+        match &mut self.warning {
+            Some(warning) => {
+                warning.push(' ');
+                warning.push_str(message);
+            }
+            None => self.warning = Some(message.to_owned()),
+        }
+    }
+}
+
+/// Transfer pages from state 6 until none is left, then leave the Source in state 5. A failure or cancel after a
+/// page ends the transfer and discards the pages still waiting, as chapter 3 requires before disabling.
+fn transfer_all(d: &mut impl Driver, scan: &mut TwainScan, cancelled: &dyn Fn() -> bool, report: &dyn Fn(ScanEvent)) {
+    let mut total = 0usize;
+    loop {
+        if cancelled() {
+            d.discard();
+            return scan.fail(&ScanError::cancelled());
+        }
+        match d.transfer(MAX_PAGE_BYTES.min(MAX_SCAN_BYTES - total)) {
+            Ok(Transfer::Page { dib, dpi }) => match bmp(&dib) {
+                Some(file) => {
+                    total += dib.len();
+                    if scan.dpi == 0.0 {
+                        scan.dpi = dpi;
+                    }
+                    scan.files.push((format!("page-{:04}.bmp", scan.files.len() + 1), file));
+                    report(ScanEvent::ImagesScanned(scan.files.len() as u32));
+                }
+                None => scan.warn("The TWAIN driver sent a page this cannot read."),
+            },
+            Ok(Transfer::Cancelled) => scan.fail(&ScanError::new(ErrorKind::Cancelled, "The scan was cancelled at the scanner.")),
+            Err(e) => {
+                scan.fail(&e);
+                let _ = d.end_transfer();
+                d.discard();
+                return;
+            }
+        }
+        match d.end_transfer() {
+            Ok(0) => return,
+            Ok(_) if scan.files.len() >= MAX_PAGES || total >= MAX_SCAN_BYTES => {
+                d.discard();
+                return scan.fail(&ScanError::new(ErrorKind::Limit, "The scan reached the page or data limit."));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                scan.fail(&e);
+                d.discard();
+                return;
+            }
+        }
+    }
+}
+
+/// Run an enabled scan to its end: every page the driver sends, until it has none left, the caller cancels, or it
+/// fails. Pages already received are kept with a warning; a scan with no page is an error.
+fn run(d: &mut impl Driver, cancelled: &dyn Fn() -> bool, report: &dyn Fn(ScanEvent)) -> Result<TwainScan, ScanError> {
+    let shown = d.enable()?;
+    let mut scan = TwainScan { files: Vec::new(), warning: None, dpi: 0.0, deskew: Deskew::NotAsked, source: Source::Glass, failure: None };
+    if shown {
+        scan.warn("The TWAIN driver showed its own window, so its settings may differ from the ones chosen here.");
+    }
+    // With the driver's own window hidden, the scan ends when no page is left (TW_PENDINGXFERS.Count 0).
+    match d.wait(Instant::now() + PAGE_WAIT, cancelled) {
+        Notice::Ready => transfer_all(d, &mut scan, cancelled, report),
+        Notice::Close => {}
+        Notice::Cancelled => scan.fail(&ScanError::cancelled()),
+        Notice::TimedOut => scan.warn("The scanner did not send a page in time."),
+    }
+    d.disable();
+    if scan.files.is_empty() {
+        let kind = scan.failure.unwrap_or(ErrorKind::Other);
+        let message = scan.warning.unwrap_or_else(|| "The TWAIN driver sent no pages. Check the selected source and the feeder.".into());
+        return Err(ScanError::new(kind, message));
+    }
+    Ok(scan)
+}
+
+/// Apply the settings and scan. A failed transfer leaves the source disabled (state 4), where it can be configured
+/// again, so [`Source::Auto`] can still turn to the glass when the feeder proves empty.
+fn scan_with(
+    d: &mut (impl Negotiate + Driver),
+    settings: Settings,
+    cancelled: &dyn Fn() -> bool,
+    report: &dyn Fn(ScanEvent),
+) -> Result<TwainScan, ScanError> {
+    crate::capabilities::feeder_then_glass(settings.source, |source| {
+        let deskew = configure(d, settings.with_source(source))?;
+        report(ScanEvent::Scanning);
+        let mut scan = run(d, cancelled, report)?;
+        scan.deskew = deskew;
+        scan.source = source;
+        Ok(scan)
+    })
+}
+
+/// A scanner reached through its TWAIN driver. Every call opens a fresh session on the calling thread and closes it
+/// before returning, so the driver is never left open between calls.
+#[derive(Clone, Debug)]
+pub struct TwainScanner {
+    name: String,
+    key: String,
+    capabilities: Capabilities,
+}
+
+impl TwainScanner {
+    /// Open the driver with this product name (a [`TwainSource`]'s `name`) and read what it offers.
+    pub fn open(name: &str) -> Result<(Self, Capabilities), ScanError> {
+        let _one = exclusive()?;
+        let mut session = Session::open()?;
+        session.open_source(name)?;
+        let profiles = probe(&mut session);
+        if profiles.is_empty() {
+            return Err(ScanError::new(
+                ErrorKind::Unsupported,
+                "The TWAIN driver did not report a source, colour mode, resolution and scan area this can use.",
+            ));
+        }
+        let capabilities = Capabilities { model: name.to_owned(), profiles };
+        Ok((Self { name: name.to_owned(), key: format!("twain:{name}"), capabilities: capabilities.clone() }, capabilities))
+    }
+
+    /// Name the physical device this driver belongs to, such as a [`crate::discovery::Device`]'s `id`, so that it
+    /// runs one job at a time and rests after a failed job together with the device's other routes. Without it the
+    /// driver's product name names the device.
+    pub fn with_device_id(mut self, id: &str) -> Self {
+        self.key = id.to_owned();
+        self
+    }
+
+    /// Check the settings against what the driver offered. The driver applies them when the job is acquired.
+    pub fn prepare(&self, settings: Settings) -> Result<TwainJob, ScanError> {
+        if !self.capabilities.supports(settings) {
+            return Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver does not offer that combination of settings."));
+        }
+        Ok(TwainJob { scanner: self.clone(), settings })
+    }
+}
+
+/// A prepared TWAIN scan.
+pub struct TwainJob {
+    scanner: TwainScanner,
+    settings: Settings,
+}
+
+impl TwainJob {
+    /// Scan on the calling thread, which pumps the driver's window messages until the scan ends.
+    pub fn acquire(self, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent)) -> Result<TwainScan, ScanError> {
+        // A refusal that never reaches the scanner (another TWAIN scan here, a cancel, no TWAIN manager) is not a
+        // failed job, so it neither waits for the device nor makes it rest: only the scan holds the lease.
+        let _one = exclusive()?;
+        if cancelled() {
+            return Err(ScanError::cancelled());
+        }
+        let mut session = Session::open()?;
+        let lease = guard::lease(&self.scanner.key)?;
+        let result = self.scan(&mut session, &cancelled, &report);
+        lease.finished(result.as_ref().is_ok_and(|scan| scan.warning.is_none()));
+        result
+    }
+
+    fn scan(&self, session: &mut Session, cancelled: &dyn Fn() -> bool, report: &dyn Fn(ScanEvent)) -> Result<TwainScan, ScanError> {
+        session.open_source(&self.scanner.name)?;
+        let mut scan = scan_with(session, self.settings, cancelled, report)?;
+        if scan.dpi <= 0.0 {
+            scan.dpi = f64::from(self.settings.dpi);
+        }
+        Ok(scan)
+    }
+}
+
+#[cfg(test)]
+mod tests;

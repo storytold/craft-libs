@@ -3,19 +3,21 @@ mod options;
 mod process;
 mod transfer;
 
-use crate::{Capabilities, Colour, Settings, Source};
+use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, Settings, Source};
 use options::{Mode, Options};
 use std::cell::Cell;
 use std::time::Instant;
 pub use transfer::{SaneJob, SaneScan};
 
-pub fn installed_until(cancelled: impl Fn() -> bool) -> Result<Vec<(String, String)>, String> {
+pub fn installed_until(cancelled: impl Fn() -> bool) -> Result<Vec<(String, String)>, ScanError> {
     let text = process::query(&["--formatted-device-list=%d\t%v\t%m%n".into()], &cancelled)?;
     let mut devices: Vec<(String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for line in text.lines() {
         let mut fields = line.split('\t');
         let (Some(id), Some(vendor), Some(model)) = (fields.next(), fields.next(), fields.next()) else { continue };
-        if fields.next().is_some() || id.is_empty() || id.len() > 2048 || devices.iter().any(|(i, _)| i == id) {
+        // The first row for an id wins; `seen` records it only once the row is accepted.
+        if fields.next().is_some() || id.is_empty() || id.len() > 2048 || !seen.insert(id) {
             continue;
         }
         let (vendor, model) = (vendor.trim(), model.trim());
@@ -42,6 +44,7 @@ pub fn installed_until(cancelled: impl Fn() -> bool) -> Result<Vec<(String, Stri
 }
 
 pub struct SaneScanner {
+    device: Option<String>,
     id: String,
     modes: Vec<Mode>,
 }
@@ -55,18 +58,26 @@ fn latched_cancel(cancelled: impl Fn() -> bool) -> impl Fn() -> bool {
     }
 }
 
-fn options(id: &str, args: &[String], cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+fn options(id: &str, args: &[String], cancelled: &dyn Fn() -> bool) -> Result<String, ScanError> {
     let mut read = vec![format!("--device-name={id}"), "--all-options".into(), "--format=png".into()];
     read.extend_from_slice(args);
     process::query(&read, cancelled)
 }
 
 impl SaneScanner {
-    pub fn open(id: &str, name: &str) -> Result<(Self, Capabilities), String> {
+    /// Name the physical device this driver belongs to, such as a [`crate::discovery::Device`]'s `id`, so that it
+    /// runs one job at a time and rests after a failed job together with the device's other routes. Without it the
+    /// SANE device name names the device.
+    pub fn with_device_id(mut self, id: &str) -> Self {
+        self.device = Some(id.to_owned());
+        self
+    }
+
+    pub fn open(id: &str, name: &str) -> Result<(Self, Capabilities), ScanError> {
         Self::open_until(id, name, || false)
     }
 
-    pub fn open_until(id: &str, name: &str, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), String> {
+    pub fn open_until(id: &str, name: &str, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), ScanError> {
         Self::open_with(id, name, cancelled, |args, stop| options(id, args, stop))
     }
 
@@ -74,12 +85,12 @@ impl SaneScanner {
         id: &str,
         name: &str,
         cancelled: impl Fn() -> bool,
-        query: impl Fn(&[String], &dyn Fn() -> bool) -> Result<String, String>,
-    ) -> Result<(Self, Capabilities), String> {
+        query: impl Fn(&[String], &dyn Fn() -> bool) -> Result<String, ScanError>,
+    ) -> Result<(Self, Capabilities), ScanError> {
         let stopped = latched_cancel(cancelled);
         let inspect = |args: &[String]| {
             if stopped() {
-                return Err("Scanner inspection stopped.".into());
+                return Err(ScanError::new(ErrorKind::Cancelled, "Scanner inspection stopped."));
             }
             query(args, &stopped)
         };
@@ -99,6 +110,8 @@ impl SaneScanner {
         let mut modes = Vec::new();
         let mut last_error = None;
         let explicit_duplex = sources.iter().any(|(s, _)| *s == Source::Duplex);
+        // The feeder's own duplex switch, tried only if the explicit duplex source gives no usable mode.
+        let mut deferred_duplex = None;
         for (source, token) in sources {
             let args: Vec<String> = token.filter(|_| first.writable("--source")).into_iter().map(|v| format!("--source={v}")).collect();
             let source_listing = if token == first.current("--source") || token.is_none() {
@@ -127,70 +140,47 @@ impl SaneScanner {
                     Ok(text) => variants.push((source, simplex, text)),
                     Err(error) => last_error = Some(error),
                 }
-                if !explicit_duplex {
-                    let mut both = args;
-                    both.push(on);
-                    if let Ok(text) = inspect(&both) {
-                        variants.push((Source::Duplex, both, text));
-                    }
+                let mut both = args;
+                both.push(on);
+                if explicit_duplex {
+                    deferred_duplex = Some(both);
+                } else if let Ok(text) = inspect(&both) {
+                    variants.push((Source::Duplex, both, text));
                 }
             }
             for (mode, base, description) in variants {
-                let opts = Options(&description);
-                let mut colours = Vec::new();
-                for v in opts.choices("--mode") {
-                    if let Some(colour) = options::colour(v)
-                        && !colours.iter().any(|(c, _)| *c == colour)
-                    {
-                        colours.push((colour, Some(v)));
-                    }
-                }
-                if colours.is_empty() {
-                    colours.push((Colour::DeviceDefault, None));
-                }
-                for (colour, token) in colours {
-                    let mut args = base.clone();
-                    if let Some(t) = token
-                        && opts.writable("--mode")
-                    {
-                        args.push(format!("--mode={t}"));
-                    }
-                    let other;
-                    let details = if token.is_none() || token == opts.current("--mode") {
-                        &description
-                    } else {
-                        match inspect(&args) {
-                            Ok(s) => {
-                                other = s;
-                                &other
-                            }
-                            Err(e) => {
-                                last_error = Some(e);
-                                continue;
-                            }
-                        }
-                    };
-                    if let Some(profile) = Mode::from_options(mode, colour, args, &Options(details)) {
-                        modes.push(profile);
-                    }
-                }
+                add_colour_modes(mode, base, &description, &inspect, &mut modes, &mut last_error);
             }
         }
+        if let Some(both) = deferred_duplex
+            && !modes.iter().any(|m| m.profile.mode == Source::Duplex)
+            && let Ok(text) = inspect(&both)
+        {
+            add_colour_modes(Source::Duplex, both, &text, &inspect, &mut modes, &mut last_error);
+        }
         if stopped() {
-            return Err("Scanner inspection stopped.".into());
+            return Err(ScanError::new(ErrorKind::Cancelled, "Scanner inspection stopped."));
         }
         if modes.is_empty() {
-            return Err(last_error.unwrap_or_else(|| "SANE did not report a usable scan configuration.".into()));
+            return Err(last_error.unwrap_or_else(|| ScanError::new(ErrorKind::Unsupported, "SANE did not report a usable scan configuration.")));
         }
-        let caps = Capabilities { model: name.into(), version: String::new(), profiles: modes.iter().map(|p| p.profile.clone()).collect() };
-        Ok((Self { id: id.into(), modes }, caps))
+        let caps = Capabilities { model: name.into(), profiles: modes.iter().map(|p| p.profile.clone()).collect() };
+        Ok((Self { id: id.into(), modes, device: None }, caps))
     }
 
-    pub fn prepare(&self, settings: Settings) -> Result<SaneJob, String> {
+    pub fn prepare(&self, settings: Settings) -> Result<SaneJob, ScanError> {
         self.prepare_until(settings, || false)
     }
 
-    pub fn prepare_until(&self, settings: Settings, cancelled: impl Fn() -> bool) -> Result<SaneJob, String> {
+    pub fn prepare_until(&self, settings: Settings, cancelled: impl Fn() -> bool) -> Result<SaneJob, ScanError> {
+        let cancelled = latched_cancel(cancelled);
+        if let Some(feeder) = settings.source.feeder_part() {
+            // The driver checks both sources now; the scan runs the glass's only if the feeder has no documents.
+            let mut job = self.prepare_with(settings.with_source(feeder), &cancelled, Instant::now, process::query)?;
+            job.glass = Some(self.prepare_with(settings.with_source(Source::Glass), &cancelled, Instant::now, process::query)?.args);
+            job.source = settings.source;
+            return Ok(job);
+        }
         self.prepare_with(settings, cancelled, Instant::now, process::query)
     }
 
@@ -199,22 +189,25 @@ impl SaneScanner {
         settings: Settings,
         cancelled: impl Fn() -> bool,
         now: impl Fn() -> Instant,
-        validate: impl Fn(&[String], &dyn Fn() -> bool) -> Result<String, String>,
-    ) -> Result<SaneJob, String> {
+        validate: impl Fn(&[String], &dyn Fn() -> bool) -> Result<String, ScanError>,
+    ) -> Result<SaneJob, ScanError> {
         let deadline = now() + process::QUERY_TIMEOUT;
         let cancelled = latched_cancel(cancelled);
         let check_stop = || {
             if cancelled() {
-                Err("Scan cancelled.")
+                Err(ScanError::cancelled())
             } else if now() >= deadline {
-                Err("The Linux scanner driver timed out validating the scan settings.")
+                Err(ScanError::new(ErrorKind::Offline, "The Linux scanner driver timed out validating the scan settings."))
             } else {
                 Ok(())
             }
         };
         check_stop()?;
-        let m =
-            self.modes.iter().find(|m| m.profile.region(settings).is_some()).ok_or("The Linux scanner driver does not support these settings.")?;
+        let m = self
+            .modes
+            .iter()
+            .find(|m| m.profile.region(settings).is_some())
+            .ok_or_else(|| ScanError::new(ErrorKind::Unsupported, "The Linux scanner driver does not support these settings."))?;
         let mut args = vec![format!("--device-name={}", self.id)];
         args.extend_from_slice(&m.args);
         for flag in &m.dpi_flags {
@@ -236,31 +229,105 @@ impl SaneScanner {
                 }
             }
         }
+        let feeder = matches!(settings.source, Source::Feeder | Source::Duplex);
+        // A feeder's pages are straightened where the driver offers it, unless the settings say not to; otherwise a
+        // remembered setting is turned off. A driver that refuses the option with these settings scans without it.
+        let asked = feeder && settings.straighten;
+        let straighten = match &m.deskew {
+            Some(option) => vec![Some(format!("{option}={}", if asked { "yes" } else { "no" })), None],
+            None => vec![None],
+        };
         // scanimage prints integer and fixed millimetre ranges alike. Validate the exact
         // operands first, then try integer operands only on the axes that need them.
         let mut first_error = None;
-        for mask in 0..1 << integer_alternatives.len() {
-            let mut check = args.clone();
-            for (bit, (index, integer)) in integer_alternatives.iter().enumerate() {
-                if mask & (1 << bit) != 0 {
-                    check[*index].clone_from(integer);
+        for deskew in straighten {
+            first_error = None;
+            let mut base = args.clone();
+            base.extend(deskew.clone());
+            for mask in 0..1 << integer_alternatives.len() {
+                let mut check = base.clone();
+                for (bit, (index, integer)) in integer_alternatives.iter().enumerate() {
+                    if mask & (1 << bit) != 0 {
+                        check[*index].clone_from(integer);
+                    }
                 }
-            }
-            check.extend(["--dont-scan".into(), "--format=png".into()]);
-            check_stop()?;
-            let result = validate(&check, &|| check_stop().is_err());
-            check_stop()?;
-            match result {
-                Ok(_) => {
-                    check.truncate(args.len());
-                    return Ok(SaneJob { args: check, feeder: matches!(settings.source, Source::Feeder | Source::Duplex), dpi: settings.dpi });
-                }
-                Err(error) => {
-                    first_error.get_or_insert(error);
+                check.extend(["--dont-scan".into(), "--format=png".into()]);
+                check_stop()?;
+                let result = validate(&check, &|| check_stop().is_err());
+                check_stop()?;
+                match result {
+                    Ok(_) => {
+                        check.truncate(base.len());
+                        return Ok(SaneJob {
+                            args: check,
+                            glass: None,
+                            feeder,
+                            source: settings.source,
+                            deskew: match (asked, deskew) {
+                                (false, _) => Deskew::NotAsked,
+                                (true, Some(_)) => Deskew::Accepted,
+                                (true, None) => Deskew::Unavailable,
+                            },
+                            dpi: settings.dpi,
+                            device: self.device.clone().unwrap_or_else(|| format!("sane:{}", self.id)),
+                        });
+                    }
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                    }
                 }
             }
         }
-        Err(first_error.unwrap_or_else(|| "Invalid scan geometry.".into()))
+        Err(first_error.unwrap_or_else(|| ScanError::new(ErrorKind::Unsupported, "Invalid scan geometry.")))
+    }
+}
+
+/// One scan mode per colour mode the driver lists for `base`, inspected again where the colour changes them.
+fn add_colour_modes(
+    mode: Source,
+    base: Vec<String>,
+    description: &str,
+    inspect: &dyn Fn(&[String]) -> Result<String, ScanError>,
+    modes: &mut Vec<Mode>,
+    last_error: &mut Option<ScanError>,
+) {
+    let opts = Options(description);
+    let mut colours = Vec::new();
+    for v in opts.choices("--mode") {
+        if let Some(colour) = options::colour(v)
+            && !colours.iter().any(|(c, _)| *c == colour)
+        {
+            colours.push((colour, Some(v)));
+        }
+    }
+    if colours.is_empty() {
+        colours.push((Colour::DeviceDefault, None));
+    }
+    for (colour, token) in colours {
+        let mut args = base.clone();
+        if let Some(t) = token
+            && opts.writable("--mode")
+        {
+            args.push(format!("--mode={t}"));
+        }
+        let other;
+        let details = if token.is_none() || token == opts.current("--mode") {
+            description
+        } else {
+            match inspect(&args) {
+                Ok(s) => {
+                    other = s;
+                    &other
+                }
+                Err(e) => {
+                    *last_error = Some(e);
+                    continue;
+                }
+            }
+        };
+        if let Some(profile) = Mode::from_options(mode, colour, args, &Options(details)) {
+            modes.push(profile);
+        }
     }
 }
 
@@ -286,8 +353,8 @@ mod geometry_tests {
         assert_eq!(options::source(fb), Some(Source::Glass));
         assert_eq!(options::source("FB2"), None);
         let mode = Mode::from_options(Source::Glass, Colour::DeviceDefault, vec![format!("--source={fb}")], &opts).unwrap();
-        let scanner = SaneScanner { id: "test".into(), modes: vec![mode] };
-        let settings = Settings { source: Source::Glass, colour: Colour::DeviceDefault, dpi: 0, paper: crate::Paper::Letter };
+        let scanner = SaneScanner { id: "test".into(), modes: vec![mode], device: None };
+        let settings = Settings::new(Source::Glass, 0, Colour::DeviceDefault, crate::Paper::Letter);
         (scanner, settings)
     }
 
@@ -329,7 +396,7 @@ mod geometry_tests {
                 Err("interrupted query".into())
             },
         );
-        assert_eq!(result.err().as_deref(), Some("Scan cancelled."));
+        assert_eq!(result.err().map(|e| e.kind()), Some(ErrorKind::Cancelled));
         assert_eq!(calls.get(), 1);
     }
 
@@ -355,8 +422,88 @@ mod geometry_tests {
                 Ok(String::new())
             },
         );
-        assert!(result.err().unwrap().contains("timed out"));
+        assert!(result.err().unwrap().message().contains("timed out"));
         assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn a_failed_duplex_source_falls_back_to_the_feeders_duplex_switch() {
+        let base = "--mode Gray [Gray]\n--resolution 300dpi [300]";
+        let probed_switch = Cell::new(false);
+        let (_, caps) = SaneScanner::open_with(
+            "test",
+            "Test scanner",
+            || false,
+            |args, _| {
+                if args.is_empty() {
+                    return Ok(format!("--source Flatbed|ADF|ADF Duplex [Flatbed]\n{base}"));
+                }
+                if args.iter().any(|a| a == "--source=ADF Duplex") {
+                    return Err("duplex source unavailable".into());
+                }
+                probed_switch.set(probed_switch.get() || args.iter().any(|a| a == "--duplex=yes"));
+                Ok(format!("--source Flatbed|ADF|ADF Duplex [ADF]\n--duplex[=(yes|no)] [no]\n{base}"))
+            },
+        )
+        .unwrap();
+        assert!(probed_switch.get(), "the feeder's duplex switch was never tried");
+        assert_eq!(caps.sources(), [Source::Glass, Source::Feeder, Source::Duplex, Source::Auto, Source::AutoDuplex]);
+    }
+
+    /// A scanner with a glass and a feeder whose listing carries `extra`, such as a deskew option.
+    fn desk_with(extra: &'static str) -> SaneScanner {
+        let (scanner, _) = SaneScanner::open_with(
+            "test",
+            "Test scanner",
+            || false,
+            |args, _| {
+                let source = if args.iter().any(|a| a == "--source=ADF") { "ADF" } else { "Flatbed" };
+                Ok(format!("--source Flatbed|ADF [{source}]\n--mode Gray [Gray]\n--resolution 300dpi [300]\n{extra}"))
+            },
+        )
+        .expect("a glass and a feeder");
+        scanner
+    }
+
+    fn prepared(scanner: &SaneScanner, source: Source, refuse: &str) -> SaneJob {
+        prepared_with(scanner, Settings::new(source, 300, Colour::Gray, crate::Paper::Full), refuse)
+    }
+
+    fn prepared_with(scanner: &SaneScanner, settings: Settings, refuse: &str) -> SaneJob {
+        let validate = |args: &[String], _: &dyn Fn() -> bool| match args.iter().any(|a| !refuse.is_empty() && a.starts_with(refuse)) {
+            true => Err(ScanError::new(ErrorKind::Unsupported, "Invalid argument")),
+            false => Ok(String::new()),
+        };
+        scanner.prepare_with(settings, || false, Instant::now, validate).expect("a job")
+    }
+
+    #[test]
+    fn a_feeder_job_turns_on_the_drivers_own_deskew_option_and_a_glass_job_turns_it_off() {
+        let scanner = desk_with("--auto-deskew[=(yes|no)] [no]");
+        let feeder = prepared(&scanner, Source::Feeder, "");
+        assert!(feeder.args.iter().any(|a| a == "--auto-deskew=yes"), "{:?}", feeder.args);
+        assert_eq!(feeder.deskew, Deskew::Accepted);
+        let glass = prepared(&scanner, Source::Glass, "");
+        assert!(glass.args.iter().any(|a| a == "--auto-deskew=no"), "{:?}", glass.args);
+        assert_eq!(glass.deskew, Deskew::NotAsked);
+        // Asked not to straighten, a feeder job turns the option off too, and its pages arrive as fed.
+        let as_fed = prepared_with(&scanner, Settings::new(Source::Feeder, 300, Colour::Gray, crate::Paper::Full).with_straightening(false), "");
+        assert!(as_fed.args.iter().any(|a| a == "--auto-deskew=no"), "{:?}", as_fed.args);
+        assert_eq!(as_fed.deskew, Deskew::NotAsked);
+    }
+
+    #[test]
+    fn a_feeder_job_without_a_usable_deskew_option_still_scans_and_says_so() {
+        for (listing, refuse) in [
+            ("--auto-deskew[=(yes|no)] [inactive]", ""),
+            ("", ""),
+            ("--auto-deskew 0..5 [0]", ""),
+            ("--auto-deskew[=(yes|no)] [no]", "--auto-deskew"),
+        ] {
+            let job = prepared(&desk_with(listing), Source::Feeder, refuse);
+            assert!(!job.args.iter().any(|a| a.contains("deskew")), "{listing:?}: {:?}", job.args);
+            assert_eq!(job.deskew, Deskew::Unavailable, "{listing:?}, refused: {refuse:?}");
+        }
     }
 
     #[test]
@@ -380,7 +527,7 @@ mod geometry_tests {
                 },
             );
             if interrupt {
-                assert_eq!(result.err().as_deref(), Some("Scanner inspection stopped."));
+                assert_eq!(result.err().map(|e| e.kind()), Some(ErrorKind::Cancelled));
             } else {
                 assert_eq!(result.unwrap().1.sources(), [Source::Glass]);
             }

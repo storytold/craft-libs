@@ -82,6 +82,15 @@ struct Catalog {
     settled: bool,
 }
 
+/// An address a scan service can be reached at: private, link-local or loopback IPv4, or unique-local or
+/// loopback IPv6. A link-local IPv6 address needs a zone, which a URL here does not carry.
+fn usable(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => v.is_private() || v.is_link_local() || v.is_loopback(),
+        IpAddr::V6(v) => v.is_unique_local() || v.is_loopback(),
+    }
+}
+
 fn kind(name: &str) -> Option<&'static str> {
     SERVICES.into_iter().find(|service| name.eq_ignore_ascii_case(service))
 }
@@ -243,7 +252,8 @@ impl Catalog {
                 continue;
             }
             if let Some((host, _)) = &svc.target {
-                if self.hosts.get(&(*link, host.clone())).is_none_or(BTreeMap::is_empty) {
+                // An address `devices` cannot use (a link-local IPv6 one) does not count: ask for both families.
+                if !self.hosts.get(&(*link, host.clone())).is_some_and(|ips| ips.keys().any(usable)) {
                     needed.insert((host.clone(), A));
                     needed.insert((host.clone(), AAAA));
                 }
@@ -283,7 +293,7 @@ impl Catalog {
             if let Some((host, _)) = &service.target
                 && let Some(uuid) = service.uuid()
             {
-                identities.entry((*link, service.instance.to_lowercase(), host)).or_default().insert(uuid);
+                identities.entry((*link, service.instance.to_ascii_lowercase(), host)).or_default().insert(uuid);
             }
         }
         for ((link, _), service) in &self.services {
@@ -292,7 +302,7 @@ impl Catalog {
                 continue;
             }
             let txt = |key: &str| service.txt.as_ref().and_then(|t| t.get(key)).map(String::as_str).unwrap_or("");
-            let name = service.instance.to_lowercase();
+            let name = service.instance.to_ascii_lowercase();
             let ids = identities.get(&(*link, name.clone(), host));
             let uuid = service.uuid().or_else(|| ids.filter(|s| s.len() == 1)?.first().cloned());
             let id = uuid.map_or_else(|| format!("mdns:{link}:{}:{name}@{host}", name.len()), |id| format!("uuid:{id}"));
@@ -313,12 +323,11 @@ impl Catalog {
                     names.push(host.clone());
                 }
                 if let Some(ips) = self.hosts.get(&(*link, host.clone())) {
-                    for ip in ips.keys().filter(|ip| ip_links[*ip].len() == 1) {
-                        match ip {
-                            IpAddr::V4(v) if v.is_private() || v.is_link_local() || v.is_loopback() => names.push(v.to_string()),
-                            IpAddr::V6(v) if v.is_unique_local() || v.is_loopback() => names.push(format!("[{v}]")),
-                            _ => {}
-                        }
+                    for ip in ips.keys().filter(|ip| ip_links[*ip].len() == 1 && usable(ip)) {
+                        names.push(match ip {
+                            IpAddr::V4(v) => v.to_string(),
+                            IpAddr::V6(v) => format!("[{v}]"),
+                        });
                     }
                 }
                 if !secure && hostname_usable {
@@ -502,8 +511,8 @@ pub fn add_queues<'a>(mut devices: Vec<Device>, queues: impl IntoIterator<Item =
 }
 
 /// Publish resolved devices as replies arrive, including details sent in separate datagrams.
-pub fn browse(cancelled: impl Fn() -> bool, changed: impl FnMut(Vec<Device>)) -> Result<(), String> {
-    browse_with(&cancelled, changed, |packets, receive| transport::exchange(packets, &cancelled, receive))
+pub fn browse(cancelled: impl Fn() -> bool, changed: impl FnMut(Vec<Device>)) -> Result<(), crate::ScanError> {
+    browse_with(&cancelled, changed, |packets, receive| transport::exchange(packets, &cancelled, receive)).map_err(crate::ScanError::from)
 }
 
 fn browse_with(
@@ -543,6 +552,8 @@ fn browse_with(
         if result.is_err() {
             break;
         }
+        // Records can lapse while no packet arrives: expire them before deciding what is still missing.
+        catalog.expire(Instant::now());
         questions = catalog.missing();
     }
     if !cancelled() {

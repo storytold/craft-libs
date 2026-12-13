@@ -32,8 +32,24 @@ impl<'a> Options<'a> {
         self.value(key).is_some_and(|line| !line.contains("[read-only]"))
     }
 
+    /// The driver's own on/off option for straightening pages: the first active, writable `yes|no` option whose
+    /// name says deskew. Its name is the device's, read here at run time.
+    pub fn deskew(&self) -> Option<&'a str> {
+        self.0
+            .lines()
+            .filter_map(|line| line.trim_start().split([' ', '[']).next())
+            .filter(|key| key.starts_with("--") && key.to_ascii_lowercase().contains("deskew"))
+            .find(|key| self.writable(key) && self.value(key).is_some_and(|line| line.starts_with("[=(yes|no)]")))
+    }
+
     pub fn dpi(&self) -> (Vec<u32>, Vec<&'static str>) {
-        let keys: &[&'static str] = if self.value("--resolution").is_some() { &["--resolution"] } else { &["--x-resolution", "--y-resolution"] };
+        // Some drivers bind `--resolution` to the X axis and keep an independent `--y-resolution`: set both,
+        // so the scan is square at the chosen value instead of keeping the driver's Y default.
+        let keys: &[&'static str] = match (self.value("--resolution").is_some(), self.value("--y-resolution").is_some()) {
+            (true, true) => &["--resolution", "--y-resolution"],
+            (true, false) => &["--resolution"],
+            (false, _) => &["--x-resolution", "--y-resolution"],
+        };
         let mut domain = Dpi::Range { first: 1, last: i32::MAX as i128, step: 1 };
         let mut flags = Vec::new();
         let mut preferred = vec![75, 100, 150, 200, 300, 400, 600, 1200];
@@ -207,6 +223,8 @@ pub(super) struct Mode {
     pub args: Vec<String>,
     pub dpi_flags: Vec<&'static str>,
     pub area: Option<[(f64, f64); 2]>,
+    /// The driver's deskew option for these settings, if it has one.
+    pub deskew: Option<String>,
 }
 
 impl Mode {
@@ -219,7 +237,21 @@ impl Mode {
         let units = |mm: f64| (mm * 300.0 / 25.4).round() as u32;
         // A driver without cropping offers Full only. It receives no geometry arguments.
         let (min, max) = area.map_or(((0, 0), (0, 0)), |[w, h]| ((units(w.0), units(h.0)), (units(w.1), units(h.1))));
-        Some(Self { profile: Profile { mode: source, min, max, colours: vec![colour], resolutions: resolutions.into() }, args, dpi_flags, area })
+        Some(Self {
+            profile: Profile {
+                mode: source,
+                min,
+                max,
+                colours: vec![colour],
+                resolutions: resolutions.into(),
+                ranges: std::sync::Arc::default(),
+                escl: None,
+            },
+            args,
+            dpi_flags,
+            area,
+            deskew: opts.deskew().map(str::to_owned),
+        })
     }
 }
 
@@ -236,7 +268,7 @@ mod tests {
         assert_eq!(opts.choices("--source").iter().filter_map(|s| source(s)).collect::<Vec<_>>(), [Source::Glass, Source::Feeder, Source::Duplex]);
         assert!(opts.value("--duplex").is_none());
         let mode = Mode::from_options(Source::Feeder, Colour::Gray, vec![], &opts).unwrap();
-        let s = Settings { source: Source::Feeder, colour: Colour::Gray, paper: Paper::Legal, dpi: 300 };
+        let s = Settings::new(Source::Feeder, 300, Colour::Gray, Paper::Legal);
         assert!(mode.profile.region(s).is_some());
         assert!(mode.profile.region(Settings { dpi: 150, ..s }).is_none());
     }
@@ -250,10 +282,19 @@ mod tests {
         assert_eq!(opts.geometry().unwrap()[0].1, 216.);
         assert_eq!(Options("--resolution 300dpi [300] [read-only]").dpi(), (vec![300], vec![]));
     }
+
+    #[test]
+    fn a_separate_y_resolution_is_set_with_the_joint_resolution() {
+        let opts = Options("--resolution 100|200|300dpi [300]\n--y-resolution 100|200|300|400dpi [400]");
+        assert_eq!(opts.dpi(), (vec![100, 200, 300], vec!["--resolution", "--y-resolution"]));
+        let fixed_y = Options("--resolution 100|200|300|400dpi [300]\n--y-resolution 400dpi [400] [read-only]");
+        assert_eq!(fixed_y.dpi(), (vec![400], vec!["--resolution"]), "a fixed Y axis allows only its own value");
+        assert_eq!(Options("--resolution 100|300dpi [300]\n--y-resolution 300dpi [inactive]").dpi(), (vec![100, 300], vec!["--resolution"]));
+    }
     #[test]
     fn fixed_defaults_do_not_invent_paper_sizes_or_resolution_switches() {
         let mode = Mode::from_options(Source::DeviceDefault, Colour::DeviceDefault, vec![], &Options("")).unwrap();
-        let s = Settings { source: Source::DeviceDefault, colour: Colour::DeviceDefault, paper: Paper::Full, dpi: 0 };
+        let s = Settings::new(Source::DeviceDefault, 0, Colour::DeviceDefault, Paper::Full);
         assert!(mode.profile.region(s).is_some());
         assert!(mode.profile.region(Settings { paper: Paper::Letter, ..s }).is_none());
         assert!(mode.dpi_flags.is_empty() && mode.area.is_none());

@@ -398,8 +398,25 @@ Breaking (migrate as shown):
   behaviour, limits and tests: mDNS discovery of scanners and printers, an eSCL client limited to local-network
   addresses, installed Windows scanners (`Windows.Devices.Scanners`) and Linux SANE drivers (`scanimage`).
 - Public types are `#[non_exhaustive]`, with `Settings::new` and `Device::new` to build them. A private CA
-  certificate for an `https` scanner comes through `ScannerOptions` and `Scanner::with_options`; the crate reads
-  no environment variable. Temporary scan folders are named `craft-scan-*`.
+  certificate for an `https` scanner comes through `ScannerOptions` and `Scanner::with_options`; the crate no
+  longer reads PdfCraft's `PDFCRAFT_SCANNER_CA_PEM`. Temporary scan folders are named `craft-scan-*`.
+- Classic TWAIN drivers on Windows (`twain`), written from the TWAIN 2.4 Specification: `installed`,
+  `TwainScanner::open`, `prepare` and `TwainJob::acquire`, one BMP file per page. The TWAIN manager the user
+  installed (`TWAINDSM.dll`) is loaded from the Windows system folder at run time; the crate ships none of it.
+  Its calls are the crate's only `unsafe` code, in `src/twain/ffi.rs`, so the crate copies the workspace lints
+  with `unsafe_code = "deny"` (AGENTS.md).
+- Every route fails with `ScanError` instead of a `String`. `ScanError::kind` names a cause the app can act on:
+  an empty feeder, a jam, a double feed, an open cover, a busy or resting scanner, an offline or missing driver,
+  an unsupported setting, a refused address or a reached limit. Its text is `ScanError::message`.
+- `Source::Auto` scans the feeder when it holds paper and the glass otherwise, on every route. It is listed in
+  `Capabilities::sources` when a scanner has both, with the colours and resolutions both offer.
+  `Source::AutoDuplex` is the same choice with a two-sided feeder scan, listed when the feeder scans both sides.
+- On Windows, mDNS discovery runs in Rust on WinRT datagram sockets that share UDP port 5353 with the Windows
+  DNS Client, one per network adapter. It no longer starts PowerShell, so a PowerShell policy no longer stops it.
+- Feeder scans through a TWAIN driver ask it to straighten the pages, and SANE feeder scans turn on the driver's
+  own deskew option when it lists one; glass scans turn it off. Every scan result has `deskew`
+  (`Deskew::NotAsked`, `Accepted` or `Unavailable`), so an app can say when a feeder's pages are as fed.
+  `Settings::with_straightening(false)` (field `straighten`, on by default) turns it off for a feeder scan too.
 
 ## v0.1.0 — 2026-10-12
 

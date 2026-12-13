@@ -19,7 +19,22 @@ use windows::core::{HSTRING, Interface};
 use windows_future::{AsyncOperationProgressHandler, AsyncStatus};
 
 use crate::capabilities::Profile;
-use crate::{Capabilities, Colour, ScanEvent, Settings, Source};
+use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, ScanEvent, Settings, Source, guard};
+
+/// How long an operation may stay unstarted before it counts as refused.
+const START_WAIT: Duration = Duration::from_secs(10);
+
+/// An operation's status `since` it was requested. Windows can return an operation before starting it; until it
+/// starts, `Status` fails with E_ASYNC_OPERATION_NOT_STARTED. That operation is pending, not failed: the device
+/// may already be scanning for it, so giving it up makes the scan fail for its absent client and leaves the
+/// scanner busy.
+fn progress(status: windows::core::Result<AsyncStatus>, since: Duration) -> windows::core::Result<AsyncStatus> {
+    const NOT_STARTED: windows::core::HRESULT = windows::core::HRESULT(0x8000_0019u32 as i32);
+    match status {
+        Err(e) if e.code() == NOT_STARTED && since < START_WAIT => Ok(AsyncStatus::Started),
+        other => other,
+    }
+}
 
 pub fn installed() -> windows::core::Result<Vec<(String, String)>> {
     installed_until(|| false)
@@ -27,8 +42,9 @@ pub fn installed() -> windows::core::Result<Vec<(String, String)>> {
 
 pub fn installed_until(cancelled: impl Fn() -> bool) -> windows::core::Result<Vec<(String, String)>> {
     let query = DeviceInformation::FindAllAsyncAqsFilter(&ImageScanner::GetDeviceSelector()?)?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while query.Status()? == AsyncStatus::Started {
+    let requested = Instant::now();
+    let deadline = requested + Duration::from_secs(10);
+    while progress(query.Status(), requested.elapsed())? == AsyncStatus::Started {
         if cancelled() {
             let _ = query.Cancel();
             return Ok(Vec::new());
@@ -62,6 +78,19 @@ fn extent(size: Size) -> (u32, u32) {
     ((300.0 * size.Width).round() as u32, (300.0 * size.Height).round() as u32)
 }
 
+/// The scan region in inches for a paper of `paper` three-hundredths of an inch, or `None` when it does not
+/// fit the driver's maximum area. `extent` rounds to the nearest three-hundredth, so a full-area request may
+/// exceed the maximum by that much; anything larger would be cut off, not scanned.
+fn scan_region(paper: (u32, u32), maximum: Size) -> Option<(f32, f32)> {
+    const ROUNDING: f32 = 1.0 / 300.0;
+    let (w, h) = (paper.0 as f32 / 300.0, paper.1 as f32 / 300.0);
+    (w <= maximum.Width + ROUNDING && h <= maximum.Height + ROUNDING).then(|| (w.min(maximum.Width), h.min(maximum.Height)))
+}
+
+fn refused(message: &str) -> windows::core::Error {
+    windows::core::Error::new(windows::core::HRESULT(0x80070057u32 as i32), message)
+}
+
 fn format_for(colour: Colour, supported: impl Fn(ImageScannerFormat) -> bool) -> Option<ImageScannerFormat> {
     [
         ImageScannerFormat::Png,
@@ -86,6 +115,7 @@ fn set_format_and_colour(cfg: &IImageScannerSourceConfiguration, colour: Colour)
 #[derive(Clone, Debug)]
 pub struct WindowsScanner {
     device: ImageScanner,
+    key: String,
 }
 
 #[non_exhaustive]
@@ -94,26 +124,35 @@ pub struct WindowsScan {
     pub warning: Option<String>,
     pub pdf: bool,
     pub dpi: f64,
+    /// Windows.Devices.Scanners has no deskew setting, so a feeder scan reports [`Deskew::Unavailable`]; a
+    /// scanner's TWAIN driver may offer it ([`crate::twain`]).
+    pub deskew: Deskew,
+    /// The source the pages came from: for an automatic source, the feeder (one side or both) or the glass it
+    /// turned to.
+    pub source: Source,
+    /// The kind of the first failure, which a scan with no file reports.
+    failure: Option<ErrorKind>,
 }
 
 impl WindowsScanner {
-    pub fn open(id: &str, name: &str) -> Result<(Self, Capabilities), String> {
+    pub fn open(id: &str, name: &str) -> Result<(Self, Capabilities), ScanError> {
         Self::open_until(id, name, || false)
     }
 
-    pub fn open_until(id: &str, name: &str, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), String> {
+    pub fn open_until(id: &str, name: &str, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), ScanError> {
         let op = ImageScanner::FromIdAsync(&HSTRING::from(id)).map_err(|e| e.to_string())?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while op.Status().map_err(|e| e.to_string())? == AsyncStatus::Started {
+        let requested = Instant::now();
+        let deadline = requested + Duration::from_secs(10);
+        while progress(op.Status(), requested.elapsed()).map_err(|e| e.to_string())? == AsyncStatus::Started {
             if cancelled() || Instant::now() >= deadline {
                 let _ = op.Cancel();
-                return Err("Windows timed out opening the selected scanner.".into());
+                return Err(ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner."));
             }
             std::thread::sleep(Duration::from_millis(40));
         }
         let device = op.GetResults().map_err(|e| e.to_string())?;
-        let scanner = Self { device };
-        let mut caps = Capabilities { model: name.to_owned(), version: String::new(), profiles: Vec::new() };
+        let scanner = Self { device, key: format!("windows:{id}") };
+        let mut caps = Capabilities { model: name.to_owned(), profiles: Vec::new() };
         for mode in [Source::Glass, Source::Feeder, Source::Duplex] {
             if cancelled() {
                 break;
@@ -123,7 +162,7 @@ impl WindowsScanner {
             }
         }
         if caps.profiles.is_empty() {
-            return Err("The Windows scanner driver did not offer a supported image format and scan area.".into());
+            return Err(ScanError::new(ErrorKind::Unsupported, "The Windows scanner driver did not offer a supported image format and scan area."));
         }
         Ok((scanner, caps))
     }
@@ -132,6 +171,7 @@ impl WindowsScanner {
         match source {
             Source::Glass => self.device.FlatbedConfiguration()?.cast(),
             Source::Feeder | Source::Duplex => self.device.FeederConfiguration()?.cast(),
+            Source::Auto | Source::AutoDuplex => Err(refused("Choose the glass or the feeder before configuring the Windows driver.")),
         }
     }
 
@@ -182,7 +222,7 @@ impl WindowsScanner {
                 cfg.SetDesiredResolution(ImageScannerResolution { DpiX: dpi as f32, DpiY: dpi as f32 }).and_then(|()| cfg.ActualResolution()).ok()
             });
             if !resolutions.is_empty() {
-                profiles.push(Profile { mode, min, max, colours: vec![colour], resolutions: resolutions.into() });
+                profiles.push(Profile { mode, min, max, colours: vec![colour], resolutions: resolutions.into(), ranges: Arc::default(), escl: None });
             }
         }
         cfg.SetFormat(original_format)?;
@@ -191,8 +231,8 @@ impl WindowsScanner {
         Ok(profiles)
     }
 
-    fn configure(&self, s: Settings) -> Result<(ImageScannerScanSource, ImageScannerFormat, f64), String> {
-        let cfg = self.config(s.source).map_err(|e| e.to_string())?;
+    fn configure(&self, s: Settings) -> Result<(ImageScannerScanSource, ImageScannerFormat, f64), ScanError> {
+        let cfg = self.config(s.source).map_err(|e| describe(&e))?;
 
         let configure = || -> windows::core::Result<_> {
             let source = if s.source == Source::Glass {
@@ -201,41 +241,53 @@ impl WindowsScanner {
                 let feeder = self.device.FeederConfiguration()?;
                 if feeder.CanScanDuplex()? {
                     feeder.SetDuplex(s.source == Source::Duplex)?;
+                } else if s.source == Source::Duplex {
+                    return Err(refused("The Windows driver cannot scan both sides of the page."));
                 }
                 feeder.SetMaxNumberOfPages(0)?;
                 ImageScannerScanSource::Feeder
             };
-            let fmt = set_format_and_colour(&cfg, s.colour).ok_or_else(|| {
-                windows::core::Error::new(
-                    windows::core::HRESULT(0x80070057u32 as i32),
-                    "No compatible Windows scan format for the selected colour mode.",
-                )
-            })?;
+            let fmt =
+                set_format_and_colour(&cfg, s.colour).ok_or_else(|| refused("No compatible Windows scan format for the selected colour mode."))?;
             cfg.SetDesiredResolution(ImageScannerResolution { DpiX: s.dpi as f32, DpiY: s.dpi as f32 })?;
             if cfg.IsAutoCroppingModeSupported(ImageScannerAutoCroppingMode::Disabled)? {
                 cfg.SetAutoCroppingMode(ImageScannerAutoCroppingMode::Disabled)?;
             }
             let maximum = cfg.MaxScanArea()?;
-            let (w, h) = s.paper.dimensions(extent(maximum));
-            cfg.SetSelectedScanRegion(Rect {
-                X: 0.0,
-                Y: 0.0,
-                Width: (w as f32 / 300.0).min(maximum.Width),
-                Height: (h as f32 / 300.0).min(maximum.Height),
-            })?;
+            let (width, height) = scan_region(s.paper.dimensions(extent(maximum)), maximum)
+                .ok_or_else(|| refused("The selected paper size is larger than the Windows driver's scan area."))?;
+            cfg.SetSelectedScanRegion(Rect { X: 0.0, Y: 0.0, Width: width, Height: height })?;
             Ok((source, fmt, cfg.ActualResolution()?))
         };
-        let (source, fmt, actual) = configure().map_err(|e| e.to_string())?;
+        // A setting the driver refuses is unsupported; any other failure keeps the reason Windows gave.
+        let (source, fmt, actual) = configure()
+            .map_err(|e| if e.code() == refused("").code() { ScanError::new(ErrorKind::Unsupported, e.message()) } else { describe(&e) })?;
         if !matches_dpi(actual, s.dpi) {
-            return Err(format!("The Windows driver selected {} by {} dpi for the requested {} dpi.", actual.DpiX, actual.DpiY, s.dpi));
+            let message = format!("The Windows driver selected {} by {} dpi for the requested {} dpi.", actual.DpiX, actual.DpiY, s.dpi);
+            return Err(ScanError::new(ErrorKind::Unsupported, message));
         }
         Ok((source, fmt, actual.DpiX as f64))
     }
 
     /// Configure before submitting, so another transport can safely supply a setting the driver refuses.
-    pub fn prepare(&self, settings: Settings) -> Result<WindowsJob, String> {
-        let (source, format, dpi) = self.configure(settings)?;
-        Ok(WindowsJob { device: self.device.clone(), source, format, dpi })
+    /// Name the physical device this driver belongs to, such as a [`crate::discovery::Device`]'s `id`, so that it
+    /// runs one job at a time and rests after a failed job together with the device's other routes. Without it the
+    /// driver's device id names the device.
+    pub fn with_device_id(mut self, id: &str) -> Self {
+        self.key = id.to_owned();
+        self
+    }
+
+    pub fn prepare(&self, settings: Settings) -> Result<WindowsJob, ScanError> {
+        // Either source may scan an automatic job, so the driver must take these settings on both.
+        let sources = match settings.source.feeder_part() {
+            Some(feeder) => vec![feeder, Source::Glass],
+            None => vec![settings.source],
+        };
+        for source in sources {
+            self.configure(settings.with_source(source))?;
+        }
+        Ok(WindowsJob { scanner: self.clone(), settings })
     }
 }
 
@@ -259,11 +311,11 @@ fn matches_dpi(actual: ImageScannerResolution, dpi: u32) -> bool {
     (actual.DpiX - dpi as f32).abs() <= 0.5 && (actual.DpiY - dpi as f32).abs() <= 0.5
 }
 
+/// A prepared job. The driver keeps one configuration per scanner, so `acquire` applies this job's settings
+/// again just before it scans: a later `prepare` on the same scanner cannot change what this job scans.
 pub struct WindowsJob {
-    device: ImageScanner,
-    source: ImageScannerScanSource,
-    format: ImageScannerFormat,
-    dpi: f64,
+    scanner: WindowsScanner,
+    settings: Settings,
 }
 
 fn file_counter(count: Arc<AtomicU32>) -> AsyncOperationProgressHandler<windows::Devices::Scanners::ImageScannerScanResult, u32> {
@@ -344,6 +396,11 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, String>
 }
 
 impl WindowsScan {
+    fn fail(&mut self, error: &ScanError) {
+        self.failure.get_or_insert(error.kind());
+        self.warn(error.message());
+    }
+
     fn warn(&mut self, message: &str) {
         if let Some(warning) = &mut self.warning {
             warning.push(' ');
@@ -358,9 +415,10 @@ impl WindowsScan {
         self.files.len() == names.len() && self.files.iter().all(|(name, _)| pending.remove(name))
     }
 
-    fn finish(self) -> Result<Self, String> {
+    fn finish(self) -> Result<Self, ScanError> {
         if self.files.is_empty() {
-            Err(self.warning.unwrap_or_else(|| "Windows returned no scanned files. Check the selected source and the feeder.".into()))
+            let message = self.warning.unwrap_or_else(|| "Windows returned no scanned files. Check the selected source and the feeder.".into());
+            Err(ScanError::new(self.failure.unwrap_or(ErrorKind::Other), message))
         } else {
             Ok(self)
         }
@@ -382,17 +440,57 @@ fn wait_for_stop(deadline: Instant, mut status: impl FnMut() -> windows::core::R
     }
 }
 
+/// Windows' reason for a failed scan, with the cases a user can act on said plainly. The codes are WIA's
+/// (Windows Image Acquisition error codes), which the WinRT scanner API passes through.
+fn describe(error: &windows::core::Error) -> ScanError {
+    use windows::Win32::Devices::ImageAcquisition::{
+        WIA_ERROR_BUSY, WIA_ERROR_COVER_OPEN, WIA_ERROR_DEVICE_LOCKED, WIA_ERROR_MULTI_FEED, WIA_ERROR_OFFLINE, WIA_ERROR_PAPER_EMPTY,
+        WIA_ERROR_PAPER_JAM, WIA_ERROR_WARMING_UP,
+    };
+    let (kind, text) = match error.code() {
+        WIA_ERROR_BUSY | WIA_ERROR_DEVICE_LOCKED => (ErrorKind::Busy, "The scanner is busy with another job. Let it finish before scanning again."),
+        WIA_ERROR_WARMING_UP => (ErrorKind::Busy, "The scanner is warming up. Try again in a moment."),
+        WIA_ERROR_PAPER_EMPTY => (ErrorKind::FeederEmpty, "The feeder is empty. Load the pages and scan again."),
+        WIA_ERROR_PAPER_JAM => (ErrorKind::PaperJam, "The paper jammed. Clear the jam and scan again."),
+        WIA_ERROR_MULTI_FEED => (ErrorKind::DoubleFeed, "Two sheets fed at once. Load the pages again and scan."),
+        WIA_ERROR_COVER_OPEN => (ErrorKind::CoverOpen, "A cover or door on the scanner is open. Close it and scan again."),
+        WIA_ERROR_OFFLINE => (ErrorKind::Offline, "The scanner is not connected or is turned off."),
+        _ => return ScanError::from(error.to_string()),
+    };
+    ScanError::new(kind, text)
+}
+
 impl WindowsJob {
-    pub fn acquire(self, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent)) -> Result<WindowsScan, String> {
+    pub fn acquire(self, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent)) -> Result<WindowsScan, ScanError> {
+        let lease = guard::lease(&self.scanner.key)?;
+        // Windows says the feeder is empty only once asked to scan it.
+        let result =
+            crate::capabilities::feeder_then_glass(self.settings.source, |source| self.scan(self.settings.with_source(source), &cancelled, &report));
+        lease.finished(result.as_ref().is_ok_and(|scan| scan.warning.is_none()));
+        result
+    }
+
+    fn scan(&self, settings: Settings, cancelled: &impl Fn() -> bool, report: &impl Fn(ScanEvent)) -> Result<WindowsScan, ScanError> {
         let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir().map_err(|e| e.to_string())?;
         let storage =
             StorageFolder::GetFolderFromPathAsync(&HSTRING::from(folder.path().as_os_str())).and_then(|op| op.join()).map_err(|e| e.to_string())?;
         if cancelled() {
-            return Err("Scan cancelled.".into());
+            return Err(ScanError::cancelled());
         }
         let root = folder.path().canonicalize().map_err(|e| e.to_string())?;
-        let mut scan = WindowsScan { files: Vec::new(), pdf: self.format == ImageScannerFormat::Pdf, dpi: self.dpi, warning: None };
-        let job = self.device.ScanFilesToFolderAsync(self.source, &storage).map_err(|e| e.to_string())?;
+        let (source, format, dpi) = self.scanner.configure(settings)?;
+        let deskew = Deskew::unavailable_for(source == ImageScannerScanSource::Feeder);
+        let mut scan = WindowsScan {
+            files: Vec::new(),
+            pdf: format == ImageScannerFormat::Pdf,
+            dpi,
+            deskew,
+            source: settings.source,
+            warning: None,
+            failure: None,
+        };
+        let job = self.scanner.device.ScanFilesToFolderAsync(source, &storage).map_err(|e| e.to_string())?;
+        let requested = Instant::now();
         // This callback counts completed files, not percent. Some drivers only produce one multipage file.
         let files = Arc::new(AtomicU32::new(0));
         let handler = file_counter(files.clone());
@@ -404,14 +502,27 @@ impl WindowsJob {
         let mut over_limit = false;
         let mut checked = Instant::now();
         let status = loop {
-            let status = job.Status().map_err(|e| e.to_string())?;
+            let status = match progress(job.Status(), requested.elapsed()) {
+                Ok(status) => status,
+                Err(e) => {
+                    // Stop the device before giving the job up, so it does not go on scanning for nobody.
+                    let _ = job.Cancel();
+                    let _ = wait_for_stop(Instant::now() + Duration::from_secs(3), || job.Status());
+                    let reason = describe(&e);
+                    return Err(ScanError::new(reason.kind(), format!("Windows could not start or follow the scan: {reason}")));
+                }
+            };
             if status != AsyncStatus::Started {
                 break status;
             }
             if cancelled() || over_limit {
                 let completed = files.load(Ordering::Acquire);
                 let saved = completed_paths(&root, completed).and_then(|paths| read_files(paths.into_iter().map(Ok), &root, &mut scan));
-                scan.warn(if over_limit { "The scan reached the file or data limit." } else { "Scan cancelled." });
+                scan.fail(&if over_limit {
+                    ScanError::new(ErrorKind::Limit, "The scan reached the file or data limit.")
+                } else {
+                    ScanError::cancelled()
+                });
                 if let Err(e) = saved {
                     scan.warn(&e);
                 } else if !over_limit && completed > 0 {
@@ -474,12 +585,15 @@ impl WindowsJob {
                     {
                         // The complete driver list contains only files already delivered before Cancel.
                         scan.warning = None;
+                        scan.failure = None;
                     }
                 }
             }
             Err(error) if scan.warning.is_none() => {
                 let recovery =
                     completed_paths(&root, files.load(Ordering::Acquire)).and_then(|paths| read_files(paths.into_iter().map(Ok), &root, &mut scan));
+                let error = describe(&error);
+                scan.failure = Some(error.kind());
                 scan.warning = Some(match recovery {
                     Ok(()) => error.to_string(),
                     Err(detail) => format!("{error}. {detail}"),
@@ -501,6 +615,14 @@ mod tests {
         assert_eq!(wait_for_stop(deadline, || Ok(AsyncStatus::Completed)), Some(AsyncStatus::Completed));
     }
     #[test]
+    fn an_operation_windows_has_not_started_yet_is_pending_until_it_takes_too_long() {
+        let not_started = || Err(windows::core::Error::from(windows::core::HRESULT(0x8000_0019u32 as i32)));
+        assert_eq!(progress(not_started(), Duration::ZERO), Ok(AsyncStatus::Started));
+        assert!(progress(not_started(), START_WAIT).is_err());
+        let busy = windows::core::Error::from(windows::core::HRESULT(0x8021_0006u32 as i32));
+        assert!(progress(Err(busy), Duration::ZERO).is_err());
+    }
+    #[test]
     fn resolution_choices_follow_what_the_driver_delivers_on_both_axes() {
         let offered = confirmed_resolutions([200, 300, 400, 500].into_iter(), |dpi| {
             let (x, y) = match dpi {
@@ -514,6 +636,19 @@ mod tests {
         assert_eq!(offered, [150, 300, 450]);
     }
     #[test]
+    fn a_paper_larger_than_the_scan_area_is_refused_not_cut_off() {
+        let letter_area = Size { Width: 8.5, Height: 11.0 };
+        let legal = crate::Paper::Legal.dimensions(extent(letter_area));
+        assert_eq!(scan_region(legal, letter_area), None, "the bottom three inches would be lost");
+        let letter = crate::Paper::Letter.dimensions(extent(letter_area));
+        assert_eq!(scan_region(letter, letter_area), Some((8.5, 11.0)));
+        // The full area survives the rounding to three-hundredths of an inch.
+        let odd = Size { Width: 8.501, Height: 11.699 };
+        let full = scan_region(crate::Paper::Full.dimensions(extent(odd)), odd).expect("the full area fits");
+        assert!(full.0 <= odd.Width && full.1 <= odd.Height);
+    }
+
+    #[test]
     fn monochrome_uses_a_lossless_format_when_jpeg_is_also_available() {
         let supported = |f| f == ImageScannerFormat::Jpeg || f == ImageScannerFormat::Tiff;
         assert_eq!(format_for(Colour::Mono, supported), Some(ImageScannerFormat::Tiff));
@@ -524,7 +659,15 @@ mod tests {
     fn final_list_reuses_saved_bytes_and_a_partial_list_preserves_the_snapshot() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let mut scan = WindowsScan { files: vec![("front.png".into(), vec![1])], pdf: false, dpi: 300.0, warning: None };
+        let mut scan = WindowsScan {
+            files: vec![("front.png".into(), vec![1])],
+            pdf: false,
+            dpi: 300.0,
+            deskew: Deskew::NotAsked,
+            source: Source::Glass,
+            warning: None,
+            failure: None,
+        };
         assert!(read_files([Err("final list unavailable".into())], &root, &mut scan).is_err());
         assert_eq!(scan.files, [("front.png".to_owned(), vec![1])]);
         fs::write(root.join("back.png"), [2]).unwrap();

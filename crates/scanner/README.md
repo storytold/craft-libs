@@ -21,11 +21,24 @@ through the system's `scanimage`. Not available on wasm32.
   already be feeding paper. A feeder that jams after delivering documents keeps the complete transfers
   and explains how the job ended in `warning`.
 - `with_pdf_inspector` lets the caller check each delivered PDF before it counts as complete.
-- On Windows, mDNS shares UDP port 5353 with the Windows DNS Client through a PowerShell helper
-  (`src/discovery/windows_socket.ps1`).
+- A feeder pulls sheets slightly crooked. A TWAIN feeder scan asks the driver to straighten its pages
+  (`ICAP_AUTOMATICDESKEW`, counted only when the driver's setting reads back as on), and a SANE feeder scan
+  turns on the driver's own on/off deskew option when it lists one. Every result's `deskew` says whether the
+  pages were asked for straight. eSCL's scan request and `Windows.Devices.Scanners` have no such setting: their
+  feeder scans report `Deskew::Unavailable`, which an app should pass on to the user. This crate does not
+  straighten pages itself. `Settings::with_straightening(false)` turns the driver's straightening off, so the
+  pages arrive as fed.
+- `Source::Auto`, offered when a scanner has a glass and a feeder, scans the feeder when it holds paper and
+  the glass otherwise, with the settings both accept. eSCL asks the scanner's status first; Windows, TWAIN and
+  SANE try the feeder and turn to the glass only when it reports no paper before any page arrives. A jam or
+  other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
+  same with a two-sided feeder scan.
+- On Windows, mDNS shares UDP port 5353 with the Windows DNS Client through WinRT datagram sockets marked
+  multicast-only, one per network adapter.
 
 Choosing a device, confirming a scan, building a PDF from the pages and every user-visible decision
-stay in each app. Errors are English text.
+stay in each app. Every route fails with a `ScanError`: its `message()` is English text and its `kind()` says
+what the caller can do about it, such as `FeederEmpty`, `PaperJam`, `CoverOpen`, `Busy` or `Resting`.
 
 ## Attribution
 

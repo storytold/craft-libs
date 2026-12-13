@@ -6,13 +6,18 @@
 mod capabilities;
 mod client;
 pub mod discovery;
+mod error;
+mod guard;
 #[cfg(target_os = "linux")]
 pub mod linux_scan;
 #[cfg(windows)]
+pub mod twain;
+#[cfg(windows)]
 pub mod windows_scan;
 
-pub use capabilities::{Capabilities, Colour, Paper, Settings, Source};
+pub use capabilities::{Capabilities, Colour, Deskew, Paper, Settings, Source};
 pub use client::{Acquisition, InspectPdf, ScanEvent, Scanner, ScannerOptions};
+pub use error::{ErrorKind, ScanError};
 
 #[cfg(test)]
 mod tests;

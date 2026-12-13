@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use roxmltree::Node;
 
+use crate::{ErrorKind, ScanError};
+
 const SCAN: &str = "http://schemas.hp.com/imaging/escl/2011/05/03";
 const PWG: &str = "http://www.pwg.org/schemas/2010/12/sm";
 
@@ -14,6 +16,44 @@ pub enum Source {
     Glass,
     Feeder,
     Duplex,
+    /// The feeder when it holds paper, else the glass. Offered when a scanner has both; each route checks the
+    /// feeder as the scan starts.
+    Auto,
+    /// Both sides of the feeder's pages when it holds paper, else the glass. Offered when a scanner can scan both
+    /// sides from its feeder and has a glass; checked as [`Source::Auto`] is.
+    AutoDuplex,
+}
+
+impl Source {
+    /// For an automatic source, the feeder source it scans when the feeder holds paper; `None` for any other.
+    pub(crate) fn feeder_part(self) -> Option<Source> {
+        match self {
+            Self::Auto => Some(Self::Feeder),
+            Self::AutoDuplex => Some(Self::Duplex),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a scan's pages were straightened. A feeder pulls sheets slightly crooked, so a feeder scan asks the scanner
+/// or its driver to correct that where the route has a way to ask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Deskew {
+    /// Not a feeder scan, so nothing was asked.
+    #[default]
+    NotAsked,
+    /// The scanner or its driver accepted the request to straighten the pages.
+    Accepted,
+    /// A feeder scan that could not ask: this route, scanner or driver offers no deskew. The pages are as fed.
+    Unavailable,
+}
+
+impl Deskew {
+    /// For a route with no way to ask: unavailable on a feeder scan, not asked otherwise.
+    pub(crate) fn unavailable_for(feeder: bool) -> Self {
+        if feeder { Self::Unavailable } else { Self::NotAsked }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +87,17 @@ pub enum Paper {
     Full,
 }
 
+/// Scan an automatic source ([`Source::Auto`], [`Source::AutoDuplex`]) from the feeder, one or both sides, then from
+/// the glass if the feeder proves empty before any page arrived. Any other source scans as asked, and any other
+/// failure, such as a jam, is the scan's error.
+pub(crate) fn feeder_then_glass<T>(source: Source, mut scan: impl FnMut(Source) -> Result<T, ScanError>) -> Result<T, ScanError> {
+    let Some(feeder) = source.feeder_part() else { return scan(source) };
+    match scan(feeder) {
+        Err(error) if error.kind() == ErrorKind::FeederEmpty => scan(Source::Glass),
+        other => other,
+    }
+}
+
 impl Paper {
     pub(crate) fn dimensions(self, maximum: (u32, u32)) -> (u32, u32) {
         match self {
@@ -64,12 +115,36 @@ pub(crate) struct Profile {
     pub(crate) min: (u32, u32),
     pub(crate) max: (u32, u32),
     pub(crate) colours: Vec<Colour>,
+    /// The resolutions to offer: every value of a short range, samples of a long one.
     pub(crate) resolutions: Arc<[u32]>,
+    /// Every advertised range in full, so a value between the samples (500 dpi in 100–1200) is still accepted.
+    pub(crate) ranges: Arc<[DpiRange]>,
+    /// The eSCL protocol version of the service that advertised this profile; `None` for a native driver's.
+    /// A merged set (`Capabilities::include`) keeps each profile's own, so a ticket never mixes transports.
+    pub(crate) escl: Option<Arc<str>>,
+}
+
+/// The square resolutions `first, first + stride, …, last` that both axes of an eSCL range allow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DpiRange {
+    first: u32,
+    last: u32,
+    stride: u64,
+}
+
+impl DpiRange {
+    fn contains(self, dpi: u32) -> bool {
+        (self.first..=self.last).contains(&dpi) && u64::from(dpi - self.first) % self.stride == 0
+    }
 }
 
 impl Profile {
+    fn accepts_dpi(&self, dpi: u32) -> bool {
+        self.resolutions.contains(&dpi) || self.ranges.iter().any(|r| r.contains(dpi))
+    }
+
     pub(crate) fn region(&self, settings: Settings) -> Option<(u32, u32)> {
-        if self.mode != settings.source || !self.colours.contains(&settings.colour) || !self.resolutions.contains(&settings.dpi) {
+        if self.mode != settings.source || !self.colours.contains(&settings.colour) || !self.accepts_dpi(settings.dpi) {
             return None;
         }
         let (w, h) = settings.paper.dimensions(self.max);
@@ -81,7 +156,6 @@ impl Profile {
 #[non_exhaustive]
 pub struct Capabilities {
     pub model: String,
-    pub(crate) version: String,
     pub(crate) profiles: Vec<Profile>,
 }
 
@@ -92,11 +166,24 @@ pub struct Settings {
     pub dpi: u32,
     pub colour: Colour,
     pub paper: Paper,
+    /// Ask a TWAIN or SANE driver to straighten a feeder's pages (on unless [`Settings::with_straightening`] turns it
+    /// off). Off, the driver's straightening is turned off and the pages arrive as fed.
+    pub straighten: bool,
 }
 
 impl Settings {
     pub fn new(source: Source, dpi: u32, colour: Colour, paper: Paper) -> Self {
-        Self { source, dpi, colour, paper }
+        Self { source, dpi, colour, paper, straighten: true }
+    }
+
+    /// These settings, asking the driver to straighten a feeder's pages or not.
+    pub fn with_straightening(self, straighten: bool) -> Self {
+        Self { straighten, ..self }
+    }
+
+    /// These settings from another source, for a route resolving [`Source::Auto`].
+    pub(crate) fn with_source(self, source: Source) -> Self {
+        Self { source, ..self }
     }
 }
 
@@ -143,7 +230,7 @@ fn gcd_coefficient(a: i128, b: i128) -> (i128, i128) {
     (r, x)
 }
 
-fn square_resolutions(range: Node<'_, '_>, values: &mut Vec<u32>) {
+fn square_resolutions(range: Node<'_, '_>, values: &mut Vec<u32>, ranges: &mut Vec<DpiRange>) {
     let (Some(x), Some(y)) = (Axis::read(range, "XResolutionRange"), Axis::read(range, "YResolutionRange")) else { return };
     let (gcd, inverse) = gcd_coefficient(x.step, y.step);
     let offset = y.min - x.min;
@@ -167,6 +254,7 @@ fn square_resolutions(range: Node<'_, '_>, values: &mut Vec<u32>) {
             dpi += stride;
         }
     } else {
+        ranges.push(DpiRange { first: first as u32, last: last as u32, stride: stride as u64 });
         values.extend([first as u32, last as u32]);
         for dpi in [75, 100, 150, 200, 240, 300, 400, 600, 1200, 2400, 4800] {
             if (first..=last).contains(&dpi) && (dpi - first) % stride == 0 {
@@ -176,7 +264,7 @@ fn square_resolutions(range: Node<'_, '_>, values: &mut Vec<u32>) {
     }
 }
 
-fn profile_dpi(profile: Node<'_, '_>, colour: Colour) -> Vec<u32> {
+fn profile_dpi(profile: Node<'_, '_>, colour: Colour) -> (Vec<u32>, Vec<DpiRange>) {
     let applies = |n: &Node<'_, '_>| {
         let Some(group) = n.ancestors().find(|g| scan_node(*g, "SupportedResolutions")) else { return true };
         let mut modes = group.children().filter(|m| scan_node(*m, "ColorMode")).peekable();
@@ -190,12 +278,13 @@ fn profile_dpi(profile: Node<'_, '_>, colour: Colour) -> Vec<u32> {
             (x > 0 && number(n, "YResolution") == Some(x)).then_some(x)
         })
         .collect();
+    let mut ranges = Vec::new();
     for range in profile.descendants().filter(|n| scan_node(*n, "ResolutionRange") && applies(n)) {
-        square_resolutions(range, &mut values);
+        square_resolutions(range, &mut values, &mut ranges);
     }
     values.sort_unstable();
     values.dedup();
-    values
+    (values, ranges)
 }
 
 impl Capabilities {
@@ -208,20 +297,20 @@ impl Capabilities {
         self.profiles.extend_from_slice(&other.profiles);
     }
 
-    pub(crate) fn parse(xml: &str) -> Result<Self, String> {
+    pub(crate) fn parse(xml: &str) -> Result<Self, ScanError> {
         let doc = roxmltree::Document::parse(xml).map_err(|e| format!("Invalid scanner capabilities: {e}"))?;
         let root = doc.root_element();
         if !scan_node(root, "ScannerCapabilities") {
             return Err("The device did not return eSCL scanner capabilities.".into());
         }
-        let version = text(root, "Version")
+        let version: Arc<str> = text(root, "Version")
             .filter(|v| {
                 v.len() <= 8
                     && v.split_once('.')
                         .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit()))
             })
             .ok_or("The scanner did not report a protocol version.")?
-            .to_owned();
+            .into();
         let named: std::collections::BTreeMap<_, _> = root
             .descendants()
             .filter(|n| scan_node(*n, "SettingProfile"))
@@ -259,25 +348,42 @@ impl Capabilities {
                             .into_iter()
                             .filter(|c| profile.descendants().any(|n| scan_node(n, "ColorMode") && n.text().map(str::trim) == Some(c.wire())))
                             .filter_map(|colour| {
-                                let dpi = profile_dpi(profile, colour);
-                                (!dpi.is_empty()).then(|| (colour, Arc::<[u32]>::from(dpi)))
+                                let (dpi, ranges) = profile_dpi(profile, colour);
+                                (!dpi.is_empty()).then(|| (colour, Arc::<[u32]>::from(dpi), Arc::<[DpiRange]>::from(ranges)))
                             })
                             .collect()
                     });
-                    for (colour, dpi) in settings.iter() {
-                        profiles.push(Profile { mode, min, max: (width, height), colours: vec![*colour], resolutions: dpi.clone() });
+                    for (colour, dpi, ranges) in settings.iter() {
+                        profiles.push(Profile {
+                            mode,
+                            min,
+                            max: (width, height),
+                            colours: vec![*colour],
+                            resolutions: dpi.clone(),
+                            ranges: ranges.clone(),
+                            escl: Some(version.clone()),
+                        });
                     }
                 }
             }
         }
         if profiles.is_empty() {
-            return Err("This scanner has no supported PDF scan profile with a reported resolution and scan area.".into());
+            return Err(ScanError::new(
+                ErrorKind::Unsupported,
+                "This scanner has no supported PDF scan profile with a reported resolution and scan area.",
+            ));
         }
-        Ok(Self { model: text(root, "MakeAndModel").unwrap_or("Network scanner").to_owned(), version, profiles })
+        Ok(Self { model: text(root, "MakeAndModel").unwrap_or("Network scanner").to_owned(), profiles })
+    }
+
+    /// Whether an automatic source is offered: the scanner has a glass and the automatic source's feeder source
+    /// ([`Source::Feeder`] for [`Source::Auto`], [`Source::Duplex`] for [`Source::AutoDuplex`]).
+    fn automatic(&self, source: Source) -> bool {
+        source.feeder_part().is_some_and(|feeder| [Source::Glass, feeder].iter().all(|s| self.profiles.iter().any(|p| p.mode == *s)))
     }
 
     pub fn sources(&self) -> Vec<Source> {
-        [
+        let mut sources: Vec<Source> = [
             Source::Glass,
             Source::Feeder,
             Source::Duplex,
@@ -286,10 +392,21 @@ impl Capabilities {
         ]
         .into_iter()
         .filter(|s| self.profiles.iter().any(|p| p.mode == *s))
-        .collect()
+        .collect();
+        sources.extend([Source::Auto, Source::AutoDuplex].into_iter().filter(|s| self.automatic(*s)));
+        sources
     }
 
+    /// An automatic source offers what both the glass and its feeder source offer, since either may scan.
     pub fn colours(&self, source: Source) -> Vec<Colour> {
+        if let Some(part) = source.feeder_part() {
+            let feeder = self.colours(part);
+            return if self.automatic(source) {
+                self.colours(Source::Glass).into_iter().filter(|c| feeder.contains(c)).collect()
+            } else {
+                Vec::new()
+            };
+        }
         [
             Colour::Colour,
             Colour::Gray,
@@ -303,39 +420,65 @@ impl Capabilities {
     }
 
     pub fn resolutions(&self, source: Source, colour: Colour) -> Vec<u32> {
-        let mut values: Vec<_> =
-            self.profiles.iter().filter(|p| p.mode == source && p.colours.contains(&colour)).flat_map(|p| p.resolutions.iter().copied()).collect();
+        if let Some(part) = source.feeder_part() {
+            let feeder = self.resolutions(part, colour);
+            return if self.automatic(source) {
+                self.resolutions(Source::Glass, colour).into_iter().filter(|dpi| feeder.contains(dpi)).collect()
+            } else {
+                Vec::new()
+            };
+        }
+        // Profiles that share one advertised setting share its list: copy each list once.
+        let mut lists = HashSet::new();
+        let mut values: Vec<_> = self
+            .profiles
+            .iter()
+            .filter(|p| p.mode == source && p.colours.contains(&colour) && lists.insert(Arc::as_ptr(&p.resolutions).cast::<u32>()))
+            .flat_map(|p| p.resolutions.iter().copied())
+            .collect();
         values.sort_unstable();
         values.dedup();
         values
     }
 
     fn region(&self, s: Settings) -> Option<(u32, u32)> {
+        if let Some(part) = s.source.feeder_part() {
+            self.region(s.with_source(Source::Glass))?;
+            return self.region(s.with_source(part));
+        }
         self.profiles.iter().find_map(|p| p.region(s))
     }
 
     pub fn papers(&self, source: Source, colour: Colour, dpi: u32) -> Vec<Paper> {
         [Paper::Letter, Paper::A4, Paper::Legal, Paper::Full]
             .into_iter()
-            .filter(|paper| self.region(Settings { source, colour, dpi, paper: *paper }).is_some())
+            .filter(|paper| self.region(Settings { source, colour, dpi, paper: *paper, straighten: true }).is_some())
             .collect()
     }
 
-    pub(crate) fn ticket(&self, s: Settings) -> Result<String, String> {
+    pub(crate) fn ticket(&self, s: Settings) -> Result<String, ScanError> {
         #[cfg(target_os = "linux")]
         if s.source == Source::DeviceDefault || s.colour == Colour::DeviceDefault {
-            return Err("The eSCL scan ticket needs an advertised source and colour mode.".into());
+            return Err(ScanError::new(ErrorKind::Unsupported, "The eSCL scan ticket needs an advertised source and colour mode."));
         }
-        let (w, h) = self.region(s).ok_or("The scanner does not support that combination of settings.")?;
+        // Only an eSCL profile can back an eSCL ticket, with the version of the service that advertised it.
+        let (version, (w, h)) = self
+            .profiles
+            .iter()
+            .find_map(|p| Some((p.escl.as_deref()?, p.region(s)?)))
+            .ok_or_else(|| ScanError::new(ErrorKind::Unsupported, "The scanner does not support that combination of settings."))?;
         let input = if s.source == Source::Glass { "Platen" } else { "Feeder" };
         let duplex = match s.source {
             #[cfg(target_os = "linux")]
-            Source::DeviceDefault => return Err("The eSCL scan ticket needs an advertised source.".into()),
+            Source::DeviceDefault => return Err(ScanError::new(ErrorKind::Unsupported, "The eSCL scan ticket needs an advertised source.")),
             Source::Glass => "",
             Source::Feeder => "<scan:Duplex>false</scan:Duplex>",
             Source::Duplex => "<scan:Duplex>true</scan:Duplex>",
+            Source::Auto | Source::AutoDuplex => {
+                return Err(ScanError::new(ErrorKind::Unsupported, "Choose the glass or the feeder before writing an eSCL ticket."));
+            }
         };
-        let (version, dpi, colour) = (&self.version, s.dpi, s.colour.wire());
+        let (dpi, colour) = (s.dpi, s.colour.wire());
         Ok(format!(
             r#"<scan:ScanSettings xmlns:scan="{SCAN}" xmlns:escl="{SCAN}" xmlns:pwg="{PWG}"><pwg:Version>{version}</pwg:Version><pwg:ScanRegions><pwg:ScanRegion><pwg:Height>{h}</pwg:Height><pwg:ContentRegionUnits>escl:ThreeHundredthsOfInches</pwg:ContentRegionUnits><pwg:Width>{w}</pwg:Width><pwg:XOffset>0</pwg:XOffset><pwg:YOffset>0</pwg:YOffset></pwg:ScanRegion></pwg:ScanRegions><pwg:DocumentFormat>application/pdf</pwg:DocumentFormat><scan:DocumentFormatExt>application/pdf</scan:DocumentFormatExt><scan:ColorMode>{colour}</scan:ColorMode><scan:XResolution>{dpi}</scan:XResolution><scan:YResolution>{dpi}</scan:YResolution><pwg:InputSource>{input}</pwg:InputSource>{duplex}</scan:ScanSettings>"#
         ))

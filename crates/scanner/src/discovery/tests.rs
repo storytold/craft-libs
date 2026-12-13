@@ -152,6 +152,24 @@ fn registered_scanners_merge_only_with_device_identity() {
     assert!(ambiguous.iter().all(|d| d.windows_id.is_none() || d.addresses.is_empty()));
 }
 
+#[test]
+fn two_installed_ids_with_one_uuid_never_claim_the_advertised_row() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Office MFP", "office.local", 80, &["UUID=12345678-aaaa-bbbb-cccc-111111111111"]);
+    let installed = [
+        ("WSD#urn:uuid:12345678-AAAA-BBBB-CCCC-111111111111".to_owned(), "Office MFP (network)".to_owned()),
+        ("ROOT\\uuid:12345678-aaaa-bbbb-cccc-111111111111\\0001".to_owned(), "Office MFP (driver)".to_owned()),
+    ];
+    let rows = with_installed(c.devices(), &[], &installed);
+    let advertised = rows.iter().find(|d| !d.addresses.is_empty()).expect("the advertised row stays");
+    assert_eq!(advertised.id, "uuid:12345678-aaaa-bbbb-cccc-111111111111");
+    assert_eq!(advertised.windows_id, None, "neither driver may take over the advertised row");
+    for (id, _) in &installed {
+        let row = rows.iter().find(|d| d.windows_id.as_ref() == Some(id)).expect("each driver keeps a row");
+        assert!(row.addresses.is_empty() && row.can_scan());
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn sane_root_service_matches_only_the_default_endpoint_on_that_device() {
@@ -248,6 +266,58 @@ fn a_pending_scanner_txt_cannot_be_selected_through_a_guessed_print_path() {
     assert!(!c.devices()[0].can_scan());
     c.settled = true;
     assert_eq!(c.devices()[0].addresses, ["http://desk.local:8080/eSCL"]);
+}
+
+#[test]
+fn a_host_known_only_by_a_link_local_ipv6_address_is_asked_for_ipv4() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Desk", "desk.local", 80, &[]);
+    let link_local: std::net::Ipv6Addr = "fe80::1".parse().unwrap();
+    feed(&mut c, answer("desk.local", AAAA, &link_local.octets()));
+    assert!(c.missing().contains(&("desk.local".into(), A)), "{:?}", c.missing());
+    feed(&mut c, answer("desk.local", A, &[192, 168, 1, 9]));
+    assert!(!c.missing().iter().any(|(name, _)| name == "desk.local"));
+}
+
+#[test]
+fn instance_names_fold_only_ascii_case_as_mdns_compares_them() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Büro", "desk.local", 80, &[]);
+    add_service(&mut c, SERVICES[0], "BÜRO", "desk.local", 81, &[]);
+    add_service(&mut c, SERVICES[0], "Office", "front.local", 80, &[]);
+    add_service(&mut c, SERVICES[1], "OFFICE", "front.local", 443, &[]);
+    let names: Vec<_> = c.devices().into_iter().map(|d| d.name).collect();
+    assert!(names.contains(&"Büro".to_owned()) && names.contains(&"BÜRO".to_owned()), "{names:?}");
+    assert_eq!(names.iter().filter(|n| n.eq_ignore_ascii_case("office")).count(), 1, "{names:?}");
+}
+
+#[test]
+fn an_address_that_lapses_between_rounds_is_asked_for_again() {
+    let ty = SERVICES[0];
+    let full = format!("Office.{ty}");
+    let mut srv = vec![0, 0, 0, 0, 0, 80];
+    srv.extend(wire_name("unit.local"));
+    let mut address = answer("unit.local", A, &[192, 168, 1, 3]);
+    let ttl = address.len() - 4 - 2 - 4;
+    address[ttl..ttl + 4].copy_from_slice(&1u32.to_be_bytes());
+    let mut rounds = Vec::new();
+    browse_with(
+        &|| false,
+        |_| {},
+        |questions, receive| {
+            rounds.push(questions.contains(&dns::question("unit.local", A).unwrap()));
+            if rounds.len() == 1 {
+                for message in [answer(ty, PTR, &wire_name(&full)), answer(&full, TXT, b"\x07rs=eSCL"), answer(&full, SRV, &srv), address.clone()] {
+                    receive(1, &message);
+                }
+                // The address's one-second lifetime ends before the next round is planned.
+                std::thread::sleep(Duration::from_millis(1100));
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(rounds.len() >= 2 && rounds[1], "the lapsed address was not asked for again: {rounds:?}");
 }
 
 #[test]

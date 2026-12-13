@@ -5,17 +5,19 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::{ErrorKind, ScanError};
+
 pub(super) fn command() -> Command {
     let mut c = Command::new("scanimage");
     c.env("LC_ALL", "C").stdin(Stdio::null());
     c
 }
 
-pub(super) fn launch_error(err: io::Error) -> String {
+pub(super) fn launch_error(err: io::Error) -> ScanError {
     if err.kind() == io::ErrorKind::NotFound {
-        "Install scanimage (sane-utils or sane-backends) to use Linux scanner drivers.".into()
+        ScanError::new(ErrorKind::NotInstalled, "Install scanimage (sane-utils or sane-backends) to use Linux scanner drivers.")
     } else {
-        format!("Could not start scanimage: {err}")
+        format!("Could not start scanimage: {err}").into()
     }
 }
 
@@ -33,11 +35,15 @@ pub(super) fn chunk(pipe: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<u
 pub(super) const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Discovery and option inspection never feed paper. Drain both pipes while waiting for the driver.
-pub(super) fn query(args: &[String], cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+pub(super) fn query(args: &[String], cancelled: &dyn Fn() -> bool) -> Result<String, ScanError> {
     query_command(command().args(args), cancelled, QUERY_TIMEOUT)
 }
 
-fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Duration) -> Result<String, String> {
+fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Duration) -> Result<String, ScanError> {
+    // Cancellation wins over a launch failure, such as scanimage not being installed.
+    if cancelled() {
+        return Err(ScanError::new(ErrorKind::Cancelled, "Scanner discovery cancelled."));
+    }
     let mut child = cmd.process_group(0).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(launch_error)?;
     let group = Pid::from_child(&child);
     let result = (|| {
@@ -50,17 +56,17 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
         let mut buf = [0u8; 4096];
         loop {
             if cancelled() {
-                return Err("Scanner discovery cancelled.".into());
+                return Err(ScanError::new(ErrorKind::Cancelled, "Scanner discovery cancelled."));
             }
             if Instant::now() >= deadline {
-                return Err("The Linux scanner driver timed out.".into());
+                return Err(ScanError::new(ErrorKind::Offline, "The Linux scanner driver timed out."));
             }
             let mut advanced = false;
             if !out_done && let Some(n) = chunk(&mut stdout, &mut buf).map_err(|e| e.to_string())? {
                 out_done = n == 0;
                 advanced = n > 0;
                 if data.len() + n > 512 * 1024 {
-                    return Err("SANE returned too much device information.".into());
+                    return Err(ScanError::new(ErrorKind::Limit, "SANE returned too much device information."));
                 }
                 data.extend_from_slice(&buf[..n]);
             }
@@ -81,7 +87,8 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
                 return Err(format!(
                     "SANE: {}",
                     reason.lines().rev().map(str::trim).find(|s| !s.is_empty()).unwrap_or("The driver could not inspect the device.")
-                ));
+                )
+                .into());
             }
             if !advanced {
                 std::thread::sleep(Duration::from_millis(10));
@@ -98,7 +105,7 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn run(script: &str, stop: bool, timeout: Duration) -> Result<String, String> {
+    fn run(script: &str, stop: bool, timeout: Duration) -> Result<String, ScanError> {
         query_command(Command::new("/bin/sh").args(["-c", script]), &|| stop, timeout)
     }
     #[test]
@@ -106,13 +113,19 @@ mod tests {
         let timeout = Duration::from_secs(4);
         assert_eq!(run("head -c 600000 /dev/zero >&2; printf devices", false, timeout).unwrap(), "devices");
         let reason = run("head -c 600000 /dev/zero >&2; printf '\\nfinal driver error\\n\\n' >&2; exit 1", false, timeout).unwrap_err();
-        assert_eq!(reason, "SANE: final driver error");
-        assert!(run("head -c 600000 /dev/zero", false, timeout).unwrap_err().contains("too much"));
+        assert_eq!(reason.message(), "SANE: final driver error");
+        assert_eq!(run("head -c 600000 /dev/zero", false, timeout).unwrap_err().kind(), ErrorKind::Limit);
     }
     #[test]
+    fn cancellation_wins_over_a_missing_scanimage() {
+        let result = query_command(&mut Command::new("craft-scanner-test-no-such-program"), &|| true, Duration::from_secs(1));
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::Cancelled);
+    }
+
+    #[test]
     fn cancellation_and_timeout_reap_the_child_and_its_pipes() {
-        assert!(run("exec sleep 10", true, Duration::from_secs(2)).unwrap_err().contains("cancelled"));
-        assert!(run("sleep 10 & exit 0", false, Duration::from_millis(100)).unwrap_err().contains("timed out"));
-        assert!(run("exec sleep 10", false, Duration::from_millis(50)).unwrap_err().contains("timed out"));
+        assert_eq!(run("exec sleep 10", true, Duration::from_secs(2)).unwrap_err().kind(), ErrorKind::Cancelled);
+        assert!(run("sleep 10 & exit 0", false, Duration::from_millis(100)).unwrap_err().message().contains("timed out"));
+        assert!(run("exec sleep 10", false, Duration::from_millis(50)).unwrap_err().message().contains("timed out"));
     }
 }

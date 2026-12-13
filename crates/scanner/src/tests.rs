@@ -42,7 +42,7 @@ fn serve_terminal_status(listener: &TcpListener, stopped: &std::sync::mpsc::Rece
                 let mut line = String::new();
                 let mut reader = BufReader::new(&s);
                 reader.read_line(&mut line).unwrap();
-                assert!(line.starts_with("GET /eSCL/ScannerStatus "));
+                assert!(line.starts_with("GET /eSCL/ScannerStatus "), "unexpected request after the scripted replies: {line}");
                 loop {
                     line.clear();
                     if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
@@ -67,6 +67,10 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
         let mut last_pdf = None::<Instant>;
         let mut replies = replies.into_iter().peekable();
         let mut waiting_for_poll: Option<(std::net::TcpStream, Vec<u8>)> = None;
+        // The scanner's state as the latest scripted status gave it, until the next scripted reply of another kind.
+        // The client's background status poll and its transfer loop both ask for the status, in an order that
+        // depends on timing; whichever takes the scripted reply, the other then reads the same state.
+        let mut status_now: Option<Vec<u8>> = None;
         while let Some(Reply(method, path, ..)) = replies.peek() {
             let deadline = Instant::now() + Duration::from_secs(8);
             let stream = loop {
@@ -100,7 +104,8 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
             let actual = request_line.split_whitespace().take(2).collect::<Vec<_>>();
             if actual == ["GET", "/eSCL/ScannerStatus"] && (*path != "/eSCL/ScannerStatus" || waiting_for_poll.is_some()) {
                 let mut stream = request.into_inner();
-                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n<ScannerStatus/>").unwrap();
+                let state = status_now.as_deref().unwrap_or(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n<ScannerStatus/>");
+                stream.write_all(state).unwrap();
                 if let Some((mut pending, response)) = waiting_for_poll.take() {
                     pending.write_all(&response).unwrap();
                 }
@@ -140,6 +145,10 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
             let headers = if headers == "after feeder pause" {
                 assert!(last_pdf.expect("previous document").elapsed() >= Duration::from_secs(1));
                 ""
+            } else if headers == "slow" {
+                // Longer than the client's status poll interval, so its poll is waiting when this reply arrives.
+                std::thread::sleep(Duration::from_secs(1));
+                ""
             } else {
                 headers
             };
@@ -157,6 +166,7 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
             let mut response = format!("HTTP/1.1 {status} Reply\r\n{headers}{length}Connection: close\r\n\r\n").into_bytes();
             let terminal = path == "/eSCL/ScannerStatus" && replies.peek().is_none() && body.windows(9).any(|s| s == b"Completed");
             response.extend(body);
+            status_now = (path == "/eSCL/ScannerStatus" && !hold_for_poll).then(|| response.clone());
             if hold_for_poll {
                 waiting_for_poll = Some((stream, response));
             } else {
@@ -177,6 +187,9 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
                 other => panic!("client must close the pending read: {other:?}"),
             }
         }
+        // Keep listening until the test ends: status polls get an idle status, and any other request
+        // (a second job, a retried release) fails the test instead of going unseen.
+        serve_terminal_status(&listener, &stopped, b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n<ScannerStatus/>");
     });
     (scanner, Server { stop, thread: server })
 }
@@ -187,7 +200,31 @@ fn create() -> Reply {
     Reply("POST", "/eSCL/ScanJobs", 201, "Location: /eSCL/ScanJobs/one\r\n", Vec::new())
 }
 fn duplex() -> Settings {
-    Settings { source: Source::Duplex, colour: Colour::Gray, paper: Paper::Letter, dpi: 300 }
+    Settings::new(Source::Duplex, 300, Colour::Gray, Paper::Letter)
+}
+
+#[test]
+fn merged_capabilities_build_escl_tickets_only_from_escl_profiles() {
+    let escl = Capabilities::parse(&caps()).unwrap();
+    let mut merged = Capabilities {
+        model: "Office scanner".into(),
+        profiles: vec![crate::capabilities::Profile {
+            mode: Source::Duplex,
+            min: (1, 1),
+            max: (2550, 4200),
+            colours: vec![Colour::Gray],
+            resolutions: [600].into(),
+            ranges: std::sync::Arc::default(),
+            escl: None,
+        }],
+    };
+    merged.include(&escl);
+    let native_only = Settings::new(Source::Duplex, 600, Colour::Gray, Paper::Letter);
+    assert!(merged.supports(native_only), "the union still offers the driver's setting");
+    assert!(merged.ticket(native_only).is_err(), "a driver-only setting reached an eSCL ticket");
+    let ticket = merged.ticket(duplex()).unwrap();
+    assert!(ticket.contains("<pwg:Version>2.62</pwg:Version>"), "{ticket}");
+    assert_eq!(ticket, escl.ticket(duplex()).unwrap(), "merging changed the eSCL ticket");
 }
 
 #[test]
@@ -195,7 +232,7 @@ fn cancelling_an_unconfirmed_creation_interrupts_the_single_post() {
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let (scanner, server) = serve_with_cancel(vec![Reply("POST", "/eSCL/ScanJobs", 201, "hold for cancel", Vec::new())], Some(stop.clone()));
     let error = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || stop.load(Ordering::Acquire), |_| {}).unwrap_err();
-    assert!(error.contains("creation could be confirmed"), "{error}");
+    assert!(error.message().contains("creation could be confirmed"), "{error}");
     server.join().unwrap();
 }
 
@@ -260,10 +297,48 @@ fn named_profile_keeps_the_referring_duplex_area() {
 }
 
 #[test]
+fn automatic_is_offered_with_a_glass_and_a_feeder_and_only_with_settings_both_take() {
+    assert!(!Capabilities::parse(&caps()).unwrap().sources().contains(&Source::Auto), "a two-sided feeder alone is not a choice");
+    // The fixture's glass scans colour at 100 dpi and its feeder grey at 300: nothing both take.
+    let apart = Capabilities::parse(&caps().replace("AdfDuplexInputCaps", "AdfSimplexInputCaps")).unwrap();
+    assert!(apart.sources().contains(&Source::Auto));
+    assert!(apart.colours(Source::Auto).is_empty());
+    let shared = caps()
+        .replace("AdfDuplexInputCaps", "AdfSimplexInputCaps")
+        .replace("RGB24", "Grayscale8")
+        .replace("<s:XResolution>100</s:XResolution><s:YResolution>100", "<s:XResolution>300</s:XResolution><s:YResolution>300");
+    let both = Capabilities::parse(&shared).unwrap();
+    assert_eq!(both.colours(Source::Auto), [Colour::Gray]);
+    assert_eq!(both.resolutions(Source::Auto, Colour::Gray), [300]);
+    let auto = Settings { source: Source::Auto, ..duplex() };
+    assert!(both.supports(auto));
+    assert!(both.ticket(auto).is_err(), "a ticket names the glass or the feeder");
+}
+
+#[test]
+fn both_sides_automatic_is_offered_only_with_a_glass_and_a_two_sided_feeder() {
+    let one_sided = Capabilities::parse(&caps().replace("AdfDuplexInputCaps", "AdfSimplexInputCaps")).unwrap();
+    assert!(!one_sided.sources().contains(&Source::AutoDuplex), "a feeder that scans one side can't");
+    // The fixture's glass scans colour at 100 dpi and its feeder grey at 300: offered, but nothing both take.
+    let apart = Capabilities::parse(&caps()).unwrap();
+    assert!(apart.sources().contains(&Source::AutoDuplex));
+    assert!(apart.colours(Source::AutoDuplex).is_empty());
+    let shared = caps()
+        .replace("RGB24", "Grayscale8")
+        .replace("<s:XResolution>100</s:XResolution><s:YResolution>100", "<s:XResolution>300</s:XResolution><s:YResolution>300");
+    let both = Capabilities::parse(&shared).unwrap();
+    assert_eq!(both.colours(Source::AutoDuplex), [Colour::Gray]);
+    assert_eq!(both.resolutions(Source::AutoDuplex, Colour::Gray), [300]);
+    assert!(both.supports(Settings { source: Source::AutoDuplex, ..duplex() }));
+    // Like the one-sided choice, it is decided before the scan and never sent to the scanner as is.
+    assert!(both.ticket(Settings { source: Source::AutoDuplex, ..duplex() }).is_err());
+}
+
+#[test]
 fn capabilities_do_not_feed_paper_or_mix_source_settings() {
     let (scanner, server) = serve(vec![Reply("GET", "/eSCL/ScannerCapabilities", 200, "", caps().into_bytes())]);
     let caps = scanner.capabilities().unwrap();
-    assert_eq!(caps.sources(), [Source::Glass, Source::Duplex]);
+    assert_eq!(caps.sources(), [Source::Glass, Source::Duplex, Source::AutoDuplex]);
     assert_eq!(caps.resolutions(Source::Duplex, Colour::Gray), [300]);
     assert!(caps.resolutions(Source::Duplex, Colour::Colour).is_empty());
     assert!(caps.ticket(Settings { dpi: 100, ..duplex() }).is_err());
@@ -307,6 +382,8 @@ fn active_gone_response_keeps_both_feeder_documents() {
             "",
             b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
         ),
+        // A finished job is deleted, so the scanner does not keep it open.
+        Reply("DELETE", JOB, 204, "", vec![]),
     ]);
     let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
     assert_eq!(result.documents, [b"%PDF-A", b"%PDF-B"]);
@@ -347,6 +424,20 @@ fn range_and_discrete_resolutions_remain_bound_to_the_pdf_profile() {
 }
 
 #[test]
+fn a_long_range_accepts_every_advertised_value_not_only_the_offered_samples() {
+    let range = "<s:ResolutionRange><s:XResolutionRange><s:Min>100</s:Min><s:Max>1200</s:Max><s:Step>10</s:Step></s:XResolutionRange><s:YResolutionRange><s:Min>100</s:Min><s:Max>1200</s:Max><s:Step>10</s:Step></s:YResolutionRange></s:ResolutionRange>";
+    let old = "<s:DiscreteResolution><s:XResolution>300</s:XResolution><s:YResolution>300</s:YResolution></s:DiscreteResolution>";
+    let caps = Capabilities::parse(&caps().replace(old, range)).unwrap();
+    let offered = caps.resolutions(Source::Duplex, Colour::Gray);
+    assert!(!offered.contains(&500) && offered.contains(&300), "{offered:?}");
+    let at = |dpi| Settings { dpi, ..duplex() };
+    assert!(caps.supports(at(500)), "500 dpi is in the advertised range");
+    assert!(caps.ticket(at(500)).unwrap().contains("<scan:XResolution>500</scan:XResolution>"));
+    assert_eq!(caps.papers(Source::Duplex, Colour::Gray, 500), [Paper::Letter, Paper::A4, Paper::Legal, Paper::Full]);
+    assert!(!caps.supports(at(505)) && !caps.supports(at(1210)), "off-step and out-of-range values stay refused");
+}
+
+#[test]
 fn temporary_missing_document_during_active_feeder_does_not_drop_the_back() {
     let active = b"<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/eSCL/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
     let (scanner, server) = serve(vec![
@@ -367,6 +458,8 @@ fn temporary_missing_document_during_active_feeder_does_not_drop_the_back() {
             "",
             b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
         ),
+        // A finished job is deleted, so the scanner does not keep it open.
+        Reply("DELETE", JOB, 204, "", vec![]),
     ]);
     let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
     assert_eq!(result.documents, [b"%PDF-A", b"%PDF-B"]);
@@ -419,6 +512,29 @@ fn cancelled_transfers_close_before_the_server_releases_headers_or_body() {
 }
 
 #[test]
+fn an_automatic_scan_reports_the_source_it_took() {
+    let (scanner, server) = serve(vec![
+        status("ScannerAdfLoaded"),
+        create(),
+        Reply("GET", NEXT, 200, "", b"%PDF-front".to_vec()),
+        Reply("GET", NEXT, 404, "", vec![]),
+        Reply(
+            "GET",
+            "/eSCL/ScannerStatus",
+            200,
+            "",
+            b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
+        ),
+        Reply("DELETE", JOB, 204, "", vec![]),
+    ]);
+    let auto = Settings { source: Source::AutoDuplex, ..duplex() };
+    let complete = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), auto, || false, |_| {}).unwrap();
+    assert_eq!(complete.documents, [b"%PDF-front".to_vec()]);
+    assert_eq!(complete.source, Source::Duplex, "the loaded feeder, both sides");
+    server.join().unwrap();
+}
+
+#[test]
 fn both_sides_arrive_in_device_order_once() {
     let (scanner, server) = serve(vec![
         create(),
@@ -428,7 +544,9 @@ fn both_sides_arrive_in_device_order_once() {
         status("ScannerAdfEmpty"),
         Reply("GET", NEXT, 404, "", vec![]),
         status("ScannerAdfEmpty"),
-        Reply("GET", NEXT, 404, "", vec![]),
+        // A slow answer: the client's background status poll asks before its transfer does, and both must see the
+        // job completed.
+        Reply("GET", NEXT, 404, "slow", vec![]),
         Reply(
             "GET",
             "/eSCL/ScannerStatus",
@@ -436,6 +554,8 @@ fn both_sides_arrive_in_device_order_once() {
             "",
             b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
         ),
+        // A finished job is deleted, so the scanner does not keep it open.
+        Reply("DELETE", JOB, 204, "", vec![]),
     ]);
     let complete = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
     assert_eq!(complete.documents, [b"%PDF-front".to_vec(), b"%PDF-back".to_vec()]);
@@ -465,6 +585,8 @@ fn reports_partial_bytes_for_fixed_and_chunked_transfers_without_guessing_a_job_
             "",
             b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
         ),
+        // A finished job is deleted, so the scanner does not keep it open.
+        Reply("DELETE", JOB, 204, "", vec![]),
     ]);
     let seen = Mutex::new(Vec::new());
     let job = scanner.acquire_with_progress(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |ev| seen.lock().unwrap().push(ev)).unwrap();
@@ -520,11 +642,40 @@ fn cancellation_releases_the_job_and_keeps_received_data() {
 }
 
 #[test]
+fn an_accepted_but_unfinished_release_is_not_confirmed() {
+    let stop = AtomicBool::new(false);
+    let (scanner, server) = serve(vec![
+        create(),
+        Reply("GET", NEXT, 200, "", b"%PDF-front".to_vec()),
+        Reply("DELETE", JOB, 202, "", vec![]),
+        Reply("DELETE", JOB, 202, "", vec![]),
+    ]);
+    let partial = scanner
+        .acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || stop.load(Ordering::Relaxed), |_| stop.store(true, Ordering::Relaxed))
+        .unwrap();
+    assert_eq!(partial.documents.len(), 1);
+    assert!(partial.warning.unwrap().contains("Could not confirm the job was released"));
+    server.join().unwrap();
+}
+
+#[test]
 fn empty_feeder_creates_no_document() {
     let (scanner, server) =
         serve(vec![create(), Reply("GET", NEXT, 503, "", vec![]), status("ScannerAdfEmpty"), Reply("DELETE", JOB, 204, "", vec![])]);
     let error = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap_err();
-    assert!(error.contains("empty"));
+    assert_eq!(error.kind(), ErrorKind::FeederEmpty, "{error}");
+    server.join().unwrap();
+}
+
+#[test]
+fn a_scanner_whose_job_failed_is_not_sent_another_at_once() {
+    let (scanner, server) =
+        serve(vec![create(), Reply("GET", NEXT, 503, "", vec![]), status("ScannerAdfEmpty"), Reply("DELETE", JOB, 204, "", vec![])]);
+    let caps = Capabilities::parse(&caps()).unwrap();
+    scanner.acquire(&caps, duplex(), || false, |_| {}).unwrap_err();
+    // The server fails on any request it was not scripted to expect, so a second job would show there too.
+    let refused = scanner.acquire(&caps, duplex(), || false, |_| {}).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Resting, "{refused}");
     server.join().unwrap();
 }
 
@@ -536,7 +687,7 @@ fn cancellation_stops_the_feeder_while_next_document_is_blocked() {
         Some(stop.clone()),
     );
     let err = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || stop.load(Ordering::Acquire), |_| {}).unwrap_err();
-    assert!(err.contains("cancelled"));
+    assert_eq!(err.kind(), ErrorKind::Cancelled, "{err}");
     server.join().unwrap();
 }
 
@@ -550,6 +701,21 @@ fn polled_feeder_fault_interrupts_the_incomplete_document_and_keeps_the_first() 
         Reply("DELETE", "/eSCL/ScanJobs/one", 200, "", vec![]),
     ]);
     let result = scanner.acquire_with_progress(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
+    assert_eq!(result.documents, [b"%PDF-page"]);
+    assert!(result.warning.unwrap().contains("ScannerAdfMispick"));
+    server.join().unwrap();
+}
+
+#[test]
+fn acquire_without_progress_also_stops_on_a_polled_feeder_fault() {
+    let (scanner, server) = serve(vec![
+        create(),
+        Reply("GET", NEXT, 200, "", b"%PDF-page".to_vec()),
+        Reply("GET", NEXT, 200, "hold for cancel during body", vec![]),
+        status("ScannerAdfMispick"),
+        Reply("DELETE", "/eSCL/ScanJobs/one", 200, "", vec![]),
+    ]);
+    let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
     assert_eq!(result.documents, [b"%PDF-page"]);
     assert!(result.warning.unwrap().contains("ScannerAdfMispick"));
     server.join().unwrap();
@@ -571,6 +737,8 @@ fn last_sheet_can_be_processing_after_the_tray_empties() {
             "",
             b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
         ),
+        // A finished job is deleted, so the scanner does not keep it open.
+        Reply("DELETE", JOB, 204, "", vec![]),
     ]);
     let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
     assert_eq!(result.documents, [b"%PDF-last"]);
@@ -592,6 +760,8 @@ fn affected_brother_feeder_waits_before_asking_for_the_back() {
             "",
             b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
         ),
+        // A finished job is deleted, so the scanner does not keep it open.
+        Reply("DELETE", JOB, 204, "", vec![]),
     ]);
     let caps = Capabilities::parse(&caps().replace("Office scanner", "Brother MFC-L2710DW series")).unwrap();
     let scan = scanner.acquire(&caps, duplex(), || false, |_| {}).unwrap();
