@@ -371,7 +371,7 @@ fn centered_with_row(frames: &mut Frames, overlay: &Overlay, row: f32) -> (Rect,
     let (shown, log) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()));
     let (control, below) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
     frames.idle(4, |ui: &mut Ui| {
-        let props = ContainerProps::new().mount(Mount::Layer(overlay.clone())).sizing(Sizing::Content);
+        let props = ContainerProps::new().mount(Mount::Layer(overlay.clone())).sizing(Sizing::Content).scroll(Scroll::vertical());
         let out = Pane { common: Common::new(), props, log: &log }.id_salt("centered").show(ui, |ui, _| {
             Probe::new(&control).size(BODY).id_salt("control").show(ui);
             if row > 0.0 {
@@ -388,7 +388,12 @@ fn centered_with_row(frames: &mut Frames, overlay: &Overlay, row: f32) -> (Rect,
 /// stay inside, and without the row it is back at the top it opened at.
 #[trial]
 fn a_centered_float_keeps_its_top_as_rows_appear_and_go() {
-    for overlay in [Overlay::floating(), Overlay::floating().bounds(BOUNDS)] {
+    for overlay in [
+        Overlay::floating(),
+        Overlay::floating().bounds(BOUNDS),
+        Overlay::floating().movable(true).drag_bounds(DragBounds::TitleVisible),
+        Overlay::floating().movable(true).drag_bounds(DragBounds::TitleVisible).bounds(BOUNDS),
+    ] {
         let region = overlay.bounds.unwrap_or(Rect::from_min_size(Pos2::ZERO, WINDOW));
         let mut frames = Frames::new();
         frames.window(WINDOW);
@@ -402,9 +407,33 @@ fn a_centered_float_keeps_its_top_as_rows_appear_and_go() {
         let (full, _) = centered_with_row(&mut frames, &overlay, region.height() * 0.6);
         assert!(full.top() < opened.top() - SLACK, "a row taller than the room below moves it up: {opened:?}, {full:?}");
         assert!((full.bottom() - region.bottom()).abs() < SLACK, "it moves up no further than it needs: {full:?} in {region:?}");
+        let (oversized, _) = centered_with_row(&mut frames, &overlay, region.height() * 2.0);
+        if oversized.height() > region.height() {
+            assert!(
+                (oversized.top() - region.top()).abs() < SLACK,
+                "a float taller than its bounds starts at their top: {oversized:?} in {region:?}"
+            );
+        } else {
+            assert!(region.expand(SLACK).contains_rect(oversized), "capped content stays inside the region: {oversized:?} in {region:?}");
+        }
         let (back, control_back) = centered_with_row(&mut frames, &overlay, 0.0);
         assert!(near(back, opened) && near(control_back, control), "without the row it is where it opened: {opened:?}, {back:?}");
     }
+}
+
+/// An explicitly positioned float keeps the title-only rule when content grows below the window.
+#[trial]
+fn an_explicit_float_keeps_its_title_only_bounds_as_content_grows() {
+    let mut frames = Frames::new();
+    frames.window(WINDOW);
+    let overlay = Overlay::floating().movable(true).drag_bounds(DragBounds::TitleVisible).placed_at(Pos2::new(200.0, 400.0));
+    let (opened, _) = centered_with_row(&mut frames, &overlay, 0.0);
+    let (grown, _) = centered_with_row(&mut frames, &overlay, 300.0);
+    assert!(grown.height() > opened.height() + SLACK, "the content grows: {opened:?}, {grown:?}");
+    assert!((grown.top() - opened.top()).abs() < SLACK, "explicit placement keeps its top: {opened:?}, {grown:?}");
+    assert!(grown.bottom() > WINDOW.y + SLACK, "the title-only rule allows content below the window: {grown:?}");
+    let (back, _) = centered_with_row(&mut frames, &overlay, 0.0);
+    assert!(near(back, opened), "shrinking restores the opening size and position: {opened:?}, {back:?}");
 }
 
 /// A centered float is centered by its height at the time when its window changes size, when it opens again and when it

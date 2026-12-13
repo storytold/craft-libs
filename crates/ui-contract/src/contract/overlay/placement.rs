@@ -287,10 +287,11 @@ pub(super) struct Placed {
     pub(super) room: egui::Vec2,
 }
 
-/// The pure placement of the anchored forms; the centre or the given position for floats, kept inside the safe rect
-/// within the overlay's bounds (`within_bounds`) by the keep rule moves follow (`Overlay::drag_bounds`). A centered
-/// float keeps the top edge it opened at (`memory`, [`LayerMemory::kept_top`]) as its height changes. A float that
-/// keeps only its title strip inside has the room it would have with the whole of it inside, so a move past an edge
+/// The pure placement of the anchored forms; the center or the given position for floats, kept inside the safe rect
+/// within the overlay's bounds (`within_bounds`). An automatically centered float keeps its whole rect inside when it fits and
+/// remembers its opening top edge (`memory`, [`LayerMemory::kept_top`]) as its height changes. Other floats follow
+/// the keep rule moves follow (`Overlay::drag_bounds`). A float that keeps only its title strip inside has the room
+/// it would have with the whole of it inside, so a move past an edge
 /// leaves its size as it was. An anchored layer takes its side by its size: below its anchor, above when the room below
 /// is too short and the room above is larger, and keeps that side while it stays open, asks for the same side, and the
 /// content fits there or that side is the larger. A layer that `covers` its anchor ([`layer_covers_anchor`]) and fits
@@ -346,8 +347,10 @@ pub(super) fn placement(
             }
             let size = size.unwrap_or_default();
             let rect = Rect::from_min_size(min, size);
-            let at = layer.overlay.drag_bounds.keep(rect, kept, &layer.env.tokens).min;
             let inside = crate::contract::body::keep_inside(rect, kept).min;
+            // Automatic centering uses whole-rectangle containment; explicit and user-moved positions still use
+            // the configured drag rule. Keep the opening top unchanged for shrinking.
+            let at = if float.is_centered() { inside } else { layer.overlay.drag_bounds.keep(rect, kept, &layer.env.tokens).min };
             Placed { at, side: None, asked: None, room: (kept.max - inside).max(egui::Vec2::ZERO).min(cap) }
         }
     }

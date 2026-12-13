@@ -63,11 +63,11 @@ pub(super) struct LayerMemory {
     family_closed: bool,
     /// The layer's focus scope has run in a pass that showed it: the scope takes its initial focus once per appearance.
     scope_entered: bool,
-    /// Where a centered float opened; `None` while it has no size yet or hangs from an anchor.
+    /// Where a centered float opened; `None` before sizing or while anchored or explicitly placed.
     opened_at: Option<OpenedAt>,
 }
 
-/// The top edge a centered float keeps while it is shown.
+/// The opening top edge a centered float returns to when its content fits below it.
 #[derive(Clone, Copy)]
 struct OpenedAt {
     top: f32,
@@ -79,8 +79,8 @@ struct OpenedAt {
 
 impl LayerMemory {
     /// The top edge of a centered float whose size centers it at `centered` in `region`: the one it opened at, so a
-    /// row that appears in it or goes moves no control above that row. A region that changed (the window was resized)
-    /// centers the float again, and so do the passes of the frame it opened in.
+    /// row that appears in it or goes moves no control above that row unless keeping it inside requires it. A changed
+    /// region centers the float again, and so do the passes of the frame it opened in.
     pub(super) fn kept_top(&mut self, ctx: &Context, region: Rect, centered: f32) -> f32 {
         let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
         let opened = self.opened_at.filter(|opened| opened.region == region && opened.frame != frame);

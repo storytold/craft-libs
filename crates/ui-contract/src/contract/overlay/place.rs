@@ -27,7 +27,8 @@ pub enum Anchor {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct FloatPlace {
-    /// Where the layer's `corner` sits, in the layer's parent space; `None` centres it in the viewport as it opens.
+    /// Where the layer's `corner` sits, in the layer's parent space; `None` centers it in the viewport as it opens
+    /// (unless `top` sets its top share).
     pub pos: Option<Pos2>,
     /// The corner of the layer that sits at `pos`.
     pub corner: Align2,
@@ -45,7 +46,7 @@ impl Default for FloatPlace {
 impl FloatPlace {
     /// Centered in the viewport as it opens. While it shows, a layer whose content grows or shrinks keeps its top edge
     /// where it opened and stays centered across; it moves up only as far as its bottom edge needs to stay inside. It
-    /// is centered again when the viewport changes size.
+    /// is centered again when its available region changes.
     pub const fn centred() -> Self {
         FloatPlace { pos: None, corner: Align2::LEFT_TOP, top: None }
     }
