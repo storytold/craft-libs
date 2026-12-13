@@ -135,9 +135,12 @@ impl RawDevelopExt for RawImage {
                 code
             }
         };
+        // Each sample maps its own black..white to 0..1 (DNG: BlackLevel holds one value per sample when
+        // SamplesPerPixel > 1). A shared mean mis-scales the planes of a LinearRaw DNG whose blacks differ,
+        // e.g. Adobe DNG Converter output of Sony M/S-size raws: black 13107 / 0 / 0 tints the picture green.
         let scale: Vec<f32> = (0..cpp)
             .map(|s| {
-                let range = self.white_at(s) - self.black.mean();
+                let range = self.white_at(s) - self.black.sample_mean(s, cpp);
                 if range > 0.0 { 1.0 / range } else { 1.0 }
             })
             .collect();
@@ -335,6 +338,46 @@ fn stretched(raw: &RawImage, rgb: Rgb32f) -> Rgb32f {
         return rgb;
     }
     resize(&rgb, rgb.width, h, Filter::Mitchell)
+}
+
+#[cfg(test)]
+mod per_sample_black_tests {
+    use super::*;
+
+    /// A LinearRaw pixel at white in every plane normalises to 1 in every plane, also when the planes'
+    /// black levels differ (Adobe DNG Converter writes e.g. 13107 / 0 / 0 for Sony M-size raws).
+    #[test]
+    fn linear_raw_white_reaches_one_in_every_plane() {
+        let raw = RawImage {
+            format: RawFormat::Dng,
+            width: 1,
+            height: 1,
+            cpp: 3,
+            data: RawData::U16(vec![65535, 65535, 65535]),
+            cfa: None,
+            bits: 16,
+            black: BlackLevel { repeat_rows: 1, repeat_cols: 1, values: vec![13107.0, 0.0, 0.0], ..Default::default() },
+            white: vec![65535.0; 3],
+            active_area: Rect::new(0, 0, 1, 1),
+            crop: Rect::new(0, 0, 1, 1),
+            orientation: Default::default(),
+            color: Default::default(),
+            wb_multipliers: None,
+            linearized: false,
+            linearization_table: None,
+            pixel_aspect: 1.0,
+            opcodes: Default::default(),
+            camera: Default::default(),
+            cinema: Default::default(),
+            lens_metadata: Default::default(),
+            level_sources: Default::default(),
+            notices: Default::default(),
+        };
+        let n = raw.normalized().expect("normalises");
+        for (s, v) in n.data.iter().enumerate() {
+            assert!((v - 1.0).abs() < 1e-4, "plane {s}: {v}");
+        }
+    }
 }
 
 #[cfg(test)]

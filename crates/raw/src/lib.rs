@@ -959,6 +959,15 @@ impl BlackLevel {
     pub fn mean(&self) -> f32 {
         if self.values.is_empty() { 0.0 } else { self.values.iter().sum::<f32>() / self.values.len() as f32 }
     }
+    /// Mean over the repeat pattern of sample `s` of `cpp`; the overall mean when the values are not one per
+    /// pattern site and sample (a single shared level, or a count that does not match).
+    pub fn sample_mean(&self, s: usize, cpp: usize) -> f32 {
+        let sites = self.repeat_rows.max(1) * self.repeat_cols.max(1);
+        if cpp <= 1 || s >= cpp || self.values.len() != sites * cpp {
+            return self.mean();
+        }
+        self.values.iter().skip(s).step_by(cpp).sum::<f32>() / sites as f32
+    }
 }
 
 /// Where a black or white level came from. Rendering ignores it; code that compares or stacks frames can refuse
