@@ -53,7 +53,18 @@ struct Bar {
     /// The rows that ran.
     ran: RefCell<Vec<&'static str>>,
     /// Whether the palette shows.
-    shown: std::cell::Cell<bool>,
+    shown: std::cell::Cell<Option<bool>>,
+}
+
+fn palette_shown(out: &Out, previous: Option<bool>) -> bool {
+    let palette = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("palette")).expect("the palette is open").0;
+    let mut shown = previous.unwrap_or(true);
+    for (id, command) in &out.commands {
+        if let (true, ViewportCommand::Visible(on)) = (*id == palette, command) {
+            shown = *on;
+        }
+    }
+    shown
 }
 
 impl Bar {
@@ -66,7 +77,7 @@ impl Bar {
         let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
         let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
         windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(main), ..ViewportInfo::default() });
-        let bar = Bar { windows, palette, ran: RefCell::default(), shown: std::cell::Cell::new(true) };
+        let bar = Bar { windows, palette, ran: RefCell::default(), shown: std::cell::Cell::new(None) };
         for _ in 0..4 {
             bar.frame(vec![]);
         }
@@ -99,12 +110,7 @@ impl Bar {
             let mount = Mount::viewport_with(Overlay::floating(), WindowSpec::tool());
             let _ = Floating { common: Common::new(), props: ContainerProps::new().mount(mount) }.label("palette").show(ui, |_, _| {});
         });
-        let palette = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("palette")).expect("the palette is open").0;
-        for (id, command) in &out.commands {
-            if let (true, ViewportCommand::Visible(on)) = (*id == palette, command) {
-                self.shown.set(*on);
-            }
-        }
+        self.shown.set(Some(palette_shown(&out, self.shown.get())));
         out
     }
 
@@ -132,10 +138,10 @@ impl Bar {
     /// Runs `frames` frames, the first with `root` events, and returns the last. The palette shows in each.
     fn run(&self, root: Vec<Event>, frames: usize, when: &str) -> Out {
         let mut out = self.frame(root);
-        assert!(self.shown.get(), "{when}: the palette shows in the first frame");
+        assert_eq!(self.shown.get(), Some(true), "{when}: the palette shows in the first frame");
         for frame in 1..frames {
             out = self.frame(vec![]);
-            assert!(self.shown.get(), "{when}: the palette shows in frame {frame}");
+            assert_eq!(self.shown.get(), Some(true), "{when}: the palette shows in frame {frame}");
         }
         out
     }
@@ -146,6 +152,29 @@ impl Bar {
         self.run(vec![moved(title)], 1, "over File");
         self.run(vec![press(title)], 1, "File pressed");
         self.run(vec![release(title)], 4, "File open")
+    }
+}
+
+#[trial]
+fn palette_visibility_starts_with_its_opening_builder() {
+    for (initial, shown) in [(Some(false), false), (Some(true), true), (None, true)] {
+        let windows = Windows::new();
+        let palette = ViewportId::from_hash_of("palette");
+        let frame = |commands: &[bool]| {
+            windows.frame(Vec::new(), Vec::new(), |ui| {
+                let mut builder = egui::ViewportBuilder::default().with_title("palette");
+                if let Some(visible) = initial {
+                    builder = builder.with_visible(visible);
+                }
+                ui.ctx().show_viewport_immediate(palette, builder, |_, _| {});
+                for &visible in commands {
+                    ui.ctx().send_viewport_cmd_to(palette, ViewportCommand::Visible(visible));
+                }
+            })
+        };
+        assert_eq!(palette_shown(&frame(&[]), None), shown, "the opening builder sets visibility without commands");
+        assert!(palette_shown(&frame(&[false, true]), Some(shown)), "the last visibility command wins");
+        assert!(palette_shown(&frame(&[]), Some(true)), "a later builder does not reset live visibility");
     }
 }
 

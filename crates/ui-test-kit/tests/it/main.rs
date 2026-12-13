@@ -93,6 +93,37 @@ fn the_window_raised_last_is_in_front() {
 }
 
 #[test]
+fn showing_a_normal_window_leaves_it_behind_a_topmost_window() {
+    let kit = Windows::new();
+    let (palette, child) = (ViewportId::from_hash_of("palette"), ViewportId::from_hash_of("child"));
+    for visible in [false, true] {
+        open(&kit, &[("palette", ViewportBuilder::default().with_always_on_top()), ("child", ViewportBuilder::default().with_visible(visible))]);
+        assert!(kit.in_front(palette, child), "the normal child stays behind the palette when it becomes visible");
+    }
+}
+
+#[test]
+fn changing_a_hidden_windows_level_does_not_raise_it_until_it_shows() {
+    let kit = Windows::new();
+    let (palette, child) = (ViewportId::from_hash_of("palette"), ViewportId::from_hash_of("child"));
+    let frame = |command: Option<ViewportCommand>| {
+        kit.frame(Vec::new(), Vec::new(), |ui| {
+            ui.ctx().show_viewport_immediate(palette, ViewportBuilder::default().with_always_on_top(), |_, _| {});
+            ui.ctx().show_viewport_immediate(child, ViewportBuilder::default().with_visible(false), |_, _| {});
+            if let Some(command) = command.clone() {
+                ui.ctx().send_viewport_cmd_to(child, command);
+            }
+        });
+    };
+    frame(Some(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop)));
+    assert!(kit.in_front(palette, child), "the topmost child is still hidden");
+    frame(Some(ViewportCommand::Visible(true)));
+    assert!(kit.in_front(child, palette), "the now visible topmost child came to the front");
+    frame(Some(ViewportCommand::Visible(false)));
+    assert!(kit.in_front(palette, child), "hiding the child removes it from the stack");
+}
+
+#[test]
 fn one_of_three_children_gets_the_close_and_the_focus() {
     let kit = Windows::new();
     let (a, b, c) = (ViewportId::from_hash_of("a"), ViewportId::from_hash_of("b"), ViewportId::from_hash_of("c"));
