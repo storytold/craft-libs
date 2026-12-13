@@ -226,7 +226,7 @@ pub fn white_black_points(px: &[[f32; 4]], w: usize, h: usize, p: &CameraRaw, in
     }
     let enc = Encoding::of(inputs.encoding_gamma);
     let (g, k_con) = (gains(p), contrast(p));
-    Some(super::luminance_points(px, w, h, enc, |q| {
+    Some(super::luminance_points(px, w, h, enc, |_, _, q| {
         let q = g.map_or(q, |g| super::balance(q, g));
         k_con.map_or(q, |k| super::contrast(q, k))
     }))
@@ -248,7 +248,7 @@ pub fn per_pixel(p: &CameraRaw, inputs: &DevelopInputs, w: usize, h: usize, floa
     if local_tone.is_some() && (w.max(h) > WORK_SIDE || w.min(h) <= 2) {
         return None;
     }
-    let (dehaze, clarity, texture) = (Dehaze::new(p, w, h), Clarity::new(p, w, h), Texture::new(p, inputs, w, h));
+    let (dehaze, clarity, texture) = (Dehaze::new(p, w, h), Clarity::new(p, inputs, w, h), Texture::new(p, inputs, w, h));
     let spatial = local_tone.is_some() || dehaze.is_some() || clarity.is_some() || texture.is_some();
     let identity = p.is_identity();
     let wb_on = p.whites != 0.0 || p.blacks != 0.0;

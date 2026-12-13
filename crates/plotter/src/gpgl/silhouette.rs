@@ -368,7 +368,7 @@ pub fn encode(s: &Setup, job: &Job) -> Result<Program, Error> {
         }
         commands.extend(plot_body(paths, job.origin_down_mm, job.origin_right_mm));
     }
-    commands.extend(park(prepared.bbox_mm, job.end_feed_mm));
+    commands.extend(park(prepared.bbox_mm, job.origin_down_mm + job.end_feed_mm));
     Ok(Program { commands, bbox_mm: Some(prepared.bbox_mm), framing: Framing::Etx, registration_wait })
 }
 

@@ -107,6 +107,9 @@ pub enum PortLabels {
 }
 
 /// A node's header: a data-tone band with a rule under it, the elided title in it and the icon at its end.
+///
+/// By default the title starts at the band's start in the theme's ink that reads on the band, and an overlay header's
+/// band and title both clear while the pointer is over the node.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct NodeHeader {
@@ -119,12 +122,20 @@ pub struct NodeHeader {
     /// The band lies over the top of the body instead of above it, and clears while the pointer is over the node, so
     /// the whole body shows (a node's picture).
     pub overlay: bool,
+    /// The title's ink, painted as given, instead of the theme's ink that reads on the band. A fixed ink skips the
+    /// theme's text-contrast floor (high-contrast mode included), so its contrast with the band is the app's to keep.
+    pub ink: Option<DataColor>,
+    /// The title centres in the band instead of starting at its start.
+    pub centered: bool,
+    /// While the pointer is over the node, an overlay header clears its band alone: its title stays over the body,
+    /// with a coarse shadow of the opposite lightness under it so it reads on any picture.
+    pub keeps_title: bool,
 }
 
 impl NodeHeader {
     /// A header band of `tone`, `height` document units high.
     pub fn new(tone: DataColor, height: f32) -> Self {
-        NodeHeader { tone, height, icon: None, overlay: false }
+        NodeHeader { tone, height, icon: None, overlay: false, ink: None, centered: false, keeps_title: false }
     }
 
     /// The band lies over the top of the body and clears while the pointer is over the node.
@@ -137,6 +148,25 @@ impl NodeHeader {
     #[must_use]
     pub fn icon(self, icon: IconSpec<'static>) -> Self {
         NodeHeader { icon: Some(icon), ..self }
+    }
+
+    /// The title is painted in `ink`, as given, whatever the band's tone. The theme's text-contrast floor does not apply
+    /// to it: the app takes on the contrast of `ink` against the band.
+    #[must_use]
+    pub fn ink(self, ink: DataColor) -> Self {
+        NodeHeader { ink: Some(ink), ..self }
+    }
+
+    /// The title centres in the band.
+    #[must_use]
+    pub fn centered(self) -> Self {
+        NodeHeader { centered: true, ..self }
+    }
+
+    /// An overlay header keeps its title, shadowed, while its band clears under the pointer.
+    #[must_use]
+    pub fn keeps_title(self) -> Self {
+        NodeHeader { keeps_title: true, ..self }
     }
 }
 
@@ -176,11 +206,13 @@ pub struct NodeTextBounds {
     pub title: (f32, f32),
     /// The least and most size of the footer's caption.
     pub footer: (f32, f32),
+    /// Optional shaping limit in graph units for an overview with a fixed glyph-atlas budget.
+    pub max_local_size: Option<f32>,
 }
 
 impl Default for NodeTextBounds {
     fn default() -> Self {
-        NodeTextBounds { title: (0.0, f32::INFINITY), footer: (0.0, f32::INFINITY) }
+        NodeTextBounds { title: (0.0, f32::INFINITY), footer: (0.0, f32::INFINITY), max_local_size: None }
     }
 }
 
@@ -197,10 +229,20 @@ impl NodeTextBounds {
         NodeTextBounds { footer: (least, most), ..self }
     }
 
+    /// Limit the local font size, allowing labels to shrink below their screen minimum at distant zoom.
+    #[must_use]
+    pub fn max_local_size(self, points: f32) -> Self {
+        Self { max_local_size: (points.is_finite() && points > 0.0).then_some(points), ..self }
+    }
+
     /// The factor on a text's size of `size` points that keeps it within `(least, most)` on screen at `zoom`.
-    pub(super) fn scale((least, most): (f32, f32), size: f32, zoom: f32) -> f32 {
+    pub(super) fn scale(self, (least, most): (f32, f32), size: f32, zoom: f32) -> f32 {
         let shown = size * zoom;
-        if shown <= 0.0 { 1.0 } else { shown.clamp(least, most.max(least)) / shown }
+        if !shown.is_finite() || shown <= 0.0 || size <= 0.0 {
+            return 1.0;
+        }
+        let scale = shown.clamp(least, most.max(least)) / shown;
+        self.max_local_size.map_or(scale, |limit| scale.min(limit / size))
     }
 }
 

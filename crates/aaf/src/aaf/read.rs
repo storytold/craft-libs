@@ -1,6 +1,6 @@
 //! AAF objects → composition model.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use craft_timeline::{FrameRate, Tick};
 
@@ -12,14 +12,14 @@ use crate::{Error, Report, Result};
 type MobId = [u8; 32];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DataKind {
+pub(super) enum DataKind {
     Picture,
     Sound,
     Timecode,
     Other,
 }
 
-fn data_kind(o: &Obj) -> DataKind {
+pub(super) fn data_kind(o: &Obj) -> DataKind {
     match o.weak_key(pid::DATA_DEFINITION).and_then(|k| <Auid>::try_from(k).ok()) {
         Some(k) if k == ddef::PICTURE || k == ddef::LEGACY_PICTURE => DataKind::Picture,
         Some(k) if k == ddef::SOUND || k == ddef::LEGACY_SOUND => DataKind::Sound,
@@ -91,13 +91,23 @@ struct R<'a> {
     mobs: HashMap<MobId, &'a Obj>,
     essence: HashMap<MobId, &'a [u8]>,
     doc: Document,
+    references: Option<&'a mut BTreeMap<usize, super::FileReference>>,
     /// (file mob id, slot id, master key) → source index
     sources: HashMap<(MobId, u32, String), usize>,
     /// Composition mobs read as nested compositions: their index in `doc.nested`.
     nests: HashMap<(MobId, Option<u32>), usize>,
     deferred: Option<&'a HashMap<MobId, usize>>,
+    /// The sample rate in the header of a deferred essence stream that is a whole WAVE file, read
+    /// from its first bytes, so a deferred read finds the rate an eager one does. Asked only for a
+    /// source whose rate nothing else gives.
+    deferred_rate: &'a dyn Fn(&MobId) -> Option<u32>,
     /// The compositions being read, outermost first.
     open: Vec<MobId>,
+    /// Sources whose sample rate is only a picture-rate SampleRate's numerator, which says
+    /// nothing of the media's rate, and nested compositions whose rate was assumed.
+    picture_rated: HashSet<usize>,
+    /// Nested compositions (their index in `doc.nested`) whose sample rate was assumed.
+    assumed_rate: HashSet<usize>,
 }
 
 struct NestClip<'a> {
@@ -112,9 +122,27 @@ struct NestClip<'a> {
 /// Compositions nested deeper than this are read as gaps.
 const MAX_NESTING: usize = 16;
 
-pub(crate) fn read(bytes: &[u8], options: &super::ReadOptions, report: &mut Report) -> Result<Document> {
-    let root = store::read(bytes).map_err(|e| Error::Parse { format: "AAF", message: e })?;
-    document(&root, options, report, None, |_, _, _| {})
+/// AAF stores the material number as an AUID in structured-storage order.
+pub(super) fn package_umid(mut id: MobId) -> MobId {
+    id[16..20].reverse();
+    id[20..22].reverse();
+    id[22..24].reverse();
+    // ST 330 Annex D legacy material numbers have the registered prefix first.
+    if id[11] == 0 && id[24..30] == [0x06, 0x0e, 0x2b, 0x34, 0x7f, 0x7f] {
+        id[16..].rotate_left(8);
+    }
+    id
+}
+
+pub(crate) fn read(
+    bytes: &[u8],
+    options: &super::ReadOptions,
+    report: &mut Report,
+    references: Option<&mut BTreeMap<usize, super::FileReference>>,
+) -> Result<Document> {
+    let mut root = store::read(bytes).map_err(|e| Error::Parse { format: "AAF", message: e })?;
+    super::classes::resolve(&mut root);
+    document(&root, options, report, None, &|_| None, references, |_, _, _| {})
 }
 
 /// Visit the concrete file source behind each model source index, including nested edits.
@@ -123,6 +151,8 @@ pub(super) fn document(
     options: &super::ReadOptions,
     report: &mut Report,
     deferred: Option<&HashMap<MobId, usize>>,
+    deferred_rate: &dyn Fn(&MobId) -> Option<u32>,
+    references: Option<&mut BTreeMap<usize, super::FileReference>>,
     mut file: impl FnMut(usize, MobId, &Obj),
 ) -> Result<Document> {
     let header = root.strong(pid::ROOT_HEADER).ok_or_else(|| Error::Parse { format: "AAF", message: "no header object".into() })?;
@@ -142,13 +172,17 @@ pub(super) fn document(
     let mut r = R {
         report,
         deferred,
+        deferred_rate,
         options: *options,
         mobs,
         essence,
+        references,
         doc: Document::default(),
         sources: HashMap::new(),
         nests: HashMap::new(),
         open: Vec::new(),
+        picture_rated: HashSet::new(),
+        assumed_rate: HashSet::new(),
     };
     // Top-level compositions: those no other composition uses, among the ones tagged top-level
     // when any are. (Premiere Pro tags a nested sequence's composition top-level too; it is still
@@ -166,7 +200,7 @@ pub(super) fn document(
     let top = if unused.is_empty() { pool } else { unused };
     for c in top {
         r.open.extend(c.mob_id(pid::MOB_ID));
-        let comp = r.composition(c, None);
+        let (comp, _) = r.composition(c, None);
         r.open.clear();
         r.doc.compositions.push(comp);
     }
@@ -201,7 +235,8 @@ fn rate_of(o: &Obj, p: u16) -> Option<(i64, i64)> {
 }
 
 impl R<'_> {
-    fn composition(&mut self, c: &Obj, slot: Option<u32>) -> Composition {
+    /// The composition `c`, and whether its audio sample rate was found rather than assumed.
+    fn composition(&mut self, c: &Obj, slot: Option<u32>) -> (Composition, bool) {
         let name = c.string(pid::MOB_NAME).unwrap_or_else(|| "Sequence".into());
         let slots = c.objs(pid::SLOTS);
         let primary_clock = if self.deferred.is_some() {
@@ -266,8 +301,10 @@ impl R<'_> {
                 }
                 kind @ (DataKind::Picture | DataKind::Sound) => {
                     let ckind = if kind == DataKind::Picture { CKind::Picture } else { CKind::Sound };
-                    if ckind == CKind::Sound && sample_rate == 0 && er.1 == 1 && er.0 >= 8000 {
-                        sample_rate = er.0 as u32;
+                    // A whole rate may be stored unreduced, such as 88200/2, as on a descriptor.
+                    let whole = (er.1 > 0 && er.0 % er.1 == 0).then(|| er.0 / er.1).and_then(|r| u32::try_from(r).ok());
+                    if let Some(rate) = whole.filter(|r| ckind == CKind::Sound && sample_rate == 0 && *r >= MIN_AUDIO_RATE) {
+                        sample_rate = rate;
                     }
                     // Premiere Pro writes every video track into one slot: a nested scope with a
                     // segment per track, the lowest track first. (A scope whose last segment
@@ -327,10 +364,16 @@ impl R<'_> {
         }
         comp.width = width;
         comp.height = height;
+        if sample_rate == 0 {
+            // sound slots clocked at the picture rate: the rate of the media the clips play
+            sample_rate = media_rate(&comp, &self.doc.sources, &self.picture_rated).unwrap_or(0);
+        }
         if sample_rate > 0 {
             comp.sample_rate = sample_rate;
+        } else if comp.tracks.iter().any(|t| t.kind == CKind::Sound) {
+            self.report.info(format!("no audio sample rate found for \"{}\"; 48 kHz assumed", comp.name));
         }
-        comp
+        (comp, sample_rate > 0)
     }
 
     /// Items of a segment (a sequence or a single component).
@@ -513,10 +556,13 @@ impl R<'_> {
                     return CItem::Filler(len);
                 }
                 self.open.push(id);
-                let comp = self.composition(mob, selected_slot);
+                let (comp, rate_known) = self.composition(mob, selected_slot);
                 self.open.pop();
                 let i = self.doc.nested.len();
                 self.doc.nested.push(comp);
+                if !rate_known {
+                    self.assumed_rate.insert(i);
+                }
                 self.nests.insert(nest_key, i);
                 i
             }
@@ -565,6 +611,10 @@ impl R<'_> {
                 let i = self.doc.sources.len();
                 self.doc.sources.push(s);
                 self.sources.insert(skey, i);
+                // An assumed rate says nothing of the media, so it doesn't vote in `media_rate`.
+                if self.assumed_rate.contains(&index) {
+                    self.picture_rated.insert(i);
+                }
                 i
             }
         };
@@ -676,6 +726,11 @@ impl R<'_> {
             let tcr = tslot.2.map(|r| FrameRate::new(r.0, r.1)).unwrap_or_else(|| FrameRate::new(tslot.1, 1));
             Some((tslot.0 + tcr.frame_at(off), tcr))
         });
+        let audio_rate = d.rational(pid::AUDIO_SAMPLING_RATE).filter(|r| r.1 > 0 && r.0 > 0).map(|r| (r.0 / r.1) as u32).or_else(|| summary_rate(d));
+        // A SampleRate that isn't a whole number a second is a picture rate, not the media's. A
+        // whole one may be stored unreduced, such as 88200/2.
+        let whole_rate = (file_rate.0 > 0 && file_rate.1 > 0 && file_rate.0 % file_rate.1 == 0).then(|| (file_rate.0 / file_rate.1) as u32);
+        let mut rate_known = audio_rate.is_some() || whole_rate.is_some();
         let mut s = Source {
             key,
             name: mob.string(pid::MOB_NAME).unwrap_or_default(),
@@ -687,11 +742,7 @@ impl R<'_> {
             width: d.u32(pid::STORED_WIDTH).unwrap_or(0),
             height: if matches!(layout, 1 | 3) { stored_h.saturating_mul(2) } else { stored_h },
             frame_rate: if seg_kind == CKind::Picture { fr } else { FrameRate::FPS_25 },
-            sample_rate: d
-                .rational(pid::AUDIO_SAMPLING_RATE)
-                .filter(|r| r.1 > 0 && r.0 > 0)
-                .map(|r| (r.0 / r.1) as u32)
-                .unwrap_or(file_rate.0 as u32),
+            sample_rate: audio_rate.or(whole_rate).unwrap_or(file_rate.0 as u32),
             bits: d.u32(pid::QUANTIZATION_BITS).unwrap_or(16).clamp(8, 32) as u16,
             length,
             offset: Tick::ZERO,
@@ -713,7 +764,13 @@ impl R<'_> {
                     s.channels = if s.channel.is_some() { 1 } else { ch as u32 };
                     s.sample_rate = sr;
                     s.bits = bits;
+                    rate_known = true;
                 }
+            } else if (!rate_known || s.sample_rate < MIN_AUDIO_RATE)
+                && let Some(sr) = (self.deferred_rate)(&id)
+            {
+                s.sample_rate = sr;
+                rate_known = true;
             }
         }
         if s.kind == CKind::Picture && s.width == 0 {
@@ -721,6 +778,15 @@ impl R<'_> {
             s.height = 1080;
         }
         let i = self.doc.sources.len();
+        if let Some(refs) = &mut self.references
+            && mob.class == cls::SOURCE_MOB
+            && id != [0; 32]
+        {
+            refs.insert(i, super::FileReference { file_package_umid: package_umid(id), source_slot: slot_id });
+        }
+        if !rate_known {
+            self.picture_rated.insert(i);
+        }
         self.doc.sources.push(s);
         self.sources.insert(skey, i);
         Some((i, start))
@@ -818,6 +884,76 @@ fn find_class(seg: &Obj, class: Auid) -> Option<&Obj> {
     }
     seg.objs(pid::COMPONENTS).iter().find_map(|c| find_class(c, class))
 }
+
+/// The sample rate in a WAVE or AIFC descriptor's summary: the header of the media file, which
+/// these descriptors carry instead of a sound descriptor's AudioSamplingRate. Only the format
+/// chunk is read, since a summary may end there, before any sample data.
+fn summary_rate(d: &Obj) -> Option<u32> {
+    let rate = if d.class == cls::WAVE_DESCRIPTOR {
+        wave_rate(d.data(pid::WAVE_SUMMARY)?)?
+    } else if d.class == cls::AIFC_DESCRIPTOR {
+        let comm = chunk(d.data(pid::AIFC_SUMMARY)?, b"FORM", &[b"AIFC", b"AIFF"], b"COMM", u32::from_be_bytes)?;
+        extended_rate(comm.get(8..18)?.try_into().ok()?)?
+    } else {
+        return None;
+    };
+    Some(rate).filter(|r| *r > 0)
+}
+
+/// The sample rate in the `fmt ` chunk of a WAVE file's header, in a RIFF, RF64 or BW64 container.
+pub(super) fn wave_rate(b: &[u8]) -> Option<u32> {
+    let fmt = [b"RIFF", b"RF64", b"BW64"].iter().find_map(|c| chunk(b, c, &[b"WAVE"], b"fmt ", u32::from_le_bytes))?;
+    Some(u32::from_le_bytes(fmt.get(4..8)?.try_into().ok()?)).filter(|r| *r > 0)
+}
+
+/// The body of the first `id` chunk of a RIFF or IFF file of one of the given forms.
+fn chunk<'b>(b: &'b [u8], container: &[u8; 4], forms: &[&[u8; 4]], id: &[u8; 4], len_of: fn([u8; 4]) -> u32) -> Option<&'b [u8]> {
+    if b.get(..4)? != container || !forms.iter().any(|f| b.get(8..12) == Some(&f[..])) {
+        return None;
+    }
+    let mut at = 12usize;
+    while let Some(head) = b.get(at..at.checked_add(8)?) {
+        let len = len_of(head[4..8].try_into().ok()?) as usize;
+        let start = at + 8;
+        if &head[..4] == id {
+            return b.get(start..start.saturating_add(len).min(b.len()));
+        }
+        at = start.checked_add(len)?.checked_add(len & 1)?;
+    }
+    None
+}
+
+/// A whole sample rate from the 80-bit extended float an AIFF COMM chunk stores it as.
+fn extended_rate(b: [u8; 10]) -> Option<u32> {
+    let exponent = i32::from(u16::from_be_bytes([b[0], b[1]]) & 0x7FFF) - 16383;
+    let mantissa = u64::from_be_bytes(b[2..].try_into().ok()?);
+    if b[0] & 0x80 != 0 || !(0..32).contains(&exponent) {
+        return None;
+    }
+    u32::try_from(mantissa >> (63 - exponent)).ok()
+}
+
+/// The sample rate most of a composition's sound clips play at, when any is an audio rate.
+/// Sources in `picture_rated` have no known rate and don't count.
+fn media_rate(comp: &Composition, sources: &[Source], picture_rated: &HashSet<usize>) -> Option<u32> {
+    let mut counts: HashMap<u32, usize> = HashMap::new();
+    for t in comp.tracks.iter().filter(|t| t.kind == CKind::Sound) {
+        for item in &t.items {
+            if let CItem::Clip(c) = item
+                && !picture_rated.contains(&c.source)
+                && let Some(s) = sources.get(c.source)
+                && s.kind == CKind::Sound
+                && s.sample_rate >= MIN_AUDIO_RATE
+            {
+                *counts.entry(s.sample_rate).or_default() += 1;
+            }
+        }
+    }
+    counts.into_iter().max_by_key(|&(rate, n)| (n, rate)).map(|(rate, _)| rate)
+}
+
+/// The lowest rate read as an audio sample rate rather than a picture edit rate.
+const MIN_AUDIO_RATE: u32 = 8000;
 
 fn markers_of(seg: &Obj, rate: (i64, i64)) -> Vec<CMarker> {
     let events: Vec<&Obj> = if seg.class == cls::SEQUENCE { seg.objs(pid::COMPONENTS).iter().collect() } else { vec![seg] };

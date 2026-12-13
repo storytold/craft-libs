@@ -10,8 +10,10 @@ use craft_ui::runtime::env::{UnitKind, Units};
 use super::bar_words::CropBarWords;
 use super::session::CropDocument;
 
-/// The largest number a ratio side keeps: 99,999 (PhotoCraft's ratio fields).
-pub const RATIO_MAX: f64 = 99_999.0;
+/// The smallest number a ratio field takes when typed: 1 (photocraft#19769). An empty field (0) is no value.
+pub const RATIO_MIN: f64 = 1.0;
+/// The largest number a ratio side keeps: 300,000 (photocraft#19769).
+pub const RATIO_MAX: f64 = 300_000.0;
 /// What one arrow press on a ratio field adds to its side.
 pub const RATIO_STEP: f64 = 1.0;
 /// Decimals a ratio side keeps and shows: 3, so 1.414 : 1 (ISO A sizes) survives (#6487).

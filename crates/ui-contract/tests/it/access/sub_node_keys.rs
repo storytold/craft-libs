@@ -9,7 +9,7 @@ use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui_test_kit::contract::PlainStyle;
-use egui::{Id, Rect, Vec2, pos2};
+use egui::{Id, Key, Modifiers, Rect, Vec2, pos2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -55,7 +55,7 @@ impl Component for Pair {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let third = rect.width() / 3.0;
         let cell = |at: f32| Rect::from_min_max(pos2(rect.min.x + third * at, rect.min.y), pos2(rect.min.x + third * (at + 1.0), rect.max.y));
-        cx.part(HEAD, cell(0.0)).sense(Sense::CLICK).focusable();
+        cx.part(HEAD, cell(0.0)).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).focusable();
         cx.part(KNOB.at(0), cell(1.0)).focusable();
         cx.part(KNOB.at(1), cell(2.0)).focusable();
     }
@@ -70,6 +70,9 @@ impl Component for Pair {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if cx.part_activated(HEAD).is_some() {
+            self.seen.opened.set(self.seen.opened.get() + 1);
+        }
         if cx.intents().take(craft_behavior::Intent::Open) {
             self.seen.opened.set(self.seen.opened.get() + 1);
         }
@@ -126,4 +129,23 @@ fn a_numeric_sub_node_serves_increment_decrement_and_set_value() {
     fixture.access(AccessActionKind::SetValue(TYPED), &first);
     fixture.settle();
     assert_eq!(*seen.knobs.borrow(), [TYPED, START[1]], "SetValue sets the knob it targets");
+}
+
+/// A focused part of a group accepts Enter with the command modifier as well as plain Enter.
+#[trial]
+fn a_focused_group_part_activates_on_plain_and_modified_enter() {
+    let (mut fixture, seen) = pair();
+    for _ in 0..4 {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        if fixture.focused_stop().is_some_and(|(_, part)| part == Some(HEAD.into())) {
+            break;
+        }
+    }
+    let focused = fixture.focused_stop().expect("a part is focused");
+    assert_eq!(focused.1, Some(HEAD.into()), "Tab enters the header part");
+    let before = seen.opened.get();
+    fixture.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(seen.opened.get(), before + 1, "plain Enter activates the focused part");
+    fixture.key(Key::Enter, Modifiers::CTRL | Modifiers::COMMAND);
+    assert_eq!(seen.opened.get(), before + 2, "modified Enter activates the same part");
 }

@@ -156,3 +156,37 @@ fn resample_off() {
     assert!(close(fixed.pixels_per_inch(), 72.0 * 1200.0 / 372.0), "the resolution follows the width");
     assert!(fixed.resolution_changed());
 }
+
+/// A size rounded from a paper shows the paper exactly in a physical unit while its pixels stand: A3 at 300 ppi is
+/// 3508 x 4961 pixels, which converted back would read 297.01 x 420.03 mm. A side whose pixels move off the paper
+/// shows its pixels converted again, and a paper the pixels do not round from is ignored.
+#[trial]
+fn a_paper_size_shows_exactly_while_its_pixels_stand() {
+    let a3 = [297.0 / 25.4, 420.0 / 25.4];
+    let mut size = LinkedSize::new(PixelSize::new(3508, 4961)).opening_resolution(300.0).chain(false).paper(Some(a3));
+    size.set_unit(UnitKind::Millimetres);
+    assert!(close(size.width(), 297.0) && close(size.height(), 420.0), "{} x {} mm", size.width(), size.height());
+    assert_eq!(size.paper_size(), Some(a3));
+    size.set_unit(UnitKind::Pixels);
+    assert_eq!((size.width(), size.height()), (3508.0, 4961.0), "pixels stay pixels");
+    size.set_unit(UnitKind::Millimetres);
+    // At 150 ppi 420 mm rounds to 2480 pixels, where halving 4961 pixels rounds up to 2481.
+    size.set_resolution(150.0);
+    assert!(close(size.width(), 297.0) && close(size.height(), 420.0), "at 150 ppi: {} x {} mm", size.width(), size.height());
+    size.set_width(250.0);
+    assert!(close(size.height(), 420.0), "the untouched side keeps its paper");
+    assert_eq!(size.paper_size(), Some(a3), "the height still rounds from the paper");
+    size.set_resolution(300.0);
+    assert!(close(size.height(), 420.0), "the untouched side keeps its paper at another resolution");
+    size.set_height(400.0);
+    assert_eq!(size.paper_size(), None, "neither side rounds from the paper");
+
+    // At 20000 ppi 420 mm is over the greatest side: the capped height is shorter than the paper.
+    let mut capped = LinkedSize::new(PixelSize::new(3508, 4961)).opening_resolution(300.0).chain(false).paper(Some(a3));
+    capped.set_unit(UnitKind::Millimetres);
+    capped.set_resolution(20_000.0);
+    assert!(capped.height() < 420.0, "a capped side shows its pixels: {} mm", capped.height());
+
+    let stray = LinkedSize::new(PixelSize::new(3000, 4000)).opening_resolution(300.0).paper(Some(a3));
+    assert_eq!(stray.paper_size(), None, "pixels that do not round from the paper ignore it");
+}

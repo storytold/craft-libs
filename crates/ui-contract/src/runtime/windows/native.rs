@@ -202,10 +202,15 @@ fn standing(ctx: &Context, viewport: ViewportId, level: WindowLevel) -> Standing
 }
 
 /// Applies `opacity` to the OS window. A faded window is told again in every pass, because the window system's own
-/// style changes can drop the layered style; an opaque one only when it was faded. Returns whether the platform applied
-/// it now.
+/// style changes can drop the layered style; an opaque one only when it was faded. On Windows the system's move loop
+/// (`SC_MOVE`, [`Shared::tracked_move`](super::Shared::tracked_move)) drops mouse capture and aborts the move if
+/// `WS_EX_LAYERED` changes on the window it moves, so an opacity change waits while the OS moves it. Returns whether
+/// the platform applied it now.
 fn set_opacity(ctx: &Context, viewport: ViewportId, opacity: f32) -> bool {
     let opacity = opacity.clamp(0.0, 1.0);
+    if os_of(ctx) == Os::Windows && shared(ctx, |shared| shared.tracked_move == Some(viewport)) {
+        return false;
+    }
     let before = PerViewport::<Record>::with(ctx, viewport, |record| record.opacity.replace(opacity));
     if before != Some(opacity) {
         #[cfg(feature = "testing")]
@@ -218,7 +223,7 @@ fn set_opacity(ctx: &Context, viewport: ViewportId, opacity: f32) -> bool {
 /// The OS window of `viewport`, found once its window exists: by its title among the thread's windows, when exactly
 /// one starts at the reported client origin. A failed search repeats every `SEARCH_EVERY` passes. The root window's is
 /// set by [`route_root`].
-fn native_of(ctx: &Context, viewport: ViewportId) -> Option<NativeWindow> {
+pub(super) fn native_of(ctx: &Context, viewport: ViewportId) -> Option<NativeWindow> {
     let pass = pass::pass_nr(ctx, viewport);
     let (known, title, searched, facts) =
         PerViewport::<Record>::with(ctx, viewport, |record| (record.native.clone(), record.title.clone(), record.searched, record.facts));
@@ -250,9 +255,18 @@ pub(super) fn route_hit_test(ctx: &Context, viewport: ViewportId) {
     }
 }
 
+/// Keeps `viewport`'s undecorated window borderless ([`NativeWindow::keep_borderless`]) once its OS window is found.
+/// Runs in each of the window's own passes while the app draws its frame: winit gives the window its caption styles
+/// back whenever it changes the window's flags.
+pub(super) fn keep_borderless(ctx: &Context, viewport: ViewportId) {
+    if let Some(native) = native_of(ctx, viewport) {
+        native.keep_borderless(viewports::current(ctx).fullscreen);
+    }
+}
+
 /// Gives the root window its OS window (`handle` finds it from eframe's window handle; it runs until the window is
-/// known) and routes its hit test while the app draws the frame. Runs each pass: a frame that becomes integrated later
-/// is routed then.
+/// known), and while the app draws the frame routes its hit test and keeps it borderless. Runs each pass: a frame that
+/// becomes integrated later is routed then.
 #[cfg(windows)]
 #[doc(hidden)]
 pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) {
@@ -262,6 +276,7 @@ pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) 
     }
     if matches!(shared(ctx, |shared| shared.root_frame.clone()), Some(Frame::Integrated(_))) {
         route_hit_test(ctx, ViewportId::ROOT);
+        keep_borderless(ctx, ViewportId::ROOT);
     }
 }
 

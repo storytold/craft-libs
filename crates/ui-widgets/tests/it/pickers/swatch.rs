@@ -1,5 +1,5 @@
-//! `Swatch`: the focus ring of a shaped well follows its outline, a swatch with a drag payload drags it, and a mixed
-//! well shows the mark it is given.
+//! `Swatch`: the focus ring of a shaped well follows its outline, a swatch with a drag payload drags it, a secondary
+//! click or Shift+F10 reports its context request, and a mixed well shows the mark it is given.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -7,11 +7,11 @@ use std::rc::Rc;
 use craft_behavior::Mixed;
 use craft_theme::Srgba;
 use craft_ui::choice::{RadioGroup, Swatch, SwatchShape};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::MixedMark;
 use craft_ui::runtime::drag;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Shape, vec2};
 
 /// A swatch given a payload with `drag` starts a drag session carrying it once the pointer passes the slop, and a
@@ -46,6 +46,93 @@ fn a_swatch_with_a_payload_drags_it_and_keeps_its_click() {
     fixture.click_at(dragged.center());
     fixture.settle();
     assert!(clicked.get(), "a click on the swatch with a payload still reports clicked");
+}
+
+/// What the two swatches of `context_fixture` reported since the last `take`: each one's `context` and `clicked`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Reports {
+    first_context: bool,
+    first_clicked: bool,
+    second_context: bool,
+}
+
+/// Two swatches side by side, "First" and "Second", whose reports gather in the returned cell.
+fn context_fixture() -> (Fixture, Rc<Cell<Reports>>) {
+    let reports = Rc::new(Cell::new(Reports::default()));
+    let seen = reports.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().show(ui, |ui, _| {
+            let first = Swatch::new("First", Srgba::rgb(0.2, 0.4, 0.8)).show(ui);
+            let second = Swatch::new("Second", Srgba::rgb(0.8, 0.4, 0.2)).show(ui);
+            let mut now = seen.get();
+            now.first_context |= first.context;
+            now.first_clicked |= first.clicked;
+            now.second_context |= second.context;
+            seen.set(now);
+        });
+    });
+    fixture.room(vec2(300.0, 100.0));
+    fixture.settle();
+    reports.set(Reports::default());
+    (fixture, reports)
+}
+
+/// A secondary click on a swatch reports `context` on that swatch alone and is not a click; a primary click reports
+/// `clicked` and no `context`.
+#[trial]
+fn a_secondary_click_on_a_swatch_reports_its_context_request() {
+    let (mut fixture, reports) = context_fixture();
+    let at = fixture.by_label("First").expect("the first swatch").rect.center();
+
+    fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    assert_eq!(
+        reports.take(),
+        Reports { first_context: true, first_clicked: false, second_context: false },
+        "a secondary click asks the first swatch for its menu and activates nothing"
+    );
+
+    fixture.click_at(at);
+    fixture.settle();
+    assert_eq!(
+        reports.take(),
+        Reports { first_context: false, first_clicked: true, second_context: false },
+        "a primary click activates the swatch and asks for no menu"
+    );
+}
+
+/// A secondary click on a disabled swatch reports no `context`, as a disabled control opens no context menu.
+#[trial]
+fn a_secondary_click_on_a_disabled_swatch_reports_no_context_request() {
+    let context = Rc::new(Cell::new(false));
+    let seen = context.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let output = Swatch::new("Off", Srgba::rgb(0.2, 0.4, 0.8)).enabled(false).show(ui);
+        seen.set(seen.get() | output.context);
+    });
+    fixture.room(vec2(300.0, 100.0));
+    fixture.settle();
+    context.set(false);
+    let at = fixture.by_label("Off").expect("the disabled swatch").rect.center();
+
+    fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    assert!(!context.get(), "a secondary click on a disabled swatch asks for no menu");
+}
+
+/// Shift+F10 on the focused swatch reports `context` on it, not on the swatch beside it.
+#[trial]
+fn shift_f10_on_a_focused_swatch_reports_its_context_request() {
+    let (mut fixture, reports) = context_fixture();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    reports.set(Reports::default());
+
+    fixture.key(Key::F10, Modifiers::SHIFT).settle();
+    assert_eq!(
+        reports.take(),
+        Reports { first_context: true, first_clicked: false, second_context: false },
+        "Shift+F10 asks the focused first swatch for its menu"
+    );
 }
 
 /// Every shape of the frame, groups opened.
@@ -110,4 +197,41 @@ fn a_focused_round_swatch_has_a_round_ring() {
             .count();
         assert_eq!(rings > 0, round, "{shape:?}: a circle ring round the focused well");
     }
+}
+
+/// A dot is a small round well in a cell narrower than a round well's, and the ring of the picked dot stands round the
+/// cell, clear of its dot, where a well's ring lies on the well's outline.
+#[trial]
+fn a_picked_dot_wears_its_ring_clear_of_the_dot() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = RadioGroup::new("Channel", Bind::given(0u8)).show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                Swatch::new("Dot", Srgba::rgb(0.9, 0.3, 0.3)).dot().member(0u8).show(ui);
+                Swatch::new("Well", Srgba::rgb(0.2, 0.4, 0.8)).shape(SwatchShape::Round).member(1u8).show(ui);
+            });
+        });
+    });
+    fixture.room(vec2(300.0, 100.0));
+    fixture.settle();
+    let dot = fixture.by_label("Dot").expect("the dot").rect;
+    let well = fixture.by_label("Well").expect("the well").rect;
+    assert!(dot.width() < well.width(), "a dot's cell is smaller than a round well: {dot:?} against {well:?}");
+    let centred = |rect: egui::Rect| rect.center().distance(dot.center()) < 0.5;
+    let shapes = flat(fixture.frame_shapes());
+    let filled = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r) if centred(r.rect) && r.fill.a() > 0 => Some(r.rect.width()),
+            _ => None,
+        })
+        .fold(f32::INFINITY, f32::min);
+    let ring = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r) if centred(r.rect) && r.stroke.width > 0.0 => Some(r.rect.width() - r.stroke.width),
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    assert!(filled.is_finite(), "the dot is filled");
+    assert!(ring > filled + 1.0, "the ring's inner edge ({ring}) stands clear of the dot ({filled})");
 }

@@ -387,6 +387,89 @@ fn create_shape_alerts_once_for_a_size_typed_past_its_range() {
     }
 }
 
+/// The dialog of `kind` at (10, 20) whose Width takes 0.
+fn open_zero_width(host: &mut DialogHost, kind: ShapeKind) -> DialogId {
+    host.open(CreateShapeDialog::new(CreateShapeOptions::initial(kind, Point::new(10.0, 20.0)).zero_width()))
+}
+
+/// With `zero_width` (PhotoCraft's Create Rectangle) the Width takes 0 and OK then answers an empty shape, which the
+/// app creates nothing for (storytold/photocraft#13339). Height keeps its 1 px minimum, a Width between 0 and 1 px is
+/// refused as before, and without `zero_width` the Width keeps its minimum.
+#[trial]
+fn a_zero_width_dialog_takes_a_width_of_zero_and_answers_nothing_to_create() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = open_zero_width(&mut host, ShapeKind::Rectangle);
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(0)), Ok(()));
+    let shape = confirm(&mut host, &ctx).expect("OK answers");
+    assert!(shape.empty, "Width 0 creates nothing");
+    assert_eq!(shape.geometry.bounds().width(), 0.0);
+
+    let id = open_zero_width(&mut host, ShapeKind::Rectangle);
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(1)), Ok(()));
+    let shape = confirm(&mut host, &ctx).expect("OK answers");
+    assert!(!shape.empty);
+    assert_eq!(shape.geometry.bounds(), Rect::new(10.0, 20.0, 11.0, 120.0));
+
+    // Every kind answers an empty shape as a rectangle 0 wide.
+    for kind in [ShapeKind::Ellipse, ShapeKind::Triangle, ShapeKind::Polygon, ShapeKind::Star] {
+        let id = open_zero_width(&mut host, kind);
+        assert_eq!(host.set_json_field(&ctx, id, "width", json!(0)), Ok(()));
+        let shape = confirm(&mut host, &ctx).expect("OK answers");
+        assert!(shape.empty, "{kind:?}");
+        assert!(matches!(shape.geometry, ShapeGeometry::Rect { .. }), "{kind:?}: {:?}", shape.geometry);
+    }
+
+    // A Width that only rounds to 0 is refused like any other under a pixel.
+    let refused = [(true, "height", 0.0), (true, "width", 0.5), (true, "width", -1.0), (true, "width", 0.0004), (true, "width", -0.0004)];
+    for (zero, field, value) in refused.into_iter().chain([(false, "width", 0.0)]) {
+        let kind = ShapeKind::Rectangle;
+        let id = if zero { open_zero_width(&mut host, kind) } else { open_create(&mut host, kind) };
+        assert_eq!(host.set_json_field(&ctx, id, field, json!(value)), Ok(()));
+        assert!(!host.confirm::<CreateShapeDialog>(&ctx), "zero_width {zero}: {field} {value} is refused");
+        assert!(host.cancel::<CreateShapeDialog>(&ctx));
+        let _ = host.take::<CreateShapeDialog>();
+    }
+}
+
+/// Typed into a `zero_width` dialog's Width field, 0 stays 0 with no range alert and a size under a pixel becomes 1 px;
+/// without `zero_width` the Width keeps its 1 px minimum.
+#[trial]
+fn a_zero_width_field_takes_a_typed_zero() {
+    for (zero_width, zero) in [(true, 0.0), (false, 1.0)] {
+        let kind = ShapeKind::Rectangle;
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(egui::Vec2::new(1200.0, 900.0));
+        let options = CreateShapeOptions::initial(kind, Point::new(10.0, 20.0)).recalled();
+        host.borrow_mut().open(CreateShapeDialog::new(if zero_width { options.zero_width() } else { options }));
+        fixture.settle();
+        let width = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|field| fixture.tree().name_of(field.node) == Some("Width"))
+            .expect("the Width field");
+        let type_width = |fixture: &mut Fixture, text: &str| {
+            fixture.click(&width).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+        };
+        let width_now = |host: &Rc<RefCell<DialogHost>>| host.borrow().get::<CreateShapeDialog>().map(|dialog| dialog.options().size.0);
+        let take = |host: &Rc<RefCell<DialogHost>>| host.borrow_mut().get_mut::<CreateShapeDialog>().and_then(CreateShapeDialog::take_range_alert);
+
+        type_width(&mut fixture, "0");
+        assert_eq!(width_now(&host), Some(zero), "zero_width {zero_width}: a typed 0");
+        if zero_width {
+            assert!(take(&host).is_none(), "0 is in the range");
+            type_width(&mut fixture, "250");
+            assert_eq!(width_now(&host), Some(250.0));
+            type_width(&mut fixture, "0.4");
+            assert_eq!(width_now(&host), Some(1.0), "under a pixel keeps the 1 px minimum");
+        }
+    }
+}
+
 /// The ends of each piece of `shape`'s outline, in order: for a rounded triangle, where each arc meets an edge.
 fn anchors(shape: &ShapeGeometry) -> Vec<Point> {
     shape.to_path(0.1).elements().iter().filter_map(|el| el.end_point()).collect()
@@ -505,6 +588,57 @@ fn create_triangle_takes_one_corner_radius() {
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     let radii = host.borrow().get::<CreateShapeDialog>().map(|dialog| dialog.options().radii);
     assert_eq!(radii, Some([30.0; 4]), "the typed radius is the triangle's");
+}
+
+/// Preview edits affect the drawn line immediately and never the committed Star outline.
+#[trial]
+fn a_shape_preview_uses_its_opted_in_style_without_changing_geometry() {
+    let mut plain = Shapes::new(ShapeDragOptions::new(ShapeKind::Star).star_ratio(0.5));
+    let mut styled = Shapes::new(ShapeDragOptions::new(ShapeKind::Star).star_ratio(0.5));
+    let (from, to) = (Point::new(30.0, 40.0), Point::new(190.0, 150.0));
+    for h in [&mut plain, &mut styled] {
+        h.press(from, Modifiers::NONE);
+        h.move_to(to, Modifiers::NONE);
+    }
+    let mut options = craft_draw::ui::PathOptionsSettings { thickness: Some(6.0), color: Some([197, 37, 93]), ..Default::default() };
+    styled.fixture.tool_mut().path_options(Some(options));
+    let ink = egui::Color32::from_rgb(197, 37, 93);
+    let painted = styled.fixture.fixture().frame_shapes();
+    assert!(
+        painted.iter().any(|shape| matches!(shape, egui::Shape::Path(path)
+        if path.closed && path.points.len() == 10 && path.stroke.width > 2.0
+        && matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(color) if *color == ink))),
+        "the live Star line uses both preferences"
+    );
+    // Updating preferences during a held drag does not freeze the press-time appearance.
+    options.thickness = Some(2.0);
+    options.color = None;
+    styled.fixture.tool_mut().path_options(Some(options));
+    let changed = styled.fixture.fixture().frame_shapes();
+    assert!(!changed.iter().any(|shape| matches!(shape, egui::Shape::Path(path)
+        if matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(color) if *color == ink))));
+    assert!(
+        changed.iter().any(|shape| matches!(shape, egui::Shape::Path(path) if path.closed && path.points.len() == 10 && path.stroke.width < 6.0 && path.stroke.width > 0.0))
+    );
+    // Invalid stored widths fall back to the theme; extreme finite ones remain bounded.
+    for width in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        options.thickness = Some(width);
+        styled.fixture.tool_mut().path_options(Some(options));
+        assert_eq!(format!("{:?}", styled.fixture.fixture().frame_shapes()), format!("{:?}", plain.fixture.fixture().frame_shapes()));
+    }
+    for (width, expected) in [(-100.0, 0.5), (10000.0, 8.0)] {
+        options.thickness = Some(width);
+        styled.fixture.tool_mut().path_options(Some(options));
+        assert!(styled.fixture.fixture().frame_shapes().iter().any(|shape| matches!(shape,
+            egui::Shape::Path(path) if path.closed && path.points.len() == 10 && path.stroke.width == expected)));
+    }
+    // Opting out restores the complete original themed paint, not just its color.
+    styled.fixture.tool_mut().path_options(None);
+    assert_eq!(format!("{:?}", styled.fixture.fixture().frame_shapes()), format!("{:?}", plain.fixture.fixture().frame_shapes()));
+    for h in [&mut plain, &mut styled] {
+        h.release(to, Modifiers::NONE);
+    }
+    assert_eq!(styled.committed(), plain.committed());
 }
 
 // storytold/photocraft#16864: Photoshop's Rectangle tool does not pull a drawn shape's corners onto another layer's
