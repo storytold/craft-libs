@@ -460,6 +460,13 @@ enum WideCellChange {
     None,
     Style { change: fn(&mut Frames), narrows: bool },
     NarrowInView,
+    MoveWhileHidden,
+}
+
+/// The Grid still needs a wide cell's minimum when that same keyed cell moves to another column out of view.
+#[trial]
+fn moving_a_hidden_keyed_grid_cell_keeps_its_width_constraint() {
+    scrolling_a_grid_with_a_wide_lazy_cell(WideCellChange::MoveWhileHidden);
 }
 
 fn scrolling_a_grid_with_a_wide_lazy_cell(change: WideCellChange) {
@@ -469,6 +476,7 @@ fn scrolling_a_grid_with_a_wide_lazy_cell(change: WideCellChange) {
     let wide = Cell::new(Rect::NOTHING);
     let view = Cell::new(Rect::NOTHING);
     let wide_width = Cell::new(VIEW.x * 0.7);
+    let wide_index = Cell::new(5);
     let narrow_seen = Cell::new(false);
     let mut show = |ui: &mut Ui| {
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
@@ -479,7 +487,7 @@ fn scrolling_a_grid_with_a_wide_lazy_cell(change: WideCellChange) {
                 }
                 Grid::new(COLUMNS).show(ui, |ui, _| {
                     for index in 0..12 {
-                        if index == 5 {
+                        if index == wide_index.get() {
                             craft_ui::contract::Lazy::new("wide", HUNDRED).show(ui, |ui| {
                                 let rect = Block::new(Vec2::new(wide_width.get(), HUNDRED)).show(ui).rect;
                                 if !ui.is_sizing_pass() {
@@ -518,6 +526,14 @@ fn scrolling_a_grid_with_a_wide_lazy_cell(change: WideCellChange) {
     assert!(first.get().top() < starting_top, "the wheel moves the grid");
     assert!(stacked(), "the grid stays stacked after scrolling past the old row: {:?}, {:?}", first.get(), second.get());
     assert!(!wide.get().is_finite(), "the stacked row does not run while it is still below the viewport");
+
+    if matches!(change, WideCellChange::MoveWhileHidden) {
+        wide_index.set(4);
+        craft_ui::testing::forget_measurements(&frames.ctx);
+        frames.frame(vec![], &mut show);
+        assert!(stacked(), "the moved cell still needs the stacked layout: {:?} and {:?}", first.get(), second.get());
+        return;
+    }
 
     if let WideCellChange::Style { change, narrows } = change {
         if narrows {
