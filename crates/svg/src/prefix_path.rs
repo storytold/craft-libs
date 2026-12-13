@@ -10,7 +10,7 @@
 //! tolerance/endpoint fixes; FredApps the finite-coordinate and element-budget safeguards.
 
 use kurbo::{Affine, BezPath, PathEl, Point, SvgArc, Vec2};
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// Maximum path elements retained from one SVG path or point list.
 pub const MAX_PATH_ELEMENTS: usize = 100_000;
@@ -353,13 +353,24 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
         return push_element(path, PathEl::LineTo(arc.to), limit);
     }
 
+    // Exact quarter turns keep an axis-aligned chord on its axis even when the other radius is tiny.
+    let (sin, cos) = match arc.x_rotation {
+        FRAC_PI_2 => (1.0, 0.0),
+        PI => (0.0, -1.0),
+        angle if angle == 3.0 * FRAC_PI_2 => (-1.0, 0.0),
+        angle => angle.sin_cos(),
+    };
     let half_chord = arc.from.to_vec2() * 0.5 - arc.to.to_vec2() * 0.5;
-    let local = Affine::rotate(-arc.x_rotation) * (Point::ZERO + half_chord);
+    let local = Affine::new([cos, -sin, sin, cos, 0.0, 0.0]) * (Point::ZERO + half_chord);
     // Keep the aspect ratio and find the smallest scale that fits the endpoints. This works
     // even for very small positive radii without dividing the chord by those radii.
     let radius = arc.radii.x.max(arc.radii.y);
     let aspect = Vec2::new(arc.radii.x / radius, arc.radii.y / radius);
-    let scaled_chord = Vec2::new(local.x / aspect.x, local.y / aspect.y);
+    // A zero ratio here is underflow of a positive radius. Divide by the original radius first
+    // on that axis. The largest radius exceeds one when the ratio underflows to zero, so an
+    // overflow in this alternative calculation also means the corrected radius cannot fit.
+    let chord_component = |coordinate, axis, ratio| if ratio == 0.0 { (coordinate / axis) * radius } else { coordinate / ratio };
+    let scaled_chord = Vec2::new(chord_component(local.x, arc.radii.x, aspect.x), chord_component(local.y, arc.radii.y, aspect.y));
     let needed = scaled_chord.hypot();
     if !needed.is_finite() {
         limit.exceeded = true;
@@ -383,7 +394,9 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
     let step = sweep / f64::from(pieces);
     let handle = (4.0 / 3.0) * (step / 4.0).tan();
     let mid = Point::ZERO + (arc.from.to_vec2() * 0.5 + arc.to.to_vec2() * 0.5);
-    let axes = Affine::rotate(arc.x_rotation) * Affine::scale_non_uniform(aspect.x * scale, aspect.y * scale);
+    let scaled_radius = |axis, ratio| if ratio == 0.0 { axis * (scale / radius) } else { ratio * scale };
+    let axes = Affine::new([cos, sin, -sin, cos, 0.0, 0.0])
+        * Affine::scale_non_uniform(scaled_radius(arc.radii.x, aspect.x), scaled_radius(arc.radii.y, aspect.y));
     let frame = Affine::translate(mid.to_vec2()) * axes * Affine::translate(centre);
     let tangent = |angle: f64| (axes * Point::new(-angle.sin() * handle, angle.cos() * handle)).to_vec2();
     let mut previous = arc.from;
@@ -522,11 +535,14 @@ mod shared_boundary_tests {
         for (source, endpoint) in [
             ("M0 0 A1e-200 1e200 0 0 1 0 1 L1 1", Point::new(0.0, 1.0)),
             ("M0 0 A1e200 1e-200 0 0 1 1 0 L1 1", Point::new(1.0, 0.0)),
+            ("M0 0 A1e-200 1e200 90 0 1 1 0 L1 1", Point::new(1.0, 0.0)),
+            ("M0 0 A1e-200 1e200 180 0 1 0 1 L1 1", Point::new(0.0, 1.0)),
+            ("M0 0 A1e-200 1e200 270 0 1 1 0 L1 1", Point::new(1.0, 0.0)),
         ] {
             let (path, limited) = parse_path_data_bounded(source, 3);
             assert!(!limited, "a representable short arc should keep its continuation: {source}");
             assert!(matches!(path.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(_, _, arc_end), PathEl::LineTo(line_end)]
-                if *arc_end == endpoint && *line_end == Point::new(1.0, 1.0)));
+                    if *arc_end == endpoint && *line_end == Point::new(1.0, 1.0)));
         }
     }
 
