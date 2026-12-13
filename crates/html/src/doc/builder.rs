@@ -512,8 +512,10 @@ pub(super) fn parse_sheet(css: &str, out: &mut Sheet) {
     let mut rest = css;
     while let Some(i) = rest.find("/*") {
         text.push_str(rest.get(..i).unwrap_or(""));
-        text.push(' ');
         rest = rest.get(i + 2..).and_then(|r| r.find("*/").and_then(|j| r.get(j + 2..))).unwrap_or("");
+        if comment_needs_space(text.chars().next_back(), rest.chars().next()) {
+            text.push(' ');
+        }
     }
     text.push_str(rest);
     let text = text.replace("<!--", " ").replace("-->", " ");
@@ -554,6 +556,20 @@ pub(super) fn parse_sheet(css: &str, out: &mut Sheet) {
             }
         }
     }
+}
+
+fn is_css_ident_char(c: char) -> bool {
+    !c.is_ascii() || c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '\\')
+}
+
+/// Whether removing a CSS comment between `before` and `after` would otherwise merge two tokens.
+/// Comments do not add selector whitespace (`span/**/.t` stays `span.t`), but still separate
+/// adjacent tokens (`display:bl/**/ock` stays invalid).
+fn comment_needs_space(before: Option<char>, after: Option<char>) -> bool {
+    let (Some(b), Some(a)) = (before, after) else {
+        return false;
+    };
+    (is_css_ident_char(b) && (is_css_ident_char(a) || matches!(a, '(' | '%'))) || (matches!(b, '#' | '@') && is_css_ident_char(a))
 }
 
 /// `p`, `.note`, `p.note.wide` or `*`: (element name, classes). Class names may start with a

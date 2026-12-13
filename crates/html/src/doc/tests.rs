@@ -2460,8 +2460,16 @@ fn display_block_from_a_style_sheet() {
     assert_eq!(plain_texts(&f), vec!["onetwo"]);
     let f = parse("<style>.t{display:inline;display:bl/**/ock}</style><span class=t>one</span><span class=t>two</span>");
     assert_eq!(plain_texts(&f), vec!["onetwo"]);
+    let f = parse("<style>.t{display:inline;display:bl/*a*//*b*/ock}</style><span class=t>one</span><span class=t>two</span>");
+    assert_eq!(plain_texts(&f), vec!["onetwo"]);
     let f = parse("<style>.t{display:/**/block}</style><span class=t>one</span><span class=t>two</span>");
     assert_eq!(plain_texts(&f), vec!["one", "two"]);
+    let f = parse("<style>span/**/.t{display:block}</style><span class=t>one</span><span class=t>two</span>");
+    assert_eq!(plain_texts(&f), vec!["one", "two"]);
+    let f = parse("<style>.a/**/.b{display:block}</style><span class=\"a b\">one</span><span class=\"a b\">two</span>");
+    assert_eq!(plain_texts(&f), vec!["one", "two"]);
+    let f = parse("<style>s/**/pan.t{display:block}</style><span class=t>one</span><span class=t>two</span>");
+    assert_eq!(plain_texts(&f), vec!["onetwo"]);
 }
 
 #[test]
