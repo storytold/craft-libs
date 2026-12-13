@@ -586,6 +586,23 @@ mod shared_boundary_tests {
     }
 
     #[test]
+    fn a_shallow_arc_on_a_tall_ellipse_keeps_its_small_bend() {
+        use kurbo::Shape;
+
+        let (horizontal, limited) = parse_path_data_bounded("M0 0 A1e20 1e40 0 0 1 1 0", 2);
+        assert!(!limited);
+        assert!(matches!(horizontal.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(_, _, end)] if *end == Point::new(1.0, 0.0)));
+        let height = horizontal.bounding_box().height();
+        assert!((height - 0.125).abs() < 1e-12, "the curve bends 0.125 units, got {height}");
+
+        let (vertical, limited) = parse_path_data_bounded("M0 0 A1e20 1e40 90 0 1 0 1", 2);
+        assert!(!limited);
+        assert!(matches!(vertical.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(_, _, end)] if *end == Point::new(0.0, 1.0)));
+        let width = vertical.bounding_box().width();
+        assert!((width - 0.125).abs() < 1e-12, "quarter-turn rotation preserves the small bend, got {width}");
+    }
+
+    #[test]
     fn quarter_turns_use_one_cubic_each_and_keep_the_supplied_endpoint() {
         let destination = Point::new(10000.0, 10000.0);
         let short = "M0 0 A10000 10000 0 0 1 10000 10000";
