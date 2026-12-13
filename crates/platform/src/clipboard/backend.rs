@@ -17,10 +17,10 @@ use super::offer;
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::reopen::{Asker, Reopen};
 #[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
-use super::types::{BITMAP, EMF, EPS, PDF, PNG, RGBA8, RTF, SVG, URI_LIST};
+use super::types::{BITMAP, EMF, EPS, PDF, PNG, RGBA8, RTF, SVG, URI_LIST, is_custom};
 use super::types::{ClipboardError, ClipboardImage, Flavor};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
-use super::types::{ClipboardLimits, HTML, TEXT, is_custom};
+use super::types::{ClipboardLimits, HTML, TEXT};
 
 /// The slow part of a read, run off the UI thread ([`ClipboardBackend::read_later`]); `None` when it reads nothing.
 pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
