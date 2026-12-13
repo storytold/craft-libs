@@ -224,6 +224,7 @@ pub(crate) struct Record {
     resizable: Option<bool>,
     /// Whether the window was opened hidden and its first pass has not run yet.
     awaiting_first_paint: bool,
+    passes_pointer: bool,
     #[cfg(feature = "testing")]
     first_route_while_hidden: Option<bool>,
     /// The root frame in which the dialog started waiting for the palettes to lower.
@@ -569,6 +570,14 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
             no_button_event && let_go_by_system(ctx, viewport, buttons, *button, touching)
         }));
     }
+    let cancel_press = lost.iter().any(|button| cancelled.contains(button));
+    let disarm_click = if cancel_press {
+        crate::runtime::pointer::cancel_press_in(ctx, viewport, craft_behavior::PressCancel::Host);
+        let distance = ctx.options(|options| options.input_options.max_click_dist) + 1.0;
+        ctx.input_for(viewport, |input| input.pointer.press_origin()).map(|origin| origin + egui::vec2(distance, 0.0))
+    } else {
+        None
+    };
     let (released_primary, handed_off) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let resized =
             record.resizable != Some(false) && matches!((record.last_inner_size, size), (Some(before), Some(now)) if size_changed(before, now));
@@ -592,6 +601,11 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
                 })
                 .or(record.last_pos)
                 .unwrap_or(Pos2::ZERO);
+            // egui recognizes an ordinary release at a held position as a click. End the held press without a click,
+            // then leave the pointer at its last real position when the cancellation is delivered.
+            if let Some(disarm) = disarm_click {
+                input.events.push(egui::Event::PointerMoved(disarm));
+            }
             for button in &lost {
                 raw_input::push_release(input, *button, at);
                 record.synthesized_releases.push(*button);
@@ -1457,6 +1471,9 @@ fn follow_overlays(ctx: &Context) {
         _ => PalettesYield { all: true, popups: Vec::new() },
     };
     if shared(ctx, |shared| std::mem::replace(&mut shared.palettes_yield, shows.clone()) != shows) {
+        if os_of(ctx) == Os::Windows && !shows.all && !shows.popups.is_empty() {
+            viewport::yield_to_new_popups(ctx);
+        }
         ctx.request_repaint();
     }
 }

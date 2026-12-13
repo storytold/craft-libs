@@ -100,6 +100,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         record.tool_window = Some(tool_window);
         record.owner = Some(owner);
         record.kind = Some(spec.kind);
+        record.passes_pointer = spec.passes_pointer;
         record.chrome = Some(chrome);
         record.captions = captions.clone();
         record.resizable = Some(open.resizable);
@@ -304,6 +305,29 @@ fn set_popup_opacity(ctx: &Context, viewport: ViewportId, yields: bool) -> bool 
     }
     PerViewport::<Record>::with(ctx, viewport, |record| record.opacity_yields_to_popup = yields);
     yields
+}
+
+/// Yield in the opening pass even when a palette drew earlier in the frame than the popup it overlaps.
+pub(super) fn yield_to_new_popups(ctx: &Context) {
+    let windows = shared(ctx, |shared| shared.shown.clone());
+    for viewport in windows {
+        if !yields_to_root_layers(ctx, viewport) {
+            continue;
+        }
+        let passes_pointer = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
+            (!record.is_hidden() && !record.awaiting_first_paint).then_some(record.passes_pointer)
+        })
+        .flatten();
+        let Some(passes_pointer) = passes_pointer else { continue };
+        if passes_pointer || !set_popup_opacity(ctx, viewport, true) {
+            PerViewport::<Record>::with(ctx, viewport, |record| {
+                record.hidden = true;
+                record.focus_back = None;
+                record.in_front_since = None;
+            });
+            viewports::set_visible(ctx, viewport, false);
+        }
+    }
 }
 
 /// The root frames within which the palettes leave their level for an app-modal window that opens: its window shows after
