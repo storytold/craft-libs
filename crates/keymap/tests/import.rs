@@ -449,9 +449,7 @@ fn the_readers_unread_lines_reach_the_report_in_order() {
 
 #[test]
 fn the_suggestion_limit_keeps_all_unmatched_entries_in_the_review() {
-    let entries = (0..MAX_SUGGESTIONS + 3)
-        .map(|n| win("Edit", &[&format!("Foreign command {n}")], &[("Default", "Ctrl+Alt+E")]))
-        .collect();
+    let entries = (0..MAX_SUGGESTIONS + 3).map(|n| win("Edit", &[&format!("Foreign command {n}")], &[("Default", "Ctrl+Alt+E")])).collect();
     let set = ForeignSet::new(entries);
     let options = ImportOptions { suggest: true, ..ImportOptions::default() };
     let report = plan(&set, &keymap(Platform::Windows), &options).report;
