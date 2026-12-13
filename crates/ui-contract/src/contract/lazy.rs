@@ -164,7 +164,8 @@ impl Lazy {
         }
         let call = if real { Call::Real(place) } else { Call::Measuring { room: sizing.then_some(available), flow: place.flow } };
         // Scroll owners with queued moves wake the settled regions holding them, as routed intents do.
-        let (settled, view_cache) = settle_view(&ctx, memo && (real || !children_on_line(&ctx, &env, id, sizing)), owner, id, call, view, (key, &env.values));
+        let (settled, view_cache) =
+            settle_view(&ctx, memo && (real || !children_on_line(&ctx, &env, id, sizing)), owner, id, call, view, (key, &env.values));
         // The replay audit runs a view that would replay for real in place of the replay, and compares the two.
         let audited = settled.as_ref().filter(|_| audits(&ctx, real)).map(|replay| replay.shift);
         if let Some(lazy::Replay { size, fills, content_fills, content_facts, handed, rect: ran_at, shift }) = settled

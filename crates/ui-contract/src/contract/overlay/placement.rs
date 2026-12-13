@@ -92,7 +92,6 @@ fn stored_opening(ctx: &Context, id: Id) -> Option<Opening> {
     MemoryStage::peek::<LayerMemory>(ctx, memory_slot(id)).opening
 }
 
-
 /// The region a layer opened in `env` is contained in: for a modal or floating window layer the region of the
 /// embedded shell it is opened in (`AppShell::embedded`), for a popup the env's [`PopupRegion`]; `None` for a window's
 /// own layers and for toasts and tooltips, which may reach past it.
