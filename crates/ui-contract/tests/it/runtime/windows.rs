@@ -5097,7 +5097,7 @@ fn a_passive_popups_window_lets_the_pointer_through() {
     }
 }
 
-/// On Windows the owner paints the opening fade while the overlapping palette yields to it.
+/// On Windows a popup that reopens during its exit fade paints in its owner until its lift can take over.
 #[trial]
 fn a_windows_popup_with_an_open_fade_stays_visible_until_its_lift_opens() {
     let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
@@ -5105,39 +5105,51 @@ fn a_windows_popup_with_an_open_fade_stays_visible_until_its_lift_opens() {
     let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
     windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
     let palette = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
-    let frame = |open| {
+    let closed = RefCell::new(Vec::new());
+    let frame = |mut open| {
         windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() });
         windows.frame(vec![], vec![], |ui| {
             Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
-            if open {
-                let overlay = layer_at_the_menu(Overlay::menu().motion(craft_ui::runtime::motion::spec::OPEN_FADE));
-                let props = ContainerProps::new().mount(Mount::Layer(overlay));
-                Modal { common: Common::new(), props }.id_salt("fading popup").show(ui, |ui, _| {
-                    ui.label("Fading row");
-                });
-            }
+            let overlay = layer_at_the_menu(Overlay::menu().motion(craft_ui::runtime::motion::spec::OPEN_FADE));
+            let props = ContainerProps::new().mount(Mount::Layer(overlay));
+            Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut open)), closed: &closed }.id_salt("fading popup").show(ui, |ui, _| {
+                ui.label("Fading row");
+            });
+        })
+    };
+    let owner_opacity = |out: &Out| {
+        out.shapes.iter().filter(|(id, _)| *id == ViewportId::ROOT).flat_map(|(_, shapes)| shapes).find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == "Fading row" => Some(text.opacity_factor),
+            _ => None,
         })
     };
     for _ in 0..4 {
         frame(false);
     }
     let mut shown = true;
-    let mut inline = false;
-    let mut lifted = false;
-    for _ in 0..30 {
+    for _ in 0..5 {
         let out = frame(true);
         shown = MenuUnderPalette::palette_shown(&out, shown);
-        lifted = MenuUnderPalette::lifted(&out).is_some();
-        let paints_in_owner = out.shapes.iter().any(|(id, shapes)| {
-            *id == ViewportId::ROOT
-                && shapes
-                    .iter()
-                    .any(|shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == "Fading row" && text.opacity_factor > 0.0))
-        });
-        inline |= !lifted && !shown && paints_in_owner;
     }
-    assert!(inline, "the overlapping palette yields while the opening popup paints inline");
-    assert!(lifted && shown, "after the fade the popup lifts and the palette returns");
+    let mut fading_out = false;
+    for _ in 0..3 {
+        let out = frame(false);
+        shown = MenuUnderPalette::palette_shown(&out, shown);
+        fading_out |= owner_opacity(&out).is_some_and(|alpha| 0.0 < alpha && alpha < 1.0);
+    }
+    assert!(fading_out, "the popup is still partially visible as it closes");
+
+    let mut frames = Vec::new();
+    for _ in 0..20 {
+        let out = frame(true);
+        shown = MenuUnderPalette::palette_shown(&out, shown);
+        frames.push((shown, MenuUnderPalette::lifted(&out).is_some(), owner_opacity(&out)));
+    }
+    assert!(
+        frames.iter().any(|(shown, lifted, alpha)| !shown && !lifted && alpha.is_some_and(|alpha| 0.0 < alpha && alpha < 1.0)),
+        "the overlapping palette yields while the reopening popup paints inline: {frames:?}"
+    );
+    assert!(matches!(frames.last(), Some((true, true, _))), "after the fade the popup lifts and the palette returns: {frames:?}");
 }
 
 /// A passive popup can become interactive without reopening its native window.
