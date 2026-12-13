@@ -172,7 +172,7 @@ pub(crate) fn read_host_paste(ctx: &Context, with_image: bool) -> Option<crate::
         let image = if with_image { clipboard.read_image() } else { Ok(None) };
         (text, image)
     };
-    let text = text.ok().flatten().map(Arc::<str>::from);
+    let text = text.ok().flatten().filter(|text| !text.is_empty()).map(Arc::<str>::from);
     let image = image.ok().flatten().and_then(|img| color_image(&img)).map(Arc::new);
     if text.is_none() && image.is_none() {
         return None;
