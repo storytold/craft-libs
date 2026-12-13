@@ -1069,7 +1069,7 @@ fn record_access_edits(ctx: &egui::Context, owner: egui::Id, state: &mut TextSta
 }
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
-mod tests {
+pub(crate) mod tests {
     use super::{Arc, Context, Pos2, Rows, TextLayout, TextPos};
     use crate::testing::trial;
 
