@@ -1,5 +1,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
-//! Premiere project files (`.prproj`): a bounded reader for the gzip or plain project XML.
+//! Premiere project files (`.prproj`): a bounded reader for the gzip or plain project XML, and a
+//! bounded expand / field-patch / encode path for writing mapped fields back into an existing
+//! document. This is not a greenfield exporter.
 //!
 //! [`read`] turns a project into a [`Document`]: the project panel's bins and items (media,
 //! sequences, subclips, adjustment layers and generated media), every sequence with its frame,
@@ -26,6 +28,7 @@
 
 mod import;
 mod read;
+mod write;
 
 pub use craft_timeline::build::Imported;
 pub use craft_timeline::interchange::ImportOptions;
@@ -35,8 +38,9 @@ pub use read::{
     ColorComponent, Document, Item, Keyframe, MAX_DOCUMENT_BYTES, MAX_FRAME_PIXELS, MAX_FRAME_SIDE, Marker, MarkerKind, Param, ProjectEntry,
     Sequence, SourceBin, SourceTransition, SubclipRange, SyntheticMedia, Track, Value, level_db, read, read_input,
 };
+pub use write::{FieldPatch, ObjectKey, Source, apply_patches, encode, expand, set_field};
 
-/// Error from the reader. Unsupported *features* never error; they go in the [`Report`].
+/// Error from the reader or from expand / patch / encode. Unsupported *features* never error; they go in the [`Report`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// The bytes are not a readable project.

@@ -28,7 +28,7 @@ pub const MAX_DOCUMENT_BYTES: usize = 512 * 1024 * 1024;
 /// small references can share one large payload, so this is not bounded by the document's size.
 const MAX_RETAINED_TEXT: usize = 64 * 1024 * 1024;
 const MAX_COMPRESSED_BYTES: usize = 64 * 1024 * 1024;
-const MAX_NODES: u32 = 16_000_000;
+pub(crate) const MAX_NODES: u32 = 16_000_000;
 const MAX_TRACKS: usize = 256;
 const MAX_SEQUENCES: usize = 256;
 /// The last `VideoComponentParam` version whose `CurrentValue` is not the parameter's value.
@@ -392,7 +392,7 @@ fn spend(work_left: &mut usize, node: Node<'_, '_>) -> Result<()> {
 }
 
 /// A Premiere parse error.
-fn error(message: impl Into<String>) -> Error {
+pub(crate) fn error(message: impl Into<String>) -> Error {
     Error::Parse { format: "Premiere", message: message.into() }
 }
 /// The first element named `name` at any depth below `n`, in document order.
@@ -637,11 +637,32 @@ fn prefixed_utf8_text(bytes: &[u8]) -> Option<String> {
 }
 
 /// The byte limit for gzip or plain input, and the error that names it.
-fn input_limit(header: &[u8]) -> (usize, &'static str) {
+pub(crate) fn input_limit(header: &[u8]) -> (usize, &'static str) {
     if header.starts_with(&[0x1f, 0x8b]) {
         (MAX_COMPRESSED_BYTES, "compressed project exceeds 64 MiB input limit")
     } else {
         (MAX_DOCUMENT_BYTES, "project exceeds 512 MiB input limit")
+    }
+}
+
+/// Bounded gzip or plain bytes for [`read`] and [`crate::expand`].
+pub(crate) fn expand_bytes(bytes: &[u8]) -> Result<Cow<'_, [u8]>> {
+    let (limit, message) = input_limit(bytes);
+    if bytes.len() > limit {
+        return Err(error(message));
+    }
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        let mut expanded = Vec::new();
+        flate2::read::MultiGzDecoder::new(bytes)
+            .take(MAX_DOCUMENT_BYTES as u64 + 1)
+            .read_to_end(&mut expanded)
+            .map_err(|e| error(format!("gzip: {e}")))?;
+        if expanded.len() > MAX_DOCUMENT_BYTES {
+            return Err(error("expanded project exceeds 512 MiB limit"));
+        }
+        Ok(Cow::Owned(expanded))
+    } else {
+        Ok(Cow::Borrowed(bytes))
     }
 }
 
@@ -660,23 +681,7 @@ pub fn read_input(mut reader: impl Read) -> Result<Vec<u8>> {
 
 /// Decode bounded gzip/plain XML without any filesystem or network access.
 pub fn read(bytes: &[u8], base_dir: Option<&str>, report: &mut Report) -> Result<Document> {
-    let (limit, message) = input_limit(bytes);
-    if bytes.len() > limit {
-        return Err(error(message));
-    }
-    let expanded = if bytes.starts_with(&[0x1f, 0x8b]) {
-        let mut expanded = Vec::new();
-        flate2::read::MultiGzDecoder::new(bytes)
-            .take(MAX_DOCUMENT_BYTES as u64 + 1)
-            .read_to_end(&mut expanded)
-            .map_err(|e| error(format!("gzip: {e}")))?;
-        if expanded.len() > MAX_DOCUMENT_BYTES {
-            return Err(error("expanded project exceeds 512 MiB limit"));
-        }
-        Cow::Owned(expanded)
-    } else {
-        Cow::Borrowed(bytes)
-    };
+    let expanded = expand_bytes(bytes)?;
     let xml = std::str::from_utf8(&expanded).map_err(|e| error(e.to_string()))?;
     let doc = roxmltree::Document::parse_with_options(xml, roxmltree::ParsingOptions { nodes_limit: MAX_NODES, ..Default::default() })
         .map_err(|e| error(e.to_string()))?;

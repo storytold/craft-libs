@@ -1,6 +1,6 @@
 [package]
 name = "craft-prproj"
-description = "Reader for Premiere project files (.prproj): bins, project items, sequences, tracks, clips, markers and effect parameters, with exact times."
+description = "Premiere project files (.prproj): bounded read/import, and expand/patch/encode of existing fields (not a greenfield exporter)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
