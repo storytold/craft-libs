@@ -70,6 +70,24 @@ pub struct PointPickerStyle {
     hit: f32,
     /// The well's least side: a plot's height in control heights (`least`), else the square that grabs the point.
     least: f32,
+    /// The well narrows in a row too short for a plot (a `least` side asked for, or [`PointPickerLeast::Grab`]);
+    /// otherwise it stays a plot wide and high.
+    narrows: bool,
+}
+
+/// How narrow a point picker's well may get in a row that cannot give it a plot. An app sets it once at its root
+/// (`RootEnv::values`). A picker that asks for its own least side ([`PointPicker::least`]) narrows to it either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum PointPickerLeast {
+    /// A plot (`size.plot.width` by `size.plot.height`): the well never narrows below it, and the fields beside it
+    /// keep their room.
+    #[default]
+    Plot,
+    /// The square that grabs the point: the well takes the width the fields beside it leave, down to that square.
+    /// FilmCraft's.
+    Grab,
 }
 
 /// How a point picker marks its point.
@@ -138,8 +156,9 @@ pub struct PointPicker<'a> {
     #[prop(quantity = "aspect ratio")]
     aspect: Option<f32>,
     /// The well's least side, as a plot of this height ([`PlotHeight`], in control heights) stands: a pad beside a
-    /// strip's fields keeps a short plot's side rather than the room they leave. Without one, the well narrows to the
-    /// square that grabs the point.
+    /// strip's fields keeps a short plot's side rather than the room they leave; the well narrows to it in a row too
+    /// short for a plot. Without one, the well stays a plot, or under [`PointPickerLeast::Grab`] narrows to the square
+    /// that grabs the point.
     #[style_key]
     #[prop]
     least: Option<PlotHeight>,
@@ -444,10 +463,12 @@ impl Component for PointPicker<'_> {
     fn style(cx: &StyleCx<'_>, key: PointPickerStyleKey) -> PointPickerStyle {
         let hit = cx.tokens.size.hit.target;
         let least = key.least.map_or(hit, |plot| (cx.control().height * plot.controls()).max(hit));
+        let narrows = key.least.is_some() || cx.env::<PointPickerLeast>() == PointPickerLeast::Grab;
+        let plot = Vec2::new(cx.tokens.size.plot.width, cx.tokens.size.plot.height);
         PointPickerStyle {
-            // At its least the well is the square that grabs the point, or the plot side asked for; it asks for a plot
-            // (`measure`).
-            metrics: Metrics::new().min_size(Vec2::splat(least)),
+            // A well that narrows is at its least the square that grabs the point, or the plot side asked for, and asks
+            // for a plot (`measure`); one that does not is a plot at its least.
+            metrics: Metrics::new().min_size(if narrows { Vec2::splat(least) } else { plot }),
             focus: cx.focus_look(),
             thumb: cx.tokens.size.icon.md,
             marker: cx.marker(),
@@ -455,6 +476,7 @@ impl Component for PointPicker<'_> {
             puck_inset: cx.tokens.space.pad.control,
             hit,
             least,
+            narrows,
         }
     }
 
@@ -479,10 +501,15 @@ impl Component for PointPicker<'_> {
         self.aspect.is_some_and(|aspect| aspect.is_finite() && aspect > 0.0)
     }
 
-    /// A plot when it has the room, down to its least side (the square that grabs the point, or `least`), so a narrow
-    /// column (a mixer strip's panner) takes it at the width it leaves. With an aspect the well is as tall as its image
-    /// at the width it is given, never taller than a plot.
+    /// A plot. A well that narrows (a `least` side, or [`PointPickerLeast::Grab`]) is a plot when it has the room, down
+    /// to its least side (the square that grabs the point, or `least`), so a narrow column (a mixer strip's panner)
+    /// takes it at the width it leaves; with an aspect it is as tall as its image at the width it is given, never taller
+    /// than a plot.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        // A well that does not narrow is a plot wide; its least size gives its height.
+        if !cx.style.narrows {
+            return Vec2::new(cx.tokens.size.plot.width, 0.0);
+        }
         let least = cx.style.least;
         let plot = Vec2::new(cx.tokens.size.plot.width, cx.tokens.size.plot.height).max(Vec2::splat(least));
         let tall_at = |width: f32| match self.aspect.filter(|aspect| aspect.is_finite() && *aspect > 0.0) {

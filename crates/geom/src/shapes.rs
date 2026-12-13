@@ -103,12 +103,12 @@ pub fn ellipse(r: Rect) -> PathData {
     PathData::single(SubPath::new(anchors, true))
 }
 
-/// Ellipse inscribed in `r` with `n` smooth anchors (at least 2) spaced evenly by angle, clockwise
+/// Ellipse inscribed in `r` with `n` smooth anchors (2 to 1000) spaced evenly by angle, clockwise
 /// on screen from the left one, as [`ellipse`] runs. Each segment is a cubic whose handles are
 /// 4/3·tan(θ/4) of the tangent at its ends (θ = 360°/`n`), scaled along each axis; the path is then
 /// fitted to `r`, so its bounds are `r` whatever the count. 4 anchors give [`ellipse`].
 pub fn ellipse_with_anchors(r: Rect, n: u32) -> PathData {
-    let n = n.max(2);
+    let n = n.clamp(2, 1000);
     let r = r.abs();
     let c = r.center();
     let (rx, ry) = (r.width() / 2.0, r.height() / 2.0);
@@ -422,9 +422,9 @@ pub fn circle_with_anchors_at(center: Point, radius: f64, points: &[Point]) -> P
     PathData::single(SubPath::new(anchors, true))
 }
 
-/// Regular polygon with `sides` (≥ 3), first vertex straight up from the centre.
+/// Regular polygon with `sides` (3 to 1000), first vertex straight up from the centre.
 pub fn polygon(center: Point, radius: f64, sides: u32, rotation_deg: f64) -> PathData {
-    let n = sides.max(3);
+    let n = sides.clamp(3, 1000);
     let rot = rotation_deg.to_radians();
     let pts: Vec<Point> = (0..n)
         .map(|i| {
@@ -762,8 +762,9 @@ impl CircularArc {
     }
 }
 
-/// Logarithmic spiral with decay per full wind (`segments` quarter turns).
+/// Logarithmic spiral with decay per full wind (`segments` quarter turns, at most 1000).
 pub fn spiral(center: Point, radius: f64, decay_percent: f64, segments: u32, clockwise: bool) -> PathData {
+    let segments = segments.min(1000);
     let decay = (decay_percent / 100.0).clamp(0.05, 0.9999);
     let step_decay = decay.powf(0.25);
     let dir = if clockwise { 1.0 } else { -1.0 };
@@ -941,8 +942,9 @@ fn skewed(t: f64, skew: f64) -> f64 {
 /// Rectangular grid, bottom object first: the outside as one rectangle (`frame`) or as its four
 /// sides (top, bottom, left, right), then the horizontal and the vertical dividers as open lines.
 /// A positive `h_skew` crowds the horizontal dividers toward the top and a positive `v_skew` the
-/// vertical ones toward the right (percent, see [`GRID_SKEW_MAX`]).
+/// vertical ones toward the right (percent, see [`GRID_SKEW_MAX`]). Each divider count is at most 1000.
 pub fn rectangular_grid(r: Rect, (h_dividers, h_skew): (u32, f64), (v_dividers, v_skew): (u32, f64), frame: bool) -> Vec<PathData> {
+    let (h_dividers, v_dividers) = (h_dividers.min(1000), v_dividers.min(1000));
     let r = r.abs();
     let (tl, tr, br, bl) = (Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1));
     let mut out = if frame { vec![rectangle(r)] } else { vec![line(tl, tr), line(bl, br), line(tl, bl), line(tr, br)] };
@@ -963,8 +965,9 @@ pub fn rectangular_grid(r: Rect, (h_dividers, h_skew): (u32, f64), (v_dividers, 
 /// and a positive `r_skew` the radial dividers clockwise of the top one (percent, see
 /// [`GRID_SKEW_MAX`]). With `compound`, the ellipses pair up from the outside in into rings (two
 /// subpaths, the inner one reversed so that it is a hole under either fill rule); an odd one out
-/// is the innermost ellipse alone.
+/// is the innermost ellipse alone. Each count is at most 1000.
 pub fn polar_grid(r: Rect, (concentric, c_skew): (u32, f64), (radial, r_skew): (u32, f64), compound: bool) -> Vec<PathData> {
+    let (concentric, radial) = (concentric.min(1000), radial.min(1000));
     let r = r.abs();
     let c = r.center();
     let mut out: Vec<PathData> = Vec::new();
@@ -1491,6 +1494,30 @@ mod tests {
     fn straight_star_five_points() {
         let r2 = straight_star_inner_radius(100.0, 5);
         assert!((r2 - 38.196_601).abs() < 1e-3);
+    }
+
+    /// The largest counts give a bounded shape at finite points instead of overflowing or
+    /// building billions of anchors (#5745). The grids go first: before the fix their `count + 1`
+    /// overflows.
+    #[test]
+    fn the_largest_counts_give_bounded_finite_shapes() {
+        let r = Rect::new(0.0, 0.0, 100.0, 50.0);
+        let finite =
+            |p: &PathData| p.subpaths.iter().flat_map(|s| s.anchors.iter()).all(|a| a.p.is_finite() && a.h_in.is_finite() && a.h_out.is_finite());
+        let grids = [rectangular_grid(r, (u32::MAX, 0.0), (u32::MAX, 0.0), true), polar_grid(r, (u32::MAX, 0.0), (u32::MAX, 0.0), true)];
+        for grid in grids {
+            assert!(grid.len() < 3000, "{}", grid.len());
+            assert!(grid.iter().all(finite));
+        }
+        let shapes = [
+            polygon(Point::new(50.0, 50.0), 40.0, u32::MAX, 0.0),
+            ellipse_with_anchors(r, u32::MAX),
+            spiral(Point::ZERO, 100.0, 80.0, u32::MAX, true),
+        ];
+        for shape in shapes {
+            assert!(shape.anchor_count() <= 1001, "{}", shape.anchor_count());
+            assert!(finite(&shape));
+        }
     }
 
     #[test]

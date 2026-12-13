@@ -9,9 +9,9 @@ use craft_draw::ui::{EraserMode, MIXER_COMBINATIONS, MixerLoad, PaintBar, PaintT
 use craft_theme::Srgba;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::choice::SwatchImage;
-use craft_ui::contract::{Entry, ShowContainer as _};
+use craft_ui::contract::{Entry, InsideLabel, ShowContainer as _};
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
+use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, wheel_lines};
 use craft_ui::testing::{Fixture, Room, trial};
 use craft_ui::text::RangeAlert;
 use egui::{Color32, ColorImage, Event, ImeEvent, Key, Modifiers, Pos2, Shape, TextureId};
@@ -401,6 +401,81 @@ fn opacity_and_flow_hold_one_to_a_hundred_percent_and_smoothing_still_takes_zero
     assert!(host.alerts.is_empty(), "and reports nothing: {:?}", host.alerts);
 }
 
+#[trial]
+fn brush_opacity_and_flow_keep_a_clicked_caret_and_select_on_double_click_or_tab() {
+    use craft_ui::testing::access::focused_key;
+
+    for label in ["Opacity", "Flow"] {
+        let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| {
+            v.opacity = 1.0;
+            v.flow = 1.0;
+        });
+        let field = fixture.by_label(label).expect("the Brush bar has the named field");
+        let text = fixture
+            .texts()
+            .iter()
+            .find(|run| run.text.starts_with("100") && field.rect.contains(run.rect.center()))
+            .expect("the field shows its initial number");
+        let at = Pos2::new(text.rect.left() + text.rect.width() * 0.40, text.rect.center().y);
+        fixture.click_at(at);
+        assert_eq!(focused_key(fixture.tree()), field.node);
+        let focused = fixture.focused().expect("the click focuses the field");
+        let (anchor, focus) = fixture.tree().text_selection(focused).expect("the focused field exposes its caret");
+        assert_eq!(anchor, focus, "a click places a caret in {label}");
+        assert!(focus.1 > 0 && focus.1 < 3, "the caret is between the digits: {focus:?}");
+        assert!(host.borrow().edits.is_empty(), "a click makes no edit");
+        fixture.type_text("5");
+        let want = format!("{}5{}", &"100"[..focus.1], &"100"[focus.1..]);
+        assert!(fixture.tree().value_of(field.node).is_some_and(|value| value.starts_with(&want)));
+
+        let (mut twice, _) = harness(PaintTool::Brush, EraserMode::Brush, |_| {});
+        let field = twice.by_label(label).expect("the Brush bar has the named field");
+        craft_ui::runtime::windows::WindowHost::of(twice.ctx()).inject_click(
+            egui::ViewportId::ROOT,
+            at,
+            craft_behavior::PointerButton::Primary,
+            2,
+            craft_keymap::Mods::NONE,
+            false,
+        );
+        twice.run_injected().idle(2);
+        assert_eq!(focused_key(twice.tree()), field.node);
+        let focused = twice.focused().expect("the double-click focuses the field");
+        let (anchor, focus) = twice.tree().text_selection(focused).expect("a double-click exposes its selection");
+        assert!(anchor.1.abs_diff(focus.1) >= 3, "double-click selects the number in {label}");
+    }
+
+    let (mut fixture, _) = harness(PaintTool::Brush, EraserMode::Brush, |_| {});
+    let opacity = fixture.by_label("Opacity").expect("the Opacity field");
+    let flow = fixture.by_label("Flow").expect("the Flow field");
+    fixture.click(&opacity);
+    for _ in 0..4 {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        if focused_key(fixture.tree()) == flow.node {
+            break;
+        }
+    }
+    assert_eq!(focused_key(fixture.tree()), flow.node, "Tab reaches Flow");
+    let focused = fixture.focused().expect("Tab focuses Flow");
+    let (anchor, focus) = fixture.tree().text_selection(focused).expect("Tab brings a selection to Flow");
+    assert!(anchor.1.abs_diff(focus.1) >= 3, "Tab still selects the number");
+}
+
+/// The Angle's glyph occupies the leading scrub handle for the Brush and Pencil (photocraft#21520).
+#[trial]
+fn the_brush_and_pencil_scrub_the_angle_from_its_inside_glyph() {
+    for tool in [PaintTool::Brush, PaintTool::Pencil] {
+        let (mut fixture, host) = harness(tool, EraserMode::Brush, |values| values.angle = 30.0);
+        page_to_end(&mut fixture);
+        let number = fixture.by_label("Angle").expect("the options bar names the Angle field");
+        let glyph = part_rect_of_node(fixture.ctx(), number.node.into(), InsideLabel::PART).expect("the Angle has a sensed inside glyph");
+        assert!(glyph.center().x < number.center().x, "the scrub handle is before the value");
+        fixture.drag_at(glyph.center(), egui::vec2(24.0, 0.0));
+        fixture.idle(2);
+        assert!(host.borrow().values.angle > 30.0, "dragging the glyph raises the angle");
+    }
+}
+
 /// The Pencil's bar has the smoothing gear after Smoothing, its options waiting for an amount as on the Brush, and the
 /// brush tip's Angle after it (photocraft#11963, photocraft#11964): whole degrees from -180 to 180, a typed value past
 /// them kept at the closest end and reported once. The edit's `before` keeps the host's own angle, a fraction too, so
@@ -777,4 +852,62 @@ fn a_focus_request_on_the_opacity_key_selects_the_whole_value() {
     fixture.settle();
     let opacity = model.borrow().opacity;
     assert!((opacity - 0.37).abs() < 1e-9, "the typed digits replaced the selected value: {opacity}");
+}
+
+/// The ▾ of the percent field labelled `label`: the field's Slider button, inside the field's bounds.
+fn slider_chevron(fixture: &Fixture, label: &str) -> Option<craft_ui::testing::Target> {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::access::name;
+    let field = fixture.by_label(label)?;
+    fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .find(|button| name(fixture.tree(), button.node) == Some("Slider") && field.rect.contains(button.rect.center()))
+}
+
+/// Every percent field of the shared paint bar has the ▾ that opens a slider over its range (photocraft#16810):
+/// Opacity, Flow and Smoothing, and the Mixer Brush's Wet, Load, Mix and Flow.
+#[trial]
+fn every_percent_field_has_a_slider_chevron() {
+    let fields = [
+        (PaintTool::Brush, &["Opacity", "Flow", "Smoothing"][..]),
+        (PaintTool::Pencil, &["Opacity", "Smoothing"][..]),
+        (PaintTool::Eraser, &["Opacity", "Flow", "Smoothing"][..]),
+        (PaintTool::MixerBrush, &["Wet", "Load", "Mix", "Flow"][..]),
+    ];
+    for (tool, labels) in fields {
+        let (mut fixture, _) = harness(tool, EraserMode::Brush, |_| {});
+        for label in labels {
+            if fixture.by_label(label).is_some_and(|field| fixture.visible(&field).is_none_or(|seen| seen.rect.width() <= 0.0)) {
+                page_to_end(&mut fixture);
+            }
+            assert!(slider_chevron(&fixture, label).is_some(), "{tool:?} {label} has a slider chevron");
+        }
+    }
+}
+
+/// The Opacity slider: a click on its track sets that value and leaves it open, Escape closes it and puts back the
+/// value from before it opened, and Enter closes it and keeps the value (photocraft#16810).
+#[trial]
+fn the_opacity_slider_sets_on_a_track_click_and_escape_restores_the_value_before_it_opened() {
+    use craft_ui::contract::Role;
+    for (close, kept) in [(Key::Escape, false), (Key::Enter, true)] {
+        let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.opacity = 0.5);
+        let chevron = slider_chevron(&fixture, "Opacity").expect("Opacity has a slider chevron");
+        fixture.click(&chevron).settle();
+        let track = fixture.by_role(Role::SLIDER).into_iter().next().expect("the chevron opened the slider");
+        fixture.click_at(Pos2::new(track.rect.left() + track.rect.width() * 0.9, track.rect.center().y)).settle();
+        let set = host.borrow().values.opacity;
+        assert!(set > 0.5, "the track click raised Opacity: {set}");
+        assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after a track click");
+        fixture.key(close, Modifiers::NONE);
+        fixture.settle();
+        assert!(fixture.by_role(Role::SLIDER).is_empty(), "{close:?} closes the slider");
+        let after = host.borrow().values.opacity;
+        if kept {
+            assert_eq!(after, set, "Enter keeps the slider's value");
+        } else {
+            assert_eq!(after, 0.5, "Escape puts back the value from before the slider opened");
+        }
+    }
 }

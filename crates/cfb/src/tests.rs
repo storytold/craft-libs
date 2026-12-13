@@ -6,6 +6,22 @@ use super::*;
 mod hostile;
 mod ported;
 
+std::thread_local! {
+    /// The name operations this thread has done: `compare_names` calls, sibling keys made by
+    /// `write::name_key`, and comparisons of two such keys.
+    static NAME_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one name operation (called by `compare_names`, `write::name_key` and the keys' `eq` in
+/// test builds).
+pub(crate) fn count_name_work() {
+    NAME_WORK.with(|n| n.set(n.get() + 1));
+}
+
+fn name_work() -> usize {
+    NAME_WORK.with(|n| n.get())
+}
+
 fn pattern(n: usize, seed: u8) -> Vec<u8> {
     (0..n).map(|i| (i as u32).wrapping_mul(31).wrapping_add(seed as u32) as u8).collect()
 }
@@ -127,6 +143,34 @@ fn unicode_names() {
     assert_eq!(cf.read_path("üNÏCØDÉ ストリーム").unwrap(), vec![9; 10]);
 }
 
+#[test]
+fn simple_uppercase_names_fold_case_insensitively() {
+    // §2.6.4 uppercases one UTF-16 code unit with the Unicode simple mapping. The full mapping
+    // of U+1F80..U+1F87, U+1F90..U+1F97 and U+1FA0..U+1FA7 expands to a base letter and U+0399,
+    // so these characters stayed unfolded while their titlecase forms did not.
+    let mut pairs = Vec::new();
+    for base in [0x1F80, 0x1F90, 0x1FA0] {
+        for i in 0..8 {
+            pairs.push((char::from_u32(base + i).unwrap(), char::from_u32(base + i + 8).unwrap()));
+        }
+    }
+    for (lower, upper) in [(0x1FB3, 0x1FBC), (0x1FC3, 0x1FCC), (0x1FF3, 0x1FFC)] {
+        pairs.push((char::from_u32(lower).unwrap(), char::from_u32(upper).unwrap()));
+    }
+
+    let mut w = Writer::default();
+    for &(lower, upper) in &pairs {
+        assert!(compare_names(&upper.to_string(), &lower.to_string()).is_eq(), "{lower:?} and {upper:?}");
+        w.stream(Writer::ROOT, &upper.to_string(), vec![4; 4]).unwrap();
+        assert!(w.stream(Writer::ROOT, &lower.to_string(), vec![]).is_err(), "duplicate {lower:?}");
+    }
+    let b = w.finish();
+    let cf = CompoundFile::open(&b).unwrap();
+    for &(lower, _) in &pairs {
+        assert_eq!(cf.read_path(&lower.to_string()).unwrap(), vec![4; 4], "{lower:?}");
+    }
+}
+
 fn put_u32(b: &mut [u8], at: usize, v: u32) {
     b[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
@@ -244,6 +288,22 @@ fn span_is_checked() {
     assert_eq!(span(usize::MAX, 0, 64), None);
     assert_eq!(span(usize::MAX / 64, 0, 64), None, "start fits, end does not");
     assert_eq!(span(usize::MAX - 1, 1, 1), None);
+}
+
+/// Adding a child does a few name operations however many siblings it has: it makes one key for the
+/// duplicate check and does not compare the name, or its key, with every sibling. Comparing the new
+/// name with every sibling made adding n children O(n^2), and 20 000 children in one storage took
+/// about a minute. The hash lookup compares keys only when their hashes nearly match, so the bound
+/// allows a few operations per child; a sibling scan does 20 000 per child on average.
+#[test]
+fn adding_many_children_is_not_quadratic() {
+    let mut w = Writer::new(Version::V3);
+    let before = name_work();
+    for i in 0..40_000 {
+        w.stream(Writer::ROOT, &format!("{i}"), vec![1]).unwrap();
+    }
+    let work = name_work() - before;
+    assert!(work <= 4 * 40_000, "adding 40 000 children did {work} name operations, more than 4 per child");
 }
 
 /// Name lookups go through a sorted per-storage index: every child of a wide storage resolves

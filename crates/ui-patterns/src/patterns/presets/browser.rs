@@ -442,8 +442,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// The host's controls at the reading end of the toolbar.
     #[prop(func = "FnMut(&mut Ui)")]
     tools: Option<BrowserTools<'a>>,
-    /// Places the host's tools at the reading start, with the search and view controls at the end.
-    /// Off by default, preserving the existing toolbar order.
+    /// Places the host's tools at the reading start, the search field after them and the view buttons at the end.
+    /// Where the browser is narrow the field gets shorter first; tools that still do not fit scroll, and the view
+    /// buttons stay in view. Off by default, preserving the existing toolbar order.
     #[prop]
     tools_at_start: bool,
     /// The host's content between the toolbar and the presets, whose events join the browser's.
@@ -468,6 +469,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     #[prop]
     label_double_click_rename: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`).
+    /// Items, separators and headings show only when one of the rows is an item; with `PresetRowMenu::Host`, a
+    /// target with none opens no menu.
     #[prop(func = "Fn(&K) -> Vec<Entry<String>>")]
     row_items: Option<RowItems<'a, K>>,
     /// Presets drag out as `ListDrag<K>`, without reorder or a drop zone.
@@ -1013,7 +1016,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 ];
                 let locked = view_lock.is_some();
                 let bar = Bar::new(Label::Empty, BarKind::Tool);
-                let mut controls = |ui: &mut Ui| {
+                let mut search_field = |ui: &mut Ui| {
                     if search {
                         let field = TextField::search(words.search.clone(), Bind::bound(&mut local.filter))
                             .placeholder(search_hint.clone().unwrap_or_else(|| words.search.clone()));
@@ -1025,18 +1028,31 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                         };
                         field.show(ui);
                     }
+                };
+                let mut view_buttons = |ui: &mut Ui| {
                     if !locked {
                         Segmented::new(words.view.clone(), Bind::bound(&mut local.view), &modes).show(ui);
                     }
                 };
-                if let Some(tools) = tools.as_mut() {
-                    if tools_at_start {
-                        let _ = bar.trailing(|ui, _| controls(ui)).show(ui, |ui, _| tools.show(ui));
-                    } else {
-                        let _ = bar.trailing(|ui, _| tools.show(ui)).show(ui, |ui, _| controls(ui));
+                match tools.as_mut() {
+                    // The search field is in the body with the host's tools, so a narrow browser shortens the field
+                    // before anything scrolls, and the view buttons stay at the end.
+                    Some(tools) if tools_at_start => {
+                        let _ = bar.trailing(|ui, _| view_buttons(ui)).show(ui, |ui, _| {
+                            tools.show(ui);
+                            search_field(ui);
+                        });
                     }
-                } else {
-                    let _ = bar.show(ui, |ui, _| controls(ui));
+                    tools => {
+                        let bar = match tools {
+                            Some(tools) => bar.trailing(|ui, _| tools.show(ui)),
+                            None => bar,
+                        };
+                        let _ = bar.show(ui, |ui, _| {
+                            search_field(ui);
+                            view_buttons(ui);
+                        });
+                    }
                 }
             }
             let search_edited = toolbar && search && local.filter != cx.keep::<BrowserMemory<K>>().before.filter;
@@ -1740,9 +1756,16 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
     }
 
-    if row_menu != PresetRowMenu::Off
-        && let Some(target) = menu_target.clone().or_else(|| held.lead.clone()).filter(|key| row_of(key).is_some())
-    {
+    let target =
+        (row_menu != PresetRowMenu::Off).then(|| menu_target.clone().or_else(|| held.lead.clone()).filter(|key| row_of(key).is_some())).flatten();
+    // The host's rows show only when one of them is an item: separators and headings alone draw no row to pick. A
+    // host-only menu with no item for its target does not open, since it would show as an empty popup strip.
+    let host_rows = target
+        .as_ref()
+        .and_then(|target| row_items.map(|items| items.items(target)))
+        .filter(|entries| entries.iter().any(|entry| entry.value().is_some()))
+        .unwrap_or_default();
+    if let Some(target) = target.filter(|_| row_menu == PresetRowMenu::Standard || !host_rows.is_empty()) {
         let at = row_of(&target).unwrap_or_default();
         let group = rows[at].is_group();
         let deletable = source.can_delete(&target);
@@ -1751,7 +1774,6 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         let home = rows[..at].iter().rposition(|row| row.is_group() && row.depth < rows[at].depth);
         let destinations: Vec<usize> = (0..rows.len()).filter(|&to| rows[to].is_group() && Some(to) != home).collect();
         let standard = row_menu == PresetRowMenu::Standard;
-        let host_rows = row_items.map(|items| items.items(&target)).unwrap_or_default();
         let mut ran: Vec<PresetEvent<K>> = Vec::new();
         let menu = Menu::context(words.menu.clone(), &response).show(ui, |ui, _| {
             let (rename, delete) = if group {
@@ -1780,6 +1802,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             for entry in &host_rows {
                 if entry.is_separator() {
                     Divider::horizontal().show(ui);
+                } else if entry.is_heading() {
+                    MenuItem::heading(entry.label().clone()).show(ui);
                 } else if let Some(value) = entry.value() {
                     let mut row = MenuItem::new(entry.label().clone()).enabled(entry.is_enabled()).entry_checked(entry.is_checked());
                     if let Some(reason) = entry.why_disabled() {

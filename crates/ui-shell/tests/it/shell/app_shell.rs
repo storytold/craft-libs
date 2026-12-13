@@ -1,6 +1,6 @@
 //! The app shell's named slots: a bar in a top or bottom slot fills it with its members on the slot's middle, and a
 //! versioned slot replays while its version holds and no input reaches it. A full-window page hides the slots and the
-//! body, and its band keeps the window's ends and moves the window. What the body opens stops above the bottom slots.
+//! body, and its band keeps the window's ends and moves the window. What the body opens stops above the bottom slots and below the top slots.
 
 use craft_host::target::{Os, ShellInfo};
 use craft_theme::Size;
@@ -29,6 +29,43 @@ use egui::{Event, Key, Modifiers, Rect, Ui, Vec2, ViewportId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+
+#[trial]
+fn windows_restore_outlines_stay_separated_on_device_pixels() {
+    use craft_ui::shell::CaptionButton;
+    use egui::{Pos2, Shape, pos2, vec2};
+
+    for scale in [1.0, 1.25, 1.5] {
+        let mut frames = Frames::new();
+        frames.pixels_per_point(scale);
+        let slot = Rect::from_min_size(pos2(17.25, 9.5), vec2(46.0, 34.0));
+        frames.record_paint();
+        frames.frame(Vec::new(), |ui| {
+            CaptionButton::new(Caption::Maximize, CaptionFamily::Windows).maximized(true).show_at(ui, slot);
+        });
+        let mut paint = frames.take_paint().expect("the caption paints");
+        paint.textures_delta.clear();
+        let ink: Vec<_> = paint
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Rect(part) if part.fill.a() > 0 && slot.contains_rect(part.rect) && part.rect.width() < slot.width() / 2.0 => Some(part.rect),
+                _ => None,
+            })
+            .collect();
+        let glyph = ink.iter().copied().reduce(Rect::union).expect("Restore has visible outlines");
+        let is_ink = |point: Pos2| ink.iter().any(|part| part.contains(point));
+        let pixel = 1.0 / scale;
+        let middle = glyph.center().x;
+        let column: Vec<_> =
+            (0..(glyph.height() * scale).round() as usize).map(|row| is_ink(pos2(middle, glyph.top() + (row as f32 + 0.5) * pixel))).collect();
+        assert_eq!(column.windows(2).filter(|pair| pair[0] != pair[1]).count(), 4, "three distinct edges through the glyph at {scale}: {column:?}");
+        assert!(!is_ink(glyph.center()), "the front square has a clear interior");
+        assert!(ink.iter().all(|part| {
+            [part.left(), part.right(), part.top(), part.bottom()].iter().all(|edge| (edge * scale - (edge * scale).round()).abs() < 0.01)
+        }));
+    }
+}
 
 /// What the options-bar trial saw: the slot, the bar, a member of the bar and a member of a row nested in it.
 #[derive(Clone, Copy)]
@@ -1041,6 +1078,70 @@ fn a_status_bar_menu_opens_over_the_bottom_slots_inside_it() {
     fixture.click(&open).settle();
     let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect).expect("the body's menu opens");
     assert!(menu.bottom() <= help.top() + 0.5, "the body's menu {menu:?} ends above the help slot {help:?}");
+}
+
+/// A long menu the body opens from a control low in the window stops below the title and options slots and scrolls
+/// there, so it never covers the title bar's controls. A short menu the title bar opens still drops from its control
+/// over the options slot below it.
+#[trial]
+fn popups_the_body_opens_stop_below_the_top_slots() {
+    let rects = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+    let seen = Rc::clone(&rects);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = AppShell::new(WindowKey::main())
+            .title_bar(
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    let _ = TitleBar::new().show_titled(
+                        ui,
+                        Title::new("S"),
+                        |ui, _| {
+                            let opener = Button::new("Window").show(ui);
+                            Menu::new("Windows").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                                for at in 0..4 {
+                                    MenuItem::new(format!("Window {at}")).show(ui);
+                                }
+                            });
+                        },
+                        |_, _| {},
+                    );
+                },
+            )
+            .options_bar(
+                true,
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    let _ = Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+                        Button::new("Alpha").show(ui);
+                    });
+                },
+            )
+            .body(|ui, _, _| {
+                ui.add_space(150.0);
+                button_menu(ui);
+            })
+            .show(ui, &mut ());
+        let rect_of = |name| shown.regions.slots.iter().find(|(key, _)| *key == name).map_or(Rect::NOTHING, |(_, rect)| *rect);
+        seen.set((rect_of("title"), rect_of(slots::OPTIONS)));
+    });
+    fixture.os(Os::Linux);
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+
+    let open = fixture.by_label("Open").expect("the body's opener shows");
+    fixture.click(&open).settle();
+    let (title, options) = rects.get();
+    assert!(title.height() > 0.0 && options.height() > 0.0, "the title {title:?} and options {options:?} slots show");
+    let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect).expect("the body's menu opens");
+    assert!(menu.height() > open.rect.height(), "the body's menu {menu:?} shows its rows");
+    assert!(menu.top() >= options.bottom() - 0.5, "the body's menu {menu:?} stops below the options slot {options:?}");
+    assert!(menu.top() >= title.bottom() - 0.5, "the body's menu {menu:?} stops below the title slot {title:?}");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+
+    let window = fixture.by_label("Window").expect("the title bar's opener shows");
+    fixture.click(&window).settle();
+    let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect).expect("the title bar's menu opens");
+    assert!(menu.top() >= window.rect.bottom() - 0.5, "the title bar's menu {menu:?} drops from its control {:?}", window.rect);
+    assert!(menu.top() < options.bottom(), "the title bar's menu {menu:?} reaches over the options slot {options:?}");
 }
 
 thread_local! {

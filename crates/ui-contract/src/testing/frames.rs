@@ -414,6 +414,11 @@ impl Frames {
         (self.repaint_delay != Duration::MAX).then_some(self.repaint_delay)
     }
 
+    /// Whether the last frame asked for the next one: an immediate repaint, or a running animation's next frame.
+    pub fn next_frame_asked(&self) -> bool {
+        self.repaint_delay <= crate::runtime::egui::repaint::NEXT_FRAME
+    }
+
     /// Whether anything asked for a pass since the last frame ended.
     pub fn repaint_requested(&self) -> bool {
         fixture::repaint_requested(&self.ctx)

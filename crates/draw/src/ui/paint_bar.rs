@@ -9,8 +9,8 @@ use craft_theme::Srgba;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Swatch, SwatchFill, SwatchImage};
 use craft_ui::contract::{
-    Bind, BodyCx, Entry, FieldLayout, Gap, LabelKind, PopupKind, Props as _, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger,
-    clicked,
+    Bind, BodyCx, Entry, FieldLayout, Gap, GlyphLabel, LabelKind, PopupKind, Props as _, Remember as _, Show as _, ShowContainer as _, SideLabel,
+    Trigger, clicked,
 };
 use craft_ui::display::Divider;
 use craft_ui::form::Field;
@@ -18,9 +18,9 @@ use craft_ui::layout_components::Row;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
-use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
-use craft_ui::text::{NumberField, RangeAlert};
+use craft_ui::style::TextInk;
+use craft_ui::text::{NumberField, PopupSliderEscape, RangeAlert};
 use egui::{Response, Ui};
 
 #[cfg(feature = "suite")]
@@ -215,6 +215,7 @@ pub const MIXER_GROUP_STARTS: [usize; 4] = [1, 4, 7, 10];
 struct Percents {
     range: RangeInclusive<f64>,
     enabled: bool,
+    pointer_caret: bool,
     leading_plus_absolute: bool,
     whole: bool,
     /// The field's document key, which a host names to move the keyboard into it.
@@ -224,13 +225,13 @@ struct Percents {
 impl Percents {
     /// 0 to 100 %.
     fn any(enabled: bool) -> Self {
-        Percents { range: 0.0..=100.0, enabled, leading_plus_absolute: false, whole: false, key: None }
+        Percents { range: 0.0..=100.0, enabled, pointer_caret: false, leading_plus_absolute: false, whole: false, key: None }
     }
 
     /// 1 to 100 %, for Opacity and Flow: a stroke at 0 % paints nothing, so a typed 0 is out of range like 150, and
     /// the range alert names 1 %.
-    fn from_one(enabled: bool) -> Self {
-        Percents { range: 1.0..=100.0, enabled, leading_plus_absolute: false, whole: false, key: None }
+    fn from_one(enabled: bool, pointer_caret: bool) -> Self {
+        Percents { range: 1.0..=100.0, enabled, pointer_caret, leading_plus_absolute: false, whole: false, key: None }
     }
 
     /// The same percents, taking only digits, `-` and `%` as typed when `whole` is set.
@@ -420,13 +421,14 @@ impl<'a, M: Value> PaintBar<'a, M> {
             } else {
                 pass.mode(ui, &words.mode, modes);
             }
-            let mut opacity = Percents::from_one(sized).whole_typing(whole_percent_typing);
+            let brush = tool == PaintTool::Brush;
+            let mut opacity = Percents::from_one(sized, brush).whole_typing(whole_percent_typing);
             opacity.leading_plus_absolute = opacity_leading_plus_absolute;
             opacity.key = opacity_key;
             pass.percent(ui, "opacity", &words.opacity, opacity, pass.values.opacity, |v, x| v.opacity = x);
             pass.toggle(ui, PRESSURE, &words.pressure_opacity, sized, pass.values.pressure_opacity, |v, x| v.pressure_opacity = x);
             if tool != PaintTool::Pencil {
-                let flow = Percents::from_one(sized && soft).whole_typing(whole_percent_typing);
+                let flow = Percents::from_one(sized && soft, brush).whole_typing(whole_percent_typing);
                 pass.percent(ui, "flow", &words.flow, flow, pass.values.flow, |v, x| v.flow = x);
                 pass.toggle(ui, "sparkles", &words.build_up, sized && soft, pass.values.build_up, |v, x| v.build_up = x);
             }
@@ -513,7 +515,7 @@ impl<M: Value> Pass<'_, M> {
 
     /// A percent field over a fraction 0..1, holding `percents`.
     fn percent(&mut self, ui: &mut Ui, salt: &'static str, caption: &Label, percents: Percents, current: f64, set: fn(&mut PaintValues<M>, f64)) {
-        let Percents { range, enabled, leading_plus_absolute, whole, key } = percents;
+        let Percents { range, enabled, pointer_caret, leading_plus_absolute, whole, key } = percents;
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
         // run's events and alert are collected.
         // Named because three results in one inline tuple type reads worse than an alias, and the lint gate says so:
@@ -525,7 +527,10 @@ impl<M: Value> Pass<'_, M> {
                 .leading_plus_absolute(leading_plus_absolute)
                 .unit_kind(UnitKind::Percent)
                 .range(range.clone())
+                .popup_slider(range.clone())
+                .popup_slider_escape(PopupSliderEscape::Restore)
                 .commit_decimals(0)
+                .pointer_caret_on_focus(pointer_caret)
                 .whole_percent_typing(whole)
                 .scrub_by_label();
             let field = match key {
@@ -566,7 +571,7 @@ impl<M: Value> Pass<'_, M> {
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
         // run's events and alerts are collected.
         let collected: RefCell<AngleCollected> = RefCell::new(AngleCollected::default());
-        let side = SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside);
+        let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("rotate_cw")))).layout(FieldLayout::Inside).scrub(true);
         let _ = Field::new(words.angle.clone()).side(side).id_salt("angle").show(ui, |ui, _| {
             let field = NumberField::new(words.angle.clone(), Bind::given(Some(current)))
                 .unit_kind(UnitKind::Degrees)
@@ -574,6 +579,7 @@ impl<M: Value> Pass<'_, M> {
                 .commit_decimals(0)
                 .whole_only(checked)
                 .tooltip(words.angle_tip.clone())
+                .handle_ink(TextInk::Normal)
                 .scrub_by_label();
             let field = if checked { field.truncate_typed().cancel_rejected_submit() } else { field }.show(ui);
             let mut sink = collected.borrow_mut();

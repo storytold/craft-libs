@@ -127,6 +127,12 @@ fn load_command_names_and_sizes() {
 }
 
 #[test]
+fn lc_thread_is_named() {
+    assert_eq!(load_command_name(0x4), "LC_THREAD");
+    assert_ne!(load_command_name(0x4), "0x4");
+}
+
+#[test]
 fn nibble_versions() {
     assert_eq!(nibble_version(0x000e_0500), "14.5.0");
     assert_eq!(nibble_version(0x000a_0f01), "10.15.1");
