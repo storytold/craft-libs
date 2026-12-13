@@ -262,13 +262,19 @@ pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, qt: bool, sh
     b.end(minf);
     b.end(mdia);
     if let Some(name) = &t.cfg.name {
-        // control characters (an embedded NUL above all) cannot round-trip through the
-        // NUL-terminated reading, so they are dropped here rather than silently truncating
-        let mut cleaned: String = name.chars().filter(|c| !c.is_control()).collect();
-        // Cap the title well under the ~8 KiB at which a plain payload's first two bytes,
-        // read as a big-endian length, would make a reader take the length-prefixed branch
-        // and hand back a truncated title instead of the one written.
-        cleaned.truncate(cleaned.floor_char_boundary(cleaned.len().min(255)));
+        const MAX_TRACK_TITLE_BYTES: usize = 255;
+        // Control characters (an embedded NUL above all) cannot round-trip through the
+        // NUL-terminated reading, so they are dropped here rather than silently truncating.
+        // Build the bounded prefix directly so a huge input never allocates past 255 bytes,
+        // staying well under the ~8 KiB threshold where a plain payload's first two bytes
+        // could be mistaken for a QuickTime length prefix.
+        let mut cleaned = String::with_capacity(name.len().min(MAX_TRACK_TITLE_BYTES));
+        for c in name.chars().filter(|c| !c.is_control()) {
+            if cleaned.len() + c.len_utf8() > MAX_TRACK_TITLE_BYTES {
+                break;
+            }
+            cleaned.push(c);
+        }
         if !cleaned.is_empty() {
             let u = b.start(b"udta");
             let n = b.start(b"name");

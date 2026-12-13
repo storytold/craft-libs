@@ -253,7 +253,11 @@ fn a_long_track_title_round_trips_truncated_not_misread() {
         cfg.name = Some(name.to_string());
         cfg
     };
-    for (name, expected) in [("AA".repeat(9000), "A".repeat(255)), ("é".repeat(200), "é".repeat(127))] {
+    for (name, expected) in [
+        ("AA".repeat(9000), "A".repeat(255)),
+        ("é".repeat(200), "é".repeat(127)),
+        (format!("{}{}", "\0\n".repeat(100), "é".repeat(200)), "é".repeat(127)),
+    ] {
         let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
         let a = w.add_track(pcm(&name)).unwrap();
         w.write_sample(a, WriteSample { data: &[0u8; 96], duration: 0, composition_offset: 0, is_sync: true }).unwrap();
