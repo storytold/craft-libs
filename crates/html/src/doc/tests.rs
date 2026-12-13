@@ -2239,3 +2239,12 @@ fn whitespace_character_references_are_the_characters_they_name() {
     assert_eq!(texts(&parse("<table><caption>&#9;</caption><tr><td>x</td></tr></table>")), ["NormalNone:\t", "table1x1"]);
     assert_eq!(texts(&parse("<table>a&#9;b<tr><td>x</td></tr></table>")), ["NormalNone:a\tb", "table1x1"]);
 }
+
+#[test]
+fn pre_wrap_literal_whitespace_between_blocks_is_dropped() {
+    assert_eq!(
+        texts(&parse("<ul style=\"white-space:pre-wrap\">\n  <li>a</li>\n  <li>b</li>\n</ul>")),
+        ["NormalSome((false, 0)):a", "NormalSome((false, 0)):b"]
+    );
+    assert_eq!(texts(&parse("<div style=\"white-space:pre-wrap\">\n  <p>a</p>\n  <p>b</p>\n</div>")), ["NormalNone:a", "NormalNone:b"]);
+}

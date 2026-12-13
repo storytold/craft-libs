@@ -188,6 +188,8 @@ pub(super) struct Builder<'r> {
     lead_open: bool,
     pre_lead_at: Option<(usize, usize)>,
     pre_tail_at: Option<(usize, usize)>,
+    /// Whether the active paragraph contains any character-referenced white space (`Tok::Spaced`).
+    has_spaced: bool,
     meta: Meta,
     title: Option<String>,
     /// Rules of the page's `style` elements.
@@ -659,6 +661,7 @@ impl<'r> Builder<'r> {
             lead_open: true,
             pre_lead_at: None,
             pre_tail_at: None,
+            has_spaced: false,
             meta: Meta::default(),
             title: None,
             sheet: Sheet::default(),
@@ -793,6 +796,7 @@ impl<'r> Builder<'r> {
         let Some(mut p) = self.para.take() else { return };
         self.lead_open = true;
         let (pre_lead_at, pre_tail_at) = (self.pre_lead_at.take(), self.pre_tail_at.take());
+        let has_spaced = std::mem::take(&mut self.has_spaced);
         if p.kind != Kind::Code {
             // Preserved white space keeps its spaces and tabs at the edges; line breaks there
             // (source formatting) still go. Unpreserved white space before or after a preserved
@@ -809,7 +813,7 @@ impl<'r> Builder<'r> {
             } else {
                 p.trim_with(ALL, &[]);
             }
-            if pre_lead_at.is_none() && pre_tail_at.is_none() && p.text().trim().is_empty() {
+            if !has_spaced && p.text().trim().is_empty() {
                 // Only white space (indentation between blocks): nothing to keep.
                 p.trim();
             }
@@ -909,6 +913,7 @@ impl<'r> Builder<'r> {
             }
             return;
         }
+        self.has_spaced = true;
         self.push_text(t, &f, true);
     }
 
