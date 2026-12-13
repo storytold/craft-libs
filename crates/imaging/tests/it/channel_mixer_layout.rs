@@ -97,7 +97,7 @@ fn channel_mixer_total_warns_with_an_icon_only_above_100() {
     ] {
         let start = ChannelMixer::new([red, green, 0.0, 0.0], [0.0; 4], [0.0; 4], None);
         let (fixture, _) = editor(start);
-        let total = fixture.texts().into_iter().find(|paint| paint.text == text).expect("unsigned total is painted");
+        let total = fixture.texts().iter().find(|paint| paint.text == text).expect("unsigned total is painted");
         let warning = fixture
             .by_role(Role::IMAGE)
             .into_iter()
