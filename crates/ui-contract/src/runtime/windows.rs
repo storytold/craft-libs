@@ -242,6 +242,8 @@ pub(crate) struct Record {
     searched: Option<u64>,
     /// The opacity the window was last set to; 1 is opaque.
     opacity: Option<f32>,
+    /// Windows keeps an existing palette in place with zero opacity while an inline popup covers it.
+    opacity_yields_to_popup: bool,
     /// The app runs the window's move from its move band (a dock window's title row, whose move docks the window), so a
     /// press on the band must reach it and the operating system's move loop is not started from the hit test. Set from
     /// the mount's `ViewportOpen::moved_by_app` before each of the window's passes, its first included.

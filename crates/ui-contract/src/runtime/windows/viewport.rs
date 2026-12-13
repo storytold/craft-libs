@@ -1,7 +1,7 @@
 //! Viewport mounts: opening a mount's OS viewport and its close requests.
 
 use super::host::monitors;
-use super::native::{WindowAction, act, keep_borderless, route_hit_test};
+use super::native::{WindowAction, act, keep_borderless, native_of, route_hit_test};
 use super::placement::{content_room, record_placement, saved_placement};
 use super::shell::{app_id, base_shell, os_of, refresh, shell_of};
 use super::spec::{WindowLevel, WindowSpec, frame_of_spec};
@@ -95,6 +95,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             record.native = None;
             record.sink = None;
             record.searched = None;
+            record.opacity_yields_to_popup = false;
         }
         record.tool_window = Some(tool_window);
         record.owner = Some(owner);
@@ -122,7 +123,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     // A palette also yields to the root window's layers: hidden while an app-modal layer shows, or while a popup over
     // its window shows.
     let yields = yields_to_root_layers(ctx, viewport);
-    let hidden = !standing.shown || yields;
+    let yields_to_popup = standing.shown && yields && !shared(ctx, |shared| shared.palettes_yield.all);
+    let transparent = os == Os::Windows && set_popup_opacity(ctx, viewport, yields_to_popup);
+    let hidden = !standing.shown || (yields && !transparent);
     let newly = PerViewport::<Record>::with(ctx, viewport, |record| {
         let before = std::mem::replace(&mut record.lowered, standing.lowered);
         !before || (record.hidden && !hidden)
@@ -133,7 +136,6 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             shared.lowered_anew |= newly;
         });
     }
-    let yields_to_popup = standing.shown && yields && !shared(ctx, |shared| shared.palettes_yield.all);
     let appeared = PerViewport::<Record>::with(ctx, viewport, |record| {
         let shown = record.level == Some(WindowLevel::Palette) && record.opener.is_none() && standing.shown;
         record.palette_shown_since = shown.then(|| record.palette_shown_since.unwrap_or(frame));
@@ -225,6 +227,10 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         });
         return;
     }
+    if transparent {
+        // A changed native window style can drop the layered style while the viewport is drawn.
+        set_popup_opacity(ctx, viewport, true);
+    }
     // A palette hidden again before its focus came back gives none back: the focus would restore the minimized main
     // window.
     if hidden {
@@ -280,6 +286,23 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             _ => Some(frame),
         };
     });
+}
+
+/// Temporarily takes an existing Windows palette out of painting and hit-testing with zero opacity. Showing a
+/// hidden window would otherwise activate it and put it above the popup whose fade just ended.
+fn set_popup_opacity(ctx: &Context, viewport: ViewportId, yields: bool) -> bool {
+    let (was_transparent, hidden, opacity) = PerViewport::<Record>::with(ctx, viewport, |record| {
+        (record.opacity_yields_to_popup, record.hidden, record.opacity.unwrap_or(1.0))
+    });
+    if !was_transparent && (!yields || hidden) {
+        return false;
+    }
+    let Some(native) = native_of(ctx, viewport) else { return false };
+    if !native.set_opacity(if yields { 0.0 } else { opacity }) {
+        return false;
+    }
+    PerViewport::<Record>::with(ctx, viewport, |record| record.opacity_yields_to_popup = yields);
+    yields
 }
 
 /// The root frames within which the palettes leave their level for an app-modal window that opens: its window shows after

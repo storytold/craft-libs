@@ -211,13 +211,14 @@ fn set_opacity(ctx: &Context, viewport: ViewportId, opacity: f32) -> bool {
     if os_of(ctx) == Os::Windows && shared(ctx, |shared| shared.tracked_move == Some(viewport)) {
         return false;
     }
-    let before = PerViewport::<Record>::with(ctx, viewport, |record| record.opacity.replace(opacity));
+    let (before, yields) =
+        PerViewport::<Record>::with(ctx, viewport, |record| (record.opacity.replace(opacity), record.opacity_yields_to_popup));
     if before != Some(opacity) {
         #[cfg(feature = "testing")]
         shared(ctx, |shared| shared.sent.push((viewport, WindowAction::SetOpacity(opacity))));
     }
-    let faded = opacity < 1.0 || before.is_some_and(|before| before < 1.0);
-    faded && native_of(ctx, viewport).is_some_and(|native| native.set_opacity(opacity))
+    let faded = yields || opacity < 1.0 || before.is_some_and(|before| before < 1.0);
+    faded && native_of(ctx, viewport).is_some_and(|native| native.set_opacity(if yields { 0.0 } else { opacity }))
 }
 
 /// The OS window of `viewport`, found once its window exists: by its title among the thread's windows, when exactly
