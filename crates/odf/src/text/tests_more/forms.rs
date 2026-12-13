@@ -179,6 +179,40 @@ fn kept_forms_use_the_office_namespace_inherited_from_the_document() {
 }
 
 #[test]
+fn rebuilt_textarea_properties_use_office_namespace_under_inherited_shadow() {
+    let office = crate::office::URI;
+    let xml = format!(
+        r#"<office:document-content {NS_T} {NS_F}><office:body><o:text xmlns:o="{office}" xmlns:office="urn:example:foreign">
+<o:forms><form:form form:name="Form" office:marker="retained"><form:textarea form:name="Notes" form:id="notes" form:current-value="Line one"/></form:form></o:forms>
+<text:p><draw:control draw:control="notes"/></text:p></o:text></office:body></office:document-content>"#
+    );
+    let original = package(&xml, None);
+    let expected = controls(&parse(&original).unwrap());
+    assert_eq!(expected.len(), 1);
+    assert_eq!(expected[0].0, ControlKind::Text { multi_line: true });
+    assert_eq!(expected[0].3, "Line one");
+
+    let namespaces = [("office", office), ("form", "urn:oasis:names:tc:opendocument:xmlns:form:1.0"), ("foreign", "urn:example:foreign")];
+    let canonical = craft_xml::Canonical::new(&namespaces);
+    let mut saved = original;
+    for _ in 0..2 {
+        saved = export(&import(&saved).unwrap()).unwrap();
+        let content = entry(&saved, "content.xml");
+        let tree = craft_xml::Options::canonical(&canonical).strict().parse(content.as_bytes()).unwrap();
+        let text = tree.child("office:body").unwrap().child("office:text").unwrap();
+        let form = text.child("office:forms").unwrap().child("form:form").unwrap();
+        assert_eq!(form.attr("foreign:marker"), Some("retained"));
+        let area = form.child("form:textarea").unwrap();
+        let property = area.child("form:properties").unwrap().child("form:property").unwrap();
+        assert_eq!(property.attr("form:property-name"), Some("MultiLine"));
+        assert_eq!(property.attr("office:value-type"), Some("boolean"));
+        assert_eq!(property.attr("office:boolean-value"), Some("true"));
+        assert_eq!(property.attr("foreign:boolean-value"), None);
+        assert_eq!(controls(&parse(&saved).unwrap()), expected);
+    }
+}
+
+#[test]
 fn rebuilt_forms_keep_complete_local_namespace_declarations() {
     let uri = crate::office::URI;
     let many: String = (0..130).map(|i| format!(r#" fixture:a{i}="kept""#)).collect();

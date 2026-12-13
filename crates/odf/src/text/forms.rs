@@ -333,13 +333,15 @@ pub(in crate::text) fn form_xml(c: &ContentControl, text: &str, id: &str, n: usi
         }
         ControlKind::Text { multi_line: true } => {
             // Several lines (LibreOffice's `MultiLine` property): without it LibreOffice shows
-            // one line, centred in the box.
+            // one line, centred in the box. The property can be inserted into a retained
+            // form whose own Office prefix has a different binding.
             (
                 format!(
-                    "<form:textarea{common}{}{} form:current-value=\"{}\"><form:properties><form:property form:property-name=\"MultiLine\" office:value-type=\"boolean\" office:boolean-value=\"true\"/></form:properties></form:textarea>",
+                    "<form:textarea{common}{}{} form:current-value=\"{}\"><form:properties><form:property xmlns:office=\"{office_uri}\" form:property-name=\"MultiLine\" office:value-type=\"boolean\" office:boolean-value=\"true\"/></form:properties></form:textarea>",
                     impl_("TextField"),
                     label,
-                    x(&v)
+                    x(&v),
+                    office_uri = crate::office::URI,
                 ),
                 216.0,
                 48.0,
