@@ -523,6 +523,10 @@ impl ScriptState {
             self.files.insert(path.clone(), bytes);
             self.written.push(path.clone());
         }
+        let picked = match picked {
+            Picked::Saved { path, .. } if request.kind != PickKind::Save => Picked::Paths(vec![path]),
+            picked => picked,
+        };
         self.answered.push(PickAnswer { id, request, picked });
     }
 }
