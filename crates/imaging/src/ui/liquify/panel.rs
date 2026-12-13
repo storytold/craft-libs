@@ -16,7 +16,7 @@ use craft_ui::sections::Section;
 
 use super::session::{BackdropMode, BackdropUse, LiquifyGlobal, LiquifySettings, MeshSize};
 use super::tools::LiquifyBrush;
-use super::words::LiquifyWords;
+use super::words::{LiquifyLayerWords, LiquifyWords};
 
 /// What [`LiquifyPanel::show`] reports.
 #[derive(Clone, Debug)]
@@ -117,6 +117,7 @@ impl<'a> LiquifyPanel<'a> {
         let Self { mut settings, layers, affected_layers } = self;
         let env = Env::of(ui);
         let words = env.words::<LiquifyWords>();
+        let layer_words = env.words::<LiquifyLayerWords>();
         let mut done = Pass::default();
         let shown = Stack::new().show(ui, |ui, root| {
             let Some(base) = settings.reborrow().read(root).and_then(|held| held.same().cloned()) else { return };
@@ -157,7 +158,7 @@ impl<'a> LiquifyPanel<'a> {
                 rows.view_options(ui, &words, layers);
             });
             if affected_layers.len() > 1 {
-                Section::new(words.affected_layers.clone()).remember(SaveKey::new("craft_imaging.liquify.affectedLayers")).show(ui, |ui, _| {
+                Section::new(layer_words.affected_layers.clone()).remember(SaveKey::new("craft_imaging.liquify.affectedLayers")).show(ui, |ui, _| {
                     for (id, name, visible) in affected_layers {
                         if let Some(value) = Checkbox::new(Bind::given(*visible)).label(Label::from(name.clone())).show(ui).events.value().copied() {
                             rows.pass.affected_layer_visibility.push((*id, value));
