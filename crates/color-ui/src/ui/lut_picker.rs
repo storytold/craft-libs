@@ -349,16 +349,19 @@ impl Component for LutPicker<'_> {
         let out = ui.child("select", cx.rect, self.select(&words, shown, &entries));
         let mut adopted = EditEvents::new();
         for event in &out.events {
-            match event {
-                EditEvent::Commit { id, before, after: Row::Load, .. } => {
-                    self.load_asked = true;
-                    // Load is a command. Restore the original choice before the file picker opens.
-                    adopted.push(EditEvent::cancel(*id, CancelReason::Dismissed, Some(before.clone())));
+            match event.value() {
+                Some(Row::Load) => {
+                    self.load_asked |= matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. });
+                    // Load keeps the value: the preview that began before it ends with the value it began with.
+                    if let EditEvent::Commit { id, before, .. } = event {
+                        adopted.push(EditEvent::cancel(*id, CancelReason::Unchanged, Some(before.clone())));
+                    }
                 }
-                EditEvent::Set { after: Row::Load, .. } => self.load_asked = true,
-                EditEvent::Update { value: Row::Load, .. } => {}
-                // Begin saves the choice before keyboard previews; Cancel restores that choice.
-                _ => adopted.push(event.clone()),
+                Some(Row::Choice(_)) => adopted.push(event.clone()),
+                // The gesture of a preview, with the Escape that closes the list and puts the value back: a cancel
+                // ends only a gesture that began in this component.
+                None if matches!(event, EditEvent::Begin { .. } | EditEvent::Cancel { .. }) => adopted.push(event.clone()),
+                None => {}
             }
         }
         let adopted = EditResponse::lifted(out.response().clone(), adopted, None);

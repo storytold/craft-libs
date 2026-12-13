@@ -16,7 +16,7 @@
 
 use crate::runtime::egui::areas::Layer;
 use crate::runtime::egui::{input as input_state, pass};
-use crate::runtime::env::Flow;
+use crate::runtime::env::{AppValues, Flow};
 use crate::runtime::focus::{self, Transcript};
 use crate::runtime::frame::{self, PerViewport};
 use crate::runtime::inputs::{self, Input};
@@ -28,7 +28,7 @@ use crate::style::EnvKey;
 use egui::emath::GuiRounding as _;
 use egui::{Context, Id, IdMap, IdSet, Layout, RecordShift, Rect, Vec2};
 use smallvec::SmallVec;
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -38,10 +38,23 @@ pub(crate) type Output = Arc<dyn Any + Send + Sync>;
 /// What a child's runs are keyed by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Key {
-    /// Nothing: a `Lazy` child or a collection row, which runs whenever it is in view.
+    /// Nothing: a `Lazy` child or collection row, which runs whenever it is in view.
     None,
-    /// A memoized view's props key (`contract::MemoView`), taken again after each run.
-    Memo(u128),
+    /// A memoized view's pre-run props and scope key, and the geometry its retained runs read.
+    Memo(u128, u128),
+}
+
+impl Key {
+    fn same_inputs(self, other: Self) -> bool {
+        matches!((self, other), (Self::Memo(left, _), Self::Memo(right, _)) if left == right)
+    }
+}
+
+/// The key of the geometry read by one retained run.
+pub(crate) fn geometry_key(ctx: &Context, values: &AppValues, reads: &[TypeId]) -> u128 {
+    let mut key = crate::contract::MemoKey::of_view(ctx);
+    values.read_key(&mut key, Some(reads));
+    key.finish()
 }
 
 /// The view of the innermost scroll area, as the run that lays its content out sees it: the rect the pass shows,
@@ -169,7 +182,8 @@ impl Placed {
 /// What a child of a scroll area does this pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Decision {
-    Run,
+    /// A newly visible wrapped view also receives the footprint the sizing run planned for it.
+    Run(Option<Vec2>),
     /// Out of view: it takes this extent and does not run.
     Skip(Vec2),
 }
@@ -207,6 +221,8 @@ struct Entry {
     focus: Arc<Transcript>,
     /// Whether this pass skips the child, under the pass number that decided it.
     decided: Option<(u64, bool)>,
+    /// Frame in which the view became visible and changed the footprint used for its wrapping line.
+    measure_wrap_in: Option<u64>,
     /// The last real run of a memoized view.
     settled: Option<Arc<Settled>>,
     /// The last measuring run of a measure-only child (`measured`).
@@ -220,11 +236,21 @@ struct Entry {
     touched: u64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CenteredChildren {
+    pub(crate) x: egui::Rangef,
+    pub(crate) height: f32,
+}
+
 /// What the direct children of a memoized view's content did in one run.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ContentFacts {
     /// Every direct child sat on the content's first line; true for content with no direct children.
     pub(crate) one_line: bool,
+    /// The cell contains only one direct child, which fills the grid row.
+    pub(crate) single_grid_fill: bool,
+    /// Bounds of the children centered on a wrapping line, relative to the content's left edge.
+    pub(crate) centered: Option<CenteredChildren>,
     /// The content's height at its direct children's own heights, when they took the height of the wrapping row's line
     /// the view goes on and all stayed on that line; `None` when they kept their own heights, whose height the extent
     /// is.
@@ -233,7 +259,7 @@ pub(crate) struct ContentFacts {
 
 impl Default for ContentFacts {
     fn default() -> Self {
-        Self { one_line: true, own_height: None }
+        Self { one_line: true, single_grid_fill: false, centered: None, own_height: None }
     }
 }
 
@@ -323,7 +349,9 @@ impl Place {
     fn interactive_rect(&self, rect: Rect) -> Rect {
         let Some(width) = self.flow.cell_width() else { return rect };
         let left = if self.layout.prefer_right_to_left() { self.room.right() - width } else { self.room.left() };
-        rect.union(Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(width, rect.height())))
+        let cell = Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(width, rect.height()));
+        let cell = self.flow.grid_row(self.room.top()).map_or(cell, |row| Rect::from_x_y_ranges(cell.x_range(), row).union(cell));
+        rect.union(cell)
     }
 
     /// How a run at this place that took `rect` replays at `now`, or `None` when it cannot. The room may have moved;
@@ -467,7 +495,7 @@ impl Entry {
 
     /// Whether the entry keeps a memoized view's run.
     fn memo(&self) -> bool {
-        self.settled.as_ref().is_some_and(|settled| matches!(settled.key, Key::Memo(_)))
+        self.settled.as_ref().is_some_and(|settled| matches!(settled.key, Key::Memo(..)))
     }
 
     /// Keeps the sizing measure `measured` of the pass `pass`, with what its run handed forward, as the most recently
@@ -482,8 +510,13 @@ impl Entry {
 
     /// The sizing measure of the content keyed `key` in `flow` and a room of the size `room`, with what its run handed
     /// forward, taken in the pass `pass`: it becomes the most recently used.
-    fn measure_in(&mut self, key: Key, flow: Flow, room: Vec2, pass: u64) -> Option<(Measured, Handed)> {
-        let at = self.measures.iter().position(|(kept, ..)| kept.of(key, flow, room))?;
+    fn measure_in(&mut self, ctx: &Context, (key, values): (Key, &AppValues), flow: Flow, room: Vec2, pass: u64) -> Option<(Measured, Handed)> {
+        let Key::Memo(inputs, _) = key else { return None };
+        // Sizing and real runs may read different geometry. Check each retained measure against its own reads.
+        let at = self
+            .measures
+            .iter()
+            .position(|(kept, _, handed)| kept.of(Key::Memo(inputs, geometry_key(ctx, values, &handed.app_values)), flow, room))?;
         let (measured, _, handed) = self.measures.remove(at);
         self.measures.push((measured, pass, handed.clone()));
         Some((measured, handed))
@@ -560,7 +593,9 @@ fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) ->
                     let now = store.entries.remove(&id);
                     let restored = match (before, now) {
                         (Some(entry), None) => Some(entry),
-                        (Some(entry), Some(now)) => Some(Entry { measures: now.measures, ..entry }),
+                        (Some(entry), Some(now)) => {
+                            Some(Entry { measures: now.measures, measure_wrap_in: now.measure_wrap_in.or(entry.measure_wrap_in), ..entry })
+                        }
                         (None, Some(now)) if !now.measures.is_empty() => {
                             Some(Entry { owner: now.owner, touched: now.touched, measures: now.measures, ..Entry::default() })
                         }
@@ -579,28 +614,56 @@ fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) ->
 /// Decides whether the child `id`, whose content may take any of the places `at` gives in this run, runs this pass. It
 /// runs when its shown extent at one of those places meets the view, or when one of its stops holds focus or is the
 /// target of a focus request. Its shown extent is the one its last real run showed it at, else the one a measuring run
-/// found, else `estimate`. The first run of a pass decides; every later run of the pass gets the same answer, so a
-/// measuring run and the real run lay out the same children. The answer does not depend on which kind of run decides: a child whose real extent is
-/// more than its content's (a card its grid row stretches) meets the view by its shown extent in both.
-pub(crate) fn decide(ctx: &Context, id: Id, view: &View, at: impl FnOnce(Vec2) -> [Option<Rect>; 3], sizing: bool, estimate: Vec2) -> Decision {
+/// found, else `estimate`. The real run rechecks a top-aligned Grid cell when its row settles and lets a measured
+/// wrapping line bring a previously skipped child into view.
+pub(crate) fn decide(
+    ctx: &Context,
+    id: Id,
+    view: &View,
+    at: impl FnOnce(Vec2) -> [Option<Rect>; 3],
+    (sizing, recheck): (bool, bool),
+    estimate: Vec2,
+    wrapping_line_visible: impl FnOnce(Option<(f32, CenteredChildren)>) -> bool,
+) -> Decision {
     let targets = crate::runtime::focus::targets(ctx);
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(Some(view.owner), id, frame);
         let kind = usize::from(!sizing);
         // A skipped child takes this kind of run's extent in flow; one the other kind of run showed last takes that one.
         let size = entry.sizes[kind].or(entry.sizes[1 - kind]).map_or(estimate, |measured| measured.size);
-        let skip = match entry.decided {
-            Some((decided_in, skip)) if decided_in == pass_nr => skip,
-            _ => {
-                let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
-                let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
-                let skip = !focus && !at(shown).into_iter().flatten().any(|rect| rect.intersects(view.rect));
-                entry.decided = Some((pass_nr, skip));
-                skip
-            }
+        let cached = entry.decided.filter(|(decided_in, _)| *decided_in == pass_nr && !recheck).map(|(_, skip)| skip);
+        let skip = cached.unwrap_or_else(|| {
+            let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
+            let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
+            let remeasure = sizing && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1);
+            !remeasure && !focus && !at(shown).into_iter().flatten().any(|rect| rect.intersects(view.rect))
+        });
+        let centered = || {
+            last_measurement(entry, pass_nr)
+                .or(entry.sizes[0])
+                .and_then(|result| result.content_facts.centered.map(|centered| (result.size.x, centered)))
         };
-        if skip { Decision::Skip(size) } else { Decision::Run }
+        let promoted = skip && wrapping_line_visible(centered());
+        let skip = skip && !promoted;
+        if cached != Some(skip) {
+            entry.decided = Some((pass_nr, skip));
+        }
+        if skip {
+            Decision::Skip(size)
+        } else {
+            let footprint = || entry.sizes[0].or(entry.sizes[1]).map_or(size, |result| result.content_facts.line_extent(result.size));
+            Decision::Run(promoted.then(footprint))
+        }
     })
+}
+
+/// The promoted view took a different footprint. Measure it on the wrapping row's replacement pass.
+pub(crate) fn remeasure_wrap(ctx: &Context, id: Id) {
+    write(ctx, id, |store, _, frame| {
+        if let Some(entry) = store.entries.get_mut(&id) {
+            entry.measure_wrap_in = Some(frame);
+        }
+    });
 }
 
 /// Records what a run that showed the child `id` found: what it measured in a run of this kind and, from a real run,
@@ -611,9 +674,10 @@ pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (mea
         let entry = store.touch(owner, id, frame);
         entry.sizes[usize::from(!sizing)] = Some(measured);
         if sizing {
+            entry.measure_wrap_in = None;
             entry.measuring_pass = pass_nr;
             entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
-            if matches!(measured.key, Key::Memo(_)) {
+            if matches!(measured.key, Key::Memo(..)) {
                 entry.keep_measure(measured, handed, pass_nr);
             }
         }
@@ -629,6 +693,17 @@ pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (mea
 pub(crate) fn fills(ctx: &Context, id: Id, sizing: bool) -> Option<(craft_behavior::Axis, f32)> {
     let (own, other) = (usize::from(!sizing), usize::from(sizing));
     with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.sizes[own].or(entry.sizes[other])).and_then(|measured| measured.fills))
+}
+
+/// Whether the latest measure used these props and this room width.
+pub(crate) fn measured_at_width(ctx: &Context, id: Id, key: Key, width: f32) -> bool {
+    with(ctx, |store, pass, _| {
+        store
+            .entries
+            .get(&id)
+            .and_then(|entry| last_measurement(entry, pass).or(entry.sizes[0]))
+            .is_some_and(|measured| measured.key == key && measured.room.width() == width)
+    })
 }
 
 /// What the direct children of the memoized view `id`'s content did. A sizing run takes the last sizing run's facts,
@@ -651,11 +726,12 @@ pub(crate) fn content_facts(ctx: &Context, id: Id, sizing: bool) -> ContentFacts
 /// The extent the child `id` took in this pass's measuring run once it ran, else in the last real run that showed it,
 /// at whatever room it had; `None` before any run showed it.
 pub(crate) fn last_extent(ctx: &Context, id: Id) -> Option<Vec2> {
-    with(ctx, |store, pass_nr, _| {
-        let entry = store.entries.get(&id)?;
-        let measured = entry.sizes[0].filter(|_| entry.measuring_pass == pass_nr);
-        measured.or(entry.sizes[1]).map(|measured| measured.size)
-    })
+    with(ctx, |store, pass_nr, _| last_measurement(store.entries.get(&id)?, pass_nr).map(|measured| measured.size))
+}
+
+fn last_measurement(entry: &Entry, pass_nr: u64) -> Option<Measured> {
+    let measured = entry.sizes[0].filter(|_| entry.measuring_pass == pass_nr);
+    measured.or(entry.sizes[1])
 }
 
 /// The extent the child `id` took in its last sizing run, else its last real run; `None` before any run showed it.
@@ -696,7 +772,7 @@ pub(crate) struct Replay {
 /// pass takes its answer; a real run also needs a place the run can move to (`Place::shift_to`), which a measuring run
 /// cannot tell. A measuring run asks the same each time, with its own key, and decides nothing for the pass: a call
 /// that shows other content runs and leaves the decision to the calls after it. A sizing run takes the extent a sizing
-/// run measured of the content the kept run showed (its key) in a room of the size it offers now and in the same flow
+/// run measured of the same props, with that measure's geometry reads unchanged, in a room of the size it offers now and in the same flow
 /// (`Entry::measures`), and hands forward again what that run handed forward, which content outside the view reads in
 /// the pass. Selecting that measure also publishes its content facts for this pass's real run. When none did, it runs
 /// once as a measuring run, which keeps no record, so the real run still replays.
@@ -721,7 +797,7 @@ pub(crate) struct Replay {
 ///   move waits for a component in it (`moving`, the targets the contract's scroll owners queued);
 /// - no value it read (a bound value, an inspection record, a command's state) changed this frame (`note_edit`), or,
 ///   replaying a run of this frame, after that run started;
-/// - the call's key is the one of its last run (its props key after that run), and its environment (theme, density,
+/// - the call's key matches its last run (the props from before it ran and the geometry it read), and its environment (theme, density,
 ///   scale, language, window active), the flow of the body around it (`Flow`) and whether the pass builds AccessKit
 ///   nodes the ones it ran in;
 /// - the run did nothing a replay cannot repeat (`runtime::replay`) and asked for no discard pass: what it added is
@@ -731,7 +807,15 @@ pub(crate) struct Replay {
 /// - no framework input its run read outside its props has moved (`runtime::inputs`), the scroll view a nested `Lazy`
 ///   child of it decided by is the same (moved with it, `moved`), no command waits for a command scope instance of
 ///   it, and no close waits for a layer it shows.
-pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view: Option<View>, key: Key, moving: &[Id]) -> Option<Replay> {
+pub(crate) fn settled(
+    ctx: &Context,
+    owner: Option<Id>,
+    id: Id,
+    call: Call,
+    view: Option<View>,
+    (key, values): (Key, &AppValues),
+    moving: &[Id],
+) -> Option<Replay> {
     let (place, sizing, flow) = match call {
         Call::Real(place) => (Some(place), None, place.flow),
         Call::Measuring { room, flow } => (None, room, flow),
@@ -749,6 +833,10 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
         // Usually `None`: only the values written this frame.
         let edited = changes.edited_in(frame);
         let entry = store.touch(owner, id, frame);
+        if sizing.is_some() && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1) {
+            // Only a fresh measure can repair a wrapping footprint found wrong during the real run.
+            return None;
+        }
         let replays = match entry.replays.filter(|_| real) {
             Some((decided_in, replays)) if decided_in == pass_nr => replays,
             _ => {
@@ -758,7 +846,7 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
                     let edited = edited_since(edited.as_ref(), if settled.frame < frame { 0 } else { settled.edits });
                     // A dragged widget of the run is read outside the store, with the press's origin (`dragged_widget`).
                     (settled.frame < frame || settled.pass < pass_nr)
-                        && settled.key == key
+                        && (settled.key == key || sizing.is_some() && settled.key.same_inputs(key))
                         && !settled.engaged
                         && !facts.blocked
                         && !facts.discards
@@ -786,7 +874,7 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
             // An extent depends on the room's size, not on where the room is.
             let (size, fills, content_fills, handed, content_facts) = match sizing {
                 Some(room) => {
-                    let (measured, handed) = entry.measure_in(settled.key, flow, room.size(), pass_nr)?;
+                    let (measured, handed) = entry.measure_in(ctx, (key, values), flow, room.size(), pass_nr)?;
                     entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
                     (measured.size, measured.fills, measured.content_fills, handed, measured.content_facts)
                 }
@@ -955,6 +1043,21 @@ pub(crate) fn audit(
 /// What the last real run of the memoized view `id` returned, for a measuring run that takes its kept extent.
 pub(crate) fn kept_output(ctx: &Context, id: Id) -> Option<Output> {
     with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.settled.as_ref()?.output.clone()))
+}
+
+/// The scoped geometry the kept real run and sizing runs read.
+pub(crate) fn app_value_reads(ctx: &Context, id: Id) -> crate::runtime::layout_memory::AppValueReads {
+    with(ctx, |store, _, _| {
+        let Some(entry) = store.entries.get(&id) else { return Default::default() };
+        let mut reads = crate::runtime::layout_memory::AppValueReads::new();
+        for (_, _, handed) in &entry.measures {
+            crate::runtime::layout_memory::extend_app_value_reads(&mut reads, &handed.app_values);
+        }
+        if let Some(run) = &entry.settled {
+            crate::runtime::layout_memory::extend_app_value_reads(&mut reads, &run.record.facts.app_values);
+        }
+        reads
+    })
 }
 
 /// The bindings the last real run of the memoized view `id` read, and whether it read a framework input, for a

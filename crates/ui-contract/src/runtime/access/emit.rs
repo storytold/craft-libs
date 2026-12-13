@@ -449,8 +449,8 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     spec.author_id = node.key.clone();
     spec.rect = Some(node.bounds.unwrap_or(decl.rect));
     spec.clip = decl.clip;
-    spec.label = name.text.clone();
-    spec.labelled_by = name.labelled_by.clone();
+    spec.label = name.text;
+    spec.labelled_by = name.labelled_by;
     spec.description = node.description.clone();
     spec.numeric = numeric.cloned();
     // The composite's declared value and colour win; else the face painted for the part gives its own.
@@ -486,7 +486,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
         ctx,
         decl.component,
         &RoleRule::new(role)
-            .named(name.text.is_some() || !name.labelled_by.is_empty())
+            .named(spec.label.is_some() || !spec.labelled_by.is_empty())
             .range(numeric.map(|numeric| &numeric.range))
             .positioned(node.position.is_some())
             .leveled(spec.level.is_some())

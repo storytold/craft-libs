@@ -146,7 +146,7 @@ use run::ShowAt;
 use std::hash::Hash;
 use std::ops::Deref;
 
-pub use crate::runtime::drag::{DragPreview, DropMark, DropTarget, DropZone, OsFile, OsFiles, WindowDropTarget};
+pub use crate::runtime::drag::{DragPreview, DropMark, DropTarget, DropZone, NameBeside, OsFile, OsFiles, WindowDropTarget};
 pub(crate) use body::MOVE_BAND;
 pub use craft_behavior::ColumnKey;
 pub use craft_behavior::DropOperation;
@@ -488,6 +488,13 @@ pub trait Component: Meta + Sized {
     /// overrides it: a vertical rule fills its row's height.
     fn fills(&self) -> Option<craft_behavior::Axis> {
         self.common(Internal::new()).sizing_fill_axis()
+    }
+
+    /// The most height a leaf that fills its body's height takes, in points: the room over it stays empty after the
+    /// leaf's last sibling (a color ramp that grows with its panel up to a band's height). A leaf that measures taller
+    /// keeps its measure. No limit by default.
+    fn fill_most(&self, _style: &Self::Style) -> Option<f32> {
+        None
     }
 
     /// Whether the component's height follows the width it is given (a well held at an aspect): one that fills the
@@ -845,8 +852,24 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     }
 
     /// Whether the collection's own dragged items may land before `insert` (a position of the display order, `over` is
-    /// the item the pointer is on, none over an empty collection). A refused spot shows no drop mark.
+    /// the item the pointer is on, none over an empty collection). For a stacking key, `over` is the root row when a
+    /// top-level gap is redirected to its first slot, otherwise `None`. A refused spot shows no drop mark.
     fn accepts(&self, _drag: &ListDrag<Self::Key>, _over: Option<&Self::Key>, _insert: usize) -> bool {
+        true
+    }
+
+    /// Whether the collection takes the move a drop of its own dragged items, or a stacking key, would report: the items,
+    /// the position they land at, the group row that holds them and whether they copy. Asked after
+    /// [`accepts`](Self::accepts), which knows neither the group nor the copy. A refused move shows no drop mark.
+    fn accepts_move(&self, _mv: &ReorderMove<Self::Key>) -> bool {
+        true
+    }
+
+    /// Whether the dragged items may lie at the top level of a tree whose reorder rule lands `into_groups`. Where they may
+    /// not, a drop over a root row lands inside it only if it allows a center drop; otherwise there is no spot
+    /// ([`reorder::tree_gap_below_top`]). A stacking key that would take them to the top level takes them into the root
+    /// row there ([`reorder::key_gap_below_top`]). A `siblings_only` rule does not ask for its drops.
+    fn top_level_takes(&self, _drag: &ListDrag<Self::Key>) -> bool {
         true
     }
 
