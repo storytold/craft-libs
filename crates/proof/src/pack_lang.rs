@@ -380,6 +380,9 @@ pub(crate) fn suggest(word: &str, max: usize, locale: PackLocale) -> Vec<String>
 /// The pack locales whose hyphenation patterns serve a [`crate::ProofLang::Pack`] language: the locale,
 /// then each shorter prefix not past a script subtag (`fr-ca` → `fr`).
 pub(crate) fn hyphenation_locales(locale: PackLocale) -> Vec<String> {
+    if locale.as_str() == crate::lang::LITURGICAL_LATIN {
+        return vec![locale.as_str().to_string()];
+    }
     names(locale).into_iter().filter(|n| !n.contains('_')).map(|n| n.to_ascii_lowercase()).collect()
 }
 

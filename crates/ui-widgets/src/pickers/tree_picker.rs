@@ -342,9 +342,14 @@ impl<K: Value + Eq + Hash + 'static> Component for TreePicker<'_, K> {
         let separator = cx.words::<CommonWords>().path_separator.clone();
         let no_matches = cx.words::<PickerWords>().no_matches.clone();
         let folder = cx.env.folder();
+        // Under `ChosenOption::Accent` the chosen row's fill alone marks it: the rows keep no mark column.
+        let marked = cx.env.get::<crate::list::ChosenOption>() != crate::list::ChosenOption::Accent;
         let row = |at: usize, open: Option<bool>| {
             let entry = &entries[at];
-            let mut row = ListRow::new(labels[at].clone()).option().check(chosen.as_ref() == Some(entry.key()));
+            let mut row = ListRow::new(labels[at].clone()).option();
+            if marked {
+                row = row.check(chosen.as_ref() == Some(entry.key()));
+            }
             if let Some(open) = open {
                 row = row.group(open);
             }

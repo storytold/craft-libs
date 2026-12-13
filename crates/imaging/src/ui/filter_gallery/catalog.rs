@@ -88,8 +88,8 @@ pub trait FilterCatalog {
     fn filter(&self, key: &str) -> Option<GalleryFilter>;
 }
 
-/// A filter's thumbnail key for the `Thumbnails` cache: the filter applied to a small crop of the
-/// layer (PhotoCraft renders 6 a pass, 80 × 56). The app's `ThumbSource<GalleryThumb>` renders it.
+/// A filter's thumbnail key for the `Thumbnails` cache. The host's [`ThumbSource`] chooses the
+/// sample image and renders the thumbnail for this key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct GalleryThumb {
@@ -121,7 +121,7 @@ pub trait FilterGallerySource: Send + Sync {
     /// The job that renders `effects` over `visible` at `zoom` into the preview.
     fn render(&self, effects: &[EffectLayer], visible: PixelRect, zoom: f64) -> Job<PreviewDone, String>;
 
-    /// The thumbnails the filter tree shows: each filter applied to a small crop of the layer.
+    /// The host's thumbnail source for the filter tree.
     fn thumb_source(&self) -> &dyn ThumbSource<GalleryThumb>;
 }
 

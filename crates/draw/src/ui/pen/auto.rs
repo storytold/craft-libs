@@ -42,17 +42,14 @@ impl PenTool {
                 let end = !draft.closed && (knot.knot == 0 || knot.knot + 1 == draft.knots.len());
                 (!end).then_some(AutoEdit::Delete { knot: knot.knot })
             }
-            BezierHit::Handle { .. } => None,
+            BezierHit::Handle { .. } | BezierHit::Fill { .. } => None,
         }
     }
 
     /// Whether a press at the screen point `pointer` would close `draft`: the draft open, within `reach` of the first
-    /// anchor, with 2 or more anchors in Pen mode and 3 or more in Curvature mode.
+    /// anchor, with enough anchors for the shape and mode.
     pub(super) fn closes_at(&self, draft: &EditSubpath, pointer: Pos2, view: &CanvasView, reach: f32) -> bool {
-        let needed = match self.mode {
-            PenMode::Pen => 2,
-            PenMode::Curvature => 3,
-        };
+        let needed = self.close_count();
         draft.knots.len() >= needed && !draft.closed && view.to_screen(draft.knots[0].anchor).distance(pointer) <= reach
     }
 
@@ -63,6 +60,6 @@ impl PenTool {
             AutoEdit::Delete { knot } => BezierHit::Anchor { path: 0, knot: super::KnotRef::new(0, knot) },
         };
         let path = as_path(&self.shown);
-        paint_mark(draw, view, HitMark::new(&path, found), &BezierStyle::of(style));
+        paint_mark(draw, &crate::ui::object_view::ObjectView::plain(*view), HitMark::new(&path, found), &BezierStyle::of(style));
     }
 }

@@ -29,7 +29,7 @@ use craft_ui::contract::{
 };
 use craft_ui::dialog::{ButtonPlace, Dialog, DialogId, DialogOutput, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
-use craft_ui::form::Field;
+use craft_ui::form::{Field, FieldGroup};
 use craft_ui::list::{List, ListRow};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::runtime::env::{Env, Label};
@@ -66,6 +66,9 @@ craft_ui::words! {
 
 /// How many suggestions the app asks [`Dictionary::suggest`](crate::spell::Dictionary::suggest) for.
 pub const SUGGESTION_COUNT: usize = 8;
+
+/// The rows the suggestions list is at least tall, with fewer suggestions or none.
+const MIN_SUGGESTION_ROWS: u16 = 5;
 
 /// A button of the side column, or a body change, that the dialog or the app acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +114,8 @@ pub struct SpellingItem {
     pub before: String,
     /// The sentence's text after the word.
     pub after: String,
+    /// Optional display text for the language used to check this word.
+    language_label: Option<String>,
 }
 
 /// A button the app acts on. Ignore is the dialog's own (it moves to the next item).
@@ -161,7 +166,23 @@ impl SpellingItem {
 
     /// The misspelling `word` at `range` of the text object `object`, with the `suggestions` best first.
     pub fn new(object: u64, range: Range<usize>, word: impl Into<String>, suggestions: Vec<String>) -> Self {
-        SpellingItem { object, range, delete: None, word: word.into(), suggestions, before: String::new(), after: String::new() }
+        SpellingItem {
+            object,
+            range,
+            delete: None,
+            word: word.into(),
+            suggestions,
+            before: String::new(),
+            after: String::new(),
+            language_label: None,
+        }
+    }
+
+    /// Shows the caller's localized language label for this result. Items without a label keep the default layout.
+    #[must_use]
+    pub fn language_label(mut self, label: impl Into<String>) -> Self {
+        self.language_label = Some(label.into());
+        self
     }
 
     /// Sets the sentence's text before and after the word.
@@ -258,7 +279,11 @@ impl CheckSpellingDialog {
         self.note = note;
     }
 
-    /// The item currently shown, for the app to reveal in its document.
+    /// The item currently shown, for the app to reveal in its document: the one at its position in the list, or
+    /// `None` when the list is empty or the walk has passed its end. Ignore moves to the next one. [`set_items`](Self::set_items)
+    /// keeps the position, so after an action that drops only the handled word the same position shows the next
+    /// misspelling; a list that drops other words before the position (Change All) or ends before it leaves the app to
+    /// read what that position now shows, and toggling Check All Layers resets the position before the list is set.
     pub fn current(&self) -> Option<&SpellingItem> {
         self.items.get(self.index)
     }
@@ -370,19 +395,21 @@ impl CheckSpellingDialog {
         }
         let shown = dialog.show(ui, |ui, _| {
             let word = item.as_ref().map_or_else(String::new, |i| i.word.clone());
-            Field::new(word_label.clone()).id_salt("word").show(ui, |ui, _| {
-                // PLAN: plan error: no display component accepts styled spans for the spelling context's emphasized word.
-                match item.as_ref().filter(|i| !i.before.is_empty() || !i.after.is_empty()) {
-                    Some(i) => {
-                        Text::new(format!("{}{}{}", i.before, i.word, i.after)).show(ui);
+            FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
+                Field::new(word_label.clone()).id_salt("word").show(ui, |ui, _| {
+                    // PLAN: plan error: no display component accepts styled spans for the spelling context's emphasized word.
+                    match item.as_ref().filter(|i| !i.before.is_empty() || !i.after.is_empty()) {
+                        Some(i) => {
+                            Text::new(format!("{}{}{}", i.before, i.word, i.after)).show(ui);
+                        }
+                        None => {
+                            TextField::new(word_label.clone(), Bind::given(word.clone())).enabled(false).show(ui);
+                        }
                     }
-                    None => {
-                        TextField::new(word_label.clone(), Bind::given(word.clone())).enabled(false).show(ui);
-                    }
-                }
-            });
-            Field::new(words.change_to.clone()).id_salt("change-to").show(ui, |ui, _| {
-                TextField::new(words.change_to.clone(), Bind::bound(&mut *change_to)).enabled(has_item).show(ui);
+                });
+                Field::new(words.change_to.clone()).id_salt("change-to").show(ui, |ui, _| {
+                    TextField::new(words.change_to.clone(), Bind::bound(&mut *change_to)).enabled(has_item).show(ui);
+                });
             });
             Text::new(words.suggestions.clone()).show(ui);
             let suggestions: &[String] = item.as_ref().map_or(&[], |i| i.suggestions.as_slice());
@@ -395,6 +422,7 @@ impl CheckSpellingDialog {
                 .surface(SurfaceKind::Sunken)
                 .pad(Pad::Control)
                 .natural_height(true)
+                .min_rows(MIN_SUGGESTION_ROWS)
                 .selection(Bind::bound(&mut selection))
                 .show_items(ui, &source, &mut |at, _| ListRow::new(suggestions[*at].clone()))
                 .events;
@@ -411,6 +439,9 @@ impl CheckSpellingDialog {
                     }
                     _ => {}
                 }
+            }
+            if let Some(label) = item.as_ref().and_then(|item| item.language_label.as_ref()) {
+                Text::new(label.clone()).show(ui);
             }
             if *scope == SpellingScope::Layers {
                 let mut checked = *all_layers;

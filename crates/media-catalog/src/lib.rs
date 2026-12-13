@@ -3,6 +3,8 @@
 
 mod files;
 mod scan;
+mod writer;
+pub use writer::{ManagedWave, PendingWave, PublishedWave};
 
 use std::fs;
 use std::io;

@@ -89,6 +89,12 @@ impl AffixDict {
         self.forbidden.is_some_and(|f| self.stem_set(w).is_some_and(|set| has(set, f)))
     }
 
+    /// Is the input word `w` listed with `FORBIDDENWORD`, after `ICONV` and `IGNORE` as
+    /// [`Self::check`] reads it?
+    pub(crate) fn forbids(&self, w: &str) -> bool {
+        self.is_forbidden(&self.normalize(w))
+    }
+
     /// Flag set of the stem `w`, whatever flags it carries.
     pub(super) fn stem_set(&self, w: &str) -> Option<&[u16]> {
         self.stem_lookup(w).map(|(_, set)| set)
