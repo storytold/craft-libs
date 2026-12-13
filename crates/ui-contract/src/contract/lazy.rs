@@ -150,7 +150,7 @@ impl Lazy {
             match lazy::decide(&ctx, id, &view, at, sizing, estimate, wrapping_line_visible) {
                 Decision::Run(planned) => planned_wrap = planned,
                 Decision::Skip(size) => {
-                    let size = grid_probe_size(&ctx, &env, (id, key), grid_track, size, || flow_around(&ctx, &env, memo, id, sizing));
+                    let size = grid_probe_size(&ctx, &env, (id, key), grid_track, size);
                     let (slot, reported) = skipped_slot(&ctx, id, size, wrap_line.and_then(|line| line.height).filter(|_| real));
                     let took = place_skipped(ui, &env, (id, memo), view_rect(ui, &env, available, slot), (size, reported.y));
                     if real {
@@ -350,20 +350,9 @@ fn replay_kept_run(
 
 /// A skipped Grid cell contributes its measured minimum width to a width probe. It also keeps
 /// that width as a floor in the ordinary sweep, so scrolling cannot drop a stack constraint.
-fn grid_probe_size(
-    ctx: &egui::Context,
-    env: &Env,
-    (id, key): (egui::Id, Key),
-    track: Option<lazy::GridWidthTrack>,
-    size: Vec2,
-    flow: impl FnOnce() -> Flow,
-) -> Vec2 {
+fn grid_probe_size(ctx: &egui::Context, env: &Env, (id, key): (egui::Id, Key), track: Option<lazy::GridWidthTrack>, size: Vec2) -> Vec2 {
     let minimum = track.and_then(|track| lazy::grid_minimum(ctx, id, key, track));
-    let width = if env.least && env.grid.is_some() {
-        lazy::measured_width(ctx, id, key, flow()).or(minimum).unwrap_or(0.0)
-    } else {
-        minimum.map_or(size.x, |width| width.max(size.x))
-    };
+    let width = if env.least && env.grid.is_some() { minimum.unwrap_or(0.0) } else { minimum.map_or(size.x, |width| width.max(size.x)) };
     Vec2::new(width, size.y)
 }
 

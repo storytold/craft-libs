@@ -26,6 +26,7 @@ use crate::runtime::replay::{self, Record};
 use crate::runtime::{Clip, Shift};
 use crate::style::EnvKey;
 use egui::emath::GuiRounding as _;
+use egui::epaint::text::FontCacheRevision;
 use egui::{Context, Id, IdMap, IdSet, Layout, RecordShift, Rect, Vec2};
 use smallvec::SmallVec;
 use std::any::{Any, TypeId};
@@ -198,12 +199,14 @@ pub(crate) struct GridWidthTrack {
     pub(crate) grid: Id,
     pub(crate) column: usize,
     pub(crate) columns: usize,
+    pub(crate) style: EnvKey,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct GridMinimum {
     track: GridWidthTrack,
     key: Key,
+    fonts: FontCacheRevision,
     width: f32,
 }
 
@@ -676,25 +679,14 @@ pub(crate) fn decide(
     })
 }
 
-/// The last measured width in this flow for the current content.
-pub(crate) fn measured_width(ctx: &Context, id: Id, key: Key, flow: Flow) -> Option<f32> {
-    with(ctx, |store, _, _| {
-        store
-            .entries
-            .get(&id)?
-            .measures
-            .iter()
-            .rev()
-            .find_map(|(measured, ..)| (measured.key == key && measured.flow == flow).then_some(measured.size.x))
-    })
-}
-
-/// The minimum width already measured for this content in the Grid's corresponding track.
+/// The minimum width already measured for this content in the Grid's track under the same style and fonts.
 pub(crate) fn grid_minimum(ctx: &Context, id: Id, key: Key, track: GridWidthTrack) -> Option<f32> {
-    with(ctx, |store, _, _| {
-        let minimum = store.entries.get(&id)?.grid_minimum?;
-        (minimum.key == key && minimum.track == track).then_some(minimum.width)
-    })
+    let minimum = with(ctx, |store, _, _| {
+        let minimum = store.entries.get(&id)?.grid_minimum.as_ref()?;
+        (minimum.key == key && minimum.track == track).then(|| minimum.clone())
+    })?;
+    let fonts = ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used());
+    (minimum.fonts == fonts).then_some(minimum.width)
 }
 
 /// The promoted view took a different footprint. Measure it on the wrapping row's replacement pass.
@@ -718,6 +710,7 @@ pub(crate) fn shown(
     registered: Option<Transcript>,
     grid_track: Option<(GridWidthTrack, bool)>,
 ) {
+    let grid_track = grid_track.map(|(track, minimum)| (track, minimum.then(|| ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used()))));
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(owner, id, frame);
         entry.sizes[usize::from(!sizing)] = Some(measured);
@@ -729,10 +722,14 @@ pub(crate) fn shown(
                 entry.keep_measure(measured, handed, pass_nr);
             }
         }
-        if let Some((track, minimum)) = grid_track {
-            if minimum {
-                entry.grid_minimum = Some(GridMinimum { track, key: measured.key, width: measured.size.x });
-            } else if entry.grid_minimum.is_some_and(|cached| cached.key == measured.key && cached.track == track && cached.width > measured.size.x) {
+        if let Some((track, fonts)) = grid_track {
+            if let Some(fonts) = fonts {
+                entry.grid_minimum = Some(GridMinimum { track, key: measured.key, fonts, width: measured.size.x });
+            } else if entry
+                .grid_minimum
+                .as_ref()
+                .is_some_and(|cached| cached.key == measured.key && cached.track == track && cached.width > measured.size.x)
+            {
                 entry.grid_minimum = None;
             }
         }

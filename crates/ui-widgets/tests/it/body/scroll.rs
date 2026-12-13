@@ -2,11 +2,13 @@
 //! scroll offset follow the content.
 
 use craft_behavior::{ColumnWidth, PartKey};
+use craft_theme::Size;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, ContainerProps, MemoProps, MemoView, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Grid;
 use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::testing::layout::{Block, in_region, measured_block};
 use craft_ui::testing::text::widget_id;
@@ -374,11 +376,30 @@ fn a_visible_lazy_cell_can_make_a_grid_stack_during_the_width_probe() {
 /// row must preserve the stacked layout until the cell comes into view at its new position.
 #[trial]
 fn a_wide_lazy_cell_stays_reachable_after_its_grid_stacks() {
+    scrolling_a_grid_with_a_wide_lazy_cell(None);
+}
+
+#[trial]
+fn changing_density_discards_a_hidden_grid_cells_old_width() {
+    scrolling_a_grid_with_a_wide_lazy_cell(Some(|frames| frames.root(RootEnv::new().density(Size::Comfortable))));
+}
+
+#[trial]
+fn changing_fonts_discards_a_hidden_grid_cells_old_width() {
+    scrolling_a_grid_with_a_wide_lazy_cell(Some(|frames| {
+        let mut definitions = frames.ctx.fonts(|fonts| fonts.definitions().clone());
+        definitions.families.insert(egui::FontFamily::Name("grid width trial".into()), Vec::new());
+        frames.ctx.set_fonts(definitions);
+    }));
+}
+
+fn scrolling_a_grid_with_a_wide_lazy_cell(change_style: Option<fn(&mut Frames)>) {
     const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content; 3];
     let first = Cell::new(Rect::NOTHING);
     let second = Cell::new(Rect::NOTHING);
     let wide = Cell::new(Rect::NOTHING);
     let view = Cell::new(Rect::NOTHING);
+    let wide_width = Cell::new(VIEW.x * 0.7);
     let mut show = |ui: &mut Ui| {
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
             Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("stacked_lazy_grid").show(ui, |ui, cx| {
@@ -390,7 +411,7 @@ fn a_wide_lazy_cell_stays_reachable_after_its_grid_stacks() {
                     for index in 0..12 {
                         if index == 5 {
                             craft_ui::contract::Lazy::new("wide", HUNDRED).show(ui, |ui| {
-                                let rect = Block::new(Vec2::new(VIEW.x * 0.7, HUNDRED)).show(ui).rect;
+                                let rect = Block::new(Vec2::new(wide_width.get(), HUNDRED)).show(ui).rect;
                                 if !ui.is_sizing_pass() {
                                     wide.set(rect);
                                 }
@@ -424,6 +445,15 @@ fn a_wide_lazy_cell_stays_reachable_after_its_grid_stacks() {
     assert!(first.get().top() < starting_top, "the wheel moves the grid");
     assert!(stacked(), "the grid stays stacked after scrolling past the old row: {:?}, {:?}", first.get(), second.get());
     assert!(!wide.get().is_finite(), "the stacked row does not run while it is still below the viewport");
+
+    if let Some(change_style) = change_style {
+        wide_width.set(VIEW.x / 4.0);
+        change_style(&mut frames);
+        frames.frame(vec![], &mut show);
+        let (a, b) = (first.get(), second.get());
+        assert!(a.is_finite() && b.is_finite() && b.left() >= a.right(), "the old width no longer keeps the grid stacked: {a:?} and {b:?}");
+        return;
+    }
 
     let mut reached = false;
     for _ in 0..6 {

@@ -2221,7 +2221,7 @@ pub(crate) fn grid_width_track(ctx: &egui::Context, env: &Env) -> Option<crate::
     let grid = env.grid?;
     pass_state::with::<Cursors, _>(ctx, |cursors| match cursors.0.get(&grid) {
         Some(Cursor::Grid(cursor)) => {
-            cursor.intrinsic_width_cell().map(|(column, columns)| crate::runtime::lazy::GridWidthTrack { grid, column, columns })
+            cursor.intrinsic_width_cell().map(|(column, columns)| crate::runtime::lazy::GridWidthTrack { grid, column, columns, style: env.key })
         }
         _ => None,
     })
