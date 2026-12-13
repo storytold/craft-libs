@@ -390,8 +390,8 @@ fn brightness(color: egui::Color32) -> u32 {
 }
 
 // While a guide is dragged out of a ruler, the guide itself does not follow the pointer: a line darker than the guides
-// does, as wide as a guide. The released guide takes the guide colour and is not selected. Moving that guide leaves it
-// drawn at its old place until the release, with the dark line at the pointer.
+// does, as wide as a guide. The released guide takes the guide colour and is not selected. Moving that guide draws
+// the guide itself where the pointer has it, with the dark line at the pointer too (PhotoCraft #23934).
 #[trial]
 fn a_dragged_guide_is_a_dark_line_at_the_pointer_and_a_new_guide_is_not_selected() {
     let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(Vec::new()));
@@ -432,11 +432,11 @@ fn a_dragged_guide_is_a_dark_line_at_the_pointer_and_a_new_guide_is_not_selected
     fixture.fixture().frame(vec![pointer::moved(pos2(x, to + 20.0))]);
     let moving = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, to + 40.0))]));
     let (old, new) = (lines_at(&moving, to), lines_at(&moving, to + 40.0));
+    assert!(old.is_empty(), "while moving, the guide leaves its old place: {old:?}");
     assert!(
-        matches!(old.as_slice(), [(_, color)] if brightness(*color) > brightness(live[0].1)),
-        "while moving, the guide stays drawn at its old place: {old:?}"
+        new.iter().any(|&(_, color)| color == live[0].1) && new.iter().any(|&(_, color)| brightness(color) > brightness(live[0].1)),
+        "the guide itself follows the pointer, in its own colour beside the dark line: {new:?}"
     );
-    assert!(matches!(new.as_slice(), [(_, color)] if *color == live[0].1), "and the dark line is at the pointer: {new:?}");
     fixture.fixture().frame(vec![pointer::release(pos2(x, to + 40.0))]);
     fixture.fixture().frame(Vec::new());
     let moved = level_lines(&fixture.fixture().frame_shapes());
@@ -458,7 +458,9 @@ fn a_guide_dragged_past_its_bounds_has_the_dark_line_at_the_pointer_beyond_the_e
     let dragging = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, past))]));
     let kept = guides.borrow()[0].position;
     assert!(kept <= f64::from(edge), "the edit keeps the guide inside the bounds: {kept}");
-    let Some(&(_, guide_color)) = lines_at(&dragging, 200.0).first() else { panic!("the guide stays at its old place: {dragging:?}") };
+    let Some(&(_, guide_color)) = lines_at(&dragging, kept as f32).first() else {
+        panic!("the guide draws at the edge the edit keeps: {dragging:?}")
+    };
     let dark: Vec<f32> = dragging.iter().filter(|(_, _, color)| brightness(*color) < brightness(guide_color)).map(|&(row, ..)| row).collect();
     assert!(
         matches!(dark.as_slice(), [row] if (row - past).abs() <= 1.0 && *row > edge),
