@@ -4091,11 +4091,21 @@ fn a_root_menu_in_a_settled_view_lifts_when_a_palette_opens() {
 /// A popup in a settled document view is lifted when a palette opens over it after the document's pass.
 #[trial]
 fn a_document_menu_in_a_settled_view_lifts_when_a_palette_opens() {
+    for audit in [false, true] {
+        a_document_menu_lifts_after_its_view_replays(audit);
+    }
+}
+
+fn a_document_menu_lifts_after_its_view_replays(audit: bool) {
     use craft_ui::contract::MemoView;
-    // The view's body is a plain function, which counts its runs here.
+    use craft_ui::testing::{audit_replays, in_audit_run};
+
+    // The view body counts real runs while the audit may also run it to compare a replay.
     thread_local!(static MENU_RUNS: Cell<u32> = const { Cell::new(0) });
 
+    MENU_RUNS.set(0);
     let windows = on_x11();
+    audit_replays(&windows.ctx, audit);
     let origin = MenuUnderPalette::ORIGIN;
     windows.root_info(ViewportInfo {
         focused: Some(true),
@@ -4109,7 +4119,9 @@ fn a_document_menu_in_a_settled_view_lifts_when_a_palette_opens() {
         windows.frame(vec![], vec![], |ui| {
             Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
                 let _ = MemoView::new("menu", 1_u32, |_: &mut u32, ui: &mut egui::Ui| {
-                    MENU_RUNS.set(MENU_RUNS.get() + 1);
+                    if !in_audit_run(ui.ctx()) {
+                        MENU_RUNS.set(MENU_RUNS.get() + 1);
+                    }
                     let closed = RefCell::new(Vec::new());
                     Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |ui, _| {
                         ui.label("Item");
