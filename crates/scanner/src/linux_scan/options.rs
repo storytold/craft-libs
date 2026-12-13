@@ -1,6 +1,18 @@
 use crate::capabilities::{DpiRange, Profile};
 use crate::{Colour, Source};
 
+/// An option's listing without the flags scanimage may print after its current value, as in
+/// `--swdeskew[=(yes|no)] [yes] [advanced]`, so the last bracket left is the value.
+fn without_flags(mut line: &str) -> &str {
+    loop {
+        let trimmed = line.trim_end();
+        match ["[read-only]", "[advanced]", "[hardware]", "[inactive]"].iter().find_map(|flag| trimmed.strip_suffix(flag)) {
+            Some(rest) => line = rest,
+            None => return trimmed,
+        }
+    }
+}
+
 /// The active options that scanimage prints for a particular source and colour mode.
 pub(super) struct Options<'a>(pub &'a str);
 
@@ -25,7 +37,7 @@ impl<'a> Options<'a> {
     }
 
     pub fn current(&self, key: &str) -> Option<&'a str> {
-        self.value(key)?.trim_end_matches(" [read-only]").rsplit_once(" [")?.1.strip_suffix(']')
+        without_flags(self.value(key)?).rsplit_once(" [")?.1.strip_suffix(']')
     }
 
     pub fn writable(&self, key: &str) -> bool {
@@ -230,6 +242,19 @@ impl Dpi {
             .filter(|n| (1.0..=f64::from(i32::MAX)).contains(n) && on_grid(*n))
             .map(|n| n as u32)
             .collect();
+        if values.is_empty() {
+            // No common resolution or end lies on the grid (101.25..119.25 in steps of 1.25 holds 105, 110 and 115):
+            // offer the first whole numbers that do, a bounded walk, so the mode is not lost.
+            let first = ends[0].max(1.0);
+            let last = ends[1].min(first + 65_535.0).min(f64::from(i32::MAX));
+            let mut n = first;
+            while n <= last && values.len() < 16 {
+                if on_grid(n) {
+                    values.push(n as u32);
+                }
+                n += 1.0;
+            }
+        }
         values.sort_unstable();
         values.dedup();
         Some(Self::List(values))
@@ -364,6 +389,21 @@ mod tests {
         assert_eq!(printed.dpi().0, [300]);
         // Whole numbers are exact, and keep their exact grid.
         assert_eq!(Options("--resolution 75..300dpi (in steps of 75) [75]").dpi().0, [75, 150, 225, 300]);
+    }
+
+    #[test]
+    fn flags_printed_after_the_current_value_are_not_the_value() {
+        let listing = Options("--swdeskew[=(yes|no)] [yes] [advanced]\n--source Flatbed|ADF [ADF]\n--lamp-switch[=(yes|no)] [no] [read-only]");
+        assert_eq!(listing.current("--swdeskew"), Some("yes"));
+        assert_eq!(listing.deskew(), Some("--swdeskew"), "an advanced option is still a usable one");
+        assert_eq!(listing.current("--source"), Some("ADF"));
+        assert_eq!(listing.current("--lamp-switch"), Some("no"));
+    }
+
+    #[test]
+    fn a_fractional_grid_with_no_common_resolution_still_offers_its_whole_values() {
+        // Neither a common resolution nor a whole end lies on this grid, but 105, 110 and 115 do.
+        assert_eq!(Options("--resolution 101.25..119.25dpi (in steps of 1.25) [105]").dpi().0, [105, 110, 115]);
     }
 
     #[test]

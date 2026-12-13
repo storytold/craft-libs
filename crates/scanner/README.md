@@ -32,7 +32,11 @@ through the system's `scanimage`. Not available on wasm32.
   the glass otherwise, with the settings both accept. eSCL asks the scanner's status first; Windows, TWAIN and
   SANE try the feeder and turn to the glass only when it reports no paper before any page arrives. A jam or
   other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
-  same with a two-sided feeder scan.
+  same with a two-sided feeder scan. Its resolutions are those both sources take; for a scanner that advertises
+  very many resolution ranges, `Capabilities::resolutions_complete` says when that comparison hit its bound.
+- A TWAIN scan gives up when the driver reports no page ready within two minutes, and `cancelled` is checked
+  between pages. A page transfer in progress cannot be interrupted, since TWAIN offers no way to abort it. A caller
+  that needs a hard time bound runs the scan where it can abandon it, such as another process.
 - On Windows, mDNS shares UDP port 5353 with the Windows DNS Client through WinRT datagram sockets marked
   multicast-only, one per network adapter.
 

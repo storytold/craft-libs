@@ -49,6 +49,28 @@ impl Devices {
         Ok(())
     }
 
+    /// Take the device's slot only to change its settings: refused while a job or another change has it, but not
+    /// made to wait out a rest, which protects jobs, not settings.
+    #[cfg(any(windows, test))]
+    fn hold(&mut self, key: &str) -> Result<(), ScanError> {
+        let device = self.0.entry(key.to_owned()).or_default();
+        if device.busy {
+            return Err(ScanError::new(ErrorKind::Busy, "This scanner is already scanning. Wait for that scan to finish."));
+        }
+        device.busy = true;
+        Ok(())
+    }
+
+    /// Give back a slot taken by `hold`, leaving the device's record of failed jobs as it was.
+    #[cfg(any(windows, test))]
+    fn release(&mut self, key: &str) {
+        let Some(device) = self.0.get_mut(key) else { return };
+        device.busy = false;
+        if device.failures == 0 && device.until.is_none() {
+            self.0.remove(key);
+        }
+    }
+
     fn end(&mut self, key: &str, clean: bool, now: Instant) {
         let Some(device) = self.0.get_mut(key) else { return };
         device.busy = false;
@@ -84,6 +106,27 @@ pub(crate) struct Lease {
 pub(crate) fn lease(key: &str) -> Result<Lease, ScanError> {
     devices().begin(key, Instant::now())?;
     Ok(Lease { key: key.to_owned(), clean: false })
+}
+
+/// The device held while its settings change, so a job cannot configure or submit in between; it is no job, so it
+/// neither waits for nor changes the device's rest.
+#[cfg(windows)]
+pub(crate) struct Hold {
+    key: String,
+}
+
+/// Hold the device named `key` while changing its settings, or say that a job or another change has it now.
+#[cfg(windows)]
+pub(crate) fn hold(key: &str) -> Result<Hold, ScanError> {
+    devices().hold(key)?;
+    Ok(Hold { key: key.to_owned() })
+}
+
+#[cfg(windows)]
+impl Drop for Hold {
+    fn drop(&mut self) {
+        devices().release(&self.key);
+    }
 }
 
 impl Lease {
@@ -174,6 +217,28 @@ mod tests {
         let clean = "guard-test-clean-lease";
         lease(clean).unwrap().finished(true);
         lease(clean).expect("a clean finish frees the device").finished(true);
+    }
+
+    #[test]
+    fn a_settings_change_waits_for_no_rest_but_never_runs_beside_a_job() {
+        let mut devices = Devices::default();
+        let now = Instant::now();
+        // While a job configures and submits, a settings change is refused, and the other way round.
+        devices.begin("a", now).unwrap();
+        assert!(devices.hold("a").is_err_and(|e| e.kind() == ErrorKind::Busy), "a settings change ran beside the job");
+        devices.end("a", false, now);
+        // A resting device may have its settings tried, and that leaves its rest and failure count as they were.
+        devices.hold("a").expect("a rest protects jobs, not settings");
+        assert!(devices.begin("a", now).is_err_and(|e| e.kind() == ErrorKind::Busy), "a job ran beside a settings change");
+        devices.release("a");
+        assert!(devices.begin("a", now).is_err_and(|e| e.kind() == ErrorKind::Resting), "the change cleared the rest");
+        devices.begin("a", now + rest(1)).unwrap();
+        devices.end("a", false, now + rest(1));
+        assert!(devices.begin("a", now + rest(1) + rest(1)).is_err(), "the change reset the count of failures in a row");
+        // A device with no record is forgotten again once the change ends.
+        devices.hold("b").unwrap();
+        devices.release("b");
+        assert!(!devices.0.contains_key("b"));
     }
 
     #[test]

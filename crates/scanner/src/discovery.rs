@@ -171,7 +171,8 @@ impl Catalog {
                     return;
                 }
                 let key = (link, owner);
-                if self.hosts.len() >= 512 && !self.hosts.contains_key(&key) {
+                // A goodbye withdraws only an address already known; for an unknown host it must not take a slot.
+                if (expired || self.hosts.len() >= 512) && !self.hosts.contains_key(&key) {
                     return;
                 }
                 let ips = self.hosts.entry(key).or_default();

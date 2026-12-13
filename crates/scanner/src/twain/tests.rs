@@ -135,6 +135,17 @@ fn a_feeder_scan_turns_on_automatic_feeding_and_a_glass_scan_leaves_it() {
         _ => Some(true),
     };
     assert!(configure(&mut plain, Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter)).is_ok());
+    // A Source that has the setting, reads it off and will not turn it on cannot move its stack along.
+    let mut manual = sheet_feeder();
+    manual.values.insert(CAP_AUTOFEED, Container::One(0));
+    manual.accepts = |cap, value| match cap {
+        CAP_AUTOFEED => Some(false),
+        CAP_DUPLEXENABLED => None,
+        CAP_FEEDERENABLED => Some(value == 1),
+        _ => Some(true),
+    };
+    let refused = configure(&mut manual, Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter));
+    assert!(refused.is_err_and(|e| e.kind() == ErrorKind::Unsupported), "the feeder would stop after one page");
     // A glass scan does not touch it.
     let mut desk = sheet_feeder();
     desk.accepts = |cap, _| (cap != CAP_DUPLEXENABLED).then_some(true);
@@ -319,6 +330,32 @@ fn the_device_stays_taken_until_the_twain_source_has_closed() {
     if let Ok(lease) = after {
         lease.finished(true);
     }
+}
+
+#[test]
+fn a_source_that_does_not_close_keeps_its_pages_but_makes_the_device_rest() {
+    /// Stands for a session whose Source or manager refuses to close.
+    struct Stuck;
+    impl Close for Stuck {
+        fn close(&mut self) -> Result<(), ScanError> {
+            Err("TWRC_FAILURE".into())
+        }
+    }
+    let key = format!("twain-test-{}", line!());
+    let scan = TwainScan {
+        files: vec![("page-1.bmp".into(), vec![1, 2, 3])],
+        warning: None,
+        dpi: 200.0,
+        deskew: Deskew::NotAsked,
+        source: Source::Glass,
+        failure: None,
+    };
+    let held = Held { session: Stuck, lease: guard::lease(&key).unwrap() };
+    let ended = held.finish(Ok(scan)).expect("the pages are kept");
+    assert_eq!(ended.files.len(), 1);
+    assert!(ended.warning.is_some_and(|w| w.contains("close")), "the caller is told the driver did not close");
+    let next = guard::lease(&key);
+    assert!(next.as_ref().is_err_and(|e| e.kind() == ErrorKind::Resting), "the device rests after a teardown that failed");
 }
 
 #[test]
@@ -603,16 +640,21 @@ fn cancelling_between_pages_keeps_the_pages_received_and_discards_the_rest_befor
 
 #[test]
 fn a_failed_transfer_ends_it_and_returns_the_source_to_state_five_before_disabling() {
-    let mut driver = Script {
-        notices: [Notice::Ready].into(),
-        transfers: [page(), Err("The paper jammed.".into())].into(),
-        pending: [-1].into(),
-        ..Script::default()
-    };
-    let scan = run(&mut driver, &|| false, &|_| {}).expect("the first page is kept");
-    assert_eq!(scan.files.len(), 1);
-    assert!(scan.warning.is_some_and(|w| w.contains("jammed")));
-    assert_eq!(driver.log[driver.log.len() - 3..], ["end", "discard", "disable"]);
+    // After the jam, MSG_ENDXFER says how many sheets are left: none puts the Source in state 5 (disable next); some
+    // leave it in state 6, where they are reset first.
+    for (left, ending) in [(0, &["end", "disable"][..]), (2, &["end", "discard", "disable"][..])] {
+        let mut driver = Script {
+            notices: [Notice::Ready].into(),
+            transfers: [page(), Err("The paper jammed.".into())].into(),
+            pending: [-1, left].into(),
+            ..Script::default()
+        };
+        let scan = run(&mut driver, &|| false, &|_| {}).expect("the first page is kept");
+        assert_eq!(scan.files.len(), 1);
+        assert!(scan.warning.is_some_and(|w| w.contains("jammed")));
+        assert!(driver.log.ends_with(ending), "{left} left: {:?}", driver.log);
+        assert_eq!(driver.log.iter().filter(|s| **s == "end").count(), 2, "{:?}", driver.log);
+    }
 }
 
 #[test]
@@ -625,6 +667,43 @@ fn a_scan_that_ends_before_any_page_is_an_error() {
     let mut jammed = Script { notices: [Notice::Ready].into(), transfers: [Err(jam)].into(), ..Script::default() };
     let failed = run(&mut jammed, &|| false, &|_| {});
     assert!(failed.is_err_and(|e| e.kind() == ErrorKind::PaperJam), "the caller can tell a jam from other failures");
+}
+
+#[test]
+fn a_duplex_source_that_keeps_two_sided_scanning_on_is_not_used_for_one_side() {
+    // A duplex unit whose two-sided setting reads on and refuses to go off.
+    let mut stuck = sheet_feeder();
+    stuck.values.insert(CAP_DUPLEX, Container::One(1));
+    stuck.values.insert(CAP_DUPLEXENABLED, Container::One(1));
+    stuck.accepts = |cap, value| match cap {
+        CAP_FEEDERENABLED => Some(value == 1),
+        CAP_DUPLEXENABLED => (value == 1).then_some(true),
+        _ => Some(true),
+    };
+    assert!(probe(&mut stuck).iter().all(|p| p.mode != Source::Feeder), "a one-sided feeder is not offered");
+    let refused = configure(&mut stuck, feeder_scan());
+    assert!(refused.is_err_and(|e| e.kind() == ErrorKind::Unsupported), "both sides would come back as one-sided pages");
+    // A Source that refuses the write but reads it off, or has no duplex unit at all, scans one side.
+    stuck.values.insert(CAP_DUPLEXENABLED, Container::One(0));
+    assert!(configure(&mut stuck, feeder_scan()).is_ok());
+    assert!(configure(&mut sheet_feeder(), feeder_scan()).is_ok());
+}
+
+#[test]
+fn axes_whose_ranges_overlap_offer_the_resolutions_they_share() {
+    // Neither range reaches a usual resolution, and their ends differ, yet both axes take 310 to 340 dpi.
+    let mut caps = sheet_feeder();
+    caps.values.insert(ICAP_XRESOLUTION, Container::Range { min: fix32(301.0), max: fix32(350.0), step: fix32(1.0) });
+    caps.values.insert(ICAP_YRESOLUTION, Container::Range { min: fix32(310.0), max: fix32(340.0), step: fix32(1.0) });
+    let profiles = probe(&mut caps);
+    assert!(!profiles.is_empty(), "the scanner offers resolutions both axes take");
+    for profile in &profiles {
+        assert!(!profile.resolutions.is_empty());
+        assert!(profile.resolutions.iter().all(|dpi| (310..=340).contains(dpi)), "{:?}", profile.resolutions);
+    }
+    // Axes that report the same range offer what that range offers alone.
+    let same = Container::Range { min: fix32(100.0), max: fix32(600.0), step: fix32(100.0) };
+    assert_eq!(common_dpi(&same, &same), dpi_choices(&same));
 }
 
 #[test]
@@ -643,6 +722,35 @@ fn containers_are_read_from_their_own_header_and_a_runaway_count_is_refused() {
     let mut runaway = list.clone();
     runaway[2..6].copy_from_slice(&u32::MAX.to_le_bytes());
     assert_eq!(container_len(TWON_ENUMERATION, &runaway), None);
+}
+
+#[test]
+fn a_v5_page_keeps_the_colour_profile_that_follows_its_pixels() {
+    // A 1×1, 24-bit page with a BITMAPV5HEADER (124 bytes): one padded row of pixels, then a 16-byte profile.
+    let v5 = |cs_type: &[u8; 4], profile: u32, size: u32| {
+        let mut dib = vec![0u8; 124];
+        dib[0..4].copy_from_slice(&124u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&24u16.to_le_bytes());
+        // The colour-space type is stored as a little-endian number whose bytes read the tag backwards.
+        dib[56..60].copy_from_slice(&u32::from_be_bytes(*cs_type).to_le_bytes());
+        dib[112..116].copy_from_slice(&profile.to_le_bytes());
+        dib[116..120].copy_from_slice(&size.to_le_bytes());
+        dib.extend_from_slice(&[1, 2, 3, 0]);
+        dib.extend_from_slice(&[7; 16]);
+        dib
+    };
+    let embedded = v5(b"MBED", 128, 16);
+    assert_eq!(dib_len(&embedded, usize::MAX), Ok(144), "the profile after the pixels is part of the page");
+    let file = bmp(&embedded).expect("a BMP");
+    assert_eq!(&file[file.len() - 16..], &[7; 16], "the file keeps the profile its header names");
+    // Without an embedded profile, the page ends with its pixels, as before.
+    assert_eq!(dib_len(&v5(b"sRGB", 0, 0), usize::MAX), Ok(128));
+    // A profile past the data limit is refused as the limit, and one that overlaps the header is unreadable.
+    assert!(dib_len(&embedded, 140).is_err_and(|e| e.kind() == ErrorKind::Limit));
+    assert!(dib_len(&v5(b"MBED", 40, 16), usize::MAX).is_err());
 }
 
 #[test]

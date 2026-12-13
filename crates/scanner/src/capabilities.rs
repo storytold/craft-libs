@@ -135,9 +135,11 @@ pub(crate) struct DpiRange {
     stride: u64,
 }
 
-/// The most distinct long ranges per source an automatic scan's offer compares: a scanner advertises a few, and a
-/// hostile list of thousands would otherwise cost the square of its length.
-const MAX_RANGES: usize = 64;
+/// The most pairs of long ranges (one per source) an automatic scan's offer looks at, and the most of those whose
+/// spans meet that it intersects. A scanner advertises a few ranges; a hostile list of thousands would otherwise cost
+/// the square of its length. Past either, [`Capabilities::resolutions_complete`] says the offer may be missing values.
+const MAX_RANGE_PAIRS_SEEN: usize = 1 << 16;
+const MAX_RANGE_PAIRS_MET: usize = 4096;
 
 impl DpiRange {
     /// The resolutions `first, first + stride, …, last`; `None` unless `0 < first <= last` and `stride > 0`.
@@ -453,7 +455,7 @@ impl Capabilities {
 
     pub fn resolutions(&self, source: Source, colour: Colour) -> Vec<u32> {
         if let Some(part) = source.feeder_part() {
-            return if self.automatic(source) { self.common_resolutions(part, colour) } else { Vec::new() };
+            return if self.automatic(source) { self.common_resolutions(part, colour).0 } else { Vec::new() };
         }
         // Profiles that share one advertised setting share its list: copy each list once.
         let mut lists = HashSet::new();
@@ -471,7 +473,18 @@ impl Capabilities {
     /// The resolutions to offer for an automatic scan: those both the glass and `feeder` take, found from each
     /// source's full domain, not only from the samples each offers alone (a feeder's 500 dpi is inside a glass's
     /// 100–1200 in steps of 10, though not one of its samples).
-    fn common_resolutions(&self, feeder: Source, colour: Colour) -> Vec<u32> {
+    /// Whether [`Self::resolutions`] for this source and colour is the whole offer. Only an automatic source can fall
+    /// short: when the scanner advertises so many resolution ranges that comparing the glass's with the feeder's
+    /// passes this crate's limit, values both take may be missing from the list, which may then even be empty.
+    pub fn resolutions_complete(&self, source: Source, colour: Colour) -> bool {
+        match source.feeder_part() {
+            Some(part) if self.automatic(source) => self.common_resolutions(part, colour).1,
+            _ => true,
+        }
+    }
+
+    /// The common resolutions, and whether the comparison of long ranges stayed within its limits.
+    fn common_resolutions(&self, feeder: Source, colour: Colour) -> (Vec<u32>, bool) {
         let takes = |source: Source, dpi: u32| self.profiles.iter().any(|p| p.mode == source && p.colours.contains(&colour) && p.accepts_dpi(dpi));
         // A value either source offers, kept when the other source's domain also holds it.
         let mut values: Vec<u32> = self
@@ -480,27 +493,38 @@ impl Capabilities {
             .filter(|dpi| takes(feeder, *dpi))
             .chain(self.resolutions(feeder, colour).into_iter().filter(|dpi| takes(Source::Glass, *dpi)))
             .collect();
-        // Two long ranges may share values neither offers on its own: offer the samples of their overlap.
+        // Two long ranges may share values neither offers on its own: offer the samples of their overlap. Both lists
+        // are sorted by first value, so only pairs whose spans meet are intersected, within the limits.
         let (glass, other) = (self.long_ranges(Source::Glass, colour), self.long_ranges(feeder, colour));
-        for a in &glass {
-            for b in &other {
-                if let Some((first, last, stride)) = overlap(a.axis(), b.axis()) {
+        let (mut seen, mut met, mut complete) = (0, 0, true);
+        'pairs: for a in &glass {
+            for b in other.iter().take_while(|b| b.first <= a.last) {
+                seen += 1;
+                if b.last >= a.first {
+                    met += 1;
+                }
+                if seen > MAX_RANGE_PAIRS_SEEN || met > MAX_RANGE_PAIRS_MET {
+                    complete = false;
+                    break 'pairs;
+                }
+                if b.last >= a.first
+                    && let Some((first, last, stride)) = overlap(a.axis(), b.axis())
+                {
                     offered(first, last, stride, &mut values);
                 }
             }
         }
         values.sort_unstable();
         values.dedup();
-        values
+        (values, complete)
     }
 
-    /// The distinct long ranges a source advertises in a colour mode, at most [`MAX_RANGES`] of them.
+    /// The distinct long ranges a source advertises in a colour mode, sorted by their first value.
     fn long_ranges(&self, source: Source, colour: Colour) -> Vec<DpiRange> {
         let mut ranges: Vec<DpiRange> =
             self.profiles.iter().filter(|p| p.mode == source && p.colours.contains(&colour)).flat_map(|p| p.ranges.iter().copied()).collect();
         ranges.sort_unstable();
         ranges.dedup();
-        ranges.truncate(MAX_RANGES);
         ranges
     }
 

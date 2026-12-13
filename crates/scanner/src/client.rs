@@ -1,5 +1,6 @@
 use std::io::Read;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -330,8 +331,11 @@ impl Scanner {
             }
             Err(error) => return Err(error),
         };
+        // From here the scanner holds a job: every way out releases it once, a panic in the app's callbacks included.
+        let held = HeldJob { scanner: self, endpoint: &job.endpoint, released: std::sync::OnceLock::new() };
+        let release = || held.release();
         if cancelled() {
-            let message = if self.release(&job.endpoint) {
+            let message = if release() {
                 "Scan cancelled."
             } else {
                 "Scan cancelled. Could not confirm the job was released. Check the scanner before retrying."
@@ -340,8 +344,6 @@ impl Scanner {
         }
         progress(ScanEvent::Scanning);
         let mut output = Acquisition { deskew: Deskew::unavailable_for(feeder), source: settings.source, ..Acquisition::default() };
-        let released = std::sync::OnceLock::new();
-        let release = || *released.get_or_init(|| self.release(&job.endpoint));
         let faulty = std::sync::atomic::AtomicBool::new(false);
         let accepting_status = std::sync::atomic::AtomicBool::new(true);
         let (result, cleanup) = std::thread::scope(|scope| {
@@ -410,14 +412,15 @@ impl Scanner {
         // A finished job is deleted too: some scanners refuse new jobs until the last one is cleared, and a job that
         // is already gone answers 404, which counts as released. A release the scanner did not confirm keeps the
         // pages but says so, and the scanner rests as after a failed job.
-        let released = result.is_err() || release();
+        // The lease lasts through the release, so a failed job's rest starts once its cleanup is done.
+        let released = if result.is_ok() { release() } else { cleanup.unwrap_or_else(release) };
         lease.finished(result.is_ok() && released);
-        if !released {
+        if result.is_ok() && !released {
             let note = "Could not confirm the scanner released the finished job. Check the scanner before starting another job.";
             output.warning = Some(output.warning.map_or_else(|| note.to_owned(), |w| format!("{w} {note}")));
         }
         if let Err(message) = result {
-            let detail = if cleanup.unwrap_or_else(release) {
+            let detail = if released {
                 message
             } else {
                 let text = format!("{message} Could not confirm the job was released. Check the scanner before starting another job.");
@@ -455,13 +458,45 @@ impl Scanner {
             .send(ticket.as_bytes())
             .map_err(|e| format!("Could not confirm job creation: {e}. Check the scanner before retrying."))?;
         if res.status() != 201 {
-            return Err(self.explain(res.status().as_u16(), None, feeder));
+            let status = res.status().as_u16();
+            // A success other than 201 (202 Accepted, say) took the request without confirming a job: it may still
+            // start, so it is not a refusal, and nothing may follow it on another source.
+            if res.status().is_success() {
+                return Err(format!(
+                    "The scanner accepted the job without confirming it (HTTP {status}), so it may still start. Check the scanner before retrying."
+                )
+                .into());
+            }
+            return Err(self.explain(status, None, feeder));
         }
         let location =
             res.headers().get("Location").and_then(|v| v.to_str().ok()).ok_or("The scanner accepted the job without returning its location.")?;
         self.job_location(location)
     }
+}
 
+/// A job the scanner confirmed. It is released once: by the first path that asks, or, if none did, as it drops, so a
+/// panic in the app's progress callback or PDF check does not leave the job on the scanner.
+struct HeldJob<'a> {
+    scanner: &'a Scanner,
+    endpoint: &'a Url,
+    released: std::sync::OnceLock<bool>,
+}
+
+impl HeldJob<'_> {
+    /// Release the job, or give the result of the release already made.
+    fn release(&self) -> bool {
+        *self.released.get_or_init(|| self.scanner.release(self.endpoint))
+    }
+}
+
+impl Drop for HeldJob<'_> {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
+}
+
+impl Scanner {
     fn release(&self, job: &Url) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         for attempt in 0..2 {
@@ -543,17 +578,27 @@ impl Scanner {
                 .build();
             let response = if let Some(end) = retry_until {
                 let edge = edge(end);
-                std::thread::scope(|scope| {
+                let phase = HeaderPhase::default();
+                let (response, answered) = std::thread::scope(|scope| {
                     let (done, finished) = mpsc::channel::<()>();
+                    let phase = &phase;
                     scope.spawn(move || {
-                        if finished.recv_timeout(edge.saturating_duration_since(Instant::now())) == Err(RecvTimeoutError::Timeout) {
+                        if finished.recv_timeout(edge.saturating_duration_since(Instant::now())) == Err(RecvTimeoutError::Timeout) && phase.expired()
+                        {
                             self.agent.clone().shutdown();
                         }
                     });
                     let response = request.call();
+                    let answered = phase.answered();
                     drop(done);
-                    response
-                })
+                    (response, answered)
+                });
+                // The watchdog stopped this request at the edge, so even a reply that just arrived is not read: the
+                // final check decides.
+                if !answered {
+                    continue;
+                }
+                response
             } else {
                 request.call()
             };
@@ -697,6 +742,12 @@ impl Scanner {
                         format!("The scanner stopped the transfer (HTTP {status}).").into()
                     });
                 }
+                // Inside a retry window the explanation gets only the window's time; when that is spent, the final
+                // check decides, as for any other answer at the window's edge.
+                status if retry_until.is_some() => match read_status_in(retry_until) {
+                    Some(state) => return Err(explained(status, Some(state))),
+                    None => continue,
+                },
                 status => return Err(self.explain(status, Some(job), feeder)),
             }
         }
@@ -735,22 +786,27 @@ impl Scanner {
     }
 
     fn explain(&self, status: u16, job: Option<&JobLocation>, feeder: bool) -> ScanError {
-        if let Ok(xml) = self.xml("ScannerStatus") {
-            let state = read_status(&xml, job, feeder);
-            if let Some(reason) = state.problem {
-                return reason;
-            }
-            if state.empty {
-                return ScanError::new(ErrorKind::FeederEmpty, "The document feeder is empty.");
-            }
+        explained(status, self.xml("ScannerStatus").ok().map(|xml| read_status(&xml, job, feeder)))
+    }
+}
+
+/// Why the scanner answered `status`: a problem or an empty feeder its status reports (`state`, when it was read),
+/// else what the status code says.
+fn explained(status: u16, state: Option<State>) -> ScanError {
+    if let Some(state) = state {
+        if let Some(reason) = state.problem {
+            return reason;
         }
-        match status {
-            409 | 503 => ScanError::new(
-                ErrorKind::Busy,
-                format!("The scanner is busy with another job or needs attention (HTTP {status}). Let it finish before scanning again."),
-            ),
-            _ => format!("The scanner rejected the request (HTTP {status}).").into(),
+        if state.empty {
+            return ScanError::new(ErrorKind::FeederEmpty, "The document feeder is empty.");
         }
+    }
+    match status {
+        409 | 503 => ScanError::new(
+            ErrorKind::Busy,
+            format!("The scanner is busy with another job or needs attention (HTTP {status}). Let it finish before scanning again."),
+        ),
+        _ => format!("The scanner rejected the request (HTTP {status}).").into(),
     }
 }
 
@@ -877,11 +933,45 @@ fn read_status(xml: &str, job: Option<&JobLocation>, feeder: bool) -> State {
     state
 }
 
+/// Who ends a document request's header phase at the retry window's edge: its answer, or the watchdog that stops it
+/// there. Exactly one wins, so an answer that came in time keeps its connection for the body's own budget, and a
+/// request the watchdog stopped is not read.
+#[derive(Default)]
+struct HeaderPhase(AtomicU8);
+
+impl HeaderPhase {
+    const WAITING: u8 = 0;
+    const ANSWERED: u8 = 1;
+    const EXPIRED: u8 = 2;
+
+    /// The request returned: whether it did so before the watchdog stopped it, so its answer may be read.
+    fn answered(&self) -> bool {
+        self.0.compare_exchange(Self::WAITING, Self::ANSWERED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    /// The edge passed: whether the request was still waiting, so the watchdog may shut its connection.
+    fn expired(&self) -> bool {
+        self.0.compare_exchange(Self::WAITING, Self::EXPIRED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+}
+
 #[cfg(test)]
 mod transfer_tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn an_answer_in_time_is_never_cut_off_by_the_edge_watchdog() {
+        // The answer came first: the watchdog, waking at the edge afterwards, leaves its connection for the body.
+        let phase = HeaderPhase::default();
+        assert!(phase.answered());
+        assert!(!phase.expired(), "the watchdog would shut down a response whose body is still to be read");
+        // The watchdog came first: an answer returning afterwards is not read, as its connection was shut.
+        let phase = HeaderPhase::default();
+        assert!(phase.expired());
+        assert!(!phase.answered(), "a reply on a connection the watchdog shut would be read");
+    }
 
     fn accept_request(listener: &TcpListener, path: &str) -> std::net::TcpStream {
         listener.set_nonblocking(true).unwrap();
@@ -1023,6 +1113,38 @@ mod transfer_tests {
             listener.set_nonblocking(true).unwrap();
             assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         }
+    }
+
+    #[test]
+    fn an_unexpected_answer_inside_the_retry_window_is_explained_within_its_time() {
+        let requests = std::sync::atomic::AtomicUsize::new(0);
+        let processing = "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
+        // The feeder asks to be retried, which opens the window; the retry fails at once with a 500, and the status
+        // read that would explain it answers only after three seconds, well past the window.
+        let (scanner, server) = crate::tests::answering(
+            move |line| {
+                let n = requests.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                let status =
+                    || format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{processing}", processing.len()).into_bytes();
+                match (n, line.contains("NextDocument")) {
+                    (0, true) => b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                    (2, true) => b"HTTP/1.1 500 Oops\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                    (3, false) => {
+                        std::thread::sleep(Duration::from_secs(3));
+                        status()
+                    }
+                    _ => status(),
+                }
+            },
+            Duration::from_secs(4),
+        );
+        let job = scanner.job_location("one").unwrap();
+        let mut output = Acquisition::default();
+        let limits = TransferLimits { retry: Duration::from_millis(900), ..Default::default() };
+        let error = scanner.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, limits).unwrap_err();
+        // The window's own deadline decides, not an explanation that came too late.
+        assert!(error.message().contains("in time"), "{error}");
+        server.join().unwrap();
     }
 
     #[test]

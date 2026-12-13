@@ -384,10 +384,14 @@ struct Memory {
     unlock: MemHandle,
 }
 
+/// How much of a reply's start a length check is shown: enough for the longest DIB header (BITMAPV5HEADER, 124 bytes).
+const HEAD_VIEW: usize = 128;
+
 impl Memory {
-    /// Copy a reply out of a Source's block: `prefix` bytes first, to learn the reply's length from them, then the
-    /// whole reply. Both reads stay inside the block's own size, so a reply shorter than its header claims, or a block
-    /// whose size Windows cannot give, is refused. The block is freed either way.
+    /// Copy a reply out of a Source's block: its start first (at least `prefix` bytes, and as much of the first
+    /// [`HEAD_VIEW`] as the block holds), to learn the reply's length from it, then the whole reply. Both reads stay
+    /// inside the block's own size, so a reply shorter than its header claims, or a block whose size Windows cannot
+    /// give, is refused. The block is freed either way.
     #[allow(unsafe_code)]
     fn read(&self, handle: *mut c_void, prefix: usize, length: impl FnOnce(&[u8]) -> Option<usize>) -> Option<Vec<u8>> {
         if handle.is_null() {
@@ -400,8 +404,9 @@ impl Memory {
         let base = unsafe { (self.lock)(handle) }.cast::<u8>().cast_const();
         let bytes = (!base.is_null() && prefix <= extent)
             .then(|| {
-                // SAFETY: the block is locked and at least `prefix` bytes long, as checked above.
-                let head = unsafe { std::slice::from_raw_parts(base, prefix) };
+                // SAFETY: the block is locked and at least `prefix` bytes long, as checked above; the view is no
+                // longer than the block.
+                let head = unsafe { std::slice::from_raw_parts(base, extent.min(prefix.max(HEAD_VIEW))) };
                 let len = length(head)?;
                 // SAFETY: the block is locked and at least `len` bytes long, as checked here.
                 (len <= extent).then(|| unsafe { std::slice::from_raw_parts(base, len) }.to_vec())
@@ -455,6 +460,47 @@ impl Drop for Block {
     }
 }
 
+/// What an enabled Source still holds above state 5: a transfer not yet ended (state 7) and pages waiting (state 6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Pending {
+    transferring: bool,
+    waiting: bool,
+}
+
+/// Bring a Source back to state 5, sending each DAT_PENDINGXFERS message only from its own state (TWAIN 2.4
+/// chapter 3): MSG_ENDXFER ends a transfer still open in state 7, then MSG_RESET, a state-6 operation, discards the
+/// pages still waiting. `send` sends one message and returns the Source's count of pages waiting. A refusal stops
+/// the walk where the Source stands, so a later call starts again from there.
+fn settle(at: &mut Pending, mut send: impl FnMut(u16) -> Result<i16, ScanError>) -> Result<(), ScanError> {
+    if at.transferring {
+        let count = send(MSG_ENDXFER)?;
+        *at = Pending { transferring: false, waiting: count != 0 };
+    }
+    if at.waiting {
+        send(MSG_RESET)?;
+        at.waiting = false;
+    }
+    Ok(())
+}
+
+/// What one pass of the wait heard: the Source's notice from that pass, and whether the application asked to quit.
+/// A page ready (state 6) is recorded in `at` whatever else happened, so a wait the quit request ends still leaves
+/// the pages to be reset before the Source is disabled. The quit request (posted again for the application's own
+/// loop) ends the wait as a cancel, before any page is transferred.
+fn heard(pumped: Pumped, notice: u16, at: &mut Pending) -> Option<Notice> {
+    if notice == MSG_XFERREADY {
+        at.waiting = true;
+    }
+    if matches!(pumped, Pumped::Quit(_)) {
+        return Some(Notice::Cancelled);
+    }
+    match notice {
+        MSG_XFERREADY => Some(Notice::Ready),
+        MSG_CLOSEDSREQ | MSG_CLOSEDSOK => Some(Notice::Close),
+        _ => None,
+    }
+}
+
 /// One TWAIN session, from loading the DSM (state 2) to an enabled Source (state 5 and above). Dropping it walks the
 /// states back down as chapter 3 describes. It holds a window, so it cannot leave the thread that opened it, which
 /// is also the thread the specification asks every TWAIN call to come from.
@@ -464,7 +510,7 @@ pub(super) struct Session {
     memory: Option<Memory>,
     source: Option<Identity>,
     enabled: bool,
-    pending: bool,
+    pending: Pending,
     dsm_open: bool,
     window: Window,
     _library: Library,
@@ -485,7 +531,8 @@ impl Session {
             product_family: str32("craft-scanner"),
             product_name: str32("craft-scanner"),
         };
-        let mut session = Self { entry, app, memory: None, source: None, enabled: false, pending: false, dsm_open: false, window, _library: library };
+        let mut session =
+            Self { entry, app, memory: None, source: None, enabled: false, pending: Pending::default(), dsm_open: false, window, _library: library };
         let mut parent = session.window.0.0;
         let rc = session.entry(false, DG_CONTROL, DAT_PARENT, MSG_OPENDSM, (&raw mut parent).cast());
         if rc != TWRC_SUCCESS {
@@ -661,17 +708,8 @@ impl Session {
                 }
                 taken
             });
-            if matches!(pumped, Pumped::Quit(_)) {
-                // The application is closing: stop waiting. The quit request is posted again for its own loop.
-                return Notice::Cancelled;
-            }
-            match NOTICE.swap(0, Ordering::AcqRel) {
-                MSG_XFERREADY => {
-                    self.pending = true;
-                    return Notice::Ready;
-                }
-                MSG_CLOSEDSREQ | MSG_CLOSEDSOK => return Notice::Close,
-                _ => {}
+            if let Some(notice) = heard(pumped, NOTICE.swap(0, Ordering::AcqRel), &mut self.pending) {
+                return notice;
             }
             if cancelled() {
                 return Notice::Cancelled;
@@ -693,6 +731,10 @@ impl Session {
             if self.entry(true, DG_IMAGE, DAT_IMAGEINFO, MSG_GET, (&raw mut info).cast()) == TWRC_SUCCESS { info.x_resolution.get() } else { 0.0 };
         let mut handle: *mut c_void = null_mut();
         let rc = self.entry(true, DG_IMAGE, DAT_IMAGENATIVEXFER, MSG_GET, (&raw mut handle).cast());
+        // Both answers leave the Source in state 7 until MSG_ENDXFER, whatever becomes of the page.
+        if matches!(rc, TWRC_XFERDONE | TWRC_CANCEL) {
+            self.pending.transferring = true;
+        }
         let memory = self.memory.ok_or("The TWAIN manager is not open.")?;
         match rc {
             TWRC_XFERDONE => {
@@ -715,31 +757,32 @@ impl Session {
 
     /// Conclude a transfer; the pages still waiting (-1 when the Source does not know).
     pub(super) fn end_transfer(&mut self) -> Result<i16, ScanError> {
-        let mut pending = PendingXfers { count: 0, eoj: 0 };
-        let rc = self.entry(true, DG_CONTROL, DAT_PENDINGXFERS, MSG_ENDXFER, (&raw mut pending).cast());
-        if rc != TWRC_SUCCESS {
-            return Err(self.failure(rc, true));
-        }
-        let count = pending.count as i16;
-        self.pending = count != 0;
+        let count = self.pending_xfers(MSG_ENDXFER)?;
+        self.pending = Pending { transferring: false, waiting: count != 0 };
         Ok(count)
     }
 
-    /// Discard every waiting page (back to state 5).
-    pub(super) fn discard(&mut self) -> Result<(), ScanError> {
+    /// Send one DAT_PENDINGXFERS message; the Source's count of pages still waiting.
+    fn pending_xfers(&mut self, msg: u16) -> Result<i16, ScanError> {
         let mut pending = PendingXfers { count: 0, eoj: 0 };
-        let rc = self.entry(true, DG_CONTROL, DAT_PENDINGXFERS, MSG_RESET, (&raw mut pending).cast());
-        // Only a Source that took the reset has no transfers left; otherwise they stay pending, to be tried again.
+        let rc = self.entry(true, DG_CONTROL, DAT_PENDINGXFERS, msg, (&raw mut pending).cast());
         if rc != TWRC_SUCCESS {
             return Err(self.failure(rc, true));
         }
-        self.pending = false;
-        Ok(())
+        Ok(pending.count as i16)
+    }
+
+    /// Discard every waiting page (back to state 5), first ending a transfer still open.
+    pub(super) fn discard(&mut self) -> Result<(), ScanError> {
+        let mut at = Pending { waiting: true, ..self.pending };
+        let result = settle(&mut at, |msg| self.pending_xfers(msg));
+        self.pending = at;
+        result
     }
 
     /// Disable the Source (back to state 4). A Source that refuses stays enabled, so closing the session tries again.
     pub(super) fn disable(&mut self) -> Result<(), ScanError> {
-        if self.pending {
+        if self.pending != Pending::default() {
             self.discard()?;
         }
         if self.enabled {
@@ -754,9 +797,34 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Walk the session down to state 2 now: disable the Source, close it, close the manager. The first step that
+    /// fails is the answer and leaves the rest open; `Drop` then tries again whatever is left, best effort.
+    pub(super) fn close(&mut self) -> Result<(), ScanError> {
+        self.disable()?;
+        if let Some(mut source) = self.source {
+            let rc = self.entry(false, DG_CONTROL, DAT_IDENTITY, MSG_CLOSEDS, (&raw mut source).cast());
+            if rc != TWRC_SUCCESS {
+                return Err(self.failure(rc, false));
+            }
+            self.source = None;
+        }
+        if self.dsm_open {
+            let mut parent = self.window.0.0;
+            let rc = self.entry(false, DG_CONTROL, DAT_PARENT, MSG_CLOSEDSM, (&raw mut parent).cast());
+            if rc != TWRC_SUCCESS {
+                return Err(self.failure(rc, false));
+            }
+            self.dsm_open = false;
+        }
+        Ok(())
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
-        // A Source that refused to disable during the scan gets one more try before it closes.
+        // What `close` did not finish (or an unwind skipped) gets one more try: a Source that refused to disable
+        // during the scan is asked again before it closes.
         let _ = self.disable();
         if let Some(mut source) = self.source {
             let _ = self.entry(false, DG_CONTROL, DAT_IDENTITY, MSG_CLOSEDS, (&raw mut source).cast());
@@ -870,6 +938,51 @@ mod tests {
     }
 
     #[test]
+    fn a_page_ready_in_the_pass_that_quits_is_reset_not_transferred() {
+        // The Source says a page is ready in the same pass as the application's quit request.
+        let mut at = Pending::default();
+        assert_eq!(heard(Pumped::Quit(0), MSG_XFERREADY, &mut at), Some(Notice::Cancelled), "no page is transferred");
+        assert!(at.waiting, "the Source is in state 6, so its pages must be reset before it is disabled");
+        let mut sent = Vec::new();
+        assert!(
+            settle(&mut at, |msg| {
+                sent.push(msg);
+                Ok(0)
+            })
+            .is_ok()
+        );
+        assert_eq!(sent, [MSG_RESET]);
+        // Without a quit, the page is ready to transfer; a pass with no notice keeps waiting.
+        let mut at = Pending::default();
+        assert_eq!(heard(Pumped::Empty, MSG_XFERREADY, &mut at), Some(Notice::Ready));
+        assert!(at.waiting);
+        assert_eq!(heard(Pumped::More, 0, &mut Pending::default()), None);
+    }
+
+    #[test]
+    fn teardown_ends_an_open_transfer_before_it_resets_the_waiting_pages() {
+        let mut sent = Vec::new();
+        // A page came back (state 7) and its MSG_ENDXFER was refused: no reset goes to a Source still in state 7.
+        let mut at = Pending { transferring: true, waiting: true };
+        let refused = settle(&mut at, |msg| {
+            sent.push(msg);
+            Err("refused".into())
+        });
+        assert!(refused.is_err());
+        assert_eq!(sent, [MSG_ENDXFER]);
+        assert!(at.transferring, "the transfer is still open, to be ended by the next try");
+        // The next try ends it first, then discards the pages the Source says are still waiting.
+        sent.clear();
+        let settled = settle(&mut at, |msg| {
+            sent.push(msg);
+            Ok(if msg == MSG_ENDXFER { 2 } else { 0 })
+        });
+        assert!(settled.is_ok());
+        assert_eq!(sent, [MSG_ENDXFER, MSG_RESET]);
+        assert_eq!(at, Pending::default());
+    }
+
+    #[test]
     fn a_capability_query_leaves_the_container_type_to_the_source() {
         let query = Capability::query(0x0101);
         let (cap, con_type, container) = (query.cap, query.con_type, query.container);
@@ -888,5 +1001,12 @@ mod tests {
         assert_eq!(memory.read(reply(&memory, &bytes), 40, |_| Some(200)), None);
         // A block too small for the fixed part of the reply.
         assert_eq!(memory.read(reply(&memory, &bytes[..20]), 40, |_| Some(20)), None);
+        // The length check sees enough of a long reply for a V5 page header (124 bytes), not only the prefix.
+        let mut seen = 0;
+        let _ = memory.read(reply(&memory, &[0; 300]), 40, |head| {
+            seen = head.len();
+            None
+        });
+        assert!(seen >= 124, "the length check saw {seen} bytes");
     }
 }

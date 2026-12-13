@@ -132,6 +132,18 @@ fn truncated_txt_does_not_replace_an_advertised_scan_path() {
 }
 
 #[test]
+fn a_txt_key_without_a_value_is_present_and_hides_a_later_occurrence() {
+    // `rs` with no value comes first, so the later `RS=custom` is ignored and the usual path is used.
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Office", "office.local", 80, &["rs", "RS=custom"]);
+    assert_eq!(c.devices()[0].addresses, ["http://office.local/eSCL"]);
+    // A lone value still names the path.
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Office", "office.local", 80, &["rs=custom"]);
+    assert_eq!(c.devices()[0].addresses, ["http://office.local/custom"]);
+}
+
+#[test]
 fn registered_scanners_merge_only_with_device_identity() {
     let mut c = Catalog::default();
     add_service(&mut c, SERVICES[0], "Office MFP series", "office.local", 80, &["UUID=12345678-aaaa-bbbb-cccc-111111111111"]);
@@ -470,6 +482,25 @@ fn a_flush_expires_only_old_siblings_on_the_same_link_and_family() {
     assert!(!ips(&c, 1).contains(&IpAddr::from([192, 168, 1, 1])));
     assert!(ips(&c, 1).contains(&IpAddr::from([192, 168, 1, 2])));
     assert_eq!(ips(&c, 2).len(), 3);
+}
+
+#[test]
+fn a_goodbye_for_an_unknown_host_does_not_take_the_last_host_slot() {
+    let mut c = Catalog::default();
+    let now = Instant::now();
+    let host = |n: u32| Record { name: format!("host{n}.local"), data: Data::Address(IpAddr::from([10, 0, 0, 1])), ttl: 120, cache_flush: false };
+    for n in 0..511 {
+        c.update(1, host(n), now);
+    }
+    // A goodbye (TTL 0) for a host never seen, then a live address for another host in the same answer.
+    c.update(1, Record { ttl: 0, ..host(9000) }, now);
+    c.update(1, host(9001), now);
+    assert!(!c.hosts.contains_key(&(1, "host9000.local".to_owned())), "an unknown goodbye was stored");
+    assert!(c.hosts.contains_key(&(1, "host9001.local".to_owned())), "a live address was dropped for a goodbye");
+    // A goodbye for a known address still withdraws it after the grace period.
+    c.update(1, Record { ttl: 0, ..host(0) }, now);
+    c.expire(now + Duration::from_secs(2));
+    assert!(c.hosts.get(&(1, "host0.local".to_owned())).is_none_or(|ips| ips.is_empty()));
 }
 
 #[test]

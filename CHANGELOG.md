@@ -668,6 +668,15 @@ Breaking (migrate as shown):
   source and straightening it reports once a page is ready; one that will not say its source is refused before
   any page.
 - An eSCL job whose release after a complete transfer is not confirmed says so in `warning`.
+- `Capabilities::resolutions_complete` says whether `resolutions` is the whole offer. An automatic source compares
+  every resolution range of the glass with the feeder's, within a bounded amount of work. Past that bound the list
+  may be missing values, and this returns `false` instead of the list silently coming back short.
+- A TWAIN feeder scan is refused as `Unsupported` when the driver keeps two-sided scanning on for a one-sided scan
+  or keeps automatic feeding off. A Source or TWAIN manager that does not close keeps the pages, with a warning,
+  and the device rests as after a failed job. `TwainJob::acquire`'s two-minute limit covers waiting for the first
+  page, not a page transfer in progress, which TWAIN gives no way to interrupt.
+- `WindowsScanner::prepare` is refused as `Busy` while a job holds the same device. A Windows job whose stop
+  Windows does not confirm keeps the device until Windows reports the job done.
 
 ## v0.1.0 — 2026-10-12
 

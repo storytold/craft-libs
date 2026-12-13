@@ -326,6 +326,8 @@ impl SaneScanner {
                                 // remembered the setting where the option could not be sent.
                                 (false, _) if straightening == Some(true) => Deskew::StillOn,
                                 (false, _) => Deskew::NotAsked,
+                                // Sent, but the driver reads its straightening back off: it did not take it.
+                                (true, Some(_)) if straightening == Some(false) => Deskew::Unavailable,
                                 (true, Some(_)) => Deskew::Accepted,
                                 (true, None) => Deskew::Unavailable,
                             },
@@ -632,7 +634,24 @@ mod geometry_tests {
         for settings in [glass, as_fed] {
             assert_eq!(prepare("yes", settings).deskew, Deskew::StillOn, "{:?}", settings.source);
             assert_eq!(prepare("no", settings).deskew, Deskew::NotAsked, "{:?}", settings.source);
+            // A flag printed after the value, as for an advanced option, does not hide it.
+            assert_eq!(prepare("yes] [advanced", settings).deskew, Deskew::StillOn, "{:?}", settings.source);
         }
+    }
+
+    #[test]
+    fn a_driver_that_takes_the_deskew_flag_but_reads_it_back_off_is_not_straightening() {
+        // The driver accepts `--auto-deskew=yes`, and its read-back then says `kept`.
+        let prepare = |kept: &'static str| {
+            let scanner = desk_with("--auto-deskew[=(yes|no)] [no]");
+            let validate = move |args: &[String], _: &dyn Fn() -> bool| {
+                Ok(if args.iter().any(|a| a == "--all-options") { format!("--auto-deskew[=(yes|no)] [{kept}]\n") } else { String::new() })
+            };
+            let feeder = Settings::new(Source::Feeder, 300, Colour::Gray, crate::Paper::Full);
+            scanner.prepare_with(feeder, || false, Instant::now, validate).expect("a job")
+        };
+        assert_eq!(prepare("no").deskew, Deskew::Unavailable, "the pages would be reported as straightened");
+        assert_eq!(prepare("yes").deskew, Deskew::Accepted);
     }
 
     #[test]

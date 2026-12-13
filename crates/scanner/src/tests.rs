@@ -444,6 +444,137 @@ fn a_long_range_accepts_every_advertised_value_not_only_the_offered_samples() {
     assert!(!caps.supports(at(505)) && !caps.supports(at(1210)), "off-step and out-of-range values stay refused");
 }
 
+/// A scanner that answers each request by its request line (`POST /eSCL/ScanJobs HTTP/1.1`) for `serving`, in any
+/// order and as often as asked.
+pub(crate) fn answering(respond: impl Fn(&str) -> Vec<u8> + Send + 'static, serving: Duration) -> (Scanner, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + serving;
+        while Instant::now() < deadline {
+            let Ok((stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut request = BufReader::new(stream);
+            let mut line = String::new();
+            request.read_line(&mut line).unwrap();
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                if request.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
+                    break;
+                }
+                if let Some((key, value)) = header.split_once(':')
+                    && key.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = request.read_exact(&mut body);
+            let _ = request.into_inner().write_all(&respond(&line));
+        }
+    });
+    (scanner, server)
+}
+
+#[test]
+fn a_feeder_job_the_scanner_accepted_without_confirming_is_not_followed_by_a_glass_job() {
+    let posts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = posts.clone();
+    let statuses = std::sync::atomic::AtomicUsize::new(0);
+    // Paper is loaded when asked; the feeder job is only accepted (202); the tray then reads empty.
+    let (scanner, server) = answering(
+        move |line| {
+            let reply = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
+            if line.starts_with("POST") {
+                counted.fetch_add(1, Ordering::AcqRel);
+                b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            } else if line.contains("ScannerStatus") {
+                let tray = if statuses.fetch_add(1, Ordering::AcqRel) == 0 { "ScannerAdfLoaded" } else { "ScannerAdfEmpty" };
+                reply(&format!("<ScannerStatus><AdfState>{tray}</AdfState></ScannerStatus>"))
+            } else {
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            }
+        },
+        Duration::from_secs(2),
+    );
+    let auto = Settings { source: Source::AutoDuplex, ..duplex() };
+    let error = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, || false, |_| {}).expect_err("no confirmed job");
+    assert_ne!(error.kind(), ErrorKind::FeederEmpty, "an accepted job is not a refusal: {error}");
+    server.join().unwrap();
+    assert_eq!(posts.load(Ordering::Acquire), 1, "a second job was sent while the first may still start");
+}
+
+#[test]
+fn a_failed_job_keeps_the_device_until_its_release_is_done() {
+    let key = format!("escl-test-{}", line!());
+    let during_release = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let seen = during_release.clone();
+    let device = key.clone();
+    // The job is created, its first page fails, and the release (DELETE) records what another job would hear.
+    let (scanner, server) = answering(
+        move |line| {
+            let empty = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes();
+            if line.starts_with("POST") {
+                b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            } else if line.starts_with("DELETE") {
+                let next = guard::lease(&device);
+                seen.lock().unwrap().get_or_insert(next.as_ref().err().map(ScanError::kind));
+                if let Ok(lease) = next {
+                    lease.finished(true);
+                }
+                empty("204 No Content")
+            } else if line.contains("ScannerStatus") {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n<ScannerStatus/>".to_vec()
+            } else {
+                empty("500 Internal Server Error")
+            }
+        },
+        Duration::from_secs(2),
+    );
+    let scanner = scanner.with_device_id(&key);
+    let failed = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {});
+    assert!(failed.is_err(), "the page failed");
+    server.join().unwrap();
+    let heard = during_release.lock().unwrap().expect("the job was released");
+    assert_eq!(heard, Some(ErrorKind::Busy), "the device's rest began before its failed job was cleaned up");
+    assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Resting), "a failed job still rests the device");
+}
+
+#[test]
+fn a_panicking_app_callback_still_releases_the_job_on_the_scanner() {
+    fn refuse(_: Vec<u8>) -> Result<(Vec<u8>, usize), ScanError> {
+        panic!("the app's PDF check failed")
+    }
+    let caps = Capabilities::parse(&caps()).unwrap();
+    // The progress callback panics as the job starts.
+    let (scanner, server) = serve(vec![create(), Reply("DELETE", JOB, 204, "", vec![])]);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        scanner.acquire_with_progress(
+            &caps,
+            duplex(),
+            || false,
+            |event| {
+                if event == ScanEvent::Scanning {
+                    panic!("the app's progress callback failed");
+                }
+            },
+        )
+    }));
+    assert!(unwound.is_err(), "the callback's panic reaches the caller");
+    assert!(server.join().is_ok(), "the job was not released");
+    // The PDF inspector panics on the first document.
+    let (scanner, server) = serve(vec![create(), Reply("GET", NEXT, 200, "", b"%PDF-A".to_vec()), Reply("DELETE", JOB, 204, "", vec![])]);
+    let scanner = scanner.with_pdf_inspector(refuse);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scanner.acquire(&caps, duplex(), || false, |_| {})));
+    assert!(unwound.is_err(), "the inspector's panic reaches the caller");
+    assert!(server.join().is_ok(), "the job was not released");
+}
+
 #[test]
 fn an_automatic_scan_offers_every_resolution_both_sources_take_not_only_their_shared_samples() {
     let range = |min: u32, max: u32, step: u32| {
@@ -472,6 +603,36 @@ fn an_automatic_scan_offers_every_resolution_both_sources_take_not_only_their_sh
     for dpi in offered {
         assert!(caps.supports(Settings { source: Source::AutoDuplex, dpi, ..duplex() }), "{dpi}");
     }
+}
+
+#[test]
+fn many_resolution_ranges_still_find_the_one_both_sources_share_or_say_the_offer_is_cut() {
+    let range = |min: u32, max: u32, step: u32| {
+        let axes = ["X", "Y"]
+            .map(|axis| format!("<s:{axis}ResolutionRange><s:Min>{min}</s:Min><s:Max>{max}</s:Max><s:Step>{step}</s:Step></s:{axis}ResolutionRange>"))
+            .join("");
+        format!("<s:ResolutionRange>{axes}</s:ResolutionRange>")
+    };
+    let discrete =
+        |dpi: u32| format!("<s:DiscreteResolution><s:XResolution>{dpi}</s:XResolution><s:YResolution>{dpi}</s:YResolution></s:DiscreteResolution>");
+    let read = |glass: String, feeder: String| {
+        let xml = caps().replace("RGB24", "Grayscale8").replacen(&discrete(100), &glass, 1).replacen(&discrete(300), &feeder, 1);
+        Capabilities::parse(&xml).unwrap()
+    };
+    // 64 glass ranges far below, then the only one that meets the feeder's. Neither source's own samples land in
+    // the overlap (the glass takes every 3rd value from 10000, the feeder every 2nd from 10001), but both take 10003.
+    let far: String = (0..64).map(|i| range(100 + i, 1200 + i, 10)).collect();
+    let caps = read(far + &range(10000, 10102, 3), range(10001, 10101, 2));
+    let offered = caps.resolutions(Source::AutoDuplex, Colour::Gray);
+    assert!(offered.contains(&10003), "{offered:?}");
+    assert!(caps.resolutions_complete(Source::AutoDuplex, Colour::Gray));
+    // 70 ranges a side that all meet make 4900 pairs, past the limit: the offer then says it may be missing values.
+    let glass: String = (0..70).map(|i| range(100 + i, 5000, 10)).collect();
+    let feeder: String = (0..70).map(|i| range(101 + i, 5000, 5)).collect();
+    let crowded = read(glass, feeder);
+    assert!(!crowded.resolutions_complete(Source::AutoDuplex, Colour::Gray), "a cut offer was reported as whole");
+    // A source without ranges to compare is always whole.
+    assert!(crowded.resolutions_complete(Source::Glass, Colour::Gray));
 }
 
 #[test]
@@ -742,13 +903,13 @@ fn an_accepted_but_unfinished_release_is_not_confirmed() {
 }
 
 #[test]
-fn a_cancel_while_the_job_is_created_is_a_cancellation() {
+fn a_cancel_once_the_job_is_confirmed_releases_it() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
-    let posted = std::sync::Arc::new(AtomicBool::new(false));
-    let seen = posted.clone();
+    let cancel = AtomicBool::new(false);
     listener.set_nonblocking(true).unwrap();
-    // The scanner takes the job; the user cancels as it does. A release that follows is answered too.
+    // The scanner takes the job (201 with its location); the user cancels once the client has confirmed it. The
+    // server returns whether the job was released.
     let server = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
@@ -776,17 +937,33 @@ fn a_cancel_while_the_job_is_created_is_a_cancellation() {
             let _ = request.read_exact(&mut body);
             let mut stream = request.into_inner();
             if line.starts_with("POST") {
-                seen.store(true, Ordering::Release);
                 let _ = stream.write_all(b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-            } else {
+            } else if line.starts_with("DELETE /eSCL/ScanJobs/one ") {
                 let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                break;
+                return true;
+            } else if line.contains("ScannerStatus") {
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n<ScannerStatus/>");
+            } else {
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             }
         }
+        false
     });
-    let error = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || posted.load(Ordering::Acquire), |_| {}).unwrap_err();
+    // The client reports scanning only once it holds a confirmed job.
+    let error = scanner
+        .acquire_with_progress(
+            &Capabilities::parse(&caps()).unwrap(),
+            duplex(),
+            || cancel.load(Ordering::Acquire),
+            |event| {
+                if matches!(event, ScanEvent::Scanning) {
+                    cancel.store(true, Ordering::Release);
+                }
+            },
+        )
+        .expect_err("the scan was cancelled");
     assert_eq!(error.kind(), ErrorKind::Cancelled, "{error}");
-    server.join().unwrap();
+    assert!(server.join().unwrap(), "the confirmed job was not released (no DELETE /eSCL/ScanJobs/one)");
 }
 
 #[test]

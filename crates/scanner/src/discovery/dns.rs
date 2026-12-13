@@ -104,15 +104,17 @@ fn name(bytes: &[u8], start: usize) -> Option<(String, usize)> {
 }
 
 /// DNS-SD TXT data as keys and values. Empty data reads as one empty string, so as no keys (RFC 6763 §6.1); a field
-/// whose declared length runs past the record makes it `None`.
+/// whose declared length runs past the record makes it `None`. A key without `=` is present with no value, and only
+/// a key's first occurrence counts, in any letter case; a field with no key is ignored (RFC 6763 §6.4).
 fn properties(mut data: &[u8]) -> Option<BTreeMap<String, String>> {
     let mut result = BTreeMap::new();
     while let Some((&len, rest)) = data.split_first() {
         let (field, left) = rest.split_at_checked(usize::from(len))?;
-        if let Ok(value) = std::str::from_utf8(field)
-            && let Some((key, v)) = value.split_once('=')
-        {
-            result.entry(key.to_ascii_lowercase()).or_insert_with(|| v.to_owned());
+        if let Ok(value) = std::str::from_utf8(field) {
+            let (key, v) = value.split_once('=').unwrap_or((value, ""));
+            if !key.is_empty() {
+                result.entry(key.to_ascii_lowercase()).or_insert_with(|| v.to_owned());
+            }
         }
         data = left;
     }

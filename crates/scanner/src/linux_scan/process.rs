@@ -34,23 +34,35 @@ pub(super) fn chunk(pipe: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<u
 
 /// A running driver in its own process group. If the work around it ends with it still running, as when a
 /// caller's callback panics, its process group is killed and it is reaped here, so it never runs unsupervised and
-/// the device lease never outlives it. A driver that exited and was reaped is left alone.
+/// the device lease never outlives it. The leader's exit is not the group's: until its output pipes are read to
+/// their end, a helper it started may still hold them and run, so the group is killed then too. A driver whose
+/// pipes ended and that was reaped is left alone.
 pub(super) struct Driver {
     pub(super) child: Child,
     pub(super) group: Pid,
+    drained: bool,
 }
 
 impl Driver {
     pub(super) fn new(child: Child) -> Self {
         let group = Pid::from_child(&child);
-        Self { child, group }
+        Self { child, group, drained: false }
+    }
+
+    /// Every output pipe was read to its end: no process of the group still holds one.
+    pub(super) fn drained(&mut self) {
+        self.drained = true;
     }
 }
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
+        let running = matches!(self.child.try_wait(), Ok(None));
+        // While a pipe is still open, a helper of the group may hold it, which also keeps the group's id taken.
+        if running || !self.drained {
             let _ = kill_process_group(self.group, Signal::KILL);
+        }
+        if running {
             let _ = self.child.wait();
         }
     }
@@ -72,6 +84,7 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
     // From here on, a panic in `cancelled` still stops and reaps the driver as it unwinds.
     let mut driver = Driver::new(child);
     let child = &mut driver.child;
+    let mut ended = false;
     let result = (|| {
         let mut stdout = child.stdout.take().ok_or("SANE stdout unavailable.")?;
         let mut stderr = child.stderr.take().ok_or("SANE stderr unavailable.")?;
@@ -106,6 +119,7 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
                 && err_done
                 && let Some(status) = child.try_wait().map_err(|e| e.to_string())?
             {
+                ended = true;
                 if status.success() {
                     return Ok(String::from_utf8_lossy(&data).into_owned());
                 }
@@ -121,7 +135,9 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
             }
         }
     })();
-    if result.is_err() {
+    if ended {
+        driver.drained();
+    } else if result.is_err() {
         // Also when the driver itself has exited: what it started may still hold the pipes.
         let _ = kill_process_group(driver.group, Signal::KILL);
         let _ = driver.child.wait();

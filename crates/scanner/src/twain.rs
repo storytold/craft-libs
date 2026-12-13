@@ -50,7 +50,9 @@ const TWSX_NATIVE: u32 = 0;
 const MAX_PAGES: usize = 512;
 const MAX_PAGE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_SCAN_BYTES: usize = 512 * 1024 * 1024;
-/// How long a scanner may take to deliver a page, including warming up its lamp.
+/// How long the driver may take to say its first page is ready, including warming up its lamp. A readiness
+/// deadline only: it does not bound a native transfer once begun, which runs synchronously in the driver and
+/// which TWAIN gives the application no way to abort, so a driver that blocks there holds the scan.
 const PAGE_WAIT: Duration = Duration::from_secs(120);
 
 /// The manager serves one session per process here: the driver's notifications arrive in one slot.
@@ -175,19 +177,52 @@ fn dpi_choices(container: &Container) -> Vec<u32> {
     let mut values: Vec<u32> = match container {
         Container::One(bits) => vec![from_fix32(*bits).round() as u32],
         Container::List(items) => items.iter().map(|&bits| from_fix32(bits).round() as u32).collect(),
-        Container::Range { min, max, step } => {
-            let (min, max, step) = (from_fix32(*min), from_fix32(*max), from_fix32(*step));
+        Container::Range { min, max, .. } => {
+            let (min, max) = (from_fix32(*min), from_fix32(*max));
             [min.round(), max.round(), 75., 100., 150., 200., 240., 300., 400., 600., 1200., 2400.]
                 .into_iter()
-                .filter(|&dpi| {
-                    let steps = if step > 0.0 { (dpi - min) / step } else { 0.0 };
-                    dpi >= min.round() && dpi <= max.round() && (steps - steps.round()).abs() * step.max(1.0) <= 0.5
-                })
+                .filter(|&dpi| dpi >= 0.0 && accepts(container, dpi as u32))
                 .map(|dpi| dpi as u32)
                 .collect()
         }
     };
     values.retain(|&dpi| dpi > 0);
+    values.sort_unstable();
+    values.dedup();
+    values
+}
+
+/// Whether a FIX32 resolution container offers `dpi`: a listed value, or a value of a range that its step reaches.
+fn accepts(container: &Container, dpi: u32) -> bool {
+    let same = |bits: u32| from_fix32(bits).round() == f64::from(dpi);
+    match container {
+        Container::One(bits) => same(*bits),
+        Container::List(items) => items.iter().any(|&bits| same(bits)),
+        Container::Range { min, max, step } => {
+            let (min, max, step, dpi) = (from_fix32(*min), from_fix32(*max), from_fix32(*step), f64::from(dpi));
+            let steps = if step > 0.0 { (dpi - min) / step } else { 0.0 };
+            dpi >= min.round() && dpi <= max.round() && (steps - steps.round()).abs() * step.max(1.0) <= 0.5
+        }
+    }
+}
+
+/// The square resolutions to offer when the driver reports each axis separately: the values both axes accept,
+/// taken from each axis's choices and, for two ranges, from the ends of the part they share, so ranges that
+/// overlap without a common sampled value still yield the values they have in common.
+fn common_dpi(x: &Container, y: &Container) -> Vec<u32> {
+    let mut values = dpi_choices(x);
+    values.extend(dpi_choices(y));
+    if let (Container::Range { min: x_min, max: x_max, .. }, Container::Range { min: y_min, max: y_max, .. }) = (x, y)
+        && x != y
+    {
+        let low = from_fix32(*x_min).max(from_fix32(*y_min)).round().max(1.0) as u32;
+        let high = from_fix32(*x_max).min(from_fix32(*y_max)).round().max(0.0) as u32;
+        // FIX32 whole parts are 16-bit, so each walk is bounded by 65536 values.
+        let both = |dpi: &u32| accepts(x, *dpi) && accepts(y, *dpi);
+        values.extend((low..=high).find(both));
+        values.extend((low..=high).rev().find(both));
+    }
+    values.retain(|dpi| *dpi > 0 && accepts(x, *dpi) && accepts(y, *dpi));
     values.sort_unstable();
     values.dedup();
     values
@@ -226,7 +261,19 @@ pub(crate) fn dib_len(head: &[u8], limit: usize) -> Result<usize, ScanError> {
         return Err(UNREADABLE.into());
     }
     let masks = if compression == 3 && header == 40 { 12 } else { 0 };
-    let total = header + masks + palette * 4 + pixels;
+    let mut total = header + masks + palette * 4 + pixels;
+    // A V5 header (BITMAPV5HEADER) may embed a colour profile, which a packed DIB carries after its pixels: its
+    // type is PROFILE_EMBEDDED ('MBED'), and its offset (from the header's start) and size follow at bytes 112 and
+    // 116. The copy then reaches the profile's end, so the file keeps what its header refers to.
+    const PROFILE_EMBEDDED: u32 = 0x4D42_4544;
+    if header >= 124 && u32_at(head, 56).ok_or(UNREADABLE)? == PROFILE_EMBEDDED {
+        let offset = u64::from(u32_at(head, 112).ok_or(UNREADABLE)?);
+        let size = u64::from(u32_at(head, 116).ok_or(UNREADABLE)?);
+        if offset < header || size == 0 {
+            return Err(UNREADABLE.into());
+        }
+        total = total.max(offset + size);
+    }
     match usize::try_from(total) {
         Ok(total) if total <= limit => Ok(total),
         _ => Err(ScanError::new(ErrorKind::Limit, "A scanned page is larger than the data limit.")),
@@ -380,11 +427,22 @@ fn select(d: &mut impl Negotiate, mode: Source, has_feeder: bool) -> bool {
         return false;
     }
     if mode == Source::Feeder {
-        // A driver without two-sided scanning has no such setting to turn off.
-        let _ = d.set(CAP_DUPLEXENABLED, TWTY_BOOL, 0);
-        return true;
+        return one_sided(d);
     }
     d.get(CAP_DUPLEX, true).ok().and_then(|c| c.current()).is_some_and(|kind| kind != 0) && d.set(CAP_DUPLEXENABLED, TWTY_BOOL, 1) == Ok(true)
+}
+
+/// Turn two-sided scanning off, and whether it is off: taken, read back off, or a Source that scans one side only
+/// (no two-sided setting to read and no duplex unit, TWAIN 2.4 CAP_DUPLEX). A duplex Source that keeps it on would
+/// return both sides of every sheet under a one-sided scan's name.
+fn one_sided(d: &mut impl Negotiate) -> bool {
+    if d.set(CAP_DUPLEXENABLED, TWTY_BOOL, 0) == Ok(true) {
+        return true;
+    }
+    match d.get(CAP_DUPLEXENABLED, true).ok().and_then(|c| c.current()) {
+        Some(enabled) => enabled == 0,
+        None => d.get(CAP_DUPLEX, true).ok().and_then(|c| c.current()).is_none_or(|kind| kind == 0),
+    }
 }
 
 /// The sources, colour modes, resolutions and scan areas the driver offers.
@@ -401,9 +459,11 @@ fn probe(d: &mut impl Negotiate) -> Vec<Profile> {
             if d.set(ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(colour)) != Ok(true) {
                 continue;
             }
-            let x = d.get(ICAP_XRESOLUTION, false).map(|c| dpi_choices(&c)).unwrap_or_default();
-            let y = d.get(ICAP_YRESOLUTION, false).map(|c| dpi_choices(&c)).unwrap_or_else(|_| x.clone());
-            let resolutions: Vec<u32> = x.into_iter().filter(|dpi| y.contains(dpi)).collect();
+            let resolutions = match (d.get(ICAP_XRESOLUTION, false), d.get(ICAP_YRESOLUTION, false)) {
+                (Ok(x), Ok(y)) => common_dpi(&x, &y),
+                (Ok(x), Err(_)) => dpi_choices(&x),
+                (Err(_), _) => Vec::new(),
+            };
             if !resolutions.is_empty() {
                 profiles.push(Profile {
                     mode,
@@ -473,10 +533,10 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
         other => need(other, "the selected source")?,
     }
     if feeder {
-        let duplex = s.source == Source::Duplex;
-        match d.set(CAP_DUPLEXENABLED, TWTY_BOOL, u32::from(duplex)) {
-            Err(_) if !duplex => {}
-            other => need(other, "two-sided scanning")?,
+        if s.source == Source::Duplex {
+            need(d.set(CAP_DUPLEXENABLED, TWTY_BOOL, 1), "two-sided scanning")?;
+        } else if !one_sided(d) {
+            return Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver kept two-sided scanning on for a one-sided scan."));
         }
     }
     // Automatic features go on before the scan area is set (ICAP_AUTOMATICCROPUSESFRAME, TWAIN 2.4 chapter 10).
@@ -490,9 +550,13 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
         }
     };
     // -1 asks for every page in the feeder; automatic feeding is what moves the stack along between pages. A Source
-    // without that setting feeds on its own, so it is asked, not required.
-    if feeder {
-        let _ = d.set(CAP_AUTOFEED, TWTY_BOOL, 1);
+    // without that setting feeds on its own, so it is asked, not required; one that reads it off after the request
+    // would stop after the first page, as this route does not feed pages one by one (CAP_FEEDPAGE).
+    if feeder && d.set(CAP_AUTOFEED, TWTY_BOOL, 1) != Ok(true) && d.get(CAP_AUTOFEED, true).ok().and_then(|c| c.current()) == Some(0) {
+        return Err(ScanError::new(
+            ErrorKind::Unsupported,
+            "The TWAIN driver kept automatic feeding off, so it cannot move the feeder's stack along between pages.",
+        ));
     }
     need(d.set(CAP_XFERCOUNT, TWTY_INT16, if feeder { u32::MAX } else { 1 }), "the page count")?;
     need(d.set(ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(s.colour)), "the colour mode")?;
@@ -562,6 +626,14 @@ impl TwainScan {
 
 /// Transfer pages from state 6 until none is left, then leave the Source in state 5. A failure or cancel after a
 /// page ends the transfer and discards the pages still waiting, as chapter 3 requires before disabling.
+/// End the transfer of a page that failed or was cancelled (state 7), then drop the pages still waiting. A Source
+/// whose MSG_ENDXFER says none are left is back in state 5, where MSG_RESET (a state-6 operation) does not belong.
+fn end_and_drop(d: &mut impl Driver) {
+    if !matches!(d.end_transfer(), Ok(0)) {
+        let _ = d.discard();
+    }
+}
+
 fn transfer_all(d: &mut impl Driver, scan: &mut TwainScan, cancelled: &dyn Fn() -> bool, report: &dyn Fn(ScanEvent)) {
     let mut total = 0usize;
     loop {
@@ -586,15 +658,11 @@ fn transfer_all(d: &mut impl Driver, scan: &mut TwainScan, cancelled: &dyn Fn() 
                 // TWRC_CANCEL: the user stopped the scan at the scanner. The transfer still ends (MSG_ENDXFER), the
                 // sheets still pending are dropped, and no further page is asked for; pages received are kept.
                 scan.fail(&ScanError::new(ErrorKind::Cancelled, "The scan was cancelled at the scanner."));
-                let _ = d.end_transfer();
-                let _ = d.discard();
-                return;
+                return end_and_drop(d);
             }
             Err(e) => {
                 scan.fail(&e);
-                let _ = d.end_transfer();
-                let _ = d.discard();
-                return;
+                return end_and_drop(d);
             }
         }
         match d.end_transfer() {
@@ -771,6 +839,31 @@ struct Held<S> {
     lease: guard::Lease,
 }
 
+/// A session that can be closed while the device's lease is still held.
+trait Close {
+    fn close(&mut self) -> Result<(), ScanError>;
+}
+
+impl Close for Session {
+    fn close(&mut self) -> Result<(), ScanError> {
+        Session::close(self)
+    }
+}
+
+impl<S: Close> Held<S> {
+    /// End the job: close the session while the lease is held, then record how the job went. A session that does
+    /// not close cleanly keeps the pages but makes the scan a failure, so the device rests before its next job.
+    fn finish(mut self, mut result: Result<TwainScan, ScanError>) -> Result<TwainScan, ScanError> {
+        if let Err(e) = self.session.close()
+            && let Ok(scan) = &mut result
+        {
+            scan.fail(&ScanError::new(e.kind(), format!("The TWAIN driver did not close cleanly: {e}")));
+        }
+        self.lease.outcome(clean(&result));
+        result
+    }
+}
+
 /// A prepared TWAIN scan.
 pub struct TwainJob {
     scanner: TwainScanner,
@@ -779,6 +872,12 @@ pub struct TwainJob {
 
 impl TwainJob {
     /// Scan on the calling thread, which pumps the driver's window messages until the scan ends.
+    ///
+    /// The scan gives up if the driver reports no page ready within two minutes, and `cancelled` is checked
+    /// between pages. Neither can interrupt a page transfer in progress: TWAIN's native transfer is a synchronous
+    /// driver call that the application cannot abort, so a driver that stalls inside one holds this call until it
+    /// returns. A caller that needs a hard time bound runs the scan where it can abandon it, such as another
+    /// process.
     pub fn acquire(self, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent)) -> Result<TwainScan, ScanError> {
         // A refusal that never reaches the scanner (another TWAIN scan here, a cancel, no TWAIN manager) is not a
         // failed job, so it neither waits for the device nor makes it rest: only the scan holds the lease.
@@ -789,8 +888,7 @@ impl TwainJob {
         let session = Session::open()?;
         let mut held = Held { session, lease: guard::lease(&self.scanner.key)? };
         let result = self.scan(&mut held.session, &cancelled, &report);
-        held.lease.outcome(clean(&result));
-        result
+        held.finish(result)
     }
 
     fn scan(&self, session: &mut Session, cancelled: &dyn Fn() -> bool, report: &dyn Fn(ScanEvent)) -> Result<TwainScan, ScanError> {
