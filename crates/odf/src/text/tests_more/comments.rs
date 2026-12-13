@@ -15,6 +15,15 @@ fn body(xml: &str) -> Vec<u8> {
     )
 }
 
+fn body_with_default_namespace(xml: &str, namespace: &str) -> Vec<u8> {
+    package(
+        &format!(
+            r#"<office:document-content xmlns="{namespace}" {NS_T} {NS_C}><office:body><office:text>{xml}</office:text></office:body></office:document-content>"#
+        ),
+        None,
+    )
+}
+
 /// Each comment: (author, initials, date, resolved, parent's text, its text, the text it covers).
 type Summary = (String, String, String, bool, Option<String>, String, String);
 
@@ -131,6 +140,33 @@ fn comments_round_trip() {
     let back = import(&export(&d).unwrap()).unwrap();
     assert_eq!(comments(&back), comments(&d));
     assert_eq!(back.plain_text(StoryRef::Body), d.plain_text(StoryRef::Body));
+}
+
+#[test]
+fn retained_comment_keeps_its_inherited_default_office_namespace() {
+    let xml = r#"<text:p>Before <annotation office:name="c1"><dc:creator>Ada</dc:creator><text:p>Comment.</text:p></annotation> after.</text:p>"#;
+    let source = body_with_default_namespace(xml, crate::office::URI);
+    let imported = import(&source).unwrap();
+    assert_eq!(comments(&imported).len(), 1);
+
+    let saved = export(&imported).unwrap();
+    let reopened = import(&saved).unwrap();
+    assert_eq!(comments(&reopened), comments(&imported));
+    assert_eq!(reopened.plain_text(StoryRef::Body), imported.plain_text(StoryRef::Body));
+}
+
+#[test]
+fn foreign_default_namespace_does_not_turn_unprefixed_annotations_into_comments() {
+    let xml = concat!(
+        r#"<text:p><annotation office:name="foreign"><dc:creator>Ignored</dc:creator><text:p>Not a comment.</text:p></annotation> "#,
+        r#"<office:annotation office:name="real"><dc:creator>Ada</dc:creator><text:p>Comment.</text:p></office:annotation></text:p>"#,
+    );
+    let source = body_with_default_namespace(xml, "urn:example:foreign");
+    let imported = import(&source).unwrap();
+    assert_eq!(comments(&imported).len(), 1);
+
+    let reopened = import(&export(&imported).unwrap()).unwrap();
+    assert_eq!(comments(&reopened), comments(&imported));
 }
 
 #[test]

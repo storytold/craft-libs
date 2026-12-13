@@ -942,7 +942,9 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     body.raw = &content;
     body.markup = &content;
     body.spaces_left = spaces_left;
-    super::xml::events_at(&content, |ev, at| body.feed_at(ev, at));
+    super::xml::events_at_scoped(&content, None, |ev, at, events| {
+        body.feed_at(ev, at, events.namespace("") == Some(crate::office::URI));
+    });
     let mut blocks = body.take_blocks();
     // The file's own definitions: what kept paragraphs refer to, and the style definitions
     // written as read while they stay unchanged.
