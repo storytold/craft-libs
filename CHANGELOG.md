@@ -4,6 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-media: Vorbis in MP4 reads as Vorbis, not AAC
+
+- An `mp4a` sample entry whose `esds` names object type 0xDD, as ffmpeg writes Vorbis in MP4, reads as the new
+  `isobmff::CodecConfig::Vorbis { headers }`: the identification, comment and setup headers split from the Xiph-laced
+  decoder-specific info, or none when it holds other than three. `Track::codec_params` reports `CodecId::Vorbis` with
+  the headers Xiph-laced as `extradata`, as the Matroska and Ogg readers do, so `craft_audio::TrackDecoder` decodes
+  the track. It read as AAC with the Vorbis headers as its AudioSpecificConfig, which no AAC decoder reads.
+- An `mp4a` entry whose object type is neither AAC (0x40, 0x66 to 0x68), MPEG-1/2 audio (0x69, 0x6B) nor Vorbis,
+  such as DTS (0xA9), reads as `CodecConfig::Unknown`, which is written back unchanged; it read as AAC. Such an entry
+  still reads as AAC when its decoder-specific info is an AAC AudioSpecificConfig (AAC Main, LC, SSR or LTP, or SBR
+  or PS first, at a known sampling frequency), since ffmpeg plays an `mp4a` entry of a type it does not know as AAC.
+- `craft_media::xiph_unlace` splits Xiph-laced headers into their packets, the inverse of `xiph_lace`. The Matroska
+  reader and craft-audio's `TrackDecoder` use it.
+- craft-audio's file decoder (`decode`, `Decoder`, `probe`) declines Vorbis in MP4, as its native path declines Vorbis
+  in Matroska: the first packet decodes to nothing, which its MP4 timing does not model. It declined the file before
+  too, when the track read as AAC.
+- **Breaking:** a `match` on `isobmff::CodecConfig` with no catch-all arm adds `CodecConfig::Vorbis { .. }`. Of the
+  apps, DeckCraft's `codec_name` in `crates/media/src/video.rs` has one; EffectCraft's and FilmCraft's matches all
+  have a catch-all arm.
+
 ### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
 
 - A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole

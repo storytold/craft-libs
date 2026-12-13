@@ -215,6 +215,7 @@ macro_rules! fixture_tests {
 
 fixture_tests! {
     frag_mp4 => "frag.mp4",
+    vorbis_mp4 => "vorbis.mp4",
 }
 
 #[test]

@@ -991,7 +991,9 @@ fn open_mp4<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
     let params = t.codec_params();
     // Keep file-level FLAC on its existing path until this reader can index variable packet
     // lengths and final duration from the frame headers. The packet API has no such timing role.
-    if params.codec == CodecId::Flac {
+    // Vorbis is left to the other path as in Matroska (`open_mkv`): its first packet decodes to
+    // nothing, which the edit-list timing here does not model.
+    if matches!(params.codec, CodecId::Vorbis | CodecId::Flac) {
         return None;
     }
     let lookahead: Vec<Vec<u8>> =
