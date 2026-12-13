@@ -566,13 +566,13 @@ pub(crate) fn register_hover_keys(ctx: &Context, id: Id, keys: HoverKeys) {
 #[cfg(feature = "suite")]
 pub(crate) mod hold_mnemonic_tests {
     use super::{MenuKey, take_menu_keys};
-    use crate::runtime::focus;
-    use craft_host::target::Os;
     use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use crate::runtime::focus;
     use crate::runtime::frame::take_output;
     use crate::testing::focus::key_release;
     use crate::testing::input::key_press;
     use crate::testing::{Frames, trial};
+    use craft_host::target::Os;
     use std::cell::RefCell;
 
     #[trial]
@@ -601,7 +601,11 @@ pub(crate) mod hold_mnemonic_tests {
             frames.advance(DELAY * 2.0);
             frames.idle(2, &mut show);
             let fired = take_output(&frames.ctx).fired;
-            assert_eq!(fired.iter().map(|event| event.command.id.as_str()).collect::<Vec<_>>(), [HELD], "{os:?}: the menu bar must yield to the hold");
+            assert_eq!(
+                fired.iter().map(|event| event.command.id.as_str()).collect::<Vec<_>>(),
+                [HELD],
+                "{os:?}: the menu bar must yield to the hold"
+            );
             assert!(!seen.borrow().contains(&MenuKey::Letter('K')), "{os:?}: the held letter must not open a menu");
             frames.frame(vec![key_release(egui::Key::K, alt), egui::Event::ModifiersChanged(egui::Modifiers::NONE)], &mut show);
             frames.frame(vec![egui::Event::ModifiersChanged(alt), key_press(egui::Key::F, alt)], &mut show);
