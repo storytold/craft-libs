@@ -417,14 +417,10 @@ fn a_modal_gate_blocks_commands_and_keeps_their_look_under_a_clear_backdrop() {
         );
     };
     let mut states = Tracked::new(CommandStates::new());
-    for (external, modal, available) in
-        [(false, false, true), (false, true, true), (true, true, true), (true, true, false), (false, false, true)]
-    {
+    for (external, modal, available) in [(false, false, true), (false, true, true), (true, true, true), (true, true, false), (false, false, true)] {
         states.edit(|states| states.set(Shown::Apply, CommandState::new().enabled(available)));
         let gate = CommandGate::with_decision(modal, |modal, _| if *modal { GateDecision::Modal } else { GateDecision::Allow });
-        let input = FrameInput::new(RootEnv::default())
-            .external_modal(external)
-            .commands(CommandInput::new().states(&states).gate(gate));
+        let input = FrameInput::new(RootEnv::default()).external_modal(external).commands(CommandInput::new().states(&states).gate(gate));
         set_input(&frames.ctx, input);
         frames.frame_without_input(vec![], show);
         let command = commands::resolve(&frames.ctx, Shown::Apply);
