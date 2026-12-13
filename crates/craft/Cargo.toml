@@ -251,6 +251,7 @@ craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
+craft-ocio = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -748,6 +749,8 @@ nest = ["dep:craft-nest"]
 nest-voxel = ["nest", "craft-nest/voxel"]
 
 nightly = ["dep:craft-nightly"]
+
+ocio = ["dep:craft-ocio"]
 
 odf = ["dep:craft-odf"]
 odf-text = ["odf", "craft-odf/text"]

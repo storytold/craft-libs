@@ -1853,6 +1853,7 @@ dependencies = [
  "craft-naming",
  "craft-nest",
  "craft-nightly",
+ "craft-ocio",
  "craft-odf",
  "craft-ods",
  "craft-offcrypto",
