@@ -361,7 +361,9 @@ pub struct JpegInfo {
     /// the frame into rows as it reads: an 8-bit progressive frame (SOF2), whose scans refine
     /// every block in turn, or an 8-bit Huffman one (SOF0, SOF1) whose first scan lacks some of
     /// its components. Every block of every component at its own sampling, 64 16-bit values
-    /// each; 0 for the frames it decodes a line of MCUs at a time.
+    /// each; 0 for the frames it decodes a line of MCUs at a time. An 8-bit sequential frame with
+    /// a one-bit Huffman code is decoded whole by `craft-jpeg` instead, so it counts that
+    /// decoder's 64 32-bit values per block for the whole frame.
     pub held_coefficients: u64,
 }
 
