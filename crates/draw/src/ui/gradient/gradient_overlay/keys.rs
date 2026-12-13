@@ -9,8 +9,8 @@ use super::parts::line_part;
 use super::parts::{part_ref, selection_of};
 use super::{CMD_ENTER, ENTER, GradientOverlay, INSERT, SPACE};
 use crate::ui::gradient::{GradientLine, LineGradient, LinePart};
+use craft_color_ui::ui::gradient::StopRow;
 use craft_color_ui::ui::gradient::stops::{self, STOP_STEP, STOP_STEP_FAR, round_location};
-use craft_color_ui::ui::gradient::{Sampler, StopRow, default_sampler};
 
 /// Degrees an arrow turns the line under `arrows_turn`.
 const TURN: f64 = 1.0;
@@ -34,8 +34,6 @@ impl GradientOverlay<'_> {
         }
         let mut part = picked.unwrap_or(LinePart::Line);
         let mut value = shown.clone();
-        let default = default_sampler(self.rules.rows);
-        let sampler: &Sampler = self.sampler.unwrap_or(&default);
 
         let add = cx.take_claimed(INSERT) | cx.take_claimed(CMD_ENTER);
         if add {
@@ -44,7 +42,7 @@ impl GradientOverlay<'_> {
                 _ => None,
             };
             let at = stops::halfway(&value.stops, StopRow::Color, after);
-            if let Some((added, i)) = stops::add(&value.stops, StopRow::Color, at, sampler, &self.rules) {
+            if let Some((added, i)) = self.add_stop(&value.stops, at) {
                 value.stops = added;
                 part = LinePart::Stop(i);
             }

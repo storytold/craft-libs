@@ -10,11 +10,11 @@ use craft_ui::contract::{Cx, Edit as _, Focus as _, Pointer as _, Remember as _}
 use egui::Pos2;
 
 use super::GradientOverlay;
-use super::parts::{keyboard_order, part_ref, selection_of};
+use super::parts::{ADD_PARTS, ADD_STOP, keyboard_order, part_ref, selection_of};
 use crate::ui::gradient::gradient_line::{MIN_MIDPOINT_GAP, project};
 use crate::ui::gradient::{GradientLine, LineGradient, LinePart};
 use craft_color_ui::ui::gradient::stops::{self, round_location};
-use craft_color_ui::ui::gradient::{Sampler, StopRef, StopRow, default_sampler};
+use craft_color_ui::ui::gradient::{StopRef, StopRow};
 
 /// The press a drag edits from: the part it took and the gradient at the press. Kept for the length of the press.
 #[derive(Clone, Default)]
@@ -60,6 +60,14 @@ impl GradientOverlay<'_> {
             vec![LinePart::Line],
         ];
         self.report.hovered = ranked.iter().flatten().copied().find(|part| hovered(cx, part));
+        for index in ADD_PARTS {
+            if let Some(result) = cx.part_if_declared(ADD_STOP.at(index))
+                && let PressPhase::Release { start, pos, click: true, .. } = result.press.phase
+                && start.button == PointerButton::Primary
+            {
+                self.add_at(cx, &space.view, value, pos);
+            }
+        }
         for part in order {
             let Some(result) = cx.part_if_declared(part_ref(part)) else { continue };
             let press = result.press;
@@ -98,7 +106,7 @@ impl GradientOverlay<'_> {
                 PressPhase::Release { start, pos, click, .. } if start.button == PointerButton::Primary && !mods.cmd => {
                     let Some(held) = cx.press_slot::<Held>().clone() else { continue };
                     if click {
-                        if held.part == LinePart::Line {
+                        if held.part == LinePart::Line && self.side_stop_color.is_none() {
                             self.add_at(cx, view, &held.base, pos);
                         }
                     } else if !held.requested {
@@ -147,12 +155,10 @@ impl GradientOverlay<'_> {
         }
     }
 
-    /// A click at screen point `at` on the line of `base`: a colour stop there, coloured by the sampler, selected.
+    /// Adds and selects a colour stop at the click's projection onto the line.
     fn add_at(&mut self, cx: &mut Cx<'_, Self>, view: &CanvasView, base: &LineGradient, at: Pos2) {
         let (t, _) = self.located(view, &base.line, at);
-        let default = default_sampler(self.rules.rows);
-        let sampler: &Sampler = self.sampler.unwrap_or(&default);
-        if let Some((added, i)) = stops::add(&base.stops, StopRow::Color, round_location(t), sampler, &self.rules) {
+        if let Some((added, i)) = self.add_stop(&base.stops, round_location(t)) {
             cx.set(LineGradient { line: base.line, stops: added });
             self.follow(cx, Some(Some(StopRef::Color(i))));
         }

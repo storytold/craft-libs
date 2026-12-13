@@ -298,6 +298,14 @@ pub enum PaintedCursor {
         /// The art turns about its hotspot to point along this direction; `None` is the base art.
         toward: Option<Vec2>,
     },
+    /// An arrow with its tip on the hotspot and a badge beside it.
+    #[non_exhaustive]
+    BadgedArrow {
+        /// The arrow is drawn hollow.
+        hollow: bool,
+        /// The mark beside the arrow.
+        badge: CursorBadge,
+    },
     /// A black arrow with a white outline and its tip on the hotspot, independent of the theme.
     BlackArrow,
     /// An I-beam across a path with a filled triangle toward each grabbable side.
@@ -434,6 +442,11 @@ impl PaintedCursor {
     /// An arrow with its tip on the hotspot, hollow when `hollow`.
     pub const fn arrow(hollow: bool) -> Self {
         PaintedCursor::Arrow { hollow, toward: None }
+    }
+
+    /// A painted arrow with a badge beside it.
+    pub const fn badged_arrow(hollow: bool, badge: CursorBadge) -> Self {
+        PaintedCursor::BadgedArrow { hollow, badge }
     }
 
     /// A solid arrow turned about its hotspot to point along `dir`.

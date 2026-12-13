@@ -1,6 +1,7 @@
 //! The overlay's parts in the canvas's arena: the line, the two ends, a disc per colour stop and a diamond per midpoint.
 
-use craft_behavior::{CursorIcon, HitLevel, HitPriority, HitShape, NavShape, PartKey, PartRef, Roving, Sense};
+use craft_behavior::{CursorBadge, CursorIcon, HitLevel, HitPriority, HitShape, NavShape, PaintedCursor, PartKey, PartRef, Roving, Sense};
+use craft_keymap::Mods;
 use craft_ui::canvas::canvas_space;
 use craft_ui::contract::PartsCx;
 use craft_ui::primitives::{Marker, MarkerSize};
@@ -21,6 +22,13 @@ pub(super) const END: PartKey = PartKey::new("end");
 pub(super) const STOP: PartKey = PartKey::new("stop");
 /// The diamond after colour stop `i`: `MIDPOINT.at(i)`.
 pub(super) const MIDPOINT: PartKey = PartKey::new("midpoint");
+/// The two side strips and the short extension before the start handle.
+pub(super) const ADD_STOP: PartKey = PartKey::new("add-stop");
+pub(super) const ADD_PARTS: std::ops::Range<u64> = 0..3;
+// Polygon edges lie between whole-point rows, so points 8 through 23 hit on both sides.
+const INNER_REACH: f32 = 7.5;
+const OUTER_REACH: f32 = 23.5;
+const START_REACH: f32 = 22.5;
 
 /// The part ref of `part`.
 pub(super) fn part_ref(part: LinePart) -> PartRef {
@@ -111,6 +119,41 @@ impl GradientOverlay<'_> {
         }
         if live {
             cx.roving(Roving::new(NavShape::Flat).page(Some(1)));
+            if self.side_stop_color.is_some() && value.stops.color.len() < self.rules.max {
+                declare_add_band(cx, start, end);
+            }
         }
+    }
+}
+
+/// The canvas registers the band itself, so the cursor and click always cover the same screen area.
+fn declare_add_band(cx: &mut PartsCx<'_, GradientOverlay<'_>>, start: Pos2, end: Pos2) {
+    let line = end - start;
+    let length = line.length();
+    if !length.is_finite() || length <= 0.0 || craft_ui::runtime::pointer::mods(cx.ui.ctx()) != Mods::NONE {
+        return;
+    }
+    let direction = line / length;
+    let normal = egui::vec2(-direction.y, direction.x);
+    let trim = INNER_REACH.max(Marker::reach(&cx.style.marker, MarkerSize::Large));
+    let mut strip = |index, a, b, low, high| {
+        let shape = HitShape::Polygon(vec![a + normal * low, b + normal * low, b + normal * high, a + normal * high]);
+        cx.part(ADD_STOP.at(index), shape)
+            .sense(Sense::CLICK | Sense::PASSES_DRAG)
+            .primary_modifiers(Mods::NONE)
+            .drag_to_root()
+            .exact_hit()
+            .priority(HitPriority::new(HitLevel::Edge, 1))
+            .cursor(PaintedCursor::badged_arrow(true, CursorBadge::Add))
+            .keyboard_via(LINE);
+    };
+    if length > 2.0 * trim {
+        let a = start + direction * trim;
+        let b = end - direction * trim;
+        strip(0, a, b, INNER_REACH, OUTER_REACH);
+        strip(1, a, b, -OUTER_REACH, -INNER_REACH);
+    }
+    if trim < START_REACH {
+        strip(2, start - direction * START_REACH, start - direction * trim, -INNER_REACH, INNER_REACH);
     }
 }
