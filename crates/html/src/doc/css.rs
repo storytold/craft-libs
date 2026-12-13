@@ -252,6 +252,41 @@ fn css_string_end(bytes: &[u8], quote: u8) -> usize {
     i
 }
 
+/// Find the next stylesheet block, ignoring braces escaped or contained in strings and functions.
+/// The second index is `None` for an unterminated block, which callers may handle as an EOF block.
+pub(super) fn next_css_block(css: &str) -> Option<(usize, Option<usize>)> {
+    let bytes = css.as_bytes();
+    let (mut open, mut depth, mut parens) = (None, 0usize, 0usize);
+    let mut i = 0;
+    while let Some(&byte) = bytes.get(i) {
+        let after = &bytes[i + 1..];
+        match byte {
+            b'\\' if !after.is_empty() => i += 1,
+            b'\'' | b'"' => i += css_string_end(after, byte),
+            b'(' if starts_raw_css_url(&bytes[..i], after) => i += css_delimited_end(after, b')'),
+            b'(' => parens += 1,
+            b')' => parens = parens.saturating_sub(1),
+            b'{' if parens == 0 => {
+                if open.is_none() {
+                    open = Some(i);
+                    depth = 1;
+                } else {
+                    depth += 1;
+                }
+            }
+            b'}' if parens == 0 && open.is_some() => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((open?, Some(i)));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    open.map(|open| (open, None))
+}
+
 /// Split a declaration list at real separators, outside strings and function arguments.
 /// Keep the original slices, including empty declarations, for the cascade and its limits.
 pub(super) fn split_css_declarations(css: &str) -> impl Iterator<Item = &str> {

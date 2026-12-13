@@ -849,6 +849,28 @@ fn quoted_css_semicolons_do_not_override_cell_padding() {
 }
 
 #[test]
+fn stylesheet_braces_inside_css_strings_and_urls_do_not_end_the_rule() {
+    use craft_wordmodel::Block;
+
+    let doc = import_page(
+        r#"<style>
+             td.quoted {font-family:"a/*}*/b"; color:red; padding:16pt}
+             td.url {background-image:url(icon{set}.png); color:blue; padding:12pt}
+             td.plain {color:green; padding:4pt}
+           </style>
+           <table><tr>
+             <td class="quoted">Quoted</td>
+             <td class="url">URL</td>
+             <td class="plain">Plain</td>
+           </tr></table>"#,
+        &|_| None,
+    );
+    let Block::Table(table) = &*doc.body[0] else { panic!("expected an imported table") };
+    let margins: Vec<_> = table.rows[0].cells.iter().map(|cell| cell.props.margins).collect();
+    assert_eq!(margins, [Some([16.0; 4]), Some([12.0; 4]), Some([4.0; 4])]);
+}
+
+#[test]
 fn independent_css_sources_keep_their_declaration_boundaries() {
     use craft_wordmodel::Block;
 

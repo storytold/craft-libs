@@ -1,5 +1,6 @@
 use super::css::{
-    apply_style, cell_padding, css_len_pt, css_number, split_css_declarations, strip_important, trim_css_whitespace, without_css_comments,
+    apply_style, cell_padding, css_len_pt, css_number, next_css_block, split_css_declarations, strip_important, trim_css_whitespace,
+    without_css_comments,
 };
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
 use super::{
@@ -460,28 +461,14 @@ pub(super) fn parse_sheet(css: &str, out: &mut Sheet) {
     // Keep comment boundaries within declarations and the old HTML style wrappers out.
     let text = without_css_comments(css, true).replace("<!--", " ").replace("-->", " ");
     let mut rest = text.as_str();
-    while let Some(open) = rest.find('{') {
+    while let Some((open, block_end)) = next_css_block(rest) {
         // A statement at-rule before it (`@charset "x";`, `@import url(a);`) isn't a selector.
         let selectors = rest.get(..open).unwrap_or("").rsplit(';').next().unwrap_or("").trim();
         let body = rest.get(open + 1..).unwrap_or("");
         // The block's end, counting nested braces (an at-rule's own rules).
-        let mut depth = 1usize;
-        let mut end = body.len();
-        for (i, c) in body.char_indices() {
-            match c {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = i;
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
+        let end = block_end.map_or(body.len(), |end| end - open - 1);
         let decls = body.get(..end).unwrap_or("");
-        rest = body.get(end + 1..).unwrap_or("");
+        rest = if block_end.is_some() { body.get(end + 1..).unwrap_or("") } else { "" };
         if selectors.starts_with('@') || decls.contains('{') || decls.len() > MAX_RULE_CSS {
             continue;
         }
