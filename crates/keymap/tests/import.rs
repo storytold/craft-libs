@@ -457,6 +457,7 @@ fn the_suggestion_limit_keeps_all_unmatched_entries_in_the_review() {
     let report = plan(&set, &keymap(Platform::Windows), &options).report;
     assert_eq!(report.unmatched.len(), MAX_SUGGESTIONS + 3);
     assert_eq!(report.truncated, 0, "limiting suggestions does not trim the import");
+    assert_eq!(report.suggestions_omitted, 3);
 }
 
 /// A command's main default key stays its main key, whichever order the set lists its keys in.
