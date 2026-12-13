@@ -104,6 +104,7 @@ craft_ui::words! {
         format_variable: "fontPicker.formatVariable" = "Variable";
         served: "fontPicker.served" = "Not installed";
         all_scripts: "fontPicker.allScripts" = "All Scripts";
+        no_indic_preset: "fontPicker.noIndicPreset" = "No Indic preset";
         script_filter: "fontPicker.scriptFilter" = "Script";
         script_latin: "fontPicker.scriptLatin" = "Latin";
         script_east_asian: "fontPicker.scriptEastAsian" = "East Asian";
@@ -118,6 +119,13 @@ craft_ui::words! {
         script_telugu: "fontPicker.scriptTelugu" = "Telugu";
         script_kannada: "fontPicker.scriptKannada" = "Kannada";
         script_malayalam: "fontPicker.scriptMalayalam" = "Malayalam";
+        indic_fonts: "fontPicker.indicFonts" = "Indic fonts";
+        indic_noto_sans_devanagari: "fontPicker.indicNotoSansDevanagari" = "Noto Sans - Devanagari";
+        indic_noto_serif_devanagari: "fontPicker.indicNotoSerifDevanagari" = "Noto Serif - Devanagari";
+        indic_noto_sans_gujarati: "fontPicker.indicNotoSansGujarati" = "Noto Sans - Gujarati";
+        indic_noto_serif_gujarati: "fontPicker.indicNotoSerifGujarati" = "Noto Serif - Gujarati";
+        indic_noto_sans_south_indian: "fontPicker.indicNotoSansSouthIndian" = "Noto Sans - South Indian";
+        indic_noto_serif_south_indian: "fontPicker.indicNotoSerifSouthIndian" = "Noto Serif - South Indian";
         any_kind: "fontPicker.anyKind" = "Any Kind";
         font_technology: "fontPicker.fontTechnology" = "Font Technology";
         preview_size: "fontPicker.previewSize" = "Font Preview Size";
@@ -313,6 +321,58 @@ impl FontScript {
     ];
 }
 
+/// A quick filter for Noto Sans or Noto Serif families covering an Indic script group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum IndicFontPreset {
+    /// Noto Sans families covering Devanagari.
+    NotoSansDevanagari,
+    /// Noto Serif families covering Devanagari.
+    NotoSerifDevanagari,
+    /// Noto Sans families covering Gujarati.
+    NotoSansGujarati,
+    /// Noto Serif families covering Gujarati.
+    NotoSerifGujarati,
+    /// Noto Sans families covering a South Indian script.
+    NotoSansSouthIndian,
+    /// Noto Serif families covering a South Indian script.
+    NotoSerifSouthIndian,
+}
+
+impl IndicFontPreset {
+    /// Every preset, in display order.
+    pub const ALL: [IndicFontPreset; 6] = [
+        IndicFontPreset::NotoSansDevanagari,
+        IndicFontPreset::NotoSerifDevanagari,
+        IndicFontPreset::NotoSansGujarati,
+        IndicFontPreset::NotoSerifGujarati,
+        IndicFontPreset::NotoSansSouthIndian,
+        IndicFontPreset::NotoSerifSouthIndian,
+    ];
+
+    fn family_prefix(self) -> &'static str {
+        match self {
+            IndicFontPreset::NotoSansDevanagari | IndicFontPreset::NotoSansGujarati | IndicFontPreset::NotoSansSouthIndian => "Noto Sans",
+            IndicFontPreset::NotoSerifDevanagari | IndicFontPreset::NotoSerifGujarati | IndicFontPreset::NotoSerifSouthIndian => "Noto Serif",
+        }
+    }
+
+    pub(super) fn scripts(self) -> &'static [FontScript] {
+        const DEVANAGARI: &[FontScript] = &[FontScript::Devanagari];
+        const GUJARATI: &[FontScript] = &[FontScript::Gujarati];
+        const SOUTH_INDIAN: &[FontScript] = &[FontScript::Tamil, FontScript::Telugu, FontScript::Kannada, FontScript::Malayalam];
+        match self {
+            IndicFontPreset::NotoSansDevanagari | IndicFontPreset::NotoSerifDevanagari => DEVANAGARI,
+            IndicFontPreset::NotoSansGujarati | IndicFontPreset::NotoSerifGujarati => GUJARATI,
+            IndicFontPreset::NotoSansSouthIndian | IndicFontPreset::NotoSerifSouthIndian => SOUTH_INDIAN,
+        }
+    }
+
+    pub(super) fn family_matches(self, family: &str) -> bool {
+        family.get(..self.family_prefix().len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(self.family_prefix()))
+    }
+}
+
 /// A grade of a font property, from least to most: for weight light, regular and heavy; for width narrow, normal and
 /// wide; for height and contrast low, medium and high.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -462,6 +522,8 @@ pub struct FontFilters {
     pub similar: Option<String>,
     /// Only families whose regular face covers the script.
     pub script: Option<FontScript>,
+    /// The chosen Noto Indic family and script preset.
+    pub indic_preset: Option<IndicFontPreset>,
     /// Keys of the host family sets that are on; each keeps only its families.
     pub sets: Vec<String>,
     /// The Appearance filter.
@@ -476,6 +538,7 @@ impl FontFilters {
             || self.variable
             || self.similar.is_some()
             || self.script.is_some()
+            || self.indic_preset.is_some()
             || !self.sets.is_empty()
             || self.properties.any()
     }
@@ -1378,8 +1441,18 @@ pub struct FontPickerStyle {
     /// The list's sample height and family row height at each preview size, none first: the thumbnail sides
     /// (`size.thumb.*`) and the height of a list row holding one.
     pub(crate) samples: [Sample; 4],
-    /// The least width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds.
+    /// The width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds, with the
+    /// disclosure, the check and the format badge around it.
     pub(crate) name_column: f32,
+    /// The least the name column narrows to in a small window: `size.length.short` in place of the name.
+    pub(crate) least_name_column: f32,
+    /// The width of the list's star column: a toggle cell, a control and the inline gap.
+    pub(crate) star_column: f32,
+    /// The line the filter area keeps for what only an active filter shows, the toolbar's summary or the chip of Show
+    /// Similar Fonts: a control's height, which holds a line of text in every face and size.
+    pub(crate) kept_line: f32,
+    /// The gap between the menu's stacked rows: `space.gap.row`.
+    pub(crate) row_gap: f32,
 }
 
 /// The sample of a family row at one preview size: how high its band is, and how high the row holding it is.
@@ -1435,8 +1508,25 @@ impl Component for FontPicker<'_> {
             sample(ThumbSize::Large, thumb.lg),
         ];
         let warning = Stateful::new(warn).off(States::new(warn, warn, warn, off));
-        let name_column = cx.text_width(craft_theme::TypeRole::Body, NAME_SAMPLE);
-        FontPickerStyle { surface: cx.field(), metrics: field.metrics(), field, warning, samples, name_column }
+        let control = cx.control();
+        // Around the name: the row's padding, the disclosure and the check before it, and the format badge after it.
+        let badge = cx.text_width(craft_theme::TypeRole::Body, FontFormat::Variable.badge());
+        let around = 2.0 * (control.pad_x + control.icon + control.gap) + control.gap + badge;
+        let name_column = around + cx.text_width(craft_theme::TypeRole::Body, NAME_SAMPLE);
+        let least_name_column = around + cx.tokens.size.length.short;
+        let star_column = control.height + control.gap;
+        FontPickerStyle {
+            surface: cx.field(),
+            metrics: field.metrics(),
+            field,
+            warning,
+            samples,
+            name_column,
+            least_name_column,
+            star_column,
+            kept_line: control.height,
+            row_gap: cx.tokens.space.gap.row,
+        }
     }
 
     /// The wheel steps the family through the list.

@@ -364,12 +364,14 @@ fn with_extra<'r>(row: ListRow<'r>, aspect: Option<ThumbAspect>, paint: impl FnO
 }
 
 /// The row's lock indicator, the outermost trailing item. Lock All shows a filled lock, a partial lock set (the
-/// Background's) an outlined one (photocraft#20351); an inherited lock alone shows a dimmed one.
+/// Background's) an outlined one (photocraft#20351), both in the row's full ink (photocraft#12662); an inherited lock
+/// alone shows a dimmed one.
 fn lock_indicator<'r>(row: ListRow<'r>, words: &LayersPanelWords, info: &LayerInfo) -> ListRow<'r> {
     if info.locks.any() {
         let name = named(&words.unlock, &info.name);
         let icon = IconId::new(if info.locks.all { "lock_filled" } else { "lock" });
-        row.trailing_part(TrailingPart::new(LOCK_PART), TrailingFace::Icon(IconSpec::svg(icon)), name)
+        let part = TrailingPart::new(LOCK_PART);
+        row.trailing_part(part, TrailingFace::Icon(IconSpec::svg(icon)), name).part_on(part, true)
     } else if info.inherited_lock {
         // An inherited lock is decoration: unlocking belongs to the parent, so this adds no action or focus stop.
         row.trailing_field(Icon::new(IconSpec::svg(IconId::new("lock"))).enabled(false), |_| {})
