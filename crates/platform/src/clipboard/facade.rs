@@ -112,7 +112,14 @@ impl Clipboard {
     /// on the UI thread for large or encoded formats (on X11 an incremental transfer is capped at a
     /// short synchronous wait and returns `Ok(None)` if it does not finish in time).
     pub fn read(&mut self, mimes: &[&str]) -> Result<Option<Flavor>, ClipboardError> {
-        let Some(flavor) = self.backend.read(mimes, read_limit(&self.limits, self.custom_bytes, mimes))? else { return Ok(None) };
+        let mut found = None;
+        for run in runs(mimes) {
+            if let Some(flavor) = self.backend.read(run, read_limit(&self.limits, self.custom_bytes, run))? {
+                found = Some(flavor);
+                break;
+            }
+        }
+        let Some(flavor) = found else { return Ok(None) };
         let cap = read_limit(&self.limits, self.custom_bytes, &[&*flavor.mime]);
         if flavor.data.len() as u64 > cap {
             return Err(ClipboardError::TooLarge { limit: cap });
@@ -123,7 +130,14 @@ impl Clipboard {
     /// As [`read`](Self::read), with its limits and gates, but the slow part of the read is the returned closure,
     /// which runs off the UI thread. A flavour over its limit, found only once the closure has made it, is `None`.
     pub fn read_later(&mut self, mimes: &[&str]) -> Result<Option<LaterRead>, ClipboardError> {
-        let Some(make) = self.backend.read_later(mimes, read_limit(&self.limits, self.custom_bytes, mimes))? else { return Ok(None) };
+        let mut found = None;
+        for run in runs(mimes) {
+            if let Some(make) = self.backend.read_later(run, read_limit(&self.limits, self.custom_bytes, run))? {
+                found = Some(make);
+                break;
+            }
+        }
+        let Some(make) = found else { return Ok(None) };
         let (limits, custom) = (self.limits, self.custom_bytes);
         Ok(Some(Box::new(move || make().filter(|flavor| flavor.data.len() as u64 <= read_limit(&limits, custom, &[&*flavor.mime])))))
     }
@@ -133,7 +147,14 @@ impl Clipboard {
     /// [`ClipboardError::TooLarge`], as in [`read`](Self::read). On the system clipboard a bitmap the offer lists is
     /// decoded in the closure.
     pub fn try_read_later(&mut self, mimes: &[&str]) -> Result<Option<TryLaterRead>, ClipboardError> {
-        let Some(make) = self.backend.try_read_later(mimes, read_limit(&self.limits, self.custom_bytes, mimes))? else { return Ok(None) };
+        let mut found = None;
+        for run in runs(mimes) {
+            if let Some(make) = self.backend.try_read_later(run, read_limit(&self.limits, self.custom_bytes, run))? {
+                found = Some(make);
+                break;
+            }
+        }
+        let Some(make) = found else { return Ok(None) };
         let (limits, custom) = (self.limits, self.custom_bytes);
         Ok(Some(Box::new(move || {
             let Some(flavor) = make()? else { return Ok(None) };
@@ -149,9 +170,14 @@ impl Clipboard {
     /// An observation larger than [`ClipboardLimits::text_bytes`] is unavailable.
     pub fn try_read_later_with_text(&mut self, mimes: &[&str]) -> Result<Option<TryLaterReadWithText>, ClipboardError> {
         let (limits, custom) = (self.limits, self.custom_bytes);
-        let Some(make) = self.backend.try_read_later_with_text(mimes, read_limit(&limits, custom, mimes), limits.text_bytes)? else {
-            return Ok(None);
-        };
+        let mut found = None;
+        for run in runs(mimes) {
+            if let Some(make) = self.backend.try_read_later_with_text(run, read_limit(&limits, custom, run), limits.text_bytes)? {
+                found = Some(make);
+                break;
+            }
+        }
+        let Some(make) = found else { return Ok(None) };
         Ok(Some(Box::new(move || {
             let Some(mut read) = make()? else { return Ok(None) };
             let cap = read_limit(&limits, custom, &[&*read.flavor.mime]);
@@ -275,6 +301,12 @@ pub fn image_signature(width: u32, height: u32, rgba: &[u8]) -> u64 {
 /// Text types read under [`ClipboardLimits::text_bytes`]: plain, HTML and RTF text and SVG markup.
 pub(super) fn is_text(mime: &str) -> bool {
     mime.starts_with("text/") || mime == SVG
+}
+
+/// `mimes` split into consecutive runs of custom and non-custom types, so each run is read under its own limit and a
+/// custom type is never transferred under the image limit.
+fn runs<'a, 'b>(mimes: &'a [&'b str]) -> impl Iterator<Item = &'a [&'b str]> {
+    mimes.chunk_by(|a, b| is_custom(a) == is_custom(b))
 }
 
 /// The byte limit a read of `mimes` runs under: the largest of each type's, which is text's for a text type, the

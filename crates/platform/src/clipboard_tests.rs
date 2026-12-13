@@ -697,6 +697,44 @@ fn a_custom_flavour_over_its_limit_is_refused() {
     assert!(matches!(make(), Err(ClipboardError::TooLarge { limit: 8 })));
 }
 
+// A custom type read beside an image type is transferred under the custom limit, not the larger image one: the
+// backend must be asked for it with a limit no larger than the custom limit.
+#[test]
+fn a_custom_type_beside_an_image_type_is_read_under_the_custom_limit() {
+    #[derive(Default)]
+    struct Recording {
+        asked: Arc<std::sync::Mutex<Vec<(String, u64)>>>,
+    }
+    impl ClipboardBackend for Recording {
+        fn write(&mut self, _flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+            Ok(0)
+        }
+        fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+            self.asked.lock().unwrap().extend(mimes.iter().map(|mime| (mime.to_string(), limit)));
+            Ok(None)
+        }
+        fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+            Ok(None)
+        }
+        fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+            Ok(None)
+        }
+        fn has(&mut self, _mimes: &[&str]) -> bool {
+            false
+        }
+    }
+    let backend = Recording::default();
+    let asked = backend.asked.clone();
+    let mut clipboard = Clipboard::new(backend).limits(ClipboardLimits { image_bytes: 1 << 20, ..ClipboardLimits::DEFAULT }).custom_limit(8);
+    assert!(clipboard.read(&[FRAGMENT, PNG]).unwrap().is_none());
+    assert!(clipboard.try_read_later(&[PNG, FRAGMENT]).unwrap().is_none());
+    let asked = asked.lock().unwrap();
+    for mime in [FRAGMENT, PNG] {
+        assert!(asked.iter().any(|(asked, _)| asked == mime), "{mime} was asked for");
+    }
+    assert!(asked.iter().filter(|(mime, _)| mime == FRAGMENT).all(|&(_, limit)| limit <= 8), "{asked:?}");
+}
+
 // What counts as custom: no type the crate reads itself, and no name a platform could not carry. A custom flavour has
 // its own limit, apart from the text and image ones.
 #[test]

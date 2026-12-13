@@ -57,6 +57,11 @@ impl State {
         self.names.push((mime.to_owned(), name.to_owned()));
     }
 
+    /// The registered format names of custom types, as `(MIME type, name)`.
+    pub(super) fn custom_names(&self) -> Vec<(String, String)> {
+        self.names.clone()
+    }
+
     /// The registered format name of the custom type `mime`.
     fn custom_name<'a>(&'a self, mime: &'a str) -> &'a str {
         self.names.iter().find(|(known, _)| known.eq_ignore_ascii_case(mime)).map_or(mime, |(_, name)| name.as_str())

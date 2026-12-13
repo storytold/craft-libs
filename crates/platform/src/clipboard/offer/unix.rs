@@ -939,6 +939,12 @@ pub(super) fn probe_holds_encoded(state: &mut State, mime: &str) -> Option<bool>
 }
 
 fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool> {
+    // The cached offer keeps only the first types, but a direct read of a custom type searches them all.
+    if is_custom(mime)
+        && let Some(types) = wayland_types_unbounded(state)
+    {
+        return Some(offered_name(&types, mime).is_some());
+    }
     if mime != URI_LIST || wayland_types(state).is_some() {
         return None;
     }

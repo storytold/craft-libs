@@ -555,6 +555,7 @@ impl ClipboardBackend for SystemClipboard {
         // The list of formats on offer, asked for once per call: an X11 owner that doesn't answer costs one wait.
         let mut offered = None;
         let wayland_client = self.offer.wayland_client();
+        let custom_formats = self.offer.custom_formats();
         read_later_deferring_bitmaps(
             self,
             mimes,
@@ -573,6 +574,9 @@ impl ClipboardBackend for SystemClipboard {
             move || {
                 let mut clipboard = SystemClipboard::new();
                 clipboard.offer.set_deferred(true);
+                for (mime, name) in &custom_formats {
+                    clipboard.offer.custom_format(mime, name);
+                }
                 if let Some(client) = wayland_client {
                     clipboard.offer.attach_wayland_client(client);
                 }

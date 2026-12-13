@@ -68,6 +68,15 @@ impl Offer {
         let _ = (mime, windows_name);
     }
 
+    /// The `(MIME type, name)` pairs registered with [`custom_format`](Self::custom_format); empty where the MIME type
+    /// itself is the name.
+    pub(super) fn custom_formats(&self) -> Vec<(String, String)> {
+        #[cfg(windows)]
+        return self.state.custom_names();
+        #[cfg(not(windows))]
+        Vec::new()
+    }
+
     pub(super) fn begin_read(&mut self) {
         #[cfg(all(unix, not(target_os = "macos")))]
         self.state.begin_read();
