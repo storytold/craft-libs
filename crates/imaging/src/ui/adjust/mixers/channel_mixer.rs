@@ -1,21 +1,24 @@
 //! Channel Mixer: its value and editor.
 
-use craft_behavior::IconId;
+use craft_behavior::{EditEvent, IconId};
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use craft_ui::choice::{Checkbox, RadioGroup, Swatch, SwatchShape};
-use craft_ui::contract::{Bind, EditResponse, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, BodyCx, EditResponse, Entry, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Icon, Text};
-use craft_ui::form::Field;
+use craft_ui::form::{Field, Help, SliderField};
 use craft_ui::layout_components::Row;
+use craft_ui::pickers::Select;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::style::TypeRole;
+use craft_ui::value_drag::TrackFace;
 use egui::Ui;
 
 use crate::ui::adjust::sliders::{Run, editor_group, lifted, read, words};
 use crate::ui::adjust::style::{mix, tones};
 use crate::ui::adjust::{AdjustContext, AdjustField, AdjustTrack, AdjustWords};
+use crate::ui::curve::ToneRamp;
 
 /// A Channel Mixer value: per output channel the Red, Green, Blue and Constant percentages.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -96,6 +99,44 @@ fn total_warns(total: f64) -> bool {
     total > 100.0
 }
 
+/// Mixer dialogs select a focused number for immediate replacement. Properties keeps the shared
+/// row's existing focus and gesture behavior; the dialog lifts the same rounded events through Run.
+fn mixer_row(
+    run: &mut Run<'_, '_, ChannelMixer>,
+    ui: &mut Ui,
+    cx: &mut BodyCx<'_>,
+    field: &AdjustField,
+    value: f64,
+    context: AdjustContext,
+    set: impl Fn(&ChannelMixer, f64) -> ChannelMixer,
+) {
+    if !context.is_dialog() {
+        run.slider_row(ui, cx, field, value, set);
+        return;
+    }
+    // Match AdjustField's existing NaN-to-lower-bound display guard without changing the bind.
+    let value = if value.is_nan() { *field.range.start() } else { value.clamp(*field.range.start(), *field.range.end()) };
+    let mut slider = SliderField::new(field.label.clone(), Bind::given(value).reset(field.default), field.range.clone())
+        .id_salt(field.key)
+        .step(1.0)
+        .wheel_step(1.0)
+        .select_on_focus();
+    if context.dynamic_color_sliders()
+        && let AdjustTrack::Colors(stops) = &field.track
+    {
+        slider = slider.track_face(TrackFace::new(ToneRamp::new(stops)));
+    }
+    let mut edit = slider.show(ui).edit;
+    edit.events = std::mem::take(&mut edit.events)
+        .into_iter()
+        .map(|event| match event {
+            EditEvent::Commit { .. } | EditEvent::Set { .. } => event.map(|value| field.round(value)),
+            running => running,
+        })
+        .collect();
+    run.push(cx, edit, |now, value| set(now, *value));
+}
+
 /// What a Channel Mixer editor keeps between passes: the output channel shown and the value its running gesture began
 /// with.
 #[derive(Clone, Default)]
@@ -136,6 +177,7 @@ impl<'a> ChannelMixerEditor<'a> {
         let ChannelMixerEditor { label, mut value, context } = self;
         let words = words(ui);
         let units = Env::of(ui).units();
+        let dialog = context.is_dialog();
         let mut edit = None;
         let shown = editor_group(ui, label.clone(), context, |ui, cx| {
             let now = read(&mut value, cx).unwrap_or_default();
@@ -152,14 +194,24 @@ impl<'a> ChannelMixerEditor<'a> {
                 .iter()
                 .enumerate()
                 .map(|(i, (key, name))| {
-                    AdjustField::new(key, (*name).clone(), -200.0..=200.0, identity[i])
+                    let field = AdjustField::new(key, (*name).clone(), -200.0..=200.0, identity[i])
                         .step(1.0)
-                        .track(AdjustTrack::Colors(vec![tones::BLACK, mix::SOURCES[i]]))
+                        .track(AdjustTrack::Colors(vec![tones::BLACK, mix::SOURCES[i]]));
+                    if dialog { field } else { field.unit_kind(UnitKind::Percent) }
                 })
                 .collect();
             let mut run = Run::start(&mut value, context, now, memory.began);
             let mut picked = None;
-            Field::new(words.output_channel.clone()).id_salt("output").show(ui, |ui, _| {
+            Field::new(words.output_channel.clone()).id_salt(if dialog { "output" } else { "select" }).show(ui, |ui, _| {
+                if !dialog {
+                    let entries: Vec<Entry<usize>> = if mono {
+                        vec![Entry::new(0, words.gray.clone())]
+                    } else {
+                        sources.iter().enumerate().map(|(i, (_, name))| Entry::new(i, (*name).clone())).collect()
+                    };
+                    picked = Select::new(words.output_channel.clone(), Bind::given(out), &entries).show(ui).value().copied();
+                    return;
+                }
                 picked = RadioGroup::new(words.output_channel.clone(), Bind::given(out))
                     .show(ui, |ui, _| {
                         Row::new().show(ui, |ui, _| {
@@ -175,26 +227,43 @@ impl<'a> ChannelMixerEditor<'a> {
                     .value()
                     .copied();
             });
-            let monochrome = Checkbox::new(Bind::given(mono)).label(words.monochrome.clone()).show(ui);
-            run.push(cx, monochrome, |now, on| ChannelMixer { gray: on.then_some(ChannelMixer::MONOCHROME_START), ..*now });
+            if dialog {
+                let monochrome = Checkbox::new(Bind::given(mono)).label(words.monochrome.clone()).show(ui);
+                run.push(cx, monochrome, |now, on| ChannelMixer { gray: on.then_some(ChannelMixer::MONOCHROME_START), ..*now });
+            }
             let set = move |now: &ChannelMixer, i: usize, x: f64| {
                 let mut row = now.shown_row(out);
                 row[i] = x;
                 now.with_row(out, row)
             };
             for (i, field) in fields.iter().enumerate() {
-                run.slider_row(ui, cx, field, row[i], move |now, x| set(now, i, x));
+                mixer_row(&mut run, ui, cx, field, row[i], context, move |now, x| set(now, i, x));
             }
             let total = ChannelMixer::total(row);
             let warn = total_warns(total);
-            let text = total_text(&units, &words, total);
-            let mut readout = Field::new(words.total.clone()).id_salt("total").value(text.clone());
+            let text = if dialog {
+                total_text(&units, &words, total)
+            } else {
+                let text = units.text(UnitKind::Percent, total.round(), 0..=0);
+                if total.round() < 0.0 { text } else { words.plus.fill(&[("n", &text)]) }
+            };
+            let mut readout = Field::new(words.total.clone()).id_salt("total");
+            if dialog {
+                readout = readout.value(text.clone());
+            }
             if warn {
-                readout = readout.tooltip(words.total_over.fill(&[("value", &text)]));
+                let help = words.total_over.fill(&[("value", &text)]);
+                readout = if dialog { readout.tooltip(help) } else { readout.help(Help::Status(Tone::Warn, Label::from(help))) };
             }
             readout.show(ui, |ui, _| {
+                if !dialog {
+                    let shown = Text::new(text.clone()).role(TypeRole::Mono);
+                    let shown = if warn { shown.tone(Tone::Warn) } else { shown };
+                    shown.show(ui);
+                    return;
+                }
                 Row::new().show(ui, |ui, _| {
-                    if warn {
+                    if warn && dialog {
                         Icon::new(IconSpec::svg(IconId::new("warning"))).label(words.total_over.fill(&[("value", &text)])).tone(Tone::Warn).show(ui);
                     }
                     let mut shown = Text::new(text.clone()).role(TypeRole::Mono);
@@ -204,9 +273,16 @@ impl<'a> ChannelMixerEditor<'a> {
                     shown.show(ui);
                 });
             });
-            Divider::horizontal().show(ui);
+            if dialog {
+                Divider::horizontal().show(ui);
+            }
             let constant = AdjustField::new("constant", words.constant.clone(), -200.0..=200.0, 0.0).step(1.0);
-            run.slider_row(ui, cx, &constant, row[3], move |now: &ChannelMixer, x| set(now, 3, x));
+            let constant = if dialog { constant } else { constant.unit_kind(UnitKind::Percent) };
+            mixer_row(&mut run, ui, cx, &constant, row[3], context, move |now: &ChannelMixer, x| set(now, 3, x));
+            if !dialog {
+                let monochrome = Checkbox::new(Bind::given(mono)).label(words.monochrome.clone()).show(ui);
+                run.push(cx, monochrome, |now, on| ChannelMixer { gray: on.then_some(ChannelMixer::MONOCHROME_START), ..*now });
+            }
             let memory = cx.memory::<MixerMemory>();
             memory.began = run.began();
             memory.output = picked.unwrap_or(out);

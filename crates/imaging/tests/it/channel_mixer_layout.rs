@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::Mixed;
-use craft_imaging::ui::adjust::{ChannelMixer, ChannelMixerEditor, HostedAdjustDialog, SelectiveColor, SelectiveColorEditor};
+use craft_imaging::ui::adjust::{AdjustContext, ChannelMixer, ChannelMixerEditor, HostedAdjustDialog, SelectiveColor, SelectiveColorEditor};
 use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::DialogHost;
 use craft_ui::testing::{Fixture, Target, trial};
@@ -143,5 +143,26 @@ fn channel_mixer_layout_does_not_replace_selective_colors_dropdown() {
     fixture.settle();
     let select = target(&fixture, Role::COMBO_BOX, "Colors");
     assert_eq!(fixture.tree().value_of(select.node), Some("Reds"));
-    assert_eq!(fixture.tree().value_of(target(&fixture, Role::SPIN_BUTTON, "Cyan").node), Some("0%"));
+    let cyan = target(&fixture, Role::SPIN_BUTTON, "Cyan");
+    assert!(fixture.tree().value_of(cyan.node).is_some_and(|text| text.ends_with('%')));
+    assert_eq!(fixture.tree().numeric_of(cyan.node).unwrap().value, Some(0.0));
+}
+
+#[trial]
+fn channel_mixer_properties_keeps_its_existing_select_units_and_order() {
+    let mut value = ChannelMixer::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ChannelMixerEditor::new("Channel Mixer", Bind::bound(&mut value)).context(AdjustContext::properties(true)).show(ui);
+    });
+    fixture.room(vec2(640.0, 800.0));
+    fixture.settle();
+    assert!(outputs(&fixture).is_empty());
+    assert_eq!(fixture.tree().value_of(target(&fixture, Role::COMBO_BOX, "Output Channel").node), Some("Red"));
+    let red = target(&fixture, Role::SPIN_BUTTON, "Red");
+    assert!(fixture.tree().value_of(red.node).is_some_and(|text| text.ends_with('%')));
+    assert_eq!(fixture.tree().numeric_of(red.node).unwrap().value, Some(100.0));
+    assert!(fixture.texts().iter().any(|paint| paint.text == "+100%"));
+    let mono = target(&fixture, Role::CHECK_BOX, "Monochrome");
+    let constant = target(&fixture, Role::SPIN_BUTTON, "Constant");
+    assert!(mono.rect.top() >= constant.rect.bottom());
 }
