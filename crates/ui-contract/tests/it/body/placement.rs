@@ -427,6 +427,10 @@ fn a_centered_float_centers_again_in_a_resized_window_and_when_it_reopens() {
     centered_with_row(&mut frames, &anchored, 0.0);
     let (released, _) = centered_with_row(&mut frames, &overlay, 0.0);
     assert!(centered(released, SMALL_WINDOW), "off its anchor it centers: {released:?}");
+    let fixed = overlay.clone().placed_at(Pos2::new(100.0, 100.0));
+    centered_with_row(&mut frames, &fixed, BODY.y);
+    let (unplaced, _) = centered_with_row(&mut frames, &overlay, BODY.y);
+    assert!(centered(unplaced, SMALL_WINDOW), "after fixed placement it centers: {unplaced:?}");
     frames.idle(2, |_: &mut Ui| {});
     let (reopened, _) = centered_with_row(&mut frames, &overlay, BODY.y);
     assert!(centered(reopened, SMALL_WINDOW), "it opens centered again: {reopened:?}");
