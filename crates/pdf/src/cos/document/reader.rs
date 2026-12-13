@@ -739,11 +739,14 @@ impl Document {
         // Failures from the scan stand: the members added change no scanned entry, and a
         // `/Length` found only now cannot make a stream unreadable.
         self.cache.lock().map_err(|_| CosError::Poisoned)?.clear();
-        // Trailer: the last `trailer` dictionary or cross-reference stream dictionary with a
-        // usable /Root (last in the file, whichever kind), else the catalog itself. One whose
-        // /Root is a catalog (as `root_is_catalog` judges it) beats one whose /Root is another
-        // dictionary, such as /Info, wherever it is; an FDF's /Root (no /Type, no /Pages) still
-        // counts when nothing better is there.
+        // Trailer, chosen as the renderer's rebuilt table chooses it (hayro-syntax
+        // `fallback_xref_map_inner`), so both read the same page tree (#8442): the last
+        // dictionary with a /Root whose root has /Pages, whether it follows a `trailer` keyword,
+        // is a cross-reference stream's or is an object's body (`20 0 obj << /Root 10 0 R >>`).
+        // Failing that, the last one whose /Root is a catalog, as `root_is_catalog` judges it,
+        // beats one whose /Root is another dictionary, such as /Info, wherever it is; an FDF's
+        // /Root (no /Type, no /Pages) still counts when nothing better is there. Else the catalog
+        // itself.
         // A file whose only trailers are cross-reference streams (and whose `startxref` is gone
         // or points nowhere) keeps its /Info, /ID and /Encrypt this way.
         // A /Root the slot does not answer is read by its own generation's header, as the
@@ -758,9 +761,10 @@ impl Document {
                 Arc::new(parse_indirect_shared(&data, at, &|_| None, &self.endstreams).ok()?.1)
             };
             let Object::Dict(c) = &*root else { return None };
-            Some((c.name(b"Type") == Some(b"Catalog") || c.contains(b"Pages"), at))
+            let level = if c.contains(b"Pages") { 2u8 } else { u8::from(c.name(b"Type") == Some(b"Catalog")) };
+            Some((level, at))
         };
-        let mut trailer: Option<((bool, usize), Dict)> = None;
+        let mut trailer: Option<((u8, usize), Dict)> = None;
         let mut from = 0;
         while let Some(p) = find(&data, b"trailer", from, data.len()) {
             from = p + 7;
@@ -773,7 +777,7 @@ impl Document {
             }
         }
         for at in xref_streams {
-            if trailer.as_ref().is_some_and(|((catalog, p), _)| *catalog && *p > at) {
+            if trailer.as_ref().is_some_and(|((level, p), _)| *level == 2 && *p > at) {
                 continue;
             }
             if let Ok((_, Object::Stream(s))) = parse_indirect_shared(&data, at, &|_| None, &self.endstreams)
@@ -784,14 +788,47 @@ impl Document {
                 trailer = Some((r, s.dict));
             }
         }
+        // Object bodies that are dictionaries with a /Root: each `/Root` in the file, in the
+        // object whose header comes last before it.
+        let mut root_from = 0;
+        let mut bodies_with_root = Vec::new();
+        while let Some(p) = find(&data, b"/Root", root_from, data.len()) {
+            root_from = p + 5;
+            let header = headers.partition_point(|h| h.3 <= p);
+            if let Some(at) = header.checked_sub(1).and_then(|i| headers.get(i)).and_then(|h| usize::try_from(h.1).ok())
+                && bodies_with_root.last() != Some(&at)
+            {
+                bodies_with_root.push(at);
+            }
+        }
+        for at in bodies_with_root {
+            if trailer.as_ref().is_some_and(|((level, p), _)| *level == 2 && *p > at) {
+                continue;
+            }
+            if let Ok((_, Object::Dict(d))) = parse_indirect_shared(&data, at, &|_| None, &self.endstreams)
+                && let Some(r) = rank(at, &d)
+                && trailer.as_ref().is_none_or(|(best, _)| r > *best)
+            {
+                trailer = Some((r, d));
+            }
+        }
         let trailer = match trailer {
             Some((_, t)) => t,
             None => {
-                let catalog = self
-                    .entries
-                    .object_numbers(&self.data)
-                    .into_iter()
-                    .find(|n| matches!(self.try_get(*n).as_deref(), Ok(Object::Dict(d)) if d.name(b"Type") == Some(b"Catalog")));
+                // The renderer roots a file with no trailer at the last catalog in the file; one
+                // only an object stream holds comes after those, by number.
+                let numbers = self.entries.object_numbers(&self.data);
+                let is_catalog = |n: u32| matches!(self.try_get(n).as_deref(), Ok(Object::Dict(d)) if d.name(b"Type") == Some(b"Catalog"));
+                let in_file = numbers
+                    .iter()
+                    .filter_map(|&n| match entries.get(&n) {
+                        Some(XrefEntry::InFile { offset, .. }) => Some((*offset, n)),
+                        _ => None,
+                    })
+                    .filter(|&(_, n)| is_catalog(n))
+                    .max()
+                    .map(|(_, n)| n);
+                let catalog = in_file.or_else(|| numbers.into_iter().find(|&n| is_catalog(n)));
                 let Some(c) = catalog else { return Err(CosError::Syntax { offset: 0, detail: "no document catalog found".into() }) };
                 let mut t = Dict::new();
                 t.set(b"Root".to_vec(), Object::Ref(ObjRef::new(c, self.generation(c))));
