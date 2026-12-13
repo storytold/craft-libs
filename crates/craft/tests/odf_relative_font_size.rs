@@ -9,6 +9,9 @@ fn named_odf_relative_font_sizes_survive_docx_export() {
         xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
         office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
       <office:styles>
+        <style:default-style style:family="paragraph"><style:text-properties fo:font-size="14pt"/></style:default-style>
+        <style:style style:name="DefaultRelativeRoot" style:family="paragraph"><style:text-properties style:font-size-rel="6pt"/></style:style>
+        <style:style style:name="DefaultRelativeChild" style:family="paragraph" style:parent-style-name="DefaultRelativeRoot"><style:text-properties style:font-size-rel="-3pt"/></style:style>
         <style:style style:name="ParaParent" style:family="paragraph"><style:text-properties fo:font-size="12pt"/></style:style>
         <style:style style:name="ParaPlus" style:family="paragraph" style:parent-style-name="ParaParent"><style:text-properties style:font-size-rel="6pt"/></style:style>
         <style:style style:name="ParaMinus" style:family="paragraph" style:parent-style-name="ParaParent"><style:text-properties style:font-size-rel="-3pt"/></style:style>
@@ -23,6 +26,8 @@ fn named_odf_relative_font_sizes_survive_docx_export() {
         <style:style style:name="CharAbsolute" style:family="text" style:parent-style-name="CharParent"><style:text-properties fo:font-size="9pt"/></style:style>
       </office:styles>
       <office:body><office:text>
+        <text:p text:style-name="DefaultRelativeRoot">Parentless paragraph relative to the default</text:p>
+        <text:p text:style-name="DefaultRelativeChild">Paragraph relative to that root</text:p>
         <text:p text:style-name="ParaParent">Paragraph base</text:p>
         <text:p text:style-name="ParaPlus">Paragraph plus</text:p>
         <text:p text:style-name="ParaMinus">Paragraph minus</text:p>
@@ -39,6 +44,7 @@ fn named_odf_relative_font_sizes_survive_docx_export() {
 
     fn assert_styles(doc: &Document) {
         for (style, parent) in [
+            ("DefaultRelativeChild", "DefaultRelativeRoot"),
             ("ParaPlus", "ParaParent"),
             ("ParaMinus", "ParaParent"),
             ("ParaChained", "ParaPlus"),
@@ -50,6 +56,8 @@ fn named_odf_relative_font_sizes_survive_docx_export() {
             assert_eq!(doc.styles.get(style).unwrap().based_on.as_deref(), Some(parent), "{style}");
         }
         let expected = [
+            ("DefaultRelativeRoot", None, 20.0),
+            ("DefaultRelativeChild", None, 17.0),
             ("ParaParent", None, 12.0),
             ("ParaPlus", None, 18.0),
             ("ParaMinus", None, 9.0),

@@ -1407,16 +1407,18 @@ impl Styles {
 
     fn relative_size(&self, name: &str, style: &StyleInfo) -> Option<f32> {
         let chain = self.chain(name);
-        if chain.len() < 2
+        let paragraph_default = self.default_size.filter(|_| style.family.as_deref() == Some("paragraph"));
+        if (chain.len() < 2 && paragraph_default.is_none())
             || chain.last()?.1.parent.is_some()
             || chain.iter().any(|(_, parent)| parent.declared_auto || parent.family != style.family)
         {
             return None;
         }
-        let mut size = if style.family.as_deref() == Some("paragraph") { self.default_size } else { None };
+        let mut size = paragraph_default;
         for (_, level) in chain.into_iter().rev() {
             size = level.fmt.font_size(size);
-            if level.parent.is_some()
+            // A parentless named paragraph can use its explicit paragraph default.
+            if (level.parent.is_some() || paragraph_default.is_some())
                 && let Some(delta) = level.relative_size
             {
                 size = size.map(|points| (points + delta).clamp(1.0, 1638.0));
