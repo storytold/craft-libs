@@ -253,13 +253,15 @@ fn generates_block_box(css: &str) -> bool {
 fn display_is_block(value: &str) -> Option<bool> {
     let value = value.trim().to_ascii_lowercase();
     match value.as_str() {
-        "block" | "list-item" | "flex" | "grid" | "table" | "flow-root" | "-webkit-box" | "-webkit-flex" | "-moz-box" | "-ms-flexbox"
+        "block" | "list-item" | "flex" | "grid" | "table" | "flow" | "flow-root" | "-webkit-box" | "-webkit-flex" | "-moz-box" | "-ms-flexbox"
         | "-ms-grid" => return Some(true),
         "inline"
         | "inline-block"
         | "inline-flex"
         | "inline-grid"
         | "inline-table"
+        | "initial"
+        | "unset"
         | "none"
         | "contents"
         | "run-in"
@@ -287,17 +289,24 @@ fn display_is_block(value: &str) -> Option<bool> {
     // (`flow`, `flow-root`, `table`, `flex`, `grid`, `ruby`), or `list-item` with either. An
     // omitted outer type is `block` (`inline` for `ruby`).
     let words: Vec<&str> = value.split_whitespace().collect();
-    if words.len() < 2
-        || words.len() > 3
-        || !words
-            .iter()
-            .all(|w| matches!(*w, "block" | "inline" | "run-in" | "flow" | "flow-root" | "table" | "flex" | "grid" | "ruby" | "list-item"))
-    {
+    if !(2..=3).contains(&words.len()) {
         return None;
     }
-    Some(match words.iter().find(|w| matches!(**w, "block" | "inline" | "run-in")) {
-        Some(outer) => *outer == "block",
-        None => !words.contains(&"ruby"),
+    let (mut outer, mut inner, mut list_item) = (None, None, false);
+    for &w in &words {
+        match w {
+            "block" | "inline" | "run-in" if outer.is_none() => outer = Some(w),
+            "flow" | "flow-root" | "table" | "flex" | "grid" | "ruby" if inner.is_none() => inner = Some(w),
+            "list-item" if !list_item => list_item = true,
+            _ => return None,
+        }
+    }
+    if list_item && inner.is_some_and(|i| !matches!(i, "flow" | "flow-root")) {
+        return None;
+    }
+    Some(match outer {
+        Some(o) => o == "block",
+        None => inner != Some("ruby"),
     })
 }
 
@@ -1337,7 +1346,7 @@ impl<'r> Builder<'r> {
         let in_table = self.tables.len() < model::MAX_DEPTH;
         self.close_implicitly(name, is_table_part);
         // The anchor of an `a` goes into the paragraph the element starts, so it is pushed once
-        // the element's kind has flushed the one before.
+        // the element is on the stack and its kind has flushed any paragraph before.
         let anchor = if name == "a" && !self.in_head() { attr(attrs, "id").or_else(|| attr(attrs, "name")).filter(|s| !s.is_empty()) } else { None };
         if self.start_special(name, attrs) {
             return;
@@ -1366,9 +1375,6 @@ impl<'r> Builder<'r> {
         }
         if kind != ElKind::Inline {
             self.flush();
-        }
-        if let Some(id) = anchor {
-            self.start_para().inlines.push(Inline::Anchor(id.to_string()));
         }
         let ElementStyle { mut fmt, block_background, align, preserve, page_break, page_break_after } = self.element_style(name, attrs, kind, &css);
         match kind {
@@ -1476,6 +1482,9 @@ impl<'r> Builder<'r> {
             page_break_after,
             used: false,
         });
+        if let Some(id) = anchor {
+            self.start_para().inlines.push(Inline::Anchor(id.to_string()));
+        }
     }
 
     pub(super) fn end(&mut self, name: &str) {

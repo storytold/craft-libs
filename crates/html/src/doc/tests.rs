@@ -2373,7 +2373,16 @@ fn display_block_in_pre_and_misnested_markup_keeps_the_text() {
 
 #[test]
 fn display_values_that_are_not_blocks_leave_inline_elements_inline() {
-    for css in ["display:inline", "display: inline-block", "color:red", "display:block;display:inline", "display:none", "display:contents"] {
+    for css in [
+        "display:inline",
+        "display: inline-block",
+        "color:red",
+        "display:block;display:inline",
+        "display:block;display:initial",
+        "display:block;display:unset",
+        "display:none",
+        "display:contents",
+    ] {
         let f = parse(&format!("<span style=\"{css}\">one</span><span style=\"{css}\">two</span>"));
         assert_eq!(plain_texts(&f), vec!["onetwo"], "{css}");
     }
@@ -2382,6 +2391,7 @@ fn display_values_that_are_not_blocks_leave_inline_elements_inline() {
         "display:GRID",
         "display:list-item",
         "display:table",
+        "display:flow",
         "display:flow-root",
         "color:red;display:inline;display:block !important",
     ] {
@@ -2392,11 +2402,13 @@ fn display_values_that_are_not_blocks_leave_inline_elements_inline() {
 
 #[test]
 fn display_block_anchor_starts_the_block_it_names() {
-    let f = parse(r#"<p>Intro text <a id="target" style="display:block">Target</a> after</p>"#);
+    let f = parse(r#"<p>Intro text <a id="target" style="display:block;text-align:right;margin-top:12pt">Target</a> after</p>"#);
     let ps = paras(&f);
     assert_eq!(plain_texts(&f), vec!["Intro text", "Target", "after"]);
     assert!(!ps[0].inlines.iter().any(|i| matches!(i, Inline::Anchor(_))));
     assert!(matches!(&ps[1].inlines[0], Inline::Anchor(id) if id == "target"));
+    assert_eq!(ps[1].align, Some(Align::Right));
+    assert_eq!(ps[1].spacing.before, Some(12.0));
 }
 
 #[test]
@@ -2409,11 +2421,27 @@ fn display_block_mark_keeps_its_highlight() {
 
 #[test]
 fn an_invalid_display_value_is_ignored_and_two_value_forms_are_read() {
-    for css in ["display:block;display:foo", "display:block flow", "display:block flow-root", "display:flow-root list-item", "display:block flex"] {
+    for css in [
+        "display:block;display:foo",
+        "display:block;display:inline inline",
+        "display:block;display:block inline",
+        "display:block flow",
+        "display:block flow-root",
+        "display:flow-root list-item",
+        "display:block flex",
+    ] {
         let f = parse(&format!("<span style=\"{css}\">one</span><span style=\"{css}\">two</span>"));
         assert_eq!(plain_texts(&f), vec!["one", "two"], "{css}");
     }
-    for css in ["display:inline flow-root", "display:inline flex", "display:inline;display:foo", "display:inline list-item"] {
+    for css in [
+        "display:inline flow",
+        "display:inline flow-root",
+        "display:inline flex",
+        "display:inline;display:foo",
+        "display:inline;display:block inline",
+        "display:inline;display:flex list-item",
+        "display:inline list-item",
+    ] {
         let f = parse(&format!("<span style=\"{css}\">one</span><span style=\"{css}\">two</span>"));
         assert_eq!(plain_texts(&f), vec!["onetwo"], "{css}");
     }
