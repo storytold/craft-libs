@@ -5118,21 +5118,20 @@ fn a_windows_popup_with_an_open_fade_stays_visible_until_its_lift_opens() {
     windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
     let palette = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
     let closed = RefCell::new(Vec::new());
+    let opacity = Cell::new(None);
     let frame = |mut open| {
+        opacity.set(None);
         windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() });
         windows.frame(vec![], vec![], |ui| {
             Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
             let overlay = layer_at_the_menu(Overlay::menu().motion(craft_ui::runtime::motion::spec::OPEN_FADE));
             let props = ContainerProps::new().mount(Mount::Layer(overlay));
             Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut open)), closed: &closed }.id_salt("fading popup").show(ui, |ui, _| {
+                if !ui.is_sizing_pass() {
+                    opacity.set(Some(ui.opacity()));
+                }
                 ui.label("Fading row");
             });
-        })
-    };
-    let owner_opacity = |out: &Out| {
-        out.shapes.iter().filter(|(id, _)| *id == ViewportId::ROOT).flat_map(|(_, shapes)| shapes).find_map(|shape| match shape {
-            egui::Shape::Text(text) if text.galley.text() == "Fading row" => Some(text.opacity_factor),
-            _ => None,
         })
     };
     for _ in 0..4 {
@@ -5143,25 +5142,27 @@ fn a_windows_popup_with_an_open_fade_stays_visible_until_its_lift_opens() {
         let out = frame(true);
         shown = MenuUnderPalette::palette_shown(&out, shown);
     }
-    let mut fading_out = false;
+    let mut closing_opacity = Vec::new();
     for _ in 0..3 {
         let out = frame(false);
         shown = MenuUnderPalette::palette_shown(&out, shown);
-        fading_out |= owner_opacity(&out).is_some_and(|alpha| 0.0 < alpha && alpha < 1.0);
+        closing_opacity.push(opacity.get());
     }
-    assert!(fading_out, "the popup is still partially visible as it closes");
+    let fading = |alpha: Option<f32>| alpha.is_some_and(|alpha| 0.0 < alpha && alpha < 1.0);
+    assert!(closing_opacity.iter().copied().any(fading), "the popup is still partially visible as it closes: {closing_opacity:?}");
 
     let mut frames = Vec::new();
     for _ in 0..20 {
         let out = frame(true);
         shown = MenuUnderPalette::palette_shown(&out, shown);
-        frames.push((shown, MenuUnderPalette::lifted(&out).is_some(), owner_opacity(&out)));
+        let owner_paints = texts_of(&out, ViewportId::ROOT).iter().any(|(label, _)| label == "Fading row");
+        frames.push((shown, MenuUnderPalette::lifted(&out).is_some(), owner_paints, opacity.get()));
     }
     assert!(
-        frames.iter().any(|(shown, lifted, alpha)| !shown && !lifted && alpha.is_some_and(|alpha| 0.0 < alpha && alpha < 1.0)),
+        frames.iter().any(|(shown, lifted, paints, alpha)| !shown && !lifted && *paints && fading(*alpha)),
         "the overlapping palette yields while the reopening popup paints inline: {frames:?}"
     );
-    assert!(matches!(frames.last(), Some((true, true, _))), "after the fade the popup lifts and the palette returns: {frames:?}");
+    assert!(matches!(frames.last(), Some((true, true, _, _))), "after the fade the popup lifts and the palette returns: {frames:?}");
 }
 
 /// A passive popup can become interactive without reopening its native window.
