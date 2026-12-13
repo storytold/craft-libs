@@ -2592,3 +2592,23 @@ fn a_shift_drag_held_at_the_right_edge_does_not_scroll_time() {
     panel.fixture.release_at(edge);
     panel.fixture.hold(Modifiers::NONE);
 }
+
+/// Escape ends a marquee with its corner: the next one begins where it is pressed, not where the cancelled one did.
+#[trial]
+fn a_marquee_after_a_cancelled_one_begins_at_its_own_press() {
+    let mut panel = long_panel();
+    let first = panel.at(V1, 1.0) - Vec2::new(0.0, MARQUEE_RISE);
+    let over = panel.at(V1, 4.0) + Vec2::new(0.0, MARQUEE_RISE);
+    panel.fixture.drag_hold_at(first, over - first);
+    assert_eq!(panel.selection(), vec![ClipId(1)], "premise: the first marquee runs and crosses clip 1");
+    panel.fixture.key(Key::Escape, Modifiers::NONE);
+    panel.fixture.release_at(over);
+    assert_eq!(panel.selection(), Vec::<ClipId>::new(), "premise: Escape took it back");
+    // Right of clip 1: from its own press the next marquee crosses nothing, from the first one's corner clip 1.
+    let second = panel.at(V1, 7.0) - Vec2::new(0.0, MARQUEE_RISE);
+    let to = panel.at(V1, 8.0) + Vec2::new(0.0, MARQUEE_RISE);
+    panel.fixture.drag_hold_at(second, to - second);
+    assert_eq!(panel.selection(), Vec::<ClipId>::new(), "while it runs");
+    panel.fixture.release_at(to);
+    assert_eq!(panel.selection(), Vec::<ClipId>::new(), "and at its release");
+}
