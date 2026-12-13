@@ -28,9 +28,9 @@ todo = "warn"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 chrono.workspace = true
-roxmltree = "0.21"
-ureq = { version = "3.5", default-features = false, features = ["rustls"] }
-url = "2.5"
+roxmltree = "0.21.2"
+ureq = { version = "3.5.0", default-features = false, features = ["rustls"] }
+url = "2.5.8"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
@@ -50,7 +50,7 @@ windows = { version = "0.62.2", features = [
 windows-future = "0.3.2"
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-tempfile = "3.27"
+tempfile = "3.27.0"
 
 [target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "netbsd", target_os = "freebsd", target_os = "openbsd", target_os = "dragonfly"))'.dependencies]
 nix = { version = "0.31.3", features = ["net", "uio"] }
