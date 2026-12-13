@@ -27,6 +27,9 @@ const WOFF2: &[u8] = include_bytes!("data/Tiny-glyf.woff2");
 fn decodes_woff2_without_the_preview_client() -> Result<(), craft_font_store::Woff2DecodeError> {
     let sfnt = craft_font_store::decode_woff2(WOFF2)?;
     assert!(is_font(&sfnt));
+    let mut no_nominal_size = WOFF2.to_vec();
+    no_nominal_size[16..20].fill(0);
+    assert_eq!(craft_font_store::decode_woff2(&no_nominal_size)?, sfnt);
     assert!(craft_font_store::decode_woff2(&WOFF2[..20]).is_err());
     assert!(craft_font_store::decode_woff2(&WOFF2[..WOFF2.len() - 1]).is_err());
     let mut unpadded = WOFF2[..463].to_vec();
