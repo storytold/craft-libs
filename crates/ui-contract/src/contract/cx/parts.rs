@@ -316,6 +316,8 @@ impl PartBuilder<'_> {
 /// Step 7's context: the step-5 read view plus the rect geometry and the part builders.
 #[non_exhaustive]
 pub struct PartsCx<'a, C: Component> {
+    /// Visible clip in layer coordinates before the collection's document transform.
+    pub clip: Rect,
     /// The rect minus padding, mirrored for right-to-left.
     pub content_rect: Rect,
     /// Start and end geometry of the rect.

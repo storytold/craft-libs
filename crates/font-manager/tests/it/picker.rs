@@ -27,7 +27,7 @@ use egui::{Color32, Event, Key, Modifiers, Shape};
 const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-SemiBold.ttf");
 
-fn catalog_of(faces: &[&[u8]]) -> Arc<Catalog> {
+pub(crate) fn catalog_of(faces: &[&[u8]]) -> Arc<Catalog> {
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
     for bytes in faces {
         catalog.add_bytes(bytes.to_vec(), Source::Bundled, &Limits::default()).expect("a font file");
@@ -117,7 +117,7 @@ fn rig_full(
     (fx, seen)
 }
 
-fn open(fx: &mut Fixture) {
+pub(crate) fn open(fx: &mut Fixture) {
     fx.key(Key::Tab, Modifiers::NONE);
     fx.key(Key::ArrowDown, Modifiers::ALT);
     fx.settle();
@@ -509,6 +509,62 @@ fn the_closed_fields_wheel_steps_one_family_per_line_through_the_filtered_order_
     assert_eq!(seen.borrow().picks, [(all[2].clone(), None)]);
 }
 
+/// Escape during a wheel run over the closed field puts the family back, and the notches left in that wheel gesture
+/// neither step a family nor reach a host row; the next gesture does.
+#[trial]
+fn after_escape_the_rest_of_a_wheel_gesture_reaches_no_family_and_no_host_row() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let host = vec![vec![HostFontRow::action("load", "Load font file")]];
+    let (mut fx, seen) = rig_with_host(three_faces(), vec![], host, None);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert_eq!(seen.borrow().family, all[1], "the notch steps the family");
+    fx.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(seen.borrow().family, all[0], "Escape puts the family back");
+    fx.frame(vec![wheel_lines(1.0)]);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[0], "the rest of the gesture steps no family");
+    assert!(seen.borrow().host_picks.is_empty(), "and runs no host row: {:?}", seen.borrow().host_picks);
+    assert!(seen.borrow().picks.is_empty(), "nothing is picked: {:?}", seen.borrow().picks);
+
+    fx.frame(vec![wheel_lines(1.0)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().host_picks, ["load"], "the next gesture reaches the host row");
+}
+
+/// A device that cancels the wheel gesture Escape ended, in the pass of a backward notch, hands the picker a `Cancel`
+/// share that still counts the gesture's end; the notch folded into it does not reach the host row.
+#[trial]
+fn after_escape_a_cancel_share_of_the_wheel_gesture_reaches_no_host_row() {
+    let cancel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::Vec2::ZERO,
+        phase: egui::TouchPhase::Cancel,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let host = vec![vec![HostFontRow::action("load", "Load font file")]];
+    let (mut fx, seen) = rig_with_host(three_faces(), vec![], host, None);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert_eq!(seen.borrow().family, all[1], "the notch steps the family");
+    fx.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(seen.borrow().family, all[0], "Escape puts the family back");
+    fx.frame(vec![wheel_lines(1.0), cancel]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[0], "the canceled gesture steps no family");
+    assert!(seen.borrow().host_picks.is_empty(), "and runs no host row: {:?}", seen.borrow().host_picks);
+    assert!(seen.borrow().picks.is_empty(), "nothing is picked: {:?}", seen.borrow().picks);
+
+    fx.frame(vec![wheel_lines(1.0)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().host_picks, ["load"], "the next gesture reaches the host row");
+}
+
 /// A huge or non-finite wheel delta takes at most one pass over the stops. The step counter fails the test on the
 /// first step past the last stop, so a walk that would run on stops there.
 #[trial]
@@ -665,7 +721,12 @@ fn styled_face(family: &str, style: &str, weight: u16) -> Vec<u8> {
 }
 
 /// [`styled_face`] with the PANOSE digits `panose` in its `OS/2` table.
-fn classified_face(family: &str, style: &str, weight: u16, panose: [u8; 10]) -> Vec<u8> {
+pub(crate) fn classified_face(family: &str, style: &str, weight: u16, panose: [u8; 10]) -> Vec<u8> {
+    named_face(family, style, &format!("{}-{style}", family.replace(' ', "")), weight, panose)
+}
+
+/// [`classified_face`] with the PostScript name `postscript`, which tells apart two faces of one family and style.
+pub(crate) fn named_face(family: &str, style: &str, postscript: &str, weight: u16, panose: [u8; 10]) -> Vec<u8> {
     use write_fonts::FontBuilder;
     use write_fonts::tables::maxp::Maxp;
     use write_fonts::tables::name::{Name, NameRecord};
@@ -676,7 +737,7 @@ fn classified_face(family: &str, style: &str, weight: u16, panose: [u8; 10]) -> 
         NameRecord::new(3, 1, 0x409, NameId::new(1), family.to_owned().into()),
         NameRecord::new(3, 1, 0x409, NameId::new(2), style.to_owned().into()),
         NameRecord::new(3, 1, 0x409, NameId::new(4), format!("{family} {style}").into()),
-        NameRecord::new(3, 1, 0x409, NameId::new(6), format!("{}-{style}", family.replace(' ', "")).into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(6), postscript.to_owned().into()),
     ];
     let mut builder = FontBuilder::new();
     builder.add_table(&Name::new(records)).expect("name");

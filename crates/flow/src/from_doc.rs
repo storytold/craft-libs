@@ -516,7 +516,10 @@ fn flow_list(doc: &Document, kind: Kind, list: Option<ListInfo>, p: &Paragraph, 
 /// document's styles (HTML, RTF) need these to show it the same. A list paragraph leaves its
 /// indents to the list.
 fn resolved_spacing(doc: &Document, p: &Paragraph, listed: bool, table: Option<&ParaProps>) -> Spacing {
-    let r = doc.styles.resolve_para_in(&p.props, table);
+    let mut r = doc.styles.resolve_para_in(&p.props, table);
+    if r.indent_chars.iter().any(|c| *c != 0.0) {
+        r.set_char_unit(doc.styles.resolve_char(p.props.style.as_deref(), &p.mark).size);
+    }
     let pt = |v: f32| v.is_finite().then(|| v.clamp(-1584.0, 1584.0));
     let indent = |v: f32| if listed { None } else { pt(v) };
     Spacing {
@@ -654,6 +657,9 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, table: Option<&P
                         out.page_break |= prev.page_break;
                         out.list = prev.list;
                     } else {
+                        if opts.spacing && prev.list.is_some() {
+                            out.spacing = para_spacing(doc, p, false, table, opts);
+                        }
                         done.push(prev);
                     }
                 }

@@ -695,7 +695,7 @@ impl Writer {
         }
         // The paragraph's own spacing and indents (as it resolves in its document) win over the
         // kind's: a later control word replaces an earlier one.
-        out.push_str(&spacing_words(&p.spacing));
+        out.push_str(&spacing_words(&p.spacing, p.rtl));
         out
     }
 
@@ -854,10 +854,11 @@ impl Writer {
 }
 
 /// A paragraph's spacing, line spacing and indents as RTF control words (twips).
-fn spacing_words(sp: &model::Spacing) -> String {
+fn spacing_words(sp: &model::Spacing, rtl: bool) -> String {
     use craft_wordmodel::props::LineSpacing;
     let mut out = String::new();
-    for (word, value) in [("sb", sp.before), ("sa", sp.after), ("li", sp.left), ("ri", sp.right), ("fi", sp.first)] {
+    let (left_word, right_word) = if rtl { ("lin", "rin") } else { ("li", "ri") };
+    for (word, value) in [("sb", sp.before), ("sa", sp.after), (left_word, sp.left), (right_word, sp.right), ("fi", sp.first)] {
         if let Some(value) = value.filter(|v| v.is_finite()) {
             let twips = (f64::from(value.clamp(-1584.0, 1584.0)) * 20.0).round() as i32;
             out.push_str(&format!("\\{word}{twips}"));

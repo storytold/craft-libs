@@ -23,7 +23,7 @@ use egui::Ui;
 
 use super::Session;
 use super::context::PanelContext;
-use super::drag::{LayersDrag, accepts_drop, accepts_part_drop, clip_cursor, host_drop_place, layer_drop};
+use super::drag::{LayersDrag, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, layer_drop};
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
 use crate::ui::tree::{LayerRowKey, LayerTree};
@@ -50,6 +50,8 @@ pub(super) fn show_body<T: LayerTree>(
 ) -> BodyOutput<T::Id> {
     let tree = cx.tree;
     let filtered = rows.filtered();
+    // Where a drop finds its place by its neighbors alone.
+    let relaxed = rows.flattened();
     let order = rows.keys();
     let mut selection = list_selection(cx, session);
     // The reveal moves the lead, so a layer revealed with a sub-row of its own selected reveals that row.
@@ -84,9 +86,9 @@ pub(super) fn show_body<T: LayerTree>(
         .columns(columns)
         .selection(Bind::bound(&mut selection))
         .can_rename(|key| matches!(key, LayerRowKey::Layer(id) if tree.info(id).renamable))
-        .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, _over, insert| {
-            accepts_drop(tree, drag, order, insert, craft_ui::runtime::drag::drop_modifiers(&ctx))
-        })
+        .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, over, insert| accepts_gap(drag, rows, order, (over, insert)))
+        .accepts_move(|mv| accepts_drop(tree, mv, order, relaxed, craft_ui::runtime::drag::drop_modifiers(&ctx)))
+        .top_level_takes(|drag| relaxed || tree.top_level_takes(&drag.keys))
         .drag_payload({
             let document = cx.document;
             move |drag: &ListDrag<LayerRowKey<T::Id>>| Some(LayersDrag::of_rows(drag, document))
@@ -139,7 +141,7 @@ pub(super) fn show_body<T: LayerTree>(
 
     let mut events: Vec<LayersEvent<T::Id>> = reveal.opens.iter().cloned().map(LayersEvent::Open).collect();
     let drop_preview = match &out.pending_drop {
-        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => match layer_drop(mv, order, &parent_of, filtered) {
+        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => match layer_drop(mv, order, &parent_of, relaxed) {
             Some(LayerDrop::Layers(layers)) => Some(layers),
             _ => None,
         },
@@ -147,7 +149,7 @@ pub(super) fn show_body<T: LayerTree>(
     };
     let selection_changed = out.events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. }));
     let list_events = out.events;
-    map_events(cx, order, &parent_of, filtered, lock_name, session, list_events, &mut events);
+    map_events(cx, order, &parent_of, relaxed, lock_name, session, list_events, &mut events);
     if selection_changed {
         let mut layers: Vec<T::Id> = Vec::new();
         for key in &selection.items {

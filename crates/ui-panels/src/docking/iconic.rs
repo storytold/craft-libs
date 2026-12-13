@@ -11,7 +11,7 @@ use super::{
     start_icon_drag,
 };
 use crate::buttons::{ActiveLook, IconButton};
-use crate::contract::overlay::Anchor;
+use crate::contract::overlay::{Anchor, PlacementKind};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, HeaderEdge, HeaderParts, HeaderRegion,
     MeasureCx, Name, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, Sizing,
@@ -22,13 +22,14 @@ use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::env::{Env, EnvValue, Label, with_env};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::memory::sub;
+use crate::runtime::windows::ResizeEdge;
 use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, StyleColor, StyleCx, SurfaceKind, SurfaceStyle};
 use crate::tabs::PanelTabLook;
 use craft_behavior::dock::{Column, DockEdge, Group};
 use craft_behavior::overlay::Side;
 use craft_behavior::{Axis, CursorIcon, DockSide, Metrics, PartKey, PressPhase, Sense, Value};
 use craft_theme::ControlSize;
-use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
+use egui::{Id, Pos2, Rect, Response, Ui, UiBuilder, Vec2};
 use std::fmt::Debug;
 use std::hash::Hash;
 
@@ -174,7 +175,8 @@ pub struct FlyoutResize<P> {
     /// The new width, when it differs from the width the column placed the flyout with: a drag of the top or
     /// bottom edge leaves it `None`, so the group's width keeps following the column's expanded width.
     pub width: Option<f32>,
-    /// The new height, when it differs from the height the flyout showed at.
+    /// The new height, when it differs from the height the flyout showed at: a drag of the side edge leaves it `None`,
+    /// so the height keeps following the body at the new width.
     pub height: Option<f32>,
     /// The top edge's offset from the icons' top, when the top edge moved.
     pub offset: Option<f32>,
@@ -240,9 +242,10 @@ pub struct IconicColumnStyle {
 /// icon groups, the top and bottom of the stack and each icon group's cells, which join its tabs. The flyout shows
 /// its group through the `view` of [`show_flyouts`](IconicColumn::show_flyouts), with the opened panel active, as tall as the view measures the
 /// group within the room and at least the height of its panels' default heights, which a panel whose
-/// [`FlyoutHeight`] is `Content` leaves to its group docked in a column; a group the user sized keeps that size. The
-/// flyout's top is level with its group's icons, shifted by the group's `flyout_offset`, inside `within`; a flyout
-/// taller than the room below that top moves up by what it overflows and no further.
+/// [`FlyoutHeight`] is `Content` leaves to its group docked in a column; a group the user sized keeps that size, up to
+/// the shown panel's [`PanelSpec::flyout_growth`] over its measure. The flyout's top is level with its group's icons,
+/// shifted by the group's `flyout_offset`, inside `within`; a flyout taller than the room below that top moves up by
+/// what it overflows and no further.
 /// The user resizes it by its top and bottom edges and the edge away from the column; each step comes back in
 /// [`IconicColumnOutput::flyout`], which the host keeps in the group (`flyout_width`, `flyout_height`, `flyout_offset`).
 ///
@@ -328,13 +331,29 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
 }
 
 /// Where the flyout of one cell shows: the group with the cell's panel active, its top left, its size, whether the
-/// height is the group's own (the body's measure does not change it) and the top of the group's icons.
+/// height is the group's own (the body's measure sets only its limit), the limit over the body's measure that the shown
+/// panel asks for ([`PanelSpec::flyout_growth`]) and the top of the group's icons.
 struct FlyoutPlan<P> {
     group: Group<P>,
     top_left: Pos2,
     size: Vec2,
     fixed: bool,
+    growth: Option<f32>,
     icons_top: f32,
+}
+
+/// Whether a resize of `kind` moves an edge across the width, and one down the height.
+fn moves(kind: PlacementKind) -> (bool, bool) {
+    match kind {
+        PlacementKind::Size(ResizeEdge::Left | ResizeEdge::Right) => (true, false),
+        PlacementKind::Size(ResizeEdge::Top | ResizeEdge::Bottom) => (false, true),
+        _ => (true, true),
+    }
+}
+
+/// Whether a resize of `kind` moves the top edge and leaves the bottom one.
+fn holds_bottom(kind: PlacementKind) -> bool {
+    matches!(kind, PlacementKind::Size(ResizeEdge::Top | ResizeEdge::TopLeft | ResizeEdge::TopRight))
 }
 
 /// Where the parts of an iconic column sit.
@@ -443,8 +462,11 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         };
         let outer = Env::of(ui).get::<ActiveLook>();
         self.view = Some(Box::new(move |group, at, ui, body| {
+            // The flyout places its group itself, so the scope takes no room in the flyout's flow: the gap after it
+            // would make the flyout taller than its group, and each resize would save the height with it.
+            let mut place = ui.new_child(UiBuilder::new());
             with_env(
-                ui,
+                &mut place,
                 |overrides| {
                     overrides.values.set(outer);
                 },
@@ -591,9 +613,13 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         let fixed = group.flyout_height.is_some_and(|height| height.is_finite() && height >= 0.0);
         let height = self.flyout_height(&group, sizes).max(least.y).min(bounds.height());
         let offset = group.flyout_offset.filter(|offset| offset.is_finite()).unwrap_or(0.0);
-        let top = (icons + offset).min(bounds.bottom() - height).max(bounds.top());
+        let growth = group.active_panel().and_then(|panel| (self.spec)(panel).flyout_growth);
+        // A limited flyout may show shorter than the height saved, so its top gives way only for the least height; the
+        // layer keeps the height it takes inside the bounds.
+        let room = if growth.is_some() { least.y } else { height };
+        let top = (icons + offset).min(bounds.bottom() - room).max(bounds.top());
         let left = if right { column.right() } else { column.left() - width };
-        Some(FlyoutPlan { group, top_left: Pos2::new(left, top), size: Vec2::new(width, height), fixed, icons_top: icons })
+        Some(FlyoutPlan { group, top_left: Pos2::new(left, top), size: Vec2::new(width, height), fixed, growth, icons_top: icons })
     }
 }
 
@@ -891,29 +917,28 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let mut dismissed = false;
         let mut resized = None;
         for (at, plan) in plans.into_iter().enumerate() {
-            let Some(FlyoutPlan { group, top_left, size, fixed, icons_top }) = plan else { continue };
-            let shown = Flyout::new(opens, size, auto_collapse).within(bounds).least(least).docked(self.framed).show_popup(
-                ui,
-                popup.at(at),
-                Anchor::Point(top_left),
-                |ui, body, place| match place {
-                    // A height the user gave the group is the flyout's: its body's measure leaves it.
-                    GroupAt::Measure(_) if fixed => None,
-                    _ => view(&group, place, ui, body),
-                },
-            );
+            let Some(FlyoutPlan { group, top_left, size, fixed, growth, icons_top }) = plan else { continue };
+            let flyout = Flyout::new(opens, size, auto_collapse).within(bounds).least(least).docked(self.framed).sized(fixed);
+            let flyout = match growth {
+                Some(growth) => flyout.growth(growth),
+                None => flyout,
+            };
+            let shown = flyout.show_popup(ui, popup.at(at), Anchor::Point(top_left), |ui, body, place| view(&group, place, ui, body));
             let Some(shown) = shown else { continue };
             dismissed |= shown.dismissed;
             if let Some(change) = shown.placed
                 && let Some(panel) = group.panels.first()
             {
-                // Only the dimensions the user changed are reported: the column placed the flyout at `size`'s width,
-                // and at the group's height when it has one, else at the height its body took.
+                // Only the dimensions the dragged edge moves are reported, and only when they differ from what the column
+                // placed: the body may take another height at a new width, which is not a height the user gave.
+                let (across, down) = moves(change.kind);
                 let changed = |now: f32, placed: f32| ((now - placed).abs() > 0.5).then_some(now);
-                let placed_height = if fixed { size.y } else { shown.rect.height() };
-                let top = change.rect.top();
-                let offset = (top != top_left.y).then_some(top - icons_top);
-                let (width, height) = (changed(change.rect.width(), size.x), changed(change.rect.height(), placed_height));
+                let tall = shown.most.map_or(change.rect.height(), |most| change.rect.height().min(most));
+                // A top edge dragged past the most height stops where the flyout is that tall, its bottom in place.
+                let top = if holds_bottom(change.kind) { change.rect.bottom() - tall } else { change.rect.top() };
+                let offset = (down && top != top_left.y).then_some(top - icons_top);
+                let width = changed(change.rect.width(), size.x).filter(|_| across);
+                let height = changed(tall, shown.rect.height()).filter(|_| down);
                 resized = Some(FlyoutResize { panel: panel.clone(), width, height, offset });
             }
         }

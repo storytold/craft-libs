@@ -1,13 +1,17 @@
 //! The sensing core over probe roots: the press lifecycle, arenas, press targets, parts and the shape record.
 
 use craft_behavior::{CanvasTransform, HitLevel, PartKey, PointerButton, PressPhase, Sense};
+use craft_host::target::ShellInfo;
 use craft_ui::contract::{MemoProps, MemoView};
+use craft_ui::runtime::InstallSpec;
 use craft_ui::testing::pointer::{self, drag};
 use craft_ui::testing::sensing::{ProbeMember, ProbePart, ProbeRoot, RootReport, SenseReport, egui_click_target, show};
+use craft_ui::testing::windows::{FakeSystem, HeldButtons};
 use craft_ui::testing::{Frames, MemoRun, known_part_lookups, last_frame_memo_runs, trial};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 const BACKGROUND: PartKey = PartKey::new("background");
 
@@ -76,6 +80,56 @@ fn a_press_uses_its_event_modifiers_when_the_frame_has_released_them() {
         &mut show,
     );
     assert!(log.borrow().last().root.press.mods.shift, "the press reads Shift even after the frame has released it");
+}
+
+/// Whether each release phase the first root of `log` reported read Shift.
+fn shifts_at_release(log: &RefCell<Log>) -> Vec<bool> {
+    let presses = log.borrow().frames.iter().map(|reports| reports[0].root.press).collect::<Vec<_>>();
+    presses.iter().filter(|press| matches!(press.phase, PressPhase::Release { .. })).map(|press| press.mods.shift).collect()
+}
+
+/// A release reads the modifiers of its own button's event: not the ones held after it, not those of another button's
+/// release, and also when the press reports it a pass after the event, as a drag that starts and ends in one frame does.
+#[trial]
+fn a_release_uses_its_event_modifiers_when_the_frame_has_released_them() {
+    let area = rect(100.0, 100.0, 80.0, 80.0);
+    let (at, away) = (area.center(), area.center() + Vec2::splat(60.0));
+    let up = |button, modifiers| egui::Event::PointerButton { pos: at, button, pressed: false, modifiers };
+    let (primary, middle) = (egui::PointerButton::Primary, egui::PointerButton::Middle);
+    let (shift, none) = (egui::Modifiers::SHIFT, egui::Modifiers::NONE);
+    for (case, sense, events, expected) in [
+        ("a click", Sense::CLICK, vec![up(primary, shift)], true),
+        ("another button's release after it", Sense::CLICK, vec![up(primary, shift), up(middle, none)], true),
+        ("another button's release with Shift", Sense::CLICK, vec![up(primary, none), up(middle, shift)], false),
+        ("a drag in one frame", Sense::DRAG, vec![pointer::moved(away), up(primary, shift)], true),
+    ] {
+        let (mut show, log) = scene(vec![ProbeRoot::new("modified-release", area, sense)]);
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show);
+        frames.frame(vec![pointer::moved(at), pointer::press(at)], &mut show);
+        log.borrow_mut().clear();
+        frames.frame(events, &mut show);
+        frames.idle(2, &mut show);
+        assert_eq!(shifts_at_release(&log), [expected], "{case}");
+    }
+}
+
+/// A release the platform never sent carries no modifiers of its own, so it reads the held ones.
+#[trial]
+fn a_release_the_platform_lost_uses_the_held_modifiers() {
+    let area = rect(100.0, 100.0, 80.0, 80.0);
+    let (mut show, log) = scene(vec![ProbeRoot::new("lost-release", area, Sense::CLICK)]);
+    let system = Arc::new(FakeSystem::new());
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, InstallSpec::new(ShellInfo::default(), system.clone())).expect("the runtime installs once");
+    frames.hold(egui::Modifiers::SHIFT);
+    frames.idle(2, &mut show);
+    frames.frame(vec![pointer::moved(area.center()), pointer::press(area.center())], &mut show);
+    log.borrow_mut().clear();
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    frames.idle(3, &mut show);
+    assert_eq!(shifts_at_release(&log), [true]);
 }
 
 /// A view that shows whether a button is held, from the press state.

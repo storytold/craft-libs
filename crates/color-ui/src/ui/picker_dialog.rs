@@ -834,8 +834,8 @@ impl ColorPickerDialog {
 
     /// The alert for input the picker held to its range and replaced with the closest value, once, titled like the
     /// dialog: "A number between 000000 and ffffff is required. Closest value inserted." for the hex field, "An integer
-    /// between 0 and 255 is required. Closest value inserted." for a channel field (its range, without the unit). The
-    /// host opens it over the picker.
+    /// between 0 and 255 is required. Closest value inserted." for a channel field (its range, without the unit), or "A
+    /// number between ..." for one that takes decimals. The host opens it over the picker.
     pub fn take_range_alert(&mut self) -> Option<Alert<'static>> {
         let (title, message) = self.range_alert_words()?;
         self.pending_alert = None;

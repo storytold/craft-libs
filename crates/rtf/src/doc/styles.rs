@@ -268,8 +268,7 @@ fn spacing(st: &St) -> model::Spacing {
     let line = if sl == 0 {
         (old && st.sl == Some(0) && st.slmult == Some(false)).then_some(LineSpacing::AtLeast(0.0))
     } else if sl < 0 {
-        let min = if old { 0.7 } else { 1.0 };
-        Some(LineSpacing::Exactly(pt(sl.saturating_neg()).max(min)))
+        Some(LineSpacing::Exactly(pt(sl.saturating_neg()).max(0.7)))
     } else if st.slmult == Some(true) {
         // \sl240\slmult1 is single spacing.
         Some(LineSpacing::Multiple((sl as f32 / 240.0).clamp(0.06, 132.0)))
