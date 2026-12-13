@@ -72,6 +72,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft_window::native::Hits::activates` says whether a press activates the window (`WM_MOUSEACTIVATE`). It answers
   `true` unless an implementation overrides it.
 
+### craft-ui-contract: redrawn Zoom, rotate and Hand pointers
+
+- `PaintedCursor::Zoom`, `Turn`, `Hand`, `Grabbing` and `RotateView` have new drawings: smooth outlines, a wider shaft
+  on the bent arrows, fanned fingers, and a fist with knuckles. Each shape has a halo of the same width and
+  opacity all round. In the `Turn`, `RotateView`, `Move`, `Resize` and `Skew` pointers the halo no longer crosses an
+  arrow between its shaft and its head, and it closes the tails of the Rotate View and skew arrows. The skew pointer is
+  no longer cut off at the edge of its cursor image. Under a theme with a thick `stroke.thin`, the arrows keep their heads
+  and the magnifier its plus or minus. Names, fields, hotspots and colors are unchanged, so every app
+  shows the new drawings with its next craft-libs update.
+
 ### craft-ui-contract, craft-ui-panels: a dialog on a short screen keeps its buttons in reach
 
 - A ruled header with `HeaderRoom::Full`, as every dialog's title row has, keeps `HeaderRoom::Half`'s room when the

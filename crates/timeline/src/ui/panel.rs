@@ -3,6 +3,7 @@
 //! Every change the user makes comes out as a [`TimelineEdit`].
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -762,6 +763,26 @@ struct PlacedRow {
     visible: Option<Rect>,
 }
 
+/// Clip ids can repeat during a copy drag. Keep the first line in paint
+/// order, as the linear lookup did, including when a later row is a ghost.
+fn index_clip_lines<'a>(lines: impl Iterator<Item = (ClipId, ValueLineInfo<'a>)>) -> HashMap<ClipId, ValueLineInfo<'a>> {
+    let mut by_clip = HashMap::new();
+    for (id, line) in lines {
+        by_clip.entry(id).or_insert(line);
+    }
+    by_clip
+}
+
+#[cfg(test)]
+#[craft_ui::testing::trial]
+fn clip_line_lookup_keeps_the_first_line_across_rows() {
+    let lines = [(7, "original"), (3, "neighbour"), (7, "copy")];
+    let by_clip = index_clip_lines(lines.into_iter().map(|(id, key)| (ClipId(id), ValueLineInfo::new(&[], &[], key))));
+    assert_eq!(by_clip[&ClipId(7)].key, "original");
+    assert_eq!(by_clip[&ClipId(3)].key, "neighbour");
+    assert!(!by_clip.contains_key(&ClipId(4)));
+}
+
 /// What the panes share in a pass.
 struct Panes<'p, 'a> {
     words: &'p TimelineWords,
@@ -784,7 +805,7 @@ struct Panes<'p, 'a> {
     /// The In to Out range, when both are set.
     in_out: Option<TimeRange>,
     /// The line of each shown clip that has one.
-    clip_lines: &'p [(ClipId, ValueLineInfo<'p>)],
+    clip_lines: &'p HashMap<ClipId, ValueLineInfo<'p>>,
     /// The track line of each track, by its place.
     track_lines: &'p [Option<ValueLineInfo<'p>>],
     /// The panel's key, which each track row is keyed under.
@@ -829,7 +850,7 @@ impl Panes<'_, '_> {
         let clip_lines = self.clip_lines;
         // The lane borrows the lookup for its own rows' lifetime, so the line is handed out at that lifetime.
         let clip_line = move |clip: ClipId| {
-            let line: Option<ValueLineInfo<'_>> = clip_lines.iter().find(|(id, _)| *id == clip).map(|(_, line)| line.clone());
+            let line: Option<ValueLineInfo<'_>> = clip_lines.get(&clip).cloned();
             line
         };
         let source = Tracks::new(pane);
@@ -1214,8 +1235,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let transitions: Vec<Vec<TransitionInfo>> = tracks.iter().map(|track| model.transitions(track.id, visible)).collect();
             let through_edits: Vec<Vec<ClipId>> = tracks.iter().map(|track| model.through_edits(track.id, visible)).collect();
             let track_lines: Vec<Option<ValueLineInfo<'_>>> = tracks.iter().map(|track| model.track_line(track.id)).collect();
-            let clip_lines: Vec<(ClipId, ValueLineInfo<'_>)> =
-                clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))).collect();
+            let clip_lines = index_clip_lines(clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))));
             let targets = snap.then(|| {
                 let mut targets = SnapTargets::new();
                 // Clip edges keep their clip, so a drag skips the edges of what it moves.
