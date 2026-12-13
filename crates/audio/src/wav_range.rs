@@ -202,10 +202,12 @@ pub struct WavHeader {
 }
 
 impl WavHeader {
-    /// Uncompressed samples: integer PCM, or float (tag 3, or extensible with [`SUBTYPE_IEEE_FLOAT`]).
-    /// Only these have a fixed number of bytes per frame.
+    /// Uncompressed samples in the current (last) `fmt `: integer PCM (tag 1, or extensible with
+    /// [`SUBTYPE_PCM`]) or float (tag 3, or extensible with [`SUBTYPE_IEEE_FLOAT`]). Only these have
+    /// a fixed number of bytes per frame. Unlike [`WavHeader::integer_pcm`], an earlier `fmt ` does
+    /// not count.
     pub fn uncompressed(&self) -> bool {
-        self.integer_pcm || self.format_tag == 3 || self.sub_format == Some(SUBTYPE_IEEE_FLOAT)
+        matches!(self.format_tag, 1 | 3) || matches!(self.sub_format, Some(SUBTYPE_PCM | SUBTYPE_IEEE_FLOAT))
     }
     /// Bytes per frame of uncompressed samples: channels times whole bytes per sample (12-bit
     /// samples take 2 bytes). `None` for block-compressed formats such as ADPCM.
@@ -544,6 +546,17 @@ mod probe_tests {
         let mixed = probe_header(riff(&[fmt(3, 1, 32, &[]), fmt(1, 1, 16, &[]), data(2, 2)]).as_slice()).unwrap();
         assert_eq!(mixed.bits, 16);
         assert!(!mixed.integer_pcm);
+    }
+
+    #[test]
+    fn frames_come_from_the_last_fmt() {
+        // Float, then 16-bit PCM: the refusal sticks, but the frame size is the PCM one.
+        let float_then_pcm = probe_header(riff(&[fmt(3, 1, 32, &[]), fmt(1, 1, 16, &[]), data(8, 8)]).as_slice()).unwrap();
+        assert!(!float_then_pcm.integer_pcm);
+        assert_eq!(float_then_pcm.frames(), Some(4));
+        // PCM, then ADPCM: the last format is compressed, so there is no frame count.
+        let pcm_then_adpcm = probe_header(riff(&[fmt(1, 1, 16, &[]), fmt(0x11, 1, 4, &[]), data(8, 8)]).as_slice()).unwrap();
+        assert!(!pcm_then_adpcm.uncompressed() && pcm_then_adpcm.frames().is_none());
     }
 
     #[test]
