@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-media: a length-prefixed sample's NAL units one at a time
+
+- `bitstream::length_prefixed_nal_units` walks the NAL units of an AVCC/HVCC sample one at a time, by the rules of
+  `length_prefixed_nals`, without listing them. A list takes 16 bytes a unit, so for a damaged sample of empty units
+  (a run of zeros) it is up to 16 times the sample's size. `length_prefixed_nals` collects the walk and returns what
+  it returned before.
+
 ### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
 
 - A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole
