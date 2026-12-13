@@ -87,6 +87,10 @@ pub struct PointerFrame {
     pub rotation: f32,
     /// The movement that turns a press into a drag.
     pub slop: f32,
+    /// How far a release with no move before it may land from its press and still be a click, in points: egui's
+    /// click distance (`InputOptions::max_click_dist`) as the app set it, never below the slop. A move
+    /// past `slop` still turns the press into a drag.
+    pub click_dist: f32,
     /// The least hit size across for this pointer kind.
     pub target: f32,
 }
@@ -502,6 +506,10 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         _ => None,
     });
     let press = press.or_else(|| read.other_press.map(|(button, at)| PressStart::new(at, button, read.time, 1)));
+    // The app's own click distance, for a jump release: egui's option, never below the slop, so an app that
+    // narrows egui's click distance for its own widgets does not make framework clicks stricter than the slop
+    // made them (and a NaN or a negative falls back to the slop).
+    let click_dist = input::max_click_dist(ctx).max(hit.slop);
     let (scroll, wheel_zoom) = (wheel.map_or(Vec2::ZERO, |read| read.scroll), read.zoom);
     let frame = PointerFrame {
         pos: read.pos,
@@ -525,6 +533,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         zoom: wheel_zoom,
         rotation: read.rotation,
         slop: hit.slop,
+        click_dist,
         target: hit.target,
     };
     // input::pointer_read emits Moved for Event::PointerMoved, including entry into the window. Its event
@@ -813,6 +822,7 @@ pub(crate) fn frame_raw(ctx: &Context) -> PointerFrame {
         zoom: 1.0,
         rotation: 0.0,
         slop: 0.0,
+        click_dist: 0.0,
         target: 0.0,
     })
 }
