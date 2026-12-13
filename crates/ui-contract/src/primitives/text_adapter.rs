@@ -4,7 +4,7 @@
 mod completion;
 
 use crate::primitives::{LineBreak, LineBreaks, SubmitKey, TabKey, TextLayout, TextOptions};
-use crate::runtime::access::text::{Line, Run};
+use crate::runtime::access::text::{Line, Run, Splice};
 use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, memory as egui_memory, repaint, text_edit};
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
@@ -54,11 +54,35 @@ pub(crate) struct Preedit {
 }
 
 impl Preedit {
+    fn span(&self, draft: &str) -> CompositionSpan {
+        CompositionSpan { start: self.at.min(draft.chars().count()), len: self.text.chars().count() }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CompositionSpan {
+    start: usize,
+    len: usize,
+}
+
+impl CompositionSpan {
     /// Character `at` of the text shown with the composing text in it, in the draft: a position inside the composing
     /// text goes to its place.
-    pub(crate) fn draft_at(&self, at: usize) -> usize {
-        if at > self.at { at.saturating_sub(self.text.chars().count()).max(self.at) } else { at }
+    fn draft_at(self, at: usize) -> usize {
+        if at > self.start { at.saturating_sub(self.len).max(self.start) } else { at }
     }
+
+    fn display_at(self, at: usize) -> usize {
+        if at > self.start { at + self.len } else { at }
+    }
+}
+
+/// A widget selection in composing text, including positions that share one offset in the draft.
+#[derive(Clone, Copy)]
+struct ComposingSelection {
+    span: CompositionSpan,
+    caret: usize,
+    anchor: usize,
 }
 
 /// What the adapter keeps per text part between passes.
@@ -84,6 +108,7 @@ pub(crate) struct TextState {
     /// The text a commit left, shown for the pass after it.
     pub normalised: Option<String>,
     pub preedit: Option<Preedit>,
+    composing_selection: Option<ComposingSelection>,
     /// The rows of last pass's text, for mapping an AccessKit selection back to characters; kept only while
     /// AccessKit runs.
     pub rows: Option<Rows>,
@@ -241,6 +266,8 @@ pub(crate) struct AdapterIn<'a> {
 
 pub(crate) struct AdapterOut {
     pub layout: TextLayout,
+    /// `(caret, anchor)` in the laid-out text, including any composing text.
+    pub selection: Option<(usize, usize)>,
     pub focused: bool,
     /// A `TabKey::Reports` part took Tab (`Some(true)`) or Shift+Tab (`Some(false)`) this pass.
     pub tab: Option<bool>,
@@ -435,19 +462,44 @@ pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &s
     text
 }
 
-/// Applies the IME engine's edits `edits` to the draft `text`; returns whether the text changed.
-pub(crate) fn apply_ime(ctx: &Context, state: &mut TextState, text: &mut String, widget: Id, edits: Vec<EditorInput>) -> bool {
+/// Applies the IME engine's edits to the draft, recording changes in displayed-text coordinates.
+pub(crate) fn apply_ime(
+    ctx: &Context,
+    state: &mut TextState,
+    text: &mut String,
+    widget: Id,
+    edits: Vec<EditorInput>,
+    changes: &mut Vec<Splice>,
+) -> bool {
     let mut changed = false;
-    let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
+    let selection = |text: &str| {
+        let end = text.chars().count();
+        text_edit::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(end), anchor.min(end)))
+    };
     for edit in edits {
         match edit {
             EditorInput::Preedit { text: composing, .. } => {
-                state.preedit = (!composing.is_empty())
-                    .then(|| Preedit { at: state.preedit.as_ref().map_or_else(|| selection(text).1, |p| p.at), text: composing.to_string() });
+                let old = state.preedit.as_ref();
+                let at = old.map_or_else(|| selection(text).1, |p| p.at);
+                if old.map_or("", |p| p.text.as_str()) != composing.as_ref() {
+                    changes.push(Splice::replacement(
+                        at.min(text.chars().count()),
+                        old.map_or(0, |p| p.text.chars().count()),
+                        composing.chars().count(),
+                    ));
+                }
+                state.preedit = (!composing.is_empty()).then(|| Preedit { at, text: composing.to_string() });
             }
             EditorInput::ImeCommit => {}
             EditorInput::Text(typed) => {
-                let at = state.preedit.take().map_or_else(|| selection(text), |p| (p.at, p.at));
+                let preedit = state.preedit.take();
+                let at = preedit.as_ref().map_or_else(|| selection(text), |p| (p.at, p.at));
+                if preedit.as_ref().is_none_or(|p| p.text != typed.as_ref()) {
+                    let end = text.chars().count();
+                    let (lo, hi) = (at.0.min(at.1).min(end), at.0.max(at.1).min(end));
+                    let removed = preedit.as_ref().map_or(hi - lo, |p| p.text.chars().count());
+                    changes.push(Splice::replacement(lo, removed, typed.chars().count()));
+                }
                 replace_selection(ctx, widget, text, at, &typed);
                 changed = true;
             }
@@ -456,7 +508,10 @@ pub(crate) fn apply_ime(ctx: &Context, state: &mut TextState, text: &mut String,
             // marked text keep their place in what is left.
             EditorInput::DeleteSurrounding { before, after, unit, .. } => {
                 let (caret, anchor) = selection(text);
-                let (lo, hi) = state.preedit.as_ref().map_or((caret.min(anchor), caret.max(anchor)), |p| (p.at, p.at));
+                let (lo, hi) = state.preedit.as_ref().map_or((caret.min(anchor), caret.max(anchor)), |p| {
+                    let at = p.at.min(text.chars().count());
+                    (at, at)
+                });
                 let (lo_byte, hi_byte) = (byte_of(text, lo), byte_of(text, hi));
                 let gone_before = unit.chars_before(before, &text[..lo_byte]);
                 let gone_after = unit.chars_after(after, &text[hi_byte..]);
@@ -491,6 +546,13 @@ pub(crate) fn apply_ime(ctx: &Context, state: &mut TextState, text: &mut String,
                     preedit.at = shift(preedit.at);
                 }
                 text_edit::select(ctx, widget, shift(anchor), shift(caret));
+                if gone_before > 0 {
+                    changes.push(Splice::replacement(before_from, gone_before, 0));
+                }
+                if gone_after > 0 {
+                    let marked = state.preedit.as_ref().map_or(0, |preedit| preedit.text.chars().count());
+                    changes.push(Splice::replacement(shift(hi) + marked, gone_after, 0));
+                }
                 changed = true;
             }
             _ => {}
@@ -519,7 +581,16 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
     if !input.focused {
         return changed;
     }
-    changed |= apply_ime(ctx, state, text, widget, edits);
+    let report = (!edits.is_empty()).then(|| crate::runtime::access::text::reported(ctx, crate::runtime::egui::access::node_key(input.id))).flatten();
+    let before = report.as_ref().map(|_| displayed_text(text, state.preedit.as_ref()));
+    let mut splices = Vec::new();
+    changed |= apply_ime(ctx, state, text, widget, edits, &mut splices);
+    if let (Some(report), Some(before)) = (report, before)
+        && !splices.is_empty()
+    {
+        let after = displayed_text(text, state.preedit.as_ref());
+        record_access_splices(state, &report, &before, &after, &splices);
+    }
     while let Some(command) = input.intents.take_edit() {
         if input.read_only && !EditorInput::Edit(command).is_read_only_safe() {
             continue;
@@ -606,6 +677,24 @@ pub(crate) fn selection(ctx: &Context, id: Id) -> Option<(usize, usize)> {
 /// Sets the selection of the text widget `id`: `anchor` and `caret` are character indices.
 pub(crate) fn select(ctx: &Context, id: Id, anchor: usize, caret: usize) {
     text_edit::select(ctx, id, anchor, caret);
+}
+
+/// Selects characters in the text the part displays. While composing, keep the exact visual endpoints for drawing
+/// and put their draft offsets into the widget for any edits the part applies before drawing.
+pub(crate) fn select_displayed(ctx: &Context, state: &mut TextState, widget: Id, shown: &str, anchor: usize, caret: usize) {
+    let Some(span) = state.preedit.as_ref().map(|preedit| preedit.span(state.draft.as_deref().unwrap_or(shown))) else {
+        select(ctx, widget, anchor, caret);
+        return;
+    };
+    state.composing_selection = Some(ComposingSelection { span, caret, anchor });
+    select(ctx, widget, span.draft_at(anchor), span.draft_at(caret));
+}
+
+fn place_composing_selection(ctx: &Context, widget: Id, span: CompositionSpan, kept: Option<ComposingSelection>) {
+    text_edit::map_selection(ctx, widget, |(caret, anchor)| {
+        let kept = kept.filter(|kept| kept.span == span && span.draft_at(kept.caret) == caret && span.draft_at(kept.anchor) == anchor);
+        kept.map_or_else(|| (span.display_at(caret), span.display_at(anchor)), |kept| (kept.caret, kept.anchor))
+    });
 }
 
 /// Takes the typed characters the codec's `takes_key` refuses out of this pass's input before the widget sees them,
@@ -765,6 +854,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     }
     handle_escape(state, &mut input, &base, widget, focused_before);
     let mut display = base.clone();
+    let composition = state.preedit.as_ref().map(|preedit| preedit.span(&base));
     let preedit = state.preedit.as_ref().map(|p| {
         let at = byte_of(&display, p.at);
         display.insert_str(at, &p.text);
@@ -866,6 +956,9 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // A secondary press inside the selection keeps the selection for the edit menu it opens, as native fields do;
     // egui's widget moves the caret to any press, so the selection from before the press is put back.
     let secondary = crate::runtime::pointer::frame_raw(ctx).press.is_some_and(|press| press.button == craft_behavior::PointerButton::Secondary);
+    if let Some(span) = composition {
+        place_composing_selection(ctx, widget, span, state.composing_selection);
+    }
     let kept = selection(ctx, widget).filter(|(caret, anchor)| secondary && caret != anchor);
     let shown = text_edit::show(input.ui, &env, edit);
     record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
@@ -895,7 +988,15 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         state.dirty = true;
         state.caret_moved = input.now;
     }
-    let caret = text_edit::selection(ctx, widget).map(|selection| selection.0);
+    let selection = text_edit::selection(ctx, widget);
+    state.composing_selection = match (composition, selection) {
+        (Some(span), Some((caret, anchor))) => {
+            text_edit::map_selection(ctx, widget, |(caret, anchor)| (span.draft_at(caret), span.draft_at(anchor)));
+            Some(ComposingSelection { span, caret, anchor })
+        }
+        _ => None,
+    };
+    let caret = selection.map(|(caret, _)| caret);
     if caret != state.caret {
         state.caret = caret;
         state.caret_moved = input.now;
@@ -965,7 +1066,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let full = display;
     let layout = TextLayout::new(shown.galley, false, full);
     let baseline = (!layout.full().is_empty()).then_some(shown.galley_pos.y + layout.first_baseline);
-    AdapterOut { layout, focused: shown.focused, tab, clicked: shown.clicked, baseline, line_break, origin: shown.galley_pos }
+    AdapterOut { layout, selection, focused: shown.focused, tab, clicked: shown.clicked, baseline, line_break, origin: shown.galley_pos }
 }
 
 /// What [`show_selectable`] shows: the read-only text of a selection part.
@@ -1061,11 +1162,23 @@ fn record_access_edits(ctx: &egui::Context, owner: egui::Id, state: &mut TextSta
         return;
     }
     let Some(report) = crate::runtime::access::text::reported(ctx, crate::runtime::egui::access::node_key(owner)) else { return };
+    let changes: Vec<_> = changes.iter().map(|&(start, removed, inserted)| Splice::replacement(start, removed, inserted)).collect();
+    record_access_splices(state, &report, before, after, &changes);
+}
+
+fn record_access_splices(state: &mut TextState, report: &Arc<crate::runtime::access::text::Report>, before: &str, after: &str, changes: &[Splice]) {
     let mut saved = state.access_edits.as_deref().cloned().unwrap_or_default();
-    let changes: Vec<_> =
-        changes.iter().map(|&(start, removed, inserted)| crate::runtime::access::text::Splice::replacement(start, removed, inserted)).collect();
-    saved.record(&report, before, after, &changes);
+    saved.record(report, before, after, changes);
     state.access_edits = Some(Arc::new(saved));
+}
+
+/// The draft with the composing text inserted at its display position.
+pub(crate) fn displayed_text(draft: &str, preedit: Option<&Preedit>) -> String {
+    let mut display = draft.to_owned();
+    if let Some(preedit) = preedit {
+        display.insert_str(byte_of(draft, preedit.at), &preedit.text);
+    }
+    display
 }
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]

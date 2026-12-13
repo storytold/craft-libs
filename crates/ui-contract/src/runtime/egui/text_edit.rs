@@ -612,6 +612,20 @@ pub(crate) fn select(ctx: &Context, id: Id, anchor: usize, caret: usize) {
     state.store(ctx, id);
 }
 
+/// Translates the caret and anchor between text layouts, keeping row affinity and the vertical movement column.
+pub(crate) fn map_selection(ctx: &Context, id: Id, map: impl FnOnce((usize, usize)) -> (usize, usize)) {
+    let Some(mut state) = TextEditState::load(ctx, id) else { return };
+    let Some(mut range) = state.cursor.char_range() else { return };
+    let before = (range.primary.index.0, range.secondary.index.0);
+    let (caret, anchor) = map(before);
+    if (caret, anchor) != before {
+        range.primary.index.0 = caret;
+        range.secondary.index.0 = anchor;
+        state.cursor.set_char_range(Some(range));
+        state.store(ctx, id);
+    }
+}
+
 /// Discards Undo and Redo belonging to the previous target while keeping the widget's caret and focus.
 pub(crate) fn clear_history(ctx: &Context, id: Id) {
     if let Some(mut state) = TextEditState::load(ctx, id) {

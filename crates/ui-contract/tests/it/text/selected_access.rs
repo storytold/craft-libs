@@ -1809,8 +1809,14 @@ fn a_selection_of_shown_text_while_composing_selects_the_same_characters() {
     let events = select(&fixture, id, 1, 1);
     fixture.frame(events).settle();
     fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "ka".into(), active_range_chars: None })]).settle();
+    let events = select(&fixture, id, 3, 1);
+    fixture.frame(events).settle();
+    let selected = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+    assert_eq!(selected, Some((3, 1)), "the reversed selection retains both endpoints inside the preedit");
     let events = select(&fixture, id, 4, 5);
     fixture.frame(events).settle();
+    let selected = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+    assert_eq!(selected, Some((4, 5)), "the selection is reported in the shown text including the preedit");
     fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y"))).settle();
     assert_eq!(&*value.borrow(), "BeYore", "the replacement drops the composing text and replaces the shown \"f\"");
 }
@@ -2043,6 +2049,20 @@ fn a_selection_after_a_committed_repeated_character_keeps_its_characters() {
     events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
     fixture.frame(events).settle();
     assert_eq!(&*value.borrow(), "BeYfore", "the replacement goes over the reported \"e\", not the committed one");
+}
+
+#[trial]
+fn an_ime_insertion_maps_a_selection_held_after_a_key() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 1, 1)).settle();
+    let mut events = vec![Event::Ime(egui::ImeEvent::Commit("e".into())), key_press(egui::Key::ArrowLeft, egui::Modifiers::NONE)];
+    events.extend(select(&fixture, id, 1, 2));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+    fixture.frame(events);
+    assert_eq!(&*value.borrow(), "Beefore", "the selection and replacement wait for the later pass");
+    fixture.settle();
+    assert_eq!(&*value.borrow(), "BeYfore", "the held selection follows the original character past the inserted one");
 }
 
 #[trial]
