@@ -17,6 +17,7 @@ pub(crate) mod runs;
 pub(crate) mod split;
 
 pub(crate) mod drop;
+pub(crate) mod drop_names;
 pub(crate) mod drop_preview;
 pub(crate) mod drop_session;
 
