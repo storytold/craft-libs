@@ -4,15 +4,22 @@ use super::{Kit, LinkedSize, Resample, SizeForm, SizingOutput, set_size_json, sh
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
+use crate::form::{Field, SliderField, SliderFieldLayout};
 use crate::layout_components::Row;
 use crate::pickers::Select;
-use crate::runtime::env::{ColumnSize, Label, UnitKind};
+use crate::runtime::env::{ColumnSize, Env, Label, UnitKind};
 use crate::runtime::focus::Initial;
 use crate::runtime::{keys, overlay};
 use craft_behavior::PixelSize;
 use craft_keymap::{Chord, Mods};
 use egui::Ui;
 use serde_json::json;
+
+craft_ui::words! {
+    struct NoiseWords {
+        reduce_noise: "sizing.reduceNoise" = "Reduce Noise";
+    }
+}
 
 /// What Image Size answers with at OK.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +40,9 @@ pub struct ImageSizeResult {
     /// Whether the resolution differs from the opening one. The opening resolution is held to the dialog's range, so
     /// while this is `false` the app keeps the document's own resolution, which may lie outside it.
     pub resolution_changed: bool,
+    /// Opted-in noise reduction, 0..=100, only when resampling with Preserve Details.
+    /// `None` for existing callers, other methods and Resample off.
+    pub noise: Option<u8>,
 }
 
 /// What Image Size reports: its response, how it closed and the [`ImageSizeResult`] at OK.
@@ -45,6 +55,7 @@ pub struct ImageSizeValues {
     size: LinkedSize,
     method: Resample,
     scale_styles: bool,
+    noise: Option<u8>,
 }
 
 impl ImageSizeValues {
@@ -66,13 +77,26 @@ impl ImageSizeValues {
             resample: self.size.is_resampling().then_some(self.method),
             scale_styles: self.scale_styles,
             resolution_changed: self.size.resolution_changed(),
+            noise: self.active_noise(),
         }
     }
 
     /// The values for a document of `size` pixels, at 72 pixels per inch, in pixels, resampling automatically with
     /// Scale Styles on.
     pub fn new(size: PixelSize) -> Self {
-        ImageSizeValues { size: LinkedSize::new(size), method: Resample::Automatic, scale_styles: true }
+        ImageSizeValues { size: LinkedSize::new(size), method: Resample::Automatic, scale_styles: true, noise: None }
+    }
+
+    /// Opt into a Reduce Noise row for Preserve Details. Existing callers have no row or JSON
+    /// field. The opening percentage is capped at 100; the automation setter validates strictly.
+    #[must_use]
+    pub fn noise_reduction(mut self, percent: u8) -> Self {
+        self.noise = Some(percent.min(100));
+        self
+    }
+
+    fn active_noise(&self) -> Option<u8> {
+        self.noise.filter(|_| self.size.is_resampling() && self.method == Resample::PreserveDetails)
     }
 
     /// The resolution the document opens with, in pixels per inch.
@@ -237,6 +261,19 @@ impl<'a> ImageSize<'a> {
                         }
                     }
                 });
+                if let Some(noise) = state.active_noise() {
+                    let label = Env::of(ui).words::<NoiseWords>().reduce_noise.clone();
+                    Field::new(label.clone()).id_salt("reduce-noise").show(ui, |ui, _| {
+                        let shown = SliderField::new(label, Bind::given(f64::from(noise)), 0.0..=100.0)
+                            .step(1.0)
+                            .unit("%")
+                            .layout(SliderFieldLayout::Inline)
+                            .show(ui);
+                        if let Some(value) = shown.value().filter(|value| value.is_finite()) {
+                            state.noise = Some(value.round().clamp(0.0, 100.0) as u8);
+                        }
+                    });
+                }
             },
             ImageSizeValues::result,
         )
@@ -387,6 +424,9 @@ impl StackDialog for HostedImageSize {
         fields.insert("resample".into(), json!(values.size.is_resampling().then_some(values.method)));
         fields.insert("constrain".into(), json!(values.size.is_linked()));
         fields.insert("scaleStyles".into(), json!(values.scale_styles));
+        if let Some(noise) = values.active_noise() {
+            fields.insert("noise".into(), json!(noise));
+        }
         Some(serde_json::Value::Object(fields))
     }
 
@@ -400,6 +440,13 @@ impl StackDialog for HostedImageSize {
         }
         let rejects = || FieldRefusal::Rejects(&value).message(field);
         match field {
+            "noise" if values.noise.is_some() => {
+                if values.active_noise().is_none() {
+                    return Err(FieldRefusal::Inactive.message(field));
+                }
+                let percent = value.as_u64().filter(|percent| *percent <= 100).ok_or_else(rejects)?;
+                values.noise = Some(percent as u8);
+            }
             "resolution" => {
                 let number = value.as_f64().ok_or_else(rejects)?;
                 values.size.set_resolution(number);

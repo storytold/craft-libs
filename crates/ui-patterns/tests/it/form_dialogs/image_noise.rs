@@ -1,0 +1,104 @@
+//! Opt-in Reduce Noise stays local to Preserve Details in the hosted Image Size form.
+
+use craft_behavior::PixelSize;
+use craft_ui::contract::Role;
+use craft_ui::dialog::{DialogHost, DialogId, DialogResult};
+use craft_ui::patterns::form_dialogs::{CanvasSize, CanvasSizeValues, HostedCanvasSize, HostedImageSize, ImageSize, ImageSizeValues, Resample};
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers, vec2};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn host(values: ImageSizeValues) -> (Rc<RefCell<DialogHost>>, DialogId, Fixture) {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(HostedImageSize::new(values, |values| ImageSize::new(values)));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(1400.0, 1000.0)).settle();
+    (host, id, fixture)
+}
+
+fn fields(host: &Rc<RefCell<DialogHost>>, id: DialogId) -> Value {
+    host.borrow().open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.fields).expect("the dialog's fields")
+}
+
+#[trial]
+fn reduce_noise_is_opt_in_and_follows_resample_and_method() {
+    let values = ImageSizeValues::new(PixelSize::new(160, 100)).method(Resample::PreserveDetails).noise_reduction(0);
+    let (host, id, mut fixture) = host(values);
+    assert_eq!(fields(&host, id)["noise"], 0);
+    for method in Resample::ALL {
+        host.borrow_mut().set_json_field(fixture.ctx(), id, "resample", json!(method)).unwrap();
+        fixture.settle();
+        let applicable = method == Resample::PreserveDetails;
+        assert_eq!(fixture.by_label("Reduce Noise").is_some(), applicable, "{method:?}");
+        assert_eq!(fields(&host, id).get("noise").is_some(), applicable, "{method:?}");
+    }
+    host.borrow_mut().set_json_field(fixture.ctx(), id, "resample", json!(Resample::PreserveDetails)).unwrap();
+    host.borrow_mut().set_json_field(fixture.ctx(), id, "noise", json!(67)).unwrap();
+    host.borrow_mut().set_json_field(fixture.ctx(), id, "resample", Value::Null).unwrap();
+    fixture.settle();
+    assert!(fixture.by_label("Reduce Noise").is_none());
+    assert!(fields(&host, id).get("noise").is_none());
+    assert!(host.borrow_mut().set_json_field(fixture.ctx(), id, "noise", json!(3)).is_err());
+    host.borrow_mut().set_json_field(fixture.ctx(), id, "resample", json!(Resample::PreserveDetails)).unwrap();
+    fixture.settle();
+    assert_eq!(fields(&host, id)["noise"], 67, "hiding the row retains its draft");
+}
+
+#[trial]
+fn existing_image_and_canvas_callers_do_not_acquire_a_noise_field() {
+    let values = ImageSizeValues::new(PixelSize::new(160, 100)).method(Resample::PreserveDetails);
+    let (host, id, mut fixture) = host(values);
+    let before = fields(&host, id);
+    assert!(before.get("noise").is_none());
+    assert!(fixture.by_label("Reduce Noise").is_none());
+    assert!(host.borrow_mut().set_json_field(fixture.ctx(), id, "noise", json!(0)).is_err());
+    assert_eq!(fields(&host, id), before);
+    assert!(host.borrow_mut().confirm::<HostedImageSize>(fixture.ctx()));
+    assert_eq!(host.borrow_mut().take::<HostedImageSize>().and_then(DialogResult::ok).unwrap().noise, None);
+    let canvas = host.borrow_mut().open(HostedCanvasSize::new(CanvasSizeValues::new(PixelSize::new(160, 100)), |values| CanvasSize::new(values)));
+    fixture.settle();
+    assert!(fields(&host, canvas).get("noise").is_none());
+    assert!(fixture.by_label("Reduce Noise").is_none());
+    assert!(host.borrow_mut().set_json_field(fixture.ctx(), canvas, "noise", json!(0)).is_err());
+}
+
+#[trial]
+fn noise_automation_validates_integers_atomically_and_returns_only_applicable_values() {
+    for active in [true, false] {
+        let values = ImageSizeValues::new(PixelSize::new(160, 100)).method(Resample::PreserveDetails).noise_reduction(0);
+        let (host, id, fixture) = host(values);
+        for invalid in [json!(-1), json!(101), json!(3.5), json!("50"), Value::Null, json!(true)] {
+            let before = fields(&host, id);
+            assert!(host.borrow_mut().set_json_field(fixture.ctx(), id, "noise", invalid).is_err());
+            assert_eq!(fields(&host, id), before);
+        }
+        for valid in [0, 50, 100] {
+            host.borrow_mut().set_json_field(fixture.ctx(), id, "noise", json!(valid)).unwrap();
+            assert_eq!(fields(&host, id)["noise"], valid);
+        }
+        if !active {
+            host.borrow_mut().set_json_field(fixture.ctx(), id, "resample", json!(Resample::Bilinear)).unwrap();
+        }
+        assert!(host.borrow_mut().confirm::<HostedImageSize>(fixture.ctx()));
+        let result = host.borrow_mut().take::<HostedImageSize>().and_then(DialogResult::ok).unwrap();
+        assert_eq!(result.noise, active.then_some(100));
+    }
+}
+
+#[trial]
+fn typed_noise_clamps_to_whole_percent_ends() {
+    let values = ImageSizeValues::new(PixelSize::new(160, 100)).method(Resample::PreserveDetails).noise_reduction(0);
+    let (host, id, mut fixture) = host(values);
+    for (typed, expected) in [("101", 100), ("-1", 0), ("53", 53)] {
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|field| fixture.tree().name_of(field.node) == Some("Reduce Noise"))
+            .expect("the numeric child");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(fields(&host, id)["noise"], expected);
+    }
+}
