@@ -794,7 +794,14 @@ impl Programs {
         while self.weight > MAX_STREAMS {
             // neither the first program nor the one taken
             let Some(last) = self.known.keys().copied().skip(1).rfind(|&k| Some(k) != self.taken) else { break };
-            self.weight -= self.known.remove(&last).map_or(0, |p| p.weight());
+            let Some(p) = self.known.remove(&last) else { break };
+            self.weight -= p.weight();
+            // a program listed after it may have the same PIDs and still fit
+            for pid in p.es.keys() {
+                if self.waiting.get(pid) == Some(&last) {
+                    self.waiting.remove(pid);
+                }
+            }
         }
     }
 

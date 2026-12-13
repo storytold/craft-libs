@@ -1122,6 +1122,27 @@ fn a_program_with_a_pmt_but_no_video_or_audio_gives_way() {
     assert_eq!(open(&mux.out).unwrap().program, Some(2));
 }
 
+/// Programs past the limit on what is kept are forgotten, and their PIDs with them: a program listed
+/// after one of those, with its audio on the same PID, is still found.
+#[test]
+fn a_program_after_a_forgotten_one_with_the_same_audio_is_read() {
+    let data_only: Vec<(u8, u16)> = (0..200).map(|k| (0x06, 0x1000 + k)).collect();
+    let mut with_audio = data_only.clone();
+    with_audio[0] = (0x03, 0x201);
+    let mut mux = TsMux::new(false);
+    let (forgotten, last) = (41, 42);
+    mux.section(0, &pat_section(0, 0, &(1..=last).map(|n| (n, 0x100)).collect::<Vec<_>>()));
+    for n in 1..forgotten {
+        mux.section(0x100, &pmt_section_for(n, 0, true, 0x1FFF, &data_only));
+    }
+    mux.section(0x100, &pmt_section_for(forgotten, 0, true, 0x1FFF, &with_audio));
+    mux.section(0x100, &pmt_section_for(last, 0, true, 0x201, &[(0x03, 0x201)]));
+    mux.put(&[Put::Audio(2, 1), Put::Audio(2, 2)]);
+    let f = open(&mux.out).unwrap();
+    assert_eq!(f.program, Some(last));
+    assert_eq!(stream_bytes(&f, &mux.out, 0), [mp2_frame(1), mp2_frame(2)]);
+}
+
 #[test]
 fn a_file_without_any_pmt_has_no_streams_and_says_why() {
     let mut mux = TsMux::new(false);
