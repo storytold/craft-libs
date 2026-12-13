@@ -577,12 +577,17 @@ pub(crate) mod hold_mnemonic_tests {
 
     #[trial]
     fn eligible_alt_letter_hold_reaches_the_dispatcher_before_a_menu_mnemonic() {
+        let result = check_alt_letter_hold_with_menu();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    fn check_alt_letter_hold_with_menu() -> Result<(), String> {
         const HELD: &str = "holdMnemonicTrial.command";
         const DELAY: f64 = 0.3;
         let alt = egui::Modifiers { alt: true, ..egui::Modifiers::NONE };
-        let chord = Binding::parse("Hold Alt+K").expect("the trial's chord parses");
+        let chord = Binding::parse("Hold Alt+K").map_err(|error| format!("{error:?}"))?;
         let defs = vec![CommandDef::new(HELD, "Hold", Scope::app()).with_default(chord)];
-        let catalog = AppCatalog::new(defs, 1).expect("the trial's catalog is valid");
+        let catalog = AppCatalog::new(defs, 1).map_err(|error| format!("{error:?}"))?;
         let input = CommandInput::new().catalog(catalog).holds(Some(DELAY));
 
         for os in [Os::Windows, Os::Linux] {
@@ -611,5 +616,6 @@ pub(crate) mod hold_mnemonic_tests {
             frames.frame(vec![egui::Event::ModifiersChanged(alt), key_press(egui::Key::F, alt)], &mut show);
             assert!(seen.borrow().contains(&MenuKey::Letter('F')), "{os:?}: an unbound Alt letter must still reach the menu bar");
         }
+        Ok(())
     }
 }
