@@ -776,9 +776,9 @@ pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
             (
                 session.os,
                 session.button,
-                session.dropped_at.filter(|_| {
-                    session.viewport == viewport && session.dropped.is_some_and(|drop| drop == frame || drop == frame.saturating_add(1))
-                }),
+                session
+                    .dropped_at
+                    .filter(|_| session.viewport == viewport && session.dropped.is_some_and(|drop| drop == frame || drop == frame.saturating_add(1))),
                 session.local_release.filter(|_| session.viewport == viewport),
                 session.foreign_release.filter(|_| session.viewport != viewport).map(|(desktop, _)| desktop),
             )

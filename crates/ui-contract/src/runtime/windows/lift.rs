@@ -667,12 +667,8 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) -> Li
             }
         }
         // A window that closed under a press sent no release.
-        let expired: Vec<_> = lifts
-            .shown
-            .iter()
-            .filter(|lift| lift.owner == viewport && !lift.live(frame))
-            .flat_map(|lift| lift.down.iter().copied())
-            .collect();
+        let expired: Vec<_> =
+            lifts.shown.iter().filter(|lift| lift.owner == viewport && !lift.live(frame)).flat_map(|lift| lift.down.iter().copied()).collect();
         lifts.cancel_buttons(viewport, &expired);
         let mut pointer_gone = false;
         for lift in lifts.shown.iter().filter(|lift| lift.owner == viewport && !lift.live(frame)) {
@@ -742,9 +738,7 @@ pub(crate) fn finish_lifted_input(ctx: &Context, owner: ViewportId, buttons: Lif
 }
 
 pub(super) fn take_cancelled_buttons(ctx: &Context, owner: ViewportId) -> Vec<PointerButton> {
-    shared(ctx, |shared| {
-        shared.lifts.cancelled.extract_if(.., |(window, _)| *window == owner).map(|(_, button)| button).collect()
-    })
+    shared(ctx, |shared| shared.lifts.cancelled.extract_if(.., |(window, _)| *window == owner).map(|(_, button)| button).collect())
 }
 
 /// Refreshes the owner's lifts after cursor arbitration chooses a different system fallback.

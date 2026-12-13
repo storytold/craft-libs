@@ -4995,7 +4995,11 @@ fn a_root_menu_above_a_palette_is_routed_before_it_shows_on_windows() {
     };
     assert_eq!(builder.visible, Some(false), "the window opens hidden");
     assert!(out.commands.contains(&(window, ViewportCommand::Visible(true))), "it shows after its first pass");
-    assert_eq!(craft_ui::testing::windows::first_route_while_hidden(&windows.ctx, window), Some(true), "routing was attempted while the lift was hidden");
+    assert_eq!(
+        craft_ui::testing::windows::first_route_while_hidden(&windows.ctx, window),
+        Some(true),
+        "routing was attempted while the lift was hidden"
+    );
 }
 
 /// The menu's window above a palette is not one of the app's windows: the main window is the one under its place, and a
@@ -5241,7 +5245,10 @@ fn a_windows_popup_with_an_open_fade_stays_visible_until_its_lift_opens() {
         frames.iter().any(|(shown, lifted, paints, alpha)| !shown && !lifted && *paints && fading(*alpha)),
         "the overlapping palette yields while the reopening popup paints inline: {frames:?}"
     );
-    assert!(frames.iter().all(|(shown, lifted, paints, _)| *lifted || (!shown && *paints)), "the popup is visible in every reopening frame: {frames:?}");
+    assert!(
+        frames.iter().all(|(shown, lifted, paints, _)| *lifted || (!shown && *paints)),
+        "the popup is visible in every reopening frame: {frames:?}"
+    );
     assert!(matches!(frames.last(), Some((true, true, _, _))), "after the fade the popup lifts and the palette returns: {frames:?}");
 }
 
@@ -5632,7 +5639,9 @@ fn a_dialog_opening_before_a_palette_in_the_same_frame_waits_for_it_on_windows()
     assert_eq!(builder.visible, Some(false), "the dialog opens hidden even when the tool mounts after it");
     assert!(!opening.commands.contains(&(dialog, ViewportCommand::Visible(true))), "the dialog cannot reveal in that opening frame");
     let frames: Vec<_> = (0..4).map(|_| frame()).collect();
-    let shown = frames.iter().position(|out| out.commands.contains(&(dialog, ViewportCommand::Visible(true))))
+    let shown = frames
+        .iter()
+        .position(|out| out.commands.contains(&(dialog, ViewportCommand::Visible(true))))
         .expect("the dialog reveals in a later frame after the tool is lowered");
     assert!(
         std::iter::once(&opening)
