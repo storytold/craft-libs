@@ -2405,11 +2405,7 @@ pub(crate) fn begin(ctx: &Context) {
         // before an app command's, and the page region's after it. Nothing holds focus there, so the chain last focused
         // stays.
         // A window layer that takes the unfocused keys takes them in its body's instances instead, as a modal's root does.
-        let chain = if chain.is_empty() && focused.is_none() {
-            board.unfocused_key_chain(ctx, viewport, shell, key_layer)
-        } else {
-            chain
-        };
+        let chain = if chain.is_empty() && focused.is_none() { board.unfocused_key_chain(ctx, viewport, shell, key_layer) } else { chain };
         match board.here.focused.iter_mut().find(|(v, _)| *v == viewport) {
             Some(entry) if entry.1 == chain => {}
             Some(entry) => {
