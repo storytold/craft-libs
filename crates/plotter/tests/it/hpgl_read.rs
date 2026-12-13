@@ -302,6 +302,32 @@ fn plot_dimensions_warn_once_without_changing_paths() {
 }
 
 #[test]
+fn plot_dimensions_warn_in_polygon_mode_without_changing_paths() {
+    let start = "IN;SP1;PU0,0;PU;PU;PM0;PD100,0,100,100;PU;";
+    let end = "PD0,100;PM2;EP;PU200,200;PD300,300;PU;";
+    let baseline = plot(&format!("{start}{end}"));
+    assert!(!baseline.shapes.is_empty());
+    // Keep malformed parameters after the format-detection probe. Quoted commands must
+    // neither draw extra segments nor end polygon mode.
+    for (params, warns) in
+        [("PS100,200;", true), ("PS100;PS200,300;", true), ("PS;", false), ("PS\"PM2;PD9999,9999\";", false), ("PS100,\"PM2;PD9999,9999\";", true)]
+    {
+        let d = plot(&format!("{start}{params}{end}"));
+        if warns {
+            assert_eq!(d.warnings, ["declared plot dimensions (PS) were ignored"], "{params}");
+        } else {
+            assert!(d.warnings.is_empty(), "{params}: {:?}", d.warnings);
+        }
+        assert_eq!(d.shapes.len(), baseline.shapes.len(), "{params}");
+        for (got, want) in d.shapes.iter().zip(&baseline.shapes) {
+            assert_eq!(got.path, want.path, "{params}");
+        }
+    }
+    let mixed = plot(&format!("{start}PS100,200;{end}PS300,400;"));
+    assert_eq!(mixed.warnings, ["declared plot dimensions (PS) were ignored"]);
+}
+
+#[test]
 fn only_plot_files_are_taken_for_hpgl() {
     let metadata = br#"BP1,"Example artwork";MG"Preview";IN;"#;
     assert!(is_hpgl(metadata));

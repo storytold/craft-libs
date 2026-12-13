@@ -801,6 +801,8 @@ impl Plot {
     /// An instruction polygon mode ignores: its parameters (or text) are read.
     fn skip_op(&mut self, op: [u8; 2], lex: &mut Lexer) {
         match &op {
+            // Plot dimensions are ignored in every mode, with the same warning and parsing.
+            b"PS" => self.other_op(op, lex),
             b"LB" | b"BL" | b"WD" => lex.label(self.terminator),
             b"DT" => {
                 lex.char();
