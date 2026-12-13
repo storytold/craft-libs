@@ -344,7 +344,7 @@ fn segment(l: &mut Lex, c: u8, base: Vec2, p: &mut BezPath, state: &mut PathStat
     Some(())
 }
 
-/// SVG endpoint-to-centre conversion followed by one cubic for each quarter turn at most.
+/// SVG endpoint-to-center conversion followed by one cubic for each quarter turn at most.
 /// See <https://www.w3.org/TR/SVG/implnote.html#ArcImplementationNotes>.
 fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
     if arc.from == arc.to {
@@ -363,8 +363,8 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
     };
     let half_chord = arc.from.to_vec2() * 0.5 - arc.to.to_vec2() * 0.5;
     let local = Affine::new([cos, -sin, sin, cos, 0.0, 0.0]) * (Point::ZERO + half_chord);
-    // Keep the aspect ratio and find the smallest scale that fits the endpoints. This works
-    // even for very small positive radii without dividing the chord by those radii.
+    // Keep the aspect ratio and find the smallest scale that fits the endpoints.
+    // Normalize by the ratio when it is representable, including for tiny positive radii.
     let radius = arc.radii.x.max(arc.radii.y);
     let aspect = Vec2::new(arc.radii.x / radius, arc.radii.y / radius);
     // A positive radius can round to a subnormal or zero ratio. Use the original axis so
@@ -411,6 +411,10 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
     };
     let axes = Affine::new([cos, sin, -sin, cos, 0.0, 0.0])
         * Affine::scale_non_uniform(scaled_radius(arc.radii.x, aspect.x), scaled_radius(arc.radii.y, aspect.y));
+    // The absolute center may overflow even when every point on this arc is finite.
+    // Combine its normalized offset with the radial before scaling and translating.
+    // If that scaled offset overflows instead, the absolute-center frame can still
+    // retain a finite coordinate by adding the midpoint before the radial offset.
     let frame = Affine::translate(mid.to_vec2()) * axes * Affine::translate(centre);
     // Absolute angles lose the tiny component of a shallow arc on a very long ellipse.
     // Keep its endpoint directions and rotate directly to any intermediate endpoint.
@@ -422,7 +426,17 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
             (arc.to, finish)
         } else {
             let rotated = rotation * (Point::ZERO + radial);
-            (frame * rotated, rotated.to_vec2())
+            let mut end = mid + (axes * (rotated + centre)).to_vec2();
+            if !end.is_finite() {
+                let fallback = frame * rotated;
+                if !end.x.is_finite() {
+                    end.x = fallback.x;
+                }
+                if !end.y.is_finite() {
+                    end.y = fallback.y;
+                }
+            }
+            (end, rotated.to_vec2())
         };
         let cubic = PathEl::CurveTo(previous + tangent(radial), end - tangent(end_radial), end);
         if !push_element(path, cubic, limit) {
@@ -595,6 +609,55 @@ mod shared_boundary_tests {
         assert!(!limited, "the finite chord should not exceed the prefix budget");
         assert!(matches!(path.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(a, b, arc_end), PathEl::LineTo(line_end)]
                 if a.is_finite() && b.is_finite() && *arc_end == Point::new(1e-10, 0.0) && *line_end == Point::new(1.0, 1.0)));
+    }
+
+    #[test]
+    fn an_overflowing_absolute_center_keeps_finite_arc_segments() {
+        for (source, endpoint, midpoint_y) in [
+            ("M-8e307 1.3e308 A1e308 1e308 0 0 1 8e307 1.3e308 L0 0", Point::new(8e307, 1.3e308), 9e307),
+            ("M-8e307 -1.3e308 A1e308 1e308 0 0 0 8e307 -1.3e308 L0 0", Point::new(8e307, -1.3e308), -9e307),
+            ("M-8e306 1.3e307 A1e307 1e307 0 0 1 8e306 1.3e307 L0 0", Point::new(8e306, 1.3e307), 9e306),
+        ] {
+            let (path, limited) = parse_path_data_bounded(source, 4);
+            assert!(!limited, "{source}");
+            assert!(
+                matches!(path.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(a, b, mid), PathEl::CurveTo(c, d, end), PathEl::LineTo(line)]
+                if a.is_finite() && b.is_finite() && mid.is_finite() && c.is_finite() && d.is_finite()
+                    && (mid.y / midpoint_y - 1.0).abs() < 1e-14 && mid.x.abs() < endpoint.x.abs() * 1e-14
+                    && *end == endpoint && *line == Point::ZERO),
+                "{source}: {path:?}"
+            );
+            let (prefix, limited) = parse_path_data_bounded(source, 2);
+            assert!(limited, "the second cubic must respect the element budget");
+            assert!(matches!(prefix.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(a, b, end)]
+                if a.is_finite() && b.is_finite() && end.is_finite()));
+        }
+    }
+
+    #[test]
+    fn an_overflowing_scaled_offset_keeps_finite_arc_segments() {
+        for (source, endpoint, crest) in [
+            ("M-6e307 -1.6e308 A1.2e308 1.2e308 0 1 0 6e307 -1.6e308 L0 0", Point::new(6e307, -1.6e308), Point::new(0.0, 6.392304845413262e307)),
+            ("M-6e307 1.6e308 A1.2e308 1.2e308 0 1 1 6e307 1.6e308 L0 0", Point::new(6e307, 1.6e308), Point::new(0.0, -6.392304845413262e307)),
+            ("M-1.6e308 -6e307 A1.2e308 1.2e308 0 1 1 -1.6e308 6e307 L0 0", Point::new(-1.6e308, 6e307), Point::new(6.392304845413262e307, 0.0)),
+            ("M1.6e308 -6e307 A1.2e308 1.2e308 0 1 0 1.6e308 6e307 L0 0", Point::new(1.6e308, 6e307), Point::new(-6.392304845413262e307, 0.0)),
+        ] {
+            let (path, limited) = parse_path_data_bounded(source, 6);
+            assert!(!limited, "{source}: {path:?}");
+            let elements = path.elements();
+            assert!(
+                matches!(elements, [PathEl::MoveTo(_), PathEl::CurveTo(a, b, first), PathEl::CurveTo(c, d, top), PathEl::CurveTo(e, f, third), PathEl::CurveTo(g, h, end), PathEl::LineTo(line)]
+                if [a, b, first, c, d, top, e, f, third, g, h].iter().all(|point| point.is_finite())
+                    && (top.x / 1e308 - crest.x / 1e308).abs() < 1e-14
+                    && (top.y / 1e308 - crest.y / 1e308).abs() < 1e-14
+                    && *end == endpoint && *line == Point::ZERO),
+                "{source}: {path:?}"
+            );
+            let (prefix, limited) = parse_path_data_bounded(source, 2);
+            assert!(limited, "the second cubic must respect the element budget");
+            assert!(matches!(prefix.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(a, b, end)]
+                if a.is_finite() && b.is_finite() && end.is_finite()));
+        }
     }
 
     #[test]
