@@ -517,17 +517,24 @@ pub(crate) mod binding_tests {
     fn frame_facts_outside_a_pass_read_running_and_clock_once() {
         use super::unbound_reads;
         use crate::runtime::frame;
+        use crate::testing::Frames;
 
-        let ctx = Context::default();
-        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
-        let last_clock = frame::clock(&ctx);
+        let mut frames = Frames::new();
+        let fresh = frame::facts(&frames.ctx);
+        assert_eq!(fresh.now, 0.0, "a viewport has no stored clock before its first pass");
+        frames.advance(1.0);
+        let mut last_clock = 0.0;
+        frames.frame(vec![], |ui| last_clock = frame::clock(ui.ctx()));
+        assert!(last_clock > fresh.now, "the pass records its clock");
+        let ctx = &frames.ctx;
         let before = unbound_reads();
-        let facts = frame::facts(&ctx);
+        let facts = frame::facts(ctx);
         assert_eq!(unbound_reads() - before, 2, "one read checks the running pass and one reads the stored clock");
         assert_eq!(facts.viewport, ctx.viewport_id());
         assert_eq!(facts.pass_nr, ctx.cumulative_pass_nr_for(facts.viewport));
         assert_eq!(facts.frame_nr, ctx.cumulative_frame_nr_for(facts.viewport));
         assert_eq!(facts.now, last_clock);
+        assert_eq!(facts.elapsed, 0.0, "outside a pass there is no elapsed step");
     }
 
     #[trial]
