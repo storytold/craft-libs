@@ -547,6 +547,24 @@ mod shared_boundary_tests {
     }
 
     #[test]
+    fn a_nonzero_subnormal_aspect_keeps_the_minor_diameter_arc_a_semicircle() {
+        let source = "M0 0 A1e-200 3e123 0 0 1 2e-200 0 L1 1";
+        let (path, limited) = parse_path_data_bounded(source, 4);
+        assert!(!limited);
+        assert!(matches!(path.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(_, _, half), PathEl::CurveTo(_, _, arc_end), PathEl::LineTo(line_end)]
+                if (half.x / 1e-200 - 1.0).abs() < 1e-14 && (half.y.abs() / 3e123 - 1.0).abs() < 1e-14
+                    && *arc_end == Point::new(2e-200, 0.0) && *line_end == Point::new(1.0, 1.0)), "{path:?}");
+    }
+
+    #[test]
+    fn a_large_finite_arc_chord_keeps_the_curve_and_following_line() {
+        let (path, limited) = parse_path_data_bounded("M0 0 A1e-10 1e155 0 0 1 1e-10 0 L1 1", 3);
+        assert!(!limited, "the finite chord should not exceed the prefix budget");
+        assert!(matches!(path.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(a, b, arc_end), PathEl::LineTo(line_end)]
+                if a.is_finite() && b.is_finite() && *arc_end == Point::new(1e-10, 0.0) && *line_end == Point::new(1.0, 1.0)));
+    }
+
+    #[test]
     fn quarter_turns_use_one_cubic_each_and_keep_the_supplied_endpoint() {
         let destination = Point::new(10000.0, 10000.0);
         let short = "M0 0 A10000 10000 0 0 1 10000 10000";
