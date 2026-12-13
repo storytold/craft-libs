@@ -70,6 +70,31 @@ fn a_kept_first_paragraph_keeps_the_start_off_the_next() {
 }
 
 #[test]
+fn a_changed_start_rewrites_the_kept_first_paragraph() {
+    let mut d = open(false, r#"text:number-lines="true" text:line-number="41""#);
+    d.last_section.line_numbers.as_mut().unwrap().start = 57;
+    let c = content_of(&export(&d).unwrap());
+    assert!(!c.contains(r#"text:line-number="41""#), "{c}");
+    assert_eq!(start(&import(&export(&d).unwrap()).unwrap()), Some(57));
+}
+
+#[test]
+fn a_changed_start_rewrites_a_kept_first_list() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><text:linenumbering-configuration text:number-lines="true" text:increment="1" style:num-format="1" text:number-position="left" text:restart-on-page="false"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties text:number-lines="true" text:line-number="41"/></style:style></office:automatic-styles><office:body><office:text><text:list xml:id="l1"><text:list-item><text:p text:style-name="P1">First</text:p></text:list-item><text:list-item><text:p>Second</text:p></text:list-item></text:list><text:p>Third</text:p></office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, Some(&styles))).unwrap();
+    assert_eq!(start(&d), Some(41));
+    // As read, the list keeps its markup and the start.
+    assert_eq!(start(&import(&export(&d).unwrap()).unwrap()), Some(41));
+    d.last_section.line_numbers.as_mut().unwrap().start = 57;
+    assert_eq!(start(&import(&export(&d).unwrap()).unwrap()), Some(57));
+}
+
+#[test]
 fn a_start_saves_on_the_first_paragraph_and_survives_an_edit() {
     let mut d = Document::new();
     d.body = vec![para_block(Paragraph::with_text("First", Default::default())), para_block(Paragraph::with_text("Second", Default::default()))];

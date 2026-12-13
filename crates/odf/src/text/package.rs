@@ -1143,6 +1143,8 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     // The columns of the page in force: a continuous section with others is a `text:section`.
     let mut page_cols = Columns::default();
     w.line_number_start = sections.first().and_then(|(sec, _)| first_line_number(sec));
+    w.first_para = true;
+    w.line_number_read = kept.and_then(|k| k.line_number_start);
     for (k, (sec, range)) in sections.iter().enumerate() {
         let new_page = k == 0 || sec.start != SectionStart::Continuous;
         if new_page {

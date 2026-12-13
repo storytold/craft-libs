@@ -269,6 +269,10 @@ pub(super) struct Writer {
     /// is written; and the paragraph being written's.
     pub(super) line_number_start: Option<u32>,
     para_line_number: Option<u32>,
+    /// The document's first paragraph is still to be written; and the start its markup kept
+    /// as read has (see `KeptXml::line_number_start`): it is written as read only with the same.
+    pub(super) first_para: bool,
+    pub(super) line_number_read: Option<u32>,
     /// The next top-level list continues the one that ended the previous section.
     pub(super) continue_list: bool,
     /// `xml:id` of the last top-level list written, for `text:continue-list`.
@@ -777,11 +781,18 @@ impl Writer {
         true
     }
 
+    /// Whether the document's first paragraph's markup kept as read has line numbering start
+    /// `start` (`None`: none written), so it can be written as read.
+    fn start_as_read(&self, start: Option<u32>) -> bool {
+        start == self.line_number_read.filter(|n| *n > 1)
+    }
+
     fn para_in(&mut self, p: &Para, chain: Option<&Vec<Para>>, out: &mut String) {
         // The first paragraph takes the line numbering start, written from the model or as read
         // (its markup then has it: the pages, line numbering with them, are as read).
         let line_number = self.line_number_start.take();
-        if chain.is_none() && (self.master.is_none() || self.kept_pages) && self.kept_para(p, out) {
+        let start_as_read = !std::mem::take(&mut self.first_para) || self.start_as_read(line_number);
+        if chain.is_none() && start_as_read && (self.master.is_none() || self.kept_pages) && self.kept_para(p, out) {
             // Its own page start, if any, is in its markup.
             self.master = None;
             return;
@@ -867,6 +878,10 @@ impl Writer {
         if !(self.master.is_none() || self.kept_pages) {
             return None;
         }
+        // The document's first paragraph: its markup has the line numbering start as read.
+        if self.first_para && !self.start_as_read(self.line_number_start) {
+            return None;
+        }
         // The sections kept as read its first paragraph opens and its last closes, around it.
         let mut markup = String::new();
         if !self.kept_markup(&ix.0, &mut markup) {
@@ -893,6 +908,7 @@ impl Writer {
         self.master = None;
         // Its first paragraph's line numbering start, if any, is in its markup too.
         self.line_number_start = None;
+        self.first_para = false;
         // A list kept so: a list continuing it, written from the model, names it.
         if let Some(l) = list
             && let Some(id) = markup.find("<text:list").and_then(|i| markup.get(i..)).and_then(list_xml_id)

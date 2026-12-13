@@ -361,6 +361,8 @@ pub(super) struct Body<'a> {
     /// the file's default, or a columned section), in order; and the one just named.
     pub(super) section_masters: Vec<Option<String>>,
     pending_master: Option<String>,
+    /// The line numbering start the first paragraph gave the first section, as read.
+    pub(super) line_number_start: Option<u32>,
     /// Paragraphs finished so far (a kept paragraph must come out of its element whole).
     paras_done: usize,
     /// `(width, height, picture bytes, alt text, equation read from an embedded `draw:object`)`.
@@ -516,6 +518,7 @@ impl<'a> Body<'a> {
             kept_sections: Vec::new(),
             section_masters: vec![None],
             pending_master: None,
+            line_number_start: None,
             paras_done: 0,
             frame: None,
             frame_unread: None,
@@ -1163,6 +1166,7 @@ impl Body<'_> {
             && let Some(l) = self.sec.line_numbers.as_mut().filter(|l| l.restart != craft_wordmodel::section::LineNumberRestart::Page)
         {
             l.start = n;
+            self.line_number_start = Some(n);
         }
         let mut p = Para { kind, align, page_break: pb, keep_next, spacing: look.spacing, ..Default::default() };
         // A paragraph starting a column (`fo:break-before="column"`): Word's column break first.
