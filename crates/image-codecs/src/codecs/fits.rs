@@ -302,6 +302,13 @@ fn find_image(b: &[u8]) -> Result<(Header, Option<Header>), CodecError> {
     Err(err("the file holds no image"))
 }
 
+#[cfg(test)]
+thread_local! {
+    // Keep parallel decodes independent when observing work done before a budget error.
+    static SCANNED_F32_MAX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ALLOCATED_F32: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Decode the first image, preserving integer samples when their physical values fit.
 /// Check the larger output size before normalizing or allocating a float fallback.
 pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
@@ -387,6 +394,8 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
                 None => {
                     limits.check(w, hgt, layout, SampleType::F32)?;
                     let max = (0..n).filter_map(physical).fold(0.0f64, f64::max);
+                    #[cfg(test)]
+                    SCANNED_F32_MAX.set(true);
                     let white = if max <= 2.0 {
                         1.0
                     } else if max <= 65535.0 {
@@ -395,6 +404,8 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
                         max
                     };
                     let mut out = vec![0f32; n];
+                    #[cfg(test)]
+                    ALLOCATED_F32.set(true);
                     for i in 0..n {
                         out[dest(i)] = (physical(i).unwrap_or(0.0) / white) as f32;
                     }
@@ -643,6 +654,17 @@ mod tests {
         bytes
     }
 
+    /// A 2^31-square F32 image needs 2^64 bytes. Even with the axis and pixel
+    /// caps lifted, reject its size before looking for the missing payload.
+    #[test]
+    fn float_header_exceeding_u64_fails_the_byte_budget() {
+        let bytes = header(&["SIMPLE  = T", "BITPIX  = -32", "NAXIS   = 2", "NAXIS1  = 2147483648", "NAXIS2  = 2147483648"]);
+        let byte_limit = Limits { max_alloc: 1024, ..Limits::none() };
+        for limits in [Limits::default(), byte_limit] {
+            assert!(matches!(decode(&bytes, &limits), Err(CodecError::LimitExceeded(_))));
+        }
+    }
+
     /// A negative sample can force a larger allocation at either end of the input.
     /// Check the decoder directly so a caller's final size check cannot hide the bug.
     #[test]
@@ -650,9 +672,15 @@ mod tests {
         for samples in [[-1, 1], [1, -1]] {
             let bytes = signed16_fixture(&["NAXIS   = 2", "NAXIS1  = 2", "NAXIS2  = 1", "OBJECT  = 'budget'"], &samples);
             for max_alloc in [4, 7] {
+                SCANNED_F32_MAX.set(false);
+                ALLOCATED_F32.set(false);
                 assert!(matches!(decode(&bytes, &Limits { max_alloc, ..Limits::default() }), Err(CodecError::LimitExceeded(_))));
+                assert!(!SCANNED_F32_MAX.get());
+                assert!(!ALLOCATED_F32.get());
             }
             let img = decode(&bytes, &Limits { max_alloc: 8, ..Limits::default() }).unwrap();
+            assert!(SCANNED_F32_MAX.get());
+            assert!(ALLOCATED_F32.get());
             assert_eq!((img.dimensions(), img.layout(), img.sample_type()), ((2, 1), ChannelLayout::Gray, SampleType::F32));
             assert_eq!(img.to_f32_samples().unwrap(), samples.map(f32::from));
             assert_eq!(img.meta.text, vec![("OBJECT".into(), "budget".into())]);
