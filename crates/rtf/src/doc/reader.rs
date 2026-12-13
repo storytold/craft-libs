@@ -303,9 +303,11 @@ impl Reader {
         use craft_wordmodel::section::{NumFormat, SectionStart};
         let on = p != Some(0);
         let pv = p.unwrap_or(0);
-        // Section words in another story must not change the body's section.
+        // Shape text also uses the body reader, but its column controls are local to the box.
+        let shape_column_word = matches!(w, "colno" | "colw" | "colsr") && self.in_shape_text();
+        // Section words in a header, footer or note must not change the body's section.
         let mut scratch;
-        let sec = if self.hf.is_some() || self.sub.is_some() {
+        let sec = if self.hf.is_some() || self.sub.is_some() || shape_column_word {
             scratch = SecFmt::default();
             &mut scratch
         } else {
