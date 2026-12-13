@@ -15,9 +15,9 @@ use crate::layout::{Placed, arrange};
 use crate::layout_components::Row;
 use crate::runtime::access::Name;
 use crate::runtime::egui::pass;
-use crate::runtime::env::Env;
+use crate::runtime::env::{AppValues, Env, ShellEntry};
 use crate::runtime::memory;
-use crate::runtime::windows::{self, WindowAction, WindowHost};
+use crate::runtime::windows::{self, OnMoveBand, WindowAction, WindowHost};
 use crate::shell::app_shell::RegionBody;
 use crate::shell::{Caption, CaptionButton, CaptionIcons, Frame, ShellWords, SlotSize};
 use crate::style::{StyleCx, SurfaceKind};
@@ -69,7 +69,8 @@ impl Outcome for TitleBarOutput {
 /// controls, and the trailing controls of a fitted bar, stand `space.gap.item` apart.
 ///
 /// In full screen the bar shows no captions and reserves no room. The free area is the container's move band:
-/// pressing and dragging it moves the window, and a double click acts as above.
+/// pressing and dragging it moves the window, and a double click acts as above. When the window's move band is active
+/// ([`windows::band_stands`]), a tab strip in the bar's content leaves the room past its tabs to the band (`OnMoveBand`).
 ///
 /// In an embedded shell (an app preview, a story) the bar is a picture of a window: it acts on no window and reads
 /// none. The captions show hover and report their clicks, but send no window command, and the bar has no move band. The body is the leading content; the
@@ -323,6 +324,13 @@ impl Component for TitleBar<'_> {
     /// members under it.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         cx.part(PartKey::new("title_bar"), rect).sense(Sense::empty()).holds_drafts();
+    }
+
+    /// The bar's content stands on the band that moves the window (`OnMoveBand`), unless the bar is in an embedded shell
+    /// and acts on no window.
+    fn content_env(&self, cx: &Cx<'_, Self>, values: &mut AppValues) {
+        let embedded = cx.core.env.get::<ShellEntry>().0.is_some_and(|shell| shell.region().is_some());
+        values.set(OnMoveBand::new(!embedded));
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {

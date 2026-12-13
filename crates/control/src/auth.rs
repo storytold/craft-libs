@@ -319,11 +319,9 @@ fn process_start(pid: u32) -> Option<u64> {
     }
 }
 
-/// `a == b`, taking the same time wherever they differ.
-pub fn tokens_match(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
+/// `a == b`, taking the same time wherever they differ. The comparison lives in
+/// [`craft_control_protocol`], so this crate and servers built on that crate check tokens alike.
+pub use craft_control_protocol::tokens_match;
 
 /// [`App::write_token_file`], with `create` making the new file with its contents, readable only
 /// by the user.
@@ -653,14 +651,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn tokens_compare_whole() {
-        assert!(tokens_match("abc123", "abc123"));
-        assert!(!tokens_match("abc123", "abc124"));
-        assert!(!tokens_match("abc123", "abc12"));
-        assert!(!tokens_match("", "a"));
-    }
-
     /// The preference starts the listener by default, off it doesn't, and a port given on the
     /// command line or in the environment wins over it either way.
     #[test]
@@ -735,7 +725,7 @@ mod tests {
     #[test]
     fn a_token_file_from_an_exited_process_is_stale() {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "auth::tests::tokens_compare_whole"])
+            .args(["--exact", "auth::tests::the_preference_decides_unless_a_port_is_given"])
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();

@@ -31,6 +31,7 @@ pub struct BodyCx<'a> {
     exiting: bool,
     footer_across: bool,
     footer_retry: bool,
+    header_room: Option<f32>,
     field_message: Option<(Message, craft_theme::variant::Tone)>,
     owner: Option<BodyOwner<'a>>,
     /// The base id `Remember` reads memory under, when it is not `id` (`read_memory_of`).
@@ -65,6 +66,7 @@ impl<'a> BodyCx<'a> {
             exiting: false,
             footer_across: false,
             footer_retry: false,
+            header_room: None,
             field_message,
             owner,
             memory_base: None,
@@ -108,6 +110,18 @@ impl<'a> BodyCx<'a> {
         self.footer_across = across;
         self.footer_retry = retry;
         self
+    }
+
+    pub(crate) fn with_header_room(mut self, room: Option<f32>) -> Self {
+        self.header_room = room;
+        self
+    }
+
+    /// In the header hook and the header's trailing controls hook, the room a ruled stacked header keeps above its row
+    /// and again under it this pass, in points: its `HeaderRoom` share of the padding, less where the container's room
+    /// is too short for it. `None` for any other header, and outside those two hooks.
+    pub fn header_room(&self) -> Option<f32> {
+        self.header_room
     }
 
     /// Whether a footer placed in the end region lays its buttons out in a row this pass, because the end region's

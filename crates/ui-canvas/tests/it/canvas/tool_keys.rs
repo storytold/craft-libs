@@ -309,6 +309,34 @@ fn a_tool_that_claims_the_alt_tap_gets_it() {
     assert!(matches!(seen[..], [ToolKey::AltTap]), "{seen:?}");
 }
 
+/// Alt held while the wheel turns over the canvas (Alt+wheel zooms) is no tap: a tool that claims the tap (a pen that
+/// cycles its action on it) gets none when Alt comes up, and gets the next lone tap.
+#[trial]
+fn an_alt_wheel_zoom_is_no_alt_tap() {
+    let (mut canvas, ..) = session(false);
+    canvas.tool_mut().taps = true;
+    canvas.fixture().settle();
+    let over = canvas.canvas().center();
+    canvas.move_to(over);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::ALT,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    canvas
+        .fixture()
+        .frame(vec![egui::Event::ModifiersChanged(Modifiers::ALT)])
+        .frame(vec![wheel])
+        .frame(vec![egui::Event::ModifiersChanged(Modifiers::NONE)])
+        .settle();
+    assert!(canvas.tool().seen.is_empty(), "Alt released after a wheel turn is no tap: {:?}", canvas.tool().seen);
+    canvas.fixture().frame(vec![egui::Event::ModifiersChanged(Modifiers::ALT)]).frame(vec![egui::Event::ModifiersChanged(Modifiers::NONE)]).settle();
+    let seen = &canvas.tool().seen;
+    assert!(matches!(seen[..], [ToolKey::AltTap]), "the next lone tap reaches the tool: {seen:?}");
+}
+
 /// Escape reaches the active tool as `Cancel` with nothing focused and with the canvas focused, so a tool steps back
 /// out of what it holds (a comment or fill tool leaves for Select) without a gesture to cancel.
 #[trial]

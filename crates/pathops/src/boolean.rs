@@ -856,16 +856,52 @@ pub fn boolean(a: &PathData, a_rule: FillRule, b: &PathData, b_rule: FillRule, o
 /// simple contours (`resolved`) and the operation runs again on those. When that doesn't add up
 /// either, the first result is kept (as before the check).
 pub fn try_boolean(a: &PathData, a_rule: FillRule, b: &PathData, b_rule: FillRule, op: BoolOp, precision: f64) -> Result<PathData, PathOpsError> {
+    try_boolean_with_check(a, a_rule, b, b_rule, op, precision, false)
+}
+
+/// The operation returns [`PathOpsError::Degenerate`] when winding checks cannot verify the result
+/// or precision cleanup removes a contour. Failed winding checks are retried with resolved operands.
+pub fn try_boolean_checked(
+    a: &PathData,
+    a_rule: FillRule,
+    b: &PathData,
+    b_rule: FillRule,
+    op: BoolOp,
+    precision: f64,
+) -> Result<PathData, PathOpsError> {
+    try_boolean_with_check(a, a_rule, b, b_rule, op, precision, true)
+}
+
+fn try_boolean_with_check(
+    a: &PathData,
+    a_rule: FillRule,
+    b: &PathData,
+    b_rule: FillRule,
+    op: BoolOp,
+    precision: f64,
+    strict: bool,
+) -> Result<PathData, PathOpsError> {
     let (pa, pb) = (fill_bezpath(a), fill_bezpath(b));
     let arr = Arrangement::new(vec![(pa.clone(), a_rule), (pb.clone(), b_rule)])?;
     let c = arr.try_contours(|c| op.apply(c.contains(&0), c.contains(&1)))?;
-    if !arrangement_adds_up(&arr, [&pa, &pb])
-        && let Some(r) = resolved_boolean([(&pa, a_rule), (&pb, b_rule)], op, precision)
-    {
-        return Ok(r);
+    if !arrangement_adds_up(&arr, [&pa, &pb], strict) {
+        if let Some(r) = resolved_boolean([(&pa, a_rule), (&pb, b_rule)], op, precision, strict) {
+            return Ok(r);
+        }
+        if strict {
+            return Err(PathOpsError::Degenerate);
+        }
     }
     let tidy = Tidy { precision, ..arr.tidy };
-    Ok(all_contours_to_path(&c, &tidy))
+    boolean_contours(&c, &tidy, strict)
+}
+
+fn boolean_contours(contours: &Contours, tidy: &Tidy, strict: bool) -> Result<PathData, PathOpsError> {
+    let path = all_contours_to_path(contours, tidy);
+    if strict && path.subpaths.len() != contours.contours().count() {
+        return Err(PathOpsError::Degenerate);
+    }
+    Ok(path)
 }
 
 /// The widest winding (either sign) [`windings_add_up`] checks: one contour pass per level, so a
@@ -873,9 +909,9 @@ pub fn try_boolean(a: &PathData, a_rule: FillRule, b: &PathData, b_rule: FillRul
 const MAX_CHECKED_WINDING: i32 = 8;
 
 /// Do the windings `arr` gave each input add up to that input's own area ([`windings_add_up`])?
-/// Also true when it can't tell.
-fn arrangement_adds_up(arr: &Arrangement, inputs: [&BezPath; 2]) -> bool {
-    inputs.iter().enumerate().all(|(tag, p)| windings_add_up(&arr.top, |w: &Multi| w.get(tag), p).unwrap_or(true))
+/// When it can't tell, the result is usable only for a non-strict caller.
+fn arrangement_adds_up(arr: &Arrangement, inputs: [&BezPath; 2], strict: bool) -> bool {
+    inputs.iter().enumerate().all(|(tag, p)| windings_add_up(&arr.top, |w: &Multi| w.get(tag), p).unwrap_or(!strict))
 }
 
 /// Does the winding `winding` that the sweep `top` gave its faces add up to the signed area of the
@@ -939,17 +975,17 @@ fn resolved(input: &BezPath, rule: FillRule) -> Option<BezPath> {
 
 /// [`try_boolean`] on the operands resolved into simple contours first ([`resolved`]): the result
 /// when every sweep's windings add up, else None.
-fn resolved_boolean(inputs: [(&BezPath, FillRule); 2], op: BoolOp, precision: f64) -> Option<PathData> {
+fn resolved_boolean(inputs: [(&BezPath, FillRule); 2], op: BoolOp, precision: f64, strict: bool) -> Option<PathData> {
     let [(pa, a_rule), (pb, b_rule)] = inputs;
     let (ra, rb) = (resolved(pa, a_rule)?, resolved(pb, b_rule)?);
     let arr = Arrangement::new(vec![(ra.clone(), FillRule::NonZero), (rb.clone(), FillRule::NonZero)]).ok()?;
-    if !arrangement_adds_up(&arr, [&ra, &rb]) {
+    if !arrangement_adds_up(&arr, [&ra, &rb], strict) {
         return None;
     }
     let c = arr.try_contours(|c| op.apply(c.contains(&0), c.contains(&1))).ok()?;
     // The refit keeps the operands' own anchors, not only those of their resolved contours.
     let tidy = Tidy::keeping(precision, [pa, pb]);
-    Some(all_contours_to_path(&c, &tidy))
+    boolean_contours(&c, &tidy, strict).ok()
 }
 
 /// [`boolean_n`] that reports a refused input ([`PathOpsError::TooComplex`], non-finite
@@ -1486,16 +1522,16 @@ mod tests {
         let a = poly(&[(3.0, 1.0), (3.0, 3.0), (0.0, 1.0)]);
         let b = poly(&[(3.0, 0.0), (0.0, 2.0), (3.0, 2.0), (0.0, 0.0), (0.0, 1.0)]);
         let arr = Arrangement::new(vec![(a.clone(), FillRule::NonZero), (b.clone(), FillRule::NonZero)]).unwrap();
-        assert!(arrangement_adds_up(&arr, [&a, &b]));
+        assert!(arrangement_adds_up(&arr, [&a, &b], false));
         // Every face of the triangle counted twice is off by the triangle's area.
         assert_eq!(windings_add_up(&arr.top, |w: &Multi| 2 * w.get(0), &a), Some(false));
         let (ra, rb) = (resolved(&a, FillRule::NonZero).unwrap(), resolved(&b, FillRule::NonZero).unwrap());
         let arr = Arrangement::new(vec![(ra.clone(), FillRule::NonZero), (rb.clone(), FillRule::NonZero)]).unwrap();
-        assert!(arrangement_adds_up(&arr, [&ra, &rb]));
+        assert!(arrangement_adds_up(&arr, [&ra, &rb], false));
         // A plain pair adds up at once.
         let (s, t) = (poly(&[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]), poly(&[(2.0, 2.0), (6.0, 2.0), (6.0, 6.0), (2.0, 6.0)]));
         let arr = Arrangement::new(vec![(s.clone(), FillRule::NonZero), (t.clone(), FillRule::EvenOdd)]).unwrap();
-        assert!(arrangement_adds_up(&arr, [&s, &t]));
+        assert!(arrangement_adds_up(&arr, [&s, &t], false));
     }
 
     /// The union with every input swept on its own and then all their contours swept together.

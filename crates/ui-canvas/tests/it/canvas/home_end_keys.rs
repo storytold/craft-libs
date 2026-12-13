@@ -2,6 +2,7 @@
 
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CancelReason, CanvasView, Granularity, MoveMods, NavMove};
+use craft_host::target::Os;
 use craft_ui::canvas::{
     Canvas, CanvasTool, HandTool, NavigationOptions, PageKey, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, tool_pass,
 };
@@ -13,6 +14,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const DOCUMENT: Size = Size::new(3000.0, 2000.0);
+/// Ctrl leads off macOS and Cmd on it: each test sets the platform whose keys it presses, so the host does not matter.
+const PC: Os = Os::Windows;
+/// The keys that lead Home and End to the overscroll endpoints, per platform.
+const LEADS: [(Os, Modifiers); 2] = [(PC, Modifiers::CTRL.plus(Modifiers::COMMAND)), (Os::Mac, Modifiers::MAC_CMD.plus(Modifiers::COMMAND))];
 
 #[trial]
 fn ctrl_home_and_end_keep_one_hundred_screen_points_of_the_corner_at_every_zoom() {
@@ -77,6 +82,7 @@ fn ctrl_corner_jumps_keep_a_fitting_rotated_image_fully_visible() {
                 let canvas = Canvas::new("Document").document(document).navigation(options).view(given).show(ui, |_, _| {});
                 shown.set(canvas.output.view.unwrap_or(given));
             });
+            fixture.os(PC);
             fixture.room(vec2(60.0, 60.0)).settle();
             let initial = view.get();
             assert!(corners.iter().all(|corner| initial.rect.contains(initial.to_screen(*corner))), "the whole projected image initially fits");
@@ -102,7 +108,7 @@ fn ctrl_corner_jumps_keep_a_fitting_rotated_image_fully_visible() {
 
 #[trial]
 fn canvas_keeps_ctrl_corner_jumps_across_idle_passes_with_overscroll_on_and_off() {
-    for overscroll in [false, true] {
+    for ((os, lead), overscroll) in LEADS.into_iter().flat_map(|keys| [(keys, false), (keys, true)]) {
         for zoom in [0.39, 1.0, 4.0] {
             let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(1500.0, 1000.0), zoom)));
             let shown = Rc::clone(&view);
@@ -114,13 +120,14 @@ fn canvas_keeps_ctrl_corner_jumps_across_idle_passes_with_overscroll_on_and_off(
                 let canvas = Canvas::new("Document").document(DOCUMENT).navigation(options).view(given).show(ui, |_, _| {});
                 shown.set(canvas.output.view.unwrap_or(given));
             });
+            fixture.os(os);
             fixture.room(vec2(1456.0, 800.0)).settle();
             fixture.key(Key::Tab, Modifiers::NONE);
             for (key, corner) in [(Key::Home, Point::ORIGIN), (Key::End, Point::new(3000.0, 2000.0))] {
-                fixture.key(key, Modifiers::CTRL | Modifiers::COMMAND).idle(3);
+                fixture.key(key, lead).idle(3);
                 let next = view.get();
                 let expected = if key == Key::Home { next.rect.max - vec2(100.0, 100.0) } else { next.rect.min + vec2(100.0, 100.0) };
-                assert!(next.to_screen(corner).distance(expected) < 1.5, "overscroll={overscroll} {key:?} at {zoom}: {next:?}");
+                assert!(next.to_screen(corner).distance(expected) < 1.5, "{os:?} overscroll={overscroll} {key:?} at {zoom}: {next:?}");
                 assert_eq!(next.zoom, zoom);
             }
             fixture.key(Key::Home, Modifiers::NONE).idle(3);
@@ -138,7 +145,7 @@ fn canvas_keeps_ctrl_corner_jumps_across_idle_passes_with_overscroll_on_and_off(
                 modifiers,
                 source: egui::MouseWheelSource::Wheel,
             };
-            fixture.key(Key::End, Modifiers::CTRL | Modifiers::COMMAND);
+            fixture.key(Key::End, lead);
             let before_pan = view.get();
             fixture.frame(vec![pointer::moved(before_pan.rect.center()), wheel(Modifiers::NONE)]).idle(3);
             let panned = view.get();
@@ -162,7 +169,7 @@ fn canvas_keeps_ctrl_corner_jumps_across_idle_passes_with_overscroll_on_and_off(
             fixture.idle(3);
             assert_eq!(view.get(), panned, "the pan stays settled after leaving the corner jump");
 
-            fixture.key(Key::End, Modifiers::CTRL | Modifiers::COMMAND);
+            fixture.key(Key::End, lead);
             let before_zoom = view.get();
             fixture.frame(vec![pointer::moved(before_zoom.rect.center()), wheel(Modifiers::ALT)]).idle(3);
             let zoomed = view.get();
@@ -188,6 +195,7 @@ fn ordinary_home_restores_a_fit_and_end_keeps_a_visible_corner_after_ctrl_jumps(
                 let canvas = Canvas::new("Document").document(document).navigation(options).view(given).show(ui, |_, _| {});
                 shown.set(canvas.output.view.unwrap_or(given));
             });
+            fixture.os(PC);
             fixture.room(vec2(400.0, 300.0)).settle();
             assert_eq!(view.get().center, Point::new(20.0, 20.0));
             fixture.key(Key::Tab, Modifiers::NONE);
@@ -221,6 +229,7 @@ fn retained_corner_fixture(document: Size) -> (Fixture, Rc<Cell<CanvasView>>) {
         let canvas = Canvas::new("Document").document(document).navigation(options).view(given).show(ui, |_, _| {});
         shown.set(canvas.output.view.unwrap_or(given));
     });
+    fixture.os(PC);
     fixture.room(vec2(500.0, 500.0)).settle();
     fixture.key(Key::Tab, Modifiers::NONE);
     fixture.key(Key::End, Modifiers::CTRL | Modifiers::COMMAND).idle(3);
@@ -286,6 +295,7 @@ fn a_stationary_hand_click_keeps_the_fractional_corner_placement() {
         });
         shown.set(reply.or(canvas.output.view).unwrap_or(given));
     });
+    fixture.os(PC);
     fixture.pixels_per_point(1.0).room(vec2(500.0, 500.0)).settle();
     fixture.key(Key::Tab, Modifiers::NONE).key(Key::End, Modifiers::CTRL | Modifiers::COMMAND).idle(3);
     let jumped = view.get();
@@ -337,6 +347,7 @@ fn a_tool_pan_leaves_the_retained_corner_but_a_zero_pan_and_idle_do_not() {
         });
         shown.set(reply.unwrap_or_default().view.or(canvas.output.view).unwrap_or(given));
     });
+    fixture.os(PC);
     fixture.room(vec2(500.0, 500.0)).settle();
     fixture.key(Key::Tab, Modifiers::NONE);
     fixture.key(Key::End, Modifiers::CTRL | Modifiers::COMMAND).idle(3);

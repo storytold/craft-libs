@@ -1302,10 +1302,11 @@ fn the_end_share_of_a_pressed_wheel_gesture_is_marked_by_a_wheel_a_modal_held_be
 }
 
 /// What the view under the pointer took over one step: the summed scroll, the product of the zooms and the number of
-/// shares.
+/// shares, with the lines the line shares carry.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Took {
     scroll: Vec2,
+    lines: Vec2,
     zoom: f32,
     shares: usize,
 }
@@ -1329,6 +1330,7 @@ fn speed_step(
     let shares = std::mem::take(&mut *seen.borrow_mut());
     Took {
         scroll: shares.iter().fold(Vec2::ZERO, |sum, share| sum + share.scroll),
+        lines: shares.iter().fold(Vec2::ZERO, |sum, share| sum + share.lines),
         zoom: shares.iter().map(|share| share.zoom).product(),
         shares: shares.len(),
     }
@@ -1390,6 +1392,10 @@ fn the_users_wheel_speed_scales_each_delta_once_and_leaves_zoom_alone() {
         assert!(
             line.scroll.y != 0.0 && close(fast_line.scroll, line.scroll * speed.line),
             "{os:?}: a notch scrolls `line` times as far: {fast_line:?} against {line:?}"
+        );
+        assert!(
+            line.lines.y == -1.0 && fast_line.lines == line.lines,
+            "{os:?}: a notch carries the device's one line at any speed: {fast_line:?} against {line:?}"
         );
         assert!(
             point.scroll.y != 0.0 && close(fast_point.scroll, point.scroll * speed.point),

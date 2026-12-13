@@ -94,6 +94,12 @@ fn a_page_edit_reaches_the_model_in_the_same_pass_and_no_draft_method_runs() {
     fixture.settle();
     assert_eq!(live.borrow().sets.len(), 1, "later passes apply nothing again");
     assert!(live.borrow().snap, "the model holds the value");
+
+    let label = fixture.texts().iter().find(|run| run.text == "Snap to grid").expect("the visible checkbox label").rect.center();
+    fixture.frame(vec![moved(label), press(label)]);
+    fixture.frame(vec![release(label)]);
+    assert!(!live.borrow().snap, "clicking the words toggles the setting back");
+    assert_eq!(live.borrow().sets.len(), 2, "the label click edits the setting once");
 }
 
 /// A page of two titled groups with labels of different lengths, and a host-labelled row that draws its own field.
