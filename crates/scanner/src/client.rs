@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::{Capabilities, Deskew, ErrorKind, ScanError, Settings, Source, guard};
 
-const XML_LIMIT: u64 = 2 * 1024 * 1024;
+pub(crate) const XML_LIMIT: u64 = 2 * 1024 * 1024;
 const PDF_LIMIT: u64 = 128 * 1024 * 1024;
 const JOB_LIMIT: u64 = 512 * 1024 * 1024;
 const MAX_DOCUMENTS: usize = 512;
@@ -46,6 +46,22 @@ pub struct ScannerOptions {
     /// A PEM certificate that replaces the public trust roots for an `https` scanner address, for a scanner
     /// whose certificate a private CA issued. Ignored for `http` addresses.
     pub ca_certificate_pem: Option<Vec<u8>>,
+    /// What the scanner's finished-job image count counts, when the app knows it for this model.
+    pub image_count: ImageCount,
+}
+
+/// What a scanner's finished-job image count counts. Scanners differ: some count pages, some the PDF documents they
+/// delivered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ImageCount {
+    /// Not known: a count confirms a job only when no reading of it leaves a document or page missing.
+    #[default]
+    Unknown,
+    /// Scanned pages.
+    Pages,
+    /// Delivered documents.
+    Documents,
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +70,7 @@ pub struct Scanner {
     agent: Agent,
     inspect_pdf: Option<InspectPdf>,
     device: Option<String>,
+    image_count: ImageCount,
 }
 
 struct JobLocation {
@@ -161,7 +178,13 @@ impl Scanner {
             .timeout_resolve(Some(Duration::from_secs(5)))
             .timeout_global(Some(Duration::from_secs(60)))
             .build();
-        Ok(Self { base, inspect_pdf: None, device: None, agent: Agent::with_parts(config, DefaultConnector::default(), LanResolver) })
+        Ok(Self {
+            base,
+            inspect_pdf: None,
+            device: None,
+            image_count: options.image_count,
+            agent: Agent::with_parts(config, DefaultConnector::default(), LanResolver),
+        })
     }
 
     /// Name the physical device this service belongs to, such as a [`crate::discovery::Device`]'s `id`, so that it
@@ -172,7 +195,7 @@ impl Scanner {
         self
     }
 
-    fn device_key(&self) -> String {
+    pub(crate) fn device_key(&self) -> String {
         self.device.clone().unwrap_or_else(|| format!("escl:{}", self.base))
     }
 
@@ -196,7 +219,11 @@ impl Scanner {
         if response.status() != 200 {
             return Err(format!("The scanner returned HTTP {} for {path}.", response.status()).into());
         }
-        let bytes = response.body_mut().with_config().limit(XML_LIMIT).read_to_vec().map_err(|e| e.to_string())?;
+        // ureq refuses a body that reaches its limit, so read one byte past ours and refuse only beyond it.
+        let bytes = response.body_mut().with_config().limit(XML_LIMIT + 1).read_to_vec().map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > XML_LIMIT {
+            return Err(ScanError::new(ErrorKind::Limit, format!("The scanner's reply for {path} exceeds {XML_LIMIT} bytes.")));
+        }
         String::from_utf8(bytes).map_err(|_| "The scanner returned invalid XML text.".into())
     }
 
@@ -282,17 +309,33 @@ impl Scanner {
             caps.ticket(settings.with_source(Source::Glass))?;
         }
         let automatic = settings.source.feeder_part().is_some();
-        // Before the lease: reading the status starts no job, so it cannot make the scanner rest.
-        let (mut settings, unsure) = if automatic { self.automatic_source(settings)? } else { (settings, None) };
-        let ticket = caps.ticket(settings)?;
-        if cancelled() {
-            return Err(ScanError::cancelled());
-        }
+        // The lease comes first, so a resting or busy scanner is not asked its status. Until a job is sent, a way
+        // out gives the lease back unused: the status read and the checks start no job, so they start no rest.
         let lease = guard::lease(&self.device_key())?;
+        let preflight = (|| {
+            // A scan cancelled already reads no status: a fault the status reported would hide the cancel.
+            if cancelled() {
+                return Err(ScanError::cancelled());
+            }
+            let (settings, unsure) = if automatic { self.automatic_source(settings)? } else { (settings, None) };
+            let ticket = caps.ticket(settings)?;
+            if cancelled() {
+                return Err(ScanError::cancelled());
+            }
+            Ok((settings, unsure, ticket))
+        })();
+        let (mut settings, unsure, ticket) = match preflight {
+            Ok(ready) => ready,
+            Err(error) => {
+                lease.unused();
+                return Err(error);
+            }
+        };
         let transfer = Self {
             base: self.base.clone(),
             inspect_pdf: self.inspect_pdf,
             device: None,
+            image_count: self.image_count,
             agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver),
         };
         let create = |ticket: &str, feeder: bool| {
@@ -312,129 +355,146 @@ impl Scanner {
                 result
             })
         };
-        let mut job = create(&ticket, settings.source != Source::Glass);
-        // The feeder was emptied after the status read: the scanner refused the feeder job and its status says the
-        // feeder is empty (an unconfirmed request, a cancel or a jam is another error). An automatic scan then takes
-        // the glass, as if the tray had read empty, still under this lease.
-        if automatic && settings.source != Source::Glass && !cancelled() && job.as_ref().is_err_and(|e| e.kind() == ErrorKind::FeederEmpty) {
-            settings = settings.with_source(Source::Glass);
-            job = create(&caps.ticket(settings)?, false);
-        }
-        let feeder = settings.source != Source::Glass;
-        let job = match job {
-            Ok(job) => job,
-            Err(_) if cancelled() => {
-                return Err(ScanError::new(
-                    ErrorKind::Cancelled,
-                    "Scan cancelled before job creation could be confirmed. Check the scanner before retrying.",
-                ));
+        let mut ticket = ticket;
+        loop {
+            let mut job = create(&ticket, settings.source != Source::Glass);
+            // The feeder was emptied after the status read: the scanner refused the feeder job and its status says the
+            // feeder is empty (an unconfirmed request, a cancel or a jam is another error). An automatic scan then takes
+            // the glass, as if the tray had read empty, still under this lease.
+            if automatic && settings.source != Source::Glass && !cancelled() && job.as_ref().is_err_and(|e| e.kind() == ErrorKind::FeederEmpty) {
+                settings = settings.with_source(Source::Glass);
+                job = create(&caps.ticket(settings)?, false);
             }
-            Err(error) => return Err(error),
-        };
-        // From here the scanner holds a job: every way out releases it once, a panic in the app's callbacks included.
-        let held = HeldJob { scanner: self, endpoint: &job.endpoint, released: std::sync::OnceLock::new() };
-        let release = || held.release();
-        if cancelled() {
-            let message = if release() {
-                "Scan cancelled."
-            } else {
-                "Scan cancelled. Could not confirm the job was released. Check the scanner before retrying."
-            };
-            return Err(ScanError::new(ErrorKind::Cancelled, message));
-        }
-        progress(ScanEvent::Scanning);
-        let mut output = Acquisition { deskew: Deskew::unavailable_for(feeder), source: settings.source, ..Acquisition::default() };
-        let faulty = std::sync::atomic::AtomicBool::new(false);
-        let accepting_status = std::sync::atomic::AtomicBool::new(true);
-        let (result, cleanup) = std::thread::scope(|scope| {
-            let (finished, stop) = mpsc::channel::<()>();
-            let (current, stopped) = (&job, &cancelled);
-            let interrupt = transfer.agent.clone();
-            let monitor = scope.spawn(move || {
-                while matches!(stop.recv_timeout(Duration::from_millis(100)), Err(RecvTimeoutError::Timeout)) {
-                    if stopped() {
-                        interrupt.shutdown();
-                        return Some(release());
-                    }
+            let feeder = settings.source != Source::Glass;
+            let job = match job {
+                Ok(job) => job,
+                Err(_) if cancelled() => {
+                    return Err(ScanError::new(
+                        ErrorKind::Cancelled,
+                        "Scan cancelled before job creation could be confirmed. Check the scanner before retrying.",
+                    ));
                 }
-                None
-            });
-            // Query only our job while a scanner buffers pages. A slow status endpoint must
-            // never occupy the cancellation monitor or prevent it from releasing the feeder.
-            let (status_done, status_stop) = mpsc::channel::<()>();
-            let status_interrupt = transfer.agent.clone();
-            let fault = &faulty;
-            let active = &accepting_status;
-            // Both acquisition calls poll for feeder faults; only the image count is optional.
-            let status_worker = scope.spawn(move || {
-                let mut last = 0;
-                while matches!(status_stop.recv_timeout(Duration::from_millis(850)), Err(RecvTimeoutError::Timeout)) && !stopped() {
-                    if let Ok(xml) = self.xml_with_timeout("ScannerStatus", Duration::from_millis(1200)) {
-                        let state = read_status(&xml, Some(current), feeder);
-                        if let Some(message) = state.problem {
-                            if !active.swap(false, std::sync::atomic::Ordering::AcqRel) {
-                                break;
-                            }
-                            fault.store(true, std::sync::atomic::Ordering::Release);
-                            status_interrupt.shutdown();
-                            return Some((message, release()));
-                        }
-                        if let Some(n) = state.images
-                            && n > last
-                        {
-                            last = n;
-                            if let Some(report) = image_count {
-                                report(n);
-                            }
+                Err(error) => return Err(error),
+            };
+            // From here the scanner holds a job: every way out releases it once, a panic in the app's callbacks included.
+            let held = HeldJob { scanner: self, endpoint: &job.endpoint, released: std::sync::OnceLock::new() };
+            let release = || held.release();
+            if cancelled() {
+                let message = if release() {
+                    "Scan cancelled."
+                } else {
+                    "Scan cancelled. Could not confirm the job was released. Check the scanner before retrying."
+                };
+                return Err(ScanError::new(ErrorKind::Cancelled, message));
+            }
+            progress(ScanEvent::Scanning);
+            let mut output = Acquisition { deskew: Deskew::unavailable_for(feeder), source: settings.source, ..Acquisition::default() };
+            let faulty = std::sync::atomic::AtomicBool::new(false);
+            let accepting_status = std::sync::atomic::AtomicBool::new(true);
+            let (result, cleanup) = std::thread::scope(|scope| {
+                let (finished, stop) = mpsc::channel::<()>();
+                let (current, stopped) = (&job, &cancelled);
+                let interrupt = transfer.agent.clone();
+                let monitor = scope.spawn(move || {
+                    while matches!(stop.recv_timeout(Duration::from_millis(100)), Err(RecvTimeoutError::Timeout)) {
+                        if stopped() {
+                            interrupt.shutdown();
+                            return Some(release());
                         }
                     }
+                    None
+                });
+                // Query only our job while a scanner buffers pages. A slow status endpoint must
+                // never occupy the cancellation monitor or prevent it from releasing the feeder.
+                let (status_done, status_stop) = mpsc::channel::<()>();
+                let status_interrupt = transfer.agent.clone();
+                let fault = &faulty;
+                let active = &accepting_status;
+                // Both acquisition calls poll for feeder faults; only the image count is optional.
+                let status_worker = scope.spawn(move || {
+                    let mut last = 0;
+                    while matches!(status_stop.recv_timeout(Duration::from_millis(850)), Err(RecvTimeoutError::Timeout)) && !stopped() {
+                        if let Ok(xml) = self.xml_with_timeout("ScannerStatus", Duration::from_millis(1200)) {
+                            let state = read_status(&xml, Some(current), feeder);
+                            if let Some(message) = state.problem {
+                                if !active.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                                    break;
+                                }
+                                fault.store(true, std::sync::atomic::Ordering::Release);
+                                status_interrupt.shutdown();
+                                return Some((message, release()));
+                            }
+                            if let Some(n) = state.images
+                                && n > last
+                            {
+                                last = n;
+                                if let Some(report) = image_count {
+                                    report(n);
+                                }
+                            }
+                        }
+                    }
+                    None
+                });
+                let mut limits = TransferLimits::default();
+                if feeder && caps.model.split(|c: char| c.is_whitespace() || c == ',').any(|word| word.eq_ignore_ascii_case("MFC-L2710DW")) {
+                    limits.inter_document = Duration::from_secs(1);
                 }
-                None
+                let stopped = || cancelled() || faulty.load(std::sync::atomic::Ordering::Acquire);
+                let result = transfer.receive_with_limits(&job, feeder, &mut output, &stopped, progress, limits);
+                accepting_status.store(false, std::sync::atomic::Ordering::Release);
+                drop(status_done);
+                drop(finished);
+                let fault = status_worker.join().ok().flatten();
+                // A monitor that failed released nothing, so the job is released below as if it had not stopped it.
+                let cleanup = monitor.join().unwrap_or(None);
+                match fault {
+                    Some((message, released)) => (Err(message), Some(released)),
+                    None => (result, cleanup),
+                }
             });
-            let mut limits = TransferLimits::default();
-            if feeder && caps.model.split(|c: char| c.is_whitespace() || c == ',').any(|word| word.eq_ignore_ascii_case("MFC-L2710DW")) {
-                limits.inter_document = Duration::from_secs(1);
+            let result = if cancelled() { Err(ScanError::cancelled()) } else { result };
+            // A finished job is deleted too: some scanners refuse new jobs until the last one is cleared, and a job that
+            // is already gone answers 404, which counts as released. A release the scanner did not confirm keeps the
+            // pages but says so, and the scanner rests as after a failed job.
+            // The lease lasts through the release, so a failed job's rest starts once its cleanup is done.
+            let released = if result.is_ok() { release() } else { cleanup.unwrap_or_else(release) };
+            // The scanner took the feeder job and then found the tray empty before a first page. Once that job is
+            // confirmed gone, an automatic scan takes the glass under the same lease, as if the tray had read empty; an
+            // unconfirmed release keeps the error, so no second job joins one that may still run.
+            if automatic
+                && feeder
+                && released
+                && output.documents.is_empty()
+                && !cancelled()
+                && result.as_ref().is_err_and(|e| e.kind() == ErrorKind::FeederEmpty)
+            {
+                settings = settings.with_source(Source::Glass);
+                ticket = caps.ticket(settings)?;
+                continue;
             }
-            let stopped = || cancelled() || faulty.load(std::sync::atomic::Ordering::Acquire);
-            let result = transfer.receive_with_limits(&job, feeder, &mut output, &stopped, progress, limits);
-            accepting_status.store(false, std::sync::atomic::Ordering::Release);
-            drop(status_done);
-            drop(finished);
-            let fault = status_worker.join().ok().flatten();
-            // A monitor that failed released nothing, so the job is released below as if it had not stopped it.
-            let cleanup = monitor.join().unwrap_or(None);
-            match fault {
-                Some((message, released)) => (Err(message), Some(released)),
-                None => (result, cleanup),
+            lease.finished(result.is_ok() && released);
+            if result.is_ok() && !released {
+                let note = "Could not confirm the scanner released the finished job. Check the scanner before starting another job.";
+                output.warning = Some(output.warning.map_or_else(|| note.to_owned(), |w| format!("{w} {note}")));
             }
-        });
-        let result = if cancelled() { Err(ScanError::cancelled()) } else { result };
-        // A finished job is deleted too: some scanners refuse new jobs until the last one is cleared, and a job that
-        // is already gone answers 404, which counts as released. A release the scanner did not confirm keeps the
-        // pages but says so, and the scanner rests as after a failed job.
-        // The lease lasts through the release, so a failed job's rest starts once its cleanup is done.
-        let released = if result.is_ok() { release() } else { cleanup.unwrap_or_else(release) };
-        lease.finished(result.is_ok() && released);
-        if result.is_ok() && !released {
-            let note = "Could not confirm the scanner released the finished job. Check the scanner before starting another job.";
-            output.warning = Some(output.warning.map_or_else(|| note.to_owned(), |w| format!("{w} {note}")));
-        }
-        if let Err(message) = result {
-            let detail = if released {
-                message
-            } else {
-                let text = format!("{message} Could not confirm the job was released. Check the scanner before starting another job.");
-                ScanError::new(message.kind(), text)
-            };
-            if output.documents.is_empty() {
-                return Err(detail);
+            if let Err(message) = result {
+                let detail = if released {
+                    message
+                } else {
+                    let text = format!("{message} Could not confirm the job was released. Check the scanner before starting another job.");
+                    ScanError::new(message.kind(), text)
+                };
+                if output.documents.is_empty() {
+                    return Err(detail);
+                }
+                output.warning = Some(detail.into());
             }
-            output.warning = Some(detail.into());
+            if let Some(note) = unsure {
+                output.warning = Some(output.warning.map_or_else(|| note.to_owned(), |w| format!("{w} {note}")));
+            }
+            return Ok(output);
         }
-        if let Some(note) = unsure {
-            output.warning = Some(output.warning.map_or_else(|| note.to_owned(), |w| format!("{w} {note}")));
-        }
-        Ok(output)
     }
 
     /// An automatic source: the feeder, one side or both, when the scanner reports paper in it (`ScannerAdfLoaded`),
@@ -615,7 +675,9 @@ impl Scanner {
                         return Err(error);
                     }
                     if state.completed && !output.documents.is_empty() {
-                        if verified_pages > 0 && state.images.is_some_and(|n| counts_all(n, verified_pages, output.documents.len())) {
+                        if verified_pages > 0
+                            && state.images.is_some_and(|n| count(n, verified_pages, output.documents.len(), self.image_count) == Count::Complete)
+                        {
                             return Ok(());
                         }
                         return Err("The scanner finished, but the last document request timed out. Verify the received pages.".into());
@@ -701,13 +763,25 @@ impl Scanner {
                     if have_pages && (state.completed || (!feeder && status == 404 && !state.processing)) {
                         if state.completed
                             && verified_pages > 0
-                            && let Some(count) = state.images
-                            && !counts_all(count, verified_pages, output.documents.len())
+                            && let Some(reported) = state.images
                         {
-                            return Err(format!(
-                                "The scanner reported {count} scanned images, but the received PDFs contain {verified_pages} pages."
-                            )
-                            .into());
+                            let documents = output.documents.len();
+                            match count(reported, verified_pages, documents, self.image_count) {
+                                Count::Complete => {}
+                                Count::Missing => {
+                                    return Err(format!(
+                                        "The scanner reported {reported} scanned images, but the received PDFs contain {verified_pages} pages."
+                                    )
+                                    .into());
+                                }
+                                Count::Unsure => {
+                                    let note = format!(
+                                        "The scanner reported {reported} scanned images and {documents} PDF documents with {verified_pages} pages arrived. \
+                                         The scanner does not say whether it counts pages or documents, so it could not be confirmed that every document arrived."
+                                    );
+                                    output.warning = Some(output.warning.take().map_or_else(|| note.clone(), |w| format!("{w} {note}")));
+                                }
+                            }
                         }
                         return Ok(());
                     }
@@ -770,6 +844,7 @@ impl Scanner {
             base: self.base.clone(),
             inspect_pdf: None,
             device: None,
+            image_count: self.image_count,
             agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver),
         };
         let state = if budget.is_zero() { State::default() } else { fresh.status_within(job, feeder, budget).unwrap_or_default() };
@@ -777,7 +852,7 @@ impl Scanner {
             return Err(error);
         }
         if state.completed && documents > 0 {
-            if verified_pages > 0 && state.images.is_some_and(|n| counts_all(n, verified_pages, documents)) {
+            if verified_pages > 0 && state.images.is_some_and(|n| count(n, verified_pages, documents, self.image_count) == Count::Complete) {
                 return Ok(());
             }
             return Err("The scanner finished, but the last document request timed out. Verify the received pages.".into());
@@ -810,12 +885,38 @@ fn explained(status: u16, state: Option<State>) -> ScanError {
     }
 }
 
-/// Whether a finished job's `ImagesCompleted` accounts for everything received. Scanners count either pages or,
-/// for PDF output, the documents they delivered (a Brother MFC-L8900CDW reports 1 for one six-page duplex PDF),
-/// so either count confirms; any other count means pages are missing or extra.
-fn counts_all(reported: u32, pages: usize, documents: usize) -> bool {
+/// What a finished job's `ImagesCompleted` says of everything received.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Count {
+    /// Every page and document arrived.
+    Complete,
+    /// Pages or documents are missing or extra.
+    Missing,
+    /// One reading of the count confirms, but another leaves a document or page missing.
+    Unsure,
+}
+
+/// Read `reported` in `unit`. Scanners count either pages or, for PDF output, the documents they delivered (a Brother
+/// MFC-L8900CDW reports 1 for one six-page duplex PDF). With the unit unknown, a reading that would mean more arrived
+/// than was scanned is ruled out; a count that one reading confirms and another leaves short is `Unsure`.
+fn count(reported: u32, pages: usize, documents: usize, unit: ImageCount) -> Count {
     let reported = reported as usize;
-    reported > 0 && (reported == pages || reported == documents)
+    let complete = |received: usize| if received == reported { Count::Complete } else { Count::Missing };
+    if reported == 0 {
+        return Count::Missing;
+    }
+    match unit {
+        ImageCount::Pages => complete(pages),
+        ImageCount::Documents => complete(documents),
+        _ => {
+            let readings = [pages, documents].into_iter().filter(|received| *received <= reported).map(complete).collect::<Vec<_>>();
+            match (readings.contains(&Count::Complete), readings.contains(&Count::Missing)) {
+                (true, false) => Count::Complete,
+                (true, true) => Count::Unsure,
+                _ => Count::Missing,
+            }
+        }
+    }
 }
 
 fn retry_after(header: &str) -> Option<Duration> {
@@ -1150,9 +1251,11 @@ mod transfer_tests {
     #[test]
     fn a_long_retry_after_still_leaves_the_final_status_read_its_time() {
         // A two-page PDF arrives, then the feeder asks to be retried in a minute while the job is still processing.
-        // The scanner confirms the job only in the window's final status read, which needs the time kept for it.
+        // The scanner, known to count pages, confirms the job only in the window's final status read, which needs the
+        // time kept for it.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_pdf_inspector(|doc| Ok((doc, 2)));
+        let options = ScannerOptions { image_count: ImageCount::Pages, ..ScannerOptions::default() };
+        let scanner = Scanner::with_options(&listener.local_addr().unwrap().to_string(), &options).unwrap().with_pdf_inspector(|doc| Ok((doc, 2)));
         let job = scanner.job_location("one").unwrap();
         let worker_listener = listener.try_clone().unwrap();
         let worker = std::thread::spawn(move || {
@@ -1332,7 +1435,7 @@ mod transfer_tests {
 
     #[test]
     fn a_private_ca_applies_only_to_https_addresses() {
-        let options = ScannerOptions { ca_certificate_pem: Some(b"not a certificate".to_vec()) };
+        let options = ScannerOptions { ca_certificate_pem: Some(b"not a certificate".to_vec()), ..ScannerOptions::default() };
         assert!(Scanner::with_options("https://192.168.1.12", &options).is_err(), "an unreadable CA was ignored for https");
         assert!(Scanner::with_options("http://192.168.1.12", &options).is_ok(), "a CA was required for http");
     }
@@ -1378,10 +1481,18 @@ mod transfer_tests {
 
     #[test]
     fn a_header_timeout_needs_confirmation_of_every_received_page() {
-        // One PDF of two pages: a count of pages (2) or of documents (1) confirms it.
-        for (images, complete) in [(Some(2), true), (Some(1), true), (Some(3), false), (None, false)] {
+        // One PDF of two pages. A count of 1 can only be documents and confirms it. A count of 2 confirms it from a
+        // scanner known to count pages; with the unit unknown it may be two documents, one missing, so it does not.
+        for (images, unit, complete) in [
+            (Some(2), ImageCount::Pages, true),
+            (Some(2), ImageCount::Unknown, false),
+            (Some(1), ImageCount::Unknown, true),
+            (Some(3), ImageCount::Unknown, false),
+            (None, ImageCount::Unknown, false),
+        ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let scan = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_pdf_inspector(|doc| Ok((doc, 2)));
+            let options = ScannerOptions { image_count: unit, ..ScannerOptions::default() };
+            let scan = Scanner::with_options(&listener.local_addr().unwrap().to_string(), &options).unwrap().with_pdf_inspector(|doc| Ok((doc, 2)));
             let job = scan.job_location("one").unwrap();
             let worker = std::thread::spawn(move || {
                 let mut held = None;
@@ -1428,11 +1539,19 @@ mod transfer_tests {
 
     #[test]
     fn a_finished_feeder_job_counted_in_documents_is_complete() {
-        // A feeder job ends with 404 after its last PDF. Its two pages arrived in one PDF; the scanner may count
-        // either. Any other count is a mismatch the caller hears about.
-        for (images, complete) in [(1, true), (2, true), (3, false)] {
+        // A feeder job ends with 404 after its last PDF. Its two pages arrived in one PDF. A count of 1 can only be
+        // documents. A count of 2 is every page, or two documents of which one is missing: a scanner known to count
+        // pages confirms it, and with the unit unknown the PDF is kept with a warning. Any other count is a mismatch.
+        for (images, unit, complete, warned) in [
+            (1, ImageCount::Unknown, true, false),
+            (2, ImageCount::Unknown, true, true),
+            (2, ImageCount::Pages, true, false),
+            (2, ImageCount::Documents, false, false),
+            (3, ImageCount::Unknown, false, false),
+        ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let scan = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_pdf_inspector(|doc| Ok((doc, 2)));
+            let options = ScannerOptions { image_count: unit, ..ScannerOptions::default() };
+            let scan = Scanner::with_options(&listener.local_addr().unwrap().to_string(), &options).unwrap().with_pdf_inspector(|doc| Ok((doc, 2)));
             let job = scan.job_location("one").unwrap();
             let worker = std::thread::spawn(move || {
                 for path in ["page", "gone", "status"] {
@@ -1469,7 +1588,8 @@ mod transfer_tests {
                 TransferLimits { inter_document: Duration::ZERO, ..TransferLimits::default() },
             );
             worker.join().unwrap();
-            assert_eq!(result.is_ok(), complete, "ImagesCompleted {images}: {result:?}");
+            assert_eq!(result.is_ok(), complete, "ImagesCompleted {images} in {unit:?}: {result:?}");
+            assert_eq!(output.warning.is_some(), warned, "ImagesCompleted {images} in {unit:?}: {:?}", output.warning);
             assert_eq!(output.documents, [b"%PDF-A"]);
         }
     }

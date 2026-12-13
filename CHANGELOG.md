@@ -661,13 +661,18 @@ Breaking (migrate as shown):
   (`Deskew::NotAsked`, `Accepted`, `Unavailable` or `StillOn`), so an app can say when a feeder's pages are as fed.
   `Settings::with_straightening(false)` (field `straighten`, on by default) turns it off for a feeder scan too;
   a TWAIN or SANE driver that keeps it on anyway reports `Deskew::StillOn`.
-- An automatic eSCL scan whose feeder is emptied after the status read, so the scanner refuses the feeder job,
-  scans the glass under the same job lease.
+- An automatic eSCL scan whose feeder is emptied after the status read scans the glass under the same job lease.
+  This covers both a feeder job the scanner refuses and one it takes and then finds empty before a first page,
+  once that job's release is confirmed. A resting or busy scanner is not asked its status first, and a scan
+  cancelled before it starts asks nothing.
 - A setting a driver accepts but changes is refused: a TWAIN or SANE resolution that reads back different, a SANE
   scan size the driver rounds below the paper. A TWAIN driver that shows its own window names the pages by the
   source and straightening it reports once a page is ready; one that will not say its source is refused before
   any page.
 - An eSCL job whose release after a complete transfer is not confirmed says so in `warning`.
+- `ScannerOptions::image_count` (`ImageCount::Unknown`, `Pages` or `Documents`) says what a model's finished-job
+  image count counts. With it unknown, a count that may mean every page or one document missing keeps the PDFs and
+  says in `warning` that the scan could not be confirmed complete.
 - `Capabilities::resolutions_complete` says whether `resolutions` is the whole offer. An automatic source compares
   every resolution range of the glass with the feeder's, within a bounded amount of work. Past that bound the list
   may be missing values, and this returns `false` instead of the list silently coming back short.
@@ -675,8 +680,15 @@ Breaking (migrate as shown):
   or keeps automatic feeding off. A Source or TWAIN manager that does not close keeps the pages, with a warning,
   and the device rests as after a failed job. `TwainJob::acquire`'s two-minute limit covers waiting for the first
   page, not a page transfer in progress, which TWAIN gives no way to interrupt.
+- `TwainJob::acquire` runs the scan on a thread of its own, so the calling thread's own window messages stay in its
+  queue. It runs `report` and checks `cancelled` on the calling thread as before. `TwainScan::dpi` is the
+  resolution the driver reports for the delivered page. It is 0 when the driver showed its own window and did not
+  say, rather than the resolution asked for.
 - `WindowsScanner::prepare` is refused as `Busy` while a job holds the same device. A Windows job whose stop
-  Windows does not confirm keeps the device until Windows reports the job done.
+  Windows does not confirm keeps the device until Windows reports the job done. If Windows cannot report that, the
+  job is watched for up to ten minutes. A spool folder that cannot be removed when a job ends is removed by a later
+  scan.
+- A SANE driver that cannot open a device another program took fails as `Busy`.
 
 ## v0.1.0 — 2026-10-12
 

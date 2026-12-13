@@ -54,10 +54,10 @@ impl<'a> Options<'a> {
             .find(|key| self.writable(key) && self.value(key).is_some_and(|line| line.starts_with("[=(yes|no)]")))
     }
 
-    /// The resolutions to offer, the full range they sample when the driver's range is too long to offer whole (so
+    /// The resolutions to offer, the full ranges they sample when the driver's domain is too long to offer whole (so
     /// a value between the samples is still accepted), and the writable options that set the resolution. An
     /// explicit list of values has no range.
-    pub fn resolutions(&self) -> (Vec<u32>, Option<DpiRange>, Vec<&'static str>) {
+    pub fn resolutions(&self) -> (Vec<u32>, Vec<DpiRange>, Vec<&'static str>) {
         // Some drivers bind `--resolution` to the X axis and keep an independent `--y-resolution`: set both,
         // so the scan is square at the chosen value instead of keeping the driver's Y default.
         let keys: &[&'static str] = match (self.value("--resolution").is_some(), self.value("--y-resolution").is_some()) {
@@ -69,11 +69,11 @@ impl<'a> Options<'a> {
         let mut flags = Vec::new();
         let mut preferred = COMMON_DPI.to_vec();
         if keys.iter().all(|key| self.value(key).is_none()) {
-            return (vec![0], None, flags);
+            return (vec![0], Vec::new(), flags);
         }
         for &key in keys {
             let Some(line) = self.value(key) else {
-                return (Vec::new(), None, Vec::new());
+                return (Vec::new(), Vec::new(), Vec::new());
             };
             let current = self.current(key).unwrap_or("").trim_end_matches("dpi");
             if let Ok(v) = current.parse() {
@@ -86,19 +86,22 @@ impl<'a> Options<'a> {
                 current
             };
             let Some(next) = Dpi::parse(value).and_then(|axis| domain.intersect(axis)) else {
-                return (Vec::new(), None, Vec::new());
+                return (Vec::new(), Vec::new(), Vec::new());
             };
             domain = next;
         }
-        let range = match domain {
-            Dpi::Range { first, last, step } if Dpi::long(first, last, step) => u32::try_from(first)
+        let ranges = match &domain {
+            Dpi::Range { first, last, step } if Dpi::long(*first, *last, *step) => u32::try_from(*first)
                 .ok()
-                .zip(u32::try_from(last).ok())
-                .zip(u64::try_from(step).ok())
-                .and_then(|((first, last), step)| DpiRange::new(first, last, step)),
-            _ => None,
+                .zip(u32::try_from(*last).ok())
+                .zip(u64::try_from(*step).ok())
+                .and_then(|((first, last), step)| DpiRange::new(first, last, step))
+                .into_iter()
+                .collect(),
+            Dpi::Grid { values, .. } => runs(values),
+            _ => Vec::new(),
         };
-        (domain.samples(preferred), range, flags)
+        (domain.samples(preferred), ranges, flags)
     }
 
     pub fn geometry(&self) -> Option<[(f64, f64); 2]> {
@@ -152,12 +155,44 @@ pub(super) fn printed_error(value: f64) -> f64 {
     rounding(value) + FIXED_QUANTUM
 }
 
-/// The resolutions offered from a long range, and the candidates tried on a range printed inexactly.
+/// The resolutions offered from a long range.
 const COMMON_DPI: [u32; 8] = [75, 100, 150, 200, 300, 400, 600, 1200];
+
+/// The most whole numbers of an inexactly printed range checked against its grid.
+const GRID_WALK: usize = 65_536;
 
 enum Dpi {
     List(Vec<u32>),
-    Range { first: i128, last: i128, step: i128 },
+    Range {
+        first: i128,
+        last: i128,
+        step: i128,
+    },
+    /// Every whole value on an inexactly printed grid, in order, and those of them to offer.
+    Grid {
+        values: Vec<u32>,
+        offer: Vec<u32>,
+    },
+}
+
+/// `values`, in order, as evenly spaced runs: the full set a profile accepts.
+fn runs(values: &[u32]) -> Vec<DpiRange> {
+    let mut runs = Vec::new();
+    let mut start = 0;
+    while start < values.len() {
+        let mut end = start;
+        if let Some(&next) = values.get(start + 1) {
+            let stride = next - values[start];
+            end = start + 1;
+            while values.get(end + 1).is_some_and(|v| v - values[end] == stride) {
+                end += 1;
+            }
+        }
+        let stride = if end > start { u64::from(values[start + 1] - values[start]) } else { 1 };
+        runs.extend(DpiRange::new(values[start], values[end], stride));
+        start = end + 1;
+    }
+    runs
 }
 
 // Intersect two arithmetic progressions. Extended Euclid gives the inverse
@@ -219,9 +254,10 @@ impl Dpi {
         }
     }
 
-    /// The common resolutions and whole ends of a stepped range printed inexactly that lie on its printed grid,
-    /// within what the printing can have rounded. They are candidates only: a job confirms the resolution the
-    /// driver keeps by reading it back.
+    /// Every whole resolution of a stepped range printed inexactly that lies on its printed grid, within what the
+    /// printing can have rounded, up to [`GRID_WALK`] numbers from its start. All of them, not only the offered
+    /// samples, are checked against an explicit resolution and the other axis or source. They are candidates only:
+    /// a job confirms the resolution the driver keeps by reading it back.
     fn plausible(low: &str, high: &str, step: &str) -> Option<Self> {
         let [low, high, step] = [low, high, step].map(|s| s.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0));
         let (low, high, step) = (low?, high?, step.filter(|s| *s > 0.0)?);
@@ -234,35 +270,31 @@ impl Dpi {
             let tolerance = printed_error(low) + k * rounding(step);
             n >= low - printed_error(low) && n <= high + printed_error(high) && (n - (low + k * step)).abs() <= tolerance
         };
+        // 101.25..119.25 in steps of 1.25 holds 105, 110 and 115; 199.5..500.5 in steps of 0.5 every number from 200
+        // to 500.
         let ends = [(low - printed_error(low)).ceil(), (high + printed_error(high)).floor()];
-        let mut values: Vec<u32> = COMMON_DPI
-            .iter()
-            .map(|n| f64::from(*n))
-            .chain(ends)
-            .filter(|n| (1.0..=f64::from(i32::MAX)).contains(n) && on_grid(*n))
-            .map(|n| n as u32)
-            .collect();
-        if values.is_empty() {
-            // No common resolution or end lies on the grid (101.25..119.25 in steps of 1.25 holds 105, 110 and 115):
-            // offer the first whole numbers that do, a bounded walk, so the mode is not lost.
-            let first = ends[0].max(1.0);
-            let last = ends[1].min(first + 65_535.0).min(f64::from(i32::MAX));
-            let mut n = first;
-            while n <= last && values.len() < 16 {
-                if on_grid(n) {
-                    values.push(n as u32);
-                }
-                n += 1.0;
+        let first = ends[0].max(1.0);
+        let last = ends[1].min(f64::from(i32::MAX)).min(first + (GRID_WALK - 1) as f64);
+        let mut values = Vec::new();
+        let mut n = first;
+        while n <= last {
+            if on_grid(n) {
+                values.push(n as u32);
             }
+            n += 1.0;
         }
-        values.sort_unstable();
-        values.dedup();
-        Some(Self::List(values))
+        // Offered: the common resolutions and whole ends on the grid, or else its first values, so the mode is
+        // not lost.
+        let mut offer: Vec<u32> = COMMON_DPI.iter().copied().chain(ends.map(|n| n as u32)).filter(|n| values.binary_search(n).is_ok()).collect();
+        if offer.is_empty() {
+            offer = values.iter().copied().take(16).collect();
+        }
+        Some(Self::Grid { values, offer })
     }
 
     fn contains(&self, n: u32) -> bool {
         match self {
-            Self::List(list) => list.binary_search(&n).is_ok(),
+            Self::List(list) | Self::Grid { values: list, .. } => list.binary_search(&n).is_ok(),
             Self::Range { first, last, step } => {
                 let n = i128::from(n);
                 n >= *first && n <= *last && (n - first) % step == 0
@@ -275,6 +307,11 @@ impl Dpi {
             (Self::List(mut list), axis) | (axis, Self::List(mut list)) => {
                 list.retain(|n| axis.contains(*n));
                 Some(Self::List(list))
+            }
+            (Self::Grid { mut values, mut offer }, axis) | (axis, Self::Grid { mut values, mut offer }) => {
+                values.retain(|n| axis.contains(*n));
+                offer.retain(|n| axis.contains(*n));
+                Some(Self::Grid { values, offer })
             }
             (Self::Range { first: a, last: x, step: m }, Self::Range { first: b, last: y, step: n }) => {
                 let (first, last, step) = shared_range(a, b, a.max(b), x.min(y), m, n)?;
@@ -291,6 +328,13 @@ impl Dpi {
     fn samples(self, mut preferred: Vec<u32>) -> Vec<u32> {
         match self {
             Self::List(values) => values,
+            // The scanner's current value is offered too when it lies on the grid.
+            Self::Grid { values, mut offer } => {
+                offer.extend(preferred.into_iter().filter(|n| values.binary_search(n).is_ok()));
+                offer.sort_unstable();
+                offer.dedup();
+                offer
+            }
             Self::Range { first, last, step } => {
                 if !Self::long(first, last, step) {
                     return (0..=(last - first) / step).map(|i| (first + i * step) as u32).collect();
@@ -342,7 +386,7 @@ pub(super) struct Mode {
 
 impl Mode {
     pub fn from_options(source: Source, colour: Colour, args: Vec<String>, opts: &Options<'_>) -> Option<Self> {
-        let (resolutions, range, dpi_flags) = opts.resolutions();
+        let (resolutions, ranges, dpi_flags) = opts.resolutions();
         if resolutions.is_empty() {
             return None;
         }
@@ -351,15 +395,7 @@ impl Mode {
         // A driver without cropping offers Full only. It receives no geometry arguments.
         let (min, max) = area.map_or(((0, 0), (0, 0)), |[w, h]| ((units(w.0), units(h.0)), (units(w.1), units(h.1))));
         Some(Self {
-            profile: Profile {
-                mode: source,
-                min,
-                max,
-                colours: vec![colour],
-                resolutions: resolutions.into(),
-                ranges: range.into_iter().collect(),
-                escl: None,
-            },
+            profile: Profile { mode: source, min, max, colours: vec![colour], resolutions: resolutions.into(), ranges: ranges.into(), escl: None },
             args,
             dpi_flags,
             area,
@@ -404,6 +440,23 @@ mod tests {
     fn a_fractional_grid_with_no_common_resolution_still_offers_its_whole_values() {
         // Neither a common resolution nor a whole end lies on this grid, but 105, 110 and 115 do.
         assert_eq!(Options("--resolution 101.25..119.25dpi (in steps of 1.25) [105]").dpi().0, [105, 110, 115]);
+    }
+
+    #[test]
+    fn every_whole_resolution_on_a_fractional_grid_is_accepted_not_only_the_offered_ones() {
+        let listing =
+            |range: &str| format!("    --mode Gray [Gray]\n    --resolution {range} [225]\n    -x 0..215.9mm [210]\n    -y 0..355.6mm [297]");
+        let at = |dpi| Settings::new(Source::Glass, dpi, Colour::Gray, Paper::Letter);
+        // Every whole number from 200 to 500 lies on this grid; the scanner's current 225 is offered, and an explicit
+        // 333 accepted, though neither is a common resolution or an end.
+        let wide = listing("199.5..500.5dpi (in steps of 0.5)");
+        let opts = Options(&wide);
+        assert!(opts.dpi().0.contains(&225), "{:?}", opts.dpi().0);
+        let mode = Mode::from_options(Source::Glass, Colour::Gray, vec![], &opts).unwrap();
+        assert!(mode.profile.region(at(333)).is_some(), "333 dpi lies on the grid");
+        assert!(mode.profile.region(at(199)).is_none() && mode.profile.region(at(501)).is_none());
+        // Here 225 is the grid's only whole point.
+        assert_eq!(Options(&listing("223.5..226.5dpi (in steps of 1.5)")).dpi().0, [225]);
     }
 
     #[test]

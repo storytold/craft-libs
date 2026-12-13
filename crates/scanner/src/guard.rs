@@ -61,8 +61,8 @@ impl Devices {
         Ok(())
     }
 
-    /// Give back a slot taken by `hold`, leaving the device's record of failed jobs as it was.
-    #[cfg(any(windows, test))]
+    /// Give back a slot taken by `hold`, or by a lease that sent no job, leaving the device's record of failed jobs as
+    /// it was.
     fn release(&mut self, key: &str) {
         let Some(device) = self.0.get_mut(key) else { return };
         device.busy = false;
@@ -100,12 +100,13 @@ fn devices() -> std::sync::MutexGuard<'static, Devices> {
 pub(crate) struct Lease {
     key: String,
     clean: bool,
+    unused: bool,
 }
 
 /// Take the device named `key` for one job, or explain why it cannot take one now.
 pub(crate) fn lease(key: &str) -> Result<Lease, ScanError> {
     devices().begin(key, Instant::now())?;
-    Ok(Lease { key: key.to_owned(), clean: false })
+    Ok(Lease { key: key.to_owned(), clean: false, unused: false })
 }
 
 /// The device held while its settings change, so a job cannot configure or submit in between; it is no job, so it
@@ -134,6 +135,11 @@ impl Lease {
         self.clean = clean;
     }
 
+    /// End the lease without a job having been sent: no rest starts, and an earlier one is kept.
+    pub(crate) fn unused(mut self) {
+        self.unused = true;
+    }
+
     /// Record how the job went without ending the lease, for a route that must close its own connection first.
     #[cfg(windows)]
     pub(crate) fn outcome(&mut self, clean: bool) {
@@ -143,7 +149,11 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        devices().end(&self.key, self.clean, Instant::now());
+        if self.unused {
+            devices().release(&self.key);
+        } else {
+            devices().end(&self.key, self.clean, Instant::now());
+        }
     }
 }
 

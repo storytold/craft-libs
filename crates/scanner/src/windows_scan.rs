@@ -388,23 +388,53 @@ fn spool_measurement(folder: &Path, files: &AtomicU32, previous_bytes: u64) -> (
     (files.load(Ordering::Acquire), bytes.max(previous_bytes))
 }
 
-// WinRT exposes only a completed-file count before GetResults. Keep the unambiguous
-// prefix of the spool in creation order; an unfinished file can already have bytes.
+/// One part of a file name for [`completed_paths`]' order: digits compare as a number, so `Scan (2)` comes before
+/// `Scan (10)`.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum NamePart {
+    Number { digits: usize, value: String },
+    Text(String),
+}
+
+fn name_order(path: &Path) -> Vec<NamePart> {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let mut parts = Vec::new();
+    let mut rest = name.as_str();
+    while let Some(first) = rest.chars().next() {
+        let digit = first.is_ascii_digit();
+        let end = rest.find(|c: char| c.is_ascii_digit() != digit).unwrap_or(rest.len());
+        let (part, after) = rest.split_at(end);
+        parts.push(if digit {
+            let value = part.trim_start_matches('0');
+            NamePart::Number { digits: value.len(), value: value.to_owned() }
+        } else {
+            NamePart::Text(part.to_owned())
+        });
+        rest = after;
+    }
+    parts
+}
+
+// WinRT exposes only a completed-file count before GetResults. Keep the completed files: the first `count` in
+// creation order, files created at the same moment in name order. An unfinished file can already have bytes, so
+// when files created at one moment straddle the count, which of them are complete is unknown, and none is kept.
 fn completed_paths(folder: &Path, count: u32) -> Result<Vec<std::path::PathBuf>, String> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(folder).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let meta = entry.metadata().map_err(|e| e.to_string())?;
         if meta.is_file() {
-            entries.push((meta.created().map_err(|e| e.to_string())?, entry.path()));
+            let path = entry.path();
+            entries.push((meta.created().map_err(|e| e.to_string())?, name_order(&path), path));
         }
     }
     entries.sort_unstable();
     let mut keep = (count.min(512) as usize).min(entries.len());
-    if let Some(i) = entries.windows(2).take(keep).position(|w| w[0].0 == w[1].0) {
-        keep = i;
+    if keep > 0 && keep < entries.len() && entries[keep - 1].0 == entries[keep].0 {
+        let moment = entries[keep].0;
+        keep = entries.iter().position(|(created, ..)| *created == moment).unwrap_or(0);
     }
-    Ok(entries.into_iter().take(keep).map(|(_, p)| p).collect())
+    Ok(entries.into_iter().take(keep).map(|(.., p)| p).collect())
 }
 
 /// The completed spool files, held by hard links in a folder of their own beside the spool: making a link reads no
@@ -604,35 +634,75 @@ struct Outstanding {
 }
 
 impl Outstanding {
+    /// End the job: remove its spool folder and end the device's lease, which goes whether or not the folder does.
     fn release(&mut self) {
-        self.folder.take();
+        if let Some(dir) = self.folder.take() {
+            remove_spool(dir);
+        }
         if let Some(lease) = self.lease.take() {
             lease.finished(false);
         }
     }
 }
 
+/// Spool folders a job's cleanup could not remove, such as one whose file the driver still held open when Windows
+/// reported the job done. Each later scan tries them again first.
+static LEFTOVER: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// The most folders remembered; past it one is left where it is, in the system's temporary folder.
+const MOST_LEFTOVER: usize = 64;
+
+/// Remove a spool folder, and remember it if it cannot be removed now: dropping the `TempDir` would not say.
+fn remove_spool(dir: tempfile::TempDir) {
+    let path = dir.keep();
+    if fs::remove_dir_all(&path).is_err() && path.exists() {
+        let mut left = LEFTOVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if left.len() < MOST_LEFTOVER && !left.contains(&path) {
+            left.push(path);
+        }
+    }
+}
+
+/// Try again to remove the spool folders earlier cleanups left.
+fn retry_leftovers() {
+    let mut left = LEFTOVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    left.retain(|path| fs::remove_dir_all(path).is_err() && path.exists());
+}
+
 /// Give a job Windows did not confirm as stopped its spool folder and the device's lease. `schedule` arranges for
-/// the job's completion to release them and says whether it could; if not, nothing will report the job's end, so the
-/// folder is left in place (named in the warning) and the device's rest starts now.
+/// the job's completion to release them and says whether it could; if not, `watch` takes them instead, to release
+/// once it sees the job end. Either way the device is not offered another job, and its rest does not start, while
+/// this one may still run.
 fn hand_over(
     scan: &mut WindowsScan,
     folder: tempfile::TempDir,
     lease: &mut Option<guard::Lease>,
     schedule: impl FnOnce(Arc<std::sync::Mutex<Outstanding>>) -> bool,
+    watch: impl FnOnce(Arc<std::sync::Mutex<Outstanding>>),
 ) {
     let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder: Some(folder), lease: lease.take() }));
     if !schedule(pending.clone()) {
-        let mut outstanding = pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(dir) = outstanding.folder.take() {
-            scan.warn(&format!("Windows could not schedule cleanup of the active scan folder: {}", dir.keep().display()));
-        }
-        outstanding.release();
+        scan.warn("Windows could not report when the job ends, so the scanner stays reserved until it is seen to stop.");
+        watch(pending);
     }
+}
+
+/// How long a watch waits for a job Windows could not report on: past it, the job is taken as lost, and the device is
+/// released to rest.
+const WATCH_LIMIT: Duration = Duration::from_secs(600);
+
+/// Release `pending` once `status` reports the job ended, or at [`WATCH_LIMIT`]; a status that cannot be read is
+/// waited out like a running one.
+fn watch_until_done(pending: Arc<std::sync::Mutex<Outstanding>>, status: impl Fn() -> windows::core::Result<AsyncStatus>, interval: Duration) {
+    let deadline = Instant::now() + WATCH_LIMIT;
+    while Instant::now() < deadline && !matches!(status(), Ok(s) if s != AsyncStatus::Started) {
+        std::thread::sleep(interval);
+    }
+    pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).release();
 }
 
 impl WindowsJob {
     pub fn acquire(self, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent)) -> Result<WindowsScan, ScanError> {
+        retry_leftovers();
         let mut lease = Some(guard::lease(&self.scanner.key)?);
         // Windows says the feeder is empty only once asked to scan it.
         let result = crate::capabilities::feeder_then_glass(self.settings.source, |source| {
@@ -686,6 +756,11 @@ impl WindowsJob {
             });
             job.SetCompleted(&handler).is_ok()
         };
+        // When completion cannot be arranged: a thread of its own watches the job and releases them once it ends.
+        let watch = |pending: Arc<std::sync::Mutex<Outstanding>>| {
+            let job = job.clone();
+            std::thread::spawn(move || watch_until_done(pending, || job.Status(), Duration::from_millis(500)));
+        };
         let mut arrived_before_cancel = None;
         let mut last = (0, 0);
         let mut over_limit = false;
@@ -703,7 +778,7 @@ impl WindowsJob {
                             let _ = job.Cancel();
                             wait_for_stop(Instant::now() + Duration::from_secs(3), || job.Status()).is_some()
                         },
-                        |scan| hand_over(scan, folder, lease, release_on_completion),
+                        |scan| hand_over(scan, folder, lease, release_on_completion, watch),
                     );
                 }
             };
@@ -754,7 +829,7 @@ impl WindowsJob {
                 scan.warn("Windows did not confirm that the scanner stopped in time.");
                 // The driver may still be writing, and the device may still be scanning. Completion releases the
                 // spool and the device, though the caller can already open the saved pages.
-                hand_over(&mut scan, folder, lease, release_on_completion);
+                hand_over(&mut scan, folder, lease, release_on_completion, watch);
                 return scan.finish();
             }
             if checked.elapsed() >= Duration::from_millis(250) {
@@ -905,6 +980,26 @@ mod tests {
     }
 
     #[test]
+    fn a_spool_folder_still_in_use_when_the_job_ends_is_remembered_and_removed_by_a_later_try() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let key = format!("windows-test-{}", line!());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_owned();
+        // The driver still holds a page open, without letting it be deleted, when Windows reports the job done.
+        let held = fs::OpenOptions::new().write(true).create_new(true).share_mode(0).open(path.join("page.jpg")).unwrap();
+        let mut outstanding = Outstanding { folder: Some(dir), lease: Some(guard::lease(&key).unwrap()) };
+        outstanding.release();
+        assert!(path.exists());
+        let remembered = || LEFTOVER.lock().unwrap().contains(&path);
+        assert!(remembered(), "the folder left behind is remembered for a later try");
+        assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Resting), "the device was released all the same");
+        // Once the file is let go, the next try removes the folder.
+        drop(held);
+        retry_leftovers();
+        assert!(!path.exists() && !remembered());
+    }
+
+    #[test]
     fn a_job_not_confirmed_stopped_keeps_the_device_until_windows_reports_it_done() {
         let scan = || WindowsScan {
             files: Vec::new(),
@@ -918,25 +1013,50 @@ mod tests {
         let key = format!("windows-test-{}", line!());
         let mut lease = Some(guard::lease(&key).unwrap());
         let mut completion = None;
-        hand_over(&mut scan(), tempfile::tempdir().unwrap(), &mut lease, |pending| {
-            completion = Some(pending);
-            true
-        });
+        hand_over(
+            &mut scan(),
+            tempfile::tempdir().unwrap(),
+            &mut lease,
+            |pending| {
+                completion = Some(pending);
+                true
+            },
+            |_| panic!("completion was arranged, so nothing needs watching"),
+        );
         assert!(lease.is_none(), "the lease went with the job");
         let busy = guard::lease(&key);
         assert!(busy.as_ref().is_err_and(|e| e.kind() == ErrorKind::Busy), "another job reached the device while this one may still run");
         // Windows reports the job done: the device is released, and its rest starts only now.
         completion.expect("the release was scheduled").lock().unwrap().release();
         assert!(guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Resting));
-        // When completion cannot be scheduled, the folder is kept and named, and the device rests at once.
+        // When completion cannot be arranged, a watch keeps the device and the folder until the job is seen to end.
         let other = format!("windows-test-{}", line!());
         let mut lease = Some(guard::lease(&other).unwrap());
         let mut unscheduled = scan();
-        hand_over(&mut unscheduled, tempfile::tempdir().unwrap(), &mut lease, |_| false);
-        let warning = unscheduled.warning.expect("the kept folder is named");
-        let kept = warning.rsplit(": ").next().unwrap();
-        assert!(Path::new(kept).is_dir(), "{warning}");
-        let _ = fs::remove_dir_all(kept);
+        let folder = tempfile::tempdir().unwrap();
+        let spool = folder.path().to_owned();
+        let mut watched = None;
+        hand_over(&mut unscheduled, folder, &mut lease, |_| false, |pending| watched = Some(pending));
+        assert!(unscheduled.warning.is_some_and(|w| w.contains("reserved")));
+        assert!(guard::lease(&other).is_err_and(|e| e.kind() == ErrorKind::Busy), "the job may still run");
+        assert!(spool.is_dir());
+        // The watch sees the job end, and only then releases them.
+        let states = std::cell::Cell::new(0);
+        watch_until_done(
+            watched.expect("the job is watched"),
+            || {
+                states.set(states.get() + 1);
+                // Running, unreadable, then done.
+                Ok(match states.get() {
+                    1 => AsyncStatus::Started,
+                    2 => return Err(windows::core::Error::empty()),
+                    _ => AsyncStatus::Completed,
+                })
+            },
+            Duration::ZERO,
+        );
+        assert_eq!(states.get(), 3, "released only once the job was seen to end");
+        assert!(!spool.exists());
         assert!(guard::lease(&other).is_err_and(|e| e.kind() == ErrorKind::Resting));
     }
 
@@ -1104,5 +1224,34 @@ mod tests {
         callback.Invoke(None, 0).unwrap();
         fs::remove_file(path).unwrap();
         assert_eq!(spool_measurement(dir.path(), &count, 2560), (1, 2560));
+    }
+
+    #[test]
+    fn completed_files_created_at_the_same_moment_are_all_kept_in_name_order() {
+        use std::os::windows::fs::FileTimesExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let names = ["Scan (10).jpg", "Scan (2).jpg", "Scan (3).jpg"];
+        for name in names {
+            fs::write(dir.path().join(name), [0; 16]).unwrap();
+        }
+        let moment = fs::metadata(dir.path().join(names[0])).unwrap().created().unwrap();
+        let created = |name: &str, time| {
+            fs::File::options().write(true).open(dir.path().join(name)).unwrap().set_times(fs::FileTimes::new().set_created(time)).unwrap();
+        };
+        // Two finished at the same moment, then a third still being written.
+        created(names[1], moment);
+        created(names[2], moment);
+        created(names[0], moment + Duration::from_secs(5));
+        let kept = completed_paths(dir.path(), 2).unwrap();
+        let kept: Vec<_> = kept.iter().map(|p| p.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(kept, ["Scan (2).jpg", "Scan (3).jpg"], "both completed files, in order");
+        // All three at one moment, all completed: kept, with 10 after 2 and 3.
+        created(names[0], moment);
+        let kept = completed_paths(dir.path(), 3).unwrap();
+        let kept: Vec<_> = kept.iter().map(|p| p.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(kept, ["Scan (2).jpg", "Scan (3).jpg", "Scan (10).jpg"]);
+        // Two of three complete, all from one moment: which two is unknown, so none is kept.
+        assert!(completed_paths(dir.path(), 2).unwrap().is_empty());
     }
 }

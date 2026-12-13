@@ -24,19 +24,28 @@ fn dib_filled(width: i32, height: i32, bits: u16, fill: u8) -> Vec<u8> {
     out
 }
 
-/// A driver whose capabilities are a table: a missing entry is unsupported, a setting is taken when `accepts` says so.
+/// A driver whose capabilities are a table: a missing entry is unsupported (TWCC_CAPUNSUPPORTED), a setting is taken
+/// when `accepts` says so, and reading a capability in `unreadable` fails.
 struct Caps {
     values: HashMap<u16, Container>,
     accepts: fn(u16, u32) -> Option<bool>,
     area: (f64, f64),
+    unreadable: Vec<u16>,
+}
+
+fn unsupported() -> ScanError {
+    ScanError::new(ErrorKind::Unsupported, "The TWAIN driver does not support that setting.")
 }
 
 impl Negotiate for Caps {
     fn get(&mut self, cap: u16, _current: bool) -> Result<Container, ScanError> {
-        self.values.get(&cap).cloned().ok_or_else(|| "unsupported".into())
+        if self.unreadable.contains(&cap) {
+            return Err("The TWAIN driver reported an error.".into());
+        }
+        self.values.get(&cap).cloned().ok_or_else(unsupported)
     }
     fn set(&mut self, cap: u16, _item_type: u16, value: u32) -> Result<bool, ScanError> {
-        let taken = (self.accepts)(cap, value).ok_or("unsupported")?;
+        let taken = (self.accepts)(cap, value).ok_or_else(unsupported)?;
         if taken {
             self.values.insert(cap, Container::One(value));
         }
@@ -63,7 +72,7 @@ fn sheet_feeder() -> Caps {
         ICAP_XRESOLUTION | ICAP_YRESOLUTION => Some(value != fix32(300.0)),
         _ => Some(true),
     };
-    Caps { values, accepts, area: (8.5, 14.0) }
+    Caps { values, accepts, area: (8.5, 14.0), unreadable: Vec::new() }
 }
 
 #[test]
@@ -146,6 +155,8 @@ fn a_feeder_scan_turns_on_automatic_feeding_and_a_glass_scan_leaves_it() {
     };
     let refused = configure(&mut manual, Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter));
     assert!(refused.is_err_and(|e| e.kind() == ErrorKind::Unsupported), "the feeder would stop after one page");
+    // Nor is its feeder offered, so the mode cannot be chosen at all.
+    assert!(probe(&mut manual).iter().all(|p| p.mode == Source::Glass), "a feeder that cannot feed was offered");
     // A glass scan does not touch it.
     let mut desk = sheet_feeder();
     desk.accepts = |cap, _| (cap != CAP_DUPLEXENABLED).then_some(true);
@@ -259,6 +270,20 @@ fn a_resolution_the_driver_changes_while_setting_the_other_axis_is_refused() {
 }
 
 #[test]
+fn deskew_the_driver_turns_on_once_the_frame_is_set_counts_though_the_first_request_read_off() {
+    // The driver keeps deskew off while it is asked, then turns it on for the scan frame.
+    let mut late = checking(|values, cap, _| {
+        if cap == FRAME {
+            values.insert(ICAP_AUTOMATICDESKEW, Container::One(1));
+        }
+    });
+    assert_eq!(configure(&mut late, feeder_scan()).ok(), Some(Deskew::Accepted));
+    // One that never turns it on stays unable to straighten.
+    let mut never = checking(|_, _, _| {});
+    assert_eq!(configure(&mut never, feeder_scan()).ok(), Some(Deskew::Unavailable));
+}
+
+#[test]
 fn a_driver_that_asks_to_be_checked_counts_as_straightening_only_when_its_setting_reads_true() {
     let mut took_it = checking(|values, cap, value| {
         if cap == ICAP_AUTOMATICDESKEW {
@@ -349,6 +374,7 @@ fn a_source_that_does_not_close_keeps_its_pages_but_makes_the_device_rest() {
         deskew: Deskew::NotAsked,
         source: Source::Glass,
         failure: None,
+        own_window: false,
     };
     let held = Held { session: Stuck, lease: guard::lease(&key).unwrap() };
     let ended = held.finish(Ok(scan)).expect("the pages are kept");
@@ -478,6 +504,43 @@ impl Driver for Desk {
 }
 
 #[test]
+fn a_scan_on_its_own_thread_sees_a_cancel_made_in_its_progress_report_before_its_next_step() {
+    let cancel = std::cell::Cell::new(false);
+    let seen = RefCell::new(Vec::new());
+    let steps = on_own_thread(
+        &|| cancel.get(),
+        &|event| {
+            seen.borrow_mut().push(event);
+            cancel.set(matches!(event, ScanEvent::Scanning));
+        },
+        |cancelled, report| {
+            report(ScanEvent::ImagesScanned(1));
+            let before = cancelled();
+            report(ScanEvent::Scanning);
+            (before, cancelled())
+        },
+    );
+    assert_eq!(steps, (false, true), "the cancel made while reporting is seen at once");
+    assert_eq!(*seen.borrow(), [ScanEvent::ImagesScanned(1), ScanEvent::Scanning]);
+}
+
+#[test]
+fn a_resolution_the_driver_did_not_report_is_the_one_asked_only_when_its_window_stayed_hidden() {
+    assert_eq!(page_dpi(300.0, true, 200), 300.0, "the driver's own report wins");
+    assert_eq!(page_dpi(0.0, false, 200), 200.0, "read back before the scan, with no window to change it");
+    assert_eq!(page_dpi(0.0, true, 200), 0.0, "the person may have chosen another in the driver's window");
+}
+
+#[test]
+fn a_scan_cancelled_before_the_source_is_enabled_never_enables_it() {
+    // A Source enabled without its window may start scanning at once, so a cancel already made stops before that.
+    let mut script = Script { notices: [Notice::Ready].into(), transfers: [page()].into(), ..Script::default() };
+    let cancelled = run(&mut script, &|| true, &|_| {});
+    assert_eq!(cancelled.err().map(|e| e.kind()), Some(ErrorKind::Cancelled));
+    assert!(script.log.is_empty(), "{:?}", script.log);
+}
+
+#[test]
 fn a_cancel_at_the_scanner_stops_the_pages_and_keeps_those_received() {
     // A page, then the user cancels at the scanner, with more sheets still pending.
     let mut script = Script {
@@ -491,6 +554,12 @@ fn a_cancel_at_the_scanner_stops_the_pages_and_keeps_those_received() {
     assert!(scan.warning.is_some_and(|w| w.contains("cancelled")));
     assert_eq!(script.log.iter().filter(|s| **s == "transfer").count(), 2, "no page is asked for after the cancel: {:?}", script.log);
     assert!(script.log.ends_with(&["end", "discard", "disable"]), "the remaining sheets are dropped: {:?}", script.log);
+    // Ending the cancelled transfer leaves none pending: the Source is back in state 5, so it is disabled without
+    // a reset, which belongs to state 6.
+    let mut last =
+        Script { transfers: [page(), Ok(Transfer::Cancelled)].into(), pending: [2, 0].into(), notices: [Notice::Ready].into(), ..Script::default() };
+    run(&mut last, &|| false, &|_| {}).expect("the page received is kept");
+    assert!(last.log.ends_with(&["end", "disable"]) && !last.log.contains(&"discard"), "{:?}", last.log);
     // A cancel before any page is the scan's error.
     let mut first =
         Script { transfers: [Ok(Transfer::Cancelled), page()].into(), pending: [1].into(), notices: [Notice::Ready].into(), ..Script::default() };
@@ -516,6 +585,11 @@ fn a_source_that_will_not_disable_gets_no_glass_scan_and_keeps_its_pages() {
     let error = scan_with(&mut stuck, auto, &|| false, &|_| {}).err().expect("no glass scan");
     assert_ne!(error.kind(), ErrorKind::FeederEmpty, "{error}");
     assert_eq!(stuck.script.log.iter().filter(|s| **s == "enable").count(), 1, "one scan only");
+    // A jam stays the reason when the Source then also will not disable, so the caller can say what to clear.
+    let mut jammed = desk(vec![Err(ScanError::new(ErrorKind::PaperJam, "The paper jammed."))]);
+    let error = scan_with(&mut jammed, auto, &|| false, &|_| {}).err().expect("no page");
+    assert_eq!(error.kind(), ErrorKind::PaperJam, "{error}");
+    assert!(error.message().contains("jammed") && error.message().contains("did not end the scan"), "{error}");
     // A page already received is kept, with the failure said.
     let mut kept = desk(vec![page()]);
     let scan = scan_with(&mut kept, auto, &|| false, &|_| {}).expect("the page is kept");
@@ -627,7 +701,8 @@ fn cancelling_between_pages_keeps_the_pages_received_and_discards_the_rest_befor
     let asked = RefCell::new(0);
     let cancelled = || {
         *asked.borrow_mut() += 1;
-        *asked.borrow() > 2
+        // The checks before enabling, before waiting and before the first page say no; the next, after it, says yes.
+        *asked.borrow() > 3
     };
     let mut driver = Script { notices: [Notice::Ready].into(), transfers: [page(), page()].into(), pending: [-1, -1].into(), ..Script::default() };
     let scan = run(&mut driver, &cancelled, &|_| {}).expect("the first page is kept");
@@ -670,6 +745,32 @@ fn a_scan_that_ends_before_any_page_is_an_error() {
 }
 
 #[test]
+fn a_source_whose_two_sided_setting_cannot_be_read_is_not_taken_for_one_sided() {
+    // A duplex Source answers the request to turn two-sided scanning off with TWRC_CHECKSTATUS, and reading either
+    // two-sided capability then fails: nothing shows it scans one side.
+    let mut unknown = sheet_feeder();
+    unknown.values.insert(CAP_DUPLEX, Container::One(1));
+    unknown.values.insert(CAP_DUPLEXENABLED, Container::One(1));
+    unknown.accepts = |cap, value| match cap {
+        CAP_DUPLEXENABLED => Some(value == 1),
+        CAP_FEEDERENABLED => Some(value == 1),
+        _ => Some(true),
+    };
+    unknown.unreadable = vec![CAP_DUPLEXENABLED, CAP_DUPLEX];
+    let refused = configure(&mut unknown, Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter));
+    assert!(refused.is_err_and(|e| e.kind() == ErrorKind::Unsupported), "its pages might hold both sides");
+    // A Source with neither capability scans one side only, and still does.
+    let mut simplex = sheet_feeder();
+    simplex.values.remove(&CAP_DUPLEX);
+    simplex.accepts = |cap, value| match cap {
+        CAP_DUPLEXENABLED => None,
+        CAP_FEEDERENABLED => Some(value == 1),
+        _ => Some(true),
+    };
+    assert!(configure(&mut simplex, Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter)).is_ok());
+}
+
+#[test]
 fn a_duplex_source_that_keeps_two_sided_scanning_on_is_not_used_for_one_side() {
     // A duplex unit whose two-sided setting reads on and refuses to go off.
     let mut stuck = sheet_feeder();
@@ -690,16 +791,29 @@ fn a_duplex_source_that_keeps_two_sided_scanning_on_is_not_used_for_one_side() {
 }
 
 #[test]
+fn a_grid_point_half_a_dpi_from_a_whole_resolution_offers_it() {
+    // X reaches 304.5 dpi on its grid and Y offers only 304.5: both take the 305 dpi a scan asks for, as `configure`
+    // reads back 304.5 for it.
+    let x = Container::Range { min: fix32(301.5), max: fix32(304.5), step: fix32(3.0) };
+    let y = Container::One(fix32(304.5));
+    assert!(accepts(&x, 305), "the grid point is exactly half a dpi away");
+    assert_eq!(common_dpi(&x, &y), [305]);
+    // Past the range's end by more than half a dpi, or between grid points, it is not offered.
+    assert!(!accepts(&x, 306) && !accepts(&x, 303) && !accepts(&x, 300));
+}
+
+#[test]
 fn axes_whose_ranges_overlap_offer_the_resolutions_they_share() {
-    // Neither range reaches a usual resolution, and their ends differ, yet both axes take 310 to 340 dpi.
+    // Neither range reaches a usual resolution, and no end of either lies on the other's grid (X 301, 305, … 341;
+    // Y 303, 309, … 345), yet both take 309, 321 and 333 dpi: only the walk over the part they share finds them.
     let mut caps = sheet_feeder();
-    caps.values.insert(ICAP_XRESOLUTION, Container::Range { min: fix32(301.0), max: fix32(350.0), step: fix32(1.0) });
-    caps.values.insert(ICAP_YRESOLUTION, Container::Range { min: fix32(310.0), max: fix32(340.0), step: fix32(1.0) });
+    caps.values.insert(ICAP_XRESOLUTION, Container::Range { min: fix32(301.0), max: fix32(341.0), step: fix32(4.0) });
+    caps.values.insert(ICAP_YRESOLUTION, Container::Range { min: fix32(303.0), max: fix32(345.0), step: fix32(6.0) });
     let profiles = probe(&mut caps);
     assert!(!profiles.is_empty(), "the scanner offers resolutions both axes take");
     for profile in &profiles {
-        assert!(!profile.resolutions.is_empty());
-        assert!(profile.resolutions.iter().all(|dpi| (310..=340).contains(dpi)), "{:?}", profile.resolutions);
+        assert!(profile.resolutions.contains(&309) && profile.resolutions.contains(&333), "{:?}", profile.resolutions);
+        assert!(profile.resolutions.iter().all(|dpi| (303..=341).contains(dpi)), "{:?}", profile.resolutions);
     }
     // Axes that report the same range offer what that range offers alone.
     let same = Container::Range { min: fix32(100.0), max: fix32(600.0), step: fix32(100.0) };
@@ -746,11 +860,16 @@ fn a_v5_page_keeps_the_colour_profile_that_follows_its_pixels() {
     assert_eq!(dib_len(&embedded, usize::MAX), Ok(144), "the profile after the pixels is part of the page");
     let file = bmp(&embedded).expect("a BMP");
     assert_eq!(&file[file.len() - 16..], &[7; 16], "the file keeps the profile its header names");
-    // Without an embedded profile, the page ends with its pixels, as before.
+    // A linked profile's data, the profile's file name, follows the pixels the same way and is kept the same way.
+    assert_eq!(dib_len(&v5(b"LINK", 128, 16), usize::MAX), Ok(144), "the file name the header points to is part of the page");
+    // Without an embedded or linked profile, the page ends with its pixels, as before.
     assert_eq!(dib_len(&v5(b"sRGB", 0, 0), usize::MAX), Ok(128));
     // A profile past the data limit is refused as the limit, and one that overlaps the header is unreadable.
     assert!(dib_len(&embedded, 140).is_err_and(|e| e.kind() == ErrorKind::Limit));
     assert!(dib_len(&v5(b"MBED", 40, 16), usize::MAX).is_err());
+    // The pixels take bytes 124 to 127: a profile starting among them is unreadable, at their end it is not.
+    assert!(dib_len(&v5(b"MBED", 124, 16), usize::MAX).is_err(), "a profile overlapping the pixels");
+    assert!(dib_len(&v5(b"LINK", 126, 16), usize::MAX).is_err(), "a linked name overlapping the pixels");
 }
 
 #[test]

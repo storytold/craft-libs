@@ -483,6 +483,25 @@ fn settle(at: &mut Pending, mut send: impl FnMut(u16) -> Result<i16, ScanError>)
     Ok(())
 }
 
+/// Bring an enabled Source back to state 5 before it is disabled: a transfer it is known to hold open is ended and
+/// its waiting pages reset (`settle`). When the last wait ended without a notice (`unsure`), the Source
+/// may have moved to state 6 since its notice was read, which the application cannot prevent: whatever it started
+/// is ended and reset as TWAIN 2.4 chapter 3 does to bring a Source back in step, and a Source still in state 5
+/// refuses both as out of sequence, which changes nothing.
+fn teardown(at: &mut Pending, unsure: bool, mut send: impl FnMut(u16) -> Result<i16, ScanError>) -> Result<(), ScanError> {
+    if *at != Pending::default() {
+        let mut walk = Pending { waiting: true, ..*at };
+        let result = settle(&mut walk, &mut send);
+        *at = walk;
+        return result;
+    }
+    if unsure {
+        let _ = send(MSG_ENDXFER);
+        let _ = send(MSG_RESET);
+    }
+    Ok(())
+}
+
 /// What one pass of the wait heard: the Source's notice from that pass, and whether the application asked to quit.
 /// A page ready (state 6) is recorded in `at` whatever else happened, so a wait the quit request ends still leaves
 /// the pages to be reset before the Source is disabled. The quit request (posted again for the application's own
@@ -511,6 +530,8 @@ pub(super) struct Session {
     source: Option<Identity>,
     enabled: bool,
     pending: Pending,
+    /// The last wait ended without a notice, so the Source may have started a transfer since.
+    unsure: bool,
     dsm_open: bool,
     window: Window,
     _library: Library,
@@ -531,8 +552,18 @@ impl Session {
             product_family: str32("craft-scanner"),
             product_name: str32("craft-scanner"),
         };
-        let mut session =
-            Self { entry, app, memory: None, source: None, enabled: false, pending: Pending::default(), dsm_open: false, window, _library: library };
+        let mut session = Self {
+            entry,
+            app,
+            memory: None,
+            source: None,
+            enabled: false,
+            pending: Pending::default(),
+            unsure: false,
+            dsm_open: false,
+            window,
+            _library: library,
+        };
         let mut parent = session.window.0.0;
         let rc = session.entry(false, DG_CONTROL, DAT_PARENT, MSG_OPENDSM, (&raw mut parent).cast());
         if rc != TWRC_SUCCESS {
@@ -708,14 +739,13 @@ impl Session {
                 }
                 taken
             });
-            if let Some(notice) = heard(pumped, NOTICE.swap(0, Ordering::AcqRel), &mut self.pending) {
+            let notice = heard(pumped, NOTICE.swap(0, Ordering::AcqRel), &mut self.pending)
+                .or_else(|| cancelled().then_some(Notice::Cancelled))
+                .or_else(|| (Instant::now() >= deadline).then_some(Notice::TimedOut));
+            if let Some(notice) = notice {
+                // Ended without hearing from the Source: it may move to state 6 at any moment from here.
+                self.unsure = matches!(notice, Notice::Cancelled | Notice::TimedOut);
                 return notice;
-            }
-            if cancelled() {
-                return Notice::Cancelled;
-            }
-            if Instant::now() >= deadline {
-                return Notice::TimedOut;
             }
             // Messages still waiting are handled at once; an empty queue is checked again shortly.
             if pumped == Pumped::Empty {
@@ -726,9 +756,15 @@ impl Session {
 
     /// Transfer the next page as a native DIB (states 6 to 7).
     pub(super) fn transfer(&mut self, limit: usize) -> Result<Transfer, ScanError> {
-        let mut info = ImageInfo::default();
-        let dpi =
-            if self.entry(true, DG_IMAGE, DAT_IMAGEINFO, MSG_GET, (&raw mut info).cast()) == TWRC_SUCCESS { info.x_resolution.get() } else { 0.0 };
+        // DAT_IMAGEINFO, asked in state 6 or 7; 0 when the Source does not answer.
+        let image_dpi = |session: &mut Self| {
+            let mut info = ImageInfo::default();
+            let rc = session.entry(true, DG_IMAGE, DAT_IMAGEINFO, MSG_GET, (&raw mut info).cast());
+            if rc == TWRC_SUCCESS { info.x_resolution.get() } else { 0.0 }
+        };
+        // Before the transfer the Source may not answer, or describe another image than the one it sends; the answer
+        // after it (below) describes the page delivered and wins.
+        let before = image_dpi(self);
         let mut handle: *mut c_void = null_mut();
         let rc = self.entry(true, DG_IMAGE, DAT_IMAGENATIVEXFER, MSG_GET, (&raw mut handle).cast());
         // Both answers leave the Source in state 7 until MSG_ENDXFER, whatever becomes of the page.
@@ -738,6 +774,9 @@ impl Session {
         let memory = self.memory.ok_or("The TWAIN manager is not open.")?;
         match rc {
             TWRC_XFERDONE => {
+                // In state 7, before MSG_ENDXFER: the resolution of the page just sent.
+                let after = image_dpi(self);
+                let dpi = if after > 0.0 { after } else { before };
                 let mut failure = None;
                 let dib = memory.read(handle, 40, |head| dib_len(head, limit).map_err(|e| failure = Some(e)).ok());
                 match dib {
@@ -782,8 +821,12 @@ impl Session {
 
     /// Disable the Source (back to state 4). A Source that refuses stays enabled, so closing the session tries again.
     pub(super) fn disable(&mut self) -> Result<(), ScanError> {
-        if self.pending != Pending::default() {
-            self.discard()?;
+        if self.enabled {
+            let mut at = self.pending;
+            let result = teardown(&mut at, self.unsure, |msg| self.pending_xfers(msg));
+            self.pending = at;
+            result?;
+            self.unsure = false;
         }
         if self.enabled {
             let mut ui = UserInterface { show_ui: 0, modal_ui: 0, parent: self.window.0.0 };
@@ -901,6 +944,23 @@ mod tests {
 
     #[test]
     #[allow(unsafe_code)]
+    fn a_scan_leaves_the_hosts_own_thread_messages_in_its_queue() {
+        // A thread of its own stands for the host's, so its queue holds only what this test posts.
+        std::thread::spawn(|| {
+            // SAFETY: with no window, the message goes to this thread's own queue; it carries no pointers.
+            unsafe { PostMessageW(None, WM_USER + 7, WPARAM(3), LPARAM(0)) }.unwrap();
+            // The scan pumps its messages and hands the Source each one, as a wait does; the Source takes none.
+            let pumped = super::super::on_own_thread(&|| false, &|_| {}, |_, _| pump(|_| false));
+            assert_eq!(pumped, Pumped::Empty);
+            let kept = next_message().expect("the host's message is still waiting for its own loop");
+            assert_eq!((kept.message, kept.wParam.0), (WM_USER + 7, 3));
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
     fn a_queue_that_never_empties_still_returns_to_the_wait_between_batches() {
         // A thread of its own, so its message queue holds only what this test posts.
         std::thread::spawn(|| {
@@ -980,6 +1040,30 @@ mod tests {
         assert!(settled.is_ok());
         assert_eq!(sent, [MSG_ENDXFER, MSG_RESET]);
         assert_eq!(at, Pending::default());
+    }
+
+    #[test]
+    fn a_wait_that_ended_unheard_still_ends_and_resets_what_the_source_may_have_started() {
+        // The wait was cancelled before the Source's notice of a page was read: the Source may be in state 6 though
+        // nothing is recorded. Both messages go before disabling; a Source still in state 5 refuses them, harmlessly.
+        let mut sent = Vec::new();
+        let mut at = Pending::default();
+        let done = teardown(&mut at, true, |msg| {
+            sent.push(msg);
+            Err("out of sequence".into())
+        });
+        assert!(done.is_ok(), "a refusal in state 5 does not stop the disable");
+        assert_eq!(sent, [MSG_ENDXFER, MSG_RESET]);
+        // A wait that heard the Source has nothing to make up for.
+        sent.clear();
+        assert!(
+            teardown(&mut at, false, |msg| {
+                sent.push(msg);
+                Ok(0)
+            })
+            .is_ok()
+        );
+        assert!(sent.is_empty(), "{sent:?}");
     }
 
     #[test]

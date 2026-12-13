@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::client::XML_LIMIT;
 
 fn caps() -> String {
     let mut result = String::from(
@@ -350,6 +351,20 @@ fn capabilities_do_not_feed_paper_or_mix_source_settings() {
     assert!(caps.resolutions(Source::Duplex, Colour::Colour).is_empty());
     assert!(caps.ticket(Settings { dpi: 100, ..duplex() }).is_err());
     server.join().unwrap();
+}
+
+#[test]
+fn capabilities_at_the_xml_limit_are_read_and_one_byte_more_is_refused() {
+    for size in [XML_LIMIT, XML_LIMIT + 1] {
+        let mut xml = caps();
+        let end = xml.len() - "</s:ScannerCapabilities>".len();
+        xml.insert_str(end, &" ".repeat(size as usize - xml.len()));
+        assert_eq!(xml.len() as u64, size);
+        let (scanner, server) = serve(vec![Reply("GET", "/eSCL/ScannerCapabilities", 200, "", xml.into_bytes())]);
+        let read = scanner.capabilities();
+        assert_eq!(read.is_ok(), size <= XML_LIMIT, "{size} bytes: {:?}", read.err());
+        server.join().unwrap();
+    }
 }
 
 #[test]
@@ -752,6 +767,82 @@ fn a_feeder_emptied_before_the_job_was_created_turns_an_automatic_scan_to_the_gl
     let scan = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, || false, |_| {}).expect("the glass is scanned");
     assert_eq!(scan.documents, [b"%PDF-glass".to_vec()]);
     assert_eq!(scan.source, Source::Glass);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_resting_scanner_is_not_asked_its_status_and_a_status_fault_starts_no_rest() {
+    let caps = Capabilities::parse(&shared_caps()).unwrap();
+    let auto = Settings { source: Source::AutoDuplex, ..duplex() };
+    // A jam read before any job is the scan's error, but no job was sent, so the scanner is not made to rest.
+    let (scanner, server) = serve(vec![status("ScannerAdfJam"), status("ScannerAdfJam")]);
+    for _ in 0..2 {
+        let jammed = scanner.acquire(&caps, auto, || false, |_| {}).unwrap_err();
+        assert_eq!(jammed.kind(), ErrorKind::PaperJam, "{jammed}");
+    }
+    server.join().unwrap();
+    // After a job that did not end cleanly the scanner rests, and its status is not read either.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    drop(crate::guard::lease(&scanner.device_key()).unwrap());
+    let refused = scanner.acquire(&caps, auto, || false, |_| {}).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Resting, "{refused}");
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "nothing was asked of the scanner");
+}
+
+#[test]
+fn an_automatic_scan_cancelled_before_it_starts_does_not_ask_the_status() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    let auto = Settings { source: Source::AutoDuplex, ..duplex() };
+    let cancelled = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, || true, |_| {}).unwrap_err();
+    assert_eq!(cancelled.kind(), ErrorKind::Cancelled, "{cancelled}");
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "nothing was asked of the scanner");
+}
+
+#[test]
+fn an_accepted_feeder_job_that_finds_the_tray_empty_turns_an_automatic_scan_to_the_glass_once_released() {
+    let completed = || {
+        Reply(
+            "GET",
+            "/eSCL/ScannerStatus",
+            200,
+            "",
+            b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
+        )
+    };
+    let auto = Settings { source: Source::AutoDuplex, ..duplex() };
+    let caps = Capabilities::parse(&shared_caps()).unwrap();
+    // The tray read loaded, the scanner took the feeder job, then found no paper; the job is released.
+    let (scanner, server) = serve(vec![
+        status("ScannerAdfLoaded"),
+        create(),
+        Reply("GET", NEXT, 503, "", vec![]),
+        status("ScannerAdfEmpty"),
+        Reply("DELETE", JOB, 204, "", vec![]),
+        Reply("POST", "/eSCL/ScanJobs", 201, "Location: /eSCL/ScanJobs/one\r\nX-Test-Glass: 1\r\n", vec![]),
+        Reply("GET", NEXT, 200, "", b"%PDF-glass".to_vec()),
+        Reply("GET", NEXT, 404, "", vec![]),
+        completed(),
+        Reply("DELETE", JOB, 204, "", vec![]),
+    ]);
+    let scan = scanner.acquire(&caps, auto, || false, |_| {}).expect("the glass is scanned");
+    assert_eq!(scan.documents, [b"%PDF-glass".to_vec()]);
+    assert_eq!(scan.source, Source::Glass);
+    server.join().unwrap();
+    // A release the scanner only accepted may leave the feeder job running, so no glass job follows it.
+    let (scanner, server) = serve(vec![
+        status("ScannerAdfLoaded"),
+        create(),
+        Reply("GET", NEXT, 503, "", vec![]),
+        status("ScannerAdfEmpty"),
+        Reply("DELETE", JOB, 202, "", vec![]),
+        Reply("DELETE", JOB, 202, "", vec![]),
+    ]);
+    let empty = scanner.acquire(&caps, auto, || false, |_| {}).unwrap_err();
+    assert_eq!(empty.kind(), ErrorKind::FeederEmpty, "{empty}");
     server.join().unwrap();
 }
 

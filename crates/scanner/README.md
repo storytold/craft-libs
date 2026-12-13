@@ -9,7 +9,8 @@ through the system's `scanimage`. Not available on wasm32.
   never contacts a scan service.
 - `Scanner`: an eSCL client. `capabilities` reads the scanner's sources, colour modes, resolutions and scan areas
   without starting a job; `acquire` and `acquire_with_progress` run one job with the caller's `Settings` and
-  return the received PDFs. `ScannerOptions` carries a private CA certificate for an `https` address.
+  return the received PDFs. `ScannerOptions` carries a private CA certificate for an `https` address, and what a
+  model's finished-job image count counts (`ImageCount`), when the app knows it.
 - `windows_scan` and `linux_scan`: the same capabilities, settings and progress events for installed drivers.
 
 ## Limits and network boundary
@@ -20,7 +21,10 @@ through the system's `scanimage`. Not available on wasm32.
 - A capability query never starts a job. Creating a job is never retried, since a timed-out request may
   already be feeding paper. A feeder that jams after delivering documents keeps the complete transfers
   and explains how the job ended in `warning`.
-- `with_pdf_inspector` lets the caller check each delivered PDF before it counts as complete.
+- `with_pdf_inspector` lets the caller check each delivered PDF before it counts as complete. Scanners count a
+  finished job's images as pages or as documents. When `ScannerOptions::image_count` does not say which, a count
+  that one reading confirms and the other leaves a document short keeps the PDFs, with a `warning` that the
+  scan could not be confirmed complete.
 - A feeder pulls sheets slightly crooked. A TWAIN feeder scan asks the driver to straighten its pages
   (`ICAP_AUTOMATICDESKEW`, counted only when the driver's setting reads back as on), and a SANE feeder scan
   turns on the driver's own on/off deskew option when it lists one. Every result's `deskew` says whether the
@@ -36,7 +40,9 @@ through the system's `scanimage`. Not available on wasm32.
   very many resolution ranges, `Capabilities::resolutions_complete` says when that comparison hit its bound.
 - A TWAIN scan gives up when the driver reports no page ready within two minutes, and `cancelled` is checked
   between pages. A page transfer in progress cannot be interrupted, since TWAIN offers no way to abort it. A caller
-  that needs a hard time bound runs the scan where it can abandon it, such as another process.
+  that needs a hard time bound runs the scan where it can abandon it, such as another process. The scan runs on a
+  thread of its own, which handles the driver's window messages, so the calling thread's own messages stay in its
+  queue. `report` and `cancelled` still run on the calling thread.
 - On Windows, mDNS shares UDP port 5353 with the Windows DNS Client through WinRT datagram sockets marked
   multicast-only, one per network adapter.
 

@@ -1,6 +1,6 @@
 use super::process::{Driver, chunk, command, launch_error, nonblocking};
 use crate::{Deskew, ErrorKind, ScanError, ScanEvent, Source, guard};
-use rustix::process::{Signal, kill_process_group};
+use rustix::process::Signal;
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
@@ -17,8 +17,9 @@ const STOP_GRACE: Duration = Duration::from_secs(10);
 
 pub struct SaneJob {
     pub(super) args: Vec<String>,
-    /// For [`Source::Auto`]: the glass's arguments, run when the feeder has no documents.
-    pub(super) glass: Option<Vec<String>>,
+    /// For [`Source::Auto`]: the glass job's arguments and what its driver said of deskew, run and reported when the
+    /// feeder has no documents.
+    pub(super) glass: Option<(Vec<String>, Deskew)>,
     pub(super) feeder: bool,
     /// The source asked for; an automatic one keeps the glass's arguments in `glass`.
     pub(super) source: Source,
@@ -58,6 +59,8 @@ struct Log {
     empty: bool,
     /// A page whose scan began but whose read ended with "no documents": a feeder failure, not an empty feeder.
     misfed: Option<usize>,
+    /// The last diagnostic says the device could not be opened because it is busy.
+    busy: bool,
 }
 
 impl Log {
@@ -90,6 +93,9 @@ impl Log {
             if line.to_ascii_lowercase().contains("out of documents") {
                 self.empty = true;
             } else if !line.contains("rounded value of") {
+                // Another program took the scanner after it was prepared: scanimage could not open it, and exits
+                // with 1, its code for any failure, so only its message (in the C locale it runs in) says why.
+                self.busy = line.starts_with("scanimage: open of device") && line.ends_with(": Device busy");
                 self.diagnostic = Some(line.to_string());
             }
         }
@@ -174,8 +180,11 @@ fn page_failure(stopped: Option<ErrorKind>, page: ErrorKind) -> ErrorKind {
 /// completed, reads none past them, and makes the scan a cancelled one rather than a clean one.
 fn collect(folder: &Path, last: usize, completed: usize, cancelled: &dyn Fn() -> bool, result: &mut SaneScan, kind: &mut Option<ErrorKind>) {
     let mut remaining = JOB_BYTES;
+    // A cancel seen here is kept: the caller's check may answer yes only once.
+    let mut stopped = false;
     for page in 1..=last {
         if page > completed && cancelled() {
+            stopped = true;
             break;
         }
         let name = page_name(page);
@@ -196,7 +205,7 @@ fn collect(folder: &Path, last: usize, completed: usize, cancelled: &dyn Fn() ->
             }
         }
     }
-    if cancelled() && *kind != Some(ErrorKind::Cancelled) {
+    if (stopped || cancelled()) && *kind != Some(ErrorKind::Cancelled) {
         kind.get_or_insert(ErrorKind::Cancelled);
         result.warn("Scan cancelled.".into());
     }
@@ -234,7 +243,7 @@ impl SaneJob {
         // scanimage says the feeder has no documents only once asked to scan it.
         let result = crate::capabilities::feeder_then_glass(source, |chosen| {
             let (args, feeder, deskew) = match (&glass, chosen) {
-                (Some(glass), Source::Glass) => (glass.clone(), false, Deskew::NotAsked),
+                (Some((glass, straightened)), Source::Glass) => (glass.clone(), false, *straightened),
                 _ => (args.clone(), feeder, deskew),
             };
             SaneJob { args, glass: None, feeder, source: chosen, deskew, dpi, device: device.clone() }.run(command(), &cancelled, &report)
@@ -244,6 +253,10 @@ impl SaneJob {
     }
 
     fn run(self, mut cmd: std::process::Command, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
+        // Every attempt, the glass after an empty feeder included, starts only if the scan is not cancelled by then.
+        if cancelled() {
+            return Err(ScanError::cancelled());
+        }
         let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir().map_err(|e| e.to_string())?;
         let limit = if self.feeder { PAGE_LIMIT } else { 1 };
         let child = cmd
@@ -258,7 +271,6 @@ impl SaneJob {
             .map_err(launch_error)?;
         // From here on, any early end of `run`, a callback's panic included, stops and reaps the driver.
         let mut driver = Driver::new(child);
-        let group = driver.group;
         report(ScanEvent::Scanning);
         let mut pipe = driver.child.stderr.take().ok_or("Could not read scan progress.")?;
         let mut warning = None;
@@ -281,7 +293,7 @@ impl SaneJob {
                 count_published(folder.path(), &mut counted, limit, &report);
                 let now = Instant::now();
                 if exited.is_none()
-                    && let Some(status) = driver.child.try_wait()?
+                    && let Some(status) = driver.exited()?
                 {
                     exited = Some((status, now));
                     continue; // Drain again after observing exit, including a final short write.
@@ -298,7 +310,7 @@ impl SaneJob {
                     }
                 } else if let Some(sent) = stopping {
                     if now.duration_since(sent) >= STOP_GRACE {
-                        let _ = kill_process_group(group, Signal::KILL);
+                        driver.signal(Signal::KILL);
                     }
                 } else {
                     if cancelled() {
@@ -312,7 +324,7 @@ impl SaneJob {
                         }
                     }
                     if warning.is_some() {
-                        let _ = kill_process_group(group, Signal::INT);
+                        driver.signal(Signal::INT);
                         stopping = Some(now);
                     }
                 }
@@ -342,7 +354,7 @@ impl SaneJob {
                     } else if log.misfed.is_some() {
                         Some(ErrorKind::Other)
                     } else {
-                        status.code().and_then(stopped_by)
+                        status.code().and_then(stopped_by).or_else(|| (log.busy && !status.success()).then_some(ErrorKind::Busy))
                     };
                 }
                 if warning.is_none() && !empty {
@@ -351,8 +363,8 @@ impl SaneJob {
                 (status.success(), empty)
             }
             Err(error) => {
-                let _ = kill_process_group(group, Signal::KILL);
-                let _ = driver.child.wait();
+                driver.signal(Signal::KILL);
+                driver.reap();
                 if kind.is_none() && error.kind() == io::ErrorKind::Interrupted {
                     kind = Some(ErrorKind::Cancelled);
                 }
@@ -504,6 +516,51 @@ mod tests {
     }
 
     #[test]
+    fn a_scanner_another_program_took_is_busy_and_other_failures_are_not() {
+        for (message, kind) in [
+            ("scanimage: open of device test:0 failed: Device busy", ErrorKind::Busy),
+            ("scanimage: open of device test:0 failed: Invalid argument", ErrorKind::Other),
+        ] {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.env("MESSAGE", message).args(["-c", r#"echo "$MESSAGE" >&2; exit 1"#]);
+            let job = SaneJob {
+                args: vec![],
+                glass: None,
+                feeder: false,
+                source: Source::Glass,
+                deskew: Deskew::NotAsked,
+                dpi: 300,
+                device: format!("sane-test-{}-{kind:?}", line!()),
+            };
+            let Err(error) = job.acquire_with(once(cmd), || false, |_| {}) else { panic!("{message}: a scan was returned") };
+            assert_eq!(error.kind(), kind, "{message}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_attempt_cancelled_before_it_starts_launches_no_scan() {
+        // As the glass after an empty feeder would be, if the scan was cancelled between the two.
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "exit 0"]);
+        let job = SaneJob {
+            args: vec!["--source=Flatbed".into()],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            device: format!("sane-test-{}", line!()),
+        };
+        // `run` reports `Scanning` as soon as it has started the driver.
+        let started = std::sync::atomic::AtomicBool::new(false);
+        let Err(cancelled) = job.run(cmd, || true, |_| started.store(true, std::sync::atomic::Ordering::Release)) else {
+            panic!("a cancelled attempt returned a scan")
+        };
+        assert_eq!(cancelled.kind(), ErrorKind::Cancelled, "{cancelled}");
+        assert!(!started.load(std::sync::atomic::Ordering::Acquire), "the driver was started after the cancel");
+    }
+
+    #[test]
     fn an_automatic_scan_takes_the_glass_only_when_the_feeder_has_no_documents() {
         // The feeder's exit status (0: it delivers), the pages and runs that follow, the source asked for and the
         // source the scan reports.
@@ -523,7 +580,7 @@ mod tests {
             );
             let job = SaneJob {
                 args: vec!["--source=ADF".into()],
-                glass: Some(vec!["--source=Flatbed".into()]),
+                glass: Some((vec!["--source=Flatbed".into()], Deskew::StillOn)),
                 feeder: true,
                 source: asked,
                 deskew: Deskew::Unavailable,
@@ -538,7 +595,12 @@ mod tests {
             let result = job.acquire_with(command, || false, |_| {});
             assert_eq!(result.as_ref().map_or(0, |scan| scan.files.len()), pages, "feeder exit {feeder_status}");
             match result {
-                Ok(scan) => assert_eq!(scan.source, scanned, "feeder exit {feeder_status}"),
+                Ok(scan) => {
+                    assert_eq!(scan.source, scanned, "feeder exit {feeder_status}");
+                    // Each source reports what its own driver said of deskew: here the glass's kept it on.
+                    let deskew = if scanned == Source::Glass { Deskew::StillOn } else { Deskew::Unavailable };
+                    assert_eq!(scan.deskew, deskew, "feeder exit {feeder_status}");
+                }
                 Err(e) => assert!(pages == 0 && e.kind() == ErrorKind::PaperJam, "a jam is the scan's error: {e}"),
             }
             assert_eq!(std::fs::read_to_string(&log).unwrap(), runs);
@@ -561,7 +623,7 @@ mod tests {
             echo 'Scanned page 1. (scanner status = 0)' >&2"#;
         let job = SaneJob {
             args: vec!["--source=ADF".into()],
-            glass: Some(vec!["--source=Flatbed".into()]),
+            glass: Some((vec!["--source=Flatbed".into()], Deskew::StillOn)),
             feeder: true,
             source: Source::Auto,
             deskew: Deskew::Unavailable,
@@ -588,7 +650,7 @@ mod tests {
             r#"
             printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
             echo 'Scanned page 1. (scanner status = 0)' >&2
-            (while kill -0 "$$" 2>/dev/null; do sleep 0.01; done
+            (until [ ! -e /proc/$$ ] || grep -q ") Z " /proc/$$/stat 2>/dev/null; do sleep 0.01; done
              echo 'Scanning page 2' >&2; exec sleep 8) &
         "#,
         ]);
@@ -622,12 +684,12 @@ mod tests {
         let marks = tempfile::tempdir().unwrap();
         let helper_pid = marks.path().join("helper.pid");
         let mut cmd = std::process::Command::new("/bin/sh");
-        // The driver starts a helper that keeps its stderr, then exits. Once the driver is gone, the helper records its
+        // The driver starts a helper that keeps its stderr, then exits. Once the driver has exited, the helper records its
         // own process id and reports a second page; the host's callback fails on that report.
         cmd.env("HELPER_PID", &helper_pid).args([
             "-c",
             r#"
-            (while kill -0 "$$" 2>/dev/null; do sleep 0.01; done
+            (until [ ! -e /proc/$$ ] || grep -q ") Z " /proc/$$/stat 2>/dev/null; do sleep 0.01; done
              exec /bin/sh -c 'echo $$ > "$HELPER_PID.part" && mv "$HELPER_PID.part" "$HELPER_PID"; echo "Scanning page 2" >&2; exec sleep 30') &
         "#,
         ]);
@@ -684,6 +746,15 @@ mod tests {
         assert_eq!(result.files.len(), 2, "the completed pages are kept, and none past them is read");
         assert_eq!(kind, Some(ErrorKind::Cancelled));
         assert!(result.warning.as_deref().is_some_and(|w| w.contains("cancelled")), "a cancelled scan was returned as clean");
+        // A cancel check that answers yes once, as one that consumes a notification does, is not lost.
+        let asked = std::cell::Cell::new(0);
+        let once = || {
+            asked.set(asked.get() + 1);
+            asked.get() == 1
+        };
+        let (mut result, mut kind) = (scan(), None);
+        collect(spool.path(), PAGE_LIMIT, 2, &once, &mut result, &mut kind);
+        assert_eq!((result.files.len(), kind), (2, Some(ErrorKind::Cancelled)), "{:?}", result.warning);
         // Without a cancel, every page in place is read and the scan stays clean.
         let (mut result, mut kind) = (scan(), None);
         collect(spool.path(), PAGE_LIMIT, 2, &|| false, &mut result, &mut kind);

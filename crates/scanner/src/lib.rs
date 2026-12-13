@@ -16,7 +16,7 @@ pub mod twain;
 pub mod windows_scan;
 
 pub use capabilities::{Capabilities, Colour, Deskew, Paper, Settings, Source};
-pub use client::{Acquisition, InspectPdf, ScanEvent, Scanner, ScannerOptions};
+pub use client::{Acquisition, ImageCount, InspectPdf, ScanEvent, Scanner, ScannerOptions};
 pub use error::{ErrorKind, ScanError};
 
 #[cfg(test)]

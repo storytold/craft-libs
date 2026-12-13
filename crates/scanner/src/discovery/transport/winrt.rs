@@ -4,6 +4,7 @@
 
 use std::net::Ipv4Addr;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows::Foundation::TypedEventHandler;
@@ -19,6 +20,8 @@ use super::onlink::{self, Subnet};
 const LOOPBACK: u32 = 24;
 /// The largest reply read, as RFC 6762 section 17 allows for a multicast DNS message.
 const LARGEST: usize = 9000;
+/// The most datagrams waiting for discovery to read them.
+const QUEUED: usize = 256;
 
 /// One datagram as a socket received it.
 #[derive(Debug)]
@@ -44,7 +47,9 @@ impl Drop for Link {
 }
 
 pub(in super::super) fn exchange(questions: &[Vec<u8>], cancelled: &impl Fn() -> bool, receive: impl FnMut(u32, &[u8])) -> Result<(), String> {
-    let (sender, replies) = mpsc::channel();
+    // Bounded, so a flood of datagrams cannot grow memory while the browse runs to its deadline: past the bound, the
+    // sockets drop what arrives until discovery catches up.
+    let (sender, replies) = mpsc::sync_channel(QUEUED);
     let (links, subnets) = open(&sender).map_err(|e| format!("Windows could not browse network devices: {}", e.message()))?;
     drop(sender);
     if links.is_empty() {
@@ -75,11 +80,11 @@ fn post(link: &Link, question: &[u8]) -> windows::core::Result<()> {
     Ok(())
 }
 
-/// One socket per active adapter with an IPv4 address, numbered from 1, and the subnets of each.
-fn open(sender: &mpsc::Sender<Datagram>) -> windows::core::Result<(Vec<Link>, Vec<Subnet>)> {
+/// One socket per active adapter with an IPv4 address, numbered by [`number_round`], and the subnets of each.
+fn open(sender: &mpsc::SyncSender<Datagram>) -> windows::core::Result<(Vec<Link>, Vec<Subnet>)> {
     let group = HostName::CreateHostName(&HSTRING::from(onlink::GROUP.to_string()))?;
     let mut adapters: Vec<(GUID, windows::Networking::Connectivity::NetworkAdapter)> = Vec::new();
-    let mut subnets = Vec::new();
+    let mut addresses = Vec::new();
     for name in NetworkInformation::GetHostNames()? {
         if name.Type()? != HostNameType::Ipv4 {
             continue;
@@ -94,30 +99,58 @@ fn open(sender: &mpsc::Sender<Datagram>) -> windows::core::Result<(Vec<Link>, Ve
             continue;
         };
         let id = adapter.NetworkAdapterId()?;
-        let position = match adapters.iter().position(|(known, _)| *known == id) {
-            Some(position) => position,
-            None => {
-                adapters.push((id, adapter));
-                adapters.len() - 1
-            }
-        };
-        subnets.push(Subnet { link: position as u32 + 1, address, prefix });
+        if !adapters.iter().any(|(known, _)| *known == id) {
+            adapters.push((id, adapter));
+        }
+        addresses.push((id, address, prefix));
     }
+    let ids = adapters.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    let numbers = number_round(&mut KNOWN.lock().unwrap_or_else(PoisonError::into_inner), &ids);
+    let number = |id: GUID| ids.iter().position(|known| *known == id).and_then(|place| numbers[place]);
+    let subnets = addresses.into_iter().filter_map(|(id, address, prefix)| Some(Subnet { link: number(id)?, address, prefix })).collect();
     let mut links = Vec::new();
-    for (position, (_, adapter)) in adapters.iter().enumerate() {
-        // An adapter whose socket cannot be opened, such as one that went down, is left out.
-        if let Ok(link) = bind(adapter, position as u32 + 1, &group, sender) {
+    for (id, adapter) in &adapters {
+        // An adapter left unnumbered, or whose socket cannot be opened, such as one that went down, is left out.
+        if let Some(number) = number(*id)
+            && let Ok(link) = bind(adapter, number, &group, sender)
+        {
             links.push(link);
         }
     }
     Ok((links, subnets))
 }
 
+/// The adapters seen in this process, each numbered by its place here from 1. A number stays with its adapter for
+/// the process's life and is never given to another, so the records a browse keeps for one link are never matched
+/// against replies on another adapter that a later round, without the first, would have numbered the same.
+static KNOWN: Mutex<Vec<GUID>> = Mutex::new(Vec::new());
+/// The most adapters numbered; one more is left out of discovery rather than given a number already used.
+const MOST_ADAPTERS: usize = 1024;
+
+/// The link number of each adapter in `round`, given the first time an adapter is seen; `None` for one past
+/// [`MOST_ADAPTERS`].
+fn number_round(known: &mut Vec<GUID>, round: &[GUID]) -> Vec<Option<u32>> {
+    round
+        .iter()
+        .map(|id| {
+            let place = match known.iter().position(|seen| seen == id) {
+                Some(place) => place,
+                None if known.len() < MOST_ADAPTERS => {
+                    known.push(*id);
+                    known.len() - 1
+                }
+                None => return None,
+            };
+            Some(place as u32 + 1)
+        })
+        .collect()
+}
+
 fn bind(
     adapter: &windows::Networking::Connectivity::NetworkAdapter,
     link: u32,
     group: &HostName,
-    sender: &mpsc::Sender<Datagram>,
+    sender: &mpsc::SyncSender<Datagram>,
 ) -> windows::core::Result<Link> {
     let listen = |shared: bool| -> windows::core::Result<DatagramSocket> {
         let socket = DatagramSocket::new()?;
@@ -134,7 +167,7 @@ fn bind(
             reader.ReadBytes(&mut bytes)?;
             let address = |name: windows::core::Result<HostName>| name.and_then(|n| n.CanonicalName()).ok().and_then(|n| n.to_string().parse().ok());
             let port = args.RemotePort().ok().and_then(|p| p.to_string().parse().ok()).unwrap_or(0);
-            let _ = sender.send(Datagram { link, destination: address(args.LocalAddress()), source: address(args.RemoteAddress()), port, bytes });
+            let _ = sender.try_send(Datagram { link, destination: address(args.LocalAddress()), source: address(args.RemoteAddress()), port, bytes });
             Ok(())
         }))?;
         let service = if shared { "5353" } else { "" };
@@ -154,8 +187,8 @@ fn bind(
 }
 
 /// Sends the questions now and again a second later, and hands on the replies discovery may read: mDNS responses
-/// from port 5353 that come from the link they arrived on, at most 256 of them, for 1.7 seconds. `receive` also
-/// gets an empty datagram every 120 ms, so discovery can act on time passing while the network is quiet.
+/// from port 5353 that come from the link they arrived on, for 1.7 seconds however many arrive. `receive` also gets
+/// an empty datagram every 120 ms, so discovery can act on time passing while the network is quiet.
 fn collect(
     replies: &Receiver<Datagram>,
     mut send: impl FnMut() -> bool,
@@ -166,8 +199,7 @@ fn collect(
     let start = Instant::now();
     let mut sent = false;
     let (mut next_send, mut next_beat) = (Duration::ZERO, Duration::ZERO);
-    let mut received = 0;
-    while !cancelled() && start.elapsed() < Duration::from_millis(1700) && received < 256 {
+    while !cancelled() && start.elapsed() < Duration::from_millis(1700) {
         if start.elapsed() >= next_send && next_send < Duration::from_millis(1500) {
             sent |= send();
             next_send += Duration::from_secs(1);
@@ -182,7 +214,6 @@ fn collect(
                     && onlink::accepted(source, destination, reply.link, subnets)
                 {
                     receive(reply.link, &reply.bytes);
-                    received += 1;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -211,6 +242,19 @@ mod tests {
     }
 
     #[test]
+    fn an_adapter_keeps_its_link_number_when_another_leaves_and_none_is_reused() {
+        let [a, b, c] = [1, 2, 3].map(GUID::from_u128);
+        let mut known = Vec::new();
+        assert_eq!(number_round(&mut known, &[a, b]), [Some(1), Some(2)]);
+        // A is gone in the next round: B keeps its number, and A's is given to no one.
+        assert_eq!(number_round(&mut known, &[b]), [Some(2)]);
+        assert_eq!(number_round(&mut known, &[c, b]), [Some(3), Some(2)]);
+        // Past the bound a new adapter gets no number, rather than one already used.
+        let mut full = (0..MOST_ADAPTERS as u128).map(|n| GUID::from_u128(n + 10)).collect::<Vec<_>>();
+        assert_eq!(number_round(&mut full, &[a, GUID::from_u128(10)]), [None, Some(1)]);
+    }
+
+    #[test]
     fn only_responses_from_the_receiving_link_reach_discovery() {
         let (sender, replies) = mpsc::channel();
         let home = Subnet { link: 1, address: Ipv4Addr::new(192, 168, 1, 20), prefix: 24 };
@@ -230,6 +274,20 @@ mod tests {
         // The group reply and the on-link unicast reply; not the routed one, one from another link's subnet, one
         // from another port, or a question.
         assert_eq!(received, [1, 2]);
+    }
+
+    #[test]
+    fn many_unrelated_replies_do_not_end_the_browse_before_a_scanner_answers() {
+        let (sender, replies) = mpsc::channel();
+        let home = Subnet { link: 1, address: Ipv4Addr::new(192, 168, 1, 20), prefix: 24 };
+        for _ in 0..300 {
+            sender.send(reply(1, [224, 0, 0, 251], [192, 168, 1, 77], 0)).unwrap();
+        }
+        sender.send(reply(1, [224, 0, 0, 251], [192, 168, 1, 78], 9)).unwrap();
+        drop(sender);
+        let mut received = Vec::<u8>::new();
+        collect(&replies, || true, &[home], &|| false, |_, packet| received.extend(packet.first())).unwrap();
+        assert_eq!(received.last(), Some(&9), "the scanner's reply after 300 others still reaches discovery");
     }
 
     #[test]

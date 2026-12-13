@@ -9,6 +9,8 @@
 
 mod ffi;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -199,9 +201,19 @@ fn accepts(container: &Container, dpi: u32) -> bool {
         Container::One(bits) => same(*bits),
         Container::List(items) => items.iter().any(|&bits| same(bits)),
         Container::Range { min, max, step } => {
-            let (min, max, step, dpi) = (from_fix32(*min), from_fix32(*max), from_fix32(*step), f64::from(dpi));
-            let steps = if step > 0.0 { (dpi - min) / step } else { 0.0 };
-            dpi >= min.round() && dpi <= max.round() && (steps - steps.round()).abs() * step.max(1.0) <= 0.5
+            // In FIX32 units (1/65536 dpi), exactly: the grid point nearest `dpi`, inside the range, must be within
+            // half a dpi of it, the half included, as `configure` reads a resolution back.
+            const HALF: i64 = 1 << 15;
+            let units = |bits: u32| (from_fix32(bits) * 65536.0).round() as i64;
+            let (min, max, step, dpi) = (units(*min), units(*max), units(*step), i64::from(dpi) << 16);
+            if max < min {
+                return false;
+            }
+            if step <= 0 {
+                return dpi >= min - HALF && dpi <= max + HALF;
+            }
+            let nearest = (dpi - min + step / 2).div_euclid(step).clamp(0, (max - min) / step);
+            (dpi - (min + nearest * step)).abs() <= HALF
         }
     }
 }
@@ -262,14 +274,17 @@ pub(crate) fn dib_len(head: &[u8], limit: usize) -> Result<usize, ScanError> {
     }
     let masks = if compression == 3 && header == 40 { 12 } else { 0 };
     let mut total = header + masks + palette * 4 + pixels;
-    // A V5 header (BITMAPV5HEADER) may embed a colour profile, which a packed DIB carries after its pixels: its
-    // type is PROFILE_EMBEDDED ('MBED'), and its offset (from the header's start) and size follow at bytes 112 and
-    // 116. The copy then reaches the profile's end, so the file keeps what its header refers to.
+    // A V5 header (BITMAPV5HEADER) may embed a colour profile or link to one by file name, and a packed DIB carries
+    // either after its pixels: its type is PROFILE_EMBEDDED ('MBED') or PROFILE_LINKED ('LINK'), and its offset
+    // (from the header's start) and size follow at bytes 112 and 116. The copy then reaches the data's end, so the
+    // file keeps what its header refers to.
     const PROFILE_EMBEDDED: u32 = 0x4D42_4544;
-    if header >= 124 && u32_at(head, 56).ok_or(UNREADABLE)? == PROFILE_EMBEDDED {
+    const PROFILE_LINKED: u32 = 0x4C49_4E4B;
+    if header >= 124 && matches!(u32_at(head, 56).ok_or(UNREADABLE)?, PROFILE_EMBEDDED | PROFILE_LINKED) {
         let offset = u64::from(u32_at(head, 112).ok_or(UNREADABLE)?);
         let size = u64::from(u32_at(head, 116).ok_or(UNREADABLE)?);
-        if offset < header || size == 0 {
+        // A packed DIB places the profile after its pixels; one starting among them or the header is malformed.
+        if offset < total || size == 0 {
             return Err(UNREADABLE.into());
         }
         total = total.max(offset + size);
@@ -423,7 +438,8 @@ fn select(d: &mut impl Negotiate, mode: Source, has_feeder: bool) -> bool {
     if mode == Source::Glass {
         return !has_feeder || d.set(CAP_FEEDERENABLED, TWTY_BOOL, 0) == Ok(true);
     }
-    if !has_feeder || d.set(CAP_FEEDERENABLED, TWTY_BOOL, 1) != Ok(true) {
+    // A feeder that will not move its stack along cannot run a feeder scan here, so it is not offered either.
+    if !has_feeder || d.set(CAP_FEEDERENABLED, TWTY_BOOL, 1) != Ok(true) || !autofeeds(d) {
         return false;
     }
     if mode == Source::Feeder {
@@ -432,16 +448,29 @@ fn select(d: &mut impl Negotiate, mode: Source, has_feeder: bool) -> bool {
     d.get(CAP_DUPLEX, true).ok().and_then(|c| c.current()).is_some_and(|kind| kind != 0) && d.set(CAP_DUPLEXENABLED, TWTY_BOOL, 1) == Ok(true)
 }
 
+/// Turn automatic feeding on, and whether the feeder can move its stack along between pages. A Source without that
+/// setting feeds on its own, so it is asked, not required; one that reads it off after the request would stop after
+/// the first page, as this route does not feed pages one by one (CAP_FEEDPAGE).
+fn autofeeds(d: &mut impl Negotiate) -> bool {
+    d.set(CAP_AUTOFEED, TWTY_BOOL, 1) == Ok(true) || d.get(CAP_AUTOFEED, true).ok().and_then(|c| c.current()) != Some(0)
+}
+
 /// Turn two-sided scanning off, and whether it is off: taken, read back off, or a Source that scans one side only
-/// (no two-sided setting to read and no duplex unit, TWAIN 2.4 CAP_DUPLEX). A duplex Source that keeps it on would
-/// return both sides of every sheet under a one-sided scan's name.
+/// (it does not support the two-sided setting and has no duplex unit, TWAIN 2.4 CAP_DUPLEX). A duplex Source that
+/// keeps it on would return both sides of every sheet under a one-sided scan's name, so a read that fails, rather
+/// than one the Source does not support, proves nothing.
 fn one_sided(d: &mut impl Negotiate) -> bool {
     if d.set(CAP_DUPLEXENABLED, TWTY_BOOL, 0) == Ok(true) {
         return true;
     }
-    match d.get(CAP_DUPLEXENABLED, true).ok().and_then(|c| c.current()) {
-        Some(enabled) => enabled == 0,
-        None => d.get(CAP_DUPLEX, true).ok().and_then(|c| c.current()).is_none_or(|kind| kind == 0),
+    let unsupported = |e: &ScanError| e.kind() == ErrorKind::Unsupported;
+    match d.get(CAP_DUPLEXENABLED, true) {
+        Ok(enabled) => enabled.current() == Some(0),
+        Err(e) if unsupported(&e) => match d.get(CAP_DUPLEX, true) {
+            Ok(kind) => kind.current() == Some(0),
+            Err(e) => unsupported(&e),
+        },
+        Err(_) => false,
     }
 }
 
@@ -485,26 +514,23 @@ fn deskew_on(d: &mut impl Negotiate) -> bool {
     d.get(ICAP_AUTOMATICDESKEW, true).ok().and_then(|c| c.current()).is_some_and(|value| value != 0)
 }
 
-/// Ask a feeder's driver to straighten its pages, and whether it will. Only the value read back counts: a driver
-/// may answer TWRC_CHECKSTATUS, which leaves the application to read what it did (TWAIN 2.4 chapter 7). Some
-/// drivers take deskew only once the application accepts an undefined image size (ICAP_AUTOMATICDESKEW, chapter
-/// 10); that is safe here because a page's size is read from its own header, not from TW_IMAGEINFO.
-fn straighten(d: &mut impl Negotiate) -> Deskew {
+/// Ask a feeder's driver to straighten its pages. Only the value read back counts: a driver may answer
+/// TWRC_CHECKSTATUS, which leaves the application to read what it did (TWAIN 2.4 chapter 7). Some drivers take
+/// deskew only once the application accepts an undefined image size (ICAP_AUTOMATICDESKEW, chapter 10); that is safe
+/// here because a page's size is read from its own header, not from TW_IMAGEINFO. Whether the driver will
+/// straighten is read once every setting is made.
+fn straighten(d: &mut impl Negotiate) {
     fn ask(d: &mut impl Negotiate) -> bool {
         let _ = d.set(ICAP_AUTOMATICDESKEW, TWTY_BOOL, 1);
         deskew_on(d)
     }
     if ask(d) {
-        return Deskew::Accepted;
+        return;
     }
-    if d.set(ICAP_UNDEFINEDIMAGESIZE, TWTY_BOOL, 1) == Ok(true) {
-        if ask(d) {
-            return Deskew::Accepted;
-        }
+    if d.set(ICAP_UNDEFINEDIMAGESIZE, TWTY_BOOL, 1) == Ok(true) && !ask(d) {
         // It did not help, so the driver keeps its usual image sizes.
         let _ = d.set(ICAP_UNDEFINEDIMAGESIZE, TWTY_BOOL, 0);
     }
-    Deskew::Unavailable
 }
 
 /// Ask the driver for exactly these settings, refusing what it would change.
@@ -540,19 +566,16 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
         }
     }
     // Automatic features go on before the scan area is set (ICAP_AUTOMATICCROPUSESFRAME, TWAIN 2.4 chapter 10).
-    let mut deskew = match feeder && s.straighten {
-        true => straighten(d),
-        false => {
-            // Only a feeder's pages are straightened, and only when asked; a driver may remember the setting from an
-            // earlier session.
-            let _ = d.set(ICAP_AUTOMATICDESKEW, TWTY_BOOL, 0);
-            Deskew::NotAsked
-        }
-    };
-    // -1 asks for every page in the feeder; automatic feeding is what moves the stack along between pages. A Source
-    // without that setting feeds on its own, so it is asked, not required; one that reads it off after the request
-    // would stop after the first page, as this route does not feed pages one by one (CAP_FEEDPAGE).
-    if feeder && d.set(CAP_AUTOFEED, TWTY_BOOL, 1) != Ok(true) && d.get(CAP_AUTOFEED, true).ok().and_then(|c| c.current()) == Some(0) {
+    if feeder && s.straighten {
+        straighten(d);
+    } else {
+        // Only a feeder's pages are straightened, and only when asked; a driver may remember the setting from an
+        // earlier session.
+        let _ = d.set(ICAP_AUTOMATICDESKEW, TWTY_BOOL, 0);
+    }
+    // -1 asks for every page in the feeder; automatic feeding is what moves the stack along between pages. It is
+    // asked again here, as the setting may have changed since the driver was probed.
+    if feeder && !autofeeds(d) {
         return Err(ScanError::new(
             ErrorKind::Unsupported,
             "The TWAIN driver kept automatic feeding off, so it cannot move the feeder's stack along between pages.",
@@ -579,13 +602,9 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     if taken.0 + 1.0 / 300.0 < width || taken.1 + 1.0 / 300.0 < height {
         return Err(ScanError::new(ErrorKind::Unsupported, "The selected paper size is larger than the TWAIN driver's scan area."));
     }
-    // A driver may turn deskew off again for the size or other settings chosen after it, or keep it on when asked to
-    // turn it off: only the value read back counts.
-    match deskew {
-        Deskew::Accepted if !deskew_on(d) => deskew = Deskew::Unavailable,
-        Deskew::NotAsked if deskew_on(d) => deskew = Deskew::StillOn,
-        _ => {}
-    }
+    // A driver may turn deskew off again for the size or other settings chosen after it, on only once the frame is
+    // set, or keep it on when asked to turn it off: only the value read back now counts, with what was asked.
+    let deskew = deskew_result(feeder && s.straighten, deskew_on(d));
     if feeder && d.get(CAP_FEEDERLOADED, true).ok().and_then(|c| c.current()) == Some(0) {
         return Err(ScanError::new(ErrorKind::FeederEmpty, "The feeder is empty. Load the pages and scan again."));
     }
@@ -597,6 +616,9 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
 pub struct TwainScan {
     pub files: Vec<(String, Vec<u8>)>,
     pub warning: Option<String>,
+    /// The pages' resolution as the driver reported it, or the one requested when the driver's window was hidden and
+    /// it reported none (its settings were read back before the scan). 0 when the driver showed its own window and
+    /// did not say.
     pub dpi: f64,
     /// Whether the driver agreed to straighten a feeder scan's pages.
     pub deskew: Deskew,
@@ -605,6 +627,8 @@ pub struct TwainScan {
     pub source: Source,
     /// The first failure, whose kind a scan with no page reports.
     failure: Option<ErrorKind>,
+    /// The driver showed its own window, where the person may have changed the settings.
+    own_window: bool,
 }
 
 impl TwainScan {
@@ -691,8 +715,14 @@ fn run<D: Driver>(
     report: &dyn Fn(ScanEvent),
     ready: &mut dyn FnMut(&mut D) -> Result<(), ScanError>,
 ) -> Result<TwainScan, ScanError> {
+    // A Source enabled without its window may start acquiring at once (TWAIN 2.4 chapter 3), so a scan cancelled
+    // already, as in the app's `Scanning` callback, does not enable it.
+    if cancelled() {
+        return Err(ScanError::cancelled());
+    }
     let shown = d.enable()?;
-    let mut scan = TwainScan { files: Vec::new(), warning: None, dpi: 0.0, deskew: Deskew::NotAsked, source: Source::Glass, failure: None };
+    let mut scan =
+        TwainScan { files: Vec::new(), warning: None, dpi: 0.0, deskew: Deskew::NotAsked, source: Source::Glass, failure: None, own_window: shown };
     if shown {
         scan.warn("The TWAIN driver showed its own window, so its settings may differ from the ones chosen here.");
     }
@@ -711,9 +741,11 @@ fn run<D: Driver>(
         Notice::TimedOut => scan.warn("The scanner did not send a page in time."),
     }
     if let Err(e) = d.disable() {
-        // The Source did not go back to state 4. The pages received are kept, but its failure replaces an empty
-        // feeder as the reason, so no other scan (such as the glass after an empty feeder) starts on it.
-        scan.failure = Some(if e.kind() == ErrorKind::FeederEmpty { ErrorKind::Other } else { e.kind() });
+        // The Source did not go back to state 4. The pages received are kept and an earlier failure, such as a jam,
+        // stays the reason; but an empty feeder does not, so no other scan (the glass after an empty feeder) starts on
+        // it. With no earlier failure, this one is the reason.
+        let cleanup = if e.kind() == ErrorKind::FeederEmpty { ErrorKind::Other } else { e.kind() };
+        scan.failure = Some(scan.failure.filter(|earlier| *earlier != ErrorKind::FeederEmpty).unwrap_or(cleanup));
         scan.warn(&format!("The TWAIN driver did not end the scan: {}", e.message()));
     }
     if scan.files.is_empty() {
@@ -772,13 +804,17 @@ fn effective_settings(d: &mut impl Negotiate, asked: Settings) -> Result<(Source
         None => return Err(unknown()),
     };
     // Only a feeder's pages are straightened when asked; a driver without the setting does not straighten.
-    let deskew = match (source != Source::Glass && asked.straighten, deskew_on(d)) {
+    Ok((source, deskew_result(source != Source::Glass && asked.straighten, deskew_on(d))))
+}
+
+/// What a scan says of straightening: whether it was asked for, and whether the driver's setting reads on.
+fn deskew_result(asked: bool, on: bool) -> Deskew {
+    match (asked, on) {
         (true, true) => Deskew::Accepted,
         (true, false) => Deskew::Unavailable,
         (false, true) => Deskew::StillOn,
         (false, false) => Deskew::NotAsked,
-    };
-    Ok((source, deskew))
+    }
 }
 
 /// A scanner reached through its TWAIN driver. Every call opens a fresh session on the calling thread and closes it
@@ -864,6 +900,60 @@ impl<S: Close> Held<S> {
     }
 }
 
+/// Run `work` on a thread of its own while the calling thread runs `report` for each event and passes `cancelled`
+/// on. A TWAIN scan pumps its thread's window messages, and a thread message the Source does not take cannot be
+/// handed back to the host's own loop, so the scan's thread is one that holds no messages of the host's.
+///
+/// Each event is handed over and waited for, so a cancel made in `report`, such as in the `Scanning` callback, is
+/// seen by `work` before its next step. If `report` or `cancelled` panics, the scan is told to stop, and the panic
+/// goes on once it has.
+fn on_own_thread<T: Send>(
+    cancelled: &dyn Fn() -> bool,
+    report: &dyn Fn(ScanEvent),
+    work: impl FnOnce(&dyn Fn() -> bool, &dyn Fn(ScanEvent)) -> T + Send,
+) -> T {
+    /// Tells the scan to stop when the caller's side ends, its callbacks' panics included.
+    struct StopOnDrop<'a>(&'a AtomicBool);
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let stop = AtomicBool::new(false);
+    let (events, received) = mpsc::channel::<ScanEvent>();
+    let (ack, acked) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let stopped = &stop;
+        let worker = scope.spawn(move || {
+            let cancelled = || stopped.load(Ordering::Acquire);
+            let report = |event| {
+                if events.send(event).is_ok() {
+                    let _ = acked.recv();
+                }
+            };
+            work(&cancelled, &report)
+        });
+        let _stop = StopOnDrop(stopped);
+        loop {
+            if cancelled() {
+                stopped.store(true, Ordering::Release);
+            }
+            match received.recv_timeout(Duration::from_millis(20)) {
+                Ok(event) => {
+                    report(event);
+                    if cancelled() {
+                        stopped.store(true, Ordering::Release);
+                    }
+                    let _ = ack.send(());
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 /// A prepared TWAIN scan.
 pub struct TwainJob {
     scanner: TwainScanner,
@@ -871,7 +961,8 @@ pub struct TwainJob {
 }
 
 impl TwainJob {
-    /// Scan on the calling thread, which pumps the driver's window messages until the scan ends.
+    /// Scan on a thread of its own, which pumps the driver's window messages until the scan ends; the calling thread
+    /// runs `report` and checks `cancelled` meanwhile, and its own messages stay in its queue.
     ///
     /// The scan gives up if the driver reports no page ready within two minutes, and `cancelled` is checked
     /// between pages. Neither can interrupt a page transfer in progress: TWAIN's native transfer is a synchronous
@@ -885,19 +976,34 @@ impl TwainJob {
         if cancelled() {
             return Err(ScanError::cancelled());
         }
-        let session = Session::open()?;
-        let mut held = Held { session, lease: guard::lease(&self.scanner.key)? };
-        let result = self.scan(&mut held.session, &cancelled, &report);
-        held.finish(result)
+        on_own_thread(&cancelled, &report, |cancelled, report| {
+            let session = Session::open()?;
+            let mut held = Held { session, lease: guard::lease(&self.scanner.key)? };
+            let result = self.scan(&mut held.session, cancelled, report);
+            held.finish(result)
+        })
     }
 
     fn scan(&self, session: &mut Session, cancelled: &dyn Fn() -> bool, report: &dyn Fn(ScanEvent)) -> Result<TwainScan, ScanError> {
         session.open_source(&self.scanner.name)?;
         let mut scan = scan_with(session, self.settings, cancelled, report)?;
+        scan.dpi = page_dpi(scan.dpi, scan.own_window, self.settings.dpi);
         if scan.dpi <= 0.0 {
-            scan.dpi = f64::from(self.settings.dpi);
+            scan.warn("The TWAIN driver did not say the pages' resolution.");
         }
         Ok(scan)
+    }
+}
+
+/// The resolution a scan reports: the driver's, when it said; else the one requested, which `configure` read back on
+/// both axes before the scan, unless the person may have changed it in the driver's own window; then it is unknown (0).
+fn page_dpi(reported: f64, own_window: bool, asked: u32) -> f64 {
+    if reported > 0.0 {
+        reported
+    } else if own_window {
+        0.0
+    } else {
+        f64::from(asked)
     }
 }
 

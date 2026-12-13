@@ -177,7 +177,8 @@ impl SaneScanner {
         if let Some(feeder) = settings.source.feeder_part() {
             // The driver checks both sources now; the scan runs the glass's only if the feeder has no documents.
             let mut job = self.prepare_with(settings.with_source(feeder), &cancelled, Instant::now, process::query)?;
-            job.glass = Some(self.prepare_with(settings.with_source(Source::Glass), &cancelled, Instant::now, process::query)?.args);
+            let glass = self.prepare_with(settings.with_source(Source::Glass), &cancelled, Instant::now, process::query)?;
+            job.glass = Some((glass.args, glass.deskew));
             job.source = settings.source;
             return Ok(job);
         }

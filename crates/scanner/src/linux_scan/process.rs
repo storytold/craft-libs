@@ -1,8 +1,8 @@
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use std::io::{self, Read};
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::{ErrorKind, ScanError};
@@ -36,35 +36,70 @@ pub(super) fn chunk(pipe: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<u
 /// caller's callback panics, its process group is killed and it is reaped here, so it never runs unsupervised and
 /// the device lease never outlives it. The leader's exit is not the group's: until its output pipes are read to
 /// their end, a helper it started may still hold them and run, so the group is killed then too. A driver whose
-/// pipes ended and that was reaped is left alone.
+/// pipes ended is left alone.
+///
+/// The leader's exit is seen without reaping it, and it is reaped only after the last signal to its group. Until
+/// then its process id, which is the group's, cannot be given to another process, so a signal never reaches a group
+/// that reused the number.
 pub(super) struct Driver {
     pub(super) child: Child,
-    pub(super) group: Pid,
+    group: Pid,
     drained: bool,
+    reaped: bool,
 }
 
 impl Driver {
     pub(super) fn new(child: Child) -> Self {
         let group = Pid::from_child(&child);
-        Self { child, group, drained: false }
+        Self { child, group, drained: false, reaped: false }
     }
 
     /// Every output pipe was read to its end: no process of the group still holds one.
     pub(super) fn drained(&mut self) {
         self.drained = true;
     }
+
+    /// How the leader ended, if it has, leaving it unreaped.
+    pub(super) fn exited(&self) -> io::Result<Option<ExitStatus>> {
+        if self.reaped {
+            return Ok(None);
+        }
+        let seen = waitid(WaitId::Pid(self.group), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT)?;
+        Ok(seen.map(|status| {
+            // The status `wait` would give: an exit code in the second byte, else the signal, with 0x80 for a core.
+            let raw = match (status.exit_status(), status.terminating_signal()) {
+                (Some(code), _) => (code & 0xff) << 8,
+                (None, Some(signal)) => signal | if status.dumped() { 0x80 } else { 0 },
+                (None, None) => 0,
+            };
+            ExitStatus::from_raw(raw)
+        }))
+    }
+
+    /// Send `signal` to the driver's group; nothing once the leader is reaped.
+    pub(super) fn signal(&self, signal: Signal) {
+        if !self.reaped {
+            let _ = kill_process_group(self.group, signal);
+        }
+    }
+
+    /// Reap the leader, after the last signal to its group.
+    pub(super) fn reap(&mut self) {
+        if !self.reaped {
+            let _ = self.child.wait();
+            self.reaped = true;
+        }
+    }
 }
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        let running = matches!(self.child.try_wait(), Ok(None));
-        // While a pipe is still open, a helper of the group may hold it, which also keeps the group's id taken.
+        let running = matches!(self.exited(), Ok(None));
+        // While a pipe is still open, a helper of the group may hold it.
         if running || !self.drained {
-            let _ = kill_process_group(self.group, Signal::KILL);
+            self.signal(Signal::KILL);
         }
-        if running {
-            let _ = self.child.wait();
-        }
+        self.reap();
     }
 }
 
@@ -83,11 +118,11 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
     let child = cmd.process_group(0).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(launch_error)?;
     // From here on, a panic in `cancelled` still stops and reaps the driver as it unwinds.
     let mut driver = Driver::new(child);
-    let child = &mut driver.child;
+    let pipes = (driver.child.stdout.take(), driver.child.stderr.take());
     let mut ended = false;
     let result = (|| {
-        let mut stdout = child.stdout.take().ok_or("SANE stdout unavailable.")?;
-        let mut stderr = child.stderr.take().ok_or("SANE stderr unavailable.")?;
+        let mut stdout = pipes.0.ok_or("SANE stdout unavailable.")?;
+        let mut stderr = pipes.1.ok_or("SANE stderr unavailable.")?;
         nonblocking(&stdout).and_then(|()| nonblocking(&stderr)).map_err(|e| e.to_string())?;
         let deadline = Instant::now() + timeout;
         let (mut data, mut tail) = (Vec::new(), Vec::new());
@@ -117,7 +152,7 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
             }
             if out_done
                 && err_done
-                && let Some(status) = child.try_wait().map_err(|e| e.to_string())?
+                && let Some(status) = driver.exited().map_err(|e| e.to_string())?
             {
                 ended = true;
                 if status.success() {
@@ -136,12 +171,13 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
         }
     })();
     if ended {
+        // Its pipes ended and it exited, however it ended: nothing of its group is left to stop.
         driver.drained();
-    } else if result.is_err() {
+    } else {
         // Also when the driver itself has exited: what it started may still hold the pipes.
-        let _ = kill_process_group(driver.group, Signal::KILL);
-        let _ = driver.child.wait();
+        driver.signal(Signal::KILL);
     }
+    driver.reap();
     result
 }
 
@@ -159,6 +195,31 @@ mod tests {
         assert_eq!(reason.message(), "SANE: final driver error");
         assert_eq!(run("head -c 600000 /dev/zero", false, timeout).unwrap_err().kind(), ErrorKind::Limit);
     }
+    #[test]
+    fn a_driver_seen_to_exit_keeps_its_process_id_until_it_is_reaped() {
+        use std::os::unix::process::ExitStatusExt;
+        for (script, code, signal) in [("exit 3", Some(3), None), ("kill -9 $$", None, Some(9))] {
+            let child = Command::new("/bin/sh").args(["-c", script]).process_group(0).spawn().unwrap();
+            let entry = std::path::Path::new("/proc").join(child.id().to_string());
+            let mut driver = Driver::new(child);
+            let mut status = None;
+            for _ in 0..400 {
+                status = driver.exited().unwrap();
+                if status.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let status = status.expect("the driver exits");
+            assert_eq!((status.code(), status.signal()), (code, signal), "{script}");
+            // Seen but not reaped: the id, and so the group's, is still taken, and a signal to it reaches no other.
+            assert!(entry.exists(), "{script}: the driver was reaped as its exit was seen");
+            driver.signal(Signal::KILL);
+            driver.reap();
+            assert!(!entry.exists(), "{script}: the driver was not reaped");
+        }
+    }
+
     #[test]
     fn cancellation_wins_over_a_missing_scanimage() {
         let result = query_command(&mut Command::new("craft-scanner-test-no-such-program"), &|| true, Duration::from_secs(1));
