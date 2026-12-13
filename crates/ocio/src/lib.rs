@@ -25,8 +25,9 @@
 //!   mirror`; the power curve with a linear toe that the Academy CLF specification calls
 //!   "moncurve"), `LogTransform` (`base`), `LogAffineTransform` (`base`, `log_side_slope`,
 //!   `log_side_offset`, `lin_side_slope`, `lin_side_offset`, also accepted in camel case), `CDLTransform` (`slope`, `offset`,
-//!   `power`, `sat`, `style`, unclamped by default in v2), `RangeTransform` (any of `min_in_value`, `max_in_value`,
-//!   `min_out_value`, `max_out_value`; clamping unless `style: noClamp`), `AllocationTransform`
+//!   `power`, `sat`, `style`, unclamped by default in v2), `RangeTransform` (`min_in_value` with
+//!   `min_out_value`, `max_in_value` with `max_out_value`, or both pairs; a single pair must have
+//!   equal values; clamping unless `style: noClamp`), `AllocationTransform`
 //!   (`allocation: uniform | lg2`, `vars`), `ColorSpaceTransform` (`src`, `dst`, `data_bypass`),
 //!   `LookTransform` (`src`, `dst`, `looks`), `DisplayViewTransform` (`src`, `display`, `view`,
 //!   `looks_bypass`, `data_bypass`), `BuiltinTransform` (the styles [`builtin`] lists) and
@@ -637,6 +638,17 @@ pub struct RangeXf {
 }
 
 impl RangeXf {
+    /// Whether a config may state these bounds: each one with its input / output partner, at
+    /// least one pair, and the same value on both sides when there is only one pair.
+    fn has_valid_bounds(&self) -> bool {
+        match (self.min_in.zip(self.min_out), self.max_in.zip(self.max_out)) {
+            (Some(_), Some(_)) => true,
+            (Some((a, b)), None) => a == b && self.max_in.is_none() && self.max_out.is_none(),
+            (None, Some((a, b))) => a == b && self.min_in.is_none() && self.min_out.is_none(),
+            (None, None) => false,
+        }
+    }
+
     /// (scale, offset, low, high) of the forward (or inverse) range: `v · scale + offset`
     /// clamped to `low..=high` (±∞ = unbounded). Both pairs map the input range onto the
     /// output range; one pair only shifts (and clamps on that side).
@@ -858,13 +870,16 @@ impl<F: FileTransform> Xf<F> {
                     Xf::Cdl { cdl, clamp }
                 }
             }
-            "RangeTransform" => Xf::Range(RangeXf {
-                min_in: body.get("min_in_value").and_then(Yaml::f),
-                max_in: body.get("max_in_value").and_then(Yaml::f),
-                min_out: body.get("min_out_value").and_then(Yaml::f),
-                max_out: body.get("max_out_value").and_then(Yaml::f),
-                clamp: !body.text("style").eq_ignore_ascii_case("noclamp"),
-            }),
+            "RangeTransform" => {
+                let range = RangeXf {
+                    min_in: body.get("min_in_value").and_then(Yaml::f),
+                    max_in: body.get("max_in_value").and_then(Yaml::f),
+                    min_out: body.get("min_out_value").and_then(Yaml::f),
+                    max_out: body.get("max_out_value").and_then(Yaml::f),
+                    clamp: !body.text("style").eq_ignore_ascii_case("noclamp"),
+                };
+                if range.has_valid_bounds() { Xf::Range(range) } else { Xf::Unsupported("RangeTransform (invalid bounds)".into()) }
+            }
             // Uniform: the `vars` range onto 0..1; lg2: its log₂ (after adding the optional
             // third var) onto 0..1.
             "AllocationTransform" => {

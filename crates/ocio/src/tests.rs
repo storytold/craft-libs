@@ -353,6 +353,49 @@ fn malformed_matrix_and_offset_are_reported() {
     }
 }
 
+fn range_path(body: &str) -> Xf {
+    let text = format!("colorspaces: [{{name: lin}}, {{name: test, to_reference: !<RangeTransform> {{{body}}}}}]");
+    let cfg = Config::<NoFiles>::parse(&text, Path::new(".")).unwrap();
+    cfg.path(cfg.space("test").unwrap(), cfg.space("lin").unwrap())
+}
+
+#[test]
+fn invalid_range_bounds_are_reported() {
+    for body in [
+        "",
+        "style: noClamp",
+        "min_in_value: 0",
+        "min_out_value: 0",
+        "max_in_value: 1",
+        "max_out_value: 1",
+        "min_in_value: 0, max_out_value: 1",
+        "min_in_value: 0, max_in_value: 1",
+        "min_in_value: 0, min_out_value: 0, max_in_value: 1",
+        "min_out_value: 0, max_in_value: 1, max_out_value: 1",
+        "min_in_value: 0, min_out_value: 0.1",
+        "max_in_value: 1, max_out_value: 2",
+        "min_in_value: 0, direction: inverse",
+    ] {
+        let path = range_path(body);
+        assert!(!path.unsupported_list().is_empty(), "{body}");
+        assert_eq!(path.apply([-0.5, 0.5, 1.5], false), [-0.5, 0.5, 1.5], "{body}");
+    }
+}
+
+#[test]
+fn paired_range_bounds_clamp_and_remap() {
+    for (body, expected) in [
+        ("min_in_value: 0.25, min_out_value: 0.25", [0.25, 0.5, 1.5]),
+        ("max_in_value: 1, max_out_value: 1", [-0.5, 0.5, 1.0]),
+        ("min_in_value: 0, max_in_value: 1, min_out_value: 1, max_out_value: 3", [1.0, 2.0, 3.0]),
+        ("min_in_value: 0, max_in_value: 1, min_out_value: 1, max_out_value: 3, style: noClamp", [0.0, 2.0, 4.0]),
+    ] {
+        let path = range_path(body);
+        assert!(path.unsupported_list().is_empty(), "{body}");
+        assert_eq!(path.apply([-0.5, 0.5, 1.5], false), expected, "{body}");
+    }
+}
+
 #[test]
 fn look_alternatives_spend_the_resolution_budget() {
     let cfg = Config::<NoFiles>::parse(CONFIG, Path::new(".")).unwrap();
