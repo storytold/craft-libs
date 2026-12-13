@@ -239,6 +239,31 @@ pub(super) fn block_kind(n: &str) -> Option<ElKind> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum DisplayVal {
+    Block(bool),
+    Revert,
+    RevertLayer,
+}
+
+fn last_display(css: &str, parent_block: bool) -> (Option<DisplayVal>, Option<DisplayVal>) {
+    let (mut normal, mut important) = (None, None);
+    for decl in css.split(';').take(MAX_DECLS) {
+        let Some((k, raw_v)) = decl.split_once(':') else { continue };
+        if !k.trim().eq_ignore_ascii_case("display") {
+            continue;
+        }
+        let v = strip_important(raw_v);
+        let Some(parsed) = display_is_block(v, parent_block) else { continue };
+        if v != raw_v.trim() {
+            important = Some(parsed);
+        } else {
+            normal = Some(parsed);
+        }
+    }
+    (normal, important)
+}
+
 /// Whether the CSS makes the element a block-level box: the last `display` declaration with a
 /// value this knows (CSS drops one it doesn't) has a block outer type: `block`, `list-item`,
 /// `flex`, `grid`, `table`, `flow-root`, some vendor-prefixed forms, and the two-value forms
@@ -246,19 +271,40 @@ pub(super) fn block_kind(n: &str) -> Option<ElKind> {
 /// `inline flow-root`, `none`, `contents`, `table-cell` and the like leave it inline. Only
 /// applied to elements that are inline by default: block elements keep their kind whatever
 /// their `display` says.
-fn generates_block_box(css: &str, parent_block: bool, default_block: bool) -> bool {
-    decls(css).filter(|(k, _)| k == "display").filter_map(|(_, v)| display_is_block(v, parent_block, default_block)).last().unwrap_or(default_block)
+fn generates_block_box(sheet_css: &str, inline_css: &str, parent_block: bool, default_block: bool) -> bool {
+    let (sheet_norm, sheet_imp) = last_display(sheet_css, parent_block);
+    let (inline_norm, inline_imp) = last_display(inline_css, parent_block);
+    let resolve_sheet = || match sheet_imp.or(sheet_norm) {
+        Some(DisplayVal::Block(b)) => b,
+        _ => default_block,
+    };
+    match inline_imp {
+        Some(DisplayVal::Block(b)) => b,
+        Some(DisplayVal::Revert) => default_block,
+        Some(DisplayVal::RevertLayer) => resolve_sheet(),
+        None => match sheet_imp {
+            Some(DisplayVal::Block(b)) => b,
+            Some(DisplayVal::Revert | DisplayVal::RevertLayer) => default_block,
+            None => match inline_norm {
+                Some(DisplayVal::Block(b)) => b,
+                Some(DisplayVal::Revert) => default_block,
+                Some(DisplayVal::RevertLayer) | None => resolve_sheet(),
+            },
+        },
+    }
 }
 
-/// `Some(true)` for a `display` value that makes a block-level box, `Some(false)` for any other
-/// value that is valid, `None` for one that isn't.
-fn display_is_block(value: &str, parent_block: bool, default_block: bool) -> Option<bool> {
+/// `Some(DisplayVal::Block(true))` for a `display` value that makes a block-level box,
+/// `Some(DisplayVal::Block(false))` for any other non-reverting valid value, `Revert`/`RevertLayer`
+/// for those keywords, `None` for an invalid value.
+fn display_is_block(value: &str, parent_block: bool) -> Option<DisplayVal> {
     let value = value.trim().to_ascii_lowercase();
     match value.as_str() {
-        "inherit" => return Some(parent_block),
-        "revert" | "revert-layer" => return Some(default_block),
+        "inherit" => return Some(DisplayVal::Block(parent_block)),
+        "revert" => return Some(DisplayVal::Revert),
+        "revert-layer" => return Some(DisplayVal::RevertLayer),
         "block" | "list-item" | "flex" | "grid" | "table" | "flow" | "flow-root" | "-webkit-box" | "-webkit-flex" | "-moz-box" | "-ms-flexbox"
-        | "-ms-grid" => return Some(true),
+        | "-ms-grid" => return Some(DisplayVal::Block(true)),
         "inline"
         | "inline-block"
         | "inline-flex"
@@ -286,7 +332,7 @@ fn display_is_block(value: &str, parent_block: bool, default_block: bool) -> Opt
         | "-moz-inline-box"
         | "-webkit-inline-flex"
         | "-ms-inline-flexbox"
-        | "-ms-inline-grid" => return Some(false),
+        | "-ms-inline-grid" => return Some(DisplayVal::Block(false)),
         _ => {}
     }
     // Two or three values: an outer type (`block`, `inline`, `run-in`) and an inner one
@@ -308,10 +354,10 @@ fn display_is_block(value: &str, parent_block: bool, default_block: bool) -> Opt
     if list_item && inner.is_some_and(|i| !matches!(i, "flow" | "flow-root")) {
         return None;
     }
-    Some(match outer {
+    Some(DisplayVal::Block(match outer {
         Some(o) => o == "block",
         None => inner != Some("ruby"),
-    })
+    }))
 }
 
 /// Closes an open `p` (HTML's "close a p element" on block starts).
@@ -534,15 +580,15 @@ fn simple_selector(sel: &str) -> Option<(Option<String>, Vec<String>)> {
 }
 
 impl Builder<'_> {
-    /// An element's CSS: the declarations of the style sheet rules it matches, in cascade order,
-    /// then its `style` attribute (later declarations win).
-    fn css_of(&mut self, name: &str, attrs: &[(String, String)]) -> String {
+    /// Matched style sheet declarations (in cascade order) and `style` attribute declarations,
+    /// kept separate so `revert-layer` can roll back inline styles without discarding sheet rules.
+    fn css_parts(&mut self, name: &str, attrs: &[(String, String)]) -> (String, String) {
         // The `style` attribute's first declarations always fit in what is read of the result.
         let inline: Vec<&str> = attr(attrs, "style").unwrap_or("").split(';').take(INLINE_DECLS).collect();
         let inline = inline.join(";");
         let sheet = &self.sheet;
         if sheet.rules.is_empty() || self.css_work == 0 {
-            return important_last(&inline);
+            return (String::new(), inline);
         }
         let mut classes: Vec<&str> = attr(attrs, "class").map(|c| c.split_whitespace().take(MAX_CLASSES).collect()).unwrap_or_default();
         classes.sort_unstable();
@@ -572,6 +618,13 @@ impl Builder<'_> {
         }
         // A page whose rules cost too much to apply reads on without them.
         self.css_work = self.css_work.saturating_sub(candidates.len() + css.len());
+        (css, inline)
+    }
+
+    /// An element's CSS: the declarations of the style sheet rules it matches, in cascade order,
+    /// then its `style` attribute (later declarations win).
+    fn css_of(&mut self, name: &str, attrs: &[(String, String)]) -> String {
+        let (mut css, inline) = self.css_parts(name, attrs);
         css.push_str(&inline);
         important_last(&css)
     }
@@ -1364,13 +1417,15 @@ impl<'r> Builder<'r> {
             }
             return;
         }
-        let css = self.css_of(name, attrs);
+        let (mut sheet_css, inline_css) = self.css_parts(name, attrs);
         let parent_block = self.stack.last().is_some_and(|e| e.display_block);
         let mut kind = block_kind(name).unwrap_or(ElKind::Inline);
         let default_block =
             matches!(kind, ElKind::Block | ElKind::Heading(_) | ElKind::Quote | ElKind::Pre | ElKind::List(_) | ElKind::Li | ElKind::Table)
                 && !matches!(name, "caption" | "thead" | "tbody" | "tfoot");
-        let display_block = generates_block_box(&css, parent_block, default_block);
+        let display_block = generates_block_box(&sheet_css, &inline_css, parent_block, default_block);
+        sheet_css.push_str(&inline_css);
+        let css = important_last(&sheet_css);
         if kind == ElKind::Inline && display_block {
             // An inline element CSS makes a block (`<span style="display:block">`) starts and
             // ends its own paragraph, as a `div` does; it keeps its inline formatting.

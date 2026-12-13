@@ -2467,6 +2467,9 @@ fn display_css_wide_keywords_resolve_inherit_and_revert() {
         r#"<div style="display:inline"><span style="display:inherit">one</span><span style="display:inherit">two</span></div>"#,
         r#"<div><span style="display:block;display:revert">one</span><span style="display:block;display:revert">two</span></div>"#,
         r#"<div><span style="display:block;display:revert-layer">one</span><span style="display:block;display:revert-layer">two</span></div>"#,
+        r#"<div><span style="display:block;display:revert-layer!important">one</span><span style="display:block;display:revert-layer!important">two</span></div>"#,
+        r#"<style>.t{display:block!important}</style><span class=t style="display:revert!important">one</span><span class=t style="display:revert!important">two</span>"#,
+        r#"<style>.t{display:revert-layer!important}</style><span class=t style="display:block">one</span><span class=t style="display:block">two</span>"#,
         r#"<div><span style="display:block;display:initial">one</span><span style="display:block;display:unset">two</span></div>"#,
     ] {
         assert_eq!(plain_texts(&parse(html)), vec!["onetwo"], "{html}");
@@ -2475,6 +2478,8 @@ fn display_css_wide_keywords_resolve_inherit_and_revert() {
         r#"<div><span style="display:inherit">one</span><span style="display:inherit">two</span></div>"#,
         r#"<span style="display:block"><span style="display:inherit">one</span><span style="display:inherit">two</span></span>"#,
         r#"<div style="display:inline;display:revert"><span style="display:inherit">one</span><span style="display:inherit">two</span></div>"#,
+        r#"<style>.t{display:block!important}</style><span class=t style="display:revert-layer!important">one</span><span class=t style="display:revert-layer!important">two</span>"#,
+        r#"<style>.t{display:block}</style><span class=t style="display:revert-layer">one</span><span class=t style="display:revert-layer">two</span>"#,
     ] {
         assert_eq!(plain_texts(&parse(html)), vec!["one", "two"], "{html}");
     }
