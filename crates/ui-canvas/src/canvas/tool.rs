@@ -11,7 +11,7 @@ use crate::primitives::{ContentPainterCx, Draw};
 use crate::runtime::env::{Direction, Env, Label, MotionPolicy, PointSize, UnitWords, Units, WordSet, Words};
 use crate::runtime::motion::loop_phase;
 use crate::style::StyleCx;
-use craft_behavior::geometry::{SnapKinds, SnapLine};
+use craft_behavior::geometry::{SnapKinds, SnapLine, SnapTargets};
 use craft_behavior::kurbo::{self, Point};
 use craft_behavior::{Axis, CancelReason, CanvasView, Cursor, CursorIcon, GestureId, PointerButton, PointerKind, PointerSample};
 use craft_i18n::{Digits, Format, Region};
@@ -576,6 +576,13 @@ impl<'a> ToolContext<'a> {
     /// leaves out the selection it replaces.
     pub fn snap_of(&self, point: Point, kinds: SnapKinds) -> Point {
         self.snap.map_or(point, |snap| snap.point(point, self.mods, super::GestureSnap::default().kinds(kinds)).0)
+    }
+
+    /// Snaps to a gesture-specific target set using the canvas's current tolerance and suspend key.
+    /// Only the supplied kinds participate; no pixel rounding or smart-guide lines are added.
+    /// A tool can thus offer extra drag-start targets without changing its handles' canvas snapping.
+    pub fn snap_targets(&self, point: Point, targets: &SnapTargets, kinds: SnapKinds) -> Point {
+        self.snap.and_then(|snap| snap.reach(self.mods, false)).map_or(point, |tolerance| targets.snap_point_of(point, tolerance, kinds).0)
     }
 
     /// Whether the canvas snaps to the document bounds now: snapping on and not suspended by its key, with View > Snap
