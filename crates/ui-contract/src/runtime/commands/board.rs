@@ -664,6 +664,16 @@ impl Board {
         Some(KeyScopes { keymap, scopes, held: self.held_scopes(), typing })
     }
 
+    /// Where keys go when no stop takes them: an open key layer, or the window and its page.
+    fn unfocused_key_chain(&self, ctx: &Context, viewport: ViewportId, shell: Option<Id>, key_layer: Option<Id>) -> Vec<Id> {
+        match key_layer {
+            Some(layer) => {
+                self.instances.iter().filter(|i| i.viewport == viewport && i.layer == Some(layer) && self.live(ctx, i)).map(|i| i.id).collect()
+            }
+            None => shell.into_iter().chain(self.page_roots.get(&viewport).copied()).collect(),
+        }
+    }
+
     /// The scopes whose keys work now: those of the momentary commands whose key is held.
     fn held_scopes(&self) -> Vec<&'static str> {
         self.held.iter().filter_map(|held| self.registry.held_scope(&held.command.id)).collect()
@@ -1407,6 +1417,10 @@ pub(crate) fn hold_runs_now(ctx: &Context, viewport: ViewportId, layout: &Layout
 
 fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<(KeyScopes, Vantage)> {
     let focused = focus::record(ctx, viewport).focused;
+    let unfocused = focused.is_none().then(|| {
+        let layer = with(ctx, |board| board.key_layers.get(&viewport).copied()).filter(|&layer| overlay::is_open(ctx, layer));
+        (frame::shell_root(ctx, viewport), layer)
+    });
     // The focus the last pass recorded (`note_focus`), as `begin` reads it, not the chain `begin` last copied into `here`: a
     // pass that moved the focus has ended before the next input hook runs, and `begin` copies only after the hook. A focus
     // inside a menu or on the bar returns to another stop for a shortcut (`Returning`), whose chain is the one the shortcut
@@ -1421,8 +1435,14 @@ fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<(KeyScopes
                 .map(|(_, chain)| chain.ids().collect()),
             None => board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.ids().collect()),
         };
-        let chain =
-            recorded.unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default());
+        let chain = if let Some((shell, layer)) = unfocused {
+            match board.modal_roots.get(&viewport) {
+                Some(root) => vec![*root],
+                None => board.unfocused_key_chain(ctx, viewport, shell, layer),
+            }
+        } else {
+            recorded.unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default())
+        };
         let keys = board.key_scopes(&chain)?;
         let mut from = board.here.clone();
         match from.focused.iter_mut().find(|(at, _)| *at == viewport) {
@@ -2386,15 +2406,7 @@ pub(crate) fn begin(ctx: &Context) {
         // stays.
         // A window layer that takes the unfocused keys takes them in its body's instances instead, as a modal's root does.
         let chain = if chain.is_empty() && focused.is_none() {
-            match key_layer {
-                Some(layer) => {
-                    board.instances.iter().filter(|i| i.viewport == viewport && i.layer == Some(layer) && board.live(ctx, i)).map(|i| i.id).collect()
-                }
-                None => {
-                    let page = board.page_roots.get(&viewport).copied();
-                    shell.into_iter().chain(page).collect()
-                }
-            }
+            board.unfocused_key_chain(ctx, viewport, shell, key_layer)
         } else {
             chain
         };
@@ -2796,7 +2808,11 @@ pub(crate) mod raw_focus_tests {
         focus::with_viewport(&ctx, ViewportId::ROOT, |state| state.record.focused = None);
         with(&ctx, |board| board.here.focused = vec![(ViewportId::ROOT, vec![b])]);
         let matches = || {
-            if hold { hold_runs_now(&ctx, ViewportId::ROOT, &Layout::default(), &chord_input(&chord)) } else { app_runs_now(&ctx, ViewportId::ROOT, &chord) }
+            if hold {
+                hold_runs_now(&ctx, ViewportId::ROOT, &Layout::default(), &chord_input(&chord))
+            } else {
+                app_runs_now(&ctx, ViewportId::ROOT, &chord)
+            }
         };
         assert!(!matches(), "an unfocused key belongs to the window, not the old panel, hold={hold}");
         with(&ctx, |board| board.page_roots.insert(ViewportId::ROOT, b));
