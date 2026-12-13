@@ -147,7 +147,14 @@ fn curves(r: &mut Reader, crvs: ObjId, budget: &mut OutlineBudget) -> Option<Pat
         _ => return None,
     };
     budget.spend(r, count)?;
-    let corners = s.obj(crvs, b"CnrD").and_then(|c| corner_radii(s.positional(c).collect()));
+    // Only the second and third fields are read: never collect all of a shared curve's corner
+    // fields, which would be repeated for every occurrence.
+    let corners = s.obj(crvs, b"CnrD").and_then(|c| {
+        let mut fields = s.positional(c);
+        fields.next();
+        let (indices, radii) = (fields.next(), fields.next());
+        corner_radii(indices, radii)
+    });
     let mut path = Path::default();
     let mut seen = 0usize;
     for index in 0..count {
@@ -334,8 +341,8 @@ fn subpath(anchors: &[Anchor], closed: bool, radii: Option<&Vec<(usize, f64)>>) 
 }
 
 /// `CnrD`: positional `[u8, i32[] record indices, f64[] radii, u8[] types]`.
-fn corner_radii(fields: Vec<&Value>) -> Option<Vec<(usize, f64)>> {
-    let (Some(Value::Array(idx)), Some(Value::Array(rad))) = (fields.get(1), fields.get(2)) else { return None };
+fn corner_radii(indices: Option<&Value>, radii: Option<&Value>) -> Option<Vec<(usize, f64)>> {
+    let (Some(Value::Array(idx)), Some(Value::Array(rad))) = (indices, radii) else { return None };
     Some(
         idx.iter()
             .zip(rad)
