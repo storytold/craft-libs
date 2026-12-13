@@ -45,7 +45,7 @@ pub(crate) use body::{
     next_grid_row, note_leaf_least, note_view_fill, open_first_lines, open_view_children, open_view_fill, open_view_flow, place_in_cell,
     report_bracket_control, report_fill_least, report_held, report_least, report_line_break, report_rows_extent, report_shrink, report_shrink_floor,
     row_alone_room, run_body_measured, shares_y, shrink_cap, take_bracket, take_cell, take_in_flow, take_shortfall, take_view_content_fill,
-    take_view_fill, take_view_in_flow, view_cell_width, view_fill_axis, view_line, wrapped_region,
+    take_view_fill, take_view_in_flow, view_cell, view_fill_axis, view_line, wrapped_region,
 };
 #[doc(hidden)]
 pub use body::{place_in_flow, room_in_flow, view_room};
