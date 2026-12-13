@@ -2458,6 +2458,10 @@ fn display_block_from_a_style_sheet() {
     let f =
         parse("<style>.t{display:block}</style><span class=t style=\"display:inline\">one</span><span class=t style=\"display:inline\">two</span>");
     assert_eq!(plain_texts(&f), vec!["onetwo"]);
+    let f = parse("<style>.t{display:inline;display:bl/**/ock}</style><span class=t>one</span><span class=t>two</span>");
+    assert_eq!(plain_texts(&f), vec!["onetwo"]);
+    let f = parse("<style>.t{display:/**/block}</style><span class=t>one</span><span class=t>two</span>");
+    assert_eq!(plain_texts(&f), vec!["one", "two"]);
 }
 
 #[test]

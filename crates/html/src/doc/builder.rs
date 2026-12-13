@@ -512,6 +512,7 @@ pub(super) fn parse_sheet(css: &str, out: &mut Sheet) {
     let mut rest = css;
     while let Some(i) = rest.find("/*") {
         text.push_str(rest.get(..i).unwrap_or(""));
+        text.push(' ');
         rest = rest.get(i + 2..).and_then(|r| r.find("*/").and_then(|j| r.get(j + 2..))).unwrap_or("");
     }
     text.push_str(rest);
