@@ -1990,6 +1990,22 @@ fn a_whole_only_length_popup_row_keeps_a_step_that_is_whole_in_the_shown_unit() 
 
 /// A converted step that is whole only up to rounding error still counts: 25.4 cm is 9.999999999999998 in.
 #[trial]
+fn a_whole_only_length_popup_step_survives_coarse_stored_decimals() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0);
+    let depth =
+        Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 0.0, SliderScale::Linear)).length(lengths).popup_slider().decimals(1).whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("depth", FieldValue::Number(0.0));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let shown = values.borrow().number("depth").expect("the stepped length") * 72.0;
+    assert!((shown - 1.0).abs() < 1e-9, "the step stored one point: {shown}");
+}
+
+#[trial]
 fn a_whole_only_length_popup_row_keeps_a_step_that_is_whole_up_to_rounding() {
     let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Centimetres, UnitKind::Inches, 72.0);
     let depth =

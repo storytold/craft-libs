@@ -1750,6 +1750,63 @@ fn a_whole_only_popup_slider_drags_in_whole_units_without_a_step() {
 }
 
 #[trial]
+fn a_whole_only_popup_field_moves_by_whole_units_with_alt_wheel() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+
+    for whole_only in [true, false] {
+        let model = std::rc::Rc::new(Cell::new(2.0));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let field = NumberField::new("Depth", Bind::given(Some(host.get()))).range(0.0..=5.0).popup_slider(0.0..=5.0);
+            if let Some(value) = field.step(1.0).whole_only(whole_only).show(ui).edit.events.value().copied().flatten() {
+                host.set(value);
+            }
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the field");
+        fixture.click(&field).settle();
+        let mut wheel = wheel_lines(1.0);
+        if let egui::Event::MouseWheel { modifiers, .. } = &mut wheel {
+            *modifiers = Modifiers::ALT;
+        }
+        fixture.hold(Modifiers::ALT).frame(vec![moved(field.center()), wheel]).advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+        let delta = model.get() - 2.0;
+        if whole_only {
+            assert_eq!(delta, 1.0, "Alt+wheel steps by a whole unit");
+        } else {
+            assert!(delta > 0.0 && delta < 1.0, "Alt+wheel retains fine stepping: {delta}");
+        }
+    }
+}
+
+#[trial]
+fn whole_length_popup_slider_and_scrub_reach_a_converted_endpoint() {
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::env::LengthUnits;
+
+    let lengths = LengthUnits::new(UnitKind::Centimetres, UnitKind::Inches, 72.0);
+    let model = std::rc::Rc::new(Cell::new(0.0));
+    let host = model.clone();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let field = NumberField::length("Depth", Bind::given(Some(host.get())), lengths).range(0.0..=25.4).popup_slider(0.0..=25.4);
+        if let Some(value) = field.whole_only(true).show(ui).edit.events.value().copied().flatten() {
+            host.set(value);
+        }
+    });
+    fixture.settle();
+    let chevron = fixture.by_role(Role::BUTTON).first().expect("the chevron").center();
+    fixture.drag_at(chevron, Vec2::new(500.0, 0.0)).settle();
+    assert!((model.get() - 25.4).abs() < 1e-9, "the scrub reaches ten inches: {}", model.get());
+
+    model.set(0.0);
+    fixture.settle().click_at(chevron).settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the click opened the popup");
+    fixture.click_at(egui::pos2(slider.rect.right() - 1.0, slider.rect.center().y)).settle();
+    assert!((model.get() - 25.4).abs() < 1e-9, "the popup slider reaches ten inches: {}", model.get());
+}
+
+#[trial]
 fn a_reversed_fractional_popup_slider_decreases_when_dragged_right() {
     use craft_ui::contract::Role;
     let story = craft_ui::testing::Story::new("reversed_popup_slider", |ui, data| {

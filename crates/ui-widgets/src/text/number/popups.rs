@@ -1,7 +1,7 @@
 //! The presets list and the popup slider of a number field.
 
 use super::value::{NumberPick, NumberValue};
-use super::{NumberField, PopupSliderEscape, round_to};
+use super::{NumberField, PopupSliderEscape, round_to, whole_bounds};
 use crate::contract::overlay::Dismiss;
 use crate::contract::{
     Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Show as _, ShowCollection as _, WordSetCx as _,
@@ -70,12 +70,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let mut shown = start;
         let name = cx.label();
         let step = self.step.filter(|_| self.snap_popup_slider);
-        let (rule, scale) = (self.rule(), self.scale);
+        let (mut rule, scale) = (self.rule(), self.scale);
         let (range, step) = if self.whole_only {
             let start = self.to_shown(*range.start());
             let end = self.to_shown(*range.end());
-            let first = start.min(end).max(rule.low).ceil();
-            let last = start.max(end).min(rule.high).floor();
+            (rule.low, rule.high) = (start.min(end).max(rule.low), start.max(end).min(rule.high));
+            let (first, last) = whole_bounds(rule.low, rule.high);
             if first > last {
                 return;
             }

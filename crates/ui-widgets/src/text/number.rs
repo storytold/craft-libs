@@ -159,6 +159,15 @@ const DEFAULT_DECIMALS: usize = 3;
 /// also allows an f32 rounding of the value.
 const ON_GRID: f64 = 1e-9;
 
+/// Rounds bounds inward, allowing for a few ulps lost when converting lengths to their shown unit.
+fn whole_bounds(low: f64, high: f64) -> (f64, f64) {
+    let near_integer = |value: f64| {
+        let integer = value.round();
+        if (value - integer).abs() <= 4.0 * f64::EPSILON * value.abs().max(1.0) { integer } else { value }
+    };
+    (near_integer(low).ceil(), near_integer(high).floor())
+}
+
 /// Whether the value is a number that is not finite; the field shows the dash for it, as for a mixed value.
 fn non_finite<V: NumberValue>(value: Option<&V>) -> bool {
     value.is_some_and(|v| v.named().is_none() && v.number().is_some_and(|number| !number.is_finite()))
@@ -1216,10 +1225,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// A drag on the body of a field not in edit, or on its side label with `scrub_by_label`, moves by the scrub step per point;
     /// a drag on the popup slider's chevron moves the value as far as the same drag on the slider.
     fn scrub(&self) -> Option<Scrub<V>> {
-        let mut rule = self.rule();
+        let field_rule = self.rule();
+        let mut rule = field_rule.clone();
         if self.whole_only {
-            rule.low = rule.low.ceil();
-            rule.high = rule.high.floor();
+            (rule.low, rule.high) = whole_bounds(rule.low, rule.high);
             if rule.low > rule.high {
                 return None;
             }
@@ -1252,7 +1261,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 V::of_number(if exact {
                     in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
                 } else {
-                    rule.settle(round_to(number, decimals)) / scale
+                    field_rule.settle(round_to(number, decimals)) / scale
                 })
             },
         )
@@ -1264,7 +1273,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let mut shown = range.start() * scale..=range.end() * scale;
             let rate = (shown.end() - shown.start()) / f64::from(self.track);
             if self.whole_only {
-                shown = shown.start().min(*shown.end()).ceil()..=shown.start().max(*shown.end()).floor();
+                let (low, high) = whole_bounds(shown.start().min(*shown.end()), shown.start().max(*shown.end()));
+                shown = low..=high;
             }
             if !self.whole_only || !shown.is_empty() {
                 scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
@@ -1343,13 +1353,20 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         if let Some(wheel) = cx.take_wheel() {
             let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
             let origin = if self.round_trip_f32 { from } else { 0.0 };
-            let steps = ValueSteps::new(from - origin, rule.low - origin, rule.high - origin, rule.step, rule.step * LARGE_STEPS)
-                .fine(rule.step / LARGE_STEPS);
+            let whole_popup = self.whole_only && self.popup_slider.is_some();
+            let (low, high) = if whole_popup { whole_bounds(rule.low, rule.high) } else { (rule.low, rule.high) };
+            let fine_step = if whole_popup { (rule.step / LARGE_STEPS).round().max(1.0) } else { rule.step / LARGE_STEPS };
+            let steps = ValueSteps::new(from - origin, low - origin, high - origin, rule.step, rule.step * LARGE_STEPS).fine(fine_step);
             // A notch that changes the value proposes it; the runtime's zero-scroll end share changes none and ends
             // the run.
             // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
             let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
-            let next = match wheel_step_by(&steps, ValueAxes::Both, &wheel, cx.env.direction().is_rtl(), wheel_rule) {
+            let proposal = if low <= high {
+                wheel_step_by(&steps, ValueAxes::Both, &wheel, cx.env.direction().is_rtl(), wheel_rule)
+            } else {
+                StepResult::Ignored
+            };
+            let next = match proposal {
                 StepResult::Set(next) if !refused => {
                     let next = next + origin;
                     let next = match &self.stepper {
@@ -1357,6 +1374,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                         _ if self.round_trip_f32 => next,
                         _ => round_to(next, decimals_for_step(rule.step / LARGE_STEPS)),
                     };
+                    let next = if whole_popup { next.round().clamp(low, high) } else { next };
                     let next = rule.settle(next);
                     self.write_number(self.to_stored(next)).filter(|next| *next != self.to_stored(from)).map(V::of_number)
                 }

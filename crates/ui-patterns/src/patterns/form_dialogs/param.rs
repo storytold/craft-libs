@@ -1591,7 +1591,8 @@ impl Param {
 
     /// The most digits shown after the decimal mark on a [`ParamKind::OptionalNumber`] or [`ParamKind::Range`] row
     /// (`0` for an integer); other kinds are unchanged. A Range row stores its value rounded to these digits, and `0`
-    /// stores a [`FieldValue::Int`].
+    /// stores a [`FieldValue::Int`]. A whole-only length popup with different stored and shown units retains the
+    /// precision needed to represent a whole value in the shown unit.
     #[must_use]
     pub fn decimals(mut self, places: u32) -> Self {
         match &mut self.kind {
