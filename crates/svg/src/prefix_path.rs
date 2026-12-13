@@ -362,9 +362,10 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
         angle => angle.sin_cos(),
     };
     let half_chord = arc.from.to_vec2() * 0.5 - arc.to.to_vec2() * 0.5;
-    let local = Affine::new([cos, -sin, sin, cos, 0.0, 0.0]) * (Point::ZERO + half_chord);
+    let to_local = Affine::new([cos, -sin, sin, cos, 0.0, 0.0]);
+    let local = to_local * (Point::ZERO + half_chord);
     // Keep the aspect ratio and find the smallest scale that fits the endpoints.
-    // Normalize by the ratio when it is representable, including for tiny positive radii.
+    // Normalize by the ratio when it is normal, including for tiny positive radii.
     let radius = arc.radii.x.max(arc.radii.y);
     let aspect = Vec2::new(arc.radii.x / radius, arc.radii.y / radius);
     // A positive radius can round to a subnormal or zero ratio. Use the original axis so
@@ -377,8 +378,21 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
         let relative = coordinate / axis;
         if relative.is_normal() { relative * radius } else { (coordinate * radius) / axis }
     };
-    let scaled_chord = Vec2::new(chord_component(local.x, arc.radii.x, aspect.x), chord_component(local.y, arc.radii.y, aspect.y));
-    let needed = scaled_chord.x.hypot(scaled_chord.y);
+    let normalize = |chord: Point| Vec2::new(chord_component(chord.x, arc.radii.x, aspect.x), chord_component(chord.y, arc.radii.y, aspect.y));
+    let mut scaled_chord = normalize(local);
+    let mut needed = scaled_chord.x.hypot(scaled_chord.y);
+    // An overflowing correction necessarily enlarges the radii and produces a semicircle.
+    // Keep that ellipse at quarter scale until after adding offsets to its points. If both
+    // endpoints and the middle endpoint are finite, its major radius is at most sqrt(10)
+    // times f64::MAX: each component of the conjugate radii is bounded by MAX and 2*MAX.
+    // Fourfold headroom therefore covers every such representable corrected ellipse.
+    let coordinate_scale = if needed.is_finite() {
+        1.0
+    } else {
+        scaled_chord = normalize(to_local * (Point::ZERO + half_chord * 0.25));
+        needed = scaled_chord.x.hypot(scaled_chord.y);
+        0.25
+    };
     if !needed.is_finite() {
         limit.exceeded = true;
         return false;
@@ -386,8 +400,8 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
     if needed == 0.0 {
         return push_element(path, PathEl::LineTo(arc.to), limit);
     }
-    let scale = radius.max(needed);
-    let half = needed / scale;
+    let scale = if coordinate_scale == 1.0 { radius.max(needed) } else { needed };
+    let half = if coordinate_scale == 1.0 { needed / scale } else { 1.0 };
     let direction = Vec2::new(scaled_chord.x / needed, scaled_chord.y / needed);
     let sign = if arc.large_arc == arc.sweep { -1.0 } else { 1.0 };
     let centre = Vec2::new(direction.y, -direction.x) * (sign * ((1.0 - half) * (1.0 + half)).sqrt());
@@ -401,7 +415,7 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
     let step = sweep / f64::from(pieces);
     let handle = (4.0 / 3.0) * (step / 4.0).tan();
     let rotation = Affine::rotate(step);
-    let mid = Point::ZERO + (arc.from.to_vec2() * 0.5 + arc.to.to_vec2() * 0.5);
+    let mid = Point::ZERO + (arc.from.to_vec2() * (0.5 * coordinate_scale) + arc.to.to_vec2() * (0.5 * coordinate_scale));
     let scaled_radius = |axis: f64, ratio: f64| {
         if ratio.is_normal() {
             return ratio * scale;
@@ -419,11 +433,11 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
     // Absolute angles lose the tiny component of a shallow arc on a very long ellipse.
     // Keep its endpoint directions and rotate directly to any intermediate endpoint.
     let tangent = |radial: Vec2| (axes * Point::new(-radial.y * handle, radial.x * handle)).to_vec2();
-    let mut previous = arc.from;
+    let mut previous = Point::ZERO + arc.from.to_vec2() * coordinate_scale;
     let mut radial = start;
     for piece in 1..=pieces {
         let (end, end_radial) = if piece == pieces {
-            (arc.to, finish)
+            (Point::ZERO + arc.to.to_vec2() * coordinate_scale, finish)
         } else {
             let rotated = rotation * (Point::ZERO + radial);
             let mut end = mid + (axes * (rotated + centre)).to_vec2();
@@ -438,7 +452,12 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
             }
             (end, rotated.to_vec2())
         };
-        let cubic = PathEl::CurveTo(previous + tangent(radial), end - tangent(end_radial), end);
+        let restore = |point: Point| Point::ZERO + point.to_vec2() / coordinate_scale;
+        let cubic = PathEl::CurveTo(
+            restore(previous + tangent(radial)),
+            restore(end - tangent(end_radial)),
+            if piece == pieces { arc.to } else { restore(end) },
+        );
         if !push_element(path, cubic, limit) {
             return false;
         }
@@ -657,6 +676,49 @@ mod shared_boundary_tests {
             assert!(limited, "the second cubic must respect the element budget");
             assert!(matches!(prefix.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(a, b, end)]
                 if a.is_finite() && b.is_finite() && end.is_finite()));
+        }
+    }
+
+    #[test]
+    fn overflowing_radius_correction_keeps_finite_cubics_and_continuation() {
+        for (source, endpoint, crest) in [
+            ("M-9e307 -9e307 A1e-6 2e-6 0 0 0 9e307 -9e307 L0 0", Point::new(9e307, -9e307), Point::new(0.0, 9e307)),
+            ("M-9e307 -9e307 A8e307 1.6e308 0 1 0 9e307 -9e307 L0 0", Point::new(9e307, -9e307), Point::new(0.0, 9e307)),
+            ("M-9e-293 -9e307 A5e-301 1e300 0 0 0 9e-293 -9e307 L0 0", Point::new(9e-293, -9e307), Point::new(0.0, 9e307)),
+            ("M-9e307 9e307 A1e-200 2e-200 0 0 1 9e307 9e307 L0 0", Point::new(9e307, 9e307), Point::new(0.0, -9e307)),
+            ("M-9e307 -9e307 A2e-6 1e-6 90 0 0 9e307 -9e307 L0 0", Point::new(9e307, -9e307), Point::new(0.0, 9e307)),
+            ("M-9e307 -9e307 A2e-6 1e-6 0 0 1 -9e307 9e307 L0 0", Point::new(-9e307, 9e307), Point::new(9e307, 0.0)),
+            ("M-9e306 -9e306 A1e-6 2e-6 0 0 0 9e306 -9e306 L0 0", Point::new(9e306, -9e306), Point::new(0.0, 9e306)),
+            ("M-1e308 -1.6e308 A1e-6 1e-6 45 0 0 1.6e308 1e308 L0 0", Point::new(1.6e308, 1e308), Point::new(-1e308, 1e308)),
+        ] {
+            let (path, limited) = parse_path_data_bounded(source, 4);
+            assert!(!limited, "{source}: {path:?}");
+            assert!(
+                matches!(path.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(a, b, mid), PathEl::CurveTo(c, d, end), PathEl::LineTo(line)]
+                if [a, b, mid, c, d].iter().all(|point| point.is_finite())
+                    && (mid.x / 1e308 - crest.x / 1e308).abs() < 1e-14
+                    && (mid.y / 1e308 - crest.y / 1e308).abs() < 1e-14
+                    && *end == endpoint && *line == Point::ZERO),
+                "{source}: {path:?}"
+            );
+            let (prefix, limited) = parse_path_data_bounded(source, 2);
+            assert!(limited, "the second cubic must respect the element budget");
+            assert!(matches!(prefix.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(a, b, end)]
+                if a.is_finite() && b.is_finite() && end.is_finite()));
+        }
+    }
+
+    #[test]
+    fn unrepresentable_corrected_arcs_stop_at_a_finite_prefix() {
+        for source in [
+            // The corrected radius remains out of range even at quarter scale.
+            "M-9e307 0 A1e-6 1 0 0 0 9e307 0 L0 0",
+            // The radii fit at quarter scale, but the first restored control does not.
+            "M-9e307 -9e307 A1e-6 2e-6 0 0 1 9e307 -9e307 L0 0",
+        ] {
+            let (path, limited) = parse_path_data_bounded(source, 4);
+            assert!(limited, "{source}: {path:?}");
+            assert!(path.elements().is_empty(), "an invalid first cubic must not leave a segment: {path:?}");
         }
     }
 
