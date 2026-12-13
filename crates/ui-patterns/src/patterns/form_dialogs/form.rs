@@ -659,22 +659,25 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                         }
                     }
                     // Build after the shortcut changes `value`, so the checkbox and host agree this pass.
-                    let mut checkbox = Checkbox::new(Bind::bound(&mut value)).label(label.clone());
-                    if let Some(letter) = preview_key {
-                        checkbox = checkbox.access_key(letter.to_ascii_uppercase());
-                    }
+                    let mut show_checkbox = |ui: &mut Ui| {
+                        let mut checkbox = Checkbox::new(Bind::bound(&mut value)).label(label.clone());
+                        if let Some(letter) = preview_key {
+                            checkbox = checkbox.access_key(letter.to_ascii_uppercase());
+                        }
+                        checkbox.show(ui)
+                    };
                     let shown = match preview_key.and_then(Key::from_char) {
                         Some(key) => {
                             Row::new()
                                 .show(ui, |ui, _| {
-                                    let shown = checkbox.show(ui);
+                                    let shown = show_checkbox(ui);
                                     // A separate native chord keeps Preview's translated accessible name intact.
                                     Kbd::chord(Chord::new(Mods::ALT, key)).show(ui);
                                     shown
                                 })
                                 .inner
                         }
-                        None => Some(checkbox.show(ui)),
+                        None => Some(show_checkbox(ui)),
                     };
                     if value != before {
                         match owner.as_mut() {
