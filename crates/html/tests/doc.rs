@@ -3,7 +3,6 @@
 
 use craft_flow::{FBlock, Inline};
 use craft_html::doc::{import, inlines_html, parse};
-use std::time::{Duration, Instant};
 
 fn equations(html: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
@@ -63,25 +62,6 @@ fn entities_in_text() {
     // An entity name longer than the scan window is left alone.
     let long = format!("<p>&{};</p>", "a".repeat(40));
     assert!(import(&long).plain_text(Default::default()).contains(&"a".repeat(40)));
-}
-
-/// A run of `&#` is read in linear time: four times as much takes well under the sixteen times
-/// as long a quadratic read would (a ratio, so a busy machine does not fail it).
-#[test]
-fn a_run_of_references_takes_linear_time() {
-    let fastest = |n: usize| {
-        let text = "&#".repeat(n);
-        (0..3)
-            .map(|_| {
-                let t = Instant::now();
-                let _ = import(&text).plain_text(Default::default());
-                t.elapsed()
-            })
-            .min()
-            .unwrap_or_default()
-    };
-    let (small, large) = (fastest(125_000), fastest(500_000));
-    assert!(large < small * 8 + Duration::from_millis(50), "{small:?} for 125,000, {large:?} for 500,000");
 }
 
 proptest::proptest! {

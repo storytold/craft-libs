@@ -81,7 +81,8 @@ pub enum GuardStep<D> {
 
 /// The unsaved-changes decision, one document at a time, egui-free. The app keeps one while
 /// the operation runs: it asks the current document's question (craft-ui's
-/// `UnsavedChangesDialog`), feeds the answer in, saves or discards as told, and finishes or stops
+/// `UnsavedChangesDialog` in a pass, or `HostedUnsavedChangesDialog` on a dialog host), feeds the
+/// answer in, saves or discards as told, and finishes or stops
 /// on the step it gets back. `D` is the app's document id.
 ///
 /// - Documents are asked in the order given. [`CloseAnswer::Cancel`] at any point ends the

@@ -7,7 +7,7 @@ pub(crate) mod on_demand;
 pub(crate) mod script;
 pub(crate) mod system;
 
-pub use defaults::{deflated_default_definitions, emoji_icon_font, noto_emoji};
+pub use defaults::{deflated_default_definitions, deflated_egui_definitions, emoji_icon_font, noto_emoji};
 pub use document::{FaceBytes, FaceState, MAX_DOCUMENT_FACE_BYTES};
 pub use faces::{FaceList, RegularWeight, set_weight};
 pub use on_demand::{FontCandidates, MAX_SCRIPT_READS, NoCandidates, OnDemandFonts, SystemCandidates, han_for_locale, on_demand_registered};
@@ -24,7 +24,7 @@ pub use craft_fonts_build::{EmbeddedFace, ServedFace};
 pub use language::{I18nScripts, LanguageScripts};
 pub use served::loader::{FetchDone, FetchWake, FontFetcher};
 pub use served::loading;
-pub use stack::{CjkRows, Emoji, Family, SEMIBOLD, Stack, SystemFonts, UiFonts};
+pub use stack::{CjkRows, Emoji, Family, SEMIBOLD, Stack, SystemFonts, TAB_TITLE, UiFonts};
 pub(crate) use stack::{StackFacts, stack_facts};
 
 use crate::runtime::egui::fonts as egui_fonts;
@@ -73,6 +73,12 @@ impl FontRef {
     }
 }
 
+/// Whether the installed stack can draw `language`'s scripts (`Stack::covers_language`); `with_system` also asks the
+/// system font provider. `false` before any install.
+pub fn covers_language(ctx: &Context, language: &str, with_system: bool) -> bool {
+    stack::installed_covers(ctx, language, with_system)
+}
+
 /// Gives the UI `definitions`, as when on-demand script coverage loads the glyphs of another script. Text
 /// measured in this pass used the old metrics, so the pass asks for one discard pass: layout memory and the
 /// new metrics agree when the frame is shown. Between frames nothing was measured with the old metrics, and
@@ -94,7 +100,7 @@ pub(crate) fn load_with(ctx: &Context, definitions: FontDefinitions, providers: 
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod facts_tests {
-    use crate::fonts::{SEMIBOLD, deflated_default_definitions, load, stack_facts};
+    use crate::fonts::{SEMIBOLD, TAB_TITLE, deflated_default_definitions, load, stack_facts};
     use crate::testing::trial;
     use craft_theme::{Contrast, Mode, TypeRole};
     use egui::{Context, FontFamily};
@@ -116,4 +122,54 @@ pub(crate) mod facts_tests {
         let title = tokens.font(stack_facts(&ctx), TypeRole::Title, false).family;
         assert!(definitions.families.contains_key(&title), "a title draws in a family the definitions have, not {title:?}");
     }
+
+    /// A tab title draws in the tab-title family when the loaded definitions have it, and in the semibold family, or
+    /// the proportional one without that, when they don't; it keeps the label's size.
+    #[trial]
+    fn a_tab_title_draws_in_the_tab_title_family_only_where_the_definitions_have_it() {
+        let ctx = Context::default();
+        let tokens = crate::testing::style::tokens(Mode::Light, Contrast::Standard);
+        let (semibold, tab) = (FontFamily::Name(SEMIBOLD.into()), FontFamily::Name(TAB_TITLE.into()));
+        let font = |ctx: &Context| tokens.font_weighted(stack_facts(ctx), TypeRole::TabTitle, false, true);
+        let mut definitions = deflated_default_definitions();
+        load(&ctx, definitions.clone());
+        assert!(!stack_facts(&ctx).tab_title, "the default definitions have no tab-title family");
+        assert_eq!(font(&ctx).family, semibold, "a tab title draws in the semibold family");
+        assert_eq!(font(&ctx).size, tokens.font(stack_facts(&ctx), TypeRole::Label, false).size, "at the label's size");
+        let chain = definitions.families.get(&semibold).cloned().unwrap_or_default();
+        definitions.families.insert(tab.clone(), chain);
+        load(&ctx, definitions.clone());
+        assert!(stack_facts(&ctx).tab_title);
+        assert_eq!(font(&ctx).family, tab, "with the family a tab title draws in it");
+        assert_eq!(tokens.font_weighted(stack_facts(&ctx), TypeRole::Label, false, true).family, semibold, "a strong label does not");
+        definitions.families.remove(&tab);
+        definitions.families.remove(&semibold);
+        load(&ctx, definitions);
+        assert_eq!(font(&ctx).family, FontFamily::Proportional, "without either family a tab title draws in the proportional one");
+    }
+
+    /// A mono span draws at the theme's mono size whatever its run's role, so the `typography.mono` token sizes every
+    /// mono span; one set at its role's size draws at the role's size, in the mono face.
+    #[trial]
+    fn a_mono_span_draws_at_the_mono_size_unless_set_at_its_roles_size() {
+        use crate::style::Span;
+        use crate::style::text_measure::span_format;
+        use egui::Color32;
+        let ctx = Context::default();
+        let tokens = crate::testing::style::tokens(Mode::Light, Contrast::Standard);
+        load(&ctx, deflated_default_definitions());
+        let facts = stack_facts(&ctx);
+        let (mono, body) = (tokens.typography.mono.size, tokens.typography.body.size);
+        assert_ne!(mono, body, "the test theme sets mono and body apart");
+        let font = |span: Span<'_>| span_format(&tokens, facts, TypeRole::Body, &span, Color32::PLACEHOLDER, Color32::TRANSPARENT).font_id;
+        let plain = font(Span::new("00:00").mono());
+        assert_eq!(plain.family, FontFamily::Monospace, "a mono span draws in the mono face");
+        assert_eq!(plain.size, mono, "at the mono token's size, not the body's");
+        assert_eq!(tokens.font(facts, TypeRole::Body, true).size, mono, "as a mono field's text does");
+        let grown = font(Span::new("00:00").mono().at_role_size());
+        assert_eq!(grown.family, FontFamily::Monospace, "a role-sized mono span keeps the mono face");
+        assert_eq!(grown.size, body, "at the role's size");
+    }
 }
+
+pub(crate) use stack::descent;

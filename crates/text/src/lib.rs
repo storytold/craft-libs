@@ -3,10 +3,12 @@
 //! Shared text processing for the Craft apps. It sits below the composer: layout code calls it on
 //! plain text and a language before it shapes and places glyphs.
 //!
+//! [`embed`] is always available and classifies supplied OS/2 `fsType` flags using VectorCraft's
+//! outline-embedding compatibility policy. See its documentation for the caller's table-data
+//! responsibilities.
+//!
 //! Modules, each behind the cargo feature of the same name where they need a dependency of their
 //! own (`quotes`, `styles` and `lists` are always built):
-//! - [`hyphen`] (default): hyphenation points, with bundled US English data and optional
-//!   hypher patterns for 47 more languages (Slovak, under the GPL, only with `slovak-gpl`).
 //! - [`segment`] (default): line-break opportunities (UAX #14 with kinsoku), and word breaks for
 //!   Thai, Lao, Khmer and Burmese with their language features.
 //! - [`bidi`] (default): bidirectional text (UAX #9): embedding levels, line reordering and
@@ -25,9 +27,11 @@
 //!   and Hyperlink dialogs, the find bar and the Find and Replace dialog. With `font-picker`, the
 //!   Character controls' family field is craft-font-manager's font picker.
 //!
-//! Language features (`spanish`, `german`, …, `all-languages`) add data for that language and
-//! turn on the modules that use it.
+//! Language features (`thai`, `lao`, `khmer`, `burmese`, `all-languages`) enable `segment`
+//! and add ICU4X word-break data for the selected languages.
 #![warn(missing_docs)]
+
+pub mod embed;
 
 #[cfg(feature = "positioned")]
 pub mod positioned;
@@ -38,8 +42,6 @@ pub mod bidi;
 pub mod find;
 #[cfg(all(test, feature = "find"))]
 pub(crate) mod find_tests;
-#[cfg(feature = "hyphen")]
-pub mod hyphen;
 pub mod linebreak;
 pub mod lists;
 #[cfg(test)]

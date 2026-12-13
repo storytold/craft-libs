@@ -31,6 +31,8 @@ screen-testing = ["craft-ui/testing"]
 [dev-dependencies]
 # The menu integration runner needs the suite runner even when only screen-testing is selected.
 craft-ui = { workspace = true, features = ["suite"] }
+# The native menu tests open tool and document windows.
+craft-ui-test-kit = { workspace = true }
 # `default_fonts` so that the shortcuts dialog and native menu tests lay out text.
 egui = { workspace = true }
 

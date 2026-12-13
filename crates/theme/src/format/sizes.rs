@@ -18,8 +18,9 @@ pub const SIZES_SCHEMA: &str = "craft-design-sizes";
 /// The size set file format this crate reads and writes.
 pub const SIZES_SCHEMA_VERSION: u64 = 1;
 
-const FONT: &str = "\"ui\", \"ui_semibold\" or \"mono\"";
-const FONTS: [(&str, FontSlot); 3] = [("ui", FontSlot::Ui), ("ui_semibold", FontSlot::UiSemibold), ("mono", FontSlot::Mono)];
+const FONT: &str = "\"ui\", \"ui_semibold\", \"mono\" or \"ui_condensed\"";
+const FONTS: [(&str, FontSlot); 4] =
+    [("ui", FontSlot::Ui), ("ui_semibold", FontSlot::UiSemibold), ("mono", FontSlot::Mono), ("ui_condensed", FontSlot::UiCondensed)];
 const TOP_ORDER: [&str; 5] = ["schema", "schema_version", "id", "name", "base"];
 
 /// A parsed size set file: the set and the JSON it came from, so that [`write_sizes`] keeps
@@ -246,6 +247,8 @@ impl SizeSet {
         le("base.size.thumb.md", s.thumb.md, "at most base.size.thumb.lg", s.thumb.lg);
         le("base.size.thumb.sample.sm", s.thumb.sample.sm, "at most base.size.thumb.sample.md", s.thumb.sample.md);
         le("base.size.thumb.sample.md", s.thumb.sample.md, "at most base.size.thumb.sample.lg", s.thumb.sample.lg);
+        le("base.size.thumb.fit.sm", s.thumb.fit.sm, "at most base.size.thumb.fit.md", s.thumb.fit.md);
+        le("base.size.thumb.fit.md", s.thumb.fit.md, "at most base.size.thumb.fit.lg", s.thumb.fit.lg);
         le("base.size.row.text", s.row.text, "at most base.size.control.sm", s.control.sm);
         let t = &self.base.typography;
         if s.row.text < t.body.line_height {
@@ -261,6 +264,9 @@ impl SizeSet {
             ("body_large", t.body_large),
             ("mono", t.mono),
             ("display", t.display),
+            ("page_title", t.page_title),
+            ("message_title", t.message_title),
+            ("message_body", t.message_body),
         ] {
             if style.line_height < style.size {
                 errors.push(err(&path_of(&format!("base.typography.{name}.line_height")), ErrorKind::CrossRule { rule: "at least the role's size" }));

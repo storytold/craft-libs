@@ -79,18 +79,28 @@ pub(super) fn split_extra_samples(
     Ok(out)
 }
 
+/// The smallest piece of a buffer one worker zeroes. Without a floor, rayon splits a byte
+/// iterator down to single bytes when workers steal from each other, and on a pool with a hundred
+/// or more workers the nested splits overflow a worker's 2 MiB stack.
+#[cfg(not(target_arch = "wasm32"))]
+const ZERO_PIECE: usize = 1 << 20;
+
+/// Appends `len` zero bytes to `v` on all cores, in pieces of at least [`ZERO_PIECE`] bytes.
+#[cfg(not(target_arch = "wasm32"))]
+fn extend_zeros(v: &mut Vec<u8>, len: usize) {
+    use rayon::prelude::*;
+    v.par_extend(rayon::iter::repeat_n(0u8, len).with_min_len(ZERO_PIECE));
+}
+
 /// A zero-filled buffer, allocated fallibly. On native targets the zeroing (and the first
 /// touch of every page, which dominates on a fresh multi-hundred-megabyte buffer) is spread over
 /// all cores.
 pub(super) fn zeroed(len: usize) -> Result<Vec<u8>, CodecError> {
     let mut v = Vec::new();
     v.try_reserve_exact(len).map_err(|_| CodecError::LimitExceeded(format!("cannot allocate {len} bytes for the image")))?;
+    // The capacity is already there: this only writes the zeros.
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        use rayon::prelude::*;
-        // The capacity is already there: this only writes the zeros.
-        v.par_extend(rayon::iter::repeat_n(0u8, len));
-    }
+    extend_zeros(&mut v, len);
     #[cfg(target_arch = "wasm32")]
     v.resize(len, 0);
     Ok(v)
@@ -104,10 +114,7 @@ pub(super) fn refill_zeroed(mut v: Vec<u8>, len: usize) -> Result<Vec<u8>, Codec
     }
     v.clear();
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        use rayon::prelude::*;
-        v.par_extend(rayon::iter::repeat_n(0u8, len));
-    }
+    extend_zeros(&mut v, len);
     #[cfg(target_arch = "wasm32")]
     v.resize(len, 0);
     Ok(v)
@@ -505,5 +512,23 @@ fn finish_band(lay: &Layout, band: &mut [u8]) {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod zeroing_tests {
+    use super::{refill_zeroed, zeroed};
+
+    /// Zeroing a large buffer on a pool with many workers and small stacks: the work is split
+    /// into a bounded number of pieces, so no worker's stack fills up with nested splits.
+    #[test]
+    fn zeroing_on_a_wide_pool_with_small_stacks_completes() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(256).stack_size(256 << 10).build().unwrap();
+        let v = pool.install(|| zeroed(64 << 20)).unwrap();
+        assert!(v.len() == 64 << 20 && v.iter().all(|&b| b == 0));
+        let mut v = v;
+        v.fill(7);
+        let v = pool.install(|| refill_zeroed(v, 48 << 20)).unwrap();
+        assert!(v.len() == 48 << 20 && v.iter().all(|&b| b == 0));
     }
 }

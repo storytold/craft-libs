@@ -3,8 +3,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_menu::{Gallery, GalleryFace, GalleryItem, GroupLevel};
-use craft_ui::contract::Show as _;
+use craft_behavior::IconId;
+use craft_menu::{Gallery, GalleryFace, GalleryItem, GroupLevel, Ribbon, RibbonGroup, RibbonTab};
+use craft_ui::buttons::{IconButton, RibbonLook};
+use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Stack;
 use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::{Label, with_env};
@@ -190,4 +193,213 @@ fn a_framed_gallery_paints_sunken_well_and_stepper_track() {
     let stepper_track =
         seen.iter().find(|(rect, fill)| *fill == panel && rect.contains_rect(column.shrink(1.0)) && gallery_rect.contains_rect(*rect));
     assert!(stepper_track.is_some(), "a panel fill covers the stepper track column {column:?}: {seen:?}");
+}
+
+/// The pointer resting on a tile fills it and shows the item's name, which an uncaptioned gallery does not paint.
+#[trial]
+fn a_tile_under_the_pointer_fills_and_names_its_item() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::testing::pointer::moved;
+
+    fn fills_over(shapes: &[egui::Shape], tile: Rect) -> usize {
+        shapes
+            .iter()
+            .map(|shape| match shape {
+                egui::Shape::Vec(inner) => fills_over(inner, tile),
+                egui::Shape::Rect(rect) => {
+                    usize::from(rect.fill.a() > 0 && rect.rect.contains_rect(tile.shrink(1.0)) && tile.expand(1.0).contains_rect(rect.rect))
+                }
+                _ => 0,
+            })
+            .sum()
+    }
+
+    let mut fixture = Fixture::new(|ui| {
+        let paint = |_: &ContentPainterCx, _: Rect| {};
+        let items: Vec<GalleryItem<'_, usize>> =
+            (0..10).map(|at| GalleryItem { key: at, label: Label::from(format!("Tile {at}")), face: GalleryFace::Paint(&paint) }).collect();
+        let _ = Gallery::new("Styles", &items, None).tiles(6, 3).show(ui);
+    });
+    fixture.settle();
+    let tile = fixture.by_label("Tile 1").expect("the second tile shows").rect;
+    let at_rest = fills_over(&fixture.frame_shapes(), tile);
+    fixture.frame(vec![moved(tile.center())]).advance(DELAY).settle();
+    assert!(fills_over(&fixture.frame_shapes(), tile) > at_rest, "the tile under the pointer is filled");
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(texts.iter().any(|text| text == "Tile 1"), "the tile's item names it: {texts:?}");
+}
+
+/// The current tile paints an `accent.soft` fill and a 1 pt `accent.solid` edge stroked inside it, and a non-current
+/// tile paints neither; nothing filled `accent.solid` lies under the tile's content (a translucent `accent.soft`
+/// would show it through); the fill stays under the focus ring, so a focused current tile still reads as current.
+/// This holds in light and dark, at standard and high contrast.
+#[trial]
+fn the_current_tile_paints_an_accent_fill_and_edge_even_when_focused() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::runtime::env::Env;
+    use egui::Color32;
+
+    /// A painted rect: its bounds, fill, and the colour of its stroke when it has one.
+    struct Painted {
+        rect: Rect,
+        fill: Color32,
+        stroke: Option<Color32>,
+    }
+    fn rects(shapes: &[egui::Shape], out: &mut Vec<Painted>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Vec(inner) => rects(inner, out),
+                egui::Shape::Rect(r) => out.push(Painted { rect: r.rect, fill: r.fill, stroke: (r.stroke.width > 0.0).then_some(r.stroke.color) }),
+                _ => {}
+            }
+        }
+    }
+
+    for (mode, contrast) in
+        [(Mode::Light, Contrast::Standard), (Mode::Dark, Contrast::Standard), (Mode::Light, Contrast::High), (Mode::Dark, Contrast::High)]
+    {
+        let colors = Rc::new(Cell::new((craft_theme::Rgba::TRANSPARENT, craft_theme::Rgba::TRANSPARENT)));
+        let held = colors.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let accent = Env::of(ui).tokens.tokens().color.accent;
+            held.set((accent.soft, accent.solid));
+            let paint = |_: &ContentPainterCx, _: Rect| {};
+            let items: Vec<GalleryItem<'_, usize>> =
+                (0..3).map(|at| GalleryItem { key: at, label: Label::from(format!("Tile {at}")), face: GalleryFace::Paint(&paint) }).collect();
+            let _ = Gallery::new("Styles", &items, Some(&0)).tiles(3, 3).show(ui);
+        });
+        fixture.theme(mode, contrast).settle();
+        let (soft, solid) = colors.get();
+        let [fill, edge] = [soft, solid].map(|c| {
+            let [r, g, b, a] = c.0;
+            Color32::from_rgba_unmultiplied(r, g, b, a)
+        });
+        assert_ne!(fill, edge, "{mode:?} {contrast:?}: the fill and the edge are different colours");
+        let [current, other] = ["Tile 0", "Tile 1"].map(|name| fixture.by_label(name).expect("the tile shows"));
+        let (current, other) = (current.rect, other.rect);
+        let near = |p: &Painted, tile: Rect| p.rect.intersects(tile) && tile.expand(8.0).contains_rect(p.rect);
+        let seen = |fixture: &mut Fixture| {
+            let mut seen = Vec::new();
+            rects(&fixture.frame_shapes(), &mut seen);
+            seen
+        };
+        let shapes = seen(&mut fixture);
+        let who = format!("{mode:?} {contrast:?}");
+        assert!(shapes.iter().any(|p| p.fill == fill && near(p, current)), "{who}: the current tile fills accent.soft");
+        assert!(shapes.iter().any(|p| p.stroke == Some(edge) && near(p, current)), "{who}: the current tile's edge is an accent.solid stroke");
+        assert!(
+            !shapes.iter().any(|p| p.fill == edge && p.rect.contains_rect(current.shrink(2.0))),
+            "{who}: no accent.solid fill lies under the tile"
+        );
+        assert!(!shapes.iter().any(|p| (p.fill == fill || p.stroke == Some(edge)) && near(p, other)), "{who}: another tile paints neither");
+
+        fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+        let tile0 = fixture.by_label("Tile 0").expect("the tile shows").node;
+        assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), tile0, "{who}: Tab focused the current tile");
+        let shapes = seen(&mut fixture);
+        assert!(shapes.iter().any(|p| p.fill == fill && near(p, current)), "{who}: the focused current tile keeps its fill");
+    }
+}
+
+/// What a ribbon row shows of a framed gallery of three 3:2 tiles in a titled group, beside a column of three buttons.
+struct InRow {
+    /// The gallery's own rect.
+    gallery: Rect,
+    tile: Rect,
+    /// The three buttons together.
+    column: Rect,
+    /// The column of three buttons beside the gallery, one in each of the ribbon's rows.
+    rows: Rect,
+    /// The sunken fills painted inside the gallery's rect.
+    frames: Vec<Rect>,
+}
+
+/// The gallery in a ribbon whose rows are `row` high, its tiles' pictures `size` high.
+fn in_row(row: u8, size: ThumbSize) -> InRow {
+    fn fills(shapes: &[egui::Shape], fill: egui::Color32, out: &mut Vec<Rect>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Vec(inner) => fills(inner, fill, out),
+                egui::Shape::Rect(rect) if rect.fill == fill => out.push(rect.rect),
+                _ => {}
+            }
+        }
+    }
+    let seen = Rc::new(Cell::new((Rect::NOTHING, egui::Color32::TRANSPARENT)));
+    let held = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let [r, g, b, a] = craft_ui::runtime::env::Env::of(ui).tokens.tokens().color.surface.sunken.0;
+        let sunken = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let held = &held;
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(RibbonLook::default().row(row)).show(ui, |body, _| {
+            body.group(RibbonGroup::new("styles", "Styles", IconId::new("list").into()), |ui| {
+                let paint = |_: &ContentPainterCx, _: Rect| {};
+                let items: Vec<GalleryItem<'_, usize>> =
+                    (0..9).map(|at| GalleryItem { key: at, label: Label::from(format!("Tile {at}")), face: GalleryFace::Paint(&paint) }).collect();
+                let out = Gallery::new("Styles", &items, None).tiles(3, 3).aspect(ThumbAspect::new(3, 2)).thumb(size).framed().show(ui);
+                held.set((out.response.rect, sunken));
+                let _ = Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                    for name in ["Row 0", "Row 1", "Row 2"] {
+                        IconButton::new(IconId::new("list")).label(name).show(ui);
+                    }
+                });
+            });
+        });
+    });
+    fixture.settle();
+    let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} shows")).rect;
+    let (tile, column) = (rect("Tile 0"), rect("Previous row").union(rect("Next row")).union(rect("More")));
+    let rows = rect("Row 0").union(rect("Row 2"));
+    let (gallery, sunken) = seen.get();
+    let mut frames = Vec::new();
+    fills(&fixture.frame_shapes(), sunken, &mut frames);
+    frames.retain(|frame| gallery.expand(1.0).contains_rect(*frame));
+    InRow { gallery, tile, column, rows, frames }
+}
+
+/// Taller rows don't stretch a gallery: its tiles keep their shape, its buttons and frame are as high as the tiles,
+/// and all of them are centred in the gallery's room.
+#[trial]
+fn taller_rows_keep_a_gallerys_tiles_and_centre_its_strip() {
+    for size in [ThumbSize::Medium, ThumbSize::Large] {
+        let (low, high) = (in_row(20, size), in_row(24, size));
+        assert!((high.tile.size() - low.tile.size()).length() < 0.5, "{size:?}: the tile keeps its shape: {:?} against {:?}", high.tile, low.tile);
+        assert!(high.column.height() <= high.tile.height() + 0.5, "{size:?}: the buttons {:?} are no taller than {:?}", high.column, high.tile);
+        assert!(high.gallery.height() > high.tile.height(), "{size:?}: the gallery keeps the room of its rows");
+        assert!((high.gallery.min.y - high.rows.min.y).abs() < 0.5, "{size:?}: the gallery starts with the rows {:?}", high.rows);
+        assert!((high.gallery.max.y - high.rows.max.y).abs() < 0.5, "{size:?}: {:?} ends with the rows {:?}", high.gallery, high.rows);
+        for part in [high.tile, high.column] {
+            assert!((part.center().y - high.gallery.center().y).abs() < 0.5, "{size:?}: {part:?} is centred in {:?}", high.gallery);
+        }
+        assert!(
+            high.frames.iter().any(|frame| (frame.height() - high.tile.height()).abs() < 1.0 && frame.contains_rect(high.tile.shrink(1.0))),
+            "{size:?}: the frame follows the tile {:?}: {:?}",
+            high.tile,
+            high.frames
+        );
+    }
+}
+
+/// How many shapes a gallery of one rendered tile of a transparent image paints, as built or with `checker(false)`.
+fn shapes_of_rendered(opt_out: bool) -> usize {
+    use craft_ui::primitives::textures::{FakeThumbSource, ThumbnailOptions, Thumbnails};
+    let mut fixture = Fixture::new(move |ui| {
+        let options = ThumbnailOptions::new().jobs(std::sync::Arc::new(craft_host::InlineJobs));
+        let thumbnails = Thumbnails::<u64>::in_context(ui.ctx(), "gallery_checker_test", options);
+        let source = FakeThumbSource::<u64>::new();
+        // The default case sets nothing, so a default that turned the grid off fails here.
+        let face = GalleryFace::rendered(1, &thumbnails, &source);
+        let face = if opt_out { face.checker(false) } else { face };
+        let items = [GalleryItem { key: 0_usize, label: Label::from("Mask"), face }];
+        Gallery::new("Symbols", &items, None).tiles(1, 1).show(ui);
+    });
+    fixture.settle();
+    fixture.frame_shapes().len()
+}
+
+#[trial]
+fn a_rendered_gallery_tile_paints_a_checker_unless_it_opts_out() {
+    let (with, without) = (shapes_of_rendered(false), shapes_of_rendered(true));
+    assert!(with > without, "the default paints {with} shapes, the opt-out {without}: the grid is the difference");
 }

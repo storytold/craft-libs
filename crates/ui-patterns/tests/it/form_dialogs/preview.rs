@@ -3,6 +3,7 @@
 use craft_behavior::CanvasTransform;
 use craft_ui::contract::Show as _;
 use craft_ui::patterns::form_dialogs::{PreviewPane, PreviewView, PreviewZoom};
+use craft_ui::runtime::env::{ZoomPrecision, with_env};
 use craft_ui::testing::{Fixture, trial};
 use egui::load::SizedTexture;
 use egui::{Key, Modifiers, Pos2, TextureId, Vec2, pos2, vec2};
@@ -18,6 +19,20 @@ fn type_zoom(fixture: &mut Fixture, text: &str) {
     fixture.key(Key::A, Modifiers::COMMAND);
     fixture.type_text(text);
     fixture.key(Key::Enter, Modifiers::NONE).settle();
+}
+
+// An empty preview shows its placeholder inside the well and no progress line: it is no render under way.
+#[trial]
+fn an_empty_preview_shows_its_placeholder_and_no_progress() {
+    let mut fixture = Fixture::new(|ui| {
+        let view = PreviewView::fitting();
+        let _ = PreviewPane::state("Preview", craft_ui::patterns::form_dialogs::PreviewState::Empty("No file selected".into()), &view).show(ui);
+    });
+    fixture.room(vec2(400.0, 300.0)).settle();
+    let pane = fixture.by_label("Preview").expect("the pane");
+    let placeholder = fixture.by_label("No file selected").expect("the placeholder is shown");
+    assert!(pane.rect.contains_rect(placeholder.rect), "the placeholder sits in the well");
+    assert!(fixture.by_label("Rendering preview").is_none(), "an empty preview has no progress line");
 }
 
 // A typed zoom sets the view's zoom, inside the view's zoom range.
@@ -82,4 +97,41 @@ fn a_click_reports_the_picture_point_under_it() {
     assert!(near(centred, pos2(PICTURE.x / 2.0 + 2.0, PICTURE.y / 2.0 + 1.0)) && moved, "{centred:?} {moved}");
     let (kept, moved) = click(8.0, false, vec2(16.0, 8.0));
     assert!(near(kept, pos2(PICTURE.x / 2.0 + 2.0, PICTURE.y / 2.0 + 1.0)) && !moved, "{kept:?} {moved}");
+}
+
+/// The zoom text the row shows for `scale`, under the env's zoom precision when one is given.
+fn shown_zoom(scale: f32, precision: Option<ZoomPrecision>) -> Vec<String> {
+    let view = PreviewView::new(CanvasTransform::new(scale, Vec2::ZERO));
+    let mut fixture = Fixture::new(move |ui| {
+        let show = |ui: &mut egui::Ui| {
+            PreviewZoom::new(&view).show(ui);
+        };
+        match precision {
+            Some(precision) => with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(precision);
+                },
+                show,
+            ),
+            None => show(ui),
+        }
+    });
+    fixture.settle();
+    fixture.texts().iter().map(|run| run.text.clone()).collect()
+}
+
+/// Under the env's whole zoom precision, a fractional zoom shows with no decimals.
+#[trial]
+fn a_whole_zoom_precision_shows_the_preview_zoom_without_decimals() {
+    let shown = shown_zoom(0.9415, Some(ZoomPrecision::Whole));
+    assert!(shown.iter().any(|text| text == "94"), "the zoom shows as 94: {shown:?}");
+    assert!(!shown.iter().any(|text| text.contains('.') || text.contains(',')), "no decimals shown: {shown:?}");
+}
+
+/// Without a precision set, a fractional zoom step keeps its decimals, as image apps need.
+#[trial]
+fn a_default_preview_zoom_keeps_a_fractional_step() {
+    let shown = shown_zoom(0.125, None);
+    assert!(shown.iter().any(|text| text.starts_with("12") && text.len() > 2), "the zoom keeps its decimals: {shown:?}");
 }
