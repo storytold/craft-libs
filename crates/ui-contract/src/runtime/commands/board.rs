@@ -862,14 +862,14 @@ impl Board {
                 Some(_) => reached,
             };
         let live = app || instance.is_some_and(|id| self.is_live(ctx, id));
-        let refused = !(modal && live && !matches!(declaring, Some(Declaration::Focused { inactive: true })));
+        let available = live && !matches!(declaring, Some(Declaration::Focused { inactive: true }));
+        let refused = from.external_modal || !modal || !available;
         // A system dialog covers every command surface. Within the app, only a component outside the modal's chain
         // sits behind that modal layer.
-        let behind_modal = from.modal_open
-            && !modal
-            && live
-            && flags.enabled
-            && (from.external_modal || matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at))));
+        let behind_modal = flags.enabled
+            && available
+            && ((from.external_modal && modal)
+                || (from.modal_open && !modal && matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at)))));
         let chord = self.keymap.as_ref().and_then(|cache| cache.keymap.shown_chord(command));
         let chord_text = chord.and_then(|chord| self.keymap.as_ref()?.shown_text.get(&chord).cloned());
         let resolved = ResolvedCommand {
@@ -1553,17 +1553,15 @@ pub(crate) fn note_focus(ctx: &Context, id: Id, chain: &CommandChain) {
 }
 
 pub(crate) fn set_modal_open(ctx: &Context, open: bool, viewport: ViewportId, root: Option<Id>) {
-    let external_modal = frame::external_modal_open(ctx);
     with(ctx, |board| {
         let held = match root {
             Some(root) => board.modal_roots.insert(viewport, root),
             None => board.modal_roots.remove(&viewport),
         };
-        if board.here.modal_open != open || board.here.external_modal != external_modal || held != root {
+        if board.here.modal_open != open || held != root {
             board.gens.shared += 1;
         }
         board.here.modal_open = open;
-        board.here.external_modal = external_modal;
     });
 }
 
@@ -2013,7 +2011,7 @@ pub(crate) fn fire_bound(ctx: &Context, command: &ResolvedCommand, mods: craft_k
 
 /// Queues `command` for its instance with `source`; false when disabled.
 pub(crate) fn fire_resolved(ctx: &Context, command: &ResolvedCommand, source: FireSource, mods: craft_keymap::Mods) -> bool {
-    if !command.enabled || !crate::runtime::measure::effect(ctx, "board::fire_resolved") {
+    if !command.enabled || frame::external_modal_open(ctx) || !crate::runtime::measure::effect(ctx, "board::fire_resolved") {
         return false;
     }
     queue(
@@ -2330,6 +2328,7 @@ pub(crate) fn begin(ctx: &Context) {
     let focused = focus::record(ctx, viewport).focused;
     let shortcuts = keys::take_shortcuts(ctx);
     let now = pass::now(ctx);
+    let external_modal = frame::external_modal_open(ctx);
     let held_open = sampler::held_canvas(ctx);
     // A shortcut pressed in a menu or on a menu bar matches where the focus returns to once the menus close.
     let returning = focused.filter(|_| !shortcuts.keys.is_empty()).and_then(|focused| Returning::of(ctx, focused));
@@ -2345,6 +2344,10 @@ pub(crate) fn begin(ctx: &Context) {
         None => None,
     };
     let taken = with(ctx, |board| {
+        if board.here.external_modal != external_modal {
+            board.here.external_modal = external_modal;
+            board.gens.shared += 1;
+        }
         if board.held_open != held_open {
             board.held_open = held_open;
             board.gens.shared += 1;

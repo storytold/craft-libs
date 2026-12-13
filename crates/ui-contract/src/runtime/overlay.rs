@@ -1285,10 +1285,7 @@ pub(crate) fn end_pass(ctx: &Context) {
     }
     let modal_at = top_modal.filter(|entry| !entry.window).and_then(|entry| order.iter().position(|layer| *layer == entry.layer));
     with_pass(ctx, |pass| pass.modal_order = modal_at.map(|at| (at, order)));
-    let any = {
-        let here = top_modal.is_some();
-        here || modal_elsewhere(ctx, viewport)
-    };
+    let any = top_modal.is_some() || modal_viewport(ctx, viewport).is_some();
     commands::set_modal_open(ctx, any, viewport, top_modal.map(|entry| entry.id));
 }
 

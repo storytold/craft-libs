@@ -85,6 +85,49 @@ fn an_external_modal_discards_new_and_deferred_input() {
     assert_eq!(run(false, vec![press(true)]), ["press"], "normal input resumes when the dialog closes");
 }
 
+#[trial]
+fn an_external_modal_keeps_touch_teardown() {
+    use craft_host::target::ShellInfo;
+    use craft_ui::runtime::InstallSpec;
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    use craft_ui::runtime::keys::{claim_alt_tap, take_alt_tap};
+    use craft_ui::testing::focus::named_id;
+    use craft_ui::testing::windows::FakeSystem;
+    use egui::{TouchDeviceId, TouchId, TouchPhase};
+    use std::sync::Arc;
+
+    for phase in [TouchPhase::End, TouchPhase::Cancel] {
+        let mut frames = Frames::uninstalled();
+        let system = Arc::new(FakeSystem::new());
+        system.set_buttons_held(None);
+        craft_ui::install(&frames.ctx, InstallSpec::new(ShellInfo::default(), system)).unwrap();
+        let touch = |id, phase| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(id), phase, pos: AT, force: None };
+        let tool = named_id("external modal touch Alt tool");
+        let taps = Cell::new(0);
+        let mut step = |external, events| {
+            set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(external));
+            frames.frame_without_input(events, |ui| {
+                taps.set(taps.get() + usize::from(take_alt_tap(ui.ctx(), tool)));
+                claim_alt_tap(ui.ctx(), tool);
+            });
+        };
+        let alt_down = || vec![Event::ModifiersChanged(Modifiers::ALT)];
+        let alt_up = || vec![Event::ModifiersChanged(Modifiers::NONE)];
+        step(false, vec![]);
+        step(false, vec![touch(1, TouchPhase::Start), Event::PointerMoved(AT), press(true)]);
+        step(false, alt_down());
+        step(false, alt_up());
+        step(false, vec![]);
+        assert_eq!(taps.get(), 0, "Alt is a drag modifier while the touch holds the primary button");
+        step(true, vec![touch(2, TouchPhase::Start), touch(1, phase), Event::PointerGone]);
+        step(false, alt_down());
+        step(false, alt_up());
+        step(false, vec![]);
+        assert_eq!(taps.get(), 1, "Alt is a standalone tap after a touch ends under the dialog");
+    }
+}
+
 /// A control keeps its enabled appearance while the system dialog ends a press that began in the app.
 #[trial]
 fn an_external_modal_cancels_a_press_that_has_already_started() {
@@ -431,6 +474,66 @@ fn a_modal_gate_blocks_commands_and_keeps_their_look_under_a_clear_backdrop() {
         if modal {
             assert!(!commands::fire(&frames.ctx, Shown::Apply, FireSource::Pointer), "the control cannot run while a modal has input");
         }
+    }
+}
+
+#[trial]
+fn the_system_dialog_gates_commands_on_the_current_pass() {
+    use craft_ui::runtime::commands::{self, FireSource};
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    use craft_ui::style::ModalBackdrop;
+
+    let mut frames = Frames::new();
+    let ready = RefCell::new(Seen::default());
+    frames.idle(5, |ui| {
+        Probe::new(&ready).command(Shown::Apply).show(ui);
+    });
+    for external in [false, true, false] {
+        set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(external));
+        frames.frame_without_input(vec![], |ui| {
+            let command = commands::resolve(ui.ctx(), Shown::Apply);
+            assert!(command.shows_enabled(ModalBackdrop::Clear), "the command keeps its appearance under a clear backdrop");
+            assert_eq!(command.shows_enabled(ModalBackdrop::Dim), !external);
+            assert_eq!(command.enabled, !external);
+            if external {
+                assert!(!commands::fire(ui.ctx(), Shown::Apply, FireSource::Pointer), "the first modal pass blocks commands");
+            }
+        });
+    }
+}
+
+#[trial]
+fn a_system_dialog_preserves_the_focused_fields_copy_availability() {
+    use craft_behavior::{EditCommand, Input};
+    use craft_ui::runtime::commands::{self, EditCommands};
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::focus::{EditSet, FocusTarget, KeyUse, request};
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    use craft_ui::style::ModalBackdrop;
+    use craft_ui::testing::focus::{Stop, named_id, register_stop, widget};
+
+    for selected in [false, true] {
+        let field = named_id("focused copy field");
+        let mut focus = true;
+        let inactive = if selected { EditSet::NONE } else { EditSet::NONE.with(EditCommand::Copy) };
+        let mut show = |ui: &mut Ui| {
+            widget(ui, field);
+            register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Text).with_inactive(inactive)));
+            if std::mem::take(&mut focus) {
+                request(ui.ctx(), FocusTarget::Id(field));
+            }
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        assert_eq!(commands::resolve(&frames.ctx, EditCommands::Copy).enabled, selected, "the field decides whether Copy is available");
+        for _ in 0..2 {
+            set_input(&frames.ctx, FrameInput::new(RootEnv::default()).external_modal(true));
+            frames.frame_without_input(vec![], &mut show);
+        }
+        let copy = commands::resolve(&frames.ctx, EditCommands::Copy);
+        assert_eq!(copy.shows_enabled(ModalBackdrop::Clear), selected, "Copy retains the field's appearance behind the dialog");
+        assert!(!copy.enabled);
     }
 }
 

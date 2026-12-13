@@ -128,6 +128,7 @@ pub(crate) fn kept_under_external_modal(event: &Event) -> bool {
         Event::PointerMoved(_)
             | Event::PointerGone
             | Event::PointerButton { pressed: false, .. }
+            | Event::Touch { phase: TouchPhase::End | TouchPhase::Cancel, .. }
             | Event::Key { pressed: false, .. }
             | Event::ModifiersChanged(_)
             | Event::WindowFocused(_)
@@ -1237,9 +1238,15 @@ pub(crate) struct RawState {
 pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
     // This frame's `RootEnv`, which `set_input` stored before egui ran the input hook.
     let root = crate::runtime::frame::root_input(ctx);
+    let external_modal = crate::runtime::frame::external_modal_open(ctx);
     // Each pass's input folds its own steps: a later pass of the frame, whose input holds no events, reads none.
-    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| state.folded.clear());
-    if root.ctrl_wheel_pinch {
+    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
+        state.folded.clear();
+        if external_modal {
+            state.last_pinch = None;
+        }
+    });
+    if root.ctrl_wheel_pinch && !external_modal {
         fold_legacy_pinch(ctx, input);
     }
     let (pages, keys) = (root.alt_codes, root.alt_code_keys);
