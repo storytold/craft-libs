@@ -27,6 +27,78 @@ fn character_leading_accepts_its_own_display_unit() {
     assert!(edits.borrow().contains(&CharacterChange::Leading(Leading::Fixed(72.0))));
 }
 
+/// The leading edits typing `text` into a Leading field shown in picas, with bare numbers read in `bare`.
+fn leading_typed_in_picas(bare: Option<craft_ui::runtime::env::UnitKind>, text: &str) -> Vec<craft_text::ui::character::CharacterChange> {
+    use craft_text::ui::{DocUnit, character::CharacterChange};
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size: Some(18.0), leading: Some(Leading::Fixed(36.0)), ..CharacterValues::default() };
+        let picas = DocUnit::new(UnitKind::Picas, 72.0);
+        let output = CharacterControls::new("Character", &values, &[], &[]).leading_unit(bare.map_or(picas, |unit| picas.bare_in(unit))).show(ui);
+        sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
+    });
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let leading = fixture.by_label("Leading").expect("the leading field");
+    fixture.click(&leading).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+    let leading: Vec<CharacterChange> = edits.borrow().iter().filter(|edit| matches!(edit, CharacterChange::Leading(_))).cloned().collect();
+    leading
+}
+
+/// The one leading value `edits` set, whatever number of edit events carried it.
+fn only_leading(edits: &[craft_text::ui::character::CharacterChange]) -> Option<Leading> {
+    use craft_text::ui::character::CharacterChange;
+    let mut values = edits.iter().filter_map(|edit| match edit {
+        CharacterChange::Leading(leading) => Some(*leading),
+        _ => None,
+    });
+    let first = values.next()?;
+    values.all(|value| value == first).then_some(first)
+}
+
+#[trial]
+fn character_leading_reads_a_bare_number_in_its_bare_unit() {
+    use craft_ui::runtime::env::UnitKind;
+
+    let points = leading_typed_in_picas(Some(UnitKind::Points), "12");
+    assert_eq!(only_leading(&points), Some(Leading::Fixed(12.0)), "a bare 12 is 12 pt when bare numbers are points: {points:?}");
+    let picas = leading_typed_in_picas(None, "12");
+    assert_eq!(only_leading(&picas), Some(Leading::Fixed(144.0)), "a bare 12 is 12 pc without a bare unit: {picas:?}");
+    let typed = leading_typed_in_picas(Some(UnitKind::Points), "1 in");
+    assert_eq!(only_leading(&typed), Some(Leading::Fixed(72.0)), "a typed unit still converts when bare numbers are points: {typed:?}");
+    let shown = leading_typed_in_picas(Some(UnitKind::Points), "1 pica");
+    assert_eq!(only_leading(&shown), Some(Leading::Fixed(12.0)), "the shown unit typed out is still picas: {shown:?}");
+}
+
+#[trial]
+fn character_size_reads_a_bare_number_in_the_units_bare_unit() {
+    use craft_text::ui::{DocUnit, character::CharacterChange};
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size: Some(18.0), ..CharacterValues::default() };
+        let output =
+            CharacterControls::new("Character", &values, &[], &[]).unit(DocUnit::new(UnitKind::Picas, 72.0).bare_in(UnitKind::Points)).show(ui);
+        sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
+    });
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let size = fixture.by_label("Font size").expect("the font-size field");
+    fixture.click(&size).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("12").key(Key::Enter, Modifiers::NONE).settle();
+    let sizes: Vec<f32> =
+        edits.borrow().iter().filter_map(|edit| if let CharacterChange::Size(points) = edit { Some(*points) } else { None }).collect();
+    assert!(!sizes.is_empty() && sizes.iter().all(|&points| points == 12.0), "a bare 12 is 12 pt in a picas size field: {sizes:?}");
+}
+
 #[trial]
 fn character_fields_are_readable_when_the_panel_is_narrowed() {
     let mut fixture = Fixture::new(|ui| {
