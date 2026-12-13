@@ -566,6 +566,40 @@ pub fn flow_paras(doc: &Document, p: &Paragraph) -> Vec<Para> {
     flow_paras_in(doc, p, FlowOpts::default(), None, &mut DrawingLinks::default())
 }
 
+/// Build the continuation paragraph started by a page break inside `p`.
+fn continuation_para(p: &Paragraph, out: &Para, doc: &Document, table: Option<&ParaProps>, opts: FlowOpts) -> Para {
+    let extra = out.extra.as_ref().and_then(|x| {
+        let mut x = (**x).clone();
+        x.drop_cap = None;
+        x.drop_cap_distance = None;
+        (x != craft_wordmodel::props::ParaProps::default()).then(|| Box::new(x))
+    });
+    let spacing = if out.inlines.is_empty() || !opts.spacing || out.list.is_none() { out.spacing } else { para_spacing(doc, p, false, table, opts) };
+    Para {
+        kind: out.kind,
+        list: None,
+        align: p.props.align,
+        rtl: out.rtl,
+        page_break: true,
+        keep_next: p.props.keep_next.unwrap_or(false),
+        inlines: Vec::new(),
+        spacing,
+        borders: out.borders,
+        section: None,
+        mark_ins: None,
+        mark_del: None,
+        fmt_change: None,
+        extra,
+        mark: None,
+        kept: None,
+        wrap: None,
+        index: None,
+        group: None,
+        // A list item's further paragraph, each piece of it.
+        item: out.item,
+    }
+}
+
 /// [`flow_paras`]; `tracked` keeps tracked changes: deleted text stays, and text carries its
 /// insertion and deletion marks.
 fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, table: Option<&ParaProps>, links: &mut DrawingLinks) -> Vec<Para> {
@@ -623,43 +657,12 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, table: Option<&P
             if c == PAGE_BREAK {
                 if !hidden {
                     out.push_text(&std::mem::take(&mut buf), &f);
-                    let extra = out.extra.as_ref().and_then(|x| {
-                        let mut x = (**x).clone();
-                        x.drop_cap = None;
-                        x.drop_cap_distance = None;
-                        (x != craft_wordmodel::props::ParaProps::default()).then(|| Box::new(x))
-                    });
-                    let next = Para {
-                        kind,
-                        list: None,
-                        align: p.props.align,
-                        rtl: out.rtl,
-                        page_break: true,
-                        keep_next: p.props.keep_next.unwrap_or(false),
-                        inlines: Vec::new(),
-                        spacing,
-                        borders,
-                        section: None,
-                        mark_ins: None,
-                        mark_del: None,
-                        fmt_change: None,
-                        extra,
-                        mark: None,
-                        kept: None,
-                        wrap: None,
-                        index: None,
-                        group: None,
-                        // A list item's further paragraph, each piece of it.
-                        item: out.item,
-                    };
+                    let next = continuation_para(p, &out, doc, table, opts);
                     let prev = std::mem::replace(&mut out, next);
                     if prev.inlines.is_empty() {
                         out.page_break |= prev.page_break;
                         out.list = prev.list;
                     } else {
-                        if opts.spacing && prev.list.is_some() {
-                            out.spacing = para_spacing(doc, p, false, table, opts);
-                        }
                         done.push(prev);
                     }
                 }
