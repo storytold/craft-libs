@@ -282,7 +282,8 @@ pub struct Start {
     state: Option<PathBuf>,
     /// This start's attempt file (with `state`).
     attempt: Option<PathBuf>,
-    mode: Mode,
+    /// Saved or requested mode. Use `mode()` for the window and its crash marker.
+    candidate: Mode,
     version: &'static str,
     /// [`Self::reset_to_default`] was used: a later [`Self::confirm`] must not save this mode over it.
     reset: Arc<AtomicBool>,
@@ -317,7 +318,7 @@ impl Start {
                 gl_verified: false,
                 state: None,
                 attempt: None,
-                mode: forced.unwrap_or(Mode::Default),
+                candidate: forced.unwrap_or(Mode::Default),
                 reset,
                 failed: Vec::new(),
                 version,
@@ -370,7 +371,7 @@ impl Start {
             gl_verified: false,
             state: Some(state),
             attempt: None,
-            mode: next.mode,
+            candidate: next.mode,
             reset,
             failed: Vec::new(),
             version,
@@ -382,7 +383,7 @@ impl Start {
     fn with_new_attempt(mut self, dir: &Path, now: u64, pid: u32) -> Self {
         let n = NEXT_ATTEMPT.fetch_add(1, Ordering::Relaxed);
         let path = dir.join(format!("{pid}-{n}.json"));
-        match write_atomic(&path, &attempt_json(self.mode, now)) {
+        match write_atomic(&path, &attempt_json(self.mode(), now)) {
             Ok(()) => self.attempt = Some(path),
             Err(e) => log::warn!("can't write {}: {e}", path.display()),
         }
@@ -393,10 +394,10 @@ impl Start {
     /// Windows GL candidate, callers that skip probing get software instead.
     pub fn mode(&self) -> Mode {
         #[cfg(all(windows, not(target_arch = "x86")))]
-        if self.mode == Mode::OpenGl && !self.gl_verified && !self.explicit_backend {
+        if self.candidate == Mode::OpenGl && !self.gl_verified && !self.explicit_backend {
             return Mode::Software;
         }
-        self.mode
+        self.candidate
     }
 
     /// The modes this process tried that failed, each with its error ([`Self::step_down`]).
@@ -417,7 +418,7 @@ impl Start {
 
     /// Running in a fallback mode, i.e. not the platform default.
     pub fn degraded(&self) -> bool {
-        self.mode != Mode::Default
+        self.mode() != Mode::Default
     }
 
     /// Move on after the start-up error wgpu reported (`error`) to the next mode this process has
@@ -465,17 +466,28 @@ impl Start {
         true
     }
 
-    /// Start in `next` instead, and save it at once with a new attempt file.
+    /// Activate a mode after selection. Verifying a saved GL candidate changes
+    /// the window's attempt from software to GL without clearing past failures.
     pub(super) fn switch_to(&mut self, next: Mode) {
-        self.mode = next;
+        let changed = self.candidate != next;
+        if !changed && self.mode() == next {
+            return;
+        }
+        self.candidate = next;
+        #[cfg(all(windows, not(target_arch = "x86")))]
+        {
+            self.gl_verified = next == Mode::OpenGl;
+        }
         if let Some(state) = self.state.clone() {
-            self.save(&state, Saved { mode: next, failures: 0 });
+            if changed {
+                self.save(&state, Saved { mode: next, failures: 0 });
+            }
             if let Some(old) = self.attempt.take() {
                 remove_quietly(&old);
                 if let Some(dir) = old.parent() {
                     let n = NEXT_ATTEMPT.fetch_add(1, Ordering::Relaxed);
                     let path = dir.join(format!("{}-{n}.json", std::process::id()));
-                    let path = match write_atomic(&path, &attempt_json(self.mode, unix_now())) {
+                    let path = match write_atomic(&path, &attempt_json(self.mode(), unix_now())) {
                         Ok(()) => Some(path),
                         Err(e) => {
                             log::warn!("can't write {}: {e}", path.display());
@@ -559,7 +571,7 @@ impl Start {
         let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).map(Ok).unwrap_or_else(std::env::current_exe);
         match exe.and_then(|exe| {
             before_spawn();
-            spawn(exe, relaunch_args(std::env::args_os().skip(1), self.mode))
+            spawn(exe, relaunch_args(std::env::args_os().skip(1), self.mode()))
         }) {
             Ok(status) => Some(status.code().unwrap_or(1)),
             Err(e) => {

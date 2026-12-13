@@ -374,17 +374,13 @@ fn display_drivers() -> String {
 
 /// The headless retry passed. Track the new window so a hang is attributed to its mode.
 #[cfg(all(windows, not(target_arch = "x86")))]
-pub(super) fn accept_retry(start: &mut Start) {
+pub(super) fn accept_retry(start: &Start) {
     let drivers = start.folder().map(|_| display_drivers()).unwrap_or_default();
-    accept_probe(start, &drivers);
+    open_record(start, &drivers);
 }
 
-/// Expose the verified mode even without a folder. Track the window until it paints or ends.
-fn accept_probe(start: &mut Start, drivers: &str) {
-    #[cfg(all(windows, not(target_arch = "x86")))]
-    {
-        start.gl_verified = start.mode == Mode::OpenGl;
-    }
+/// Track the window until it paints or ends.
+fn open_record(start: &Start, drivers: &str) {
     let Some(dir) = start.folder() else { return };
     let r = Record { version: start.version.to_string(), mode: start.mode(), drivers: drivers.to_string(), started: unix_now(), open: true };
     let path = dir.join(TEST_FILE);
@@ -427,13 +423,13 @@ pub fn choose(start: &mut Start, forced: bool, _log: Option<&Path>, child_args: 
     // A panic relaunch passes the next mode via --graphics. It is still an
     // automatic attempt: let a failed GL child continue to software.
     #[cfg(all(windows, not(target_arch = "x86")))]
-    let forced = forced && !(start.mode == Mode::OpenGl && std::env::var_os("CRAFT_GRAPHICS_RELAUNCHED").is_some());
+    let forced = forced && !(start.candidate == Mode::OpenGl && std::env::var_os("CRAFT_GRAPHICS_RELAUNCHED").is_some());
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => {
             log::warn!("no graphics test start: {e}");
             #[cfg(all(windows, not(target_arch = "x86")))]
-            if start.mode == Mode::OpenGl {
+            if start.candidate == Mode::OpenGl {
                 let reason = outcome_text(&Outcome::NotRun(e.to_string()));
                 start.add_failure(Mode::OpenGl, &reason);
                 if !forced {
@@ -477,7 +473,7 @@ pub(super) fn choose_with(
     test: impl Fn(&Path, Mode) -> Outcome,
 ) -> Result<(), Vec<(Mode, String)>> {
     // Probe the requested candidate while mode() still shields callers from unverified GL.
-    let candidate = start.mode;
+    let candidate = start.candidate;
     let record = match start.folder() {
         Some(dir) => read_small(&dir.join(TEST_FILE)).and_then(|t| parse_record(&t)),
         // A missing data folder prevents caching, but GL still needs a child test.
@@ -487,7 +483,8 @@ pub(super) fn choose_with(
     };
     let needed = need(record.as_ref(), candidate, start.version, drivers, unix_now());
     if needed == Need::No {
-        accept_probe(start, drivers);
+        start.switch_to(candidate);
+        open_record(start, drivers);
         return Ok(());
     }
     // FilmCraft passes forced=true for every --graphics value. "default"
@@ -532,14 +529,14 @@ pub(super) fn test_modes(exe: &Path, start: &mut Start, modes: &[Mode], drivers:
                 continue;
             }
         }
-        if mode != start.mode {
+        if mode != start.candidate {
             log::warn!(
                 "starting with graphics mode {} after its test start (`--graphics default` or the notice in the window goes back)",
                 mode.name()
             );
-            start.switch_to(mode);
         }
-        accept_probe(start, drivers);
+        start.switch_to(mode);
+        open_record(start, drivers);
         return Ok(());
     }
     Err(())

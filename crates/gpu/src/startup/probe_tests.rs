@@ -345,6 +345,26 @@ fn begin_keeps_gl_private_until_the_recovery_probe_passes() {
 
 #[cfg(all(windows, not(target_arch = "x86")))]
 #[test]
+fn an_unprobed_software_crash_does_not_count_against_gl() {
+    let dir = temp_dir("gl-accounting");
+    let unprobed = Start::begin_at(Some(&dir), false, Some(Mode::OpenGl), NOW, 45, V);
+    assert_eq!(unprobed.mode(), Mode::Software);
+    let mut retry = Start::begin_at(Some(&dir), false, None, NOW + DEATH_WINDOW.as_secs(), 46, V);
+    let saved = read_small(&dir.join(STATE_FILE)).and_then(|s| parse_state(&s));
+    assert_eq!(saved, Some(Saved { mode: Mode::OpenGl, failures: 0 }));
+    let attempts = || list_attempts(&dir.join(ATTEMPTS_DIR)).into_iter().filter_map(|(_, a)| a.map(|a| a.mode)).collect::<Vec<_>>();
+    assert_eq!(attempts(), [Mode::Software]);
+    let (seen, test) = counting(|_| Outcome::Passed(Report::default()));
+    assert_eq!(choose_with(&mut retry, false, Path::new("app"), "GPU 1.0", test), Ok(()));
+    assert_eq!(*seen.borrow(), [Mode::OpenGl]);
+    assert_eq!(attempts(), [Mode::OpenGl]);
+    retry.confirm();
+    assert!(attempts().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(all(windows, not(target_arch = "x86")))]
+#[test]
 fn skipping_the_probe_confirms_the_software_mode_that_actually_painted() {
     let dir = temp_dir("gl-skipped");
     let start = Start::begin_at(Some(&dir), false, Some(Mode::OpenGl), NOW, 34, V);
