@@ -243,7 +243,7 @@ fn a_picked_dot_wears_its_ring_clear_of_the_dot() {
 }
 
 /// The pixels `shapes` paint on a display of `pixels_per_point`, `side` pixels square, as premultiplied colors over a
-/// clear ground, each sampled at its center as a GPU samples a triangle.
+/// clear ground, each sampled near its center as a GPU samples a triangle.
 fn pixels(ctx: &egui::Context, shapes: Vec<Shape>, pixels_per_point: f32, side: usize) -> Vec<[f32; 4]> {
     let mut image = vec![[0.0; 4]; side * side];
     let clipped = shapes.into_iter().map(|shape| ClippedShape {
@@ -533,4 +533,54 @@ fn a_ring_swatch_fills_its_cell_evenly() {
         .expect("the ring's outlines");
     let snapped = cell.round_to_pixels(1.5);
     assert!((outline.min - snapped.min).length() < 0.01 && (outline.max - snapped.max).length() < 0.01, "{outline:?} fills {snapped:?}");
+}
+
+/// At low display scales, rounding a corner can leave it nonzero after a stroke. The band still reaches its inner
+/// edge on every side, with no paint in the hole and no extra opacity from overlapping strokes.
+#[trial]
+fn a_ring_wells_band_is_complete_below_one_pixel_per_point() {
+    let tokens = tokens(Mode::Dark, Contrast::Standard);
+    let band = Srgba { a: 0.5, ..Srgba::rgb(0.2, 0.9, 0.2) };
+    let state = StateSet::new(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, 0.0));
+    for scale in [0.5, 0.8, 1.0, 1.25, 2.0] {
+        let mut frames = Frames::new();
+        frames.pixels_per_point(scale);
+        let ctx = frames.ctx.clone();
+        let style = with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Sm, |cx| Swatch::<()>::style(cx, Swatch::new("", band).style_key()));
+        let radii = [egui::CornerRadius::ZERO, egui::CornerRadius::same(3), egui::CornerRadius { nw: 3, ne: 6, sw: 9, se: 12 }];
+        for radius in radii {
+            let mut ring = None;
+            let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+                let well = Rect::from_min_size(egui::pos2(8.0, 8.0), vec2(64.0, 64.0));
+                ring = Some(RingWell::new(draw, well));
+                paint_ring(draw, well, band, &style, &state, radius);
+            });
+            let ring = ring.expect("the frame painted");
+            let bands = shapes.into_iter().filter(|shape| matches!(shape, Shape::Rect(r) if r.stroke.color == egui::Color32::from(band))).collect();
+            let side = (80.0 * scale).ceil() as usize;
+            let image = pixels(&ctx, bands, scale, side);
+            let hole = ring.hole.expect("the large well has a hole");
+            let center = (ring.well.center().to_vec2() * scale).floor();
+            let [left, top, right, bottom] =
+                [ring.well.left(), ring.well.top(), ring.well.right(), ring.well.bottom()].map(|v| (v * scale).round() as usize);
+            let thickness = (ring.band * scale).round() as usize;
+            for inset in 1..thickness {
+                let samples = [
+                    (left + inset, center.y as usize),
+                    (right - 1 - inset, center.y as usize),
+                    (center.x as usize, top + inset),
+                    (center.x as usize, bottom - 1 - inset),
+                ];
+                for (x, y) in samples {
+                    let alpha = image[y * side + x][3];
+                    assert!(
+                        (alpha - 0.5).abs() < 0.05,
+                        "scale {scale}, corners {radius:?}, inset {inset}: the full band is painted once, alpha {alpha}"
+                    );
+                }
+            }
+            let at = (hole.center().to_vec2() * scale).floor();
+            assert!(image[at.y as usize * side + at.x as usize][3] < 0.02, "scale {scale}, corners {radius:?}: the middle stays clear");
+        }
+    }
 }

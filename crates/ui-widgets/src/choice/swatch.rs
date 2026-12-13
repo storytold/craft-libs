@@ -579,9 +579,9 @@ pub fn paint_ring(draw: &Draw<'_>, well: Rect, color: Srgba, style: &SwatchStyle
     let pixel = draw.width(StrokeWidth::Hairline);
     let (mut rect, mut corners, mut remaining) = (ring.well, radius, ring.band);
     // Inside strokes widen nonzero corners smaller than their width. Each stroke ends at the tightest remaining
-    // corner or the band's inner edge, and the next starts there without overlapping it. Four corners plus the
-    // square remainder take at most five strokes.
-    for _ in 0..5 {
+    // corner or the band's inner edge, and the next starts there without overlapping it. Rounded corners may stay
+    // nonzero below one pixel per point, but each stroke consumes at least one pixel until the band is complete.
+    loop {
         let smallest = [corners.nw, corners.ne, corners.sw, corners.se].into_iter().filter(|&corner| corner > 0).min();
         let width = smallest.map_or(remaining, |corner| RuleWidth::Points(f32::from(corner)).points(1.0 / pixel).min(remaining));
         draw.stroke(&PaintShape::Rect(rect, corners), DataWidth::points(width), fill);
