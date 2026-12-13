@@ -418,6 +418,10 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                 while let Some((command, _)) = cx.take_command::<ViewCommands>() {
                     state.view.apply(command);
                 }
+                let can_scale_paste = {
+                    let pass = work.editor.pass(&ctx, &mut work.session, &work.settings, scene, source);
+                    pass.paste_placement().is_some()
+                };
                 while let Some((command, fired)) = cx.take_command::<VanishingPointCommands>() {
                     if command == VanishingPointCommands::NewPlane {
                         work.new_plane.open = true;
@@ -425,7 +429,7 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                     }
                     // A tool key's release picks nothing.
                     let Some(pick) = command.pick().filter(|_| fired.phase != FirePhase::Release) else { continue };
-                    if pick == Pick::ScalePaste && work.paste_placement().is_none() {
+                    if pick == Pick::ScalePaste && !can_scale_paste {
                         continue;
                     }
                     let slot = state.slots.iter().find(|slot| slot.tools.iter().any(|entry| entry.id == pick));
