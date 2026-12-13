@@ -1,15 +1,16 @@
 //! SVG path data (SVG 1.1 §8.3 / SVG 2 §9.3): every command, implicit repeats, relative
-//! coordinates, smooth curves and elliptical arcs (converted to cubics through kurbo's `SvgArc`).
+//! coordinates, smooth curves and elliptical arcs (converted to bounded quarter-turn cubics).
 //! Parsing stops at the first error, keeping what was read (as the specification asks).
 //!
 //! Compatibility API for importers requiring kurbo quadratics and cubic arc expansion,
 //! distinct from the strict neutral [`crate::path_data::parse_path`] API. Retains EffectCraft's
-//! malformed-prefix, close-path, finite-coordinate, radius-scaled tolerance and endpoint rules.
+//! malformed-prefix, close-path and finite-coordinate rules.
 //! Source: EffectCraft `pathdata.rs` at `05fc7f28352361f8f183da900ac5f4dfc9b69799`.
 //! Brandon Thomas authored the parser and post-Z termination fix; NetterSilver the arc
 //! tolerance/endpoint fixes; FredApps the finite-coordinate and element-budget safeguards.
 
-use kurbo::{BezPath, PathEl, Point, SvgArc, Vec2};
+use kurbo::{Affine, BezPath, PathEl, Point, SvgArc, Vec2};
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 /// Maximum path elements retained from one SVG path or point list.
 pub const MAX_PATH_ELEMENTS: usize = 100_000;
@@ -322,25 +323,15 @@ fn segment(l: &mut Lex, c: u8, base: Vec2, p: &mut BezPath, state: &mut PathStat
             let large = l.flag()?;
             let sweep = l.flag()?;
             let e = pt(l)?;
-            let arc = SvgArc { from: state.current, to: e, radii: Vec2::new(rx, ry), x_rotation: rot.to_radians(), large_arc: large, sweep };
-            let mut last_end = None;
-            if let Some(a) = kurbo::Arc::from_svg_arc(&arc) {
-                // Scale tolerance with the radius so the segment count stays bounded.
-                let tol = 0.1_f64.max(a.radii.x.max(a.radii.y) * 1e-4);
-                a.to_cubic_beziers(tol, |c1, c2, end| {
-                    if limit.exceeded {
-                        return;
-                    }
-                    if push_element(p, PathEl::CurveTo(c1, c2, end), limit) {
-                        last_end = Some(end);
-                    }
-                });
-            }
-            if limit.exceeded {
-                return None;
-            }
-            // Degenerate arcs (e.g. huge radii) may emit nothing or stop short of the end point.
-            if last_end.is_none_or(|q| (q - e).hypot() > 1e-3 * (1.0 + e.to_vec2().hypot())) && !push_element(p, PathEl::LineTo(e), limit) {
+            let arc = SvgArc {
+                from: state.current,
+                to: e,
+                radii: Vec2::new(rx, ry),
+                x_rotation: rot.rem_euclid(360.0).to_radians(),
+                large_arc: large,
+                sweep,
+            };
+            if !push_arc(p, arc, limit) {
                 return None;
             }
             state.current = e;
@@ -350,6 +341,63 @@ fn segment(l: &mut Lex, c: u8, base: Vec2, p: &mut BezPath, state: &mut PathStat
         _ => return None,
     }
     Some(())
+}
+
+/// SVG endpoint-to-centre conversion followed by one cubic for each quarter turn at most.
+/// See <https://www.w3.org/TR/SVG/implnote.html#ArcImplementationNotes>.
+fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
+    if arc.from == arc.to {
+        return true;
+    }
+    if arc.radii.x == 0.0 || arc.radii.y == 0.0 {
+        return push_element(path, PathEl::LineTo(arc.to), limit);
+    }
+
+    let half_chord = arc.from.to_vec2() * 0.5 - arc.to.to_vec2() * 0.5;
+    let local = Affine::rotate(-arc.x_rotation) * (Point::ZERO + half_chord);
+    // Keep the aspect ratio and find the smallest scale that fits the endpoints. This works
+    // even for very small positive radii without dividing the chord by those radii.
+    let radius = arc.radii.x.max(arc.radii.y);
+    let aspect = Vec2::new(arc.radii.x / radius, arc.radii.y / radius);
+    let scaled_chord = Vec2::new(local.x / aspect.x, local.y / aspect.y);
+    let needed = scaled_chord.hypot();
+    if !needed.is_finite() {
+        limit.exceeded = true;
+        return false;
+    }
+    if needed == 0.0 {
+        return push_element(path, PathEl::LineTo(arc.to), limit);
+    }
+    let scale = radius.max(needed);
+    let half = needed / scale;
+    let direction = Vec2::new(scaled_chord.x / needed, scaled_chord.y / needed);
+    let sign = if arc.large_arc == arc.sweep { -1.0 } else { 1.0 };
+    let centre = Vec2::new(direction.y, -direction.x) * (sign * ((1.0 - half) * (1.0 + half)).sqrt());
+    let start = direction * half - centre;
+    let start_angle = start.y.atan2(start.x);
+    let short_turn = 2.0 * half.asin();
+    let turn = if arc.large_arc { TAU - short_turn } else { short_turn };
+    let sweep = if arc.sweep { turn } else { -turn };
+    // The subtraction keeps a quarter turn that rounded upward on the one-piece side.
+    let pieces = ((turn / FRAC_PI_2) - 8.0 * f64::EPSILON).ceil().clamp(1.0, 4.0) as u32;
+    let step = sweep / f64::from(pieces);
+    let handle = (4.0 / 3.0) * (step / 4.0).tan();
+    let mid = Point::ZERO + (arc.from.to_vec2() * 0.5 + arc.to.to_vec2() * 0.5);
+    let axes = Affine::rotate(arc.x_rotation) * Affine::scale_non_uniform(aspect.x * scale, aspect.y * scale);
+    let frame = Affine::translate(mid.to_vec2()) * axes * Affine::translate(centre);
+    let tangent = |angle: f64| (axes * Point::new(-angle.sin() * handle, angle.cos() * handle)).to_vec2();
+    let mut previous = arc.from;
+    for piece in 1..=pieces {
+        let before = start_angle + f64::from(piece - 1) * step;
+        let after = start_angle + f64::from(piece) * step;
+        let end = if piece == pieces { arc.to } else { frame * Point::new(after.cos(), after.sin()) };
+        let cubic = PathEl::CurveTo(previous + tangent(before), end - tangent(after), end);
+        if !push_element(path, cubic, limit) {
+            return false;
+        }
+        previous = end;
+    }
+    true
 }
 
 /// Drop move-tos that start no segment (from closepath bookkeeping).
@@ -455,6 +503,36 @@ mod tests {
 #[cfg(test)]
 mod shared_boundary_tests {
     use super::*;
+
+    #[test]
+    fn positive_radii_expand_to_the_chord_but_zero_and_coincident_arcs_do_not_bend() {
+        use kurbo::Shape;
+
+        let (semicircle, limited) = parse_path_data_bounded("M0 0A.000001 .000001 0 0 1 100 0", 3);
+        assert!(!limited);
+        assert!(matches!(semicircle.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(..), PathEl::CurveTo(..)]));
+        assert!((semicircle.bounding_box().height() - 50.0).abs() < 1e-6);
+
+        let straight = parse_path_data("M0 0 A0 25 0 0 1 30 0 A25 25 0 1 1 30 0 l0 5");
+        assert_eq!(straight.elements(), &[PathEl::MoveTo(Point::ZERO), PathEl::LineTo(Point::new(30.0, 0.0)), PathEl::LineTo(Point::new(30.0, 5.0))]);
+    }
+
+    #[test]
+    fn quarter_turns_use_one_cubic_each_and_keep_the_supplied_endpoint() {
+        let destination = Point::new(10000.0, 10000.0);
+        let short = "M0 0 A10000 10000 0 0 1 10000 10000";
+        let (one, limited) = parse_path_data_bounded(short, 2);
+        assert!(!limited);
+        assert!(matches!(one.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(_, _, end)] if *end == destination));
+
+        let long = "M0 0 A10000 10000 0 1 0 10000 10000";
+        let (three, limited) = parse_path_data_bounded(long, 4);
+        assert!(!limited);
+        assert!(
+            matches!(three.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(..), PathEl::CurveTo(..), PathEl::CurveTo(_, _, end)] if *end == destination)
+        );
+        assert!(parse_path_data_bounded(long, 3).1);
+    }
 
     #[test]
     fn huge_caller_budgets_remain_bounded() {
