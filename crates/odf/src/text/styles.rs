@@ -320,6 +320,8 @@ struct StyleInfo {
     contextual: Option<bool>,
     /// `text:line-number` of a paragraph style: line numbering starts again at it there.
     line_number: Option<u32>,
+    /// `text:number-lines` of a paragraph style: its lines are numbered or not.
+    number_lines: Option<bool>,
     /// `style:writing-mode` of a paragraph style: right to left or not.
     rtl: Option<bool>,
     /// A drop cap (§17.9 `style:drop-cap`): lines it spans and its distance from the text.
@@ -1004,6 +1006,9 @@ fn paragraph_properties(a: &Attrs, s: &mut StyleInfo) {
     }
     if let Some(c) = get(a, "style:contextual-spacing") {
         s.contextual = Some(c.trim() == "true");
+    }
+    if let Some(v) = get(a, "text:number-lines") {
+        s.number_lines = Some(v.trim() != "false");
     }
     // ODF 1.3 §20.315: a new start value for line numbering, for a paragraph whose lines are
     // numbered (`text:number-lines` not false).
@@ -1850,8 +1855,10 @@ impl Styles {
         let shading = own().find_map(|(_, s)| s.para_shading).flatten();
         let contextual = own().find_map(|(_, s)| s.contextual);
         // Not direct formatting: the restart is the section's start, from whichever style gives it
-        // (a common style's own included).
-        let line_number = chain.iter().find_map(|(_, s)| s.line_number);
+        // (a common style's own included). Not on a paragraph whose lines aren't numbered, the
+        // nearest style that says so deciding, a restart its parent gives included.
+        let numbered = chain.iter().find_map(|(_, s)| s.number_lines) != Some(false);
+        let line_number = chain.iter().find_map(|(_, s)| s.line_number).filter(|_| numbered);
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
         let keep_lines = own().find_map(|(_, s)| s.keep_lines);

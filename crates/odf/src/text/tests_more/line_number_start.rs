@@ -20,12 +20,17 @@ fn open(restart_on_page: bool, props: &str) -> Document {
 /// The first paragraph in common style `MyStyle`, which restarts numbering at 41: directly, or
 /// through an automatic style based on it.
 fn open_named(through_auto: bool) -> Document {
+    open_named_with(through_auto, r#"fo:margin-left="0.5in""#)
+}
+
+/// As [`open_named`], with automatic style `P1` (based on `MyStyle`) having `props`.
+fn open_named_with(through_auto: bool, props: &str) -> Document {
     let styles = format!(
         r#"<office:document-styles {NS_T}><office:styles><style:style style:name="MyStyle" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties text:number-lines="true" text:line-number="41"/></style:style><text:linenumbering-configuration text:number-lines="true" text:increment="1" style:num-format="1" text:number-position="left" text:restart-on-page="false"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"/></office:master-styles></office:document-styles>"#
     );
     let first = if through_auto { "P1" } else { "MyStyle" };
     let content = format!(
-        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="MyStyle"><style:paragraph-properties fo:margin-left="0.5in"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="{first}">First</text:p><text:p>Second</text:p></office:text></office:body></office:document-content>"#
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="MyStyle"><style:paragraph-properties {props}/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="{first}">First</text:p><text:p>Second</text:p></office:text></office:body></office:document-content>"#
     );
     import(&package(&content, Some(&styles))).unwrap()
 }
@@ -46,6 +51,12 @@ fn the_first_paragraphs_line_number_is_the_start() {
 fn a_named_styles_line_number_is_the_start() {
     assert_eq!(start(&open_named(false)), Some(41), "the common style's own");
     assert_eq!(start(&open_named(true)), Some(41), "an automatic style based on it");
+}
+
+#[test]
+fn an_unnumbered_paragraph_takes_no_restart_from_its_style() {
+    assert_eq!(start(&open_named_with(true, r#"text:number-lines="false""#)), Some(1), "the parent's restart, lines excluded");
+    assert_eq!(start(&open_named_with(true, r#"text:number-lines="true""#)), Some(41), "numbered: the parent's restart");
 }
 
 #[test]
