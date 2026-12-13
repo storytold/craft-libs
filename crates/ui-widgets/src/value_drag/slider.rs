@@ -163,6 +163,10 @@ pub struct Slider<'a> {
     /// technology reads it, and so does a viewer that shows the value beside the slider.
     #[prop(into)]
     value_text: Option<Label>,
+    /// The most decimals the slider's own value text shows, trailing zeros dropped, in place of the step's: a slider
+    /// with a number field that keeps finer typed values reads the number the field shows.
+    #[prop(vis = "pub(crate)")]
+    text_decimals: Option<usize>,
     /// The look of the groove ([`Slider::track_face`]).
     track_face: Option<TrackFace<'a>>,
     /// The kept part of the range, its ends drawn across the track ([`Slider::trim`]).
@@ -238,6 +242,7 @@ impl<'a> Slider<'a> {
             pointer_modifiers: craft_behavior::DragModifiers::default(),
             pointer_model_step: None,
             value_text: None,
+            text_decimals: None,
             track_face: None,
             trim: None,
             short: false,
@@ -590,7 +595,12 @@ impl Component for Slider<'_> {
         // beside its open proposal.
         // The press check reads the gesture slot, which holds for the whole press whatever this pass's press phase is.
         let pressing = cx.gesture().is_some() && !cx.in_wheel_run();
-        let wheel = cx.take_wheel().filter(|_| !pressing);
+        let wheel = if pressing {
+            let _ = cx.take_wheel();
+            None
+        } else {
+            cx.take_value_wheel()
+        };
         let set_value = cx.intents().take_set_value().filter(|_| !pressing);
         while let Some((mv, mods)) = cx.intents().take_move() {
             if pressing {
@@ -703,6 +713,11 @@ impl Component for Slider<'_> {
     fn word_value(&self, value: &f64, cx: &Cx<'_, Self>) -> Option<String> {
         let scale = self.track_scale();
         let units = cx.env.units();
+        if let Some(decimals) = self.text_decimals {
+            // Rounded as the number field's codec writes it, so a value on a rounding boundary reads the same in both.
+            let rounded = format!("{value:.decimals$}").parse().unwrap_or(*value);
+            return Some(units.number(rounded, 0..=decimals));
+        }
         let Some(stepper) = &self.stepper else { return Some(scale.text(&units, *value)) };
         let step = [1.0, -1.0]
             .into_iter()

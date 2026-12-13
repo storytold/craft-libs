@@ -4,6 +4,40 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
+
+- A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole
+  physical pixels. No line of the ring's color shows inside the outline round the open middle, the band is as thick on
+  each side as on the others, and the color reaches the well's rounded corners. Each outline is the whole pixels
+  `stroke.thin` covers, so at scale 1.5 it is one pixel wide. Moving a well does not change the thickness of its band.
+- `RingWell::new(draw, well)` gives the well, the band and the open middle a ring is drawn with, and
+  `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
+  pixels, is deprecated: read `RingWell::new(draw, well).band`.
+
+### craft-color-ui, craft-ui-panels: the Color panel keeps its size in a flyout
+
+- The Recent Colors of a `FillStroke` `ColorPanel` in a dock flyout take the panel's width. They took the width of one
+  chip, so each picked color added a row and made the flyout taller.
+- `ColorPanel::recent_room(chips)` keeps height for a full list of recent colors, so a panel sized by its content stays
+  as tall while colors are picked. `SwatchTable::room_for` and `SwatchPalette::room_for` do the same for a table of
+  swatches, and `SwatchRoom` takes the same room while the list is empty. Without them nothing is kept.
+- The Spectrum ramp of the `FillStroke` layout grows with its panel up to eight sides of its end boxes (160 points
+  compact), and the rows under it stay next to it. It took all the height its panel had. `Component::fill_most` sets
+  such a limit for any leaf that fills its body's height.
+- `PanelSpec::flyout_growth` limits how much taller than its body measures a panel's flyout may be made. A taller height
+  the user gave the group, or one saved, shows at the limit. A host gives the Color panel `ColorPanel::growth`.
+- A drag of a flyout's side edge no longer saves the height the flyout had. With block tabs (`PanelTabLook::Block`) a
+  flyout is as tall as its group: it was up to two item gaps taller, and each drag of its top or bottom edge saved the
+  extra height.
+
+### Minimized and covered floating windows are no longer painted
+
+- Repinned egui at `dab3e05b3ee4636814834c5d846e12ebcf133dc6`, the head of egui's `next` branch and
+  `craft::egui_fork::REV`. An immediate viewport whose window is minimized or fully covered still runs its pass, but is
+  not painted or presented until it is shown again (storytold/egui#118). Presenting to a minimized window is the likely
+  cause of WordCraft closing on 4th generation Intel graphics under Windows (storytold/wordcraft#10587). The winit pin
+  does not change.
+
 ### craft-font-manager: the font menu keeps its size while it is open
 
 - `FontPicker`'s menu keeps its width and its height whatever the filters and the typed text leave in the list, so its
@@ -15,6 +49,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   room while no filter is on, and the menu may be one line taller for it. A summary or a family name longer than the
   menu is cut at its end.
 - The preview banner takes the menu's width instead of widening the menu to its sample.
+
+### craft-color-ui, craft-ui-widgets: CMYK and Grayscale percents with two decimals
+
+- `InkDecimals` sets how many decimals the C, M, Y, K and Gray channels show and take, app-wide.
+  `InkDecimals::Hundredths` shows up to two, without trailing zeros ("75", "74.6", "74.61"), and keeps a typed 12.34 in
+  the Color panel, the Color Picker dialog and the picker's two layouts. The default, `InkDecimals::Whole`, keeps whole
+  percents. An app opts in with `root.values.set(InkDecimals::Hundredths)`. The keys, the wheel and slider drags keep
+  their whole steps, and the RGB, HSB, Lab, OKLCH and opacity channels keep their own decimals.
+- `ChannelRule::in_scope(ui, model, channel)` gives a channel row an app builds itself the scope's choice, and
+  `ChannelRule::typed_decimals` sets the decimals of one row.
+- `SliderField::commit_typed` keeps typed numbers in the field until it commits. With `typed_decimals`, the slider's
+  accessible value text has the decimals the field shows ("36.1231"), where it was rounded to the step ("36"). A field
+  with a `number_codec`, `field_decimals`, `lengths` or `round_trip_f32` keeps the slider text it had.
+- `NumberField::whole_steps` and `SliderField::whole_steps` keep the number field's keys, step buttons and wheel on whole
+  steps where its decimals are finer than the step: Alt takes the plain step instead of a tenth, and a wheel notch lands
+  where the same arrow key does.
 
 ### craft-ui-patterns: pictures before a choice row's options
 
@@ -33,6 +83,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
   was left out. A number too long for its step stacks its characters closer, down to 0.8 of their size, and is left out
   only where it still does not fit. The top ruler shortens the tick that a long number reaches in the same way.
 - `TickRank::length` gives the length of a tick of a rank in a strip of a given depth.
+
+### craft-ui-contract, craft-window: a menu over a floating panel shows above it
+
+- A menu, list, flyout or other popup of the main window or a document window that a palette-level window (a floating
+  panel) would cover is also shown in an OS window above the palettes, at the same place. The palettes under it stay
+  shown: they no longer hide while the popup is open. The popup's input, focus and keys stay in its own window, which
+  gets the pointer events of the one above the palettes. A tooltip of such a popup shows above it too. Where the app
+  cannot place a window (Wayland), or the window does not open, the palettes under a popup of the main window hide
+  as before. They still hide under a modal layer of the main window. While the app does not have the focus, the popup
+  shows in its own window alone. On Windows it also does while it fades.
+- A dialog in a window of its own opens hidden while a palette stands above the ordinary windows, and shows once the
+  palettes are lowered. Its window also comes in front of a palette that opens or is lowered after it.
+- `craft_window::native::Hits::activates` says whether a press activates the window (`WM_MOUSEACTIVATE`). It answers
+  `true` unless an implementation overrides it.
+
+### craft-ui-contract: redrawn Zoom, rotate and Hand pointers
+
+- `PaintedCursor::Zoom`, `Turn`, `Hand`, `Grabbing` and `RotateView` have new drawings: smooth outlines, a wider shaft
+  on the bent arrows, fanned fingers, and a fist with knuckles. Each shape has a halo of the same width and
+  opacity all round. In the `Turn`, `RotateView`, `Move`, `Resize` and `Skew` pointers the halo no longer crosses an
+  arrow between its shaft and its head, and it closes the tails of the Rotate View and skew arrows. The skew pointer is
+  no longer cut off at the edge of its cursor image. Under a theme with a thick `stroke.thin`, the arrows keep their heads
+  and the magnifier its plus or minus. Names, fields, hotspots and colors are unchanged, so every app
+  shows the new drawings with its next craft-libs update.
 
 ### craft-ui-contract, craft-ui-panels: a dialog on a short screen keeps its buttons in reach
 
@@ -104,6 +178,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   ([winit#69](https://github.com/storytold/winit/pull/69)).
 - A maximize asked for while a macOS window enters fullscreen is kept when it leaves fullscreen
   ([winit#70](https://github.com/storytold/winit/pull/70)).
+
+### craft-ipc: large replies arrive whole on macOS
+
+- On macOS and the BSDs the server puts each accepted local socket in blocking mode, so a reply or a bulk frame larger
+  than the socket's buffer (8,192 bytes on macOS) arrives whole. Before, it was cut off there and the connection closed.
+  The optional loopback TCP port has the same fix, also on Windows.
+- A connection that waits for input no longer keeps its thread busy on those systems.
+
+### craft-ipc: shutdown does not wait for a peer that reads a large reply slowly
+
+- On a local socket or the loopback TCP port, the server writes a reply, an event or a bulk frame in chunks of at most
+  64 KiB and stops between chunks once `Server::shutdown` or drop has set its stop flag. Before, a peer that kept
+  reading a little of a large reply (a frame can be 256 MiB) held its connection thread, and shutdown joined that
+  thread, until the last byte was sent. Windows pipe writes already end within their own write limit.
 
 ### craft-pathops adds checked Boolean operations
 

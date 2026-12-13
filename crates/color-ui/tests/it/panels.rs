@@ -7,14 +7,14 @@ use std::rc::Rc;
 use craft_behavior::{EditEvent, Mixed, Selection};
 use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup, SwatchNote, read_swatches};
 use craft_color_ui::ui::{
-    ColorPanel, ColorPanelLayout, ColorPanelMode, ColorPanelShown, ColorPanelState, HarmonyPanel, HarmonyPanelState, HarmonyPicked, HarmonyWheel,
-    PaletteCell, PanelTarget, PickedColor, SwatchEdit, SwatchKey, SwatchLibrary, SwatchPalette, SwatchesCommand, SwatchesMenu, SwatchesPanel,
-    SwatchesState, SwatchesWords, Well, swatch_rows,
+    ColorPanel, ColorPanelLayout, ColorPanelMode, ColorPanelRamp, ColorPanelShown, ColorPanelState, HarmonyPanel, HarmonyPanelState, HarmonyPicked,
+    HarmonyWheel, PaletteCell, PanelTarget, PickedColor, SwatchEdit, SwatchKey, SwatchLibrary, SwatchPalette, SwatchesCommand, SwatchesMenu,
+    SwatchesPanel, SwatchesState, SwatchesWords, Well, swatch_rows,
 };
 use craft_host::target::Os;
 use craft_theme::{ColorModel as _, FloatRgbModel, HsbModel, ModelValues, RgbModel, Srgba};
 use craft_ui::buttons::Button;
-use craft_ui::choice::SwatchTable;
+use craft_ui::choice::{SwatchSpacing, SwatchTable};
 use craft_ui::contract::Role;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
@@ -1066,6 +1066,26 @@ fn a_fill_stroke_panels_warnings_keep_their_room_so_the_spectrum_holds_still() {
     assert_eq!(clean, warned, "the spectrum with no warning and with both");
 }
 
+/// The spectrum of the FillStroke layout grows with its panel up to a limit, and in a panel taller than that the Recent
+/// Colors stay next to it, with the empty room under them.
+#[trial]
+fn a_fill_stroke_panels_spectrum_stops_growing_in_a_tall_panel() {
+    let shown = |height: f32| {
+        let mut fixture = Fixture::new(|ui| {
+            let mut state = ColorPanelState::default();
+            let _ = ColorPanel::new(Bind::bound(&mut state), [RED, BLUE]).layout(ColorPanelLayout::FillStroke).recent(&[BLUE]).show(ui);
+        });
+        fixture.room(Vec2::new(300.0, height)).settle();
+        let ramp = fixture.by_label("Color Ramp").expect("the spectrum").rect;
+        let chip = fixture.by_label(&BLUE.to_hex()).expect("the recent color's chip").rect;
+        (ramp, chip)
+    };
+    let [short, tall, taller] = [260.0, 600.0, 900.0].map(shown);
+    assert!(tall.0.height() > short.0.height(), "the spectrum grows with its panel: {:?} then {:?}", short.0, tall.0);
+    assert_eq!(taller, tall, "the spectrum and the chip under it keep their places in a taller panel");
+    assert!((tall.1.top() - tall.0.bottom() - (short.1.top() - short.0.bottom())).abs() < 0.5, "the chip stays next to it: {tall:?}");
+}
+
 /// The out-of-gamut and web-color chips a panel shows, by their tips.
 fn shown_chips(fixture: &Fixture) -> (bool, bool) {
     let gamut = fixture.by_label("Out of gamut for printing: click for the nearest printable color").is_some();
@@ -1507,6 +1527,29 @@ fn swatch(name: &str) -> Srgba {
 }
 
 const RECENT: [Srgba; 1] = [Srgba::rgb(0.40, 0.10, 0.50)];
+
+/// What a host shows under a palette with room for a number of swatches stays in place from the empty palette to the
+/// full one, with wells and with small cells, touching or spaced.
+#[trial]
+fn a_palette_with_room_keeps_what_is_under_it_in_place_while_it_fills() {
+    const ROOM: usize = 20;
+    for (wells, spacing) in [(true, SwatchSpacing::Touching), (false, SwatchSpacing::Spaced)] {
+        let under = |count: usize| {
+            let swatches: Vec<(Label, Srgba)> = (0..count).map(|at| (Label::from(format!("Swatch {at}")), BLUE)).collect();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut current = RED;
+                let palette = SwatchPalette::new("Swatches", Bind::bound(&mut current), &swatches);
+                let _ = palette.wells(wells).spacing(spacing).follow_width(true).room_for(ROOM).show(ui);
+                let _ = Button::new("Under").show(ui);
+            });
+            fixture.room(Vec2::new(150.0, 400.0)).settle();
+            fixture.by_label("Under").expect("the button under the palette").rect.top()
+        };
+        let [empty, one, full, over] = [0, 1, ROOM, ROOM * 2].map(under);
+        assert!(empty > 0.0 && over > full, "{spacing:?}: more swatches than the room take more height: {empty} {full} {over}");
+        assert_eq!([empty, one], [full, full], "{spacing:?}: none, one and {ROOM} swatches take the same height");
+    }
+}
 
 /// Activating the Other… cell files a request keyed by the host's key at the bound colour and sets nothing; a pick in
 /// the recent row is one `Set` of its colour; a click on the swatch of the bound colour reports `picked` and no edit.
@@ -2530,5 +2573,100 @@ fn the_info_panel_shows_memory_sizes_only_for_a_document_that_supplies_them() {
             fixture.texts().iter().map(|run| run.text.as_str()).filter(|text| text.starts_with("Doc:") || *text == "No document").collect();
         assert_eq!(lines, [expected]);
         assert!(fixture.by_label(expected).is_some(), "the readout is available to assistive technology");
+    }
+}
+
+/// The fixture of [`marking_panel`] with the panel state and the two wells it writes.
+type MarkingPanel = (Fixture, Rc<Cell<ColorPanelState>>, Rc<Cell<[Srgba; 2]>>);
+
+/// The Color panel on a state and two wells the test can change; each pick lands in the well it is for, as a host
+/// sets it.
+fn marking_panel(start: ColorPanelState) -> MarkingPanel {
+    let state = Rc::new(Cell::new(start));
+    let wells = Rc::new(Cell::new([RED, BLUE]));
+    let (s, w) = (state.clone(), wells.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = s.get();
+        let shown = ColorPanel::new(Bind::bound(&mut current), w.get()).show(ui);
+        s.set(current);
+        for (target, event) in &shown.edits {
+            if let Some(picked) = event.value() {
+                let mut now = w.get();
+                now[usize::from(*target == PanelTarget::Background)] = picked.color;
+                w.set(now);
+            }
+        }
+    });
+    fixture.room(COLOR_ROOM).settle();
+    (fixture, state, wells)
+}
+
+/// Whether the frame marks `point` with a ring.
+fn ring_at(fixture: &mut Fixture, point: egui::Pos2) -> bool {
+    flat(fixture.frame_shapes()).iter().any(|shape| matches!(shape, egui::Shape::Circle(circle) if circle.center.distance(point) < 0.5))
+}
+
+/// The point at the cells (`x`, `y`) of a ramp's 48 by 8 grid, off the cells' centres where the focused bar's cursor
+/// is marked.
+fn ramp_point(bar: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
+    bar.lerp_inside(Vec2::new((x + 0.1) / 48.0, (y + 0.1) / 8.0))
+}
+
+/// A ramp pick stays marked after its release (photocraft#10508), an Alt pick also after Alt is released; another
+/// colour, the web-safe ramp or the next ramp drops the mark.
+#[trial]
+fn a_ramp_pick_stays_marked_while_its_colour_is_current() {
+    let (mut fixture, state, wells) = marking_panel(ColorPanelState { mode: ColorPanelMode::RgbSliders, ..Default::default() });
+    let bar = fixture.by_label("Color Ramp").expect("the ramp").rect;
+    let point = ramp_point(bar, 14.0, 2.0);
+    fixture.click_at(point).settle();
+    assert_ne!(wells.get()[0], RED, "the ramp picked the foreground");
+    assert!(ring_at(&mut fixture, point), "the pick is marked after the release");
+
+    wells.set([Srgba::rgb(0.2, 0.3, 0.4), BLUE]);
+    fixture.settle();
+    assert!(!ring_at(&mut fixture, point), "another foreground drops the mark");
+    fixture.click_at(point).settle();
+    assert!(ring_at(&mut fixture, point), "a new pick is marked");
+    state.set(ColorPanelState { web_safe_ramp: true, ..state.get() });
+    fixture.settle();
+    assert!(!ring_at(&mut fixture, point), "the web-safe ramp drops the mark");
+    state.set(ColorPanelState { web_safe_ramp: false, ..state.get() });
+    fixture.settle();
+
+    let (foreground, background) = (wells.get()[0], wells.get()[1]);
+    let alt_point = ramp_point(bar, 6.0, 5.0);
+    fixture.hold(Modifiers::ALT).click_at(alt_point);
+    fixture.hold(Modifiers::NONE).settle();
+    assert_eq!(wells.get()[0], foreground, "Alt keeps the foreground");
+    assert_ne!(wells.get()[1], background, "Alt picks the background");
+    assert!(ring_at(&mut fixture, alt_point), "the background pick stays marked after Alt is released");
+    assert!(!ring_at(&mut fixture, point), "the older foreground pick is not marked");
+
+    let (colors, ramp) = (wells.get(), state.get().ramp);
+    fixture.hold(Modifiers::SHIFT).click_at(alt_point);
+    fixture.hold(Modifiers::NONE).settle();
+    assert_ne!(state.get().ramp, ramp, "Shift cycles the ramp");
+    assert_eq!(wells.get(), colors, "Shift picks nothing");
+    assert!(!ring_at(&mut fixture, alt_point), "the next ramp has no mark of the last one's pick");
+}
+
+/// On the Current Colors ramp a held drag marks where it is; after the release the picked colour is an end of the
+/// ramp, and the mark moves there: the left end for the foreground, the right end for an Alt pick.
+#[trial]
+fn a_current_colors_pick_is_marked_at_the_end_it_moved() {
+    for alt in [false, true] {
+        let start = ColorPanelState { mode: ColorPanelMode::RgbSliders, ramp: ColorPanelRamp::CurrentColors, ..Default::default() };
+        let (mut fixture, _, _) = marking_panel(start);
+        let bar = fixture.by_label("Color Ramp").expect("the ramp").rect;
+        let (from, picked) = (bar.center(), ramp_point(bar, 12.0, 3.0));
+        fixture.hold(if alt { Modifiers::ALT } else { Modifiers::NONE });
+        fixture.drag_hold_at(from, picked - from);
+        assert!(ring_at(&mut fixture, picked), "Alt {alt}: the held drag is marked on the ramp it began on");
+        fixture.release_at(picked);
+        fixture.hold(Modifiers::NONE).settle();
+        let end = egui::pos2(if alt { bar.right() } else { bar.left() }, picked.y);
+        assert!(ring_at(&mut fixture, end), "Alt {alt}: the picked colour is marked at the end it moved");
+        assert!(!ring_at(&mut fixture, picked), "Alt {alt}: the drag's point no longer shows the picked colour");
     }
 }

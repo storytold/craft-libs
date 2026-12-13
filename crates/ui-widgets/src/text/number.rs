@@ -316,6 +316,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// 2.5 commits 3.
     #[prop(flag)]
     step_keeps_decimals: bool,
+    /// The arrow keys, the step buttons and the wheel move by whole steps whatever decimals the field shows: Alt takes
+    /// the plain step instead of a tenth of it, and a wheel notch lands where the same arrow key does. For a field that
+    /// shows typed values finer than its step. A label scrub keeps its Alt tenth.
+    #[prop(flag)]
+    whole_steps: bool,
     /// An Up or Down key pressed over a typed draft steps from the typed number, also on a field with presets or a
     /// popup slider: the draft applies first, as on a plain field, while typed numbers still apply as they are typed
     /// (unlike `commit_typed`). A blank draft steps from blank; a draft that is no number is dropped and the step
@@ -481,6 +486,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             round_trip_f32: false,
             truncate_typed: false,
             step_keeps_decimals: false,
+            whole_steps: false,
             step_from_typed: false,
             automatic: false,
             mixed_word: false,
@@ -969,6 +975,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.leading.iter().zip(&placed.leading).find(|(adornment, _)| adornment.is_steps() == steps).map(|(adornment, at)| (adornment, *at))
     }
 
+    /// The value `notches` steps of `scale` times the step from `from` on a field without a stepper, in the range.
+    fn ruled_step(&self, rule: &Rule, from: f64, notches: i32, scale: f64) -> f64 {
+        if self.round_trip_f32 {
+            rule.settle(from + f64::from(notches) * rule.step * scale)
+        } else if self.step_keeps_decimals {
+            rule.offset(from, notches, scale)
+        } else {
+            rule.stepped(from, notches, scale)
+        }
+    }
+
     /// One step of `notches` (up positive) scaled by `scale`, from the applied value or from blank, by the stepper when
     /// the field has one and by the rule otherwise; with `from_blank`, from blank whatever the applied value. A wheel run
     /// commits first and the step starts from the value it showed. Whether it set a value.
@@ -982,9 +999,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let from = applied.unwrap_or_else(|| rule.blank());
         let next = match &self.stepper {
             Some(stepper) => rule.settle(stepper.next(from, notches, scale)),
-            None if self.round_trip_f32 => rule.settle(from + f64::from(notches) * rule.step * scale),
-            None if self.step_keeps_decimals => rule.offset(from, notches, scale),
-            None => rule.stepped(from, notches, scale),
+            None => self.ruled_step(&rule, from, notches, scale),
         };
         let next = self.write_number(self.to_stored(next));
         if let Some(next) = next {
@@ -1333,9 +1348,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// chevrons open the popups. Up and Down step by the step, with Shift by `LARGE_STEPS` steps and, on a field
     /// without a dropdown, with Alt by a tenth where the decimals show it (else by the step); on a field with presets
     /// or a popup slider Alt+Down opens the dropdown instead, so it has no fine key step, and the wheel keeps its Alt
-    /// fine step. A step starts from the applied value (the text part applies a typed draft first), or from 0 kept in
-    /// the range while the field is blank. A wheel run is one edit gesture that the wheel gesture's end commits; a key
-    /// or an AccessKit set during the run commits it first and steps from the value it showed.
+    /// fine step. With `whole_steps` none of them has one. A step starts from the applied value (the text part applies
+    /// a typed draft first), or from 0 kept in the range while the field is blank. A wheel run is one edit gesture that
+    /// the wheel gesture's end commits; a key or an AccessKit set during the run commits it first and steps from the
+    /// value it showed.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         // A drag from the slider's chevron is one gesture with the slider it opened: its release closes the slider.
         if cx.part_if_declared(SLIDER).is_some_and(|part| matches!(part.press.phase, PressPhase::Release { click: false, .. })) {
@@ -1353,8 +1369,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             }
         }
         let rule = self.rule();
-        let fine_shows =
-            if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { self.decimals() >= decimals_for_step(rule.step / LARGE_STEPS) };
+        let fine_shows = !self.whole_steps
+            && if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { self.decimals() >= decimals_for_step(rule.step / LARGE_STEPS) };
         // A field that commits typed text applies its draft before any step (the text part does it in this pass); a
         // draft that does not parse stays, and no step source changes the value under it, as the keys do not.
         let refused = self.commit_typed && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
@@ -1380,15 +1396,17 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
         }
         self.step_moves(cx, fine_shows);
-        if let Some(wheel) = cx.take_wheel() {
+        // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
+        // Elsewhere part notches add up across the gesture's shares, and point scroll counts in notches.
+        let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
+        let wheel = if wheel_rule == WheelRule::Scaled && !refused { cx.take_value_wheel() } else { cx.take_wheel() };
+        if let Some(wheel) = wheel {
             let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
             let origin = if self.round_trip_f32 { from } else { 0.0 };
             let steps = ValueSteps::new(from - origin, rule.low - origin, rule.high - origin, rule.step, rule.step * LARGE_STEPS)
                 .fine(rule.step / LARGE_STEPS);
             // A notch that changes the value proposes it; the runtime's zero-scroll end share changes none and ends
             // the run.
-            // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
-            let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
             let rtl = cx.env.direction().is_rtl();
             // A stepper runs once per notch, each notch by the modifiers' scale as an arrow key's step is (Alt's tenth
             // only where the decimals show it), so a share of several notches or a Shift notch on a ladder goes as far
@@ -1421,6 +1439,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                         Some((raw, checked))
                     })
                 }),
+                None if self.whole_steps => wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule)
+                    .and_then(|turn| {
+                        let notches = turn.direction * turn.count.min(MOST_WHEEL_NOTCHES) as i32;
+                        self.write_number(self.to_stored(self.ruled_step(&rule, from, notches, turn.scale.max(1.0))))
+                    })
+                    .filter(|next| *next != self.to_stored(from))
+                    .map(V::of_number),
                 None => match wheel_step_by(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule) {
                     StepResult::Set(next) if self.round_trip_f32 => Some(next + origin),
                     StepResult::Set(next) => Some(round_to(next + origin, decimals_for_step(rule.step / LARGE_STEPS))),
