@@ -318,7 +318,7 @@ fn the_contour_editor_grabs_a_point_on_the_top_edge_from_above() {
 
 #[trial]
 fn the_layer_style_preview_spans_the_button_column() {
-    for scale in [1.0, 1.25, 1.5] {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
         let host = Rc::new(RefCell::new(DialogHost::new()));
         let mut fixture = fixture(&host);
         fixture.pixels_per_point(scale);
@@ -345,6 +345,7 @@ fn the_layer_style_preview_spans_the_button_column() {
         let (image, clip) = painted.lock().unwrap().expect("the dialog paints the preview");
         assert!(image.width() >= 48.0, "the preview is only {:.1} points wide at {scale}x", image.width());
         assert!(clip.contains_rect(image), "the whole thumbnail is visible at {scale}x: image {image:?}, clip {clip:?}");
+        assert!(clip.contains_rect(swatch.rect), "the whole frame is visible at {scale}x: frame {:?}, clip {clip:?}", swatch.rect);
         assert!(swatch.rect.contains_rect(image), "the accessible image covers the thumbnail");
         assert!(image.width() < swatch.rect.width() && image.height() < swatch.rect.height(), "the thumbnail leaves room for its frame");
     }
