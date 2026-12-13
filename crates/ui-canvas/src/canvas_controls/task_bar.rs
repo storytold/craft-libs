@@ -590,6 +590,15 @@ fn settled(held: TaskBarPlace, shown: Rect, area: Rect, moved: Option<Rect>, pic
     next
 }
 
+/// Original short-bar glyph geometry, in logical points at normal display scale.
+const SHORT_GRIP_BAR_SIZE: Vec2 = Vec2::new(5.0, 2.0);
+/// Six bars occupy one column; this is glyph content, independent of the surrounding control size.
+const SHORT_GRIP_BAR_COUNT: usize = 6;
+/// The center-to-center pitch of the short-bar glyph's rows, in logical points.
+const SHORT_GRIP_BAR_PITCH: f32 = 4.0;
+/// The glyph's total height, including the top and bottom half-strokes.
+const SHORT_GRIP_HEIGHT: f32 = (SHORT_GRIP_BAR_COUNT - 1) as f32 * SHORT_GRIP_BAR_PITCH + SHORT_GRIP_BAR_SIZE.y;
+
 /// The style of the opt-in short-bar grip.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -623,7 +632,7 @@ impl Component for GripBars {
         GripBarsStyle {
             metrics: Metrics::new(),
             // Keep the icon's strip width; the six 2-point strokes at 4-point pitch span 22 points.
-            size: Vec2::new(cx.control().icon, cx.control().icon.max(22.0)),
+            size: Vec2::new(cx.control().icon, cx.control().icon.max(SHORT_GRIP_HEIGHT)),
             ink: Stateful::new(ink).off(States::new(ink, ink, ink, off)),
         }
     }
@@ -638,9 +647,9 @@ impl Component for GripBars {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let ink = cx.resolve(&cx.style.ink);
-        for row in 0..6 {
-            let center = cx.rect.center() + Vec2::new(0.0, (row as f32 - 2.5) * 4.0);
-            let bar = Rect::from_center_size(center, Vec2::new(5.0, 2.0));
+        for row in 0..SHORT_GRIP_BAR_COUNT {
+            let center = cx.rect.center() + Vec2::new(0.0, (row as f32 - (SHORT_GRIP_BAR_COUNT - 1) as f32 / 2.0) * SHORT_GRIP_BAR_PITCH);
+            let bar = Rect::from_center_size(center, SHORT_GRIP_BAR_SIZE);
             ui.draw().fill(&PaintShape::Rect(bar, UiTokens::corner(0.0)), ink);
         }
     }
