@@ -731,12 +731,17 @@ impl<'a> MarkWalk<'a> {
     }
 
     /// Ends every bookmark this walk started and did not end, at the end of the walk's text:
-    /// in `pb` when it holds text, else in the last paragraph. A walk can stop before an end:
-    /// at the story's last CP (an end there is the next story's first), or early when the
-    /// character budget is spent. The ends were paid for with their starts.
+    /// in `pb` when it holds text, else in the last paragraph that is not an empty row-end
+    /// mark. A walk can stop before an end: at the story's last CP (an end there is the next
+    /// story's first), or early when the character budget is spent. The ends were paid for
+    /// with their starts.
+    ///
+    /// An empty row-end (TTP) mark only terminates its row; text in it would make
+    /// [`table::assemble`] read it as one more cell, so the ends go into the cell before it.
     fn close_open(self, pb: &mut ParaBuild, out: &mut [ParaOut]) {
         let ends = self.open.into_iter().flat_map(|(name, n)| std::iter::repeat_n(name, n));
-        let last = out.last_mut().filter(|_| pb.text.is_empty());
+        let row_end = |p: &ParaOut| p.para.text.is_empty() && p.row.as_ref().is_some_and(|r| r.ttp);
+        let last = out.iter_mut().rev().find(|p| !row_end(p)).filter(|_| pb.text.is_empty());
         let (text, runs, objects) = match last {
             Some(p) => (&mut p.para.text, &mut p.para.runs, &mut p.para.objects),
             None => (&mut pb.text, &mut pb.runs, &mut pb.objects),

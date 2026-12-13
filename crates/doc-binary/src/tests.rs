@@ -1807,6 +1807,38 @@ fn bookmarks_past_the_work_budget_are_left_out_whole() {
     assert_eq!(work.dropped(), [super::Cost::Bookmark], "the left-out bookmarks are noted, to be logged");
 }
 
+/// #3600 review: a walk that stops right after a row-end mark (the character budget, or the
+/// story's end) closes its open bookmarks in the row's last cell, not in the empty row-end
+/// mark, which would then read as one more cell.
+#[test]
+fn an_open_bookmark_closes_in_the_cell_before_an_empty_row_end() {
+    use super::notes::Mark;
+    use super::table::{ParaOut, RowInfo};
+    let row = |ttp: bool| {
+        let mut r = RowInfo::default();
+        (r.in_table, r.cell_mark, r.ttp, r.edges) = (true, true, ttp, vec![0.0, 100.0]);
+        Some(Box::new(r))
+    };
+    let marks = [(0, Mark::Start("t".to_string()))];
+    let work = super::Work::new(10_000);
+    let mut walk = super::MarkWalk::new(&marks, 0, &work);
+    let mut cell = super::ParaBuild::default();
+    walk.emit_through(0, &mut cell);
+    cell.push('x', craft_wordmodel::props::CharProps::default());
+    let para = |text: String, objects| craft_wordmodel::para::Paragraph { text, objects, ..Default::default() };
+    let mut out = vec![
+        ParaOut { para: para(cell.text, cell.objects), end_cp: 2, row: row(false) },
+        ParaOut { para: para(String::new(), Vec::new()), end_cp: 3, row: row(true) },
+    ];
+    walk.close_open(&mut super::ParaBuild::default(), &mut out);
+    let blocks = super::table::assemble(out);
+    let table = blocks.iter().find_map(|b| b.as_table()).expect("the row is a table");
+    let cells: Vec<_> = table.rows.iter().flat_map(|r| &r.cells).collect();
+    assert_eq!(cells.len(), 1, "the row-end mark stays a terminator, not a second cell");
+    let ends = cells[0].blocks.iter().filter_map(|b| b.as_para()).flat_map(|p| &p.objects);
+    assert!(ends.into_iter().any(|o| matches!(o, super::InlineObject::BookmarkEnd { name } if name == "t")), "the bookmark's end is in the cell");
+}
+
 #[test]
 fn inline_png_picture() {
     let text = "Pic\u{1}!\r";
