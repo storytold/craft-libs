@@ -40,3 +40,11 @@ fn home_paths_contract_and_expand() {
     assert_eq!(expand_tilde_path_with("/tmp/outside.docx", Some(home)), "/tmp/outside.docx");
     assert_eq!(expand_tilde_path_with("~/Docs/test.docx", None), "~/Docs/test.docx");
 }
+
+#[test]
+fn windows_ordinal_component_comparison_keeps_decomposed_sequences_distinct() {
+    use crate::home::windows_ordinal_eq;
+    assert!(windows_ordinal_eq("Alice", "alice"));
+    assert!(!windows_ordinal_eq("\u{0130}", "i\u{0307}"));
+    assert!(!windows_ordinal_eq("ß", "SS"));
+}

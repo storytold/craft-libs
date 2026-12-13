@@ -24,11 +24,24 @@ fn split_tilde_rest(rest: &str) -> impl Iterator<Item = &str> {
     rest.split(is_sep).filter(|s| !s.is_empty())
 }
 
+/// Windows-compatible 1-to-1 ordinal case-insensitive comparison: matches `Alice` with `alice`
+/// without normalizing multi-character Unicode expansions (`İ` vs `i\u{0307}`, `ß` vs `SS`).
+pub(crate) fn windows_ordinal_eq(a: &str, b: &str) -> bool {
+    let fold = |c: char| -> char {
+        let mut up = c.to_uppercase();
+        match (up.next(), up.next()) {
+            (Some(mapped), None) => mapped,
+            _ => c,
+        }
+    };
+    a.chars().map(fold).eq(b.chars().map(fold))
+}
+
 fn windows_component_eq(a: Component<'_>, b: Component<'_>) -> bool {
     match (a, b) {
         (Component::Prefix(a), Component::Prefix(b)) => a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy()),
         (Component::RootDir, Component::RootDir) | (Component::CurDir, Component::CurDir) | (Component::ParentDir, Component::ParentDir) => true,
-        (Component::Normal(a), Component::Normal(b)) => a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase(),
+        (Component::Normal(a), Component::Normal(b)) => windows_ordinal_eq(&a.to_string_lossy(), &b.to_string_lossy()),
         _ => false,
     }
 }
