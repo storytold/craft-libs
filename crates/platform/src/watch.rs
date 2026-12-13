@@ -50,8 +50,8 @@ pub const SETTLE: Duration = Duration::from_millis(40);
 
 /// One version of a file, told apart without reading it: its length and modification time, and
 /// what the platform adds (Unix: device, inode and change time in seconds and nanoseconds;
-/// Windows: creation and last-write times in 100 ns ticks). The modification time alone is
-/// coarse on FAT and some network drives, and a rebuild can keep the length.
+/// Windows: creation and last-write times in 100 ns ticks, and identity when a file is opened).
+/// The modification time alone is coarse on FAT and some network drives, and a rebuild can keep the length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FileStamp {
     len: u64,
@@ -60,7 +60,8 @@ pub struct FileStamp {
 }
 
 impl FileStamp {
-    /// The stamp of a file from its metadata.
+    /// The stamp of a file from its metadata. On Windows, use [`Self::at`] when the file's
+    /// identity is needed as well.
     // pdfcraft: crates/ui-egui/src/platform/file_watch.rs:42 Stamp::of
     pub fn of(meta: &Metadata) -> FileStamp {
         #[cfg(unix)]
@@ -79,10 +80,39 @@ impl FileStamp {
     }
 
     /// The file at `path` now, following a symlink (Save writes through it); `None` when it is
-    /// missing, not a file or can't be read.
+    /// missing, not a file or its metadata can't be read.
     // pdfcraft: crates/ui-egui/src/platform/file_watch.rs:72 Stamp::at
     pub fn at(path: &Path) -> Option<FileStamp> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            // A handle for metadata does not require opening the file for reading or writing.
+            if let Ok(file) = File::options().access_mode(0).open(path) {
+                let meta = file.metadata().ok()?;
+                return meta.is_file().then(|| Self::from_open_file(&file, &meta));
+            }
+        }
         std::fs::metadata(path).ok().filter(Metadata::is_file).map(|m| FileStamp::of(&m))
+    }
+
+    fn from_open_file(_file: &File, meta: &Metadata) -> Self {
+        let stamp = Self::of(meta);
+        #[cfg(windows)]
+        if let Ok(info) = winapi_util::file::information(winapi_util::HandleRef::from_file(_file)) {
+            let [created, written, ..] = stamp.extra;
+            return Self { extra: [created, written, info.volume_serial_number(), info.file_index()], ..stamp };
+        }
+        stamp
+    }
+
+    /// Match a stamp supplied by a caller that may only have Windows metadata. When both
+    /// stamps include identity, a different file is a different version even if the times agree.
+    fn matches(self, other: Self) -> bool {
+        #[cfg(windows)]
+        if self.extra.get(2..) == Some(&[0, 0]) || other.extra.get(2..) == Some(&[0, 0]) {
+            return self.len == other.len && self.modified == other.modified && self.extra.get(..2) == other.extra.get(..2);
+        }
+        self == other
     }
 
     /// The file's length in bytes, or a folder's entry count, when stamped.
@@ -395,7 +425,7 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
     // pc: crates/ui-egui/src/app/files.rs:539 changed_on_disk
     pub fn disk_differs(&self, key: &K, path: &Path, saved: Option<&[u8]>) -> bool {
         let (Some(now), Some((own, basis))) = (FileStamp::at(path), self.basis.get(key)) else { return false };
-        if own != path || now == *basis {
+        if own != path || now.matches(*basis) {
             return false;
         }
         !(now.metadata_only_change(*basis) && same_bytes(&self.contents, key, path, now, saved, None, false))
@@ -411,7 +441,7 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
     /// nor a digest of `path` is there to compare with.
     pub fn check_disk(&self, key: &K, path: &Path, saved: Option<Arc<Vec<u8>>>) -> DiskCheck {
         let (Some(now), Some((own, basis))) = (FileStamp::at(path), self.basis.get(key)) else { return DiskCheck::answered(false) };
-        if own != path || now == *basis {
+        if own != path || now.matches(*basis) {
             return DiskCheck::answered(false);
         }
         // Without `saved`, the comparison uses the digest of the version recorded now; a newer
@@ -452,7 +482,7 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
     /// or a document whose version was never recorded is not a difference.
     pub fn check_stamp(&self, key: &K, path: &Path) -> DiskCheck {
         let (Some(now), Some((own, basis))) = (FileStamp::at(path), self.basis.get(key)) else { return DiskCheck::answered(false) };
-        DiskCheck::answered(own == path && now != *basis)
+        DiskCheck::answered(own == path && !now.matches(*basis))
     }
 
     /// The changes found since the last call, oldest first, without the stale ones (another
@@ -464,7 +494,7 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
         for change in found {
             let same_file = self.sent.iter().any(|(key, path)| *key == change.key && *path == change.path);
             let current = self.epoch_of(&change.key) == change.epoch;
-            let recorded = self.known.get(&change.key).is_some_and(|(path, stamp)| *path == change.path && *stamp == change.stamp);
+            let recorded = self.known.get(&change.key).is_some_and(|(path, stamp)| *path == change.path && stamp.matches(change.stamp));
             if !same_file || !current || recorded {
                 continue;
             }
@@ -646,7 +676,7 @@ impl<K: Clone + Eq + Hash> Watcher<K> {
                 continue;
             };
             let known = *e.known.get_or_insert(now);
-            if now == known {
+            if now.matches(known) {
                 e.pending = None;
                 continue;
             }
@@ -694,7 +724,7 @@ fn read_whole(path: &Path, stamp: FileStamp, tail: usize, complete: &Complete) -
     // Windows refuses to open a file its writer holds exclusively: not ready yet.
     let Ok(mut file) = File::open(path) else { return Version::Busy };
     let Ok(meta) = file.metadata() else { return Version::Busy };
-    if FileStamp::of(&meta) != stamp {
+    if !FileStamp::from_open_file(&file, &meta).matches(stamp) {
         return Version::Busy;
     }
     let Ok(size) = usize::try_from(meta.len()) else { return Version::Incomplete };
@@ -715,7 +745,7 @@ fn read_whole(path: &Path, stamp: FileStamp, tail: usize, complete: &Complete) -
         return Version::Busy;
     }
     // Still that version, under that name: a writer may have replaced the file meanwhile.
-    if bytes.len() != size || FileStamp::at(path) != Some(stamp) {
+    if bytes.len() != size || !FileStamp::at(path).is_some_and(|current| current.matches(stamp)) {
         return Version::Busy;
     }
     Version::Ready(Arc::new(bytes))
@@ -751,7 +781,7 @@ impl DiskCheck {
         let differs = match &self.0 {
             Check::Answered(differs) => return Some(*differs),
             Check::Comparing { answer, path, stamp } => match answer.try_recv() {
-                Ok(differs) => differs || FileStamp::at(path) != Some(*stamp),
+                Ok(differs) => differs || !FileStamp::at(path).is_some_and(|current| current.matches(*stamp)),
                 Err(TryRecvError::Empty) => return None,
                 Err(TryRecvError::Disconnected) => true,
             },
@@ -765,7 +795,9 @@ impl DiskCheck {
     pub fn wait(self) -> bool {
         match self.0 {
             Check::Answered(differs) => differs,
-            Check::Comparing { answer, path, stamp } => answer.recv().map_or(true, |differs| differs || FileStamp::at(&path) != Some(stamp)),
+            Check::Comparing { answer, path, stamp } => {
+                answer.recv().map_or(true, |differs| differs || !FileStamp::at(&path).is_some_and(|current| current.matches(stamp)))
+            }
         }
     }
 }
@@ -885,7 +917,7 @@ fn same_bytes<K: Eq + Hash>(
 /// differs before, during or after the read, or it can't be read.
 fn digest_file(path: &Path, stamp: FileStamp) -> Option<[u8; 32]> {
     let mut file = File::open(path).ok()?;
-    if !file.metadata().is_ok_and(|m| FileStamp::of(&m) == stamp) {
+    if !file.metadata().is_ok_and(|m| FileStamp::from_open_file(&file, &m).matches(stamp)) {
         return None;
     }
     let mut hasher = Sha256::new();
@@ -908,7 +940,9 @@ fn digest_file(path: &Path, stamp: FileStamp) -> Option<[u8; 32]> {
             return None;
         }
     }
-    let unchanged = read == stamp.len() && file.metadata().is_ok_and(|m| FileStamp::of(&m) == stamp) && FileStamp::at(path) == Some(stamp);
+    let unchanged = read == stamp.len()
+        && file.metadata().is_ok_and(|m| FileStamp::from_open_file(&file, &m).matches(stamp))
+        && FileStamp::at(path).is_some_and(|current| current.matches(stamp));
     unchanged.then(|| hasher.finalize().into())
 }
 
@@ -916,7 +950,7 @@ fn digest_file(path: &Path, stamp: FileStamp) -> Option<[u8; 32]> {
 /// changed bytes or any read failure is "no".
 fn contents_match(path: &Path, stamp: FileStamp, expected: &[u8]) -> bool {
     let Ok(mut file) = File::open(path) else { return false };
-    if !file.metadata().is_ok_and(|m| FileStamp::of(&m) == stamp) {
+    if !file.metadata().is_ok_and(|m| FileStamp::from_open_file(&file, &m).matches(stamp)) {
         return false;
     }
     let mut buffer = [0u8; 8192];
@@ -927,7 +961,9 @@ fn contents_match(path: &Path, stamp: FileStamp, expected: &[u8]) -> bool {
         }
     }
     let mut extra = [0];
-    matches!(file.read(&mut extra), Ok(0)) && file.metadata().is_ok_and(|m| FileStamp::of(&m) == stamp) && FileStamp::at(path) == Some(stamp)
+    matches!(file.read(&mut extra), Ok(0))
+        && file.metadata().is_ok_and(|m| FileStamp::from_open_file(&file, &m).matches(stamp))
+        && FileStamp::at(path).is_some_and(|current| current.matches(stamp))
 }
 
 /// The worker thread: watches the newest list the app sent and hands back new versions, waking

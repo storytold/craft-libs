@@ -431,56 +431,61 @@ impl ClipboardBackend for SystemClipboard {
 
     // vectorcraft: crates/ui-egui/src/sysclip.rs:27 SystemClipboard::read
     fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
-        for &mime in mimes {
-            let found = match mime {
-                TEXT => {
-                    let text = match offer::read_wayland_text(&mut self.offer, limit) {
-                        Some(text) => text?,
-                        None => {
-                            self.open()?;
-                            // On Windows read with its size checked first; elsewhere through arboard.
-                            match offer::read_text(&mut self.offer, limit) {
-                                Some(text) => text?,
-                                None => present(self.open()?.get().text(), true)?,
+        self.offer.begin_read();
+        let result = (|| {
+            for &mime in mimes {
+                let found = match mime {
+                    TEXT => {
+                        let text = match offer::read_wayland_text(&mut self.offer, limit) {
+                            Some(text) => text?,
+                            None => {
+                                self.open()?;
+                                // On Windows read with its size checked first; elsewhere through arboard.
+                                match offer::read_text(&mut self.offer, limit) {
+                                    Some(text) => text?,
+                                    None => present(self.open()?.get().text(), true)?,
+                                }
                             }
-                        }
-                    };
-                    text.map(|text| Flavor::text(&text))
-                }
-                HTML => {
-                    let html = match offer::read_wayland_html(&mut self.offer, limit) {
-                        Some(html) => html?,
-                        None => present(self.open()?.get().html(), true)?,
-                    };
-                    html.map(|html| Flavor::new(HTML, html.into_bytes()))
-                }
-                RTF => offer::read_rtf(&mut self.offer, limit)?.map(|text| Flavor::new(RTF, text.into_bytes())),
-                // The bytes as the clipboard holds them; a read converts nothing to PNG. The PNG held may be one a
-                // write gave, or one made from its pixels when it was written (by this crate on Wayland, by arboard
-                // on Windows and X11; none on macOS).
-                SVG => offer::read_encoded(&mut self.offer, SVG, limit)?.map(|data| Flavor::new(SVG, data)),
-                PDF => offer::read_encoded(&mut self.offer, PDF, limit)?.map(|data| Flavor::new(PDF, data)),
-                PNG => offer::read_encoded(&mut self.offer, PNG, limit)?.map(|data| Flavor::new(PNG, data)),
-                EMF => offer::read_encoded(&mut self.offer, EMF, limit)?.map(|data| Flavor::new(EMF, data)),
-                EPS => offer::read_encoded(&mut self.offer, EPS, limit)?.map(|data| Flavor::new(EPS, data)),
-                BITMAP | RGBA8 => self.read_image(limit)?.map(|image| Flavor::rgba8(&image)),
-                URI_LIST => {
-                    let files = self.copied_files(ClipboardLimits::DEFAULT.files)?.filter(|files| !files.is_empty());
-                    if files.as_ref().is_some_and(|files| files.len() > ClipboardLimits::DEFAULT.files) {
-                        return Err(ClipboardError::TooManyFiles { limit: ClipboardLimits::DEFAULT.files });
+                        };
+                        text.map(|text| Flavor::text(&text))
                     }
-                    files.map(|files| Flavor::new(URI_LIST, uri_list(&files, cfg!(windows)).into_bytes()))
+                    HTML => {
+                        let html = match offer::read_wayland_html(&mut self.offer, limit) {
+                            Some(html) => html?,
+                            None => present(self.open()?.get().html(), true)?,
+                        };
+                        html.map(|html| Flavor::new(HTML, html.into_bytes()))
+                    }
+                    RTF => offer::read_rtf(&mut self.offer, limit)?.map(|text| Flavor::new(RTF, text.into_bytes())),
+                    // The bytes as the clipboard holds them; a read converts nothing to PNG. The PNG held may be one a
+                    // write gave, or one made from its pixels when it was written (by this crate on Wayland and X11,
+                    // by arboard on Windows; none on macOS).
+                    SVG => offer::read_encoded(&mut self.offer, SVG, limit)?.map(|data| Flavor::new(SVG, data)),
+                    PDF => offer::read_encoded(&mut self.offer, PDF, limit)?.map(|data| Flavor::new(PDF, data)),
+                    PNG => offer::read_encoded(&mut self.offer, PNG, limit)?.map(|data| Flavor::new(PNG, data)),
+                    EMF => offer::read_encoded(&mut self.offer, EMF, limit)?.map(|data| Flavor::new(EMF, data)),
+                    EPS => offer::read_encoded(&mut self.offer, EPS, limit)?.map(|data| Flavor::new(EPS, data)),
+                    BITMAP | RGBA8 => self.read_image(limit)?.map(|image| Flavor::rgba8(&image)),
+                    URI_LIST => {
+                        let files = self.copied_files(ClipboardLimits::DEFAULT.files)?.filter(|files| !files.is_empty());
+                        if files.as_ref().is_some_and(|files| files.len() > ClipboardLimits::DEFAULT.files) {
+                            return Err(ClipboardError::TooManyFiles { limit: ClipboardLimits::DEFAULT.files });
+                        }
+                        files.map(|files| Flavor::new(URI_LIST, uri_list(&files, cfg!(windows)).into_bytes()))
+                    }
+                    _ => None,
+                };
+                if let Some(flavor) = found {
+                    if flavor.data.len() as u64 > limit {
+                        return Err(ClipboardError::TooLarge { limit });
+                    }
+                    return Ok(Some(flavor));
                 }
-                _ => None,
-            };
-            if let Some(flavor) = found {
-                if flavor.data.len() as u64 > limit {
-                    return Err(ClipboardError::TooLarge { limit });
-                }
-                return Ok(Some(flavor));
             }
-        }
-        Ok(None)
+            Ok(None)
+        })();
+        self.offer.end_read();
+        result
     }
 
     // pc: apps/photocraft/src/services.rs:714 clipboard_get_image, :536 wayland_clipboard_image, :601 clipboard_read

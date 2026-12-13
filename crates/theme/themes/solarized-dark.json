@@ -38,6 +38,7 @@
     "surface.canvas_pattern": "#0a3d4a",
     "surface.panel": "#073642",
     "surface.sunken": "#00252f",
+    "surface.title": "#00252f",
     "text.faint": "#586e75",
     "text.muted": "#657b83",
     "text.normal": "#839496"
