@@ -506,6 +506,9 @@ pub(crate) struct Stage {
     hold_ends: Vec<(Key, usize)>,
     /// The pastes the focused component reads through its clipboard handle or text adapter, in intent order.
     pasted: VecDeque<(Id, ClipContent)>,
+    /// The places in `pasted` the text adapter has taken this pass (`pasted_text`), so each paste it handles takes its
+    /// own payload while `pasted` stays whole for every reader of the pass.
+    pasted_taken: Vec<usize>,
     /// Edit commands fired from the queue for the focused component, paired with any host-clipboard paste content.
     queued_edits: Vec<(EditCommand, Option<ClipContent>)>,
     /// A component read its intents in this pass, so the pass's UI is running: an edit fired from now on waits for the

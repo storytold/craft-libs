@@ -359,6 +359,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             stage.shortcuts.layout = stage.layout.clone();
         }
         stage.pasted = pasted;
+        stage.pasted_taken.clear();
         stage.modal_open = modal;
         stage.escape_mods = cancel_mods;
         stage.alt_tapped = alt_tapped;
@@ -967,8 +968,9 @@ pub(crate) fn pasted(ctx: &Context, id: Id) -> Option<ClipContent> {
 /// Takes the text of the next paste the focused component `id` handles this pass.
 pub(crate) fn pasted_text(ctx: &Context, id: Id) -> Option<Arc<str>> {
     current(ctx, |stage| {
-        let at = stage.pasted.iter().position(|(owner, _)| *owner == id)?;
-        stage.pasted.remove(at).and_then(|(_, content)| content.text)
+        let at = (0..stage.pasted.len()).find(|at| stage.pasted[*at].0 == id && !stage.pasted_taken.contains(at))?;
+        stage.pasted_taken.push(at);
+        stage.pasted[at].1.text.clone()
     })
 }
 
