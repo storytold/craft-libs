@@ -20,7 +20,7 @@ use super::is_unset;
 use super::{Shared, VanishingTool};
 use crate::ui::vanishing_point::draw::{self, Snapshot};
 use crate::ui::vanishing_point::style::{self, VanishingPointStyle};
-use crate::ui::vanishing_point::words::VanishingPointWords;
+use crate::ui::vanishing_point::words::{ScalePasteWords, VanishingPointWords};
 
 /// A corner of a plane: `CORNER.at(plane * 4 + corner)`, corners counted top-left, top-right, bottom-right,
 /// bottom-left.
@@ -280,8 +280,9 @@ impl Component for VanishingPlanes<'_> {
             }
         }
         if snap.scale_paste.is_some() {
+            let scale_words = cx.words::<ScalePasteWords>();
             let node = access.node(SCALE_PASTE.at(0), Role::GRAPHICS_OBJECT);
-            node.name = Name::Text(words.scale_paste.as_str().to_owned());
+            node.name = Name::Text(scale_words.scale_paste.as_str().to_owned());
             node.description = Some(format!("{}: {:.0}%", words.width.as_str(), snap.paste_width * 100.0));
         }
     }

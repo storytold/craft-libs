@@ -13,7 +13,6 @@ craft_ui::words! {
         grid_size: "vanishingPoint.gridSize" = "Grid Size";
         paste: "vanishingPoint.paste" = "Paste";
         width: "vanishingPoint.width" = "Width";
-        scale_paste: "vanishingPoint.scalePaste" = "Scale Paste";
         new_layer: "vanishingPoint.newLayer" = "New Layer";
         corner_part: template "vanishingPoint.cornerPart" = "Plane {n}, {corner}";
         top_left: "vanishingPoint.topLeft" = "top-left corner";
@@ -35,5 +34,12 @@ craft_ui::words! {
         new_plane_corner: template "vanishingPoint.newPlaneCorner" = "Corner {n}";
         new_plane_x: "vanishingPoint.newPlaneX" = "X";
         new_plane_y: "vanishingPoint.newPlaneY" = "Y";
+    }
+}
+
+craft_ui::words! {
+    /// Vanishing Point's Scale Paste handle accessibility name.
+    pub(crate) struct ScalePasteWords {
+        scale_paste: "vanishingPoint.scalePaste" = "Scale Paste";
     }
 }
