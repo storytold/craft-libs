@@ -798,6 +798,41 @@ fn allocation_vars_keep_their_positions() {
 }
 
 #[test]
+fn transform_body_must_be_a_mapping() {
+    for (xf, expected) in [("!<ExponentTransform> {value: 2}", [0.25; 3]), ("!<ExponentTransform> {}", [0.5; 3]), ("!<GroupTransform> {}", [0.5; 3])]
+    {
+        let path = transform_path(xf);
+        assert!(path.unsupported_list().is_empty(), "{xf}");
+        assert!(close(path.apply([0.5; 3], false), expected, 1e-12), "{xf}");
+    }
+    let block = |body: &str| {
+        let text = format!("colorspaces:\n  - name: lin\n  - name: test\n    to_reference: !<ExponentTransform>\n{body}");
+        let cfg = Config::<NoFiles>::parse(&text, Path::new(".")).unwrap();
+        cfg.path(cfg.space("test").unwrap(), cfg.space("lin").unwrap())
+    };
+    for (body, expected) in [("", [0.5; 3]), ("      value: 2\n", [0.25; 3])] {
+        let path = block(body);
+        assert!(path.unsupported_list().is_empty(), "{body}");
+        assert!(close(path.apply([0.5; 3], false), expected, 1e-12), "{body}");
+    }
+    for xf in [
+        "!<ExponentTransform> [2]",
+        "!<MatrixTransform> [2, 0, 0, 0, 2, 0, 0, 0, 2]",
+        "!<GroupTransform> [!<ExponentTransform> {value: 2}]",
+        "!<CDLTransform> []",
+    ] {
+        let path = transform_path(xf);
+        assert!(!path.unsupported_list().is_empty(), "{xf}");
+        assert_eq!(path.apply([0.5; 3], false), [0.5; 3], "{xf}");
+    }
+    for body in ["      - 2\n", "      oops\n"] {
+        let path = block(body);
+        assert!(path.unsupported_list().iter().any(|s| s.contains("ExponentTransform")), "{body}");
+        assert_eq!(path.apply([0.5; 3], false), [0.5; 3], "{body}");
+    }
+}
+
+#[test]
 fn group_children_must_be_a_list() {
     for body in ["", "children: []"] {
         let path = transform_path(&format!("!<GroupTransform> {{{body}}}"));

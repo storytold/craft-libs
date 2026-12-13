@@ -896,6 +896,24 @@ pub fn builtin<F: FileTransform>(style: &str) -> Option<Xf<F>> {
     }
 }
 
+/// The transform tags [`Xf::from_yaml`] reads.
+const TRANSFORM_TAGS: [&str; 14] = [
+    "MatrixTransform",
+    "FileTransform",
+    "ExponentTransform",
+    "ExponentWithLinearTransform",
+    "LogTransform",
+    "LogAffineTransform",
+    "CDLTransform",
+    "RangeTransform",
+    "AllocationTransform",
+    "BuiltinTransform",
+    "ColorSpaceTransform",
+    "LookTransform",
+    "DisplayViewTransform",
+    "GroupTransform",
+];
+
 impl<F: FileTransform> Xf<F> {
     fn from_yaml(y: &Yaml, dir: &Path, search: &[String], v2: bool) -> Xf<F> {
         let tag = y.tag().unwrap_or("");
@@ -903,6 +921,11 @@ impl<F: FileTransform> Xf<F> {
             Yaml::Tagged(_, b) => b.as_ref(),
             other => other,
         };
+        // A known transform takes its parameters from a mapping (or an omitted body, which
+        // keeps every default); a sequence or scalar in its place is not read as defaults.
+        if TRANSFORM_TAGS.contains(&tag) && !matches!(body, Yaml::Map(_) | Yaml::Null) {
+            return Xf::Unsupported(format!("{tag} (body is not a mapping)"));
+        }
         let inverse = body.text("direction").eq_ignore_ascii_case("inverse");
         // Only an omitted parameter gets the default.
         let number = |key, default| match body.get(key) {
