@@ -398,8 +398,8 @@ fn show_tip(call: TipCall<'_>) {
         subject,
         describes,
     } = call;
-    // The host turned tooltips off: none shows, and one that was showing goes as it does when the pointer leaves.
-    let wants_input = wants_input && env.tooltips;
+    let independent = rich.is_some() && spec.is_some_and(|spec| spec.independent_rich_content);
+    let wants_input = wants_input && (env.tooltips || independent);
     let state_id = sub(id, "tip_state");
     let built = std::cell::OnceCell::new();
     let text = || built.get_or_init(build).as_deref().filter(|text| !text.is_empty());
