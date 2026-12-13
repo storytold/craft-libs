@@ -1562,6 +1562,30 @@ fn an_app_width_that_matches_the_os_width_keeps_the_os_height() {
     assert_eq!((recorded.position(), recorded.normal.size), (Some(moved.min.into()), moved.size().into()), "and so does the model");
 }
 
+/// The OS moves a native palette of a dock whose workspace is given, and the host reads `native::native_place` after
+/// the dock drew and before it applies the dock's actions. It reads the place the OS moved the window to.
+#[trial]
+fn an_app_reads_the_native_place_before_applying_the_docks_report() {
+    let dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
+    let viewport = dock.palette.expect("the dock opened the palette");
+    let window = &dock.workspace.layout().floating[0];
+    let moved = FLOAT_AT.translate(Vec2::new(150.0, 110.0));
+    dock.windows.child_info(info(true, moved));
+    dock.windows.child_listed(Some(info(true, FLOAT_AT)));
+    dock.windows.frame(vec![], vec![], |ui| {
+        let out = DockArea::new("Native dock", Bind::given(Arc::clone(&dock.workspace)), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+        assert_eq!(window.native.as_ref().and_then(Placement::position), Some(FLOAT_AT.min.into()), "the host has yet to apply the report");
+        let reports_move = out
+            .actions
+            .iter()
+            .any(|action| matches!(action, Action::SetNative { placement: Some(place), .. } if place.position() == Some(moved.min.into())));
+        assert!(reports_move, "the dock reports the new position");
+        let place = native::native_place(ui.ctx(), window, viewport).expect("the dock showed the palette");
+        assert_eq!(place.position(), Some(moved.min.into()), "the host reads the new position before applying the report");
+    });
+    dock.windows.child_listed(None);
+}
+
 /// The app puts a native palette back at the place it had before the OS last moved it, as an undo does, in the frame in
 /// which the OS also resizes it. The window and the model take the app's position and the OS's height.
 #[trial]
@@ -1666,6 +1690,51 @@ fn an_app_height_for_a_minimized_native_palette_keeps_the_expanded_height_it_giv
     assert_eq!(placed_by(&dock.frame(vec![]).1, strip), strip, "the window keeps its strip");
     let recorded = dock.workspace.layout().floating[0].native.as_ref().expect("the model records the window");
     assert_eq!(recorded.normal.size[1], height, "the model keeps the height the app gives it");
+}
+
+/// The app moves a native palette whose every group is minimized across, in the frame in which the OS moves it down.
+/// The window takes both moves at the size of its strip, and the model keeps the expanded height.
+#[trial]
+fn an_app_move_of_a_minimized_native_palette_keeps_the_os_move_on_the_other_axis() {
+    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    Arc::make_mut(&mut dock.workspace).apply(Action::set_minimized(1, true), false, |_| Permissions::ALL).expect("the group minimizes");
+    let strip = placed_by(&dock.frame(vec![]).1, FLOAT_AT);
+    assert!(strip.height() < FLOAT_AT.height(), "the window shrinks to its title row and strip: {strip:?}");
+    dock.windows.child_info(info(true, strip));
+    dock.frame(vec![]);
+    let moved = strip.translate(Vec2::new(0.0, 100.0));
+    let to = Pos2::new(strip.min.x + 80.0, moved.min.y);
+    dock.windows.child_info(info(true, moved));
+    dock.windows.child_listed(Some(info(true, strip)));
+    let mut place = dock.workspace.layout().floating[0].native.clone().expect("the model records the window");
+    place.normal.pos[0] = to.x;
+    place.position_px = Some([to.x as i32, strip.min.y as i32]);
+    Arc::make_mut(&mut dock.workspace).apply(Action::set_native(1, Some(place)), false, |_| Permissions::ALL).expect("the model takes the place");
+    let commands = dock.frame(vec![]).1;
+    dock.windows.child_listed(None);
+    assert_eq!(placed_by(&commands, moved), Rect::from_min_size(to, strip.size()), "the window takes both moves at its strip size");
+    let recorded = dock.workspace.layout().floating[0].native.as_ref().expect("the model records the window");
+    assert_eq!(recorded.position(), Some(to.into()), "the model records both moves");
+    assert_eq!(recorded.normal.size[1], FLOAT_AT.height(), "the model keeps the expanded height");
+}
+
+/// The app widens a native palette and marks it maximized or full screen in the same placement. The model keeps the
+/// app's width and the window state the OS reports.
+#[trial]
+fn an_app_resize_keeps_the_os_window_state_in_the_native_placement() {
+    for (maximized, fullscreen) in [(true, false), (false, true)] {
+        let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
+        let mut place = dock.workspace.layout().floating[0].native.clone().expect("the model records the window");
+        let width = place.normal.size[0] + 100.0;
+        place.normal.size[0] = width;
+        place.maximized = maximized;
+        place.fullscreen = fullscreen;
+        Arc::make_mut(&mut dock.workspace).apply(Action::set_native(1, Some(place)), false, |_| Permissions::ALL).expect("the model takes the place");
+        dock.frame(vec![]);
+        let recorded = dock.workspace.layout().floating[0].native.as_ref().expect("the model records the window");
+        assert_eq!((recorded.maximized, recorded.fullscreen), (false, false), "the model records the OS's normal window state");
+        assert_eq!(recorded.normal.size[0], width, "the model keeps the app's width");
+    }
 }
 
 /// The app gives a native palette the OS minimized a width of its own: the dock sends the window no place or size until

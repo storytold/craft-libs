@@ -74,6 +74,12 @@ impl WindowHost {
         pass::current_viewport(&self.ctx)
     }
 
+    /// The number of the root window's frame, which a child window's pass shares.
+    #[doc(hidden)]
+    pub fn root_frame(&self) -> u64 {
+        pass::root_frame_nr(&self.ctx)
+    }
+
     /// The shell as the running viewport sees it.
     pub fn shell(&self) -> ShellInfo {
         shell_of(&self.ctx, pass::current_viewport(&self.ctx))
@@ -468,10 +474,10 @@ impl WindowHost {
     }
 
     /// After `viewport`'s pass, sends its window to position `pos` and inner size `size`, within its size limits, where
-    /// they differ from its known place with the position and size its mount sent in this pass. Nothing goes out while
-    /// the window is minimized, maximized or full screen, or while a move gesture moves it.
+    /// they differ from its known place with the position and size its mount sent in this pass. `None` skips that
+    /// value. The host skips both while the window is minimized, maximized or full screen, or during a move gesture.
     #[doc(hidden)]
-    pub fn keep_merged(&self, viewport: ViewportId, pos: Option<Pos2>, size: Vec2) {
+    pub fn keep_merged(&self, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) {
         super::viewport::keep_merged(&self.ctx, viewport, pos, size);
     }
 

@@ -314,6 +314,10 @@ struct Drawn {
     rect: Rect,
     chrome: f32,
     rtl: bool,
+    /// The root frame in which the pass runs.
+    frame: u64,
+    /// The placement the dock model holds at the start of the pass.
+    before: Option<Placement>,
     /// The placement the dock model holds for the window once the pass's actions are applied.
     after: Option<Placement>,
     /// Where the window was once its pass ran, as [`native_place`] reads it until the next pass: the placement an app
@@ -327,10 +331,11 @@ impl Drawn {
         self.column.kept(shown, self.rect, self.chrome, self.rtl)
     }
 
-    /// Whether the dock model holds a placement for `window` other than the one the pass recorded: the app changed it,
-    /// or the host did not take the pass's action.
-    fn edited<P>(&self, window: &Floating<P>) -> bool {
-        window.native.is_some() && window.native != self.after
+    /// Whether the app changed the placement the dock model holds for `window`, read in root frame `frame`: the model
+    /// holds neither the placement the pass recorded nor, in the frame of the pass, the one it held before the pass (a
+    /// host that has not applied the pass's actions yet).
+    fn edited<P>(&self, window: &Floating<P>, frame: u64) -> bool {
+        window.native.is_some() && window.native != self.after && (frame != self.frame || window.native != self.before)
     }
 }
 
@@ -355,10 +360,11 @@ pub fn recorded<P: Clone>(
     moving: bool,
 ) -> Option<Action<P>> {
     let last = PerViewport::<NativePlacement>::with(ctx, viewport, |kept| kept.0.take());
-    let mut drawn = Drawn { column, rect, chrome, rtl, after: window.native.clone(), seen: None };
+    let frame = WindowHost::of(ctx).root_frame();
+    let mut drawn = Drawn { column, rect, chrome, rtl, frame, before: window.native.clone(), after: window.native.clone(), seen: None };
     let action = if moving {
         None
-    } else if let Some(base) = last.filter(|last| last.edited(window)).and_then(|last| last.seen.or(last.after)) {
+    } else if let Some(base) = last.filter(|last| last.edited(window, frame)).and_then(|last| last.seen.or(last.after)) {
         merged(ctx, window, viewport, &drawn, &base)
     } else {
         reported(ctx, window, viewport, |shown| drawn.kept(shown))
@@ -371,10 +377,9 @@ pub fn recorded<P: Clone>(
     action
 }
 
-/// The action that records the placement of the native window `window`, which the app changed from `base`: the parts
-/// it changed (position, width, height, maximized or full screen) as the app gave them, and the rest where the OS put
-/// the window ([`reported`]). A window that shows at its rect is sent to that placement, which differs from the app's
-/// where the OS moved or resized the window before the app's change reached it.
+/// The action that records the placement of the native window `window`, which the app changed from `base`: the
+/// position and size the app changed as it gave them, and the rest, with the window state, where the OS put the window
+/// ([`reported`]). The window is sent to that position, and to that size unless its content sets the size it shows at.
 fn merged<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, drawn: &Drawn, base: &Placement) -> Option<Action<P>> {
     let panel = window.panels().next()?;
     let app = window.native.as_ref()?;
@@ -398,15 +403,15 @@ fn merged<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, d
         next.normal.pos = at;
     }
     next.position_px = at.map(|at| at.map(|v| (v * next.scale).round() as i32));
-    if (app.maximized, app.fullscreen) != (base.maximized, base.fullscreen) {
-        (next.maximized, next.fullscreen) = (app.maximized, app.fullscreen);
-    }
     // A window whose content sets its size (collapsed, minimized or a column with steps) keeps the size it shows at.
     let column = drawn.column;
-    let shows_rect = column.held.is_none() && column.collapsed.is_none() && column.fitted.is_none() && !next.maximized && !next.fullscreen;
-    if shows_rect {
-        host.keep_merged(viewport, at.map(Pos2::from), Vec2::from(next.normal.size));
-    }
+    let shows_rect = column.held.is_none() && column.collapsed.is_none() && column.fitted.is_none();
+    let size = Vec2::from(next.normal.size);
+    let pos = at.map(|at| {
+        let rect = Rect::from_min_size(Pos2::from(at), size);
+        column.shown(rect, drawn.chrome, drawn.rtl).unwrap_or(rect).min
+    });
+    host.keep_merged(viewport, pos, shows_rect.then_some(size));
     (Some(&next) != window.native.as_ref()).then(|| Action::set_native(panel.clone(), Some(next)))
 }
 
@@ -414,12 +419,12 @@ fn merged<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, d
 /// before it next draws: a placement the app gave [`Floating::native`] since the dock last drew, else where the window
 /// last saw itself or the dock last sent it, with the expanded size of a collapsed or minimized window. A report
 /// reaches [`Floating::native`] only through the actions of the pass that reads it, so an app that changes part of a
-/// native window's place (its width alone) takes the rest from here. The dock keeps the parts the app changes and
-/// takes the others from a move or resize the OS made that the window had not seen yet. `None` before the dock shows
-/// the window in `viewport` and after the runtime drops the closed viewport.
+/// native window's place (its width alone) takes the rest from here. The dock keeps the app's changes to position and
+/// size and takes the other geometry from the OS. The OS controls whether the window is maximized or full screen.
+/// Returns `None` before the dock shows the window in `viewport` and after the runtime drops the closed viewport.
 pub fn native_place<P>(ctx: &Context, window: &Floating<P>, viewport: ViewportId) -> Option<Placement> {
     let drawn = PerViewport::<NativePlacement>::with_existing(ctx, viewport, |kept| kept.0.clone()).flatten()?;
-    if drawn.edited(window) {
+    if drawn.edited(window, WindowHost::of(ctx).root_frame()) {
         return window.native.clone();
     }
     let Some(next) = WindowHost::of(ctx).placement(viewport, window.native.clone()) else { return window.native.clone() };
