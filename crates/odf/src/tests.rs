@@ -407,6 +407,70 @@ fn flat_round_trip_keeps_aliased_office_parts_and_inline_assets() {
 }
 
 #[test]
+fn flat_asset_round_trip_resolves_drawing_names_in_scope() {
+    use base64::Engine as _;
+    let office = crate::office::URI;
+    let xlink = crate::office::XLINK_URI;
+    let draw = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
+    let foreign = "urn:fixture:foreign";
+    let formula = r#"<math:math xmlns:math="http://www.w3.org/1998/Math/MathML"><math:mi>x</math:mi></math:math>"#;
+    let lookalike =
+        format!(r#"<draw:image xmlns:draw="{foreign}" l:href="Pictures/shared.png"><f:payload>kept &amp; opaque</f:payload></draw:image>"#);
+    let png = base64::engine::general_purpose::STANDARD.decode(PNG_B64).unwrap();
+    let namespaces = [("office", office), ("draw", draw), ("xlink", xlink), ("foreign", foreign)];
+    let canonical = craft_xml::Canonical::new(&namespaces);
+    let parse = |xml: &[u8]| craft_xml::Options::canonical(&canonical).strict().parse(xml).unwrap();
+
+    // The second pass leaves the canonical draw prefix unbound like older inputs did.
+    let declared_draw = format!(r#" xmlns:draw="{draw}""#);
+    for binding in [declared_draw.as_str(), ""] {
+        let content = format!(
+            r#"<o:document-content xmlns:o="{office}" xmlns:art="{draw}" xmlns:l="{xlink}" xmlns:xlink="{xlink}" xmlns:f="{foreign}"{binding}>
+                <o:body><o:text>{lookalike}
+                    <art:image l:href="Pictures/shared.png" l:type="simple" l:show="embed" l:actuate="onLoad" l:title="Picture title" f:href="metadata"/>
+                    <draw:image l:href="Pictures/shared.png"/>
+                    <art:object l:href="./Object Formula"/>
+                </o:text></o:body>
+            </o:document-content>"#,
+        );
+        let mut package = PackageWriter::new(mime::TEXT);
+        package.stored("content.xml", "text/xml", content.as_bytes());
+        package.stored("Pictures/shared.png", "image/png", &png);
+        package.stored("Object Formula/content.xml", "text/xml", formula.as_bytes());
+        let flat = flat::from_package(&package.finish().unwrap(), &Limits::DEFAULT).unwrap();
+        let xml = std::str::from_utf8(&flat).unwrap();
+        assert!(xml.contains(&lookalike));
+        assert!(xml.contains("<art:image ") && xml.contains("</art:image>"));
+        assert!(xml.contains("<art:object>") && xml.contains("</art:object>"));
+        assert!(xml.contains(&format!("<draw:image><office:binary-data>{PNG_B64}</office:binary-data></draw:image>")));
+        if !binding.is_empty() {
+            let root = parse(&flat);
+            let text = root.child("office:body").unwrap().child("office:text").unwrap();
+            let image = text.child("draw:image").unwrap();
+            assert!(image.child("office:binary-data").is_some());
+            for attr in ["xlink:href", "xlink:type", "xlink:show", "xlink:actuate"] {
+                assert_eq!(image.attr(attr), None, "{attr}");
+            }
+            assert_eq!(image.attr("xlink:title"), Some("Picture title"));
+            assert_eq!(image.attr("foreign:href"), Some("metadata"));
+        }
+
+        let split = flat::split(&flat, &Limits::DEFAULT).unwrap();
+        assert!(split.content.contains(&lookalike));
+        assert!(split.content.contains(r#"<art:image xlink:href="Pictures/flat1.png""#));
+        assert!(split.content.contains(r#"<art:object xlink:href="./Object flat3"/>"#));
+        assert_eq!(
+            split.files,
+            [
+                ("Pictures/flat1.png".to_string(), png.clone()),
+                ("Pictures/flat2.png".to_string(), png.clone()),
+                ("Object flat3/content.xml".to_string(), formula.as_bytes().to_vec()),
+            ],
+        );
+    }
+}
+
+#[test]
 fn flat_round_trip_preserves_embedded_default_namespace_scope() {
     let office = crate::office::URI;
     let draw = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";

@@ -19,6 +19,7 @@ use crate::{Error, Limits, Package, PackageWriter};
 const MAX_XML_DEPTH: usize = 512;
 const READ_LIMITS: craft_xml::Limits =
     craft_xml::Limits { max_input: usize::MAX, max_depth: MAX_XML_DEPTH, max_attrs: usize::MAX, ..craft_xml::Limits::DEFAULT };
+const DRAW_URI: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
 
 /// The Office parts in flat document order.
 const PARTS: [&str; 7] = ["meta", "settings", "font-face-decls", "styles", "automatic-styles", "master-styles", "body"];
@@ -158,6 +159,12 @@ struct InlinePart {
     holder: Option<PictureHolder>,
 }
 
+fn drawing_asset_name<'n>(reader: &OfficeEvents<'_, '_>, name: &'n str) -> Option<&'n str> {
+    let (prefix, local) = name.split_once(':').unwrap_or(("", name));
+    // Keep the legacy literal prefix only when it has no explicit binding.
+    (matches!(local, "image" | "object-ole" | "object") && reader.namespace(prefix).map_or(prefix == "draw", |uri| uri == DRAW_URI)).then_some(local)
+}
+
 /// Move inline pictures and formulas into package entries. A single event scan keeps
 /// the lexical ranges and ignores lookalikes in comments, text, and other namespaces.
 fn take_out(xml: &str, files: &mut Vec<(String, Vec<u8>)>, folders: &mut Vec<(String, String)>, max_entry: u64) -> Result<String, Error> {
@@ -174,18 +181,19 @@ fn take_out(xml: &str, files: &mut Vec<(String, Vec<u8>)>, folders: &mut Vec<(St
                 if xml.get(span.clone()).is_some_and(|s| s.ends_with("/>")) {
                     continue;
                 }
+                let asset = drawing_asset_name(&reader, &name);
                 let linked = attrs.iter().any(|(key, _)| reader.xlink_attribute(key) == Some("href"));
-                if matches!(name.as_str(), "draw:image" | "draw:object-ole") && !linked {
+                if matches!(asset, Some("image" | "object-ole")) && !linked {
                     holders.push(PictureHolder {
                         depth,
                         href_at: span.start + 1 + name.len(),
-                        ole: name == "draw:object-ole",
+                        ole: asset == Some("object-ole"),
                         link: HrefPrefix::at(&reader),
                     });
                 }
                 let holder =
                     holders.last().filter(|h| h.depth + 1 == depth && h.href_at >= pos && reader.element(&name) == Some("binary-data")).cloned();
-                if holder.is_some() || (name == "draw:object" && !linked) {
+                if holder.is_some() || (asset == Some("object") && !linked) {
                     open = Some(InlinePart { depth, start: span.start, inner: span.end, holder });
                 }
             }
@@ -252,9 +260,10 @@ fn take_object(
     files: &mut Vec<(String, Vec<u8>)>,
     folders: &mut Vec<(String, String)>,
 ) -> Result<(), Error> {
-    let Some(attrs) = tag.strip_prefix("<draw:object").and_then(|s| s.strip_suffix('>')) else { return Ok(()) };
+    let Some(tag) = tag.strip_suffix('>') else { return Ok(()) };
+    let (opening, attrs) = tag.split_at(tag.find([' ', '\t', '\r', '\n']).unwrap_or(tag.len()));
     let dir = format!("Object flat{}", files.len() + 1);
-    out.push_str("<draw:object");
+    out.push_str(opening);
     HrefPrefix::at(reader).write(out, &format!("./{dir}"));
     out.push_str(attrs);
     out.push_str("/>");
@@ -353,18 +362,16 @@ fn inline_assets(
     let mut copied = 0;
     while let Ok(Some(event)) = reader.read() {
         let Event::Start { name, attrs } = event else { continue };
-        if !matches!(name.as_str(), "draw:image" | "draw:object-ole" | "draw:object") {
-            continue;
-        }
+        let Some(asset) = drawing_asset_name(&reader, &name) else { continue };
         let Some((_, target)) = attrs.iter().find(|(key, _)| reader.xlink_attribute(key) == Some("href")) else { continue };
-        let Some(body) = asset_body(&name, target, &reader, bytes_of, manifest, namespace_budget)? else { continue };
+        let Some(body) = asset_body(asset, target, &reader, bytes_of, manifest, namespace_budget)? else { continue };
         let span = reader.span();
         let Some(before) = xml.get(copied..span.start) else { continue };
         let Some(tag) = xml.get(span.clone()) else { continue };
         flat.push_str(before);
         let _ = write!(flat, "<{name}");
         for (key, value) in attrs {
-            if reader.xlink_attribute(&key).is_none() {
+            if !matches!(reader.xlink_attribute(&key), Some("href" | "type" | "show" | "actuate")) {
                 let _ = write!(flat, " {key}=\"{}\"", craft_xml::esc_attr(&value));
             }
         }
@@ -379,7 +386,7 @@ fn inline_assets(
 }
 
 fn asset_body(
-    name: &str,
+    asset: &str,
     target: &str,
     reader: &OfficeEvents<'_, '_>,
     bytes_of: &mut impl FnMut(&str) -> Option<Vec<u8>>,
@@ -388,10 +395,10 @@ fn asset_body(
 ) -> Result<Option<String>, Error> {
     let path = target.trim_start_matches("./");
     let picture = path.starts_with("Pictures/") || path.starts_with("ObjectReplacements/");
-    match name {
-        "draw:image" if picture => {}
-        "draw:object-ole" if target.starts_with("./Object ") => {}
-        "draw:object" if target.starts_with("./Object ") => return object_body(path, bytes_of, manifest, reader.namespace(""), namespace_budget),
+    match asset {
+        "image" if picture => {}
+        "object-ole" if target.starts_with("./Object ") => {}
+        "object" if target.starts_with("./Object ") => return object_body(path, bytes_of, manifest, reader.namespace(""), namespace_budget),
         _ => return Ok(None),
     }
     let Some(data) = bytes_of(path) else { return Ok(None) };
