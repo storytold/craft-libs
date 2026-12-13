@@ -365,6 +365,24 @@ fn scale_paste_resize_handle_is_focusable_and_keyboard_adjustable() {
     fixture.key(Key::Z, Modifiers::COMMAND).settle();
     assert!((session(&app).paste.width - 0.51).abs() < f64::EPSILON, "one undo restores the preceding queued increment");
 
+    fixture.access(AccessActionKind::SetValue(50.0), &handle).settle();
+    let before_drag = session(&app).paste.width;
+    let pointer_handle = fixture.by_label("Scale Paste").expect("the resize handle remains available").center();
+    fixture.frame(vec![pointer::moved(pointer_handle)]);
+    fixture.frame(vec![pointer::press(pointer_handle)]);
+    let target = pointer_handle + Vec2::new(35.0, 20.0);
+    fixture.frame(vec![pointer::moved(target)]);
+    let committed_width = session(&app).paste.width;
+    assert!(committed_width > before_drag, "the pointer drag commits before the access increments");
+    let handle = fixture.by_label("Scale Paste").expect("the resize handle remains available after dragging");
+    let increment = || access_request_on(AccessActionKind::Increment, &handle);
+    fixture.frame(vec![pointer::release(target), increment(), increment()]);
+    assert!((session(&app).paste.width - (committed_width + 0.02)).abs() < f64::EPSILON, "both increments follow the pointer commit");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert!((session(&app).paste.width - (committed_width + 0.01)).abs() < f64::EPSILON, "the first undo restores the preceding increment");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert!((session(&app).paste.width - committed_width).abs() < f64::EPSILON, "the next undo restores the pointer-committed width");
+
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert_ne!(
         fixture.focused_stop().and_then(|(_, part)| part).map(|part| part.key),

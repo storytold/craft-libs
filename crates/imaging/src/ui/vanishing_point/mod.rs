@@ -723,15 +723,24 @@ impl VanishingPointWorkspace {
     /// applied every value to `session` by the time this pass drains its events, so recording `session` for each one
     /// would collapse the intermediate undo steps.
     fn record_paste_event(&mut self, event: &EditEvent<PasteImage>) {
-        if let EditEvent::Set { after, label, .. } = event {
-            let before = Mixed::Same(self.recorded.clone());
-            let mut next = self.recorded.clone();
-            next.paste = *after;
-            self.history.record(&EditEvent::set(before, next.clone(), label.clone(), None));
-            self.recorded = next;
-            self.revision += 1;
-        } else {
-            self.record_event(event);
+        match event {
+            EditEvent::Commit { id, after, .. } => {
+                let before = Mixed::Same(self.recorded.clone());
+                let mut next = self.recorded.clone();
+                next.paste = *after;
+                self.history.record(&EditEvent::commit(*id, before, next.clone()));
+                self.recorded = next;
+                self.revision += 1;
+            }
+            EditEvent::Set { after, label, .. } => {
+                let before = Mixed::Same(self.recorded.clone());
+                let mut next = self.recorded.clone();
+                next.paste = *after;
+                self.history.record(&EditEvent::set(before, next.clone(), label.clone(), None));
+                self.recorded = next;
+                self.revision += 1;
+            }
+            _ => self.record_event(event),
         }
     }
 }
