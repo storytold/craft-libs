@@ -389,7 +389,14 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
     let coordinate_scale = if needed.is_finite() {
         1.0
     } else {
-        scaled_chord = normalize(to_local * (Point::ZERO + half_chord * 0.25));
+        // Scale finite normalized components directly: scaling the chord first can
+        // erase a subnormal coordinate before its tiny axis restores its magnitude.
+        // Only overflowing components need normalization of the smaller chord.
+        let smaller = to_local * (Point::ZERO + half_chord * 0.25);
+        scaled_chord = Vec2::new(
+            if scaled_chord.x.is_finite() { scaled_chord.x * 0.25 } else { chord_component(smaller.x, arc.radii.x, aspect.x) },
+            if scaled_chord.y.is_finite() { scaled_chord.y * 0.25 } else { chord_component(smaller.y, arc.radii.y, aspect.y) },
+        );
         needed = scaled_chord.x.hypot(scaled_chord.y);
         0.25
     };
@@ -699,6 +706,30 @@ mod shared_boundary_tests {
                     && (mid.x / 1e308 - crest.x / 1e308).abs() < 1e-14
                     && (mid.y / 1e308 - crest.y / 1e308).abs() < 1e-14
                     && *end == endpoint && *line == Point::ZERO),
+                "{source}: {path:?}"
+            );
+            let (prefix, limited) = parse_path_data_bounded(source, 2);
+            assert!(limited, "the second cubic must respect the element budget");
+            assert!(matches!(prefix.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(a, b, end)]
+                if a.is_finite() && b.is_finite() && end.is_finite()));
+        }
+    }
+
+    #[test]
+    fn radius_correction_retry_preserves_subnormal_chord_components() {
+        for (source, endpoint, crest, vertical) in [
+            ("M0 1.7e308 A5e-324 1.2e308 0 0 1 1e-323 -1.1e308 L0 0", Point::new(1e-323, -1.1e308), -9e307, true),
+            ("M0 1.7e308 A5e-324 1e308 0 0 1 1e-323 -1.1e308 L0 0", Point::new(1e-323, -1.1e308), -7e307, true),
+            ("M1.7e308 0 A1.2e308 5e-324 0 0 0 -1.1e308 1e-323 L0 0", Point::new(-1.1e308, 1e-323), -9e307, false),
+            ("M1.7e308 0 A1e308 5e-324 0 0 0 -1.1e308 1e-323 L0 0", Point::new(-1.1e308, 1e-323), -7e307, false),
+        ] {
+            let (path, limited) = parse_path_data_bounded(source, 4);
+            assert!(!limited, "{source}: {path:?}");
+            assert!(
+                matches!(path.elements(), [PathEl::MoveTo(_), PathEl::CurveTo(a, b, mid), PathEl::CurveTo(c, d, end), PathEl::LineTo(line)]
+                    if [a, b, mid, c, d].iter().all(|point| point.is_finite())
+                        && ((if vertical { mid.y } else { mid.x }) / crest - 1.0).abs() < 1e-14
+                        && *end == endpoint && *line == Point::ZERO),
                 "{source}: {path:?}"
             );
             let (prefix, limited) = parse_path_data_bounded(source, 2);
