@@ -112,6 +112,8 @@ struct Sequence {
     through_edits: Vec<ClipId>,
     /// Mark In and Mark Out.
     in_out: (Option<Tick>, Option<Tick>),
+    /// `clips` returns only what the asked range holds, as a host's does.
+    cull: bool,
     /// A second header line under each track's name.
     detail: Option<&'static str>,
     /// Whether snapping is on.
@@ -178,10 +180,10 @@ impl TimelineModel for Sequence {
             .collect()
     }
 
-    fn clips(&self, track: TrackId, _: TimeRange) -> Vec<ClipInfo<'_>> {
+    fn clips(&self, track: TrackId, visible: TimeRange) -> Vec<ClipInfo<'_>> {
         self.clips
             .iter()
-            .filter(|(_, on, _)| *on == track)
+            .filter(|(_, on, range)| *on == track && (!self.cull || range.overlaps(&visible)))
             .map(|&(id, track, range)| {
                 let source = self.media.iter().find(|(clip, _)| *clip == id).map(|(_, media)| *media);
                 ClipInfo { id, track, range, name: "Clip", label: None, enabled: !self.disabled.contains(&id), source, ..Default::default() }
@@ -338,6 +340,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         transitions: Vec::new(),
         through_edits: Vec::new(),
         in_out: (None, None),
+        cull: false,
         detail: None,
         snap: false,
     }));
@@ -2382,4 +2385,41 @@ fn a_locked_clip_is_picked_only_where_the_app_lets_locked_clips_be_picked() {
         panel.fixture.release_at(body + Vec2::new(DRAG_TRAVEL, 0.0));
         assert_eq!(panel.committed_move(), None, "pickable {pickable}: the locked clip does not move");
     }
+}
+
+/// While a zoom in eases, the panel still shows the clips on both sides that will be out of view at its end.
+#[trial]
+fn a_zoom_in_keeps_the_clips_in_view_while_it_eases() {
+    let mut panel = panel();
+    let faces: Faces = Rc::default();
+    let ends = [(ClipId(1), 5.0, 7.2), (ClipId(4), 26.5, 29.0)];
+    panel.set(|sequence| {
+        sequence.cull = true;
+        sequence.faces = Some(faces.clone());
+        sequence.clips = ends.iter().map(|&(clip, from, to)| (clip, V1, span(from, to))).collect();
+    });
+    let middle = panel.at(V1, 15.0);
+    panel.fixture.frame(vec![moved(middle)]);
+    let turn = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::Y * 100.0,
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::ALT,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    panel.fixture.hold(Modifiers::ALT).frame(vec![turn]).hold(Modifiers::NONE);
+    let mut eased = [0, 0];
+    for _ in 0..30 {
+        faces.borrow_mut().clear();
+        panel.fixture.advance(1.0 / 60.0).frame(Vec::new());
+        let (axis, row) = (panel.sequence.borrow().axis.expect("the panel ran its body"), panel.shown_row(V1));
+        for (count, (clip, from, to)) in eased.iter_mut().zip(ends) {
+            let (from, to) = (axis.x_of(secs(from), row.lane_left), axis.x_of(secs(to), row.lane_left));
+            if to > row.lane_left + SLACK && from < row.rect.right() - SLACK {
+                *count += 1;
+                assert!(faces.borrow().iter().any(|(shown, _)| *shown == clip), "{clip:?} is in view, {from} to {to}, and not shown");
+            }
+        }
+    }
+    assert!(eased.iter().all(|frames| (1..30).contains(frames)), "premise: both clips left the view as the zoom eased: {eased:?}");
 }
