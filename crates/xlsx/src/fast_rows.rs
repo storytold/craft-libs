@@ -135,6 +135,10 @@ impl Prepared<'_> {
                         return Ok(Outcome::Fallback { delivered });
                     };
                     seen += n;
+                    // The tree reader keeps the text between the rows it just read: check again.
+                    if !self.fits(raw.counts(), seen) {
+                        return Ok(Outcome::Fallback { delivered });
+                    }
                 }
                 seen += 1;
                 if let Some(row) = reader.read(&raw) {
