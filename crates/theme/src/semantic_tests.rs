@@ -115,8 +115,8 @@ pub(super) fn over(fg: Rgba, bg: Rgba) -> Rgba {
     Rgba::rgb(ch(0), ch(1), ch(2))
 }
 
-const TEXT_BGS: [T; 7] =
-    [T::SurfaceBackground, T::SurfacePanel, T::SurfaceChrome, T::SurfaceRaised, T::SurfaceSunken, T::StateHover, T::StatePressed];
+const TEXT_BGS: [T; 8] =
+    [T::SurfaceBackground, T::SurfacePanel, T::SurfaceChrome, T::SurfaceRaised, T::SurfaceSunken, T::SurfaceTitle, T::StateHover, T::StatePressed];
 const CONTROL_BGS: [T; 3] = [T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken];
 
 /// The §3 pairs, written out independently of the pass's own table: (fg, bg, standard, high).

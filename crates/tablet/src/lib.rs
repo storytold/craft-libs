@@ -72,7 +72,7 @@ pub mod xi;
 pub use craft_wayland::compositor_offers_tablet;
 /// The cursor a pen shows over the window, for [`WaylandPointer::set_cursor`].
 #[cfg(all(target_os = "linux", feature = "wayland"))]
-pub use craft_wayland::{Cursor as WaylandCursor, CursorShape};
+pub use craft_wayland::{Cursor as WaylandCursor, CursorImage as WaylandCursorImage, CursorShape};
 pub use pen::Sample;
 pub use wayland::PenEvent;
 
@@ -216,8 +216,10 @@ impl WaylandPointer {
 
     /// Shows `cursor` for the tools over the window, now and whenever one comes in over it (the default arrow until
     /// this is called). Without the compositor's `wp_cursor_shape_manager_v1` every cursor but
-    /// [`WaylandCursor::Hidden`] shows as a crosshair, if the compositor offers `wl_compositor` and `wl_shm` and the
-    /// bitmap can be made; otherwise the cursor is left to the compositor.
+    /// [`WaylandCursor::Hidden`] and [`WaylandCursor::Image`] shows as a crosshair, if the compositor offers
+    /// `wl_compositor` and `wl_shm`; when the bitmap cannot be made those cursors hide the pen's cursor, and without
+    /// either protocol the cursor is left to the compositor. An image needs `wl_compositor` and `wl_shm`; without them
+    /// the pen shows what `WaylandCursor::Shape(CursorShape::Crosshair)` shows.
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     pub fn set_cursor(&self, cursor: WaylandCursor) {
         self.tablet.set_cursor(cursor);

@@ -1,7 +1,8 @@
 //! Stepping a numeric value from keys and the wheel.
 
 use crate::intent::{MoveMods, NavMove};
-use crate::wheel::Wheel;
+use crate::wheel::{Wheel, WheelPhase};
+use emath::Vec2;
 use std::ops::RangeInclusive;
 
 /// The axes a single-value control reads moves on.
@@ -116,14 +117,14 @@ pub fn step_until_changed<T: PartialEq + Copy>(from: T, step: impl Fn(T) -> T, s
 #[non_exhaustive]
 pub enum WheelRule {
     /// Every share steps at least one notch; Shift scales the notch by `large / small` and Alt by `fine / small`, both
-    /// together keep it, as the arrow keys do.
+    /// together keep it, as the arrow keys do. A control that carries part notches across shares ([`WheelCarry`])
+    /// hands on only the shares that complete a notch.
     #[default]
     Scaled,
     /// An options bar's field: only whole wheel lines step, so a share of part of a notch steps nothing (the parts do
     /// not add up). Shift, with or without Ctrl/Cmd, scales the notch by `large / small`. Alt or Ctrl/Cmd alone step a
     /// plain notch on a field whose small step is whole, and nothing on a field with a fractional one. Shift with Alt
-    /// keeps the notch, as with `Scaled`, whatever the field's step. A share of points or pages steps one notch, as
-    /// with `Scaled`.
+    /// keeps the notch, as with `Scaled`, whatever the field's step. A share of points or pages steps one notch.
     Bar,
 }
 
@@ -138,10 +139,34 @@ pub fn wheel_step(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bool)
 
 /// [`wheel_step`] with part notches and modifiers read by `rule`.
 pub fn wheel_step_by(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bool, rule: WheelRule) -> StepResult {
+    let Some(turn) = wheel_notches(steps, axes, wheel, rtl, rule) else {
+        return StepResult::Ignored;
+    };
+    let delta = steps.notch * turn.scale * turn.count * f64::from(turn.direction);
+    StepResult::Set((steps.value + delta).clamp(steps.min, steps.max))
+}
+
+/// The notches a wheel share turns a single-value control by, as [`wheel_step_by`] reads them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct WheelNotches {
+    /// 1 for up (positive scroll), -1 for down.
+    pub direction: i32,
+    /// How many notches the share carries: a whole number, at least 1.
+    pub count: f64,
+    /// The size of each notch in notches of the control's step: `large / small` with Shift, `fine / small` with Alt,
+    /// and 1 otherwise, as `rule` reads the modifiers.
+    pub scale: f64,
+}
+
+/// The notches of a wheel share, read as [`wheel_step_by`] reads them: the direction, the count of notches and the
+/// scale of each. A control whose next value is not a fixed distance away (a stepper over a ladder of values) steps
+/// once per notch by the scale. `None` when the share steps nothing.
+pub fn wheel_notches(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bool, rule: WheelRule) -> Option<WheelNotches> {
     let (along, lines) = if wheel.scroll.y != 0.0 {
         (wheel.scroll.y, wheel.lines.y)
     } else if matches!(axes, ValueAxes::Vertical) || wheel.scroll.x == 0.0 {
-        return StepResult::Ignored;
+        return None;
     } else if rtl {
         (-wheel.scroll.x, wheel.lines.x)
     } else {
@@ -157,22 +182,99 @@ pub fn wheel_step_by(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bo
             let command = wheel.mods.cmd || wheel.mods.ctrl;
             match (wheel.mods.shift, wheel.mods.alt || command) {
                 (true, _) if !wheel.mods.alt && steps.small != 0.0 => steps.large / steps.small,
-                (false, true) if steps.small.fract() != 0.0 => return StepResult::Ignored,
+                (false, true) if steps.small.fract() != 0.0 => return None,
                 _ => 1.0,
             }
         }
     };
-    let notches = match rule {
+    // Non-finite line counts step nothing.
+    if !lines.is_finite() {
+        return None;
+    }
+    let count = match rule {
         WheelRule::Scaled => f64::from(lines.abs().trunc().max(1.0)),
         // Lines are zero for a share of points or pages: one notch, as `Scaled` takes it.
         WheelRule::Bar if lines == 0.0 => 1.0,
         WheelRule::Bar => f64::from(lines.abs().trunc()),
     };
-    if notches == 0.0 {
-        return StepResult::Ignored;
+    if count < 1.0 {
+        return None;
     }
-    let delta = steps.notch * scale * notches * f64::from(along.signum());
-    StepResult::Set((steps.value + delta).clamp(steps.min, steps.max))
+    // A scroll that is not a number has no direction.
+    let direction = if along > 0.0 {
+        1
+    } else if along < 0.0 {
+        -1
+    } else {
+        return None;
+    };
+    Some(WheelNotches { direction, count, scale })
+}
+
+/// A part notch this close to a whole one, in notches, counts as it: three thirds of a line, each rounded to a
+/// thousandth, make a notch.
+const WHOLE_NOTCH: f32 = 1e-3;
+
+/// The part of a notch a value control's wheel turn has gone without stepping, on each axis.
+///
+/// A control that steps once per notch passes each share through [`carry`](Self::carry) before [`wheel_notches`] reads
+/// it under [`WheelRule::Scaled`]: a line share counts its lines and a point or page share its scroll over the
+/// control's notch, part notches add up until they make a whole one, and a share of several notches steps each of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WheelCarry {
+    part: Vec2,
+}
+
+impl WheelCarry {
+    /// `wheel` as a share of whole notches, with the part left over kept for the next share. `notch` is the control's
+    /// notch in points on each axis, which a point or page share's scroll is counted in. The axis [`wheel_notches`]
+    /// reads (vertical when it has scroll, else horizontal) gets `lines` of the whole notches its part and this share
+    /// make; when they make none, the share comes back without scroll, so it steps nothing. A turn the other way drops
+    /// the part, and a share that starts, ends or cancels a gesture drops it too. A share without scroll comes back
+    /// unchanged, and so does one whose scroll or lines are not finite, which also drops the part.
+    pub fn carry(&mut self, wheel: Wheel, notch: Vec2) -> Wheel {
+        if wheel.phase == WheelPhase::Start {
+            self.part = Vec2::ZERO;
+        }
+        let mut out = wheel;
+        let axis = usize::from(wheel.scroll.y != 0.0);
+        let (scroll, lines, notch) = (wheel.scroll[axis], wheel.lines[axis], notch[axis]);
+        if !scroll.is_finite() || !lines.is_finite() {
+            self.part = Vec2::ZERO;
+            return wheel;
+        }
+        let turn = if lines != 0.0 {
+            lines.abs() * scroll.signum()
+        } else if notch.is_finite() && notch > 0.0 {
+            scroll / notch
+        } else {
+            f32::NAN
+        };
+        if scroll != 0.0 {
+            if turn.is_finite() {
+                let part = if self.part[axis] * turn < 0.0 { 0.0 } else { self.part[axis] };
+                let sum = part + turn;
+                let whole = (sum + WHOLE_NOTCH.copysign(sum)).trunc();
+                let left = sum - whole;
+                self.part[axis] = if whole != 0.0 && (left.abs() < WHOLE_NOTCH || left * sum < 0.0) { 0.0 } else { left };
+                out.lines[axis] = whole;
+                if whole == 0.0 {
+                    out.scroll = Vec2::ZERO;
+                }
+            } else {
+                self.part = Vec2::ZERO;
+            }
+        }
+        if matches!(wheel.phase, WheelPhase::End | WheelPhase::Cancel) {
+            self.part = Vec2::ZERO;
+        }
+        out
+    }
+
+    /// Whether no part notch is kept.
+    pub fn is_empty(&self) -> bool {
+        self.part == Vec2::ZERO
+    }
 }
 
 /// How near a stop, in steps, a value counts as on it.
