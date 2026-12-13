@@ -239,6 +239,10 @@ impl WheelCarry {
         let mut out = wheel;
         let axis = usize::from(wheel.scroll.y != 0.0);
         let (scroll, lines, notch) = (wheel.scroll[axis], wheel.lines[axis], notch[axis]);
+        if !scroll.is_finite() {
+            self.part = Vec2::ZERO;
+            return wheel;
+        }
         let turn = if lines != 0.0 {
             lines.abs() * scroll.signum()
         } else if notch.is_finite() && notch > 0.0 {
@@ -252,7 +256,7 @@ impl WheelCarry {
                 let sum = part + turn;
                 let whole = (sum + WHOLE_NOTCH.copysign(sum)).trunc();
                 let left = sum - whole;
-                self.part[axis] = if left.abs() < WHOLE_NOTCH { 0.0 } else { left };
+                self.part[axis] = if whole != 0.0 && left.abs() < WHOLE_NOTCH { 0.0 } else { left };
                 out.lines[axis] = whole;
                 if whole == 0.0 {
                     out.scroll = Vec2::ZERO;

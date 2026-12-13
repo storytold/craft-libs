@@ -1399,7 +1399,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
         // Elsewhere part notches add up across the gesture's shares, and point scroll counts in notches.
         let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
-        let wheel = if wheel_rule == WheelRule::Scaled { cx.take_value_wheel() } else { cx.take_wheel() };
+        let wheel = if wheel_rule == WheelRule::Scaled && !refused { cx.take_value_wheel() } else { cx.take_wheel() };
         if let Some(wheel) = wheel {
             let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
             let origin = if self.round_trip_f32 { from } else { 0.0 };

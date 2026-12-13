@@ -141,6 +141,10 @@ fn wheel_carry_adds_part_notches_into_whole_ones() {
     assert_eq!(step(points(80.0)), StepResult::Set(52.0), "a point share of two notches steps two");
     assert_eq!(step(points(20.0)), ignored, "half a notch of points steps nothing");
     assert_eq!(step(points(20.0)), one_up, "the other half completes the notch");
+    for _ in 0..49 {
+        assert_eq!(step(points(0.8)), ignored);
+    }
+    assert_eq!(step(points(0.8)), one_up, "the fiftieth point share completes one notch");
     assert_eq!(step(notched(0.75, Mods::NONE)), ignored);
     assert_eq!(step(notched(-0.5, Mods::NONE)), ignored, "a turn the other way drops the part up");
     assert_eq!(step(notched(-0.5, Mods::NONE)), StepResult::Set(49.0), "and counts from where it turned");
@@ -155,6 +159,12 @@ fn wheel_carry_adds_part_notches_into_whole_ones() {
     assert_eq!(step(nan), ignored, "lines that are not a number step nothing");
     assert_eq!(step(notched(0.5, Mods::NONE)), ignored, "and drop the part");
     assert!(!carry.is_empty(), "half a notch is kept");
+    let mut infinite = notched(0.5, Mods::NONE);
+    infinite.scroll.y = f32::INFINITY;
+    assert_eq!(carry.carry(infinite, notch), infinite, "infinite scroll is returned unchanged");
+    assert!(carry.is_empty(), "infinite scroll drops the part");
+    carry.carry(points(0.02), notch);
+    assert!(!carry.is_empty(), "a tiny point share is kept");
 }
 
 /// `wheel_notches` reads a share as its direction, its whole notches and the modifiers' scale, and a scroll that is not
