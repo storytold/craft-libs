@@ -4,7 +4,7 @@ use super::host::{DialogResult, StackDialog};
 use super::prompt::{Prompt, Reply, buttons};
 use super::stack::{DialogId, DialogStack, dialog_id};
 use crate::contract::{Bind, NoValue, Outcome};
-use crate::runtime::env::{Env, Label};
+use crate::runtime::env::{Env, Label, WordTemplate};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
 use crate::sections::DialogRole;
@@ -76,25 +76,16 @@ impl<'a> Alert<'a> {
     /// sentence, a unit kind through the scope's unit template.
     pub fn range(title: impl Into<Label>, alert: &crate::text::RangeAlert, env: &Env) -> Alert<'static> {
         let words = env.words::<crate::text::TextWords>();
-        let units = env.units();
-        let unit = alert.unit.as_ref().map(|unit| env.view().resolve(unit));
-        let end = |n: f64| match (&unit, alert.unit_kind) {
-            (Some(unit), _) => {
-                let number = units.number(n, alert.decimals.clone());
-                words.range_end.fill(&[("n", number.as_str()), ("unit", unit.as_str())])
-            }
-            (None, Some(kind)) => units.text(kind, n, alert.decimals.clone()),
-            (None, None) => units.number(n, alert.decimals.clone()),
-        };
-        let (low, high) = (end(*alert.range.start()), end(*alert.range.end()));
-        let sentence = if alert.whole {
-            &words.range_integer
-        } else if unit.is_some() || alert.unit_kind.is_some() {
-            &words.range_value
-        } else {
-            &words.range_number
-        };
-        Alert::new(title, sentence.fill(&[("low", low.as_str()), ("high", high.as_str())]))
+        let sentences = [&words.range_integer, &words.range_value, &words.range_number];
+        Alert::new(title, range_sentence(alert, env, sentences))
+    }
+
+    /// The alert that reports an emptied field given its previous value back ("Invalid numeric entry. ... Previous
+    /// value inserted."), worded and written as [`Alert::range`] words its range.
+    pub fn invalid_entry(title: impl Into<Label>, alert: &crate::text::RangeAlert, env: &Env) -> Alert<'static> {
+        let words = env.words::<crate::text::TextWords>();
+        let sentences = [&words.invalid_integer, &words.invalid_value, &words.invalid_number];
+        Alert::new(title, range_sentence(alert, env, sentences))
     }
 
     /// Shows the alert.
@@ -113,6 +104,31 @@ impl<'a> Alert<'a> {
         let Alert { title, message, ok_label, tone, details, open } = self;
         (AlertContent { title, message, ok_label, tone, details }, open)
     }
+}
+
+/// `alert`'s range in the sentence of `sentences` (whole number, value with a unit, number) that fits it.
+fn range_sentence(alert: &crate::text::RangeAlert, env: &Env, sentences: [&WordTemplate; 3]) -> String {
+    let words = env.words::<crate::text::TextWords>();
+    let units = env.units();
+    let unit = alert.unit.as_ref().map(|unit| env.view().resolve(unit));
+    let end = |n: f64| match (&unit, alert.unit_kind) {
+        (Some(unit), _) => {
+            let number = units.number(n, alert.decimals.clone());
+            words.range_end.fill(&[("n", number.as_str()), ("unit", unit.as_str())])
+        }
+        (None, Some(kind)) => units.text(kind, n, alert.decimals.clone()),
+        (None, None) => units.number(n, alert.decimals.clone()),
+    };
+    let (low, high) = (end(*alert.range.start()), end(*alert.range.end()));
+    let [whole, value, number] = sentences;
+    let sentence = if alert.whole {
+        whole
+    } else if unit.is_some() || alert.unit_kind.is_some() {
+        value
+    } else {
+        number
+    };
+    sentence.fill(&[("low", low.as_str()), ("high", high.as_str())])
 }
 
 /// What an alert shows, without its open state.

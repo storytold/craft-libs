@@ -275,6 +275,20 @@ impl From<IconId> for IconSpec<'_> {
     }
 }
 
+impl crate::runtime::drag::NameBeside {
+    /// Puts `icon` before the name; `None` shows the name alone.
+    #[must_use]
+    pub fn icon(mut self, icon: impl Into<Option<IconSpec<'static>>>) -> Self {
+        self.icon = icon.into().map(crate::runtime::drag::ChipIcon::new);
+        self
+    }
+
+    /// The icon before the name, which [`icon`](Self::icon) set.
+    pub(crate) fn icon_spec(&self) -> Option<&IconSpec<'static>> {
+        self.icon.as_ref().and_then(|icon| icon.get::<IconSpec<'static>>())
+    }
+}
+
 /// Whether the built-in catalog or a registered app icon set has an icon named `id`.
 pub fn has_icon(id: &IconId) -> bool {
     svg_set::lookup(id.name()).is_some()
@@ -351,6 +365,11 @@ impl SvgIcon {
         };
         let mirrored = direction == Direction::Rtl && svg_set::directional(entry) && mirror == Mirror::Auto;
         Some(SvgIcon { entry, set: tokens.icons(), mirrored, stroke: stroke(tokens, side) })
+    }
+
+    /// The icon for a square `factor` times the side it was made for: its stroke stays the same share of the side.
+    pub(crate) fn scaled(self, factor: f32) -> SvgIcon {
+        SvgIcon { stroke: self.stroke * factor, ..self }
     }
 
     /// The drawing's working point (a pen's nib) in the 24-unit icon box, as painted: flipped across the box when the

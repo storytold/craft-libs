@@ -41,9 +41,10 @@ struct Unit {
 /// applies to the start value (`+5` adds 5, `*2` doubles), unless [`Reader::leading_plus_absolute`] makes `+` a sign.
 /// A leading `-` is a negative number. A unit is the longest
 /// registered spelling at the start of the letters after a number, so `2inx3` is `2in` times 3 and `2px` stays a
-/// quantity when `px` is registered. A registered spelling that starts with `/` (`/in`) is a unit when the letters after
-/// the `/` start it, so `40/in` is 40 of it; any other `/` divides (`80/2`). A group separator counts only before
-/// exactly three digits; so does one space between digits (`1 234`), in any locale.
+/// quantity when `px` is registered. A unit after the last of some plain numbers multiplied or divided is the unit of
+/// the result: `1/2 in` is half of `1 in`, and `2*3in` is `6in`. A registered spelling that starts with `/` (`/in`) is a
+/// unit when the letters after the `/` start it, so `40/in` is 40 of it; any other `/` divides (`80/2`). A group
+/// separator counts only before exactly three digits; so does one space between digits (`1 234`), in any locale.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reader {
     decimal: char,
@@ -94,7 +95,7 @@ impl Reader {
     }
 
     /// A number with no unit counts as `factor` of the reader's base unit (a picas field reads bare numbers as
-    /// points: `1.0 / 12.0`). The factor applies to the first number of each term; a number after `*`, `/`, `x` or
+    /// points: `1.0 / 12.0`). The factor applies once to each term that names no unit; a number after `*`, `/`, `x` or
     /// `×` is a plain multiplier, so `12*2` is two factors of twelve points.
     #[must_use]
     pub fn bare(mut self, factor: f64) -> Self {
@@ -159,7 +160,8 @@ impl Reader {
             (Some('+'), Some(start)) if !self.leading_plus_absolute => parse.expr_from(start)?,
             (Some('*' | '/' | '×' | '÷'), Some(start)) => parse.expr_from(start)?,
             _ => parse.expr()?,
-        };
+        }
+        .base(self.bare);
         (parse.at == chars.len() && value.is_finite()).then_some((value, parse.tag)).ok_or(NotAValue)
     }
 
@@ -237,6 +239,36 @@ impl Reader {
     }
 }
 
+/// What part of an expression is worth, before it is in the reader's base unit.
+#[derive(Clone, Copy)]
+enum Amount {
+    /// A number with no unit.
+    Number(f64),
+    /// So many of the unit with this factor.
+    Measure { number: f64, factor: f64 },
+    /// An amount of the base unit.
+    Base(f64),
+}
+
+impl Amount {
+    /// The amount in the base unit, where a number with no unit counts as `bare`.
+    fn base(self, bare: f64) -> f64 {
+        match self {
+            Amount::Number(number) => number * bare,
+            Amount::Measure { number, factor } => number * factor,
+            Amount::Base(value) => value,
+        }
+    }
+
+    fn negated(self) -> Self {
+        match self {
+            Amount::Number(number) => Amount::Number(-number),
+            Amount::Measure { number, factor } => Amount::Measure { number: -number, factor },
+            Amount::Base(value) => Amount::Base(-value),
+        }
+    }
+}
+
 struct Parse<'a> {
     reader: &'a Reader,
     chars: &'a [char],
@@ -255,56 +287,73 @@ impl Parse<'_> {
         self.chars.get(self.at).copied()
     }
 
-    fn expr(&mut self) -> Result<f64, NotAValue> {
+    fn expr(&mut self) -> Result<Amount, NotAValue> {
         let first = self.term()?;
         self.sum(first)
     }
 
     /// An expression whose left operand is `start`, written without it.
-    fn expr_from(&mut self, start: f64) -> Result<f64, NotAValue> {
-        let term = self.product(start)?;
+    fn expr_from(&mut self, start: f64) -> Result<Amount, NotAValue> {
+        let term = self.product(Amount::Base(start))?;
         self.sum(term)
     }
 
-    fn sum(&mut self, mut left: f64) -> Result<f64, NotAValue> {
+    fn sum(&mut self, mut left: Amount) -> Result<Amount, NotAValue> {
+        let bare = self.reader.bare;
         while let Some(op @ ('+' | '-')) = self.peek() {
             self.at += 1;
             let right = self.term()?;
-            left = if op == '+' { left + right } else { left - right };
+            let right = if op == '+' { right } else { right.negated() };
+            left = match (left, right) {
+                (Amount::Number(left), Amount::Number(right)) => Amount::Number(left + right),
+                (Amount::Measure { number: left, factor }, Amount::Measure { number: right, factor: right_factor }) if factor == right_factor => {
+                    Amount::Measure { number: left + right, factor }
+                }
+                (left, right) => Amount::Base(left.base(bare) + right.base(bare)),
+            };
         }
         Ok(left)
     }
 
-    fn term(&mut self) -> Result<f64, NotAValue> {
+    fn term(&mut self) -> Result<Amount, NotAValue> {
         let first = self.factor(true)?;
         self.product(first)
     }
 
-    fn product(&mut self, mut left: f64) -> Result<f64, NotAValue> {
+    fn product(&mut self, mut left: Amount) -> Result<Amount, NotAValue> {
+        let bare = self.reader.bare;
         // A bare relative `+5` has no product to run; the sum loop takes it.
         while let Some(op @ ('*' | '/' | '÷' | 'x' | 'X' | '×')) = self.peek() {
             self.at += 1;
+            let divide = matches!(op, '/' | '÷');
+            let apply = |left: f64, right: f64| if divide { left / right } else { left * right };
             // A multiplier is a plain number: the reader's bare factor does not scale it.
-            let right = self.factor(false)?;
-            left = if matches!(op, '/' | '÷') { left / right } else { left * right };
+            left = match (left, self.factor(false)?) {
+                (Amount::Number(left), Amount::Number(right)) => Amount::Number(apply(left, right)),
+                // A unit after the last of some plain numbers is the unit of their product or quotient.
+                (Amount::Number(left), Amount::Measure { number, factor }) => Amount::Measure { number: apply(left, number), factor },
+                (Amount::Number(left), Amount::Base(right)) if !divide => Amount::Base(left * right),
+                (Amount::Measure { number, factor }, Amount::Number(right)) => Amount::Measure { number: apply(number, right), factor },
+                (left, Amount::Number(right)) => Amount::Base(apply(left.base(bare), right)),
+                (left, right) => Amount::Base(apply(left.base(bare), right.base(bare))),
+            };
         }
         Ok(left)
     }
 
-    /// A factor; `scaled` says it starts a term, where a number with no unit counts as the reader's bare factor.
-    /// Otherwise it is a multiplier, which may be a percentage.
-    fn factor(&mut self, scaled: bool) -> Result<f64, NotAValue> {
+    /// A factor; `first` says it starts a term. Otherwise it is a multiplier, which may be a percentage.
+    fn factor(&mut self, first: bool) -> Result<Amount, NotAValue> {
         let mut negative = false;
         while let Some(sign @ ('+' | '-')) = self.peek() {
             negative ^= sign == '-';
             self.at += 1;
         }
-        let value = if self.peek() == Some('(') { self.grouped()? } else { self.quantity(scaled)? };
-        Ok(if negative { -value } else { value })
+        let value = if self.peek() == Some('(') { self.grouped()? } else { self.quantity(first)? };
+        Ok(if negative { value.negated() } else { value })
     }
 
     /// A parenthesised expression; nesting is bounded so hostile text cannot exhaust the stack.
-    fn grouped(&mut self) -> Result<f64, NotAValue> {
+    fn grouped(&mut self) -> Result<Amount, NotAValue> {
         if self.depth >= 64 {
             return Err(NotAValue);
         }
@@ -320,12 +369,12 @@ impl Parse<'_> {
     /// A number and the longest registered unit spelling at the start of the letters after it, or after a `/` when a
     /// registered spelling starts with `/`. Letters that start no unit stay unread: a product sign (`2x3`) takes them,
     /// and anything else leaves the text unread, which refuses it. A `/` that starts no unit is left to divide.
-    fn quantity(&mut self, scaled: bool) -> Result<f64, NotAValue> {
+    fn quantity(&mut self, first: bool) -> Result<Amount, NotAValue> {
         let number = self.number()?;
         self.tag = None;
-        if !scaled && self.peek() == Some('%') {
+        if !first && self.peek() == Some('%') {
             self.at += 1;
-            return Ok(number / 100.0);
+            return Ok(Amount::Number(number / 100.0));
         }
         let reader = self.reader;
         let after = &self.chars[self.at..];
@@ -340,14 +389,19 @@ impl Parse<'_> {
             Some((len, unit)) => {
                 self.at += len;
                 self.tag = unit.tag;
-                let rest = match unit.rest {
-                    Some(rest) if self.peek().is_some_and(|c| digit(c).is_some() || c == reader.decimal) => rest * self.number()?,
-                    _ => 0.0,
-                };
-                Ok(number * unit.factor + rest)
+                match unit.rest {
+                    Some(rest) if self.peek().is_some_and(|c| digit(c).is_some() || c == reader.decimal) => {
+                        let remainder = self.number()?;
+                        if remainder == 0.0 {
+                            Ok(Amount::Measure { number, factor: unit.factor })
+                        } else {
+                            Ok(Amount::Base(number * unit.factor + rest * remainder))
+                        }
+                    }
+                    _ => Ok(Amount::Measure { number, factor: unit.factor }),
+                }
             }
-            None if scaled => Ok(number * reader.bare),
-            None => Ok(number),
+            None => Ok(Amount::Number(number)),
         }
     }
 
@@ -577,7 +631,7 @@ mod tests {
         for bad in ["", "/in", "40/inch", "40/"] {
             assert_eq!(per_inch.read(bad, Some(1.0)), Err(NotAValue), "{bad:?} is not a value");
         }
-        near(&lengths, "144/2in", 1.0);
+        near(&lengths, "144/2in", 72.0 * 72.0);
         assert_eq!(lengths.read("144/in", None), Err(NotAValue), "without a /in spelling, /in is a division with no number");
 
         let german = Reader::new().decimal(',').group('.');
@@ -585,6 +639,105 @@ mod tests {
         near(&german, "1.234.567", 1_234_567.0);
         for bad in ["1.2", "1.2345", "×3", "x3"] {
             assert_eq!(german.read(bad, None), Err(NotAValue), "{bad:?} is not a value");
+        }
+    }
+
+    #[test]
+    fn a_unit_after_a_fraction_is_the_unit_of_the_quotient() {
+        let near = |reader: &Reader, text: &str, want: f64| {
+            let got = reader.read(text, Some(100.0)).unwrap_or(f64::NAN);
+            assert!((got - want).abs() < 1e-9, "{text:?} read {got}, wanted {want}");
+        };
+        let mm = 72.0 / 25.4;
+        // Points, and a millimeter reader whose bare number is a point.
+        let points = Reader::new().unit("in", 72.0).unit("mm", mm).unit("pt", 1.0);
+        let millimeters = Reader::new().bare(1.0 / mm).unit("in", 25.4).unit("mm", 1.0).unit("pt", 1.0 / mm);
+        for (text, pt) in [
+            ("1/2 in", 36.0),
+            ("1/2in", 36.0),
+            ("1÷2 in", 36.0),
+            ("-1/2 in", -36.0),
+            ("1/-2 in", -36.0),
+            ("+1/2 in", 136.0),
+            ("+1/2", 100.5),
+            ("5/2 mm", 2.5 * mm),
+            ("1/2/2 in", 18.0),
+            ("1/2 in/2", 18.0),
+            ("1/2 in*3", 108.0),
+            ("3*1/2 in", 108.0),
+            ("2*3in", 432.0),
+            ("(1+2)/4 in", 54.0),
+            ("1/(2in)", 36.0),
+            ("1/2 in + 1/4 in", 54.0),
+            ("1/2 in + 6", 42.0),
+            ("6 + 1/2 in", 42.0),
+            ("1 - 1/2", 0.5),
+            ("12*(2)", 24.0),
+            ("72pt/2", 36.0),
+            ("(1in+6)*2", 156.0),
+        ] {
+            near(&points, text, pt);
+            if !text.starts_with('+') {
+                near(&millimeters, text, pt / mm);
+            }
+        }
+        near(&points, "72pt/2in", 0.5);
+        near(&points, "*1/2", 50.0);
+        assert_eq!(points.read("1/0 in", None), Err(NotAValue));
+
+        let tagged = Reader::new().unit_tagged("in", 72.0, 4);
+        assert_eq!(tagged.read_tagged("1/2 in", None), Ok((36.0, Some(4))));
+        let per_cm = Reader::new().unit("/cm", 2.54);
+        near(&per_cm, "80/2/cm", 101.6);
+        let split = Reader::new().split_unit("p", 12.0, 1.0, 0);
+        near(&split, "1/2p", 6.0);
+        near(&split, "60/2p6", 2.0);
+    }
+
+    #[test]
+    fn scalar_operations_preserve_a_grouped_units_interpretation() {
+        let reader = Reader::new().bare(0.5).unit_tagged("in", 72.0, 4);
+        for text in ["144/(2in*1)", "144/(2in/1)", "144/(2in*100%)", "144/(2in/100%)", "144/(1*(2in))"] {
+            assert_eq!(reader.read(text, None), reader.read("144/(2in)", None), "{text}");
+        }
+        assert_eq!(reader.read("144/(2in*-1)", None), Ok(-5184.0));
+        assert_eq!(reader.read("144/(2in/-1)", None), Ok(-5184.0));
+        for text in ["144/(2in*0)", "2in/0", "144/(2in*)"] {
+            assert_eq!(reader.read(text, None), Err(NotAValue), "{text}");
+        }
+        assert_eq!(reader.read("72in/(2in*1)", None), Ok(36.0));
+        assert_eq!(reader.read("*2/1", Some(10.0)), Ok(20.0));
+        assert_eq!(reader.read("12*2/1", None), Ok(12.0));
+        assert_eq!(reader.read_tagged("144/(2in*1)", None).map(|(_, tag)| tag), Ok(None));
+    }
+
+    #[test]
+    fn a_sum_in_one_unit_preserves_a_grouped_units_interpretation() {
+        let reader = Reader::new().unit("in", 72.0).unit("pt", 1.0);
+        for text in ["144/(1in+1in)", "144/(3in-1in)", "144/(1in+(2in-1in))"] {
+            assert_eq!(reader.read(text, None), reader.read("144/(2in)", None), "{text}");
+        }
+        assert_eq!(reader.read("144/(1in-3in)", None), Ok(-5184.0));
+        for text in ["144/(1in-1in)", "144/(1in+)"] {
+            assert_eq!(reader.read(text, None), Err(NotAValue), "{text}");
+        }
+        assert_eq!(reader.read("144/(1in+72pt)", None), Ok(1.0));
+        assert_eq!(reader.read("144pt/(1in+1in)", None), Ok(1.0));
+    }
+
+    #[test]
+    fn a_zero_split_remainder_preserves_the_omitted_remainders_interpretation() {
+        let reader = Reader::new().split_unit("p", 12.0, 1.0, 0);
+        for text in ["24/2p0", "24/(2p0)", "24/(2p0*1)", "24/(2p0/1)"] {
+            assert_eq!(reader.read(text, None), reader.read("24/2p", None), "{text}");
+        }
+        assert_eq!(reader.read("24/-2p0", None), reader.read("24/-2p", None));
+        assert_eq!(reader.read("24/2p0.0", None), reader.read("24/2p", None));
+        assert_eq!(reader.read_tagged("24/2p0", None), Ok((144.0, Some(0))));
+        assert_eq!(reader.read("60/2p6", None), Ok(2.0));
+        assert_eq!(reader.read("2p0", None), reader.read("2p", None));
+        for text in ["24/0p0", "24/2p0.0.0", "24/2p0junk"] {
+            assert_eq!(reader.read(text, None), Err(NotAValue), "{text}");
         }
     }
 
