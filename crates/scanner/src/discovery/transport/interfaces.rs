@@ -79,6 +79,12 @@ fn packet(socket: &UdpSocket, bytes: &mut [u8], control: &mut [u8], peer_port: u
     Ok(link.zip(destination).map(|(link, destination)| Reply { link, source: source.ip(), destination, len: msg.bytes }))
 }
 
+/// The IPv4 subnets of each interface, by interface index, for deciding which link routes an address; none when
+/// they cannot be read.
+pub(in crate::discovery) fn subnets_by_link() -> Vec<Subnet> {
+    subnets().unwrap_or_default()
+}
+
 /// The IPv4 subnets of each multicast interface, by interface index.
 fn subnets() -> io::Result<Vec<Subnet>> {
     let mut out = Vec::new();
@@ -93,30 +99,57 @@ fn subnets() -> io::Result<Vec<Subnet>> {
     Ok(out)
 }
 
+/// The interfaces a browse queries on: those where the shared listener joined the mDNS group, and those where the
+/// join failed, which are still queried, from a port off the mDNS port, for unicast replies (RFC 6762 §5.1).
+#[derive(Debug, Default)]
+struct Routes {
+    shared: BTreeSet<Ipv4Addr>,
+    unicast: BTreeSet<Ipv4Addr>,
+}
+
+fn routes(candidates: impl IntoIterator<Item = Ipv4Addr>, mut join: impl FnMut(&Ipv4Addr) -> bool) -> Routes {
+    let mut routes = Routes::default();
+    for ip in candidates {
+        if routes.shared.contains(&ip) || routes.unicast.contains(&ip) {
+            continue;
+        }
+        if join(&ip) {
+            routes.shared.insert(ip);
+        } else {
+            routes.unicast.insert(ip);
+        }
+    }
+    routes
+}
+
 pub(in crate::discovery) fn exchange(
     questions: &[Vec<u8>],
     cancelled: &impl Fn() -> bool,
     mut receive: impl FnMut(u32, &[u8]),
 ) -> Result<(), String> {
     let socket = listener().map_err(|e| e.to_string())?;
-    let mut interfaces = BTreeSet::new();
     let flags = InterfaceFlags::IFF_UP | InterfaceFlags::IFF_MULTICAST;
-    for adapter in getifaddrs().map_err(|e| e.to_string())? {
-        if adapter.flags.contains(flags)
-            && !adapter.flags.contains(InterfaceFlags::IFF_LOOPBACK)
-            && let Some(ip) = adapter.address.and_then(|a| a.as_sockaddr_in().map(SockaddrIn::ip))
-            && !interfaces.contains(&ip)
-            && socket.join_multicast_v4(&GROUP, &ip).is_ok()
-        {
-            interfaces.insert(ip);
-        }
-    }
+    let candidates = getifaddrs()
+        .map_err(|e| e.to_string())?
+        .filter(|adapter| adapter.flags.contains(flags) && !adapter.flags.contains(InterfaceFlags::IFF_LOOPBACK))
+        .filter_map(|adapter| adapter.address.and_then(|a| a.as_sockaddr_in().map(SockaddrIn::ip)))
+        .collect::<Vec<_>>();
+    let routes = routes(candidates, |ip| socket.join_multicast_v4(&GROUP, ip).is_ok());
+    // Interfaces that could not join need a socket off the mDNS port, whose queries are answered by unicast. The
+    // shared listener is one when it already fell back to a port the system picked.
+    let shared_on_mdns = socket.local_addr().map_err(|e| e.to_string())?.port() == MDNS_PORT;
+    let unicast =
+        (shared_on_mdns && !routes.unicast.is_empty()).then(|| listener_on(0).and_then(|s| s.set_nonblocking(true).map(|()| s)).ok()).flatten();
     let send = || {
         let mut sent = false;
-        for ip in &interfaces {
-            if rustix::net::sockopt::set_ip_multicast_if(&socket, ip).is_ok() {
+        let ways = routes.shared.iter().map(|ip| (&socket, ip)).chain(routes.unicast.iter().filter_map(|ip| {
+            let from = if shared_on_mdns { unicast.as_ref()? } else { &socket };
+            Some((from, ip))
+        }));
+        for (from, ip) in ways {
+            if rustix::net::sockopt::set_ip_multicast_if(from, ip).is_ok() {
                 for question in questions {
-                    sent |= socket.send_to(question, (GROUP, MDNS_PORT)).is_ok();
+                    sent |= from.send_to(question, (GROUP, MDNS_PORT)).is_ok();
                 }
             }
         }
@@ -142,6 +175,14 @@ pub(in crate::discovery) fn exchange(
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e.to_string()),
         }
+        // Unicast replies on the interfaces that could not join; this socket does not block.
+        if let Some(unicast) = &unicast {
+            while let Ok(reply) = packet(unicast, &mut bytes, &mut control.0, MDNS_PORT) {
+                if let Some(reply) = reply.filter(|r| accepted(r.source, r.destination, r.link, &subnets)) {
+                    receive(reply.link, &bytes[..reply.len]);
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -153,6 +194,17 @@ mod tests {
     fn multicast_descriptor_closes_on_exec() {
         let socket = listener().unwrap();
         assert!(rustix::io::fcntl_getfd(&socket).unwrap().contains(rustix::io::FdFlags::CLOEXEC));
+    }
+
+    #[test]
+    fn an_interface_that_cannot_join_the_group_is_still_queried_for_unicast_replies() {
+        let (home, lab) = (Ipv4Addr::new(192, 168, 1, 20), Ipv4Addr::new(10, 0, 0, 5));
+        let found = routes([home, lab, home], |ip| *ip == home);
+        assert_eq!(found.shared, BTreeSet::from([home]), "{found:?}");
+        assert_eq!(found.unicast, BTreeSet::from([lab]), "the interface that could not join is never queried: {found:?}");
+        // The only interface cannot join: the browse still has somewhere to send.
+        let alone = routes([lab], |_| false);
+        assert!(alone.shared.is_empty() && alone.unicast.contains(&lab), "{alone:?}");
     }
 
     #[cfg(target_os = "linux")]

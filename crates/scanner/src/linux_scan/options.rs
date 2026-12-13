@@ -29,7 +29,7 @@ impl<'a> Options<'a> {
 
     pub fn choices(&self, key: &str) -> Vec<&'a str> {
         let Some(line) = self.value(key) else { return Vec::new() };
-        if line.contains("[read-only]") {
+        if !self.writable(key) {
             return self.current(key).into_iter().collect();
         }
         let choices = line.split(" [").next().unwrap_or(line).trim();
@@ -40,18 +40,25 @@ impl<'a> Options<'a> {
         without_flags(self.value(key)?).rsplit_once(" [")?.1.strip_suffix(']')
     }
 
+    /// Whether the option can be set from software: scanimage marks one the device sets itself `[hardware]` apart
+    /// from a `[read-only]` one, and refuses to set either.
     pub fn writable(&self, key: &str) -> bool {
-        self.value(key).is_some_and(|line| !line.contains("[read-only]"))
+        self.value(key).is_some_and(|line| !line.contains("[read-only]") && !line.contains("[hardware]"))
     }
 
-    /// The driver's own on/off option for straightening pages: the first active, writable `yes|no` option whose
-    /// name says deskew. Its name is the device's, read here at run time.
+    /// The driver's own on/off option for straightening pages: the first active `yes|no` option whose name says
+    /// deskew, a writable one before a read-only one. A switch that may also be left on automatic (`auto|yes|no`) still
+    /// takes the caller's yes or no. A read-only one is still read back, so a driver that keeps its straightening on is
+    /// known. Its name is the device's, read here at run time.
     pub fn deskew(&self) -> Option<&'a str> {
-        self.0
+        let options: Vec<_> = self
+            .0
             .lines()
             .filter_map(|line| line.trim_start().split([' ', '[']).next())
             .filter(|key| key.starts_with("--") && key.to_ascii_lowercase().contains("deskew"))
-            .find(|key| self.writable(key) && self.value(key).is_some_and(|line| line.starts_with("[=(yes|no)]")))
+            .filter(|key| self.value(key).is_some_and(|line| line.starts_with("[=(yes|no)]") || line.starts_with("[=(auto|yes|no)]")))
+            .collect();
+        options.iter().find(|key| self.writable(key)).or(options.first()).copied()
     }
 
     /// The resolutions to offer, the full ranges they sample when the driver's domain is too long to offer whole (so
@@ -387,8 +394,10 @@ pub(super) struct Mode {
     pub args: Vec<String>,
     pub dpi_flags: Vec<&'static str>,
     pub area: Option<[(f64, f64); 2]>,
-    /// The driver's deskew option for these settings, if it has one.
+    /// The driver's deskew option for these settings, if it has one: read back in every case.
     pub deskew: Option<String>,
+    /// Whether that option can be set; a read-only one is never sent.
+    pub deskew_settable: bool,
 }
 
 impl Mode {
@@ -407,6 +416,7 @@ impl Mode {
             dpi_flags,
             area,
             deskew: opts.deskew().map(str::to_owned),
+            deskew_settable: opts.deskew().is_some_and(|key| opts.writable(key)),
         })
     }
 }
@@ -441,6 +451,25 @@ mod tests {
         assert_eq!(listing.deskew(), Some("--swdeskew"), "an advanced option is still a usable one");
         assert_eq!(listing.current("--source"), Some("ADF"));
         assert_eq!(listing.current("--lamp-switch"), Some("no"));
+    }
+
+    #[test]
+    fn a_deskew_switch_that_may_also_be_automatic_is_still_the_drivers_on_off_option() {
+        let listing = Options("--swdeskew[=(auto|yes|no)] [yes]\n--source Flatbed|ADF [ADF]");
+        assert_eq!(listing.deskew(), Some("--swdeskew"), "the caller's yes or no is never sent to it");
+        assert!(listing.writable("--swdeskew"));
+        // An option with other values is no on/off switch.
+        assert_eq!(Options("--swdeskew Fast|Fine [Fast]").deskew(), None);
+    }
+
+    #[test]
+    fn an_option_the_device_sets_in_hardware_is_never_set_and_offers_only_its_current_value() {
+        let listing = Options("--resolution 100|300dpi [300] [hardware]\n--mode Color|Gray [Color] [hardware]");
+        assert!(!listing.writable("--resolution"));
+        assert_eq!(listing.dpi(), (vec![300], vec![]), "a hardware-selected resolution was offered or set");
+        assert_eq!(listing.choices("--mode"), ["Color"]);
+        // A software-writable resolution keeps its setter.
+        assert_eq!(Options("--resolution 100|300dpi [300]").dpi(), (vec![100, 300], vec!["--resolution"]));
     }
 
     #[test]

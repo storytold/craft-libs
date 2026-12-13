@@ -83,7 +83,32 @@ fn post(link: &Link, question: &[u8]) -> windows::core::Result<()> {
 /// One socket per active adapter with an IPv4 address, numbered by [`number_round`], and the subnets of each.
 fn open(sender: &mpsc::SyncSender<Datagram>) -> windows::core::Result<(Vec<Link>, Vec<Subnet>)> {
     let group = HostName::CreateHostName(&HSTRING::from(onlink::GROUP.to_string()))?;
-    let mut adapters: Vec<(GUID, windows::Networking::Connectivity::NetworkAdapter)> = Vec::new();
+    let (adapters, subnets) = numbered()?;
+    let mut links = Vec::new();
+    for (number, adapter) in &adapters {
+        // An adapter left unnumbered, or whose socket cannot be opened, such as one that went down, is left out.
+        if let Some(number) = *number
+            && let Ok(link) = bind(adapter, number, &group, sender)
+        {
+            links.push(link);
+        }
+    }
+    Ok((links, subnets))
+}
+
+/// The links' IPv4 subnets, numbered as the browse numbers its links; none when Windows cannot list them.
+pub(in crate::discovery) fn subnets_by_link() -> Vec<Subnet> {
+    numbered().map(|(.., subnets)| subnets).unwrap_or_default()
+}
+
+type Adapter = windows::Networking::Connectivity::NetworkAdapter;
+
+/// The active adapters with an IPv4 address, each with its link number (`None` past [`MOST_ADAPTERS`]), and the
+/// numbered links' subnets.
+type Numbered = (Vec<(Option<u32>, Adapter)>, Vec<Subnet>);
+
+fn numbered() -> windows::core::Result<Numbered> {
+    let mut adapters: Vec<(GUID, Adapter)> = Vec::new();
     let mut addresses = Vec::new();
     for name in NetworkInformation::GetHostNames()? {
         if name.Type()? != HostNameType::Ipv4 {
@@ -108,16 +133,7 @@ fn open(sender: &mpsc::SyncSender<Datagram>) -> windows::core::Result<(Vec<Link>
     let numbers = number_round(&mut KNOWN.lock().unwrap_or_else(PoisonError::into_inner), &ids);
     let number = |id: GUID| ids.iter().position(|known| *known == id).and_then(|place| numbers[place]);
     let subnets = addresses.into_iter().filter_map(|(id, address, prefix)| Some(Subnet { link: number(id)?, address, prefix })).collect();
-    let mut links = Vec::new();
-    for (id, adapter) in &adapters {
-        // An adapter left unnumbered, or whose socket cannot be opened, such as one that went down, is left out.
-        if let Some(number) = number(*id)
-            && let Ok(link) = bind(adapter, number, &group, sender)
-        {
-            links.push(link);
-        }
-    }
-    Ok((links, subnets))
+    Ok((adapters.into_iter().map(|(id, adapter)| (number(id), adapter)).collect(), subnets))
 }
 
 /// The adapters seen in this process, each numbered by its place here from 1. A number stays with its adapter for
@@ -144,6 +160,27 @@ fn number_round(known: &mut Vec<GUID>, round: &[GUID]) -> Vec<Option<u32>> {
             Some(place as u32 + 1)
         })
         .collect()
+}
+
+/// The adapter's socket: the shared one on the mDNS port when it both binds and joins the group, which is one attempt;
+/// if either step fails, the shared socket is closed and a unicast socket on a port the system picks is tried. Its
+/// one-shot queries are answered by unicast, so it needs no group membership. `true` marks the unicast socket.
+fn shared_or_unicast<S>(
+    listen: impl Fn(bool) -> windows::core::Result<S>,
+    join: impl Fn(&S) -> windows::core::Result<()>,
+    close: impl Fn(&S),
+) -> windows::core::Result<(S, bool)> {
+    let shared = listen(true).and_then(|socket| match join(&socket) {
+        Ok(()) => Ok(socket),
+        Err(error) => {
+            close(&socket);
+            Err(error)
+        }
+    });
+    match shared {
+        Ok(socket) => Ok((socket, false)),
+        Err(_) => Ok((listen(false)?, true)),
+    }
 }
 
 fn bind(
@@ -174,13 +211,13 @@ fn bind(
         socket.BindServiceNameAndAdapterAsync(&HSTRING::from(service), adapter)?.join()?;
         Ok(socket)
     };
-    let (socket, unicast) = match listen(true) {
-        Ok(socket) => {
-            socket.JoinMulticastGroup(group)?;
-            (socket, false)
-        }
-        Err(_) => (listen(false)?, true),
-    };
+    let (socket, unicast) = shared_or_unicast(
+        listen,
+        |socket| socket.JoinMulticastGroup(group),
+        |socket| {
+            let _ = socket.Close();
+        },
+    )?;
     let stream = socket.GetOutputStreamAsync(group, &HSTRING::from("5353"))?.join()?;
     let writer = DataWriter::CreateDataWriter(&stream)?;
     Ok(Link { socket, writer, unicast })
@@ -319,5 +356,22 @@ mod tests {
         assert_eq!(asked.get(), 4, "the browse stops on the first time cancel says yes");
         assert!(beats.get() < 15, "cancel ends the browse before its full time");
         assert!(collect(&replies, || false, &[], &|| false, |_, _| {}).is_err(), "no question left this computer");
+    }
+
+    #[test]
+    fn an_adapter_whose_group_join_fails_falls_back_to_a_unicast_socket() {
+        let fails = || windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
+        let closed = std::cell::RefCell::new(Vec::new());
+        let close = |socket: &bool| closed.borrow_mut().push(*socket);
+        // Binding on 5353 works, joining the group does not: the shared socket is closed and a unicast one is used.
+        let (socket, unicast) = shared_or_unicast(Ok, |_| Err(fails()), close).expect("the unicast socket is used");
+        assert!(unicast && !socket);
+        assert_eq!(*closed.borrow(), [true], "the half-made shared socket was not closed");
+        // Both steps work: the shared socket stays.
+        let (socket, unicast) = shared_or_unicast(Ok, |_| Ok(()), |_| unreachable!()).unwrap();
+        assert!(!unicast && socket);
+        // The shared bind fails: the unicast socket is used, nothing to close.
+        let listen = |shared: bool| if shared { Err(fails()) } else { Ok(shared) };
+        assert!(shared_or_unicast(listen, |_| Ok(()), |_| unreachable!()).unwrap().1);
     }
 }

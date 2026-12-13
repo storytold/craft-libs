@@ -10,7 +10,6 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{FreeLibrary, HGLOBAL, HMODULE, HWND};
@@ -37,7 +36,6 @@ const DAT_PARENT: u16 = 0x0004;
 const DAT_PENDINGXFERS: u16 = 0x0005;
 const DAT_STATUS: u16 = 0x0008;
 const DAT_USERINTERFACE: u16 = 0x0009;
-const DAT_CALLBACK2: u16 = 0x0012;
 const DAT_ENTRYPOINT: u16 = 0x0403;
 const DAT_IMAGEINFO: u16 = 0x0101;
 const DAT_IMAGELAYOUT: u16 = 0x0102;
@@ -59,7 +57,6 @@ const MSG_DISABLEDS: u16 = 0x0501;
 const MSG_ENABLEDS: u16 = 0x0502;
 const MSG_PROCESSEVENT: u16 = 0x0601;
 const MSG_ENDXFER: u16 = 0x0701;
-const MSG_REGISTER_CALLBACK: u16 = 0x0902;
 pub(super) const TWRC_SUCCESS: u16 = 0;
 pub(super) const TWRC_FAILURE: u16 = 1;
 pub(super) const TWRC_CHECKSTATUS: u16 = 2;
@@ -196,7 +193,6 @@ type DsmEntry = unsafe extern "system" fn(*mut Identity, *mut Identity, u32, u16
 type MemAllocate = unsafe extern "system" fn(u32) -> *mut c_void;
 type MemHandle = unsafe extern "system" fn(*mut c_void);
 type MemLock = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
-type Notify = extern "system" fn(*mut Identity, *mut Identity, u32, u16, u16, *mut c_void) -> u16;
 
 /// TW_ENTRYPOINT.
 #[repr(C, packed(2))]
@@ -209,31 +205,12 @@ struct EntryPoint {
     unlock: Option<MemHandle>,
 }
 
-/// TW_CALLBACK2.
-#[repr(C, packed(2))]
-struct Callback2 {
-    proc_: Option<Notify>,
-    ref_con: usize,
-    message: i16,
-}
-
 // The specification's sizes with 2-byte packing on 64-bit Windows; a wrong layout would let the DSM write past a field.
 const _: () = assert!(size_of::<Version>() == 42 && size_of::<Identity>() == 156);
 const _: () = assert!(size_of::<UserInterface>() == 4 + size_of::<usize>() && size_of::<Capability>() == 4 + size_of::<usize>());
 const _: () = assert!(size_of::<Event>() == size_of::<usize>() + 2 && size_of::<PendingXfers>() == 6 && size_of::<Status>() == 4);
 const _: () = assert!(size_of::<ImageLayout>() == 28 && size_of::<ImageInfo>() == 42);
 const _: () = assert!(size_of::<EntryPoint>() == 4 + 5 * size_of::<usize>());
-
-/// The last DG_CONTROL / DAT_NULL message a Source sent through the callback. One TWAIN session runs in the process
-/// at a time (`super::SESSION`), so one slot serves it.
-static NOTICE: AtomicU16 = AtomicU16::new(0);
-
-/// The callback the specification asks a 2.x application to register. It runs on whatever thread the Source
-/// chooses, so it only records the message; the session thread acts on it.
-extern "system" fn notify(_: *mut Identity, _: *mut Identity, _: u32, _: u16, message: u16, _: *mut c_void) -> u16 {
-    NOTICE.store(message, Ordering::Release);
-    TWRC_SUCCESS
-}
 
 fn str32(text: &str) -> Str32 {
     let mut out = [0; 34];
@@ -512,22 +489,33 @@ fn disable_with(at: &mut Pending, unsure: &mut bool, mut send: impl FnMut(u16) -
     Ok(())
 }
 
-/// What one pass of the wait heard: the Source's notice from that pass, and whether the application asked to quit.
-/// A page ready (state 6) is recorded in `at` whatever else happened, so a wait the quit request ends still leaves
-/// the pages to be reset before the Source is disabled. The quit request (posted again for the application's own
-/// loop) ends the wait as a cancel, before any page is transferred.
-fn heard(pumped: Pumped, notice: u16, at: &mut Pending) -> Option<Notice> {
-    if notice == MSG_XFERREADY {
+/// What one pass of the wait heard: the Source's notices from that pass, in order, and whether the application asked
+/// to quit. A page ready (state 6) is recorded in `at` whatever else happened, so a wait that a quit request or a
+/// close request ends still leaves the pages to be reset before the Source is disabled. The quit request (posted
+/// again for the application's own loop) ends the wait as a cancel, and a close request as a close, before any page
+/// is transferred.
+fn heard(pumped: Pumped, notices: &[u16], at: &mut Pending) -> Option<Notice> {
+    if notices.contains(&MSG_XFERREADY) {
         at.waiting = true;
     }
     if matches!(pumped, Pumped::Quit(_)) {
         return Some(Notice::Cancelled);
     }
-    match notice {
-        MSG_XFERREADY => Some(Notice::Ready),
-        MSG_CLOSEDSREQ | MSG_CLOSEDSOK => Some(Notice::Close),
-        _ => None,
+    if notices.iter().any(|n| matches!(*n, MSG_CLOSEDSREQ | MSG_CLOSEDSOK)) {
+        return Some(Notice::Close);
     }
+    notices.contains(&MSG_XFERREADY).then_some(Notice::Ready)
+}
+
+/// The resolution of a delivered page: the Source's answer after the transfer (`after`, 0 when it gave none), else
+/// the resolution the page's DIB records (biXPelsPerMeter), else 0, unknown. The answer before the transfer is not
+/// used: the Source may describe another image there than the one it sends.
+fn delivered_dpi(after: f64, dib: &[u8]) -> f64 {
+    if after > 0.0 {
+        return after;
+    }
+    let per_metre = dib.get(24..28).and_then(|b| b.try_into().ok()).map_or(0, i32::from_le_bytes);
+    if per_metre > 0 { (f64::from(per_metre) * 0.0254 * 100.0).round() / 100.0 } else { 0.0 }
 }
 
 /// One TWAIN session, from loading the DSM (state 2) to an enabled Source (state 5 and above). Dropping it walks the
@@ -544,7 +532,7 @@ pub(super) struct Session {
     unsure: bool,
     dsm_open: bool,
     window: Window,
-    _library: Library,
+    _library: Option<Library>,
 }
 
 impl Session {
@@ -572,7 +560,7 @@ impl Session {
             unsure: false,
             dsm_open: false,
             window,
-            _library: library,
+            _library: Some(library),
         };
         let mut parent = session.window.0.0;
         let rc = session.entry(false, DG_CONTROL, DAT_PARENT, MSG_OPENDSM, (&raw mut parent).cast());
@@ -637,7 +625,7 @@ impl Session {
         found
     }
 
-    /// Open the Source with this product name (state 4) and register for its notifications.
+    /// Open the Source with this product name (state 4).
     pub(super) fn open_source(&mut self, name: &str) -> Result<(), ScanError> {
         let mut msg = MSG_GETFIRST;
         let mut found = None;
@@ -661,10 +649,9 @@ impl Session {
             return Err(ScanError::new(failure.kind(), format!("The TWAIN driver did not open the scanner: {failure}")));
         }
         self.source = Some(identity);
-        NOTICE.store(0, Ordering::Release);
-        let mut callback = Callback2 { proc_: Some(notify), ref_con: 0, message: 0 };
-        // A Source that does not take the callback still reports through the message loop (`wait`).
-        let _ = self.entry(true, DG_CONTROL, DAT_CALLBACK2, MSG_REGISTER_CALLBACK, (&raw mut callback).cast());
+        // No callback is registered (DAT_CALLBACK2), which Windows leaves optional: the Source's notices then come
+        // through the message loop (`wait`), on this thread, once the DSM has finished delivering them. A callback runs
+        // on the Source's thread, and a transfer asked the moment it fires can reach the DSM while it is still in it.
         Ok(())
     }
 
@@ -706,8 +693,8 @@ impl Session {
         }
     }
 
-    /// Ask for the scan area `(width, height)` in inches from the top left; the area the Source took.
-    pub(super) fn set_area(&mut self, width: f64, height: f64) -> Result<(f64, f64), ScanError> {
+    /// Ask for the scan area `(width, height)` in inches from the top left; the frame the Source took, edges and all.
+    pub(super) fn set_area(&mut self, width: f64, height: f64) -> Result<super::Edges, ScanError> {
         let frame = Frame { left: Fix32::default(), top: Fix32::default(), right: Fix32::new(width), bottom: Fix32::new(height) };
         let mut layout = ImageLayout { frame, document: 1, page: 1, frame_number: 1 };
         let rc = self.entry(true, DG_IMAGE, DAT_IMAGELAYOUT, MSG_SET, (&raw mut layout).cast());
@@ -720,13 +707,12 @@ impl Session {
             return Err(self.failure(rc, true));
         }
         let frame = taken.frame;
-        Ok((frame.right.get() - frame.left.get(), frame.bottom.get() - frame.top.get()))
+        Ok(super::Edges { left: frame.left.get(), top: frame.top.get(), right: frame.right.get(), bottom: frame.bottom.get() })
     }
 
     /// Enable the Source without its own window (state 5). `Ok(true)` when the Source showed its window anyway.
     pub(super) fn enable(&mut self) -> Result<bool, ScanError> {
         let mut ui = UserInterface { show_ui: 0, modal_ui: 0, parent: self.window.0.0 };
-        NOTICE.store(0, Ordering::Release);
         let rc = self.entry(true, DG_CONTROL, DAT_USERINTERFACE, MSG_ENABLEDS, (&raw mut ui).cast());
         match rc {
             TWRC_SUCCESS | TWRC_CHECKSTATUS => {
@@ -740,16 +726,16 @@ impl Session {
     /// Pump this thread's messages through the Source until it says a page is ready or asks to close.
     pub(super) fn wait(&mut self, deadline: Instant, cancelled: &dyn Fn() -> bool) -> Notice {
         loop {
+            // Every notice of the pass is kept: a close request after a page was ready leaves that page to reset.
+            let mut said = Vec::new();
             let pumped = pump(|message| {
                 let mut event = Event { event: (message as *mut MSG).cast(), message: 0 };
                 let rc = self.entry(true, DG_CONTROL, DAT_EVENT, MSG_PROCESSEVENT, (&raw mut event).cast());
                 let (notice, taken) = event_answer(rc, event.message);
-                if let Some(notice) = notice {
-                    NOTICE.store(notice, Ordering::Release);
-                }
+                said.extend(notice);
                 taken
             });
-            let notice = heard(pumped, NOTICE.swap(0, Ordering::AcqRel), &mut self.pending)
+            let notice = heard(pumped, &said, &mut self.pending)
                 .or_else(|| cancelled().then_some(Notice::Cancelled))
                 .or_else(|| (Instant::now() >= deadline).then_some(Notice::TimedOut));
             if let Some(notice) = notice {
@@ -772,9 +758,6 @@ impl Session {
             let rc = session.entry(true, DG_IMAGE, DAT_IMAGEINFO, MSG_GET, (&raw mut info).cast());
             if rc == TWRC_SUCCESS { info.x_resolution.get() } else { 0.0 }
         };
-        // Before the transfer the Source may not answer, or describe another image than the one it sends; the answer
-        // after it (below) describes the page delivered and wins.
-        let before = image_dpi(self);
         let mut handle: *mut c_void = null_mut();
         let rc = self.entry(true, DG_IMAGE, DAT_IMAGENATIVEXFER, MSG_GET, (&raw mut handle).cast());
         // Both answers leave the Source in state 7 until MSG_ENDXFER, whatever becomes of the page.
@@ -786,11 +769,10 @@ impl Session {
             TWRC_XFERDONE => {
                 // In state 7, before MSG_ENDXFER: the resolution of the page just sent.
                 let after = image_dpi(self);
-                let dpi = if after > 0.0 { after } else { before };
                 let mut failure = None;
                 let dib = memory.read(handle, 40, |head| dib_len(head, limit).map_err(|e| failure = Some(e)).ok());
                 match dib {
-                    Some(dib) => Ok(Transfer::Page { dib, dpi }),
+                    Some(dib) => Ok(Transfer::Page { dpi: delivered_dpi(after, &dib), dib }),
                     None => Err(failure.unwrap_or_else(|| "The TWAIN driver sent a page this cannot read.".into())),
                 }
             }
@@ -892,7 +874,6 @@ impl Drop for Session {
             let mut parent = self.window.0.0;
             let _ = self.entry(false, DG_CONTROL, DAT_PARENT, MSG_CLOSEDSM, (&raw mut parent).cast());
         }
-        NOTICE.store(0, Ordering::Release);
         // `window` then `_library` drop after this, in declaration order.
     }
 }
@@ -1016,7 +997,7 @@ mod tests {
     fn a_page_ready_in_the_pass_that_quits_is_reset_not_transferred() {
         // The Source says a page is ready in the same pass as the application's quit request.
         let mut at = Pending::default();
-        assert_eq!(heard(Pumped::Quit(0), MSG_XFERREADY, &mut at), Some(Notice::Cancelled), "no page is transferred");
+        assert_eq!(heard(Pumped::Quit(0), &[MSG_XFERREADY], &mut at), Some(Notice::Cancelled), "no page is transferred");
         assert!(at.waiting, "the Source is in state 6, so its pages must be reset before it is disabled");
         let mut sent = Vec::new();
         assert!(
@@ -1029,9 +1010,32 @@ mod tests {
         assert_eq!(sent, [MSG_RESET]);
         // Without a quit, the page is ready to transfer; a pass with no notice keeps waiting.
         let mut at = Pending::default();
-        assert_eq!(heard(Pumped::Empty, MSG_XFERREADY, &mut at), Some(Notice::Ready));
+        assert_eq!(heard(Pumped::Empty, &[MSG_XFERREADY], &mut at), Some(Notice::Ready));
         assert!(at.waiting);
-        assert_eq!(heard(Pumped::More, 0, &mut Pending::default()), None);
+        assert_eq!(heard(Pumped::More, &[], &mut Pending::default()), None);
+    }
+
+    #[test]
+    fn a_close_request_after_a_page_was_ready_is_honoured_and_the_page_is_reset_before_disabling() {
+        let disable = |at: &mut Pending| {
+            let mut sent = Vec::new();
+            let mut unsure = false;
+            let done = disable_with(at, &mut unsure, |msg| {
+                sent.push(msg);
+                Ok(0)
+            });
+            assert!(done.is_ok(), "{done:?}");
+            sent
+        };
+        // The Source says a page is ready, then asks to close, in one pass: no page is taken, and the Source, in
+        // state 6, has its pages reset before it is disabled.
+        let mut at = Pending::default();
+        assert_eq!(heard(Pumped::Empty, &[MSG_XFERREADY, MSG_CLOSEDSREQ], &mut at), Some(Notice::Close));
+        assert_eq!(disable(&mut at), [MSG_RESET, MSG_DISABLEDS]);
+        // A close request with no page ready (state 5) disables at once.
+        let mut at = Pending::default();
+        assert_eq!(heard(Pumped::Empty, &[MSG_CLOSEDSREQ], &mut at), Some(Notice::Close));
+        assert_eq!(disable(&mut at), [MSG_DISABLEDS]);
     }
 
     #[test]
@@ -1135,5 +1139,197 @@ mod tests {
             None
         });
         assert!(seen >= 124, "the length check saw {seen} bytes");
+    }
+
+    /// A Source's callback (TW_CALLBACK2's first field), as a DSM would be handed one.
+    type Callback = extern "system" fn(*mut Identity, *mut Identity, u32, u16, u16, *mut c_void) -> u16;
+
+    /// What the fake DSM knows: the callback an application registered (DAT_CALLBACK2, MSG_REGISTER_CALLBACK), and
+    /// whether it is still delivering a notice through it, when it refuses the application's calls to the Source;
+    /// whether it refuses to close (MSG_CLOSEDSM); whether its Source describes an image at 200 dpi before the
+    /// transfer (DAT_IMAGEINFO), and none after; and the resolution its page's DIB records (biXPelsPerMeter).
+    struct Fake {
+        callback: Option<Callback>,
+        delivering: bool,
+        refuses_close: bool,
+        answers_before: bool,
+        page_per_metre: i32,
+        transferred: bool,
+    }
+
+    impl Fake {
+        /// A fake DSM with nothing unusual about it.
+        const PLAIN: Self =
+            Self { callback: None, delivering: false, refuses_close: false, answers_before: false, page_per_metre: 0, transferred: false };
+    }
+
+    static FAKE: std::sync::Mutex<Fake> = std::sync::Mutex::new(Fake::PLAIN);
+
+    /// One test at a time uses the fake DSM, which keeps its state in `FAKE`.
+    static FAKE_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Take the fake DSM, set to `fake`, for one test: the guard holds it until the test ends.
+    fn take_fake(fake: Fake) -> std::sync::MutexGuard<'static, ()> {
+        let turn = FAKE_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *FAKE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = fake;
+        turn
+    }
+
+    /// A session opened (state 3) on the fake DSM, on the calling thread.
+    fn fake_session() -> Session {
+        let app = Identity {
+            id: 0,
+            version: Version { major: 1, minor: 0, language: TWLG_USA, country: TWCY_USA, info: str32("test") },
+            protocol_major: 2,
+            protocol_minor: 4,
+            supported_groups: DF_APP2 | DG_IMAGE | DG_CONTROL,
+            manufacturer: str32("test"),
+            product_family: str32("test"),
+            product_name: str32("test"),
+        };
+        Session {
+            entry: fake_dsm,
+            app,
+            memory: Some(Memory { allocate, free, lock, unlock }),
+            source: None,
+            enabled: false,
+            pending: Pending::default(),
+            unsure: false,
+            dsm_open: true,
+            window: Window::new().expect("a window"),
+            _library: None,
+        }
+    }
+
+    /// A DSM with one Source, "fake", which has one page ready as soon as it is enabled. A registered callback hears
+    /// it on the Source's thread, with the DSM still delivering it; without one, the notice waits in the message loop.
+    #[allow(unsafe_code)]
+    unsafe extern "system" fn fake_dsm(_: *mut Identity, _: *mut Identity, _: u32, dat: u16, msg: u16, data: *mut c_void) -> u16 {
+        let mut fake = FAKE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match (dat, msg) {
+            (DAT_IDENTITY, MSG_GETFIRST) => {
+                // SAFETY: the session passes a TW_IDENTITY for this triplet.
+                unsafe { (*data.cast::<Identity>()).product_name = str32("fake") };
+                TWRC_SUCCESS
+            }
+            (DAT_IDENTITY, MSG_GETNEXT) => TWRC_ENDOFLIST,
+            (DAT_PARENT, MSG_CLOSEDSM) if fake.refuses_close => TWRC_FAILURE,
+            // DAT_CALLBACK2, MSG_REGISTER_CALLBACK.
+            (0x0012, 0x0902) => {
+                // SAFETY: the session passes a TW_CALLBACK2, which starts with the callback.
+                fake.callback = unsafe { data.cast::<Option<Callback>>().read_unaligned() };
+                TWRC_SUCCESS
+            }
+            (DAT_USERINTERFACE, MSG_ENABLEDS) => {
+                // SAFETY: the session passes a TW_USERINTERFACE for this triplet.
+                let parent = unsafe { data.cast::<UserInterface>().read_unaligned() }.parent;
+                match fake.callback {
+                    Some(callback) => {
+                        fake.delivering = true;
+                        let _ = std::thread::spawn(move || callback(null_mut(), null_mut(), DG_CONTROL, 0, MSG_XFERREADY, null_mut())).join();
+                    }
+                    // SAFETY: posting takes only the session's live window and plain values.
+                    None => unsafe { PostMessageW(Some(HWND(parent)), WM_USER, WPARAM(0), LPARAM(0)) }.expect("the notice is queued"),
+                }
+                TWRC_SUCCESS
+            }
+            (DAT_EVENT, MSG_PROCESSEVENT) => {
+                let event = data.cast::<Event>();
+                // SAFETY: the session passes a TW_EVENT pointing to the MSG it took from its queue.
+                let message = unsafe { (*event.read_unaligned().event.cast::<MSG>()).message };
+                if message != WM_USER || fake.callback.is_some() {
+                    return TWRC_NOTDSEVENT;
+                }
+                // SAFETY: as above; the Source leaves its notice in TWMessage.
+                unsafe { (*event).message = MSG_XFERREADY };
+                TWRC_DSEVENT
+            }
+            (DAT_IMAGENATIVEXFER, MSG_GET) if fake.delivering => TWRC_FAILURE,
+            (DAT_IMAGENATIVEXFER, MSG_GET) => {
+                // A 1 by 1 page at 24 bits per pixel: a BITMAPINFOHEADER and one padded row.
+                let mut page = vec![0u8; 44];
+                page[0] = 40;
+                page[4] = 1;
+                page[8] = 1;
+                page[12] = 1;
+                page[14] = 24;
+                page[24..28].copy_from_slice(&fake.page_per_metre.to_le_bytes());
+                fake.transferred = true;
+                let handle = reply(&Memory { allocate, free, lock, unlock }, &page);
+                // SAFETY: the session passes a TW_HANDLE for the page.
+                unsafe { data.cast::<*mut c_void>().write_unaligned(handle) };
+                TWRC_XFERDONE
+            }
+            (DAT_IMAGEINFO, MSG_GET) if fake.answers_before && !fake.transferred => {
+                let info = ImageInfo { x_resolution: Fix32::new(200.0), y_resolution: Fix32::new(200.0), ..ImageInfo::default() };
+                // SAFETY: the session passes a TW_IMAGEINFO for this triplet.
+                unsafe { data.cast::<ImageInfo>().write_unaligned(info) };
+                TWRC_SUCCESS
+            }
+            (DAT_STATUS, MSG_GET) => {
+                // SAFETY: the session passes a TW_STATUS; TWCC_SEQERROR, a call the DSM was not ready for.
+                unsafe { data.cast::<Status>().write_unaligned(Status { condition: 11, data: 0 }) };
+                TWRC_SUCCESS
+            }
+            (DAT_IMAGEINFO, _) => TWRC_FAILURE,
+            (DAT_PENDINGXFERS, _) => {
+                // SAFETY: the session passes a TW_PENDINGXFERS; no page is left.
+                unsafe { data.cast::<PendingXfers>().write_unaligned(PendingXfers { count: 0, eoj: 0 }) };
+                TWRC_SUCCESS
+            }
+            _ => TWRC_SUCCESS,
+        }
+    }
+
+    #[test]
+    fn a_page_is_transferred_only_after_the_dsm_has_finished_delivering_its_notice() {
+        let _fake = take_fake(Fake::PLAIN);
+        // A thread of its own, so its message queue holds only the fake Source's notice.
+        std::thread::spawn(|| {
+            let mut session = fake_session();
+            session.open_source("fake").expect("the Source opens");
+            assert_eq!(session.enable().ok(), Some(false));
+            assert_eq!(session.wait(Instant::now() + Duration::from_secs(10), &|| false), Notice::Ready);
+            let page = session.transfer(1 << 20);
+            assert!(matches!(page, Ok(Transfer::Page { .. })), "the page the Source said was ready: {:?}", page.err());
+        })
+        .join()
+        .expect("the scan thread");
+    }
+
+    #[test]
+    fn listing_the_drivers_reports_a_manager_that_does_not_close() {
+        for refuses_close in [false, true] {
+            let _fake = take_fake(Fake { refuses_close, ..Fake::PLAIN });
+            let listed = std::thread::spawn(|| super::super::listed(fake_session())).join().expect("the listing thread");
+            let names = listed.as_ref().map(|sources| sources.iter().map(|s| s.name.clone()).collect::<Vec<_>>());
+            if refuses_close {
+                assert!(listed.is_err(), "a manager left open was reported as closed: {names:?}");
+            } else {
+                assert_eq!(names.ok(), Some(vec!["fake".to_owned()]));
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_is_never_given_the_resolution_the_source_described_before_sending_it() {
+        // The Source describes a 200 dpi image before the transfer and nothing after it. The page's DIB records 300 dpi
+        // (11811 pixels per metre), or no resolution at all.
+        for (per_metre, expected) in [(11811, 300.0), (0, 0.0)] {
+            let _fake = take_fake(Fake { answers_before: true, page_per_metre: per_metre, ..Fake::PLAIN });
+            let dpi = std::thread::spawn(|| {
+                let mut session = fake_session();
+                session.open_source("fake").expect("the Source opens");
+                assert_eq!(session.enable().ok(), Some(false));
+                assert_eq!(session.wait(Instant::now() + Duration::from_secs(10), &|| false), Notice::Ready);
+                match session.transfer(1 << 20) {
+                    Ok(Transfer::Page { dpi, .. }) => dpi,
+                    other => panic!("no page: {:?}", other.err()),
+                }
+            })
+            .join()
+            .expect("the scan thread");
+            assert_eq!(dpi, expected, "a page whose DIB records {per_metre} pixels per metre; 0 is unknown");
+        }
     }
 }

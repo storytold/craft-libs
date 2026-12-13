@@ -44,7 +44,8 @@ pub(super) fn question(name: &str, kind: u16) -> Option<Vec<u8>> {
         }
         escaped = false;
     }
-    if !label.is_empty() || wire.len() - 12 >= 255 {
+    // Up to 255 bytes of labels and their lengths, not counting the terminating zero (RFC 6762 Appendix C).
+    if !label.is_empty() || wire.len() - 12 > 255 {
         return None;
     }
     wire.push(0);
@@ -62,7 +63,8 @@ fn name(bytes: &[u8], start: usize) -> Option<(String, usize)> {
     let mut at = start;
     let mut end = None;
     let mut text = String::new();
-    let mut length = 1;
+    // Labels and their length bytes only: the terminating zero is not counted (RFC 6762 Appendix C).
+    let mut length = 0;
     for _ in 0..128 {
         let n = *bytes.get(at)?;
         if n == 0 {
@@ -108,13 +110,20 @@ fn name(bytes: &[u8], start: usize) -> Option<(String, usize)> {
 /// a key's first occurrence counts, in any letter case; a field with no key is ignored (RFC 6763 §6.4).
 fn properties(mut data: &[u8]) -> Option<BTreeMap<String, String>> {
     let mut result = BTreeMap::new();
+    // Keys seen so far, whatever their value: a key's first occurrence counts even when its value is not text.
+    let mut seen = std::collections::BTreeSet::new();
     while let Some((&len, rest)) = data.split_first() {
         let (field, left) = rest.split_at_checked(usize::from(len))?;
-        if let Ok(value) = std::str::from_utf8(field) {
-            let (key, v) = value.split_once('=').unwrap_or((value, ""));
-            if !key.is_empty() {
-                result.entry(key.to_ascii_lowercase()).or_insert_with(|| v.to_owned());
-            }
+        let (key, value) = match field.iter().position(|&b| b == b'=') {
+            Some(at) => (&field[..at], &field[at + 1..]),
+            None => (field, &[][..]),
+        };
+        if let Ok(key) = std::str::from_utf8(key)
+            && !key.is_empty()
+            && seen.insert(key.to_ascii_lowercase())
+            && let Ok(value) = std::str::from_utf8(value)
+        {
+            result.insert(key.to_ascii_lowercase(), value.to_owned());
         }
         data = left;
     }
@@ -148,15 +157,17 @@ pub(super) fn records(bytes: &[u8]) -> Option<Vec<Record>> {
             continue;
         }
         let data = match kind {
+            // A target that cannot be read is skipped like any other unusable record: its end is already known, so
+            // the reply's other records still count.
             PTR => {
-                let (n, end) = name(bytes, start)?;
+                let Some((n, end)) = name(bytes, start) else { continue };
                 if end != at {
                     continue;
                 }
                 Data::Pointer(n)
             }
             SRV if raw.len() >= 7 => {
-                let (host, end) = name(bytes, start + 6)?;
+                let Some((host, end)) = name(bytes, start + 6) else { continue };
                 if end != at {
                     continue;
                 }

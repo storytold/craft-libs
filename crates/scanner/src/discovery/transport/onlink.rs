@@ -5,33 +5,13 @@ use std::net::Ipv4Addr;
 
 pub(super) const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 
-/// An IPv4 subnet of one receiving interface.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Subnet {
-    pub(super) link: u32,
-    pub(super) address: Ipv4Addr,
-    pub(super) prefix: u8,
-}
+pub(super) use crate::discovery::Subnet;
 
-impl Subnet {
-    fn contains(&self, ip: Ipv4Addr) -> bool {
-        let mask = u32::MAX.checked_shl(32 - u32::from(self.prefix.min(32))).unwrap_or(0);
-        u32::from(self.address) & mask == u32::from(ip) & mask
-    }
-
-    /// Reads `<link> <address>/<prefix>`.
-    #[cfg(test)]
-    pub(super) fn parse(text: &str) -> Option<Self> {
-        let (link, net) = text.split_once(' ')?;
-        let (address, prefix) = net.split_once('/')?;
-        let prefix = prefix.parse().ok().filter(|p| *p <= 32)?;
-        Some(Self { link: link.parse().ok()?, address: address.parse().ok()?, prefix })
-    }
-}
-
-/// Whether a reply from `source`, sent to `destination` and received on `link`, comes from the local link.
+/// Whether a reply from `source`, sent to `destination` and received on `link`, comes from the local link. A unicast
+/// reply's source must be on a subnet of the receiving interface, a link-local source included (RFC 6762 section
+/// 11): an interface with no link-local address has no link-local subnet.
 pub(super) fn accepted(source: Ipv4Addr, destination: Ipv4Addr, link: u32, subnets: &[Subnet]) -> bool {
-    destination == GROUP || source.is_link_local() || subnets.iter().any(|s| s.link == link && s.contains(source))
+    destination == GROUP || subnets.iter().any(|s| s.link == link && s.contains(source))
 }
 
 #[cfg(test)]
@@ -42,7 +22,8 @@ mod tests {
     fn unicast_replies_count_only_from_the_receiving_links_subnets() {
         let home = Subnet::parse("7 192.168.1.20/24").unwrap();
         let lab = Subnet::parse("9 10.0.0.5/8").unwrap();
-        let subnets = [home, lab];
+        let direct = Subnet::parse("8 169.254.10.10/16").unwrap();
+        let subnets = [home, lab, direct];
         let me = Ipv4Addr::new(192, 168, 1, 20);
         // On the subnet of the link it arrived on.
         assert!(accepted(Ipv4Addr::new(192, 168, 1, 77), me, 7, &subnets));
@@ -50,8 +31,9 @@ mod tests {
         assert!(!accepted(Ipv4Addr::new(203, 0, 113, 9), me, 7, &subnets));
         assert!(!accepted(Ipv4Addr::new(10, 1, 2, 3), me, 7, &subnets));
         assert!(!accepted(Ipv4Addr::new(192, 168, 1, 77), me, 0, &subnets));
-        // Link-local sources are on every link.
-        assert!(accepted(Ipv4Addr::new(169, 254, 3, 4), me, 7, &subnets));
+        // A link-local source counts only on an interface with a link-local address of its own.
+        assert!(accepted(Ipv4Addr::new(169, 254, 3, 4), me, 8, &subnets));
+        assert!(!accepted(Ipv4Addr::new(169, 254, 3, 4), me, 7, &subnets), "a link-local source passed on a link without one");
         // Replies to the group stay link-scoped whatever their source.
         assert!(accepted(Ipv4Addr::new(203, 0, 113, 9), GROUP, 7, &subnets));
         assert!(accepted(Ipv4Addr::new(203, 0, 113, 9), GROUP, 0, &[]));

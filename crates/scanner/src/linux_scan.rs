@@ -237,7 +237,8 @@ impl SaneScanner {
         // A feeder's pages are straightened where the driver offers it, unless the settings say not to; otherwise a
         // remembered setting is turned off. A driver that refuses the option with these settings scans without it.
         let asked = feeder && settings.straighten;
-        let straighten = match &m.deskew {
+        // Only a settable option is sent; a read-only one is still read back below.
+        let straighten = match m.deskew.as_ref().filter(|_| m.deskew_settable) {
             Some(option) => vec![Some(format!("{option}={}", if asked { "yes" } else { "no" })), None],
             None => vec![None],
         };
@@ -252,9 +253,9 @@ impl SaneScanner {
                 check_stop()?;
                 let listing = validate(&read, &|| check_stop().is_err());
                 check_stop()?;
+                // Without the readback the resolution the driver keeps is unconfirmed, so the job is not prepared.
                 let listing = match listing {
                     Ok(listing) => listing,
-                    Err(_) if attempt == 0 => return Ok(Ok((job, None))),
                     Err(error) => return Ok(Err(error)),
                 };
                 // A resolution from a range printed inexactly is a candidate: the driver must keep it as asked.
@@ -603,6 +604,19 @@ mod geometry_tests {
     }
 
     #[test]
+    fn a_job_whose_settings_cannot_be_read_back_is_not_prepared() {
+        // The driver takes the settings in the check run, but cannot be opened again to read them back.
+        let scanner = desk_with("");
+        let validate = |args: &[String], _: &dyn Fn() -> bool| match args.iter().any(|a| a == "--all-options") {
+            true => Err(ScanError::new(ErrorKind::Offline, "scanimage: open of device failed")),
+            false => Ok(String::new()),
+        };
+        let prepared = scanner.prepare_with(Settings::new(Source::Glass, 300, Colour::Gray, crate::Paper::Full), || false, Instant::now, validate);
+        let error = prepared.err().expect("a job whose resolution the driver never confirmed was prepared");
+        assert_eq!(error.kind(), ErrorKind::Offline, "{error}");
+    }
+
+    #[test]
     fn a_feeder_job_turns_on_the_drivers_own_deskew_option_and_a_glass_job_turns_it_off() {
         let scanner = desk_with("--auto-deskew[=(yes|no)] [no]");
         let feeder = prepared(&scanner, Source::Feeder, "");
@@ -638,6 +652,22 @@ mod geometry_tests {
             // A flag printed after the value, as for an advanced option, does not hide it.
             assert_eq!(prepare("yes] [advanced", settings).deskew, Deskew::StillOn, "{:?}", settings.source);
         }
+    }
+
+    #[test]
+    fn a_read_only_deskew_option_is_never_sent_but_its_straightening_is_still_read_back() {
+        let prepare = |kept: &'static str, settings: Settings| {
+            let scanner = desk_with("--swdeskew[=(yes|no)] [yes] [read-only]");
+            let validate = move |args: &[String], _: &dyn Fn() -> bool| {
+                Ok(if args.iter().any(|a| a == "--all-options") { format!("--swdeskew[=(yes|no)] [{kept}] [read-only]\n") } else { String::new() })
+            };
+            scanner.prepare_with(settings, || false, Instant::now, validate).expect("a job")
+        };
+        let as_fed = Settings::new(Source::Feeder, 300, Colour::Gray, crate::Paper::Full).with_straightening(false);
+        let job = prepare("yes", as_fed);
+        assert!(!job.args.iter().any(|a| a.contains("deskew")), "a read-only option was sent: {:?}", job.args);
+        assert_eq!(job.deskew, Deskew::StillOn, "the driver keeps straightening on and the caller is not told");
+        assert_eq!(prepare("no", as_fed).deskew, Deskew::NotAsked);
     }
 
     #[test]

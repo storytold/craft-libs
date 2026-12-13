@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::unversioned::transport::{ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport};
 use ureq::{Agent, config::Config, http::Uri};
 use url::Url;
 
@@ -18,11 +18,83 @@ const MAX_DOCUMENTS: usize = 512;
 /// The longest one status read may take.
 const STATUS_READ: Duration = Duration::from_secs(2);
 
+/// The retry window's edge while a document request in it runs. ureq gives the name lookup and the connection each
+/// their own budget, counted from the end of the phase before, and the edge watchdog cannot interrupt a connect in
+/// progress. So the transfer agent's resolver and connector share this one deadline: together they never run past it,
+/// and the final status read keeps its reserved time.
+#[derive(Clone, Debug, Default)]
+struct Edge(std::sync::Arc<std::sync::Mutex<Option<Instant>>>);
+
+impl Edge {
+    fn set(&self, edge: Option<Instant>) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = edge;
+    }
+
+    /// `timeout`, cut to what is left before the edge; an error once the edge has passed.
+    fn cap(&self, timeout: NextTimeout) -> Result<NextTimeout, ureq::Error> {
+        let edge = *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        cap_at(timeout, edge, Instant::now())
+    }
+}
+
+fn cap_at(mut timeout: NextTimeout, edge: Option<Instant>, now: Instant) -> Result<NextTimeout, ureq::Error> {
+    let Some(edge) = edge else { return Ok(timeout) };
+    let left = edge.saturating_duration_since(now);
+    if left.is_zero() {
+        // ureq would give a zero budget a whole second.
+        return Err(ureq::Error::Timeout(timeout.reason));
+    }
+    if timeout.after.is_not_happening() || left < *timeout.after {
+        timeout.after = ureq::unversioned::transport::time::Duration::Exact(left);
+    }
+    Ok(timeout)
+}
+
+/// ureq's own connector, with its connect budget cut to the open [`Edge`].
 #[derive(Debug)]
-struct LanResolver;
+struct EdgeConnector {
+    inner: DefaultConnector,
+    edge: Edge,
+}
+
+impl Connector<()> for EdgeConnector {
+    type Out = Box<dyn Transport>;
+
+    fn connect(&self, details: &ConnectionDetails, chained: Option<()>) -> Result<Option<Self::Out>, ureq::Error> {
+        let timeout = self.edge.cap(details.timeout)?;
+        let details = ConnectionDetails {
+            uri: details.uri,
+            addrs: details.addrs.clone(),
+            config: details.config,
+            request_level: details.request_level,
+            resolver: details.resolver,
+            now: details.now,
+            timeout,
+            current_time: details.current_time.clone(),
+            run_connector: details.run_connector.clone(),
+            register_shutdown: details.register_shutdown.clone(),
+        };
+        self.inner.connect(&details, chained)
+    }
+}
+
+/// Closes the [`Edge`] when the request it was opened for returns.
+struct EdgeOpen<'a>(&'a Edge);
+
+impl Drop for EdgeOpen<'_> {
+    fn drop(&mut self) {
+        self.0.set(None);
+    }
+}
+
+#[derive(Debug, Default)]
+struct LanResolver {
+    edge: Edge,
+}
 
 impl Resolver for LanResolver {
     fn resolve(&self, uri: &Uri, config: &Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let timeout = self.edge.cap(timeout)?;
         let mut addresses = self.empty();
         for addr in DefaultResolver::default().resolve(uri, config, timeout)?.iter() {
             let local = match addr.ip().to_canonical() {
@@ -71,6 +143,8 @@ pub struct Scanner {
     inspect_pdf: Option<InspectPdf>,
     device: Option<String>,
     image_count: ImageCount,
+    /// The retry window's edge, which the transfer agent's name lookup and connection share.
+    edge: Edge,
 }
 
 struct JobLocation {
@@ -183,7 +257,8 @@ impl Scanner {
             inspect_pdf: None,
             device: None,
             image_count: options.image_count,
-            agent: Agent::with_parts(config, DefaultConnector::default(), LanResolver),
+            agent: Agent::with_parts(config, DefaultConnector::default(), LanResolver::default()),
+            edge: Edge::default(),
         })
     }
 
@@ -243,7 +318,7 @@ impl Scanner {
     }
 
     pub fn capabilities_with_timeout(&self, timeout: Duration) -> Result<Capabilities, ScanError> {
-        Capabilities::parse(&self.xml_with_timeout("ScannerCapabilities", timeout)?)
+        Ok(Capabilities::parse(&self.xml_with_timeout("ScannerCapabilities", timeout)?)?.served_by(self.base.as_str()))
     }
 
     fn job_location(&self, location: &str) -> Result<JobLocation, ScanError> {
@@ -310,8 +385,8 @@ impl Scanner {
         // An automatic scan takes the feeder or the glass by what the tray holds, so its settings must make a ticket for
         // both before the status is read: otherwise the same settings would work with paper loaded and fail without.
         if let Some(feeder) = settings.source.feeder_part() {
-            caps.ticket(settings.with_source(feeder))?;
-            caps.ticket(settings.with_source(Source::Glass))?;
+            caps.ticket_for(settings.with_source(feeder), self.base.as_str())?;
+            caps.ticket_for(settings.with_source(Source::Glass), self.base.as_str())?;
         }
         let automatic = settings.source.feeder_part().is_some();
         // The lease comes first, so a resting or busy scanner is not asked its status. Until a job is sent, a way
@@ -324,7 +399,7 @@ impl Scanner {
                 return Err(ScanError::cancelled());
             }
             let (settings, unsure) = if automatic { self.automatic_source(settings)? } else { (settings, None) };
-            let ticket = caps.ticket(settings)?;
+            let ticket = caps.ticket_for(settings, self.base.as_str())?;
             if cancelled() {
                 return Err(ScanError::cancelled());
             }
@@ -337,18 +412,24 @@ impl Scanner {
                 return Err(error);
             }
         };
+        let edge = Edge::default();
         let transfer = Self {
             base: self.base.clone(),
             inspect_pdf: self.inspect_pdf,
             device: None,
             image_count: self.image_count,
-            agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver),
+            agent: Agent::with_parts(
+                self.agent.config().clone(),
+                EdgeConnector { inner: DefaultConnector::default(), edge: edge.clone() },
+                LanResolver { edge: edge.clone() },
+            ),
+            edge,
         };
         let create = |ticket: &str, feeder: bool| {
             std::thread::scope(|scope| {
                 let (finished, stop) = mpsc::channel::<()>();
                 let interrupt = transfer.agent.clone();
-                scope.spawn(move || {
+                let watchdog = scope.spawn(move || {
                     while stop.recv_timeout(Duration::from_millis(50)) == Err(RecvTimeoutError::Timeout) {
                         if cancelled() {
                             interrupt.shutdown();
@@ -358,6 +439,14 @@ impl Scanner {
                 });
                 let result = transfer.create_job(ticket, feeder);
                 drop(finished);
+                // The watchdog runs the app's cancel check, which can panic. A job the scanner confirmed is released
+                // before the panic goes on, as from every other way out once a job is held.
+                if let Err(panic) = watchdog.join() {
+                    if let Ok(job) = &result {
+                        drop(HeldJob { scanner: self, endpoint: &job.endpoint, released: std::sync::OnceLock::new() });
+                    }
+                    std::panic::resume_unwind(panic);
+                }
                 result
             })
         };
@@ -369,9 +458,11 @@ impl Scanner {
             // The feeder was emptied after the status read: the scanner refused the feeder job and its status says the
             // feeder is empty (an unconfirmed request, a cancel or a jam is another error). An automatic scan then takes
             // the glass, as if the tray had read empty, still under this lease.
-            if automatic && settings.source != Source::Glass && !cancelled() && job.as_ref().is_err_and(|e| e.kind() == ErrorKind::FeederEmpty) {
+            // The refusal is checked before the app's cancel check: a confirmed job reaches its release guard below
+            // without that callback running first, so a panic in it cannot leave the job on the scanner.
+            if automatic && settings.source != Source::Glass && job.as_ref().is_err_and(|e| e.kind() == ErrorKind::FeederEmpty) && !cancelled() {
                 settings = settings.with_source(Source::Glass);
-                job = create(&caps.ticket(settings)?, false);
+                job = create(&caps.ticket_for(settings, self.base.as_str())?, false);
             }
             let feeder = settings.source != Source::Glass;
             let job = match job {
@@ -478,9 +569,12 @@ impl Scanner {
                 && result.as_ref().is_err_and(|e| e.kind() == ErrorKind::FeederEmpty)
             {
                 settings = settings.with_source(Source::Glass);
-                ticket = caps.ticket(settings)?;
+                ticket = caps.ticket_for(settings, self.base.as_str())?;
                 continue;
             }
+            // A cancel that came while the job was being released still counts: the pages and any earlier warning
+            // are kept, the cancel is said, and the scanner rests as after any job that did not end cleanly.
+            let result = if result.is_ok() && cancelled() { Err(ScanError::cancelled()) } else { result };
             lease.finished(result.is_ok() && released);
             return concluded(output, result, released, unsure);
         }
@@ -515,6 +609,13 @@ impl Scanner {
                     "The scanner accepted the job without confirming it (HTTP {status}), so it may still start. Check the scanner before retrying."
                 )
                 .into());
+            }
+            // Only a refusal (a client error, or 503: not processed) says no job started, so only a refusal may be read
+            // as an empty feeder and lead to the glass. A redirect or another server error may have started one.
+            if !(res.status().is_client_error() || status == 503) {
+                return Err(
+                    format!("Could not confirm job creation (HTTP {status}), so a job may have started. Check the scanner before retrying.").into()
+                );
             }
             return Err(self.explain(status, None, feeder));
         }
@@ -593,7 +694,7 @@ impl Scanner {
         let edge = |end: Instant| end.checked_sub(reserve).unwrap_or(end);
         // A status read inside the window gets only the time left before its edge; None when that time is
         // spent, before or during the read, so the final check decides.
-        let read_status_in = |retry_until: Option<Instant>| -> Option<State> {
+        let read_status = |retry_until: Option<Instant>| -> Option<State> {
             let Some(end) = retry_until else { return Some(self.job_status(job, feeder)) };
             let budget = edge(end).saturating_duration_since(Instant::now()).min(STATUS_READ);
             if budget.is_zero() {
@@ -601,6 +702,17 @@ impl Scanner {
             }
             let state = self.status_within(job, feeder, budget).unwrap_or_default();
             (Instant::now() < edge(end)).then_some(state)
+        };
+        // The most images any status read said this job scanned. A later status that leaves the job out, or counts
+        // less, does not erase that evidence: the job found paper, whatever the tray reads afterwards.
+        let scanned = std::cell::Cell::new(0u32);
+        let read_status_in = |retry_until: Option<Instant>| -> Option<State> {
+            let mut state = read_status(retry_until)?;
+            scanned.set(scanned.get().max(state.images.unwrap_or(0)));
+            if scanned.get() > 0 {
+                state.images = Some(scanned.get());
+            }
+            Some(state)
         };
 
         loop {
@@ -610,7 +722,7 @@ impl Scanner {
             if let Some(end) = retry_until
                 && Instant::now() >= edge(end)
             {
-                return self.final_check(job, feeder, end, verified_pages, output.documents.len());
+                return self.final_check(job, feeder, end, (verified_pages, output.documents.len()), scanned.get());
             }
             let timeout = retry_until.map_or(limits.headers, |end| edge(end).saturating_duration_since(Instant::now()));
             let request = self
@@ -627,6 +739,9 @@ impl Scanner {
                 .build();
             let response = if let Some(end) = retry_until {
                 let edge = edge(end);
+                // Name lookup, connection and headers share the edge; the body keeps its own budget.
+                self.edge.set(Some(edge));
+                let _open = EdgeOpen(&self.edge);
                 let phase = HeaderPhase::default();
                 let (response, answered) = std::thread::scope(|scope| {
                     let (done, finished) = mpsc::channel::<()>();
@@ -638,7 +753,7 @@ impl Scanner {
                         }
                     });
                     let response = request.call();
-                    let answered = phase.answered();
+                    let answered = phase.answered(Instant::now(), edge);
                     drop(done);
                     (response, answered)
                 });
@@ -782,7 +897,7 @@ impl Scanner {
                     // A finished job that counted images but sent none lost them: the tray being empty now does not
                     // mean it found no paper, so this is no reason to turn to the glass.
                     if !have_pages
-                        && state.completed
+                        && (state.completed || (state.empty && !state.processing))
                         && let Some(scanned) = state.images.filter(|n| *n > 0)
                     {
                         let plural = if scanned == 1 { "" } else { "s" };
@@ -839,8 +954,11 @@ impl Scanner {
     }
 
     /// The retry window's last status read, made in the time the window kept for it. A finished job counts
-    /// only when the scanner confirms every received page, as after any timed-out request.
-    fn final_check(&self, job: &JobLocation, feeder: bool, end: Instant, verified_pages: usize, documents: usize) -> Result<(), ScanError> {
+    /// only when the scanner confirms every received page (`received`: verified pages and documents), as after any
+    /// timed-out request. A job that ended with the feeder empty, having sent nothing and, by any status read
+    /// (`scanned`), scanned nothing, found no paper: an empty feeder, as on the ordinary path ([`explained`]).
+    fn final_check(&self, job: &JobLocation, feeder: bool, end: Instant, received: (usize, usize), scanned: u32) -> Result<(), ScanError> {
+        let (verified_pages, documents) = received;
         let budget = end.saturating_duration_since(Instant::now());
         // The transfer agent may have been shut down to end a request at the window's edge.
         let fresh = Self {
@@ -848,11 +966,15 @@ impl Scanner {
             inspect_pdf: None,
             device: None,
             image_count: self.image_count,
-            agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver),
+            agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver::default()),
+            edge: Edge::default(),
         };
         let state = if budget.is_zero() { State::default() } else { fresh.status_within(job, feeder, budget).unwrap_or_default() };
         if let Some(error) = state.problem {
             return Err(error);
+        }
+        if documents == 0 && scanned == 0 && state.empty && !state.processing && !state.images.is_some_and(|n| n > 0) {
+            return Err(ScanError::new(ErrorKind::FeederEmpty, "The document feeder is empty."));
         }
         if state.completed && documents > 0 {
             if self.countable(verified_pages)
@@ -916,7 +1038,8 @@ fn explained(status: u16, state: Option<State>) -> ScanError {
         if let Some(reason) = state.problem {
             return reason;
         }
-        if state.empty && !state.processing {
+        // A job that counted scanned images found paper, whatever the tray reads now.
+        if state.empty && !state.processing && !state.images.is_some_and(|n| n > 0) {
             return ScanError::new(ErrorKind::FeederEmpty, "The document feeder is empty.");
         }
     }
@@ -1089,8 +1212,14 @@ impl HeaderPhase {
     const ANSWERED: u8 = 1;
     const EXPIRED: u8 = 2;
 
-    /// The request returned: whether it did so before the watchdog stopped it, so its answer may be read.
-    fn answered(&self) -> bool {
+    /// The request returned at `at`: whether it did so before `edge` and before the watchdog stopped it, so its answer
+    /// may be read. A reply at or after the edge is not read even when the watchdog has not woken yet: the final
+    /// check decides.
+    fn answered(&self, at: Instant, edge: Instant) -> bool {
+        if at >= edge {
+            self.expired();
+            return false;
+        }
         self.0.compare_exchange(Self::WAITING, Self::ANSWERED, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
 
@@ -1109,13 +1238,46 @@ mod transfer_tests {
     #[test]
     fn an_answer_in_time_is_never_cut_off_by_the_edge_watchdog() {
         // The answer came first: the watchdog, waking at the edge afterwards, leaves its connection for the body.
+        let edge = Instant::now() + Duration::from_secs(60);
         let phase = HeaderPhase::default();
-        assert!(phase.answered());
+        assert!(phase.answered(Instant::now(), edge));
         assert!(!phase.expired(), "the watchdog would shut down a response whose body is still to be read");
         // The watchdog came first: an answer returning afterwards is not read, as its connection was shut.
         let phase = HeaderPhase::default();
         assert!(phase.expired());
-        assert!(!phase.answered(), "a reply on a connection the watchdog shut would be read");
+        assert!(!phase.answered(Instant::now(), edge), "a reply on a connection the watchdog shut would be read");
+    }
+
+    #[test]
+    fn name_lookup_and_connection_share_the_retry_windows_edge() {
+        use ureq::unversioned::transport::time::Duration as Budget;
+        let now = Instant::now();
+        let three = NextTimeout { after: Budget::Exact(Duration::from_secs(3)), reason: ureq::Timeout::Connect, per_read: None, per_write: None };
+        // The lookup took most of the window: the connection gets what is left, not a fresh three seconds.
+        let capped = cap_at(three, Some(now + Duration::from_millis(200)), now).unwrap();
+        assert!(*capped.after <= Duration::from_millis(200), "{capped:?}");
+        // Outside a window nothing changes.
+        assert_eq!(*cap_at(three, None, now).unwrap().after, Duration::from_secs(3));
+        // Past the edge, no phase starts.
+        assert!(cap_at(three, Some(now), now).is_err());
+        // The transfer agent's resolver applies it: past the edge, even an address that needs no lookup is refused.
+        let edge = Edge::default();
+        edge.set(Some(now));
+        let resolver = LanResolver { edge: edge.clone() };
+        let uri: Uri = "http://192.168.1.5/eSCL".parse().unwrap();
+        assert!(resolver.resolve(&uri, &Config::default(), three).is_err(), "a lookup started past the edge");
+        // Once the request returns, the edge closes and later requests keep their own budgets.
+        drop(EdgeOpen(&edge));
+        assert!(resolver.resolve(&uri, &Config::default(), three).is_ok());
+    }
+
+    #[test]
+    fn an_answer_after_the_edge_is_not_read_though_the_watchdog_is_late() {
+        let edge = Instant::now();
+        let phase = HeaderPhase::default();
+        // The watchdog has not woken yet, but the reply came back at the edge: the final check decides.
+        assert!(!phase.answered(edge + Duration::from_millis(1), edge), "a reply after the deadline would be read");
+        assert!(!phase.expired(), "the phase was already settled, so the watchdog has nothing to stop");
     }
 
     fn accept_request(listener: &TcpListener, path: &str) -> std::net::TcpStream {
@@ -1293,6 +1455,46 @@ mod transfer_tests {
     }
 
     #[test]
+    fn an_empty_feeder_the_final_status_read_confirms_lets_an_automatic_scan_turn_to_the_glass() {
+        // The feeder asks to be retried in a minute while the job processes; the window's final status read says the
+        // job ended with the feeder empty. Nothing was sent, and the job scanned nothing unless an earlier read said so.
+        for earlier in [0, 1] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+            let job = scanner.job_location("one").unwrap();
+            let worker = std::thread::spawn(move || {
+                let processing = format!(
+                    "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState><ImagesCompleted>{earlier}</ImagesCompleted></JobInfo></ScannerStatus>"
+                );
+                let ended = "<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState><ImagesCompleted>0</ImagesCompleted></JobInfo></ScannerStatus>";
+                for (path, response) in [
+                    ("NextDocument", "HTTP/1.1 503 Busy\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()),
+                    ("ScannerStatus", format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{processing}", processing.len())),
+                    ("ScannerStatus", format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ended}", ended.len())),
+                ] {
+                    let mut stream = accept_request(&listener, path);
+                    let mut lines = BufReader::new(&stream).lines();
+                    assert!(lines.next().unwrap().unwrap().contains(path));
+                    for line in lines {
+                        if line.unwrap().is_empty() {
+                            break;
+                        }
+                    }
+                    stream.write_all(response.as_bytes()).unwrap();
+                }
+            });
+            let mut output = Acquisition::default();
+            let limits = TransferLimits { inter_document: Duration::ZERO, retry: Duration::from_millis(650), ..Default::default() };
+            let result = scanner.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, limits);
+            worker.join().unwrap();
+            let kind = result.err().map(|e| e.kind());
+            // A job an earlier read said had scanned a page found paper, whatever the tray reads at the end.
+            assert_eq!(kind == Some(ErrorKind::FeederEmpty), earlier == 0, "earlier images {earlier}: {kind:?}");
+            assert!(kind.is_some(), "nothing arrived, so the transfer cannot succeed");
+        }
+    }
+
+    #[test]
     fn a_long_retry_after_still_leaves_the_final_status_read_its_time() {
         // A two-page PDF arrives, then the feeder asks to be retried in a minute while the job is still processing.
         // The scanner, known to count pages, confirms the job only in the window's final status read, which needs the
@@ -1355,6 +1557,11 @@ mod transfer_tests {
         let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_pdf_inspector(|doc| Ok((doc, 2)));
         let job = scanner.job_location("one").unwrap();
         let (stop, stopped) = mpsc::channel::<()>();
+        // The late answer is held until the client has returned, for ten seconds at most: a client that waits for it
+        // past the window is caught by that wait, not only by the error it returns.
+        let returned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waited_for = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (returned_seen, waited) = (returned.clone(), waited_for.clone());
         let worker = std::thread::spawn(move || {
             let mut documents = 0;
             let mut statuses = 0;
@@ -1387,8 +1594,16 @@ mod transfer_tests {
                     write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}", xml.len()).unwrap();
                 } else {
                     // Complete, with both pages counted, but only after the 600 ms window; STATUS_READ would wait.
+                    let (returned, waited) = (returned_seen.clone(), waited.clone());
                     late.push(std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(1200));
+                        let held = Instant::now();
+                        while !returned.load(Ordering::Acquire) {
+                            if held.elapsed() >= Duration::from_secs(10) {
+                                waited.store(true, Ordering::Release);
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
                         let xml = "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState><ImagesCompleted>2</ImagesCompleted></JobInfo></ScannerStatus>";
                         let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}", xml.len());
                     }));
@@ -1399,6 +1614,7 @@ mod transfer_tests {
             }
         });
         let mut output = Acquisition::default();
+        let started = Instant::now();
         let result = scanner.receive_with_limits(
             &job,
             true,
@@ -1407,8 +1623,13 @@ mod transfer_tests {
             &|_| {},
             TransferLimits { inter_document: Duration::ZERO, retry: Duration::from_millis(600), ..Default::default() },
         );
+        let took = started.elapsed();
+        returned.store(true, Ordering::Release);
+        // The window, not a whole status read's budget, bounds the wait.
+        assert!(took < STATUS_READ, "the client returned after {took:?}, past its 600 ms window");
         stop.send(()).unwrap();
         worker.join().unwrap();
+        assert!(!waited_for.load(Ordering::Acquire), "the client waited for the answer that came after the window");
         assert_eq!(output.documents, [b"%PDF-A"]);
         let error = result.expect_err("a completion confirmed only after the retry window was taken as success");
         assert!(error.message().contains("in time"), "{error}");

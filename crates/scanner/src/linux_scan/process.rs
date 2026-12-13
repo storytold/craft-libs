@@ -34,9 +34,10 @@ pub(super) fn chunk(pipe: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<u
 
 /// A running driver in its own process group. If the work around it ends with it still running, as when a
 /// caller's callback panics, its process group is killed and it is reaped here, so it never runs unsupervised and
-/// the device lease never outlives it. The leader's exit is not the group's: until its output pipes are read to
-/// their end, a helper it started may still hold them and run, so the group is killed then too. A driver whose
-/// pipes ended is left alone.
+/// the device lease never outlives it. The leader's exit is not the group's, and neither is the end of its pipes: a
+/// helper it started may still hold them, or may have closed them and run on. So the group is killed unless the
+/// operation finished cleanly, its pipes at their end and the driver successful; a failed or stopped one has it
+/// killed too.
 ///
 /// The leader's exit is seen without reaping it, and it is reaped only after the last signal to its group. Until
 /// then its process id, which is the group's, cannot be given to another process, so a signal never reaches a group
@@ -54,17 +55,25 @@ impl Driver {
         Self { child, group, drained: false, reaped: false }
     }
 
-    /// Every output pipe was read to its end: no process of the group still holds one.
+    /// The operation finished cleanly: every output pipe was read to its end and the driver succeeded, with no stop
+    /// asked of it, so its group is left alone. A failed or stopped operation is never marked so.
     pub(super) fn drained(&mut self) {
         self.drained = true;
     }
 
-    /// How the leader ended, if it has, leaving it unreaped.
-    pub(super) fn exited(&self) -> io::Result<Option<ExitStatus>> {
+    /// How the leader ended, if it has, leaving it unreaped. A host that ignores SIGCHLD lets the system reap it first:
+    /// its status is lost (ECHILD), and so is the group's number, which another process may now hold. It is then
+    /// taken as reaped, so no signal goes to that number, and the error says the leader has ended.
+    pub(super) fn exited(&mut self) -> io::Result<Option<ExitStatus>> {
         if self.reaped {
             return Ok(None);
         }
-        let seen = waitid(WaitId::Pid(self.group), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT)?;
+        let seen = waitid(WaitId::Pid(self.group), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT).map_err(|e| {
+            if e == rustix::io::Errno::CHILD {
+                self.reaped = true;
+            }
+            io::Error::from(e)
+        })?;
         Ok(seen.map(|status| {
             // The status `wait` would give: an exit code in the second byte, else the signal, with 0x80 for a core.
             let raw = match (status.exit_status(), status.terminating_signal()) {
@@ -101,6 +110,11 @@ impl Drop for Driver {
         }
         self.reap();
     }
+}
+
+/// Whether `error` says the system reaped the driver before it was seen to exit (ECHILD).
+fn lost(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error())
 }
 
 pub(super) const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -150,10 +164,20 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
                 tail.drain(..(tail.len() + n).saturating_sub(8192));
                 tail.extend_from_slice(&buf[..n]);
             }
-            if out_done
-                && err_done
-                && let Some(status) = driver.exited().map_err(|e| e.to_string())?
-            {
+            let status = if out_done && err_done {
+                match driver.exited() {
+                    // The system reaped the driver: it has ended, and both pipes were read to their end, so the
+                    // output is whole, though its exit status is lost.
+                    Err(e) if lost(&e) => {
+                        ended = true;
+                        return Ok(String::from_utf8_lossy(&data).into_owned());
+                    }
+                    seen => seen.map_err(|e| e.to_string())?,
+                }
+            } else {
+                None
+            };
+            if let Some(status) = status {
                 ended = true;
                 if status.success() {
                     return Ok(String::from_utf8_lossy(&data).into_owned());
@@ -170,11 +194,12 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
             }
         }
     })();
-    if ended {
-        // Its pipes ended and it exited, however it ended: nothing of its group is left to stop.
+    if ended && result.is_ok() {
+        // Its pipes ended and it succeeded: its group is left alone.
         driver.drained();
     } else {
-        // Also when the driver itself has exited: what it started may still hold the pipes.
+        // Also when the driver itself has exited: what it started may still hold the pipes, or have closed them and
+        // run on after a failure.
         driver.signal(Signal::KILL);
     }
     driver.reap();
@@ -182,7 +207,7 @@ fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Durat
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     fn run(script: &str, stop: bool, timeout: Duration) -> Result<String, ScanError> {
         query_command(Command::new("/bin/sh").args(["-c", script]), &|| stop, timeout)
@@ -218,6 +243,56 @@ mod tests {
             driver.reap();
             assert!(!entry.exists(), "{script}: the driver was not reaped");
         }
+    }
+
+    #[test]
+    fn a_driver_the_system_reaped_first_is_never_signalled_through_its_old_group_number() {
+        // A host that ignores SIGCHLD has the system reap the driver before it is seen to exit; here another wait
+        // reaps it first, as the system would, so its group's number is no longer this driver's.
+        let child = Command::new("/bin/sh").args(["-c", "exit 0"]).process_group(0).spawn().unwrap();
+        let group = Pid::from_child(&child);
+        let mut driver = Driver::new(child);
+        let reaped = waitid(WaitId::Pid(group), WaitIdOptions::EXITED);
+        assert!(reaped.is_ok_and(|seen| seen.is_some()), "the stand-in for the system did not reap the driver");
+        let seen = driver.exited();
+        assert!(seen.as_ref().is_err_and(lost), "{seen:?}");
+        // From here no signal goes to the number, which another process may now hold, and no wait is made.
+        assert!(driver.reaped, "the driver still counts its lost group as its own");
+        assert!(matches!(driver.exited(), Ok(None)));
+    }
+
+    /// Whether process `pid` still runs: present and not a zombie waiting to be reaped. Waits a bounded time for the
+    /// system to reap one whose parent is gone.
+    pub(in crate::linux_scan) fn still_runs(pid: &str) -> bool {
+        let stat = std::path::Path::new("/proc").join(pid).join("stat");
+        let running = || std::fs::read_to_string(&stat).is_ok_and(|s| s.rsplit(')').next().is_some_and(|rest| !rest.trim_start().starts_with('Z')));
+        for _ in 0..200 {
+            if !running() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if let Some(helper) = pid.parse().ok().and_then(Pid::from_raw) {
+            // A failing test does not leave the helper behind.
+            let _ = rustix::process::kill_process(helper, Signal::KILL);
+        }
+        true
+    }
+
+    #[test]
+    fn a_failed_query_stops_a_helper_that_closed_its_pipes() {
+        let marks = tempfile::tempdir().unwrap();
+        let helper_pid = marks.path().join("helper.pid");
+        let mut cmd = Command::new("/bin/sh");
+        // The driver starts a helper in its group with its pipes closed, records it, and fails.
+        cmd.env("HELPER_PID", &helper_pid).args([
+            "-c",
+            r#"sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$HELPER_PID.part" && mv "$HELPER_PID.part" "$HELPER_PID"; echo "driver failed" >&2; exit 1"#,
+        ]);
+        let error = query_command(&mut cmd, &|| false, Duration::from_secs(10)).expect_err("the driver failed");
+        assert_eq!(error.message(), "SANE: driver failed");
+        let pid = std::fs::read_to_string(&helper_pid).expect("the helper started").trim().to_owned();
+        assert!(!still_runs(&pid), "helper {pid} still runs after its driver failed");
     }
 
     #[test]

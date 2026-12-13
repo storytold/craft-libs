@@ -110,6 +110,38 @@ fn two_scanners_of_the_same_model_keep_distinct_endpoints() {
 }
 
 #[test]
+fn an_address_two_interfaces_route_is_not_offered_through_the_one_that_heard_it() {
+    // Only link 2 hears the scanner, but links 1 and 2 both route 192.168.1.0/24, and the system may pick link 1.
+    let scanner = |routes: &[&str]| {
+        let mut c = Catalog { routes: routes.iter().map(|r| Subnet::parse(r).unwrap()).collect(), ..Catalog::default() };
+        let full = format!("Office.{}", SERVICES[0]);
+        let mut srv = vec![0, 0, 0, 0, 0, 80];
+        srv.extend(wire_name("office.local"));
+        for packet in [answer(SERVICES[0], PTR, &wire_name(&full)), answer(&full, TXT, b"\x07rs=eSCL"), answer(&full, SRV, &srv)] {
+            for r in dns::records(&packet).unwrap() {
+                c.update(2, r, Instant::now());
+            }
+        }
+        c.update(
+            2,
+            Record { name: "office.local".into(), data: Data::Address(IpAddr::from([192, 168, 1, 21])), ttl: 120, cache_flush: false },
+            Instant::now(),
+        );
+        c.devices()
+    };
+    let shared = scanner(&["1 192.168.1.10/24", "2 192.168.1.11/24"]);
+    assert!(shared.iter().all(|d| d.addresses.is_empty()), "an address the system may route through another interface: {shared:?}");
+    // Only the link that heard it routes the subnet: the address is offered.
+    let own = scanner(&["1 10.0.0.5/8", "2 192.168.1.11/24"]);
+    assert!(own.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.21/eSCL")), "{own:?}");
+    // No link routes it: it would go through a gateway, so it is not offered either.
+    let none = scanner(&["1 10.0.0.5/8"]);
+    assert!(none.iter().all(|d| d.addresses.is_empty()), "{none:?}");
+    // A transport that could not read its subnets keeps the address, as before.
+    assert!(scanner(&[]).iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.21/eSCL")));
+}
+
+#[test]
 fn overlapping_links_offer_only_unambiguous_addresses() {
     let mut c = Catalog::default();
     add_service(&mut c, SERVICES[0], "Office", "office.local", 80, &[]);
@@ -141,6 +173,18 @@ fn a_txt_key_without_a_value_is_present_and_hides_a_later_occurrence() {
     let mut c = Catalog::default();
     add_service(&mut c, SERVICES[0], "Office", "office.local", 80, &["rs=custom"]);
     assert_eq!(c.devices()[0].addresses, ["http://office.local/custom"]);
+}
+
+#[test]
+fn a_first_txt_value_that_is_not_text_still_hides_a_later_occurrence_of_its_key() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Office", "office.local", 80, &[]);
+    // `rs=` with a byte that is not UTF-8, then `RS=custom`: the first occurrence counts, so the usual path is used.
+    let mut txt = vec![4, b'r', b's', b'=', 0xff];
+    txt.push(9);
+    txt.extend(b"RS=custom");
+    feed(&mut c, answer(&format!("Office.{}", SERVICES[0]), TXT, &txt));
+    assert_eq!(c.devices()[0].addresses, ["http://office.local/eSCL"]);
 }
 
 #[test]
@@ -214,6 +258,7 @@ fn fourth_browse_round_requests_the_missing_address() {
     let mut round = 0;
     let mut rows = Vec::new();
     browse_with(
+        Vec::new(),
         &|| false,
         |devices| rows = devices,
         |questions, receive| {
@@ -231,6 +276,50 @@ fn fourth_browse_round_requests_the_missing_address() {
 }
 
 #[test]
+fn a_scanner_whose_txt_was_never_asked_is_not_offered_with_a_guessed_path() {
+    let ty = SERVICES[0];
+    let found = |name: &str, host: &str, ip: [u8; 4]| {
+        let full = format!("{name}.{ty}");
+        let mut srv = vec![0, 0, 0, 0, 0, 80];
+        srv.extend(wire_name(host));
+        [answer(ty, PTR, &wire_name(&full)), answer(&full, SRV, &srv), answer(host, A, &ip)]
+    };
+    // Office answers at once but never with its TXT, which is asked in the rounds after; New first answers in the
+    // last round, so its TXT is never asked.
+    let mut round = 0;
+    let mut rows = Vec::new();
+    browse_with(
+        Vec::new(),
+        &|| false,
+        |devices| rows = devices,
+        |_, receive| {
+            let messages = match round {
+                0 => found("Office", "office.local", [192, 168, 1, 3]).to_vec(),
+                3 => found("New", "new.local", [192, 168, 1, 4]).to_vec(),
+                _ => Vec::new(),
+            };
+            for message in &messages {
+                receive(1, message);
+            }
+            round += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(round, 4);
+    let office = rows.iter().find(|d| d.name == "Office").expect("Office is listed");
+    assert!(
+        office.addresses.iter().any(|a| a == "http://192.168.1.3/eSCL"),
+        "an unanswered TXT question gives the usual path: {:?}",
+        office.addresses
+    );
+    assert!(
+        rows.iter().filter(|d| d.name == "New").all(|d| d.addresses.is_empty()),
+        "a scanner never asked for its TXT got a guessed path: {rows:?}"
+    );
+}
+
+#[test]
 fn hosts_that_never_answer_cannot_keep_a_later_scanner_from_being_asked_for_its_address() {
     let ty = SERVICES[0];
     // 32 hosts that sort first and never answer fill a round's 64 address questions on their own.
@@ -245,6 +334,7 @@ fn hosts_that_never_answer_cannot_keep_a_later_scanner_from_being_asked_for_its_
     let wanted = dns::question("zz.local", A).unwrap();
     let mut rounds = Vec::new();
     browse_with(
+        Vec::new(),
         &|| false,
         |_| {},
         |questions, receive| {
@@ -286,8 +376,52 @@ fn compression_is_accepted_and_damaged_packets_leave_the_catalog_alone() {
     let records = dns::records(&good).unwrap();
     assert_eq!(records[0].data, Data::Pointer(format!("Desk.{svc}")));
     assert!(dns::records(&good[..good.len() - 1]).is_none());
+    // A target pointing forward cannot be read: that record is skipped, the reply's bounds still read.
     let cycle = answer(svc, PTR, &[0xc0, 0xff]);
-    assert!(dns::records(&cycle).is_none());
+    assert!(dns::records(&cycle).is_some_and(|records| records.is_empty()));
+}
+
+#[test]
+fn a_name_of_255_bytes_before_its_terminating_zero_is_read_and_asked_and_one_more_is_not() {
+    // Three 63-byte labels and one of 62: 3 × 64 + 63 = 255 bytes before the zero.
+    let longest = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(62));
+    assert!(dns::question(&longest, SRV).is_some(), "a follow-up question for the longest name");
+    let mut srv = vec![0, 0, 0, 0, 0, 80];
+    srv.extend(wire_name(&longest));
+    let records = dns::records(&answer(&format!("Desk.{}", SERVICES[0]), SRV, &srv)).expect("the reply reads");
+    assert_eq!(records.len(), 1, "an SRV target of 255 bytes is kept");
+    assert_eq!(records[0].data, Data::Service { host: longest.clone(), port: 80 });
+    // One byte more is refused both ways.
+    let over = format!("{longest}d");
+    assert!(dns::question(&over, SRV).is_none());
+    // Three 63-byte labels and one of 63: 256 bytes before the zero.
+    let mut srv = vec![0, 0, 0, 0, 0, 80];
+    srv.extend(wire_name(&longest)[..192].iter());
+    srv.push(63);
+    srv.extend(std::iter::repeat_n(b'd', 63));
+    srv.push(0);
+    let records = dns::records(&answer(&format!("Desk.{}", SERVICES[0]), SRV, &srv)).expect("the reply's bounds read");
+    assert!(records.is_empty(), "a 256-byte target was read");
+}
+
+#[test]
+fn an_unreadable_pointer_or_service_target_does_not_discard_the_rest_of_the_reply() {
+    let svc = SERVICES[0];
+    let full = format!("Desk.{svc}");
+    // One answer whose target cannot be read, then the scanner's own pointer, in one reply.
+    for (kind, bad) in [(PTR, vec![0xc0, 0xff]), (SRV, vec![0, 0, 0, 0, 0, 80, 0xc0, 0xff])] {
+        let mut reply = answer(svc, kind, &bad);
+        reply[7] = 2;
+        let second = answer(svc, PTR, &wire_name(&full));
+        reply.extend_from_slice(&second[12..]);
+        let records = dns::records(&reply).expect("the reply's bounds read");
+        assert_eq!(records.len(), 1, "kind {kind}");
+        assert_eq!(records[0].data, Data::Pointer(full.clone()));
+    }
+    // A reply whose record bounds cannot be read is still refused.
+    let mut cut = answer(svc, PTR, &wire_name(&full));
+    cut.truncate(cut.len() - 3);
+    assert!(dns::records(&cut).is_none());
 }
 
 #[test]
@@ -309,7 +443,49 @@ fn a_pending_scanner_txt_cannot_be_selected_through_a_guessed_print_path() {
     feed(&mut c, answer(&full, SRV, &srv));
     assert!(!c.devices()[0].can_scan());
     c.settled = true;
+    assert!(!c.devices()[0].can_scan(), "a scanner whose TXT was never asked is offered with a guessed path");
+    // Its TXT question went unanswered for a whole window: the usual path is taken.
+    let asked: Vec<_> = c.missing().into_iter().filter(|(_, kind)| *kind == TXT).map(|(name, _)| name).collect();
+    c.txt_queried(&asked);
     assert_eq!(c.devices()[0].addresses, ["http://desk.local:8080/eSCL"]);
+    // Settled, with the printer saying it scans, the print hint may be offered; but the scanner's TXT has expired,
+    // and its own path, not the printer's guess, is what the device waits for.
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[2], "Office", "desk.local", 631, &["scan=T"]);
+    add_service(&mut c, SERVICES[0], "Office", "desk.local", 8080, &["rs=custom"]);
+    let now = Instant::now();
+    let txt = Data::Text(BTreeMap::from([("rs".into(), "custom".into())]));
+    c.update(1, Record { name: full.clone(), data: txt, ttl: 0, cache_flush: false }, now);
+    c.finish_browse(now + Duration::from_secs(2), true);
+    c.settled = true;
+    assert!(!c.devices()[0].can_scan(), "the printer's guessed path stood in for the scanner: {:?}", c.devices()[0].addresses);
+    feed(&mut c, answer(&full, TXT, b"\x09rs=custom"));
+    assert_eq!(c.devices()[0].addresses, ["http://desk.local:8080/custom"]);
+}
+
+#[test]
+fn a_scanner_known_only_by_its_name_keeps_the_printers_guessed_path_from_standing_in() {
+    // The printer says it scans, and the browse has settled; the scanner service is named but its address (SRV) has
+    // not arrived.
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[2], "Office", "desk.local", 631, &["scan=T"]);
+    feed(&mut c, answer("desk.local", A, &[192, 168, 1, 9]));
+    let full = format!("Office.{}", SERVICES[0]);
+    feed(&mut c, answer(SERVICES[0], PTR, &wire_name(&full)));
+    c.settled = true;
+    assert!(!c.devices().iter().any(Device::can_scan), "the printer's guessed path stood in for the scanner: {:?}", c.devices());
+    // Once the scanner's own records arrive, its path is offered.
+    let mut srv = vec![0, 0, 0, 0, 0x1f, 0x90];
+    srv.extend(wire_name("desk.local"));
+    feed(&mut c, answer(&full, SRV, &srv));
+    feed(&mut c, answer(&full, TXT, b"\x09rs=custom"));
+    assert!(c.devices()[0].addresses.iter().any(|a| a == "http://192.168.1.9:8080/custom"), "{:?}", c.devices()[0].addresses);
+    // A printer alone that says it scans keeps its hint.
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[2], "Office", "desk.local", 631, &["scan=T"]);
+    feed(&mut c, answer("desk.local", A, &[192, 168, 1, 9]));
+    c.settled = true;
+    assert!(c.devices()[0].can_scan(), "the print hint was lost");
 }
 
 #[test]
@@ -321,6 +497,23 @@ fn a_host_known_only_by_a_link_local_ipv6_address_is_asked_for_ipv4() {
     assert!(c.missing().contains(&("desk.local".into(), A)), "{:?}", c.missing());
     feed(&mut c, answer("desk.local", A, &[192, 168, 1, 9]));
     assert!(!c.missing().iter().any(|(name, _)| name == "desk.local"));
+}
+
+#[test]
+fn a_host_full_of_ipv6_addresses_still_takes_its_first_ipv4_one() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Desk", "desk.local", 80, &[]);
+    // As many IPv6 addresses as a family may hold, and one more, which its quota keeps out.
+    for i in 1..=17u16 {
+        let ip = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, i);
+        feed(&mut c, answer("desk.local", AAAA, &ip.octets()));
+    }
+    feed(&mut c, answer("desk.local", A, &[192, 168, 1, 9]));
+    let addresses = &c.devices()[0].addresses;
+    assert!(addresses.iter().any(|a| a == "http://192.168.1.9/eSCL"), "the IPv4 address was kept out: {addresses:?}");
+    // The IPv6 addresses stay, within their own quota.
+    let ipv6 = c.hosts.values().flat_map(|ips| ips.keys()).filter(|ip| ip.is_ipv6()).count();
+    assert!((1..=16).contains(&ipv6), "{ipv6} IPv6 addresses kept");
 }
 
 #[test]
@@ -340,12 +533,19 @@ fn an_address_two_links_share_does_not_end_the_search_for_one_the_scanner_can_us
         }
         on(&mut c, link, answer("office.local", A, &[192, 168, 1, 5]));
     }
-    assert!(c.devices().iter().all(|d| d.addresses.is_empty()), "a shared address names neither scanner");
+    let rows = c.devices();
+    assert_eq!(rows.len(), 2, "each link's scanner keeps its row: {rows:?}");
+    assert!(rows.iter().all(|d| d.addresses.is_empty()), "a shared address names neither scanner");
     assert!(c.missing().contains(&("office.local".into(), A)), "{:?}", c.missing());
     for (link, last) in [(1, 6), (2, 7)] {
         on(&mut c, link, answer("office.local", A, &[192, 168, 1, last]));
     }
-    assert!(c.devices().iter().all(|d| !d.addresses.is_empty()));
+    let rows = c.devices();
+    assert_eq!(rows.len(), 2, "each link's scanner keeps its row: {rows:?}");
+    // Each row has its own link's address and not the other's.
+    let (own, other) = ("http://192.168.1.6/eSCL", "http://192.168.1.7/eSCL");
+    assert!(rows.iter().any(|d| d.addresses.iter().any(|a| a == own) && !d.addresses.iter().any(|a| a == other)), "{rows:?}");
+    assert!(rows.iter().any(|d| d.addresses.iter().any(|a| a == other) && !d.addresses.iter().any(|a| a == own)), "{rows:?}");
     assert!(!c.missing().iter().any(|(name, _)| name == "office.local"), "{:?}", c.missing());
 }
 
@@ -394,6 +594,7 @@ fn an_address_that_lapses_between_rounds_is_asked_for_again() {
     address[ttl..ttl + 4].copy_from_slice(&1u32.to_be_bytes());
     let mut rounds = Vec::new();
     browse_with(
+        Vec::new(),
         &|| false,
         |_| {},
         |questions, receive| {

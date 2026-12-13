@@ -105,6 +105,7 @@ pub(crate) struct Lease {
 
 /// Take the device named `key` for one job, or explain why it cannot take one now.
 pub(crate) fn lease(key: &str) -> Result<Lease, ScanError> {
+    look_in();
     devices().begin(key, Instant::now())?;
     Ok(Lease { key: key.to_owned(), clean: false, unused: false })
 }
@@ -119,8 +120,16 @@ pub(crate) struct Hold {
 /// Hold the device named `key` while changing its settings, or say that a job or another change has it now.
 #[cfg(windows)]
 pub(crate) fn hold(key: &str) -> Result<Hold, ScanError> {
+    look_in();
     devices().hold(key)?;
     Ok(Hold { key: key.to_owned() })
+}
+
+/// Before any route takes a device: a Windows scan job no thread could watch keeps its device until someone sees it
+/// end, and a retry may come through another route (TWAIN for a device WIA scanned), so every route looks first.
+fn look_in() {
+    #[cfg(windows)]
+    crate::windows_scan::look_in_on_unwatched();
 }
 
 #[cfg(windows)]
@@ -141,6 +150,13 @@ impl Lease {
     pub(crate) fn before_sending(mut self) -> Self {
         self.unused = true;
         self
+    }
+
+    /// End the lease as its job went, if [`Lease::sent`] said one was sent; otherwise as [`Lease::unused`], so a scan
+    /// stopped before its first submission starts no rest.
+    #[cfg(any(windows, test))]
+    pub(crate) fn ended(mut self, clean: bool) {
+        self.clean = clean;
     }
 
     /// A job is being sent: from here the lease ends as a job does.
@@ -240,6 +256,18 @@ mod tests {
         let clean = "guard-test-clean-lease";
         lease(clean).unwrap().finished(true);
         lease(clean).expect("a clean finish frees the device").finished(true);
+    }
+
+    #[test]
+    fn a_lease_that_never_sent_a_job_starts_no_rest_however_it_ends() {
+        let key = "guard-test-never-sent";
+        // Stopped before its first submission: the device is free at once.
+        lease(key).unwrap().before_sending().ended(false);
+        let mut sent = lease(key).expect("no rest after a scan that sent nothing").before_sending();
+        // Once a job was sent, a failure rests the device.
+        sent.sent();
+        sent.ended(false);
+        assert!(lease(key).is_err_and(|e| e.kind() == ErrorKind::Resting), "a failed job that was sent rests the device");
     }
 
     #[test]

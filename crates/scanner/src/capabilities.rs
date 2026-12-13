@@ -122,9 +122,17 @@ pub(crate) struct Profile {
     pub(crate) resolutions: Arc<[u32]>,
     /// Every advertised range in full, so a value between the samples (500 dpi in 100–1200) is still accepted.
     pub(crate) ranges: Arc<[DpiRange]>,
-    /// The eSCL protocol version of the service that advertised this profile; `None` for a native driver's.
-    /// A merged set (`Capabilities::include`) keeps each profile's own, so a ticket never mixes transports.
-    pub(crate) escl: Option<Arc<str>>,
+    /// The eSCL service that advertised this profile; `None` for a native driver's. A merged set
+    /// (`Capabilities::include`) keeps each profile's own, so a ticket never mixes transports or services.
+    pub(crate) escl: Option<Arc<Escl>>,
+}
+
+/// The eSCL service a profile came from: its protocol version, and its address once a [`crate::Scanner`] read it.
+#[derive(Debug)]
+pub(crate) struct Escl {
+    pub(crate) version: Arc<str>,
+    /// The service's base address; `None` for capabilities parsed on their own, which any service may use.
+    pub(crate) service: Option<Arc<str>>,
 }
 
 /// The square resolutions `first, first + stride, …, last` that both axes of an eSCL range allow.
@@ -140,10 +148,13 @@ pub(crate) struct DpiRange {
 /// the square of its length. Past either, [`Capabilities::resolutions_complete`] says the offer may be missing values.
 const MAX_RANGE_PAIRS_SEEN: usize = 1 << 16;
 const MAX_RANGE_PAIRS_MET: usize = 4096;
+/// The most advertised values and ranges looked through to find which offered values both sources of an automatic
+/// scan take.
+const MAX_MEMBERSHIP_CHECKS: usize = 1 << 20;
 
 impl DpiRange {
     /// The resolutions `first, first + stride, …, last`; `None` unless `0 < first <= last` and `stride > 0`.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn new(first: u32, last: u32, stride: u64) -> Option<Self> {
         (first > 0 && first <= last && stride > 0).then_some(Self { first, last, stride })
     }
@@ -298,11 +309,27 @@ fn square_resolutions(range: Node<'_, '_>, values: &mut Vec<u32>, ranges: &mut V
     offered(first, last, stride, values);
 }
 
+/// Whether the `SupportedResolutions` group `group` applies to `colour`: it names the colour, or names no colour and
+/// so applies to every one.
+fn group_applies(group: Node<'_, '_>, colour: Colour) -> bool {
+    #[cfg(test)]
+    GROUP_READS.with(|reads| reads.set(reads.get() + 1));
+    let mut modes = group.children().filter(|m| scan_node(*m, "ColorMode")).peekable();
+    modes.peek().is_none() || modes.any(|m| m.text().map(str::trim) == Some(colour.wire()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read a group's colours, for the test that each group is read once.
+    pub(crate) static GROUP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn profile_dpi(profile: Node<'_, '_>, colour: Colour) -> (Vec<u32>, Vec<DpiRange>) {
-    let applies = |n: &Node<'_, '_>| {
+    // Each group's colours are read once, however many resolutions it lists: a reply may hold thousands of both.
+    let mut groups: HashMap<roxmltree::NodeId, bool> = HashMap::new();
+    let mut applies = |n: &Node<'_, '_>| {
         let Some(group) = n.ancestors().find(|g| scan_node(*g, "SupportedResolutions")) else { return true };
-        let mut modes = group.children().filter(|m| scan_node(*m, "ColorMode")).peekable();
-        modes.peek().is_none() || modes.any(|m| m.text().map(str::trim) == Some(colour.wire()))
+        *groups.entry(group.id()).or_insert_with(|| group_applies(group, colour))
     };
     let mut values: Vec<_> = profile
         .descendants()
@@ -331,6 +358,17 @@ impl Capabilities {
         self.profiles.extend_from_slice(&other.profiles);
     }
 
+    /// Mark every eSCL profile as advertised by the service at `service`, so a ticket for that service uses only them.
+    pub(crate) fn served_by(mut self, service: &str) -> Self {
+        let service: Arc<str> = service.into();
+        for p in &mut self.profiles {
+            if let Some(escl) = &p.escl {
+                p.escl = Some(Arc::new(Escl { version: escl.version.clone(), service: Some(service.clone()) }));
+            }
+        }
+        self
+    }
+
     pub(crate) fn parse(xml: &str) -> Result<Self, ScanError> {
         let doc = roxmltree::Document::parse(xml).map_err(|e| format!("Invalid scanner capabilities: {e}"))?;
         let root = doc.root_element();
@@ -345,6 +383,7 @@ impl Capabilities {
             })
             .ok_or("The scanner did not report a protocol version.")?
             .into();
+        let escl = Arc::new(Escl { version, service: None });
         let named: std::collections::BTreeMap<_, _> = root
             .descendants()
             .filter(|n| scan_node(*n, "SettingProfile"))
@@ -395,7 +434,7 @@ impl Capabilities {
                             colours: vec![*colour],
                             resolutions: dpi.clone(),
                             ranges: ranges.clone(),
-                            escl: Some(version.clone()),
+                            escl: Some(escl.clone()),
                         });
                     }
                 }
@@ -483,20 +522,44 @@ impl Capabilities {
         }
     }
 
-    /// The common resolutions, and whether the comparison of long ranges stayed within its limits.
+    /// The common resolutions, and whether the comparison stayed within its limits.
     fn common_resolutions(&self, feeder: Source, colour: Colour) -> (Vec<u32>, bool) {
-        let takes = |source: Source, dpi: u32| self.profiles.iter().any(|p| p.mode == source && p.colours.contains(&colour) && p.accepts_dpi(dpi));
-        // A value either source offers, kept when the other source's domain also holds it.
-        let mut values: Vec<u32> = self
-            .resolutions(Source::Glass, colour)
-            .into_iter()
-            .filter(|dpi| takes(feeder, *dpi))
-            .chain(self.resolutions(feeder, colour).into_iter().filter(|dpi| takes(Source::Glass, *dpi)))
-            .collect();
+        self.common_resolutions_within(feeder, colour, MAX_MEMBERSHIP_CHECKS)
+    }
+
+    /// [`Self::common_resolutions`], checking at most `budget` advertised values and ranges for whether one source's
+    /// offered values lie in the other's domain.
+    pub(crate) fn common_resolutions_within(&self, feeder: Source, colour: Colour, mut budget: usize) -> (Vec<u32>, bool) {
+        // A value either source offers, kept when the other source's domain also holds it. Each check costs the
+        // values and ranges it looks through, so many ranges on both sides end the search instead of running long.
+        let mut values = Vec::new();
+        let mut complete = true;
+        'values: for (from, to) in [(Source::Glass, feeder), (feeder, Source::Glass)] {
+            let domain: Vec<&Profile> = self.profiles.iter().filter(|p| p.mode == to && p.colours.contains(&colour)).collect();
+            for dpi in self.resolutions(from, colour) {
+                for p in &domain {
+                    let cost = p.resolutions.len() + p.ranges.len();
+                    if cost > budget {
+                        complete = false;
+                        break 'values;
+                    }
+                    budget -= cost;
+                    if p.accepts_dpi(dpi) {
+                        values.push(dpi);
+                        break;
+                    }
+                }
+            }
+        }
+        if !complete {
+            values.sort_unstable();
+            values.dedup();
+            return (values, false);
+        }
         // Two long ranges may share values neither offers on its own: offer the samples of their overlap. Both lists
         // are sorted by first value, so only pairs whose spans meet are intersected, within the limits.
         let (glass, other) = (self.long_ranges(Source::Glass, colour), self.long_ranges(feeder, colour));
-        let (mut seen, mut met, mut complete) = (0, 0, true);
+        let (mut seen, mut met) = (0, 0);
         'pairs: for a in &glass {
             for b in other.iter().take_while(|b| b.first <= a.last) {
                 seen += 1;
@@ -520,12 +583,23 @@ impl Capabilities {
     }
 
     /// The distinct long ranges a source advertises in a colour mode, sorted by their first value.
-    fn long_ranges(&self, source: Source, colour: Colour) -> Vec<DpiRange> {
-        let mut ranges: Vec<DpiRange> =
-            self.profiles.iter().filter(|p| p.mode == source && p.colours.contains(&colour)).flat_map(|p| p.ranges.iter().copied()).collect();
+    pub(crate) fn long_ranges(&self, source: Source, colour: Colour) -> Vec<DpiRange> {
+        let mut ranges: Vec<DpiRange> = self.range_lists(source, colour).into_iter().flat_map(|list| list.iter().copied()).collect();
+        // Distinct lists may still hold equal ranges.
         ranges.sort_unstable();
         ranges.dedup();
         ranges
+    }
+
+    /// The range lists of a source in a colour mode, each once: profiles that share one advertised setting share its
+    /// list, which is then copied only once.
+    pub(crate) fn range_lists(&self, source: Source, colour: Colour) -> Vec<&Arc<[DpiRange]>> {
+        let mut lists = HashSet::new();
+        self.profiles
+            .iter()
+            .filter(|p| p.mode == source && p.colours.contains(&colour) && lists.insert(Arc::as_ptr(&p.ranges).cast::<DpiRange>()))
+            .map(|p| &p.ranges)
+            .collect()
     }
 
     fn region(&self, s: Settings) -> Option<(u32, u32)> {
@@ -543,7 +617,19 @@ impl Capabilities {
             .collect()
     }
 
+    /// The eSCL ticket for `s`, from any eSCL profile.
+    #[cfg(test)]
     pub(crate) fn ticket(&self, s: Settings) -> Result<String, ScanError> {
+        self.ticket_where(s, |_| true)
+    }
+
+    /// The eSCL ticket for `s` to send to the service at `service`, from its own profiles only: a merged set may hold
+    /// another service's, which may take settings this one does not.
+    pub(crate) fn ticket_for(&self, s: Settings, service: &str) -> Result<String, ScanError> {
+        self.ticket_where(s, |escl| escl.service.as_deref().is_none_or(|own| own == service))
+    }
+
+    fn ticket_where(&self, s: Settings, from: impl Fn(&Escl) -> bool) -> Result<String, ScanError> {
         #[cfg(target_os = "linux")]
         if s.source == Source::DeviceDefault || s.colour == Colour::DeviceDefault {
             return Err(ScanError::new(ErrorKind::Unsupported, "The eSCL scan ticket needs an advertised source and colour mode."));
@@ -552,7 +638,7 @@ impl Capabilities {
         let (version, (w, h)) = self
             .profiles
             .iter()
-            .find_map(|p| Some((p.escl.as_deref()?, p.region(s)?)))
+            .find_map(|p| Some((p.escl.as_deref().filter(|escl| from(escl))?.version.as_ref(), p.region(s)?)))
             .ok_or_else(|| ScanError::new(ErrorKind::Unsupported, "The scanner does not support that combination of settings."))?;
         let input = if s.source == Source::Glass { "Platen" } else { "Feeder" };
         let duplex = match s.source {

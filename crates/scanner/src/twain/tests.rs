@@ -30,6 +30,8 @@ struct Caps {
     values: HashMap<u16, Container>,
     accepts: fn(u16, u32) -> Option<bool>,
     area: (f64, f64),
+    /// Where the driver puts the frame's top left corner, whatever was asked.
+    origin: (f64, f64),
     unreadable: Vec<u16>,
 }
 
@@ -51,8 +53,9 @@ impl Negotiate for Caps {
         }
         Ok(taken)
     }
-    fn set_area(&mut self, width: f64, height: f64) -> Result<(f64, f64), ScanError> {
-        Ok((width.min(self.area.0), height.min(self.area.1)))
+    fn set_area(&mut self, width: f64, height: f64) -> Result<Edges, ScanError> {
+        let (left, top) = self.origin;
+        Ok(Edges { left, top, right: left + width.min(self.area.0), bottom: top + height.min(self.area.1) })
     }
 }
 
@@ -72,7 +75,7 @@ fn sheet_feeder() -> Caps {
         ICAP_XRESOLUTION | ICAP_YRESOLUTION => Some(value != fix32(300.0)),
         _ => Some(true),
     };
-    Caps { values, accepts, area: (8.5, 14.0), unreadable: Vec::new() }
+    Caps { values, accepts, area: (8.5, 14.0), origin: (0.0, 0.0), unreadable: Vec::new() }
 }
 
 #[test]
@@ -94,8 +97,15 @@ fn a_setting_the_driver_would_change_is_refused_before_scanning() {
     driver.area = (8.5, 11.0);
     let cut_off = configure(&mut driver, Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Legal));
     assert!(cut_off.is_err_and(|e| e.kind() == ErrorKind::Unsupported), "the bottom of a legal page would be lost");
+    // A frame of the asked size that the driver moved off the top left would lose the page's left or top edge.
+    for origin in [(0.5, 0.0), (0.0, 0.5)] {
+        let mut driver = sheet_feeder();
+        driver.origin = origin;
+        let moved = configure(&mut driver, Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter));
+        assert!(moved.is_err_and(|e| e.kind() == ErrorKind::Unsupported), "a frame moved to {origin:?}");
+    }
     let mut driver = sheet_feeder();
-    driver.values.insert(CAP_FEEDERLOADED, Container::One(0));
+    driver.values.extend([(CAP_PAPERDETECTABLE, Container::One(1)), (CAP_FEEDERLOADED, Container::One(0))]);
     let empty = configure(&mut driver, Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter));
     assert!(empty.is_err_and(|e| e.kind() == ErrorKind::FeederEmpty));
     assert!(configure(&mut sheet_feeder(), Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter)).is_ok());
@@ -227,7 +237,7 @@ impl Negotiate for Ruled {
         (self.rule)(&mut self.caps.values, cap, value);
         taken
     }
-    fn set_area(&mut self, width: f64, height: f64) -> Result<(f64, f64), ScanError> {
+    fn set_area(&mut self, width: f64, height: f64) -> Result<Edges, ScanError> {
         let taken = self.caps.set_area(width, height);
         (self.rule)(&mut self.caps.values, FRAME, 0);
         taken
@@ -267,6 +277,14 @@ fn a_resolution_the_driver_changes_while_setting_the_other_axis_is_refused() {
         }
     });
     assert!(configure(&mut tied, feeder_scan()).is_ok());
+    // Setting the frame moves X to 150 dpi after both axes were read back: the final readback refuses it.
+    let mut framed = checking(|values, cap, _| {
+        if cap == FRAME {
+            values.insert(ICAP_XRESOLUTION, Container::One(fix32(150.0)));
+        }
+    });
+    let refused = configure(&mut framed, feeder_scan());
+    assert!(refused.is_err_and(|e| e.kind() == ErrorKind::Unsupported && e.message().contains("150")), "the frame moved the resolution");
 }
 
 #[test]
@@ -415,6 +433,8 @@ struct Script {
     /// What the person changes in that window, as capability values a [`Desk`] takes on when enabled; `u32::MAX`
     /// makes the capability unreadable.
     window: Vec<(u16, u32)>,
+    /// The next MSG_ENABLEDS fails for want of paper (TWCC_NOMEDIA); the one after it succeeds.
+    empty_on_enable: bool,
 }
 
 /// [`super::run`] for a driver whose settings need no reading back.
@@ -425,6 +445,9 @@ fn run(d: &mut impl Driver, cancelled: &dyn Fn() -> bool, report: &dyn Fn(ScanEv
 impl Driver for Script {
     fn enable(&mut self) -> Result<bool, ScanError> {
         self.log.push("enable");
+        if std::mem::take(&mut self.empty_on_enable) {
+            return Err(ScanError::new(ErrorKind::FeederEmpty, "There is no paper to scan."));
+        }
         Ok(self.shows_window)
     }
     fn wait(&mut self, _deadline: Instant, cancelled: &dyn Fn() -> bool) -> Notice {
@@ -471,7 +494,7 @@ impl Negotiate for Desk {
     fn set(&mut self, cap: u16, item_type: u16, value: u32) -> Result<bool, ScanError> {
         self.caps.set(cap, item_type, value)
     }
-    fn set_area(&mut self, width: f64, height: f64) -> Result<(f64, f64), ScanError> {
+    fn set_area(&mut self, width: f64, height: f64) -> Result<Edges, ScanError> {
         self.caps.set_area(width, height)
     }
 }
@@ -504,6 +527,19 @@ impl Driver for Desk {
 }
 
 #[test]
+fn a_page_with_its_bmp_header_fits_both_the_page_limit_and_what_is_left_of_the_scan() {
+    let page = dib(4, 2, 24);
+    let header = bmp(&page).unwrap().len() - page.len();
+    for total in [0, MAX_SCAN_BYTES - MAX_PAGE_BYTES / 2, MAX_SCAN_BYTES - 100, MAX_SCAN_BYTES - 5, MAX_SCAN_BYTES] {
+        let budget = page_budget(total);
+        let file = budget + header;
+        assert!(budget == 0 || file <= MAX_PAGE_BYTES, "a page of {budget} DIB bytes makes a file over the page limit");
+        assert!(budget == 0 || total + file <= MAX_SCAN_BYTES, "after {total} bytes, a page of {budget} DIB bytes passes the scan limit");
+    }
+    assert!(page_budget(0) > 0, "a scan starts with room for a page");
+}
+
+#[test]
 fn a_scan_on_its_own_thread_sees_a_cancel_made_in_its_progress_report_before_its_next_step() {
     let cancel = std::cell::Cell::new(false);
     let seen = RefCell::new(Vec::new());
@@ -530,21 +566,28 @@ fn a_progress_report_that_panics_stops_the_scan_and_returns_its_panic() {
     // The caller's `Scanning` callback panics while the scan waits for its acknowledgment. The scan is let go and told
     // to stop, and the panic reaches the caller instead of the call hanging.
     let (done, finished) = std::sync::mpsc::channel();
+    // What the scan's own cancel check said once its report returned: 0 not reached, 1 no, 2 yes.
+    let told = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let record = told.clone();
     std::thread::spawn(move || {
-        let unwound = std::panic::catch_unwind(|| {
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             on_own_thread(
                 &|| false,
                 &|event| assert!(!matches!(event, ScanEvent::Scanning), "the host's progress callback failed"),
                 |cancelled, report| {
                     report(ScanEvent::Scanning);
-                    cancelled()
+                    let stop = cancelled();
+                    record.store(if stop { 2 } else { 1 }, Ordering::Release);
+                    stop
                 },
             )
-        });
+        }));
         let _ = done.send(unwound.is_err());
     });
     let panicked = finished.recv_timeout(Duration::from_secs(10)).expect("the scan returned once its report panicked");
     assert!(panicked, "the report's panic reaches the caller");
+    // The scan's thread is joined before the panic goes on, so its answer is in.
+    assert_eq!(told.load(Ordering::Acquire), 2, "the scan was let go but not told to stop");
 }
 
 #[test]
@@ -600,6 +643,46 @@ fn a_cancel_at_the_scanner_stops_the_pages_and_keeps_those_received() {
     let mut first =
         Script { transfers: [Ok(Transfer::Cancelled), page()].into(), pending: [1].into(), notices: [Notice::Ready].into(), ..Script::default() };
     assert_eq!(run(&mut first, &|| false, &|_| {}).err().map(|e| e.kind()), Some(ErrorKind::Cancelled));
+}
+
+#[test]
+fn a_setting_the_driver_could_not_read_leaves_the_source_unknown_not_inferred() {
+    let glass = Settings::new(Source::Glass, 200, Colour::Gray, Paper::Letter);
+    let feeder = Settings { source: Source::Feeder, ..glass };
+    // A driver that has no feeder setting has no feeder: its pages come from the glass.
+    let mut feederless = sheet_feeder();
+    feederless.values.remove(&CAP_FEEDERENABLED);
+    assert_eq!(effective_settings(&mut feederless, glass).map(|(source, _)| source).ok(), Some(Source::Glass));
+    // A feeder setting that fails to read may be on: the source is unknown.
+    let mut unread = sheet_feeder();
+    unread.unreadable.push(CAP_FEEDERENABLED);
+    assert!(effective_settings(&mut unread, glass).is_err(), "an unread feeder setting was taken for the glass");
+    // A one-sided job's driver without a two-sided setting scans one side; one that fails to read it may scan both.
+    let mut one_sided = sheet_feeder();
+    one_sided.values.remove(&CAP_DUPLEXENABLED);
+    assert_eq!(effective_settings(&mut one_sided, feeder).map(|(source, _)| source).ok(), Some(Source::Feeder));
+    let mut unread = sheet_feeder();
+    unread.unreadable.push(CAP_DUPLEXENABLED);
+    assert!(effective_settings(&mut unread, feeder).is_err(), "an unread two-sided setting was taken for one side");
+}
+
+#[test]
+fn no_paper_found_during_a_page_transfer_is_a_feeder_failure_not_an_empty_feeder() {
+    // The Source said a page was ready, then answered the transfer with TWCC_NOMEDIA: the feeder failed mid-feed, so
+    // an automatic scan keeps that error and does not turn to the glass.
+    let mut caps = sheet_feeder();
+    caps.accepts = |cap, value| match cap {
+        ICAP_XRESOLUTION | ICAP_YRESOLUTION => Some(value != fix32(300.0)),
+        _ => Some(true),
+    };
+    let transfers = vec![Err(ScanError::new(ErrorKind::FeederEmpty, "There is no paper to scan."))];
+    let script = Script { notices: [Notice::Ready, Notice::Ready].into(), transfers: transfers.into(), ..Script::default() };
+    let mut desk = Desk { caps, script };
+    let auto = Settings::new(Source::Auto, 200, Colour::Gray, Paper::Letter);
+    let error = scan_with(&mut desk, auto, &|| false, &|_| {}).err().expect("no glass scan");
+    assert_ne!(error.kind(), ErrorKind::FeederEmpty, "{error}");
+    assert!(error.message().contains("no paper"), "the feeder's own error is kept: {error}");
+    assert_eq!(desk.script.log.iter().filter(|s| **s == "enable").count(), 1, "one scan only");
 }
 
 #[test]
@@ -694,7 +777,7 @@ fn an_automatic_scan_takes_the_feeder_when_it_holds_paper_and_the_glass_when_it_
                 ICAP_XRESOLUTION | ICAP_YRESOLUTION => Some(value != fix32(300.0)),
                 _ => Some(true),
             };
-            caps.values.insert(CAP_FEEDERLOADED, Container::One(loaded));
+            caps.values.extend([(CAP_PAPERDETECTABLE, Container::One(1)), (CAP_FEEDERLOADED, Container::One(loaded))]);
             let script = Script { notices: [Notice::Ready].into(), transfers: [page()].into(), ..Script::default() };
             let mut desk = Desk { caps, script };
             let settings = Settings::new(source, 200, Colour::Gray, Paper::Letter);
@@ -714,6 +797,36 @@ fn an_automatic_scan_takes_the_feeder_when_it_holds_paper_and_the_glass_when_it_
             }
             assert_eq!(desk.script.log.iter().filter(|s| **s == "enable").count(), 1, "one scan, from one source");
         }
+    }
+}
+
+#[test]
+fn a_feeder_that_cannot_detect_paper_is_tried_even_when_it_reports_none_loaded() {
+    let letter = Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter);
+    // Only a feeder that says it can detect paper is empty when it reports none loaded.
+    for (detectable, empty) in [(None, false), (Some(0), false), (Some(1), true)] {
+        let mut driver = sheet_feeder();
+        driver.values.insert(CAP_FEEDERLOADED, Container::One(0));
+        if let Some(detectable) = detectable {
+            driver.values.insert(CAP_PAPERDETECTABLE, Container::One(detectable));
+        }
+        let configured = configure(&mut driver, letter);
+        assert_eq!(configured.is_err_and(|e| e.kind() == ErrorKind::FeederEmpty), empty, "paper detectable: {detectable:?}");
+    }
+    // An automatic scan scans such a feeder, and turns to the glass only when the driver itself finds no paper.
+    for (no_paper, took) in [(false, Source::Feeder), (true, Source::Glass)] {
+        let mut caps = sheet_feeder();
+        caps.accepts = |cap, value| match cap {
+            ICAP_XRESOLUTION | ICAP_YRESOLUTION => Some(value != fix32(300.0)),
+            _ => Some(true),
+        };
+        caps.values.insert(CAP_FEEDERLOADED, Container::One(0));
+        let script = Script { notices: [Notice::Ready].into(), transfers: [page()].into(), empty_on_enable: no_paper, ..Script::default() };
+        let mut desk = Desk { caps, script };
+        let auto = Settings::new(Source::Auto, 200, Colour::Gray, Paper::Letter);
+        let scan = scan_with(&mut desk, auto, &|| false, &|_| {}).expect("one page");
+        assert_eq!(scan.source, took, "the driver found no paper: {no_paper}");
+        assert_eq!(desk.script.log.iter().filter(|s| **s == "enable").count(), 1 + usize::from(no_paper));
     }
 }
 
@@ -851,6 +964,10 @@ fn axes_whose_ranges_overlap_offer_the_resolutions_they_share() {
         assert!(profile.resolutions.contains(&309) && profile.resolutions.contains(&333), "{:?}", profile.resolutions);
         assert!(profile.resolutions.iter().all(|dpi| (303..=341).contains(dpi)), "{:?}", profile.resolutions);
     }
+    // X 320.5 to 321.5 in steps of 1 and Y 317 to 329 in steps of 3 both take 320, half a dpi below X's start.
+    let x = Container::Range { min: fix32(320.5), max: fix32(321.5), step: fix32(1.0) };
+    let y = Container::Range { min: fix32(317.0), max: fix32(329.0), step: fix32(3.0) };
+    assert!(common_dpi(&x, &y).contains(&320), "{:?}", common_dpi(&x, &y));
     // Axes that report the same range offer what that range offers alone.
     let same = Container::Range { min: fix32(100.0), max: fix32(600.0), step: fix32(100.0) };
     assert_eq!(common_dpi(&same, &same), dpi_choices(&same));

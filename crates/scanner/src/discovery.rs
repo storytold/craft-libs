@@ -13,6 +13,11 @@ use url::Url;
 
 use dns::{A, AAAA, Data, PTR, Record, SRV, TXT};
 
+/// The most live addresses kept for one host on one link, in each address family.
+const MOST_PER_FAMILY: usize = 16;
+/// The most addresses kept for one host on one link, those being withdrawn included: both families' quotas, which
+/// never needs more room than withdrawn addresses can give back.
+const MOST_ADDRESSES: usize = 2 * MOST_PER_FAMILY;
 const SERVICES: [&str; 4] = ["_uscan._tcp.local", "_uscans._tcp.local", "_ipp._tcp.local", "_ipps._tcp.local"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -54,6 +59,8 @@ struct Service {
     kind: String,
     withdrawing: [bool; 3],
     received_txt: bool,
+    /// A question for its TXT record went out in an exchange that ran its full window.
+    txt_queried: bool,
     ptr_until: Option<Instant>,
     srv_until: Option<Instant>,
     txt_until: Option<Instant>,
@@ -75,11 +82,37 @@ struct Address {
     withdrawing: bool,
 }
 
+/// An IPv4 subnet of one interface, numbered as the browse numbers the link its replies arrive on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Subnet {
+    link: u32,
+    address: std::net::Ipv4Addr,
+    prefix: u8,
+}
+
+impl Subnet {
+    fn contains(&self, ip: std::net::Ipv4Addr) -> bool {
+        let mask = u32::MAX.checked_shl(32 - u32::from(self.prefix.min(32))).unwrap_or(0);
+        u32::from(self.address) & mask == u32::from(ip) & mask
+    }
+
+    /// Reads `<link> <address>/<prefix>`.
+    #[cfg(test)]
+    fn parse(text: &str) -> Option<Self> {
+        let (link, net) = text.split_once(' ')?;
+        let (address, prefix) = net.split_once('/')?;
+        let prefix = prefix.parse().ok().filter(|p| *p <= 32)?;
+        Some(Self { link: link.parse().ok()?, address: address.parse().ok()?, prefix })
+    }
+}
+
 #[derive(Default)]
 struct Catalog {
     services: BTreeMap<(u32, String), Service>,
     hosts: BTreeMap<(u32, String), BTreeMap<IpAddr, Address>>,
     settled: bool,
+    /// The IPv4 subnets of each link, when the transport could read them.
+    routes: Vec<Subnet>,
 }
 
 /// An address a scan service can be reached at: private, link-local or loopback IPv4, or unique-local or
@@ -190,8 +223,12 @@ impl Catalog {
                         entry.expires = entry.expires.min(grace);
                         entry.withdrawing = true;
                     }
-                } else if ips.contains_key(&ip) || ips.values().filter(|a| !a.withdrawing).count() < 16 {
-                    if ips.len() >= 32
+                } else if ips.contains_key(&ip)
+                    || ips.iter().filter(|(other, a)| !a.withdrawing && other.is_ipv4() == ip.is_ipv4()).count() < MOST_PER_FAMILY
+                {
+                    // Each family has its own quota, so a host's IPv6 addresses cannot keep out its first IPv4 one;
+                    // past the total, the address withdrawn longest makes room.
+                    if ips.len() >= MOST_ADDRESSES
                         && !ips.contains_key(&ip)
                         && let Some(old) = ips.iter().filter(|(_, a)| a.withdrawing).min_by_key(|(_, a)| a.expires).map(|(ip, _)| *ip)
                     {
@@ -257,9 +294,26 @@ impl Catalog {
         ip_links
     }
 
-    /// The addresses of `host` on `link` that `devices` offers: usable, and seen on that link alone.
+    /// The addresses of `host` on `link` that `devices` offers: usable, seen on that link alone, and routed through it.
     fn offered_ips<'a>(&'a self, ip_links: &'a BTreeMap<IpAddr, BTreeSet<u32>>, link: u32, host: &str) -> impl Iterator<Item = &'a IpAddr> {
-        self.hosts.get(&(link, host.to_owned())).into_iter().flat_map(|ips| ips.keys()).filter(|ip| ip_links[*ip].len() == 1 && usable(ip))
+        self.hosts
+            .get(&(link, host.to_owned()))
+            .into_iter()
+            .flat_map(|ips| ips.keys())
+            .filter(move |ip| ip_links[*ip].len() == 1 && usable(ip) && self.routed_by(link, ip))
+    }
+
+    /// Whether the system sends to `ip` through `link`, which a scan's URL cannot name: with the links' IPv4 subnets
+    /// known, `link` must be the one link whose subnet holds `ip`. An address two links route, or none, may go out
+    /// through another interface, so it is withheld. Where the transport could not read the subnets, and for IPv6,
+    /// this is not known and the address is not withheld.
+    fn routed_by(&self, link: u32, ip: &IpAddr) -> bool {
+        let IpAddr::V4(ip) = ip else { return true };
+        if self.routes.is_empty() {
+            return true;
+        }
+        let links: BTreeSet<u32> = self.routes.iter().filter(|s| s.contains(*ip)).map(|s| s.link).collect();
+        links.len() == 1 && links.contains(&link)
     }
 
     fn missing(&self) -> Vec<(String, u16)> {
@@ -312,6 +366,14 @@ impl Catalog {
                 identities.entry((*link, service.instance.to_ascii_lowercase(), host)).or_default().insert(uuid);
             }
         }
+        // A scanner service known by its name (PTR) before its address (SRV) still claims its device: the printer's
+        // guessed scan path must not stand in for it meanwhile.
+        let scanners: BTreeSet<(u32, String)> = self
+            .services
+            .iter()
+            .filter(|(_, s)| !s.instance.is_empty() && !matches!(s.kind.as_str(), "_ipp._tcp.local" | "_ipps._tcp.local"))
+            .map(|((link, _), s)| (*link, s.instance.to_ascii_lowercase()))
+            .collect();
         for ((link, _), service) in &self.services {
             let Some((host, port)) = &service.target else { continue };
             if service.instance.is_empty() {
@@ -324,7 +386,9 @@ impl Catalog {
             let id = uuid.map_or_else(|| format!("mdns:{link}:{}:{name}@{host}", name.len()), |id| format!("uuid:{id}"));
             let printer = matches!(service.kind.as_str(), "_ipp._tcp.local" | "_ipps._tcp.local");
             let mut addresses = Vec::new();
-            if (!printer && (service.txt.is_some() || (self.settled && !service.received_txt)))
+            // Without a TXT record the usual path is taken only once a TXT question went unanswered for a whole
+            // window, so a service never asked stays pending rather than offered with a guessed path.
+            if (!printer && (service.txt.is_some() || (self.settled && service.txt_queried && !service.received_txt)))
                 || (printer && self.settled && txt("scan").eq_ignore_ascii_case("T"))
             {
                 let secure = service.kind == "_uscans._tcp.local";
@@ -334,7 +398,7 @@ impl Catalog {
                 let mut names = Vec::new();
                 let local_ips = self.hosts.get(&(*link, host.clone()));
                 let hostname_usable = host_links.get(host).is_some_and(|links| links.len() == 1)
-                    && local_ips.is_none_or(|ips| ips.keys().all(|ip| ip_links[ip].len() == 1));
+                    && local_ips.is_none_or(|ips| ips.keys().all(|ip| ip_links[ip].len() == 1 && self.routed_by(*link, ip)));
                 if secure && hostname_usable {
                     names.push(host.clone());
                 }
@@ -376,6 +440,7 @@ impl Catalog {
             }
             device.printer |= printer;
             if printer {
+                endpoints.has_scanner |= scanners.contains(&(*link, name));
                 endpoints.print_hint.push(addresses);
             } else {
                 endpoints.has_scanner = true;
@@ -526,7 +591,8 @@ pub fn add_queues<'a>(mut devices: Vec<Device>, queues: impl IntoIterator<Item =
 
 /// Publish resolved devices as replies arrive, including details sent in separate datagrams.
 pub fn browse(cancelled: impl Fn() -> bool, changed: impl FnMut(Vec<Device>)) -> Result<(), crate::ScanError> {
-    browse_with(&cancelled, changed, |packets, receive| transport::exchange(packets, &cancelled, receive)).map_err(crate::ScanError::from)
+    browse_with(transport::subnets_by_link(), &cancelled, changed, |packets, receive| transport::exchange(packets, &cancelled, receive))
+        .map_err(crate::ScanError::from)
 }
 
 /// The most follow-up questions one browse round sends.
@@ -546,12 +612,14 @@ fn next_round(needed: Vec<(String, u16)>, asked: &mut BTreeSet<(String, u16)>) -
     round
 }
 
+/// `routes` are the links' IPv4 subnets, which decide whether an address is routed through the link it was heard on.
 fn browse_with(
+    routes: Vec<Subnet>,
     cancelled: &impl Fn() -> bool,
     mut changed: impl FnMut(Vec<Device>),
     mut exchange: impl FnMut(&[Vec<u8>], &mut dyn FnMut(u32, &[u8])) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut catalog = Catalog::default();
+    let mut catalog = Catalog { routes, ..Catalog::default() };
     let mut last = Vec::new();
     let mut questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect::<Vec<_>>();
     let mut asked = BTreeSet::new();
@@ -566,7 +634,17 @@ fn browse_with(
             }
             questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect();
         }
-        let packets = questions.into_iter().filter_map(|(s, k)| dns::question(&s, k)).collect::<Vec<_>>();
+        let mut txt_asked = Vec::new();
+        let packets = questions
+            .into_iter()
+            .filter_map(|(s, k)| {
+                let packet = dns::question(&s, k)?;
+                if k == TXT {
+                    txt_asked.push(s);
+                }
+                Some(packet)
+            })
+            .collect::<Vec<_>>();
         result = exchange(&packets, &mut |link, packet| {
             let now = Instant::now();
             catalog.expire(now);
@@ -584,6 +662,7 @@ fn browse_with(
         if result.is_err() {
             break;
         }
+        catalog.txt_queried(&txt_asked);
         // Records can lapse while no packet arrives: expire them before deciding what is still missing.
         catalog.expire(Instant::now());
         questions = next_round(catalog.missing(), &mut asked);
@@ -599,6 +678,15 @@ fn browse_with(
 }
 
 impl Catalog {
+    /// The services named in `names` had their TXT question sent in an exchange that ran its full window.
+    fn txt_queried(&mut self, names: &[String]) {
+        for ((_, name), service) in &mut self.services {
+            if names.contains(name) {
+                service.txt_queried = true;
+            }
+        }
+    }
+
     fn finish_browse(&mut self, now: Instant, settled: bool) {
         if settled {
             // The bounded browse ended. Do not select a record still being withdrawn.

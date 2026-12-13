@@ -9,31 +9,29 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUnini
 /// The Windows Runtime, initialized on this thread in the multithreaded apartment while the guard lives. It cannot
 /// leave the thread, so it is uninitialized where it was initialized.
 pub(crate) struct WinRtThread {
-    initialized: bool,
     _this_thread: PhantomData<*const ()>,
 }
 
 impl WinRtThread {
-    /// Initialize the runtime on this thread. If Windows refuses (the thread already uses another apartment), the
-    /// thread goes on as it was, and nothing is undone when the guard ends.
-    pub(crate) fn enter() -> Self {
+    /// Initialize the runtime on this thread, or say why Windows would not (such as `E_OUTOFMEMORY`): the thread
+    /// then must not use Windows Runtime objects, and nothing is to be undone.
+    pub(crate) fn enter() -> windows::core::Result<Self> {
         // SAFETY: `RoInitialize` takes no pointers. A success, `S_FALSE` included, is balanced by the one
         // `RoUninitialize` in `Drop`, which runs on this thread because the guard is neither `Send` nor `Sync`.
         #[allow(unsafe_code)]
-        let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
-        Self { initialized, _this_thread: PhantomData }
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }?;
+        Ok(Self { _this_thread: PhantomData })
     }
 }
 
 impl Drop for WinRtThread {
     fn drop(&mut self) {
-        if self.initialized {
-            // SAFETY: balances this guard's successful `RoInitialize`, on the same thread, once.
-            #[allow(unsafe_code)]
-            unsafe {
-                RoUninitialize()
-            };
-        }
+        // SAFETY: balances this guard's successful `RoInitialize`, on the same thread, once: a guard exists only
+        // after one.
+        #[allow(unsafe_code)]
+        unsafe {
+            RoUninitialize()
+        };
     }
 }
 
@@ -56,10 +54,10 @@ mod tests {
     #[test]
     fn a_thread_joins_the_runtime_only_while_its_guard_lives() {
         std::thread::spawn(|| {
-            let outer = WinRtThread::enter();
+            let outer = WinRtThread::enter().expect("a fresh thread initializes the runtime");
             assert!(joined_the_multithreaded_apartment());
             // A nested guard is balanced on its own, and leaves the outer one in place.
-            drop(WinRtThread::enter());
+            drop(WinRtThread::enter().expect("a nested initialization succeeds"));
             assert!(joined_the_multithreaded_apartment());
             drop(outer);
             assert!(!joined_the_multithreaded_apartment(), "the thread was left initialized");
