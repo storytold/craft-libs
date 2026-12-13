@@ -54,7 +54,14 @@ fn the_hold_column_records_a_hold_and_cancel_restores_the_setting() {
     rig.click("Add a hold shortcut to Save");
     rig.press(Modifiers::COMMAND, Key::K);
     assert_eq!(holds_of(&rig, "file.save"), ["Hold K"], "Cmd+K cannot be held, so nothing is written");
-    assert!(says(&rig, "can be held"), "the refusal is said under the table");
+    assert!(says(&rig, "optional Shift and Alt"), "the refusal gives the supported modifiers under the table");
+
+    rig.click("Add a hold shortcut to Save");
+    rig.press(Modifiers::ALT | Modifiers::SHIFT, Key::J);
+    assert!(
+        holds_of(&rig, "file.save").iter().any(|binding| binding == "Hold Alt+Shift+J"),
+        "a hold recorded in the dialog keeps both the Alt and Shift modifiers"
+    );
 
     let field = rig.find("Hold delay (seconds):");
     rig.fixture.click(&field);
