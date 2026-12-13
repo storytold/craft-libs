@@ -21,7 +21,7 @@ pub use findings::{Finding, Findings, FindingsList, FindingsListStyle, FindingsS
 pub use predicate::{DragTest, DropTest, MoveTest, RowTest, RowText};
 pub use row::{
     CellStatus, ChosenOption, CommandHighlight, HoverTint, HueTarget, LabelUnderline, LeadAlign, LeadColumn, ListRow, ListRowStyle, ProgressLayout,
-    RowDragSpot, RowEvent, RowInk, RowLines, RowOutput, RowProgress, RowRun, RowStyleCx, SelectedTint, StripeLook, ThumbAspect, ThumbPaint,
+    RowDragSpot, RowEvent, RowInk, RowLines, RowOutput, RowProgress, RowRules, RowRun, RowStyleCx, SelectedTint, StripeLook, ThumbAspect, ThumbPaint,
     ThumbPoints, ThumbRows, ThumbSize, ThumbTarget, ThumbTargetLook, ThumbTargets, TrailingFace, TrailingPart, TreeIndent, TreeLeaves,
     label_color_label, tree_steps,
 };

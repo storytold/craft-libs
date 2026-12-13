@@ -4193,3 +4193,21 @@ fn flowing_rows_follow_the_row_cap_and_sections_keep_one_column() {
     assert!(sectioned[0].width() > 300.0 && sectioned[1].top() > sectioned[0].top(), "one column across the width: {:?}", sectioned[0]);
     assert!(sectioned.iter().all(|rect| rect.left() == sectioned[0].left()), "no row moves to a second column");
 }
+
+/// An app that rules every row gets a line under each row of a list, so each one reads apart. The layer form alone had
+/// lines before.
+#[trial]
+fn ruled_rows_draw_a_line_under_each_row() {
+    let (mut fixture, _) = rows_rig(Vec2::new(320.0, 200.0), |key| ListRow::new(NAMES[key]));
+    fixture.root_value(craft_ui::list::RowRules::All);
+    fixture.settle();
+    let shapes = fixture.frame_shapes();
+    for name in &NAMES[..2] {
+        let row = fixture.by_label(name).expect("the row is exposed").rect;
+        let ruled = shapes.iter().any(|shape| {
+            let line = shape.visual_bounding_rect();
+            line.height() <= 2.0 && line.width() >= row.width() - 2.0 && (line.center().y - row.bottom()).abs() <= 2.0
+        });
+        assert!(ruled, "no line under {name}");
+    }
+}

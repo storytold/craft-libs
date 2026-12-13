@@ -7,7 +7,7 @@ use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
 use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key};
-use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
+use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk, RowRules};
 use crate::buttons::ControlPlace;
 use crate::contract::{
     Access, Bind, Component, Cx, DragPreview, Focus as _, MAX_EXTENT, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role,
@@ -659,7 +659,8 @@ impl Component for ListRow<'_> {
             if let (Some(slot), Some((color, _))) = (placed.chip, &self.label_chip) {
                 draw.icon(Rect::from_center_size(slot.center(), Vec2::splat(sizes.mark)), &crate::primitives::IconSpec::swatch(*color));
             }
-            if self.layer && self.divider_below {
+            let ruled = self.layer || (!self.option && cx.env.get::<RowRules>() == RowRules::All);
+            if ruled && self.divider_below {
                 draw.edge_rule(RuleKind::Divider, rect, RectSide::Bottom);
             }
             if self.layer {
