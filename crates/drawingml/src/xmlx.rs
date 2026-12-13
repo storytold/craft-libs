@@ -254,10 +254,15 @@ pub fn resolve_mc(el: &mut El) {
 
 /// [`resolve_mc`], leaving in place any `mc:AlternateContent` for which `keep` is true.
 pub fn resolve_mc_keeping(el: &mut El, keep: &dyn Fn(&El) -> bool) {
+    resolve_mc_keeping_with_parent(el, &|_, ac| keep(ac));
+}
+
+/// Like [`resolve_mc_keeping`], passing the wrapper's parent element name to `keep`.
+pub fn resolve_mc_keeping_with_parent(el: &mut El, keep: &dyn Fn(&str, &El) -> bool) {
     rec_mc(el, 0, keep);
 }
 
-fn rec_mc(el: &mut El, depth: usize, keep: &dyn Fn(&El) -> bool) {
+fn rec_mc(el: &mut El, depth: usize, keep: &dyn Fn(&str, &El) -> bool) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -266,7 +271,7 @@ fn rec_mc(el: &mut El, depth: usize, keep: &dyn Fn(&El) -> bool) {
         let mut out = Vec::with_capacity(el.children.len());
         for c in std::mem::take(&mut el.children) {
             match c {
-                Node::El(ac_el) if ac_el.is(ac) => append_mc(ac_el, &mut out, depth, keep),
+                Node::El(ac_el) if ac_el.is(ac) => append_mc(ac_el, &el.name, &mut out, depth, keep),
                 other => out.push(other),
             }
         }
@@ -277,21 +282,20 @@ fn rec_mc(el: &mut El, depth: usize, keep: &dyn Fn(&El) -> bool) {
     }
 }
 
-fn append_mc(mut ac_el: El, out: &mut Vec<Node>, depth: usize, keep: &dyn Fn(&El) -> bool) {
-    if depth > MAX_DEPTH || keep(&ac_el) {
+/// Whether the generic compatibility resolver can read a `Choice` branch.
+pub fn supports_mc_choice(ch: &El) -> bool {
+    let requires = ch.attr_local("Requires").unwrap_or("");
+    requires.split_whitespace().all(|r| SUPPORTED_MC.contains(&r))
+        && !ch.elements().any(|e| e.is(Local("contentPart")))
+        && (!requires.contains("cx1") || chartex_readable(ch))
+}
+
+fn append_mc(mut ac_el: El, parent: &str, out: &mut Vec<Node>, depth: usize, keep: &dyn Fn(&str, &El) -> bool) {
+    if depth > MAX_DEPTH || keep(parent, &ac_el) {
         out.push(Node::El(ac_el));
         return;
     }
-    let choice = ac_el.children.iter().position(|node| {
-        let Node::El(ch) = node else { return false };
-        if !ch.is(Local("Choice")) {
-            return false;
-        }
-        let requires = ch.attr_local("Requires").unwrap_or("");
-        let req_ok = requires.split_whitespace().all(|r| SUPPORTED_MC.contains(&r));
-        let modelled = !ch.elements().any(|e| e.is(Local("contentPart"))) && (!requires.contains("cx1") || chartex_readable(ch));
-        req_ok && modelled
-    });
+    let choice = ac_el.children.iter().position(|node| matches!(node, Node::El(ch) if ch.is(Local("Choice")) && supports_mc_choice(ch)));
     let index = choice.or_else(|| ac_el.children.iter().position(|node| matches!(node, Node::El(e) if e.is(Local("Fallback")))));
     let Some(Node::El(branch)) = index.and_then(|i| ac_el.children.get_mut(i)) else { return };
 
@@ -327,7 +331,7 @@ fn append_mc(mut ac_el: El, out: &mut Vec<Node>, depth: usize, keep: &dyn Fn(&El
 
         if e.is(Local("AlternateContent")) {
             // The final child walk visits contents, so resolve a promoted wrapper here.
-            append_mc(e, out, depth + 1, keep);
+            append_mc(e, parent, out, depth + 1, keep);
         } else {
             out.push(Node::El(e));
         }

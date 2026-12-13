@@ -158,6 +158,58 @@ fn embedded_controls_report_passive_import_loss() {
 }
 
 #[test]
+fn wrapped_controls_keep_the_fallback_preview_and_report_unsupported_choices() {
+    const SLIDE: &str = "ppt/slides/slide1.xml";
+    // Hand-authored passive markup. The only relationship is to the synthetic deck's picture.
+    let control = |id, name| {
+        format!(
+            r#"<p:control><p:pic>
+                <p:nvPicPr><p:cNvPr id="{id}" name="{name}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+                <p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+                <p:spPr>{XFRM}</p:spPr>
+            </p:pic></p:control>"#
+        )
+    };
+    let fallback = control(20, "Fallback preview");
+    let incompatible = control(21, "Incompatible choice");
+    let choice = control(22, "Supported preview");
+    let future = control(23, "Unsupported preview");
+    let controls = format!(
+        r#"<p:controls xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+            xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main"
+            xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" xmlns:future="urn:example:future">
+            <mc:AlternateContent>
+                <mc:Choice Requires="p14"><p:control/></mc:Choice>
+                <mc:Fallback>{fallback}</mc:Fallback>
+            </mc:AlternateContent>
+            <mc:AlternateContent>
+                <mc:Choice Requires="p14 future">{incompatible}</mc:Choice>
+                <mc:Choice Requires="p14 a14">{choice}</mc:Choice>
+            </mc:AlternateContent>
+            <mc:AlternateContent><mc:Choice Requires="future">{future}</mc:Choice></mc:AlternateContent>
+        </p:controls></p:cSld>"#
+    );
+    let bytes = common::rewrite(
+        &deck(),
+        |part, data| {
+            if part == SLIDE { Some(std::str::from_utf8(data).unwrap().replace("</p:cSld>", &controls).into_bytes()) } else { Some(data.to_vec()) }
+        },
+        &[],
+    );
+    let (deck, _, warnings) = craft_pptx::import_report(&bytes, &Plain).unwrap();
+    let names: Vec<_> = deck.slides[0].shapes.iter().map(|shape| shape.name.as_str()).collect();
+    assert!(names.ends_with(&["Fallback preview", "Supported preview"]), "{names:?}");
+    assert!(!names.contains(&"Incompatible choice") && !names.contains(&"Unsupported preview"), "{names:?}");
+    for name in ["Fallback preview", "Supported preview"] {
+        let ShapeKind::Picture { fill } = &shape(&deck, name).kind else { panic!("{name} should be an ordinary picture") };
+        assert_eq!(deck.media(fill.media).unwrap().data.as_slice(), b"png bytes");
+    }
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains(SLIDE) && w.contains("preview images were retained")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains(SLIDE) && w.contains("were omitted")), "{warnings:?}");
+}
+
+#[test]
 fn direct_nested_compatibility_choice_imports_selected_shape() {
     let before = sp(20, "Before choice", "", XFRM, "Before");
     let outer_rejected = sp(21, "Outer rejected", "", XFRM, "Outer");

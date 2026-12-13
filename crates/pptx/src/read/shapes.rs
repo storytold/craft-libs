@@ -131,23 +131,27 @@ pub fn controls(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, controls: &El) -> V
     out
 }
 
-/// The `p:control` elements of `p:controls`, reading an `mc:AlternateContent` child as its
-/// `mc:Fallback` (the control with its preview picture), or its `mc:Choice` when there is none.
-/// Alternate content with no control in it counts as an omitted control.
+pub(super) fn wraps_control(ac: &El) -> bool {
+    ac.elements().any(|branch| matches!(branch.local(), "Choice" | "Fallback") && branch.child(Local("control")).is_some())
+}
+
+/// The `p:control` elements of `p:controls`, preferring fallback controls over a supported
+/// choice so the reader keeps any inert previews. An unreadable wrapper counts as omitted.
 fn control_elements<'a>(controls: &'a El, omitted: &mut bool) -> Vec<&'a El> {
     let mut out = vec![];
     for e in controls.elements() {
         match e.local() {
             "control" => out.push(e),
             "AlternateContent" => {
-                let found = [Local("Fallback"), Local("Choice")].into_iter().find_map(|branch| {
-                    let found: Vec<&El> = e.children(branch).flat_map(|b| b.children(Local("control"))).collect();
-                    (!found.is_empty()).then_some(found)
-                });
-                match found {
-                    Some(found) => out.extend(found),
-                    None => *omitted = true,
+                let branch = e
+                    .children(Local("Fallback"))
+                    .find(|b| b.child(Local("control")).is_some())
+                    .or_else(|| e.children(Local("Choice")).find(|b| xmlx::supports_mc_choice(b)));
+                let count = out.len();
+                if let Some(branch) = branch {
+                    out.extend(branch.children(Local("control")));
                 }
+                *omitted |= out.len() == count;
             }
             _ => {}
         }

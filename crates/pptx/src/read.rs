@@ -13,7 +13,7 @@ use craft_drawingml::part::{self, Source};
 use craft_drawingml::read as dml;
 use craft_drawingml::xmlx::{self, has_rel_refs, keep_with};
 use craft_opc::Rels;
-use craft_xml::{El, Local, value};
+use craft_xml::{El, Local, Pat, value};
 
 use crate::package::{Doc, Package};
 use crate::placeholder::{Owner, parents};
@@ -371,7 +371,11 @@ fn load(pkg: &Package, name: &str) -> Option<Doc> {
     let rels = pkg.rels(name);
     // A 3-D model choice stays (even when its `Requires` prefix is not otherwise understood), so
     // the shape reader can keep the model and its fallback picture.
-    xmlx::resolve_mc_keeping(&mut d.root, &|ac| ac.children(Local("Choice")).any(|ch| choice_has_model3d(ch, &rels)));
+    // A control wrapper stays too, so the control reader can prefer an inert preview and
+    // report any controls it cannot represent.
+    xmlx::resolve_mc_keeping_with_parent(&mut d.root, &|parent, ac| {
+        (Local("controls").matches(parent) && shapes::wraps_control(ac)) || ac.children(Local("Choice")).any(|ch| choice_has_model3d(ch, &rels))
+    });
     Some(d)
 }
 
