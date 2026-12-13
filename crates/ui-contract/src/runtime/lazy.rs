@@ -202,12 +202,6 @@ pub(crate) struct GridWidthTrack {
     pub(crate) style: EnvKey,
 }
 
-impl GridWidthTrack {
-    fn same_cell(self, other: Self) -> bool {
-        (self.grid, self.column, self.columns) == (other.grid, other.column, other.columns)
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum GridRun {
     Width { track: GridWidthTrack, least: bool },
@@ -713,13 +707,10 @@ pub(crate) fn decide(
     })
 }
 
-/// The previous minimum keeps an ordinary sweep short enough to ask for a least probe. Only the probe
-/// can use it as a current constraint, and it measures the cell again when the inputs have changed.
+/// The previous minimum keeps an ordinary sweep short enough to ask for a least probe. Keep it as a
+/// hint if the same keyed child moves within its grid. The probe measures it again in the new track.
 pub(crate) fn grid_width(ctx: &Context, id: Id, key: Key, track: GridWidthTrack, least: bool) -> GridWidth {
-    let cached = with(ctx, |store, _, _| {
-        let minimum = store.entries.get(&id)?.grid_minimum.as_ref()?;
-        minimum.track.same_cell(track).then(|| minimum.clone())
-    });
+    let cached = with(ctx, |store, _, _| store.entries.get(&id)?.grid_minimum.as_ref().filter(|minimum| minimum.track.grid == track.grid).cloned());
     let Some(minimum) = cached else { return GridWidth::Unknown };
     if least
         && (minimum.refresh
