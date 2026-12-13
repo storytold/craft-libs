@@ -250,6 +250,10 @@ pub(super) fn route_hit_test(ctx: &Context, viewport: ViewportId) {
     if hit_sink_installed(ctx, viewport) || PerViewport::<Record>::with(ctx, viewport, |record| record.moved_by_app) {
         return;
     }
+    #[cfg(feature = "testing")]
+    PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.first_route_while_hidden.get_or_insert(record.awaiting_first_paint);
+    });
     let Some(native) = native_of(ctx, viewport) else { return };
     let sink = HitSink::linked(ctx, viewport, PerViewport::<Record>::with(ctx, viewport, |record| record.lifted));
     if native.route_hits(Arc::new(sink.clone())) {

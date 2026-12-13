@@ -83,6 +83,8 @@ pub(super) struct Lifts {
     focus_until: f64,
     /// The events of the lifted windows on their way to the window their layer is in.
     events: Vec<LiftInput>,
+    /// Delivered presses whose lift closed or whose native release was discarded.
+    cancelled: Vec<(ViewportId, PointerButton)>,
     /// For each owner, the window of its own or of a lifted layer of it that the pointer was last reported in. A leave
     /// another of them reports after it is an old one.
     pointer: Vec<(ViewportId, ViewportId)>,
@@ -101,6 +103,19 @@ struct LiftInput {
     event: Event,
 }
 
+impl LiftInput {
+    fn button(&self) -> Option<(ViewportId, PointerButton, bool)> {
+        match self.event {
+            Event::PointerButton { button, pressed, .. } => Some((self.window, button, pressed)),
+            _ => None,
+        }
+    }
+}
+
+/// Button events forwarded to an owner, in the order in which its raw input sees them.
+#[derive(Default)]
+pub(crate) struct LiftedButtons(Vec<(ViewportId, PointerButton, bool)>);
+
 /// A layer whose body ran: its window, and the layers it was opened inside, the outermost first.
 struct Waiting {
     owner: ViewportId,
@@ -110,7 +125,7 @@ struct Waiting {
 
 impl Lifts {
     /// Discards the native input waiting for an owner while the host drives the app with injected input.
-    fn discard_input(&mut self, owner: ViewportId, native: &[Event]) {
+    fn discard_input(&mut self, owner: ViewportId, native: &[Event]) -> bool {
         let released = |event: &Event| match event {
             Event::PointerButton { button, pressed: false, .. } => Some(*button),
             _ => None,
@@ -123,30 +138,43 @@ impl Lifts {
             buttons.extend(released(&queued.event));
             false
         });
-        self.release_buttons(owner, &buttons);
+        let cancelled = self.cancel_buttons(owner, &buttons);
         self.pointer.retain(|(of, _)| *of != owner);
         for lift in self.shown.iter_mut().filter(|lift| lift.owner == owner) {
             lift.hovered_files.clear();
             lift.dropped_files = None;
         }
+        cancelled
     }
 
-    /// Applies the holds of the button events the owner is about to receive, in delivery order.
-    fn take_events(&mut self, owner: ViewportId) -> Vec<Event> {
+    fn take_events(&mut self, owner: ViewportId) -> Vec<LiftInput> {
         let (queued, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.events).into_iter().partition(|input| input.owner == owner);
         self.events = others;
         queued
-            .into_iter()
-            .map(|input| {
-                if let Event::PointerButton { button, pressed, .. } = input.event {
-                    self.release_buttons(owner, &[button]);
-                    if pressed && let Some(lift) = self.shown.iter_mut().find(|lift| lift.window == input.window) {
-                        lift.down.push(button);
-                    }
+    }
+
+    fn cancel_buttons(&mut self, owner: ViewportId, buttons: &[PointerButton]) -> bool {
+        let before = self.cancelled.len();
+        for button in buttons {
+            if self.shown.iter().any(|lift| lift.owner == owner && lift.down.contains(button)) && !self.cancelled.contains(&(owner, *button)) {
+                self.cancelled.push((owner, *button));
+            }
+        }
+        self.release_buttons(owner, buttons);
+        self.cancelled.len() > before
+    }
+
+    fn finish_buttons(&mut self, owner: ViewportId, buttons: LiftedButtons, admitted: bool) {
+        for (window, button, pressed) in buttons.0 {
+            if admitted {
+                self.release_buttons(owner, &[button]);
+                if pressed && let Some(lift) = self.shown.iter_mut().find(|lift| lift.window == window) {
+                    lift.down.push(button);
                 }
-                input.event
-            })
-            .collect()
+            } else if !pressed {
+                self.cancel_buttons(owner, &[button]);
+            }
+        }
     }
 
     fn release_buttons(&mut self, owner: ViewportId, buttons: &[PointerButton]) {
@@ -214,6 +242,7 @@ pub(super) fn drop_closed_owners(ctx: &Context) {
         lifts.shown.retain(|lift| open.contains(&lift.owner));
         lifts.failed.retain(|(owner, _, shown)| open.contains(owner) && *shown + 1 >= frame);
         lifts.events.retain(|input| open.contains(&input.owner));
+        lifts.cancelled.retain(|(owner, _)| open.contains(owner));
         lifts.pointer.retain(|(owner, _)| open.contains(owner));
         lifts.waiting.retain(|waiting| open.contains(&waiting.owner));
         lifts.running.retain(|(owner, _)| open.contains(owner));
@@ -229,6 +258,7 @@ pub(crate) fn has_lift_state(ctx: &Context, owner: ViewportId) -> bool {
         lifts.shown.iter().any(|lift| lift.owner == owner)
             || lifts.failed.iter().chain(&lifts.resting).any(|(of, _, _)| *of == owner)
             || lifts.events.iter().any(|input| input.owner == owner)
+            || lifts.cancelled.iter().any(|(of, _)| *of == owner)
             || lifts.pointer.iter().any(|(of, _)| *of == owner)
             || lifts.waiting.iter().any(|waiting| waiting.owner == owner)
             || lifts.running.iter().any(|(of, _)| *of == owner)
@@ -544,7 +574,7 @@ pub(super) fn focus_on_its_way(ctx: &Context, now: f64) -> Option<f64> {
 /// same place, and so do its keys while it has the focus. They join that window's next input, ahead of its own events,
 /// which came later. While a lifted window has the focus, its owner reads as focused: the two are one window to the
 /// user. Files hovering over a lifted window repeat in the owner's inputs until they leave; drops move once.
-pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
+pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) -> LiftedButtons {
     let viewport = input.viewport_id;
     let frame = pass::root_frame_nr(ctx);
     let dropping = window_input(ctx) == WindowInput::Dropped;
@@ -555,8 +585,10 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
     });
     if let Some(owner) = lifted {
         if dropping {
-            shared(ctx, |shared| shared.lifts.discard_input(owner, &input.events));
-            return;
+            if shared(ctx, |shared| shared.lifts.discard_input(owner, &input.events)) {
+                raw_input::request_repaint_of(ctx, owner);
+            }
+            return LiftedButtons::default();
         }
         let keys = focused(viewport, input);
         let events = std::mem::take(&mut input.events);
@@ -601,36 +633,49 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
         if sent {
             raw_input::request_repaint_of(ctx, owner);
         }
-        return;
+        return LiftedButtons::default();
     }
     if !owns {
-        return;
+        return LiftedButtons::default();
     }
     let palettes = palettes_beside(ctx, viewport);
     let place = PerViewport::<Record>::with(ctx, viewport, |record| record.facts)
         .and_then(|facts| facts.inner.map(|inner| (inner.min.to_vec2(), desktop_scale_of(ctx, &facts))));
     let own_drop = !input.dropped_files.is_empty();
-    let (windows, queued, needs_input, drop_at) = shared(ctx, |shared| {
+    let (windows, queued, buttons, needs_input, drop_at) = shared(ctx, |shared| {
         let lifts = &mut shared.lifts;
         let mut queued = if dropping {
             lifts.discard_input(viewport, &input.events);
             Vec::new()
         } else {
-            let queued = lifts.take_events(viewport);
             input.events.retain(|event| lifts.follow_pointer(viewport, viewport, event));
-            for event in &input.events {
-                if let Event::PointerButton { button, pressed: false, .. } = event {
-                    lifts.release_buttons(viewport, std::slice::from_ref(button));
-                }
-            }
-            queued
+            lifts.take_events(viewport)
         };
+        let mut buttons = Vec::new();
+        queued.retain(|input| {
+            let Some(button) = input.button() else { return true };
+            if button.2 && !lifts.shown.iter().any(|lift| lift.window == input.window && lift.live(frame)) {
+                return false;
+            }
+            buttons.push(button);
+            true
+        });
+        let mut queued: Vec<_> = queued.into_iter().map(|input| input.event).collect();
+        for event in &input.events {
+            if let Event::PointerButton { button, pressed: false, .. } = event {
+                buttons.push((viewport, *button, false));
+            }
+        }
         // A window that closed under a press sent no release.
+        let expired: Vec<_> = lifts
+            .shown
+            .iter()
+            .filter(|lift| lift.owner == viewport && !lift.live(frame))
+            .flat_map(|lift| lift.down.iter().copied())
+            .collect();
+        lifts.cancel_buttons(viewport, &expired);
         let mut pointer_gone = false;
         for lift in lifts.shown.iter().filter(|lift| lift.owner == viewport && !lift.live(frame)) {
-            let up =
-                |button: &PointerButton| Event::PointerButton { pos: lift.at, button: *button, pressed: false, modifiers: egui::Modifiers::NONE };
-            queued.extend(lift.down.iter().map(up));
             if let Some(at) = lifts.pointer.iter().position(|(of, window)| *of == viewport && *window == lift.window) {
                 lifts.pointer.swap_remove(at);
                 pointer_gone = place.is_some_and(|(origin, scale)| {
@@ -661,7 +706,7 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
         if windows.is_empty() {
             lifts.pointer.retain(|(of, _)| *of != viewport);
         }
-        (windows, queued, needs_input, drop_at)
+        (windows, queued, LiftedButtons(buttons), needs_input, drop_at)
     });
     if !own_drop && let Some(at) = drop_at {
         files::note_lifted_drop(ctx, viewport, at);
@@ -686,6 +731,20 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) {
             }
         }
     }
+    buttons
+}
+
+/// Track only the forwarded buttons the owner's window-input filter admitted.
+pub(crate) fn finish_lifted_input(ctx: &Context, owner: ViewportId, buttons: LiftedButtons, admitted: bool) {
+    if !buttons.0.is_empty() {
+        shared(ctx, |shared| shared.lifts.finish_buttons(owner, buttons, admitted));
+    }
+}
+
+pub(super) fn take_cancelled_buttons(ctx: &Context, owner: ViewportId) -> Vec<PointerButton> {
+    shared(ctx, |shared| {
+        shared.lifts.cancelled.extract_if(.., |(window, _)| *window == owner).map(|(_, button)| button).collect()
+    })
 }
 
 /// Refreshes the owner's lifts after cursor arbitration chooses a different system fallback.
@@ -720,7 +779,7 @@ impl Lifts {
 
 #[cfg(feature = "suite")]
 pub(crate) mod trials {
-    use super::{Lift, Lifts};
+    use super::{Lift, LiftInput, LiftedButtons, Lifts};
     use crate::runtime::egui::memory;
     use crate::testing::trial;
     use egui::{Event, PointerButton, Pos2, Rect, ViewportId};
@@ -742,6 +801,13 @@ pub(crate) mod trials {
         }
     }
 
+    fn deliver(lifts: &mut Lifts, owner: ViewportId) -> Vec<Event> {
+        let delivered = lifts.take_events(owner);
+        let buttons = LiftedButtons(delivered.iter().filter_map(LiftInput::button).collect());
+        lifts.finish_buttons(owner, buttons, true);
+        delivered.into_iter().map(|input| input.event).collect()
+    }
+
     /// Only button events delivered to the owner establish a hold that must be balanced.
     #[trial]
     fn dropping_lift_input_preserves_only_holds_the_owner_received() {
@@ -758,12 +824,13 @@ pub(crate) mod trials {
         assert!(lifts.take_events(owner).is_empty());
 
         lifts.send(window, owner, button(primary, true), false);
-        assert_eq!(lifts.take_events(owner).len(), 1);
+        assert_eq!(deliver(&mut lifts, owner).len(), 1);
         lifts.send(window, owner, button(secondary, true), false);
         lifts.discard_input(owner, &[]);
         assert_eq!(lifts.shown[0].down, [primary], "a delivered press stays held until its release");
         lifts.discard_input(owner, &[button(primary, false)]);
         assert!(lifts.shown[0].down.is_empty(), "a release during discarded input clears the native hold");
+        assert_eq!(lifts.cancelled, [(owner, primary)], "only the delivered press needs cancellation");
         assert!(lifts.take_events(owner).is_empty(), "discarded input never replays");
     }
 
@@ -785,15 +852,15 @@ pub(crate) mod trials {
         lifts.send(a, root, button(secondary, true), false);
         lifts.send(c, document, button(primary, true), false);
         lifts.send(b, root, button(primary, false), false);
-        let mut delivered = lifts.take_events(root);
-        lifts.take_events(document);
+        let mut delivered = deliver(&mut lifts, root);
+        deliver(&mut lifts, document);
         assert_eq!(lifts.shown[0].down, [secondary], "the release from the second lift clears only the first lift's primary hold");
         assert!(lifts.shown[1].down.is_empty(), "the lift that reported the release holds nothing");
         assert_eq!(lifts.shown[2].down, [primary], "a different owner still holds its primary button");
 
         lifts.send(a, root, button(primary, true), false);
         lifts.send(b, root, button(primary, true), false);
-        delivered.extend(lifts.take_events(root));
+        delivered.extend(deliver(&mut lifts, root));
         assert_eq!(lifts.shown[0].down, [secondary], "a new primary press in another lift takes over the hold");
         assert_eq!(lifts.shown[1].down, [primary], "the latest press remains held");
         assert_eq!(lifts.shown[2].down, [primary], "another owner's hold is still intact");

@@ -4503,6 +4503,27 @@ fn a_lifted_window_cannot_queue_dropped_input_until_the_owner_is_live() {
     assert!(bed.files.borrow().is_empty(), "the discarded files do not reach the row");
 }
 
+/// A release discarded by the window-input policy still ends a press the owner received earlier.
+#[trial]
+fn dropped_window_input_cancels_an_accepted_lifted_press() {
+    use craft_ui::runtime::frame::WindowInput;
+
+    let bed = MenuUnderPalette::open();
+    let window = bed.window();
+    let at = bed.row_in(window);
+    bed.windows.send(window, vec![moved(at), press(at)]);
+    bed.frame(vec![]);
+    bed.frame(vec![]);
+    assert!(bed.down.get(), "the owner received the original press");
+
+    bed.windows.window_input(WindowInput::Dropped);
+    bed.windows.send(window, vec![release(at)]);
+    bed.frame(vec![]);
+    bed.frame(vec![]);
+    assert!(!bed.down.get(), "the owner's accepted press is cancelled");
+    assert_eq!(bed.row.borrow().activations, 0, "the discarded release does not run the row");
+}
+
 /// A press in a menu's window above a palette closes the platform's menu that is open over the main window, as a press
 /// in the main window does, and goes no further.
 #[trial]
@@ -4522,6 +4543,28 @@ fn a_press_in_a_root_menu_above_a_palette_closes_the_platform_menu() {
         bed.frame(vec![]);
     }
     assert_eq!(bed.row.borrow().activations, 0, "the press belongs to the platform's menu");
+}
+
+/// A press consumed by the platform menu leaves no release for the lifted window to synthesize.
+#[trial]
+fn closing_a_lift_does_not_release_a_press_taken_by_the_platform_menu() {
+    let bed = MenuUnderPalette::open();
+    let window = bed.window();
+    let at = bed.row_in(window);
+    let host = WindowHost::of(&bed.windows.ctx);
+    host.menu_open(ViewportId::ROOT, true);
+    bed.windows.send(window, vec![moved(at), press(at)]);
+    bed.frame(vec![]);
+    bed.frame(vec![]);
+    assert!(host.take_menu_close(ViewportId::ROOT), "the native menu consumed the press");
+    assert!(!bed.down.get(), "the owner never held the consumed press");
+
+    bed.events.borrow_mut().clear();
+    bed.open.set(false);
+    for _ in 0..4 {
+        bed.frame(vec![]);
+    }
+    assert!(!bed.events.borrow().iter().any(|event| matches!(event, Event::PointerButton { .. })), "closing sends no unmatched release");
 }
 
 /// The pointer crossing between the main window and the menu's window above a palette is one pointer to the main
@@ -4952,7 +4995,7 @@ fn a_root_menu_above_a_palette_is_routed_before_it_shows_on_windows() {
     };
     assert_eq!(builder.visible, Some(false), "the window opens hidden");
     assert!(out.commands.contains(&(window, ViewportCommand::Visible(true))), "it shows after its first pass");
-    assert!(craft_ui::testing::windows::sought_native(&windows.ctx, window), "that pass looked for the OS window to route");
+    assert_eq!(craft_ui::testing::windows::first_route_while_hidden(&windows.ctx, window), Some(true), "routing was attempted while the lift was hidden");
 }
 
 /// The menu's window above a palette is not one of the app's windows: the main window is the one under its place, and a
@@ -5185,12 +5228,20 @@ fn a_windows_popup_with_an_open_fade_stays_visible_until_its_lift_opens() {
         let out = frame(true);
         shown = MenuUnderPalette::palette_shown(&out, shown);
         let owner_paints = texts_of(&out, ViewportId::ROOT).iter().any(|(label, _)| label == "Fading row");
-        frames.push((shown, MenuUnderPalette::lifted(&out).is_some(), owner_paints, opacity.get()));
+        let lifted_paints = MenuUnderPalette::lifted(&out).is_some_and(|(window, builder)| {
+            let visible = out.commands.iter().rev().find_map(|(id, command)| match (window == *id, command) {
+                (true, ViewportCommand::Visible(visible)) => Some(*visible),
+                _ => None,
+            });
+            visible.or(builder.visible).unwrap_or(true) && texts_of(&out, window).iter().any(|(label, _)| label == "Fading row")
+        });
+        frames.push((shown, lifted_paints, owner_paints, opacity.get()));
     }
     assert!(
         frames.iter().any(|(shown, lifted, paints, alpha)| !shown && !lifted && *paints && fading(*alpha)),
         "the overlapping palette yields while the reopening popup paints inline: {frames:?}"
     );
+    assert!(frames.iter().all(|(shown, lifted, paints, _)| *lifted || (!shown && *paints)), "the popup is visible in every reopening frame: {frames:?}");
     assert!(matches!(frames.last(), Some((true, true, _, _))), "after the fade the popup lifts and the palette returns: {frames:?}");
 }
 
@@ -5227,6 +5278,38 @@ fn a_lift_updates_pointer_passthrough_when_its_popup_becomes_interactive() {
     assert_eq!(current, id);
     assert_eq!(builder.mouse_passthrough, Some(false));
     assert!(interactive.commands.contains(&(id, ViewportCommand::MousePassthrough(false))));
+}
+
+/// A popup fading out over a palette can still paint while clicks pass through it.
+#[trial]
+fn a_closing_x11_lift_lets_the_pointer_through() {
+    let windows = on_x11();
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    let palette = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+    let closed = RefCell::new(Vec::new());
+    let frame = |mut open| {
+        windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            let overlay = layer_at_the_menu(Overlay::menu().motion(craft_ui::runtime::motion::spec::OPEN_FADE));
+            let props = ContainerProps::new().mount(Mount::Layer(overlay));
+            Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut open)), closed: &closed }.id_salt("closing popup").show(ui, |ui, _| {
+                ui.label("Closing row");
+            });
+        })
+    };
+    let open = (0..20).map(|_| frame(true)).last().unwrap();
+    let (window, builder) = MenuUnderPalette::lifted(&open).expect("the open popup has a lift");
+    assert_eq!(builder.mouse_passthrough, Some(false));
+    let closing = (0..6)
+        .map(|_| frame(false))
+        .find(|out| texts_of(out, window).iter().any(|(label, _)| label == "Closing row"))
+        .expect("the closing row still paints in the lift");
+    let (current, builder) = MenuUnderPalette::lifted(&closing).expect("the closing popup still has a lift");
+    assert_eq!(current, window);
+    assert_eq!(builder.mouse_passthrough, Some(true));
+    assert!(closing.commands.contains(&(window, ViewportCommand::MousePassthrough(true))));
 }
 
 /// A layer opened from a menu that shows above a palette shows above the menu's window where it covers it, and a
@@ -5549,11 +5632,13 @@ fn a_dialog_opening_before_a_palette_in_the_same_frame_waits_for_it_on_windows()
     assert_eq!(builder.visible, Some(false), "the dialog opens hidden even when the tool mounts after it");
     assert!(!opening.commands.contains(&(dialog, ViewportCommand::Visible(true))), "the dialog cannot reveal in that opening frame");
     let frames: Vec<_> = (0..4).map(|_| frame()).collect();
-    let shown = frames.iter().position(|out| out.commands.contains(&(dialog, ViewportCommand::Visible(true))));
-    assert!(shown.is_some(), "the dialog reveals in a later frame after the tool is lowered");
+    let shown = frames.iter().position(|out| out.commands.contains(&(dialog, ViewportCommand::Visible(true))))
+        .expect("the dialog reveals in a later frame after the tool is lowered");
     assert!(
-        frames.iter().take(shown.unwrap_or_default() + 1).any(|out| builder_titled(out, "Tool").1.window_level == Some(egui::WindowLevel::Normal)),
-        "the tool becomes an ordinary window by the time the dialog reveals"
+        std::iter::once(&opening)
+            .chain(frames.iter().take(shown))
+            .any(|out| builder_titled(out, "Tool").1.window_level == Some(egui::WindowLevel::Normal)),
+        "the tool becomes an ordinary window in a completed frame before the dialog reveals"
     );
 }
 

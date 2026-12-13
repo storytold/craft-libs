@@ -42,7 +42,7 @@ pub use host::{KeyEquivalent, WindowFacts, WindowHost};
 pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
 #[cfg(feature = "testing")]
 pub(crate) use lift::has_lift_state;
-pub(crate) use lift::{LiftOpen, begin_liftable, keep_lifted_ghost, lift_layer, lifted_input};
+pub(crate) use lift::{LiftOpen, begin_liftable, finish_lifted_input, keep_lifted_ghost, lift_layer, lifted_input};
 #[cfg(windows)]
 #[doc(hidden)]
 pub use native::route_root;
@@ -224,6 +224,8 @@ pub(crate) struct Record {
     resizable: Option<bool>,
     /// Whether the window was opened hidden and its first pass has not run yet.
     awaiting_first_paint: bool,
+    #[cfg(feature = "testing")]
+    first_route_while_hidden: Option<bool>,
     /// The root frame in which the dialog started waiting for the palettes to lower.
     awaits_palettes_since: Option<u64>,
     /// The last OS move or resize the window was handed.
@@ -333,10 +335,10 @@ pub(crate) fn take_sent(ctx: &Context) -> Vec<(ViewportId, WindowAction)> {
     shared(ctx, |shared| std::mem::take(&mut shared.sent))
 }
 
-/// Whether a pass of `viewport` looked for its OS window ([`native::native_of`]).
+/// Whether the first hit-test routing attempt preceded the viewport's first reveal.
 #[cfg(feature = "testing")]
-pub(crate) fn sought_native(ctx: &Context, viewport: ViewportId) -> bool {
-    PerViewport::<Record>::with_existing(ctx, viewport, |record| record.native.is_some() || record.searched.is_some()).unwrap_or(false)
+pub(crate) fn first_route_while_hidden(ctx: &Context, viewport: ViewportId) -> Option<bool> {
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| record.first_route_while_hidden).flatten()
 }
 
 /// Whether the viewport shows a lifted layer of its opener.
@@ -556,13 +558,17 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
     let touching = PerViewport::<Record>::with(ctx, viewport, |record| {
         if modal_elsewhere { record.touch.is_some() } else { follow_touch(&input.events, &mut record.touch) }
     });
-    let mut lost: Vec<egui::PointerButton> = match buttons {
-        Some(held) if no_button_event => {
-            let down = PerViewport::<Record>::with(ctx, viewport, |record| record.buttons_down.clone());
-            down.into_iter().filter(|button| let_go_by_system(ctx, viewport, Some(held), *button, touching)).collect()
-        }
-        _ => Vec::new(),
-    };
+    let cancelled = lift::take_cancelled_buttons(ctx, viewport);
+    let mut lost = Vec::new();
+    if !cancelled.is_empty() || (buttons.is_some() && no_button_event) {
+        let down = PerViewport::<Record>::with(ctx, viewport, |record| record.buttons_down.clone());
+        lost.extend(down.into_iter().filter(|button| {
+            if cancelled.contains(button) {
+                return !input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { button: reported, .. } if reported == button));
+            }
+            no_button_event && let_go_by_system(ctx, viewport, buttons, *button, touching)
+        }));
+    }
     let (released_primary, handed_off) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let resized =
             record.resizable != Some(false) && matches!((record.last_inner_size, size), (Some(before), Some(now)) if size_changed(before, now));

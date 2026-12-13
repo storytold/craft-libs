@@ -37,9 +37,9 @@ pub fn is_lifted(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
     crate::runtime::windows::is_lifted(ctx, viewport)
 }
 
-/// Whether a pass of `viewport` looked for its OS window, which the routing of the window's messages on Windows needs.
-pub fn sought_native(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
-    crate::runtime::windows::sought_native(ctx, viewport)
+/// Whether the first hit-test routing attempt happened before the viewport revealed, if routing was attempted.
+pub fn first_route_while_hidden(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<bool> {
+    crate::runtime::windows::first_route_while_hidden(ctx, viewport)
 }
 
 /// Whether the app runs the move of `viewport`'s window from its move band (`Overlay::moved_by_app`), as the window
