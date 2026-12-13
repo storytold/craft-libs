@@ -1339,6 +1339,60 @@ fn audio_turnover_with(items: impl Fn(usize, &str) -> Vec<CItem>, file_samples: 
 }
 
 #[test]
+fn legacy_aaf_matches_op_atom_in_either_order_without_changing_the_file_id() {
+    use craft_media::mxf::{self, OpAtomPcm, PackageIds, TrackKind, Umid};
+    let mut root = turnover_root();
+    let (original, mut disk) = turnover_audio_id(1);
+    let mut mob = original;
+    for id in [&mut mob, &mut disk] {
+        id[..13].copy_from_slice(&[6, 10, 43, 52, 1, 1, 1, 1, 1, 1, 15, 0, 19]);
+        id[24..].copy_from_slice(&[6, 14, 43, 52, 127, 127, 1, 2]);
+    }
+    for m in turnover_mobs(&mut root) {
+        if m.mob_id(pid::MOB_ID) == Some(original) {
+            m.set(pid::MOB_ID, Value::Data(mob.to_vec()));
+        }
+        if m.class == cls::MASTER_MOB {
+            for slot in objs_mut(m, pid::SLOTS) {
+                let clip = strong_mut(slot, pid::SEGMENT);
+                if clip.mob_id(pid::SOURCE_ID) == Some(original) {
+                    clip.set(pid::SOURCE_ID, Value::Data(mob.to_vec()));
+                }
+            }
+        }
+    }
+    let plan = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    let saved = plan.sources[0].reference.file_package_umid;
+    let mut canonical = disk;
+    canonical[16..].rotate_left(8);
+    assert_eq!(saved, canonical);
+    let matches = |uid, query| {
+        let ids = PackageIds { file: Umid(uid), ..PackageIds::from_seed("legacy", "audio") };
+        let options = OpAtomPcm { sample_rate: 48000, bits: 24, channels: 1, edit_rate: None, ids, timecode: None };
+        let bytes = mxf::write_opatom_pcm(&options, &[7; 2000]).unwrap();
+        let file = mxf::open(&bytes[..]).unwrap();
+        assert_eq!(file.tracks[0].file_package_uid, Some(uid));
+        file.op_atom_track_by_package(&query, TrackKind::Sound).is_some()
+    };
+    assert!(matches(disk, saved));
+    assert!(matches(saved, disk));
+    assert!(matches(saved, saved));
+    let mut ambiguous = disk;
+    ambiguous[16..22].copy_from_slice(&disk[24..30]);
+    let mut swapped = ambiguous;
+    swapped[16..].rotate_left(8);
+    assert!(!matches(ambiguous, swapped));
+    for index in [11, 24] {
+        let mut different = disk;
+        different[index] ^= 1;
+        let mut rotated = different;
+        rotated[16..].rotate_left(8);
+        assert!(!matches(different, rotated));
+        assert!(matches(different, different));
+    }
+}
+
+#[test]
 fn renamed_opatom_audio_matches_by_file_package_and_preserves_the_aaf_slot() {
     use craft_media::mxf::{self, OpAtomPcm, OperationalPattern, PackageIds, TrackKind, Umid};
 

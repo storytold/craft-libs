@@ -5,6 +5,8 @@ use craft_keymap::Mods;
 use craft_ui::contract::{BodyCx, MemoKey, MemoProps, OpenChange, Revision, SweepApply, Tracked};
 use craft_ui::list::{ThumbTarget, tree_steps};
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::Arc;
 
 use super::super::context::PanelContext;
@@ -46,6 +48,8 @@ pub(in crate::ui::panel) struct RowsModel<Id> {
     pub(in crate::ui::panel) rows: Vec<DisplayRow<Id>>,
     /// The row keys in display order.
     keys: Vec<LayerRowKey<Id>>,
+    /// The first displayed position of a row key, for selection and keyboard lead lookups.
+    positions: HashMap<LayerRowKey<Id>, usize>,
     /// The filter left a layer out.
     pub(in crate::ui::panel) filtered: bool,
     /// The filter left a layer out and lists a layer it held at a shallower depth: the depths no longer tell which
@@ -55,7 +59,7 @@ pub(in crate::ui::panel) struct RowsModel<Id> {
     revision: u64,
 }
 
-impl<Id: Clone + PartialEq> RowsModel<Id> {
+impl<Id: Clone + Eq + Hash> RowsModel<Id> {
     /// The rows of `tree` for `filter`, with the groups in `opened` shown open besides the tree's own.
     fn walk<T: LayerTree<Id = Id>>(tree: &T, filter: &LayerFilter, opened: &[Id], revision: u64) -> Self {
         let active = filter.active();
@@ -71,8 +75,13 @@ impl<Id: Clone + PartialEq> RowsModel<Id> {
         };
         let mut rows = Vec::new();
         push_level(&mut walk, tree.children(None), Level { shown: 0, true_depth: 0 }, &mut rows);
-        let keys = rows.iter().map(|row| row.key.clone()).collect();
-        RowsModel { rows, keys, filtered: walk.left_out, flattened: walk.promoted, revision }
+        let mut keys = Vec::with_capacity(rows.len());
+        let mut positions = HashMap::with_capacity(rows.len());
+        for (at, row) in rows.iter().enumerate() {
+            keys.push(row.key.clone());
+            positions.entry(row.key.clone()).or_insert(at);
+        }
+        RowsModel { rows, keys, positions, filtered: walk.left_out, flattened: walk.promoted, revision }
     }
 }
 
@@ -122,6 +131,10 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
         self.model.rows[at].key.clone()
     }
 
+    fn index_of(&self, key: &LayerRowKey<T::Id>) -> Option<usize> {
+        self.model.positions.get(key).copied()
+    }
+
     fn depth(&self, at: usize) -> usize {
         self.model.rows[at].depth
     }
@@ -154,6 +167,10 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
 }
 
 impl<T: LayerTree> ItemSource<LayerRowKey<T::Id>> for LayerRows<'_, T> {
+    fn indexed_auto_rows(&self) -> bool {
+        self.model.positions.len() == self.model.rows.len()
+    }
+
     fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
         match &self.model.rows[at].key {
             LayerRowKey::Layer(id) if *column == EYE => self.tree.info(id).visible,
