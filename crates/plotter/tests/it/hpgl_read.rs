@@ -288,6 +288,20 @@ fn printer_escapes_job_lines_and_labels_are_skipped_with_warnings() {
 }
 
 #[test]
+fn plot_dimensions_warn_once_without_changing_paths() {
+    let art = "SC0,100,0,100;SP1;PU0,0;PD100,100;PU;";
+    let with_size = plot(&format!("IN;PS20320,10160;PS20320;{art}"));
+    // Place the malformed instruction after format detection to test playback.
+    let start = "IN;PU;PU;PU;PU;PU;PU;PU;SP1;";
+    let default_size = plot(&format!("{start}PS;PS\"PD9999,9999\";{art}"));
+    assert_eq!(with_size.warnings, ["declared plot dimensions (PS) were ignored"]);
+    assert!(default_size.warnings.is_empty(), "{:?}", default_size.warnings);
+    assert_eq!(with_size.shapes.len(), 1);
+    assert_eq!(default_size.shapes.len(), 1);
+    assert_eq!(with_size.shapes[0].path, default_size.shapes[0].path);
+}
+
+#[test]
 fn only_plot_files_are_taken_for_hpgl() {
     let metadata = br#"BP1,"Example artwork";MG"Preview";IN;"#;
     assert!(is_hpgl(metadata));
