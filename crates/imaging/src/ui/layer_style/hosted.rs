@@ -6,7 +6,6 @@ use std::sync::{Arc, LazyLock};
 use craft_behavior::{Metrics, Sense};
 use craft_color_ui::gradient::GradientStops;
 use craft_theme::Srgba;
-use craft_ui::choice::SwatchMetrics;
 use craft_ui::contract::{
     Bind, CanvasGesture, Common, Component, Cx, DisabledLook, Entry, MeasureCx, PaintUi, Props as _, Role, Sampler as _, Show as _,
 };
@@ -70,8 +69,7 @@ impl LayerStyleOutput {
 /// Paints the preview swatch beside the footer buttons from the draft.
 type PreviewPaint = dyn Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + Sync;
 
-/// The style of the preview swatch: a square across the width of the button column, at least as tall as a colour
-/// swatch.
+/// The style of the preview swatch: a square across the width of the button column.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PreviewSwatchStyle {
@@ -117,7 +115,10 @@ impl Component for PreviewSwatch<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: PreviewSwatchStyleKey) -> PreviewSwatchStyle {
-        PreviewSwatchStyle { metrics: Metrics::new(), side: SwatchMetrics::of(cx).side }
+        // The footer measures its height before it knows the column width. Reserve a button-wide image
+        // and both edges of the frame so the footer does not clip the bottom of the preview.
+        let side = cx.tokens.size.dialog.side_button + 2.0 * cx.tokens.stroke.thin;
+        PreviewSwatchStyle { metrics: Metrics::new(), side }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {

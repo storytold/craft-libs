@@ -344,7 +344,7 @@ fn the_layer_style_preview_spans_the_button_column() {
 
         let (image, clip) = painted.lock().unwrap().expect("the dialog paints the preview");
         assert!(image.width() >= 48.0, "the preview is only {:.1} points wide at {scale}x", image.width());
-        assert!(clip.contains_rect(image), "the whole thumbnail is visible at {scale}x");
+        assert!(clip.contains_rect(image), "the whole thumbnail is visible at {scale}x: image {image:?}, clip {clip:?}");
         assert!(swatch.rect.contains_rect(image), "the accessible image covers the thumbnail");
         assert!(image.width() < swatch.rect.width() && image.height() < swatch.rect.height(), "the thumbnail leaves room for its frame");
     }
