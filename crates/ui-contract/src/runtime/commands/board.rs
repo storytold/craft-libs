@@ -2097,9 +2097,9 @@ pub(crate) fn has_pending_paste(ctx: &Context, viewport: ViewportId) -> bool {
 pub(crate) fn deliver_requested_paste(ctx: &Context, viewport: ViewportId, content: super::ClipContent) {
     let pass_nr = pass::pass_nr(ctx, viewport);
     let now = pass::now(ctx);
-    let (delivered, send_next) = with(ctx, |board| {
+    let (routed, send_next) = with(ctx, |board| {
         let Some(pending) = board.pending_pastes.get_mut(&viewport) else {
-            return (false, false);
+            return (None, false);
         };
         pending.acquisition = None;
         let next = pending.commands.pop_front().or_else(|| pending.point.take());
@@ -2109,14 +2109,24 @@ pub(crate) fn deliver_requested_paste(ctx: &Context, viewport: ViewportId, conte
         } else if pending.is_empty() {
             board.pending_pastes.remove(&viewport);
         }
-        if let Some(mut fired) = next {
-            fired.pasted = Some(content);
-            push_routed(board, viewport, pass_nr, fired);
-            (true, send_next)
-        } else {
-            (false, false)
+        match next {
+            Some(mut fired) => {
+                fired.pasted = Some(content);
+                let to_app = fired.target.is_none() || board.in_app_catalog(&fired.command);
+                (Some((fired, to_app)), send_next)
+            }
+            None => (None, false),
         }
     });
+    let delivered = routed.is_some();
+    if let Some((fired, to_app)) = routed {
+        // As a chord's command reaches the app in `queue`, it sees the focused field's typed text: the draft commits
+        // before the app reads it. A command an instance takes itself keeps the draft; a release runs none.
+        if to_app && fired.source == FireSource::Key && fired.phase != FirePhase::Release {
+            focus::commit_focused_in(ctx, viewport);
+        }
+        with(ctx, |board| push_routed(board, viewport, pass_nr, fired));
+    }
     if send_next {
         crate::runtime::egui::clipboard::request_paste_in(ctx, viewport);
     }

@@ -670,7 +670,9 @@ impl CommandInput {
     /// Whether [`EditCommands::Paste`] (and any app command marked with [`AppCatalog::paste_reads_clipboard`]), fired
     /// at the app by a menu row, a toolbar button or the palette, first asks the platform for the clipboard in the
     /// pass that fires it and reaches the app with the clipboard's content, as ⌘V does. Off (the default), it reaches
-    /// the app at once with no content and the app reads its clipboard itself.
+    /// the app at once with no content and the app reads its clipboard itself. When another clipboard acquisition is
+    /// already pending in the same viewport, the command is queued without sending `RequestPaste` in its firing pass:
+    /// it is delivered, in queue order, by a later clipboard delivery.
     #[must_use]
     pub fn paste_reads_clipboard(mut self, on: bool) -> Self {
         self.paste_reads_clipboard = on;
@@ -796,8 +798,10 @@ pub fn fire(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -
 
 /// Requests the platform clipboard for `command` (for example an app paste variant such as keep-text-only or
 /// merge-formatting, or a fallback when the system clipboard cannot be opened); the next clipboard delivery in this
-/// viewport fires `command` with its [`Fired::pasted`] content and `source`. Returns `false` when the command cannot
-/// run in the current scope or is disabled.
+/// viewport fires `command` with its [`Fired::pasted`] content and `source`. Accepted requests are delivered in queue
+/// order: each clipboard delivery fires only the first queued command and asks the platform again for the next, so a
+/// later request waits for a subsequent delivery. Returns `false` when the command cannot run in the current scope or
+/// is disabled.
 pub fn request_paste(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -> bool {
     if !crate::runtime::measure::effect(ctx, "commands::request_paste") {
         return false;
