@@ -10,7 +10,7 @@ use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Numeric, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role,
     Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{ContentPainterCx, FocusKind, FocusRing, PaintShape};
+use craft_ui::primitives::{FocusKind, FocusRing, PaintShape};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
@@ -66,7 +66,7 @@ impl Outcome for VanishingPlanesOutput {
 ///   nodes.
 /// - The planes never mirror in a right-to-left interface: they are the document's.
 #[derive(craft_ui::contract::Component)]
-#[component(canvas_control)]
+#[component(canvas_control, content_painter)]
 pub struct VanishingPlanes<'a> {
     #[common]
     common: Common,
