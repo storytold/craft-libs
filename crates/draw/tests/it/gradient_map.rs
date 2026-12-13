@@ -122,7 +122,7 @@ fn dialog_arrow_picks_live_stays_open_and_enter_or_escape_only_closes_the_picker
     assert_eq!(host.borrow().edit_requests, 0, "the arrow never opens the editor");
 }
 
-fn strip_end_inks(fixture: &Fixture) -> (egui::Color32, egui::Color32) {
+fn strip_end_inks(fixture: &mut Fixture) -> (egui::Color32, egui::Color32) {
     let strip = fixture.by_label("Gradient stops").unwrap();
     fixture
         .frame_shapes()
@@ -147,10 +147,10 @@ fn strip_end_inks(fixture: &Fixture) -> (egui::Color32, egui::Color32) {
 fn dialog_reverse_changes_only_strip_direction_and_keeps_original_stop_order() {
     let (mut fixture, host) = dialog_editor();
     let stops = host.borrow().value.stops.clone();
-    let before = strip_end_inks(&fixture);
+    let before = strip_end_inks(&mut fixture);
     let reverse = fixture.by_label("Reverse").unwrap();
     fixture.click(&reverse).settle();
-    let after = strip_end_inks(&fixture);
+    let after = strip_end_inks(&mut fixture);
     assert_ne!(before, after);
     assert_eq!(before, (after.1, after.0));
     assert_eq!(host.borrow().value.stops, stops);
