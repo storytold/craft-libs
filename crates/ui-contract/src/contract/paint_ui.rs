@@ -198,17 +198,25 @@ impl PaintUi<'_> {
     /// draws there (a link beside a pair of fields): the label sits against the child, and the column the group shares
     /// is at least `lead` and the label wide, so the child still starts at the group's control edge. Where `rect` is too
     /// narrow for that, the label takes `lead` and its own width. The composite measures the room with
-    /// [`MeasureCx::label_column`](super::MeasureCx::label_column) at the same `lead`.
+    /// [`MeasureCx::label_column`](super::MeasureCx::label_column) at the same `lead`. A [`ColumnLead::column`] gives
+    /// the labels a composite stacks one width where no group around shares one.
     pub fn labelled_in_column_after<C: Show>(
         &mut self,
         key: impl Hash + Debug,
         rect: Rect,
-        lead: f32,
+        lead: impl Into<ColumnLead>,
         label: Label,
         side: SideLabel,
         child: C,
     ) -> C::Output {
-        self.label_step(key, rect, label, side, child, Column::After(lead))
+        self.label_step(key, rect, label, side, child, Column::After(lead.into()))
+    }
+
+    /// The natural width of the label `label` with `side`, as `labelled_in_column_after` shows it under `key`: the
+    /// width a [`ColumnLead::column`] over several labels holds. A hidden label and one not beside its child take none.
+    pub fn label_width(&self, key: impl Hash + Debug, label: &Label, side: &SideLabel) -> f32 {
+        let under = crate::contract::cx::Under::new(self.enabled, self.size);
+        label::caption_width(&*self.ui, &Env::of(self.ui), self.id.with(key).with("label"), label, side, &under)
     }
 
     /// The label step of `labelled`, with the label column `column` says.
@@ -222,11 +230,13 @@ impl PaintUi<'_> {
         // narrower cell it keeps its own width, so it is never pushed above a child that fits beside it.
         let (shared, row) = match column {
             Column::Shared | Column::After(_) if beside => {
-                let lead = if let Column::After(lead) = column { lead } else { 0.0 };
+                let ColumnLead { lead, column: own_column } = if let Column::After(lead) = column { lead } else { ColumnLead::new(0.0) };
                 let plain = crate::contract::cx::Under::new(under.enabled, under.size);
                 let least = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Min, Some(&under)).x;
                 let caption = label::caption_column(&*self.ui, &env, id.with("label"), &label, &side, &plain, (lead, least));
                 let label::CaptionWidth { width, own, .. } = caption;
+                // Where no group shares a column, the composite's own column over its stacked labels holds.
+                let width = if caption.shared { width } else { width.max(own_column) };
                 let gap = label::label_gap(&env);
                 // After a lead, a caption takes the column only where the column holds the lead and the caption: a column
                 // the group caps narrower would put the caption over the lead.
@@ -421,6 +431,36 @@ impl PaintUi<'_> {
     }
 }
 
+/// What [`PaintUi::labelled_in_column_after`] keeps before a label: the points free for a control the composite draws
+/// there, and the width of the column the composite's own labels share.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ColumnLead {
+    lead: f32,
+    column: f32,
+}
+
+impl ColumnLead {
+    /// The first `lead` points of the label column kept free, and no column of the composite's own.
+    pub const fn new(lead: f32) -> Self {
+        ColumnLead { lead, column: 0.0 }
+    }
+
+    /// The label column is at least `width` wide, its lead included, where no group around shares one: the widest of
+    /// the labels a composite stacks, so their children start at one edge. A rect too narrow for it keeps each label's
+    /// own width.
+    #[must_use]
+    pub const fn column(mut self, width: f32) -> Self {
+        self.column = width;
+        self
+    }
+}
+
+impl From<f32> for ColumnLead {
+    fn from(lead: f32) -> Self {
+        ColumnLead::new(lead)
+    }
+}
+
 /// The label column `PaintUi::label_step` gives a label.
 #[derive(Clone, Copy)]
 enum Column {
@@ -429,5 +469,5 @@ enum Column {
     /// The group's shared column (`labelled_in_column`).
     Shared,
     /// The group's shared column with its first points kept free (`labelled_in_column_after`).
-    After(f32),
+    After(ColumnLead),
 }

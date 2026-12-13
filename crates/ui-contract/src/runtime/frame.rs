@@ -892,6 +892,8 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     if overlay::modal_elsewhere(ctx, viewport) {
         windows::follow_contact_under_modal(ctx, viewport, &events);
     }
+    let waiting = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.holds());
+    let quiet = !waiting && !events.iter().any(|arrived| raw_input::moves_keys(&arrived.event));
     // H3: the key stage strips what the runtime owns; egui decides on a repaint from the events left. The events sent
     // to the focus are counted first, before the IME and key stages take theirs.
     keys::count_sent(ctx, viewport, &events);
@@ -901,6 +903,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     if let Some(split) = split {
         ime::defer_after(ctx, viewport, split, taken, &mut later);
     }
+    // H3a: a held key whose release the window never received is released at the start of the next frame's events.
+    let lost = windows::lost_key_releases(ctx, viewport, quiet && later.is_empty());
+    let let_go = !lost.is_empty();
+    later.extend(lost);
     if !later.is_empty() {
         PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_ahead(later));
     }
@@ -909,7 +915,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     let absorbed = overlay::absorb_presses(ctx, input);
     // H4: release after an OS resize.
     let released = windows::input_hook(ctx, input);
-    if injected || held_back || stripped || absorbed || released {
+    if injected || held_back || stripped || let_go || absorbed || released {
         raw_input::request_repaint_of(ctx, viewport);
     }
 }

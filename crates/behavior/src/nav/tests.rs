@@ -120,6 +120,61 @@ fn notched(notches: f32, mods: craft_keymap::Mods) -> crate::wheel::Wheel {
     wheel
 }
 
+/// `wheel_notches` reads a share as its direction, its whole notches and the modifiers' scale, and a scroll that is not
+/// a number as no notches; `wheel_step_by` steps by their product.
+#[test]
+fn wheel_notches_count_whole_lines_in_the_scroll_s_direction() {
+    use craft_keymap::Mods;
+    let steps = ValueSteps::new(50.0, 0.0, 100.0, 1.0, 10.0);
+    let notches = |lines: f32, mods: Mods| wheel_notches(&steps, ValueAxes::Both, &notched(lines, mods), false, WheelRule::Scaled);
+    let two_down = notches(-2.0, Mods::NONE).expect("two lines down are notches");
+    assert_eq!((two_down.direction, two_down.count, two_down.scale), (-1, 2.0, 1.0));
+    let shift = notches(1.0, Mods { shift: true, ..Mods::NONE }).expect("a Shift line is a notch");
+    assert_eq!((shift.direction, shift.count, shift.scale), (1, 1.0, 10.0));
+    assert_eq!(wheel_step_by(&steps, ValueAxes::Both, &notched(-2.0, Mods::NONE), false, WheelRule::Scaled), StepResult::Set(48.0));
+    let mut nan = notched(1.0, Mods::NONE);
+    nan.scroll = emath::Vec2::new(0.0, f32::NAN);
+    assert_eq!(wheel_notches(&steps, ValueAxes::Both, &nan, false, WheelRule::Scaled), None, "a scroll that is not a number steps nothing");
+    assert_eq!(wheel_step_by(&steps, ValueAxes::Both, &nan, false, WheelRule::Scaled), StepResult::Ignored);
+    let mut nan_lines = notched(1.0, Mods::NONE);
+    nan_lines.lines = emath::Vec2::new(0.0, f32::NAN);
+    for rule in [WheelRule::Bar, WheelRule::Scaled] {
+        assert_eq!(
+            wheel_notches(&steps, ValueAxes::Both, &nan_lines, false, rule),
+            None,
+            "{rule:?}: a line count that is not a number steps nothing"
+        );
+    }
+}
+
+/// Invalid line counts are ignored on either axis; finite point and line shares keep their rule.
+#[test]
+fn wheel_notches_reject_nonfinite_line_counts() {
+    use craft_keymap::Mods;
+    let steps = ValueSteps::new(50.0, 0.0, 100.0, 1.0, 10.0);
+    for horizontal in [false, true] {
+        for rule in [WheelRule::Bar, WheelRule::Scaled] {
+            for lines in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, 0.5, 2.0] {
+                let mut wheel = notched(1.0, Mods::NONE);
+                wheel.lines.y = lines;
+                if horizontal {
+                    wheel.scroll = emath::Vec2::new(wheel.scroll.y, 0.0);
+                    wheel.lines = emath::Vec2::new(lines, 0.0);
+                }
+                let ignored = !lines.is_finite() || (rule == WheelRule::Bar && lines > 0.0 && lines < 1.0);
+                let turn = wheel_notches(&steps, ValueAxes::Both, &wheel, false, rule);
+                assert_eq!(turn.is_none(), ignored, "horizontal {horizontal}, {rule:?}, lines {lines}");
+                let stepped = wheel_step_by(&steps, ValueAxes::Both, &wheel, false, rule);
+                if ignored {
+                    assert_eq!(stepped, StepResult::Ignored);
+                } else {
+                    assert!(matches!(stepped, StepResult::Set(value) if value > steps.value && value < steps.max));
+                }
+            }
+        }
+    }
+}
+
 /// photocraft#19749: in an options bar only whole notches step, Alt and Ctrl/Cmd step like a plain notch on a whole-step
 /// field (Opacity) and not at all on a fractional one (Feather), and Shift, with Ctrl/Cmd too, steps ten; elsewhere
 /// the wheel keeps its rule.

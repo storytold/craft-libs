@@ -2,6 +2,7 @@
 //! value differs, and the dot's tooltip names the default as the field words it.
 
 use craft_behavior::PartKey;
+use craft_i18n::Direction;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::Field;
@@ -52,4 +53,34 @@ fn a_text_field_with_a_reset_value_shows_the_dot_and_its_tooltip_names_the_defau
         tips.iter().any(|tip| tip != default && tip.contains(default.as_str())),
         "the dot's tooltip names the default as the field shows it ({default:?}): {tips:?}"
     );
+}
+
+/// The mark, a ring at the reset value and a dot away from it, stands at least `space.gap.inline` past the colon.
+#[trial]
+fn the_mark_stands_off_the_colon_in_both_directions() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for value in [25.0, 40.0] {
+            let field = Rc::new(Cell::new(Id::NULL));
+            let seen = Rc::clone(&field);
+            let mut fixture = Fixture::new(move |ui| {
+                let shown = Field::new("Opacity").side(SideLabel::new().reset_dot(true)).id_salt("reset").show(ui, |ui, _| {
+                    NumberField::new("Opacity", Bind::given(Some(value)).reset(Some(25.0))).show(ui);
+                });
+                seen.set(shown.id);
+            });
+            fixture.direction(direction).settle();
+            let case = format!("{direction:?} at {value}");
+            let label = fixture.node_of(sub(field.get(), "label")).unwrap_or_else(|| panic!("{case}: the label's node")).rect;
+            let gap = craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| cx.tokens.space.gap.inline);
+            let mark = fixture.frame_shapes().into_iter().find_map(|shape| match shape {
+                egui::Shape::Circle(circle) if label.contains(circle.center) => Some(circle),
+                _ => None,
+            });
+            let mark = mark.unwrap_or_else(|| panic!("{case}: the label paints its mark"));
+            let colon = fixture.texts().iter().find(|run| run.text.trim() == ":").unwrap_or_else(|| panic!("{case}: the label ends in a colon"));
+            let apart =
+                if direction.is_rtl() { colon.rect.left() - (mark.center.x + mark.radius) } else { mark.center.x - mark.radius - colon.rect.right() };
+            assert!(apart >= gap, "{case}: the mark is {apart} past the colon, less than {gap}");
+        }
+    }
 }

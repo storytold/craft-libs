@@ -538,70 +538,71 @@ impl<'a> PdfExportDialog<'a> {
             let base = reference.map(|preset| preset.settings.clone()).unwrap_or_default();
             let preset_name = reference.map_or_else(Label::default, |preset| words.preset_name(&preset.name, &app));
             let mut name_refused = false;
-            let named_events = if editor {
-                let check = check_name.as_deref().map(NameCheck::of_host);
-                let naming = Naming::new(check.as_ref(), &preset_words.name_taken, &preset_words.name_invalid);
-                Field::new(words.preset_name.clone()).id_salt("preset-name").show(ui, |ui, _| {
-                    let name = Bind::given(draft.name.clone()).check_with(&naming, |naming, text| match naming.problem(text.trim()) {
-                        Some(message) => Validity::Refuse(Message::new(message)),
-                        None => Validity::Ok,
-                    });
-                    let typed = TextField::new(words.preset_name.clone(), name).id_salt("name").show(ui);
-                    if let Some(text) = typed.value().cloned() {
-                        draft.name = text;
-                    }
-                });
-                name_refused = draft.name.trim().is_empty() || naming.problem(draft.name.trim()).is_some();
-                Vec::new()
-            } else {
-                let mut picker =
-                    PresetPicker::new(words.preset.clone(), Bind::given(held), &rows, Bind::bound(&mut live.picker)).field(PickerField::Name);
-                if modified {
-                    picker = picker.placeholder(Label::from(words.preset_modified.fill(&[("name", preset_name.as_str())])));
-                }
-                NamedPresetRow::new(words.preset.clone(), picker)
-                    .suggest_name(words.new_preset_name.as_str().to_owned())
-                    .check_name(NameCheck::new(presets.iter().map(|preset| preset.name.as_str()).collect::<Vec<_>>(), |names, typed| {
-                        names.iter().any(|name| name.eq_ignore_ascii_case(typed)).then_some(PresetError::NameTaken)
-                    }))
-                    .built_in(|key| built_in.contains(key))
-                    .show(ui)
-                    .events
-            };
-            for event in named_events {
-                match event {
-                    NamedPresetEvent::Apply(key) => {
-                        if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
-                            *work = preset.settings.clone();
-                            live.reset();
-                            live.preset = Some(key);
-                        }
-                    }
-                    NamedPresetEvent::Create { name: created, .. } => {
-                        let mut settings = work.clone();
-                        settings.clear_passwords();
-                        events.push(PdfPresetEvent::Saved(Box::new(PdfPreset { name: created.clone(), description: String::new(), settings })));
-                        live.preset = Some(created);
-                    }
-                    NamedPresetEvent::Rename { key, text, .. } => {
-                        if live.preset.as_ref() == Some(&key) {
-                            live.preset = Some(text.clone());
-                        }
-                        events.push(PdfPresetEvent::Renamed { from: key, to: text });
-                    }
-                    NamedPresetEvent::Delete(key) => {
-                        if live.preset.as_ref() == Some(&key) {
-                            live.preset = None;
-                        }
-                        events.push(PdfPresetEvent::Deleted(key));
-                    }
-                    _ => {}
-                }
-            }
-
-            // Standard and Compatibility.
+            // Preset, Standard and Compatibility line up.
             let mut standard_picked = false;
             FieldGroup::new(words.standard.clone()).show(ui, |ui, _| {
+                let named_events = if editor {
+                    let check = check_name.as_deref().map(NameCheck::of_host);
+                    let naming = Naming::new(check.as_ref(), &preset_words.name_taken, &preset_words.name_invalid);
+                    Field::new(words.preset_name.clone()).id_salt("preset-name").show(ui, |ui, _| {
+                        let name = Bind::given(draft.name.clone()).check_with(&naming, |naming, text| match naming.problem(text.trim()) {
+                            Some(message) => Validity::Refuse(Message::new(message)),
+                            None => Validity::Ok,
+                        });
+                        let typed = TextField::new(words.preset_name.clone(), name).id_salt("name").show(ui);
+                        if let Some(text) = typed.value().cloned() {
+                            draft.name = text;
+                        }
+                    });
+                    name_refused = draft.name.trim().is_empty() || naming.problem(draft.name.trim()).is_some();
+                    Vec::new()
+                } else {
+                    let mut picker = PresetPicker::new(words.preset.clone(), Bind::given(held.clone()), &rows, Bind::bound(&mut live.picker))
+                        .field(PickerField::Name);
+                    if modified {
+                        picker = picker.placeholder(Label::from(words.preset_modified.fill(&[("name", preset_name.as_str())])));
+                    }
+                    NamedPresetRow::new(words.preset.clone(), picker)
+                        .suggest_name(words.new_preset_name.as_str().to_owned())
+                        .check_name(NameCheck::new(presets.iter().map(|preset| preset.name.as_str()).collect::<Vec<_>>(), |names, typed| {
+                            names.iter().any(|name| name.eq_ignore_ascii_case(typed)).then_some(PresetError::NameTaken)
+                        }))
+                        .built_in(|key| built_in.contains(key))
+                        .show(ui)
+                        .events
+                };
+                for event in named_events {
+                    match event {
+                        NamedPresetEvent::Apply(key) => {
+                            if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
+                                *work = preset.settings.clone();
+                                live.reset();
+                                live.preset = Some(key);
+                            }
+                        }
+                        NamedPresetEvent::Create { name: created, .. } => {
+                            let mut settings = work.clone();
+                            settings.clear_passwords();
+                            events.push(PdfPresetEvent::Saved(Box::new(PdfPreset { name: created.clone(), description: String::new(), settings })));
+                            live.preset = Some(created);
+                        }
+                        NamedPresetEvent::Rename { key, text, .. } => {
+                            if live.preset.as_ref() == Some(&key) {
+                                live.preset = Some(text.clone());
+                            }
+                            events.push(PdfPresetEvent::Renamed { from: key, to: text });
+                        }
+                        NamedPresetEvent::Delete(key) => {
+                            if live.preset.as_ref() == Some(&key) {
+                                live.preset = None;
+                            }
+                            events.push(PdfPresetEvent::Deleted(key));
+                        }
+                        _ => {}
+                    }
+                }
+
+                // Standard and Compatibility.
                 let standards: Vec<Entry<Standard>> = <Standard as craft_pdf::settings::Choice>::ALL
                     .iter()
                     .map(|standard| Entry::new(*standard, words.choice("standard", standard.id(), standard.label())))

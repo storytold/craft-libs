@@ -3,12 +3,12 @@
 //! drag with drop marks, rename lifecycle and the context-menu request. The list adds the item layout and the editor
 //! the rename lifecycle shows.
 
-use super::predicate::{DropTest, RowTest, RowText};
+use super::predicate::{DragTest, DropTest, MoveTest, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
-    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowHeight, RowState,
-    SelectMode, Show as _, Sizing,
+    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, ReorderMove, Role,
+    RowHeight, RowState, SelectMode, Show as _, Sizing,
 };
 use crate::fonts::FontRef;
 use crate::primitives::HAlign;
@@ -102,6 +102,15 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// dragged rows would go. A refused spot shows no drop mark.
     #[prop(func = "Fn(&ListDrag<K>, Option<&K>, usize) -> bool")]
     accepts: Option<DropTest<'a, K>>,
+    /// Which moves of the list's own rows it takes, by drag or by stacking key: the test gets the move as the list would
+    /// report it, with the group row it lands in. A refused move shows no drop mark.
+    #[prop(func = "Fn(&ReorderMove<K>) -> bool")]
+    accepts_move: Option<MoveTest<'a, K>>,
+    /// Which drags of the list's own rows may land at the top level of a tree that lands them into groups. Any other
+    /// drag lands inside the top-level row under the pointer, over its edges too, only if it allows a center drop;
+    /// otherwise it shows no mark and takes no drop.
+    #[prop(func = "Fn(&ListDrag<K>) -> bool")]
+    top_level_takes: Option<DragTest<'a, K>>,
     /// The list is a listbox of options: the popup of a value picker.
     #[prop(flag)]
     listbox: bool,
@@ -161,6 +170,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             drops: Vec::new(),
             edge_press: None,
             accepts: None,
+            accepts_move: None,
+            top_level_takes: None,
             listbox: false,
             row_menu: false,
             filter: None,
@@ -412,6 +423,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn accepts(&self, drag: &ListDrag<K>, over: Option<&K>, insert: usize) -> bool {
         self.accepts.as_ref().is_none_or(|test| test.passes(drag, over, insert))
+    }
+
+    fn accepts_move(&self, mv: &ReorderMove<K>) -> bool {
+        self.accepts_move.as_ref().is_none_or(|test| test.passes(mv))
+    }
+
+    fn top_level_takes(&self, drag: &ListDrag<K>) -> bool {
+        self.top_level_takes.as_ref().is_none_or(|test| test.passes(drag))
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
