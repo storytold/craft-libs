@@ -7,6 +7,12 @@ use super::styles::{StyleDef, drop_style_formatting, style_fmt};
 use super::{Arc, Cell, FBlock, FTable, Fmt, HashMap, HashSet, Inline, Kind, Meta, Para, Rgb, model};
 use crate::date::{dttm_to_iso, iso_date};
 
+pub(super) struct BookmarkCapture {
+    depth: usize,
+    end: bool,
+    pub(super) name: String,
+}
+
 #[derive(Default)]
 pub(super) struct Reader {
     pub(super) st: St,
@@ -73,7 +79,9 @@ pub(super) struct Reader {
     pub(super) pict_nat: (i32, i32),
     /// The mapping mode `N` of `\wmetafileN`.
     pub(super) pict_mm: i32,
-    pub(super) bkmk: Option<(usize, String)>,
+    pub(super) bkmk: Option<BookmarkCapture>,
+    /// Starts in the current story, keyed by name, and whether their first end was kept.
+    bookmark_starts: HashMap<String, bool>,
     /// Authors of tracked changes (`\revtbl`), and the entry being read.
     rev_authors: Vec<String>,
     pub(super) rev_name: String,
@@ -140,6 +148,7 @@ impl Reader {
         std::mem::swap(&mut o.body, &mut self.body);
         std::mem::swap(&mut o.para, &mut self.para);
         std::mem::swap(&mut o.para_has, &mut self.para_has);
+        std::mem::swap(&mut o.bookmark_starts, &mut self.bookmark_starts);
         std::mem::swap(&mut o.table, &mut self.table);
         std::mem::swap(&mut o.row, &mut self.row);
         std::mem::swap(&mut o.cell, &mut self.cell);
@@ -412,21 +421,39 @@ impl Reader {
             self.pict_depth = None;
             self.finish_pict();
         }
-        if let Some((d, _)) = &self.bkmk
-            && self.depth() < *d
-            && let Some((_, name)) = self.bkmk.take()
-        {
-            let name = name.trim().to_string();
-            if !name.is_empty() {
-                self.para.inlines.push(Inline::Anchor(name));
-                self.para_has = true;
-            }
+        let depth = self.depth();
+        if let Some(bookmark) = self.bkmk.take_if(|b| depth < b.depth) {
+            self.finish_bookmark(bookmark);
         }
         self.st = prev;
         self.after_shape_group();
         if self.hf.as_ref().is_some_and(|(d, _, _)| self.depth() < *d) {
             self.end_header_footer();
         }
+    }
+
+    pub(super) fn capture_bookmark(&mut self, end: bool) {
+        self.bkmk = Some(BookmarkCapture { depth: self.depth(), end, name: String::new() });
+    }
+
+    fn finish_bookmark(&mut self, bookmark: BookmarkCapture) {
+        let name = bookmark.name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let inline = if bookmark.end {
+            // An unmatched or duplicate end would otherwise create a paragraph of its own.
+            let Some(ended) = self.bookmark_starts.get_mut(name) else { return };
+            if std::mem::replace(ended, true) {
+                return;
+            }
+            Inline::AnchorEnd(name.to_string())
+        } else {
+            self.bookmark_starts.entry(name.to_string()).or_insert(false);
+            Inline::Anchor(name.to_string())
+        };
+        self.para.inlines.push(inline);
+        self.para_has = true;
     }
 
     pub(super) fn commit_author(&mut self) {

@@ -917,6 +917,80 @@ fn unicode_in_info_bookmarks_and_field_instructions() {
     assert_eq!(texts(&f).last().map(String::as_str), Some("Normal:Café"));
 }
 
+/// Bookmark markers at byte offsets in the paragraph text with inline objects removed.
+fn bookmark_edges(para: &Paragraph) -> Vec<(usize, char, &str)> {
+    para.objects_with_offsets()
+        .enumerate()
+        .filter_map(|(i, (offset, object))| {
+            let offset = offset - i * craft_wordmodel::para::OBJ.len_utf8();
+            match object {
+                InlineObject::BookmarkStart { name } => Some((offset, '+', name.as_str())),
+                InlineObject::BookmarkEnd { name } => Some((offset, '-', name.as_str())),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn rtf_import_keeps_bookmark_range_and_empty_point() {
+    // Handwritten RTF with a named range and a deliberate empty bookmark.
+    let rtf = br"{\rtf1\ansi
+Before {\*\bkmkstart Range}willow creek{\*\bkmkend Range} after.\par
+Before {\*\bkmkstart Empty}{\*\bkmkend Empty} after.\par
+{\b Bold control.}\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    assert_eq!(paras.len(), 3);
+    assert_eq!(paras[0].text.replace(craft_wordmodel::para::OBJ, ""), "Before willow creek after.");
+    assert_eq!(bookmark_edges(paras[0]), [(7, '+', "Range"), (19, '-', "Range")]);
+    assert_eq!(paras[1].text.replace(craft_wordmodel::para::OBJ, ""), "Before  after.");
+    assert_eq!(bookmark_edges(paras[1]), [(7, '+', "Empty"), (7, '-', "Empty")]);
+    assert_eq!(paras[2].text, "Bold control.");
+    assert_eq!(paras[2].props_at(0).bold, Some(true));
+}
+
+#[test]
+fn rtf_import_keeps_nested_adjacent_and_unicode_bookmark_ranges() {
+    // Handwritten RTF. The outer bookmark crosses the paragraph break and ends exactly where Next starts.
+    let rtf = br"{\rtf1\ansi\uc1
+Before {\*\bkmkstart Outer}one {\*\bkmkstart caf\u233?}two{\*\bkmkend caf\u233\'3f} three\par
+four{\*\bkmkend Outer}{\*\bkmkstart Next}five{\*\bkmkend Next} after.\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    assert_eq!(paras.len(), 2);
+    assert_eq!(paras[0].text.replace(craft_wordmodel::para::OBJ, ""), "Before one two three");
+    assert_eq!(bookmark_edges(paras[0]), [(7, '+', "Outer"), (11, '+', "café"), (14, '-', "café")]);
+    assert_eq!(paras[1].text.replace(craft_wordmodel::para::OBJ, ""), "fourfive after.");
+    assert_eq!(bookmark_edges(paras[1]), [(4, '-', "Outer"), (4, '+', "Next"), (8, '-', "Next")]);
+}
+
+#[test]
+fn rtf_import_ignores_orphan_and_duplicate_bookmark_ends() {
+    // Handwritten RTF. An end before its start keeps the existing point fallback.
+    let rtf = br"{\rtf1\ansi
+Before {\*\bkmkstart Trail}reed{\*\bkmkend Trail} after.\par
+{\*\bkmkend Reverse}Before {\*\bkmkstart Reverse}point.\par
+{\*\bkmkend Orphan}{\*\bkmkend Trail}}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    assert_eq!(paras.len(), 2, "ignored ends must not add a trailing paragraph");
+    assert_eq!(bookmark_edges(paras[0]), [(7, '+', "Trail"), (11, '-', "Trail")]);
+    assert_eq!(bookmark_edges(paras[1]), [(7, '+', "Reverse"), (7, '-', "Reverse")]);
+}
+
+#[test]
+fn rtf_import_keeps_bookmark_matching_within_each_story() {
+    // Handwritten RTF. The orphan in the header must not consume the body's end.
+    let rtf = br"{\rtf1\ansi
+Before {\*\bkmkstart BodyRange}one{\header Header{\*\bkmkend BodyRange}\par}two{\*\bkmkend BodyRange} after.\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    assert_eq!(paras.len(), 1);
+    assert_eq!(paras[0].text.replace(craft_wordmodel::para::OBJ, ""), "Before onetwo after.");
+    assert_eq!(bookmark_edges(paras[0]), [(7, '+', "BodyRange"), (13, '-', "BodyRange")]);
+}
+
 /// A hand-written RTF with tracked changes: Alice inserts "added ", Bob deletes "gone", and
 /// "both" is inserted by Alice then deleted by Bob.
 pub(crate) const TRACKED: &[u8] = br"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}{\*\revtbl {Unknown;}{Alice;}{Bob;}}
