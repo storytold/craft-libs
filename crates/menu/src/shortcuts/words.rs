@@ -38,7 +38,7 @@ craft_ui::words! {
         // Hold shortcuts.
         hold_shortcuts: "keyboardShortcuts.holdShortcuts" = "Hold Shortcuts";
         hold_delay: "keyboardShortcuts.holdDelay" = "Hold delay (seconds):";
-        hold_explanation: "keyboardShortcuts.holdExplanation" = "Hold down a key that types a character to use its command while the key is down; releasing the key goes back.";
+        hold_explanation: "keyboardShortcuts.holdExplanation" = "Press a shortcut briefly to run its regular assignment. Hold the shortcut to run its Hold assignment.";
         hold_column: "keyboardShortcuts.holdColumn" = "Hold";
         add_a_hold_shortcut_to_label: template "keyboardShortcuts.addAHoldShortcutToLabel" = "Add a hold shortcut to {label}";
         not_holdable: template "keyboardShortcuts.notHoldable" = "{chord}: hold shortcuts use a letter, digit, or punctuation key with optional Shift and Alt";
