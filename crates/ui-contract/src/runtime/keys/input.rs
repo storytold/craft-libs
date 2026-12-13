@@ -816,6 +816,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                 let read = raw_input::key_event(&arrived.event, os, &input.latin_layout_chars, stage.alt.last.unwrap_or(Mods::NONE));
                 if matches!(read, KeyEvent::Release { .. }) || matches!(arrived.event, egui::Event::WindowFocused(false)) {
                     note_pressed(&mut stage.pressed, &arrived.event, &read);
+                    note_down(&mut stage.down, &read);
                 }
                 // An Alt hold the modal cut into is no lone Alt. Alt goes up and down here as the platform says, and up
                 // with the focus, so the first modifier change after the modal closes reads no stale hold. The last
@@ -1241,6 +1242,12 @@ pub fn held(ctx: &Context) -> Vec<Key> {
         }
     }
     down
+}
+
+/// The keys of `viewport` whose first press the input hook read and whose release it has not (`Stage::pressed`), each as
+/// its physical key (or typed key without one) and its typed key.
+pub(crate) fn pressed_in(ctx: &Context, viewport: ViewportId) -> Vec<(Key, Option<Key>)> {
+    with(ctx, viewport, |stage| stage.pressed.clone())
 }
 
 /// The key state, as the tracked input `Keys` compares it: the keys down, whether a key arrived, whether a paste with no
