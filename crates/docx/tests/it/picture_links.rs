@@ -214,6 +214,33 @@ fn a_vml_picture_keeps_its_crop_when_saved() {
     assert!(lost.is_empty(), "VML picture crops were lost: {lost:?}");
 }
 
+/// A `srcRect` edge spelled as a percentage (Strict OOXML `ST_Percentage` with the sign) reads as
+/// the same crop as the integer thousandths form, and saves back in integer units (#8134).
+#[test]
+fn a_picture_crop_spelled_as_percentage_is_kept() {
+    fn image_crop(doc: &Document) -> [f32; 4] {
+        let paragraph = doc.body[0].as_para().expect("the synthetic picture's paragraph");
+        let InlineObject::Image { crop, .. } = &paragraph.objects[0] else {
+            panic!("the synthetic object must be an image");
+        };
+        *crop
+    }
+    let body = r#"<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="254000" cy="254000"/><wp:docPr id="1" name="Picture 1"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="square.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdPic"/><a:srcRect l="25%" t="12.5%" r="25000"/></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="254000" cy="254000"/></a:xfrm><a:prstGeom prst="rect"/></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let doc = craft_docx::read(&package(body)).unwrap();
+    let crop = image_crop(&doc);
+    assert!(
+        (crop[0] - 0.25).abs() < 0.001 && (crop[1] - 0.125).abs() < 0.001 && (crop[2] - 0.25).abs() < 0.001 && crop[3] < 0.001,
+        "the percentage crop reads whole: {crop:?}"
+    );
+
+    let saved = craft_docx::write(&doc).unwrap();
+    let xml = part(&saved, "word/document.xml");
+    assert!(xml.contains(r#"<a:srcRect l="25000" t="12500" r="25000" b="0"/>"#), "the crop saves in integer units: {xml}");
+    let reopened = craft_docx::read(&saved).unwrap();
+    let again = image_crop(&reopened);
+    assert!((again[0] - crop[0]).abs() < 0.000_01 && (again[1] - crop[1]).abs() < 0.000_01, "the reopened crop matches: {again:?} against {crop:?}");
+}
+
 // Original Transitional DOCX/VML: ISO 29500 VML shape/group href attributes, with
 // independent literal targets at each level. No reference-app file or click oracle.
 #[test]
