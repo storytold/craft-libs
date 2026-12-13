@@ -914,6 +914,13 @@ struct KeyScopes {
 }
 
 impl KeyScopes {
+    /// Whether the command's own scope is reached. A panel command in the app catalog cannot use another panel's
+    /// fallthrough binding when the keyboard is outside that panel.
+    fn reaches(&self, board: &Board, command: &CommandRef) -> bool {
+        let scope = board.scope_of(command);
+        !board.in_app_catalog(command) || board.to_app(scope) || self.scopes.contains(&scope)
+    }
+
     /// Runs `f` with the active scopes and the outer ones a press matches in, with `typing` when a text field has the
     /// keys. A held scope's keys stay with the text while typing; a typing scope's keys are the text component's own.
     fn matching<R>(&self, typing: bool, f: impl FnOnce(&Active<'_>, &[&str]) -> R) -> R {
@@ -1372,26 +1379,7 @@ fn scope_applies(scopes: &Scopes, scope: &Scope, active: &Active<'_>, outer: &[&
 /// panel's binding does not apply, though panel fallthrough would let it run a keymap command. The keymap matches none of
 /// those chords (the input hook leaves them in the raw input for the app), so `runs_now` never counts them. Notes no reader.
 pub(crate) fn app_runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bool {
-    let focused = focus::record(ctx, viewport).focused;
-    // The focus the last pass recorded (`note_focus`), as `begin` reads it, not the chain `begin` last copied into `here`: a
-    // pass that moved the focus has ended before the next input hook runs, and `begin` copies only after the hook. A focus
-    // inside a menu or on the bar returns to another stop for a shortcut (`Returning`), whose chain is the one the shortcut
-    // matches in, found in `before` or `chains` as `begin` finds it.
-    let returning = focused.and_then(|focused| Returning::of(ctx, focused));
-    let keys = with(ctx, |board| {
-        let recorded: Option<Vec<Id>> = match returning {
-            Some(back) => [board.before.get(&viewport), board.chains.get(&viewport)]
-                .into_iter()
-                .flatten()
-                .find(|(id, _)| *id == back.id())
-                .map(|(_, chain)| chain.ids().collect()),
-            None => board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.ids().collect()),
-        };
-        let chain =
-            recorded.unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default());
-        board.key_scopes(&chain)
-    });
-    let Some(keys) = keys else { return false };
+    let Some(keys) = key_scopes_at_focus(ctx, viewport) else { return false };
     let keymap = &keys.keymap;
     let platform = keymap.platform();
     let want = chord.effective(platform);
@@ -1403,6 +1391,39 @@ pub(crate) fn app_runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -
                     && scope_applies(keymap.scopes(), binding.scope.as_ref().unwrap_or(&def.scope), active, outer)
             }) && resolve_from(ctx, &def.command, None).0.enabled
         })
+    })
+}
+
+/// Whether the key stage can start a hold of this key in the viewport's recorded focus. The raw-input hook needs
+/// this before deciding whether a top-row Alt+digit belongs to the hold or to Alt-code entry.
+pub(crate) fn hold_runs_now(ctx: &Context, viewport: ViewportId, layout: &Layout, input: &KeyInput) -> bool {
+    if focus::typing(ctx, viewport) || overlay::top_modal_in(ctx, viewport).is_some() {
+        return false;
+    }
+    let Some(keys) = key_scopes_at_focus(ctx, viewport) else { return false };
+    let Some(hit) = keys.hold(layout, input, false) else { return false };
+    with(ctx, |board| keys.reaches(board, &hit.command)) && resolve_from(ctx, &hit.command, None).0.enabled
+}
+
+fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<KeyScopes> {
+    let focused = focus::record(ctx, viewport).focused;
+    // The focus the last pass recorded (`note_focus`), as `begin` reads it, not the chain `begin` last copied into `here`: a
+    // pass that moved the focus has ended before the next input hook runs, and `begin` copies only after the hook. A focus
+    // inside a menu or on the bar returns to another stop for a shortcut (`Returning`), whose chain is the one the shortcut
+    // matches in, found in `before` or `chains` as `begin` finds it.
+    let returning = focused.and_then(|focused| Returning::of(ctx, focused));
+    with(ctx, |board| {
+        let recorded: Option<Vec<Id>> = match returning {
+            Some(back) => [board.before.get(&viewport), board.chains.get(&viewport)]
+                .into_iter()
+                .flatten()
+                .find(|(id, _)| *id == back.id())
+                .map(|(_, chain)| chain.ids().collect()),
+            None => board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.ids().collect()),
+        };
+        let chain =
+            recorded.unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default());
+        board.key_scopes(&chain)
     })
 }
 
@@ -2485,12 +2506,7 @@ pub(crate) fn begin(ctx: &Context) {
     // or of its next chord candidate, as if the disabled one were unbound.
     // An app catalog's panel-scope binding works only while the keyboard is inside a container of its scope (sh.C9):
     // elsewhere the keymap's panel fallthrough would run it, so it counts as unbound there.
-    let reached = |command: &CommandRef| {
-        with(ctx, |board| {
-            let scope = board.scope_of(command);
-            !board.in_app_catalog(command) || board.to_app(scope) || keys.scopes.contains(&scope)
-        })
-    };
+    let reached = |command: &CommandRef| with(ctx, |board| keys.reaches(board, command));
     let enabled = |command: &CommandRef| {
         if !reached(command) {
             return false;

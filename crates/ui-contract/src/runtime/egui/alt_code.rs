@@ -13,6 +13,29 @@ use egui::{Event, Key, Modifiers};
 /// A code past seven significant digits names nothing (U+10FFFF is 1114111): the entry stops growing there.
 const MAX_DIGITS: usize = 8;
 
+/// Who takes an Alt+digit press when it can reach the key hook.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum DigitOwner {
+    Entry,
+    Chord,
+    Hold,
+}
+
+/// Linux can send text alongside an Alt+digit key press. A code owns its text, and a hold owns just the one digit.
+enum DigitText {
+    Entry,
+    Hold(char),
+}
+
+impl DigitText {
+    fn takes(self, text: &str) -> bool {
+        match self {
+            Self::Entry => true,
+            Self::Hold(digit) => text.len() == 1 && text.starts_with(digit),
+        }
+    }
+}
+
 /// The Alt+numpad entry in progress in one viewport.
 #[derive(Default)]
 pub(crate) struct AltCodeEntry {
@@ -24,8 +47,8 @@ pub(crate) struct AltCodeEntry {
     /// A digit was typed in this Alt hold, also when the code was then dropped (a focus loss): the Alt release is no
     /// lone Alt, since the key stage never saw the digits.
     digits_typed: bool,
-    /// The last digit press's own text, which comes after it, is not typed.
-    swallow_text: bool,
+    /// The last digit press's own text, which comes after it, goes to the code or hold.
+    digit_text: Option<DigitText>,
     /// What the last code typed, for the character a platform composes itself and sends after it.
     echo: Option<Echo>,
     /// The key of the press that carries the platform's composed character, whose release is left out with it.
@@ -71,17 +94,17 @@ impl Echo {
 /// or one a focus loss dropped), so the key stage does not take it for a lone Alt. The caller does not call it on macOS, where Option+digit types its own characters.
 ///
 /// `claimed` tells whether the key stage takes a press as a chord the key target claims (the focused component, or with
-/// nothing focused the window's document canvas) or a capture holds: such an Alt+digit is its owner's, as an app's
-/// shortcut goes before Alt-code entry, and it ends the entry like any other key. With `AltCodeKeys::Keypad` a keypad
-/// digit starts or extends a code even when a chord claims it or a capture holds it, and only the top-row digits stay
-/// the owner's.
+/// nothing focused the window's document canvas), a capture holds, or a configured hold uses on the top row. An
+/// Alt+digit that belongs to a shortcut ends the entry like any other key. With `AltCodeKeys::Keypad` a keypad digit
+/// starts or extends a code even when a chord claims it or a capture holds it, and only the top-row digits stay the
+/// owner's.
 pub(crate) fn fold(
     entry: &mut AltCodeEntry,
     events: &mut Vec<Event>,
     pages: AltCodePages,
     keys: AltCodeKeys,
     os: Os,
-    claimed: &dyn Fn(&Event) -> bool,
+    claimed: &dyn Fn(&Event) -> DigitOwner,
 ) -> bool {
     let composes = os == Os::Windows;
     let mut ended = false;
@@ -104,7 +127,7 @@ pub(crate) fn fold(
                 continue;
             }
             Event::Key { key, physical_key, pressed: true, repeat, modifiers, .. } => {
-                entry.swallow_text = false;
+                entry.digit_text = None;
                 entry.echo = None;
                 // A carrier whose release never came (the platform dropped it with the held physical key's) does not
                 // take the release of a key pressed after it.
@@ -112,20 +135,23 @@ pub(crate) fn fold(
                     entry.carrier = None;
                 }
                 // Under `Keypad` a claimed chord or a capture keeps only the top-row digits, which start no code there.
-                let code_digit = || alt_only(modifiers) && starts(keys, *physical_key) && (keys == AltCodeKeys::Keypad || !claimed(&event));
-                match digit(*key).filter(|_| code_digit()) {
-                    Some(d) => {
+                let code_digit = digit(*key).filter(|_| alt_only(modifiers));
+                let starts_code = code_digit.is_some() && starts(keys, *physical_key);
+                let owner = if code_digit.is_some() && (keys != AltCodeKeys::Keypad || !starts_code) { claimed(&event) } else { DigitOwner::Entry };
+                match code_digit {
+                    Some(d) if starts_code && owner == DigitOwner::Entry => {
                         // A held digit's auto-repeat adds nothing, as on Windows.
                         if !*repeat && entry.code.len() < MAX_DIGITS {
                             entry.code.push(d);
                         }
                         entry.top_row |= physical_key.is_some_and(|physical| digit(physical).is_some());
                         entry.digits_typed = true;
-                        entry.swallow_text = true;
+                        entry.digit_text = Some(DigitText::Entry);
                         continue;
                     }
                     // Another key (Alt itself, a letter, a digit with Ctrl or Shift) ends the entry unfinished.
-                    None => {
+                    digit => {
+                        entry.digit_text = digit.filter(|_| owner == DigitOwner::Hold).map(DigitText::Hold);
                         entry.code.clear();
                         entry.top_row = false;
                         // A new Alt hold starts clean: a release that went to another window ended the last one.
@@ -135,7 +161,7 @@ pub(crate) fn fold(
                     }
                 }
             }
-            Event::Text(_) if std::mem::take(&mut entry.swallow_text) => continue,
+            Event::Text(text) if entry.digit_text.take().is_some_and(|digit| digit.takes(text)) => continue,
             Event::Text(text) => {
                 if let Some(echo) = entry.echo.take() {
                     if echo.typed == *text {
@@ -167,7 +193,7 @@ pub(crate) fn fold(
             Event::WindowFocused(false) => {
                 entry.code.clear();
                 entry.top_row = false;
-                entry.swallow_text = false;
+                entry.digit_text = None;
                 entry.echo = None;
                 entry.carrier = None;
             }
@@ -179,13 +205,12 @@ pub(crate) fn fold(
         if released {
             ended |= std::mem::take(&mut entry.digits_typed);
             top_row = std::mem::take(&mut entry.top_row);
+            // Text after Alt goes up belongs to the platform's composed character or to the next input.
+            entry.digit_text = None;
         }
         if released && !entry.code.is_empty() {
             let code = std::mem::take(&mut entry.code);
             let native = composes && !top_row;
-            // A digit's own text comes with its press, before Alt is let go: text after this is the platform's
-            // composed character or what is typed next. A digit that sent no text must not cost the next one.
-            entry.swallow_text = false;
             if let Some(c) = craft_codepage::alt_code_char(&code, pages.ansi, pages.oem) {
                 entry.echo = Some(Echo::new(c, &code, pages, native));
                 out.push(Event::Text(c.to_string()));

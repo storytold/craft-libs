@@ -3,6 +3,7 @@
 use super::route::layout_of;
 use super::{AltTrack, Batch, EscapePress, LastPress, LeftClip, MenuKey, NavKeys, Press, Released, Shortcut, Stage, TabPress, Typed, current, with};
 use crate::runtime::commands::{self, EditCommands, FirePhase, NavCommand, WindowShortcut};
+use crate::runtime::egui::alt_code::DigitOwner;
 use crate::runtime::egui::input::{self as raw_input, Arrived, KeyEvent, RawInput};
 use crate::runtime::env::Env;
 use crate::runtime::focus::{self, EditSet, EndKey, KeyUse};
@@ -1124,10 +1125,9 @@ fn stage_claims(record: &focus::FocusedRecord, canvas: Option<&focus::Stop>, sta
     Claims { framework, host }
 }
 
-/// Whether the key stage of `input`'s viewport will take a press as a claimed chord (`PressUse::Claimed`), read before
-/// the stage runs in the same hook call: the raw-input step leaves such an Alt+digit to its owner instead of folding it
-/// into an Alt code (`alt_code::fold`), except a keypad digit under `AltCodeKeys::Keypad`.
-pub(crate) fn claims_press(ctx: &Context, input: &RawInput) -> impl Fn(&egui::Event) -> bool + use<> {
+/// Whether an Alt-code candidate belongs to a claimed chord (`PressUse::Claimed`) or, for the top row, can start
+/// a configured hold. The raw-input step leaves that press to the key stage instead of folding it into an Alt code.
+pub(crate) fn claims_press<'a>(ctx: &'a Context, input: &RawInput) -> impl Fn(&egui::Event) -> DigitOwner + use<'a> {
     let viewport = input.viewport_id;
     let os = crate::runtime::windows::os_of(ctx);
     let record = focus::record(ctx, viewport);
@@ -1137,8 +1137,18 @@ pub(crate) fn claims_press(ctx: &Context, input: &RawInput) -> impl Fn(&egui::Ev
     let latin = input.latin_layout_chars.clone();
     // Only a press is read, and it carries its own modifiers.
     move |event: &egui::Event| match raw_input::key_event(event, os, &latin, Mods::NONE) {
-        KeyEvent::Press { input: pressed, .. } => claims.framework.iter().chain(&claims.host).any(|chord| layout.matches(chord, &pressed, os)),
-        _ => false,
+        KeyEvent::Press { input: pressed, .. } => {
+            let claimed = claims.framework.iter().chain(&claims.host).any(|chord| layout.matches(chord, &pressed, os));
+            let top_row = matches!(event, Event::Key { physical_key: Some(key), .. } if Key::from_egui(*key).is_some_and(Key::is_digit));
+            if claimed {
+                DigitOwner::Chord
+            } else if top_row && commands::hold_runs_now(ctx, viewport, &layout, &pressed) {
+                DigitOwner::Hold
+            } else {
+                DigitOwner::Entry
+            }
+        }
+        _ => DigitOwner::Entry,
     }
 }
 

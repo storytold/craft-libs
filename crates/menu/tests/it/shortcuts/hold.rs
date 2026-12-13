@@ -105,6 +105,15 @@ fn toggling_holds_rebuilds_the_rows_and_the_keymap_view() {
 }
 
 #[trial]
+fn the_hold_column_explains_why_it_refuses_backtick() {
+    let mut rig = Rig::with_holds(fixture::keymap(Platform::Mac), fixture::options(), setting(true));
+    rig.click("Add a hold shortcut to Save");
+    rig.press(Modifiers::NONE, Key::Backtick);
+    assert!(holds_of(&rig, "file.save").is_empty(), "Backtick is not recorded as a hold shortcut");
+    assert!(says(&rig, "except Backtick"), "the refusal names the excluded punctuation key");
+}
+
+#[trial]
 fn replacing_a_hold_in_the_detail_pane_records_another_hold() {
     let command = CommandRef::from("file.save");
     let mut km = fixture::keymap(Platform::Mac);
