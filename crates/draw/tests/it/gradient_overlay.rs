@@ -254,3 +254,128 @@ fn the_midpoint_outline_marks_keyboard_focus_but_not_pointer_selection() {
     assert_eq!(*s.selected.borrow(), selected, "a click still selects the midpoint");
     assert_eq!(diamond_outline(&mut s.fixture, midpoint.center()), neutral, "pointer selection keeps its neutral outline");
 }
+
+// Angle's circular stop arena (photocraft#18677), independent of the linear keyboard trials above.
+struct AngleShown {
+    fixture: Fixture,
+    value: Rc<RefCell<LineGradient>>,
+    selected: Rc<RefCell<Option<StopRef>>>,
+    commits: Rc<Cell<usize>>,
+}
+fn angle_shown(style: craft_draw::ui::gradient::GradientStyle, locations: &[f32]) -> AngleShown {
+    let value = Rc::new(RefCell::new(LineGradient::new(
+        GradientLine::new(Point::new(400.0, 300.0), Point::new(600.0, 300.0)),
+        GradientStops::new(locations.iter().map(|t| ColorStop::new(*t, black())).collect()),
+    )));
+    let selected = Rc::new(RefCell::new(None));
+    let commits = Rc::new(Cell::new(0));
+    let (held, chosen, ended) = (value.clone(), selected.clone(), commits.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            let mut value = held.borrow_mut();
+            let mut selection = chosen.borrow_mut();
+            let sampler = |_: &GradientStops, _: f32| Srgba::rgb(1.0, 0.0, 0.0);
+            let out = GradientOverlay::new("Gradient", Bind::bound(&mut *value))
+                .style(style)
+                .midpoints(true)
+                .arrows_turn()
+                .sampler(&sampler)
+                .shared_selection(Bind::bound(&mut *selection))
+                .show_at(ui, body.rect);
+            if out.edit.events.committed().is_some() {
+                ended.set(ended.get() + 1);
+            }
+        });
+    });
+    fixture.room(egui::vec2(800.0, 600.0)).settle();
+    AngleShown { fixture, value, selected, commits }
+}
+fn circle_style() -> craft_draw::ui::gradient::GradientStyle {
+    craft_draw::ui::gradient::GradientStyle::Angle
+}
+fn center(s: &AngleShown) -> Pos2 {
+    s.fixture.by_label("Start point").unwrap().center()
+}
+#[trial]
+fn angle_stops_follow_clockwise_quarters_and_midpoints_are_inset() {
+    let s = angle_shown(circle_style(), &[0.0, 0.25, 0.5, 0.75, 1.0]);
+    let c = center(&s);
+    for (i, delta) in [egui::vec2(200.0, 0.0), egui::vec2(0.0, 200.0), egui::vec2(-200.0, 0.0), egui::vec2(0.0, -200.0), egui::vec2(250.0, 0.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let at = s.fixture.by_label(&format!("Color stop {} of 5", i + 1)).unwrap().center();
+        assert!(at.distance(c + delta) < 0.01, "clockwise stop {i}: {at:?}");
+    }
+    let end = s.fixture.by_label("End point").unwrap();
+    assert!(end.center().distance(c + egui::vec2(250.0, 0.0)) < 0.01);
+    for i in 1..=4 {
+        let at = s.fixture.by_label(&format!("Midpoint {i}")).unwrap().center();
+        assert!((at.distance(c) - 180.0).abs() < 0.01, "midpoint sits 20 screen points inside the circle");
+    }
+}
+#[trial]
+fn angle_outer_endpoint_selects_last_stop_and_drag_subtracts_only_screen_offset() {
+    let mut s = angle_shown(circle_style(), &[0.0, 1.0]);
+    let end = s.fixture.by_label("End point").unwrap();
+    s.fixture.click(&end).settle();
+    assert_eq!(*s.selected.borrow(), Some(StopRef::Color(1)));
+    s.fixture.advance(1.0).drag(&end, egui::vec2(0.0, -100.0)).settle();
+    let v = s.value.borrow();
+    assert!((angle(&v) - 21.801409).abs() < 0.001);
+    assert!((length(&v) - (250.0_f64.hypot(100.0) - 50.0)).abs() < 0.001);
+    assert_eq!(v.line.start, Point::new(400.0, 300.0));
+    assert_eq!(s.commits.get(), 1, "only the drag commits");
+}
+#[trial]
+fn angle_circle_clicks_insert_clockwise_foreground_stops_and_leave_interior_alone() {
+    let mut s = angle_shown(circle_style(), &[0.0, 1.0]);
+    let c = center(&s);
+    s.fixture.click_at(c + egui::vec2(100.0, 0.0)).settle();
+    assert_eq!(s.value.borrow().stops.color.len(), 2, "empty interior is canvas, not the circular row");
+    for (delta, location) in [(egui::vec2(0.0, 198.0), 0.25), (egui::vec2(0.0, -202.0), 0.75)] {
+        s.fixture.advance(1.0).click_at(c + delta).settle();
+        let value = s.value.borrow();
+        let added = value.stops.color.iter().find(|stop| (stop.location - location).abs() < 0.0001).unwrap();
+        assert_eq!(added.color, Srgba::rgb(1.0, 0.0, 0.0));
+    }
+    assert_eq!(s.commits.get(), 2);
+}
+#[trial]
+fn angle_stop_drag_tracks_the_angle_and_keyboard_turn_keeps_location_and_radius() {
+    let mut s = angle_shown(circle_style(), &[0.0, 0.25, 1.0]);
+    let stop = s.fixture.by_label("Color stop 2 of 3").unwrap();
+    s.fixture.drag(&stop, egui::vec2(0.0, -400.0)).settle();
+    assert!((s.value.borrow().stops.color[1].location - 0.75).abs() < 0.0001);
+    let before = s.value.borrow().clone();
+    s.fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    let after = s.value.borrow();
+    assert!((length(&after) - length(&before)).abs() < 0.001);
+    assert_eq!(after.stops, before.stops);
+    assert!((angle(&before) - angle(&after) - 1.0).abs() < 0.001);
+}
+#[trial]
+fn non_angle_styles_keep_their_line_stop_positions() {
+    use craft_draw::ui::gradient::GradientStyle;
+    for style in [GradientStyle::Linear, GradientStyle::Radial, GradientStyle::Reflected, GradientStyle::Diamond] {
+        let s = angle_shown(style, &[0.0, 0.5, 1.0]);
+        let c = center(&s);
+        assert!(s.fixture.by_label("Color stop 2 of 3").unwrap().center().distance(c + egui::vec2(100.0, 0.0)) < 0.01);
+        assert!(s.fixture.by_label("End point").unwrap().center().distance(c + egui::vec2(200.0, 0.0)) < 0.01);
+    }
+}
+
+#[trial]
+fn angle_midpoint_drag_uses_clockwise_fraction_without_changing_radius() {
+    let mut s = angle_shown(circle_style(), &[0.0, 1.0]);
+    let midpoint = s.fixture.by_label("Midpoint 1").unwrap();
+    let before = s.value.borrow().clone();
+    assert!((midpoint.center().distance(center(&s)) - 180.0).abs() < 0.01);
+    s.fixture.drag(&midpoint, egui::vec2(180.0, 180.0)).settle();
+    let after = s.value.borrow();
+    assert_eq!(after.line, before.line);
+    assert!((after.stops.color[0].midpoint - 0.25).abs() < 0.0001);
+    assert_eq!(s.commits.get(), 1);
+}

@@ -6,8 +6,8 @@ use craft_ui::contract::PartsCx;
 use craft_ui::primitives::{Marker, MarkerSize};
 use egui::Pos2;
 
-use super::{GradientOverlay, screen_line};
-use crate::ui::gradient::gradient_line::{at_screen, midpoint_location};
+use super::{GradientOverlay, GradientStyle, screen_line};
+use crate::ui::gradient::gradient_line::midpoint_location;
 use crate::ui::gradient::{LineGradient, LinePart};
 use craft_color_ui::ui::gradient::{StopRef, StopRow};
 
@@ -85,15 +85,25 @@ impl GradientOverlay<'_> {
         let at = |part: LinePart| -> Pos2 {
             match part {
                 LinePart::Start => start,
-                LinePart::End => end,
-                LinePart::Stop(i) => at_screen(start, end, value.stops.color[i].location, self.reverse),
-                LinePart::Midpoint(i) => at_screen(start, end, midpoint_location(&value.stops, i).unwrap_or(0.0), self.reverse),
+                LinePart::End => self.endpoint_at(start, end),
+                LinePart::Stop(i) => self.marker_at(start, end, value.stops.color[i].location, false),
+                LinePart::Midpoint(i) => self.marker_at(start, end, midpoint_location(&value.stops, i).unwrap_or(0.0), true),
                 LinePart::Line => start,
             }
         };
         for part in keyboard_order(value, self.midpoints) {
             let (shape, level, sub, cursor) = match part {
-                LinePart::Line => (HitShape::segment(start, end), HitLevel::Edge, 0, CursorIcon::Move),
+                LinePart::Line => {
+                    let shape = if self.style == GradientStyle::Angle {
+                        // An exact ring leaves the interior to the canvas tool, at the usual line reach.
+                        let radius = (end - start).length();
+                        let reach = craft_behavior::hit::LINE_REACH;
+                        HitShape::excluding(HitShape::circle(start, radius + reach), vec![(start, (radius - reach).max(0.0))])
+                    } else {
+                        HitShape::segment(start, end)
+                    };
+                    (shape, HitLevel::Edge, 0, CursorIcon::Move)
+                }
                 LinePart::End => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 4, CursorIcon::Move),
                 LinePart::Start => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 3, CursorIcon::Move),
                 LinePart::Stop(_) => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 2, CursorIcon::Grab),

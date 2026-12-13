@@ -9,8 +9,8 @@ use craft_ui::canvas::{CanvasSpace, Snap, context_click};
 use craft_ui::contract::{Cx, Edit as _, Focus as _, Pointer as _, Remember as _};
 use egui::Pos2;
 
-use super::GradientOverlay;
 use super::parts::{keyboard_order, part_ref, selection_of};
+use super::{ANGLE_END_OFFSET, GradientOverlay, GradientStyle};
 use crate::ui::gradient::gradient_line::{MIN_MIDPOINT_GAP, project};
 use crate::ui::gradient::{GradientLine, LineGradient, LinePart};
 use craft_color_ui::ui::gradient::stops::{self, round_location};
@@ -67,7 +67,13 @@ impl GradientOverlay<'_> {
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary && !mods.cmd => {
                     *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods));
-                    if let Some(selected) = selection_of(part) {
+                    let selected = selection_of(part).or_else(|| {
+                        (self.style == GradientStyle::Angle && part == LinePart::End)
+                            .then(|| value.stops.color.iter().position(|stop| stop.location == if self.reverse { 0.0 } else { 1.0 }))
+                            .flatten()
+                            .map(StopRef::Color)
+                    });
+                    if let Some(selected) = selected {
                         self.select(cx, Some(selected));
                     }
                     if press.double_pressed() {
@@ -169,6 +175,13 @@ impl GradientOverlay<'_> {
                     LinePart::Start => (base.line.end, &mut out.value.line.start),
                     _ => (base.line.start, &mut out.value.line.end),
                 };
+                let pointer = if self.style == GradientStyle::Angle && held.part == LinePart::End {
+                    let center = view.to_screen(base.line.start);
+                    let ray = pointer - center;
+                    center + ray.normalized() * (ray.length() - ANGLE_END_OFFSET).max(0.0)
+                } else {
+                    pointer
+                };
                 let to = view.to_doc(pointer);
                 let to = if mods.shift { turn_to_45(fixed, to) } else { to };
                 *moved = snapped(snap, to, mods);
@@ -214,6 +227,13 @@ impl GradientOverlay<'_> {
     /// The location on `line` nearest screen point `p`, and the screen distance from it. Measured on the screen, so a
     /// stretched view tears off at the distance it shows.
     fn located(&self, view: &CanvasView, line: &GradientLine, p: Pos2) -> (f32, f32) {
+        if self.style == GradientStyle::Angle {
+            let start = view.to_screen(line.start);
+            let ray = view.to_screen(line.end) - start;
+            let at = p - start;
+            let t = (at.angle() - ray.angle()).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+            return (if self.reverse { 1.0 - t } else { t }, (at.length() - ray.length()).abs());
+        }
         let point = |p: Pos2| Point::new(p.x.into(), p.y.into());
         let screen = GradientLine { start: point(view.to_screen(line.start)), end: point(view.to_screen(line.end)) };
         let (t, distance) = project(&screen, point(p), self.reverse);
