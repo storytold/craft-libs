@@ -367,8 +367,13 @@ pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
             .string(pid::SLOT_NAME)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("Audio {}", slot.u32(pid::PHYSICAL_TRACK_NUMBER).unwrap_or(slot_id)));
+        let track = name.clone();
+        let at = |e: Error| match e {
+            Error::Parse { format, message } => Error::Parse { format, message: format!("{message} in {track}") },
+            other => other,
+        };
         let mut mix = Mix::default();
-        let seg = mix.dry(seg)?;
+        let seg = mix.dry(seg).map_err(&at)?;
         let items = components(seg);
         let mut lanes: [Vec<Cut>; 2] = Default::default();
         let mut width = None;
@@ -378,21 +383,24 @@ pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
         let mut iter = items.iter().peekable();
         while let Some(raw) = iter.next() {
             if data_kind(raw) != DataKind::Sound || raw.class == cls::TRANSITION {
-                return Err(bad("Invalid audio sequence component"));
+                return Err(at(bad("Invalid audio sequence component")));
             }
             let (tail, next_head) = if let Some(t) = iter.next_if(|t| t.class == cls::TRANSITION) {
                 if iter.peek().is_none() || data_kind(t) != DataKind::Sound {
-                    return Err(bad("Invalid audio transition placement"));
+                    return Err(at(bad("Invalid audio transition placement")));
                 }
-                mix.trims(t)?
+                mix.trims(t).map_err(&at)?
             } else {
                 (0, 0)
             };
-            let original = length(raw)?;
-            let span =
-                original.checked_sub(head).and_then(|n| n.checked_sub(tail)).filter(|n| *n >= 0).ok_or_else(|| bad("Dissolves exceed component"))?;
-            let end = cursor.checked_add(span).ok_or_else(|| bad("Timeline length overflow"))?;
-            let item = mix.dry(raw)?;
+            let original = length(raw).map_err(&at)?;
+            let span = original
+                .checked_sub(head)
+                .and_then(|n| n.checked_sub(tail))
+                .filter(|n| *n >= 0)
+                .ok_or_else(|| at(bad("Dissolves exceed component")))?;
+            let end = cursor.checked_add(span).ok_or_else(|| at(bad("Timeline length overflow")))?;
+            let item = mix.dry(raw).map_err(&at)?;
             let clips = match item.class {
                 cls::FILLER => &[][..],
                 cls::SELECTOR if item.strong(pid::SELECTED).is_some_and(|s| s.class == cls::FILLER && same_span(item, s)) => {
@@ -407,20 +415,33 @@ pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
                 cls::OPERATION_GROUP => {
                     let pair = item.objs(pid::INPUT_SEGMENTS);
                     if pair.len() != 2 || !pair.iter().all(|s| s.class == cls::SOURCE_CLIP && same_span(item, s)) {
-                        return Err(bad("Unsupported channel combination"));
+                        return Err(at(bad("Unsupported channel combination")));
                     }
                     pair
                 }
-                _ => return Err(bad(format!("Unsupported audio component in {name}"))),
+                other => {
+                    let kind = match other {
+                        cls::SEQUENCE => "Sequence",
+                        cls::NESTED_SCOPE => "NestedScope",
+                        cls::SCOPE_REFERENCE => "ScopeReference",
+                        cls::SELECTOR => "Selector",
+                        cls::TIMECODE => "Timecode",
+                        _ => "unrecognized component",
+                    };
+                    return Err(at(bad(format!("Unsupported audio {kind}"))));
+                }
             };
+            // A clip declared with no length is empty, so it adds no cut. A clip that dissolves
+            // consume entirely is an error.
+            let clips = if original == 0 { &[][..] } else { clips };
             if !clips.is_empty() && (span == 0 || *width.get_or_insert(clips.len()) != clips.len()) {
-                return Err(bad("Empty cut or inconsistent channel count"));
+                return Err(at(bad("Empty cut or inconsistent channel count")));
             }
             for (lane, clip) in lanes.iter_mut().zip(clips) {
-                let (source, offset) = files.resolve(clip, er.units(original)?, &mut mix)?;
+                let (source, offset) = files.resolve(clip, er.units(original)?, &mut mix).map_err(&at)?;
                 let offset = offset.plus(er.units(head)?)?;
                 if clips.len() == 2 && files.sources[source].channels != Some(1) {
-                    return Err(bad("Expected mono channel input"));
+                    return Err(at(bad("Expected mono channel input")));
                 }
                 let name = clip.mob_id(pid::SOURCE_ID).and_then(|id| files.mobs.get(&id)).and_then(|m| m.string(pid::MOB_NAME)).unwrap_or_default();
                 lane.push(Cut { name, source, offset, start: er.units(cursor)?, end: er.units(end)? });
