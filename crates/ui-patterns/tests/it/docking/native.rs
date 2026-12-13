@@ -804,13 +804,16 @@ fn a_windows_palette_move_uses_the_final_os_rect_after_the_cursor_moves_on() {
 }
 
 /// Escape ends the Windows move loop without the button's release, and the OS then sends the app a release while the
-/// button is still down: the move is canceled, the palette goes back to where it was before the drag, and nothing
-/// docks, also once the button comes up over the main window's group.
+/// button is still down: the move is canceled, the palette goes back to where it was before the drag, nothing docks
+/// (even when the OS window was over the main window's group when the loop ended), modifiers in the main window are
+/// no longer overridden by the ended move, and the palette can be dragged again.
 #[trial]
 fn a_native_palette_move_the_os_cancels_on_windows_puts_it_back_and_docks_nothing() {
     let system = Arc::new(FakeSystem::new());
     let mut dock = NativeDock::on(Os::Windows, system.clone());
     hand_windows_move_to_os(&mut dock, &system, Vec2::new(30.0, 20.0));
+    let over_main = Rect::from_min_size(OVER_GROUP - ROW_AT.to_vec2(), FLOAT_AT.size());
+    dock.windows.child_info(info(true, over_main));
     system.set_pointer(Some([OVER_GROUP.x, OVER_GROUP.y]));
     for _ in 0..2 {
         dock.frame(vec![]);
@@ -819,26 +822,79 @@ fn a_native_palette_move_the_os_cancels_on_windows_puts_it_back_and_docks_nothin
     let (actions, commands) = dock.frame(vec![release(ROW_AT)]);
     let mut docked = docks_window(&actions);
     assert_eq!(outer_positions(&commands).last(), Some(&FLOAT_AT.min), "the canceled move puts the window back: {commands:?}");
+    dock.windows.child_info(info(true, FLOAT_AT));
     system.set_buttons_held(Some(HeldButtons::NONE));
     for _ in 0..3 {
         docked |= docks_window(&dock.frame(vec![]).0);
     }
-    assert!(!docked, "a canceled move docks nothing");
+    assert!(!docked, "a canceled move over a drop target docks nothing");
     assert!(drag::mark(&dock.windows.ctx).is_none(), "and shows no drop mark");
+    dock.frame_with(vec![Event::ModifiersChanged(Modifiers { shift: true, ..Modifiers::NONE })], vec![]);
+    assert!(dock.windows.ctx.input(|input| input.modifiers.shift), "the ended move stops overriding the main window's modifiers");
+    hand_windows_move_to_os(&mut dock, &system, Vec2::new(25.0, 15.0));
 
     // A cancel of the press the app sees itself puts the window back in the same way.
     let mut dock = NativeDock::on(Os::Windows, system.clone());
     hand_windows_move_to_os(&mut dock, &system, Vec2::new(30.0, 20.0));
+    dock.windows.child_info(info(true, over_main));
     system.set_pointer(Some([OVER_GROUP.x, OVER_GROUP.y]));
     dock.frame(vec![]);
     let (actions, commands) = dock.frame(vec![key_press(Key::Escape, Modifiers::NONE)]);
     let mut docked = docks_window(&actions);
     assert_eq!(outer_positions(&commands).last(), Some(&FLOAT_AT.min), "the canceled press puts the window back: {commands:?}");
+    dock.windows.child_info(info(true, FLOAT_AT));
     system.set_buttons_held(Some(HeldButtons::NONE));
     for events in [vec![release(ROW_AT)], vec![], vec![]] {
         docked |= docks_window(&dock.frame(events).0);
     }
     assert!(!docked, "a canceled press docks nothing");
+}
+
+/// On Windows, changing `WS_EX_LAYERED` on a window inside `SC_MOVE` drops mouse capture and aborts the move loop, so
+/// a tracked OS move over a drop target marks the target without fading the OS window, whereas macOS still fades its
+/// `NSWindow`.
+#[trial]
+fn a_windows_tracked_palette_move_over_a_drop_target_does_not_fade_the_os_window() {
+    use craft_ui::runtime::windows::WindowAction;
+    use craft_ui::testing::windows::applied_actions;
+
+    let faded_in =
+        |sent: &[(ViewportId, WindowAction)]| sent.iter().any(|(_, action)| matches!(action, WindowAction::SetOpacity(alpha) if *alpha < 1.0));
+
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Windows, system.clone());
+    let _ = applied_actions(&dock.windows.ctx);
+    hand_windows_move_to_os(&mut dock, &system, Vec2::new(30.0, 20.0));
+    dock.windows.child_info(info(true, Rect::from_min_size(OVER_GROUP - ROW_AT.to_vec2(), FLOAT_AT.size())));
+    system.set_pointer(Some([OVER_GROUP.x, OVER_GROUP.y]));
+    for _ in 0..3 {
+        dock.frame(vec![]);
+    }
+    assert!(drag::mark(&dock.windows.ctx).is_some(), "the main window's group marks the drop on Windows");
+    let windows_sent = applied_actions(&dock.windows.ctx);
+    assert!(!faded_in(&windows_sent), "Windows leaves WS_EX_LAYERED untouched during a tracked OS move: {windows_sent:?}");
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    let mut docked = false;
+    for events in [vec![release(ROW_AT)], vec![], vec![]] {
+        docked |= docks_window(&dock.frame(events).0);
+    }
+    assert!(docked, "releasing over the marked group docks the palette");
+
+    let system = Arc::new(FakeSystem::new());
+    let mut mac = NativeDock::on(Os::Mac, system.clone());
+    let _ = applied_actions(&mac.windows.ctx);
+    let pressed_at = FLOAT_AT.min + ROW_AT.to_vec2();
+    system.set_pointer(Some([pressed_at.x, pressed_at.y]));
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    mac.frame(vec![moved(ROW_AT)]);
+    mac.frame(vec![press(ROW_AT)]);
+    system.set_pointer(Some([OVER_GROUP.x, OVER_GROUP.y]));
+    for _ in 0..3 {
+        mac.frame(vec![]);
+    }
+    assert!(drag::mark(&mac.windows.ctx).is_some(), "the main window's group marks the drop on macOS");
+    let mac_sent = applied_actions(&mac.windows.ctx);
+    assert!(faded_in(&mac_sent), "macOS fades NSWindow while a drop target is marked: {mac_sent:?}");
 }
 
 /// On Windows a click on the palette's title row, with no drag, hands no move to the OS and docks nothing.
@@ -1536,10 +1592,9 @@ fn a_collapsed_native_palette_on_macos_is_resized_by_appkit_in_its_width_only() 
     assert!(least.y == most.y && (least.y - strip.height()).abs() <= 0.5, "the height is fixed to the strip's: {least:?}..{most:?}, {strip:?}");
     assert!(least.x < most.x, "the width resizes: {least:?}..{most:?}");
 
-    // A press and drag at the strip's free side, in its title row, clear of the double arrow at the end it keeps to:
-    // no app grip stands there, so nothing asks the OS for a resize.
-    let end = strip.max.x >= FLOAT_AT.max.x - 1.0 && strip.min.x > FLOAT_AT.min.x + 1.0;
-    let side = Pos2::new(if end { 2.0 } else { strip.width() - 2.0 }, 4.0);
+    // A press and drag at the strip's start side, in its title row, clear of the double arrow at the row's end: no
+    // app grip stands there, so nothing asks the OS for a resize.
+    let side = Pos2::new(2.0, 4.0);
     let mut sent = Vec::new();
     for events in [vec![moved(side)], vec![press(side)], vec![moved(side + Vec2::new(0.0, 1.0))], vec![release(side)], vec![]] {
         sent.extend(follow(&mut dock, &mut at, events));
@@ -1653,9 +1708,8 @@ fn a_click_on_the_double_arrow_of_a_collapsed_native_palette_expands_it() {
     assert!(dock.workspace.layout().floating[0].column.iconic, "the column is collapsed");
     assert!(at.width() < FLOAT_AT.width(), "the OS window shows the strip: {at:?}");
 
-    // The double arrow is the title row's square at the end the strip keeps to: a point just inside its outer corner.
-    let end = at.max.x >= FLOAT_AT.max.x - 1.0 && at.min.x > FLOAT_AT.min.x + 1.0;
-    let arrow = Pos2::new(if end { at.width() - 4.0 } else { 4.0 }, 4.0);
+    // The double arrow is the title row's square at its end: a point just inside its outer corner.
+    let arrow = Pos2::new(at.width() - 4.0, 4.0);
     let mut actions = Vec::new();
     for events in [vec![moved(arrow)], vec![press(arrow)], vec![release(arrow)], vec![], vec![]] {
         actions.extend(frame(&mut dock, &mut at, events));

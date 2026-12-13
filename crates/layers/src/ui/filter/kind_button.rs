@@ -8,6 +8,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, IconLook, StateSet, StyleCx, SurfaceLook};
+use egui::emath::GuiRounding as _;
 use egui::{Rect, Vec2};
 
 /// The filter's existing touching slot pitch, independent of generic button metrics.
@@ -78,12 +79,15 @@ impl Component for KindButton<'_> {
             // These dense filter slots touch at their pitch; the surrounding bar keeps its usual spacing.
             metrics: Metrics::new().min_size(SLOT_SIZE),
             focus: cx.focus_look(),
-            icon: IconLook::new(cx.glyph(), Stateful::new(ink).off(States::new(ink, ink, ink, disabled))),
+            // The glyph stands as large as a panel footer's actions (the tool icon size), so the filter's kinds read
+            // as easily as the buttons below the list; the slot still bounds it at paint.
+            icon: IconLook::new(cx.tokens.size.icon.md, Stateful::new(ink).off(States::new(ink, ink, ink, disabled))),
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.icon.side)
+        // A larger icon size an app sets must not widen the touching slots; paint fits the glyph to the slot.
+        Vec2::splat(cx.style.icon.side).min(SLOT_SIZE)
     }
 
     fn sense(&self) -> Sense {
@@ -105,7 +109,9 @@ impl Component for KindButton<'_> {
         if let Some(state) = plate_state(cx.state(), &cx.style.plate_visible, &cx.style.press_preview) {
             ui.draw().surface_look(cx.rect, &cx.style.plate, &state);
         }
-        let rect = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.icon.side.min(cx.rect.width()).min(cx.rect.height())));
+        let side = Vec2::splat(cx.style.icon.side.min(cx.rect.width()).min(cx.rect.height()));
+        // The slot is an odd number of points high: start the glyph on a whole pixel, or it paints a pixel short.
+        let rect = Rect::from_min_size((cx.rect.center() - side / 2.0).round_to_pixels(cx.response.ctx.pixels_per_point()), side);
         ui.draw().icon(rect, &IconSpec::from(self.icon.clone()).color(cx.resolve(&cx.style.icon.color)));
     }
 

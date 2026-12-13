@@ -81,7 +81,6 @@ impl HeldInput {
     }
 
     /// Whether events wait for the next frame.
-    #[cfg(feature = "testing")]
     pub(crate) fn holds(&self) -> bool {
         !self.events.is_empty()
     }
@@ -1029,6 +1028,18 @@ pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::r
 /// Adds a release of `button` at `pos` after the events of `input`; it carries no modifiers.
 pub(crate) fn push_release(input: &mut RawInput, button: egui::PointerButton, pos: Pos2) {
     input.events.push(Event::PointerButton { pos, button, pressed: false, modifiers: egui::Modifiers::NONE });
+}
+
+/// Whether `event` changes which keys the window holds: a key event or a focus change.
+pub(crate) fn moves_keys(event: &Event) -> bool {
+    matches!(event, Event::Key { .. } | Event::WindowFocused(_))
+}
+
+/// The release of the key held as `physical` that types `typed`, with the modifiers held in `viewport`.
+pub(crate) fn key_release(ctx: &Context, viewport: ViewportId, physical: Key, typed: Option<Key>) -> Arrived {
+    let modifiers = ctx.input_for(viewport, |state| state.modifiers);
+    let event = Event::Key { key: typed.unwrap_or(physical), physical_key: Some(physical), pressed: false, repeat: false, modifiers };
+    Arrived { event, at: None, reported: None }
 }
 
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last

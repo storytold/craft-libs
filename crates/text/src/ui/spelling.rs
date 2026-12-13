@@ -29,7 +29,7 @@ use craft_ui::contract::{
 };
 use craft_ui::dialog::{ButtonPlace, Dialog, DialogId, DialogOutput, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
-use craft_ui::form::Field;
+use craft_ui::form::{Field, FieldGroup};
 use craft_ui::list::{List, ListRow};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::runtime::env::{Env, Label};
@@ -395,19 +395,21 @@ impl CheckSpellingDialog {
         }
         let shown = dialog.show(ui, |ui, _| {
             let word = item.as_ref().map_or_else(String::new, |i| i.word.clone());
-            Field::new(word_label.clone()).id_salt("word").show(ui, |ui, _| {
-                // PLAN: plan error: no display component accepts styled spans for the spelling context's emphasized word.
-                match item.as_ref().filter(|i| !i.before.is_empty() || !i.after.is_empty()) {
-                    Some(i) => {
-                        Text::new(format!("{}{}{}", i.before, i.word, i.after)).show(ui);
+            FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
+                Field::new(word_label.clone()).id_salt("word").show(ui, |ui, _| {
+                    // PLAN: plan error: no display component accepts styled spans for the spelling context's emphasized word.
+                    match item.as_ref().filter(|i| !i.before.is_empty() || !i.after.is_empty()) {
+                        Some(i) => {
+                            Text::new(format!("{}{}{}", i.before, i.word, i.after)).show(ui);
+                        }
+                        None => {
+                            TextField::new(word_label.clone(), Bind::given(word.clone())).enabled(false).show(ui);
+                        }
                     }
-                    None => {
-                        TextField::new(word_label.clone(), Bind::given(word.clone())).enabled(false).show(ui);
-                    }
-                }
-            });
-            Field::new(words.change_to.clone()).id_salt("change-to").show(ui, |ui, _| {
-                TextField::new(words.change_to.clone(), Bind::bound(&mut *change_to)).enabled(has_item).show(ui);
+                });
+                Field::new(words.change_to.clone()).id_salt("change-to").show(ui, |ui, _| {
+                    TextField::new(words.change_to.clone(), Bind::bound(&mut *change_to)).enabled(has_item).show(ui);
+                });
             });
             Text::new(words.suggestions.clone()).show(ui);
             let suggestions: &[String] = item.as_ref().map_or(&[], |i| i.suggestions.as_slice());
