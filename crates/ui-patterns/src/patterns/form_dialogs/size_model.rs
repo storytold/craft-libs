@@ -12,8 +12,11 @@ pub const MAX_DOCUMENT_SIDE: f64 = 300_000.0;
 const PPI_RANGE: RangeInclusive<f64> = 1.0..=30_000.0;
 /// The resolution of a document whose dialog names none, in pixels per inch.
 const DEFAULT_RESOLUTION: f64 = 72.0;
-/// The greatest scale of an export, in percent.
+/// The greatest scale of [`resize_from_scale`], in percent.
 const MAX_SCALE: f64 = 1000.0;
+/// The greatest scale of Export As, in percent: Scale, Width and Height all stop at 7500 percent of the source, as
+/// measured in the reference application. The 300,000 pixel side limit still applies on top.
+pub const EXPORT_MAX_SCALE: f64 = 7500.0;
 /// The least scale of an export, in percent.
 const MIN_SCALE: f64 = 1.0;
 const PERCENT: f64 = 100.0;
@@ -30,7 +33,7 @@ fn pixels_along(size: PixelSize, field: Side) -> f64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SizeError {
-    /// The scale is not within 1 to 1000 percent.
+    /// The scale is not within 1 percent and the greatest scale of the dialog.
     Scale,
     /// A side is not within 1 to 300,000 pixels, or is not a number.
     Pixels,
@@ -40,7 +43,12 @@ pub enum SizeError {
 /// (a source side under 1 counts as 1). A scale outside the range is [`SizeError::Scale`]; a side over 300,000 pixels
 /// is [`SizeError::Pixels`].
 pub fn resize_from_scale(source: PixelSize, scale: f64) -> Result<PixelSize, SizeError> {
-    if !scale.is_finite() || !(MIN_SCALE..=MAX_SCALE).contains(&scale) {
+    resize_from_scale_up_to(source, scale, MAX_SCALE)
+}
+
+/// [`resize_from_scale`] with `max_scale` as the greatest scale, in percent: Export As takes [`EXPORT_MAX_SCALE`].
+pub fn resize_from_scale_up_to(source: PixelSize, scale: f64, max_scale: f64) -> Result<PixelSize, SizeError> {
+    if !scale.is_finite() || !(MIN_SCALE..=max_scale).contains(&scale) {
         return Err(SizeError::Scale);
     }
     let side = |source: u32| (f64::from(source.max(1)) * scale / PERCENT).round().max(1.0);
