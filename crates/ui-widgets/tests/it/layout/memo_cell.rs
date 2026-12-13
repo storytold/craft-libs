@@ -243,6 +243,8 @@ fn a_partly_clipped_centered_fill_does_not_become_the_scroll_anchor() {
     let next = next.expect("the following child is in view");
     assert!(fill.top() < view.top() && fill.bottom() > view.top());
     assert!(next.top() > view.top() && next.bottom() < view.bottom());
+    // Measuring the taller row and applying its scroll adjustment can use consecutive frames.
+    show(&mut frames, 300.0, vec![]);
     let (_, after, _) = show(&mut frames, 300.0, vec![]);
     assert!(
         after.is_some_and(|after| (after.top() - next.top()).abs() <= SLACK),
