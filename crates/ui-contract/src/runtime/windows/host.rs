@@ -402,7 +402,8 @@ impl WindowHost {
     /// takes from the windows (a native menu's key equivalent) belongs to it, or to the main window
     /// ([`key_equivalent_window`](Self::key_equivalent_window)).
     pub fn key_window(&self) -> ViewportId {
-        viewports::key_window(&self.ctx)
+        let key = viewports::key_window(&self.ctx);
+        PerViewport::<Record>::with_existing(&self.ctx, key, |record| record.opener.filter(|_| record.lifted)).flatten().unwrap_or(key)
     }
 
     /// Whether a text field has the keys in [`key_window`](Self::key_window), as its last pass ended: the focused
@@ -479,13 +480,17 @@ impl WindowHost {
     }
 
     /// The shown windows under the desktop point `at`, the topmost first (the order of [`Self::viewport_at`]). A
-    /// minimized window, a window the app's state hides and a window waiting for its first pass are not listed.
+    /// minimized window, a window the app's state hides and a window waiting for its first pass are not listed, and
+    /// neither is one that only shows a layer of another window above the palettes.
     pub fn viewports_at(&self, at: Pos2) -> Vec<ViewportId> {
         let stacking = shared(&self.ctx, |shared| shared.stacking.clone());
         let mut under: Vec<(ViewportId, WindowFacts)> = viewports::reported(&self.ctx)
             .into_iter()
             .filter(|(viewport, _)| {
-                !PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| record.hidden || record.awaiting_first_paint).unwrap_or(false)
+                !PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| {
+                    record.is_hidden() || record.awaiting_first_paint || record.lifted
+                })
+                .unwrap_or(false)
             })
             .filter_map(|(viewport, _)| self.facts(viewport).map(|facts| (viewport, facts)))
             .filter(|(_, facts)| facts.state != WindowState::Minimized && facts.outer.unwrap_or(facts.inner).contains(at))
@@ -547,7 +552,10 @@ impl WindowHost {
     /// resize and caption hits. The window's move and resize parts still register, as the exclusive parts the sink
     /// reads, and a press on them starts no app move.
     pub fn install_hit_sink(&self, viewport: ViewportId) -> HitSink {
-        PerViewport::<Record>::with(&self.ctx, viewport, |record| record.sink.get_or_insert_with(|| HitSink::linked(&self.ctx, viewport)).clone())
+        PerViewport::<Record>::with(&self.ctx, viewport, |record| {
+            let lifted = record.lifted;
+            record.sink.get_or_insert_with(|| HitSink::linked(&self.ctx, viewport, lifted)).clone()
+        })
     }
 
     /// The desktop pointer in the coordinates of `viewport`, when it lies inside that window.
@@ -573,6 +581,25 @@ impl WindowHost {
     pub(crate) fn desktop_in(&self, viewport: ViewportId, desktop: Pos2) -> Option<Pos2> {
         let inner = self.inner_on_desktop(viewport)?;
         inner.contains(desktop).then(|| Pos2::ZERO + (desktop - inner.min))
+    }
+
+    /// The native pointer in this window's coordinates, using the window's scale when the system gave pixels.
+    pub(crate) fn system_pointer_in(&self, viewport: ViewportId) -> Option<Pos2> {
+        let pixels = shared(&self.ctx, |shared| shared.system_pointer_pixels);
+        let desktop = match pixels {
+            Some(pixels) => {
+                let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
+                let zoom = facts.zoom.unwrap_or_else(|| self.ctx.zoom_factor());
+                pixels / (desktop_scale_of(&self.ctx, &facts) * zoom)
+            }
+            None => system_pointer(&self.ctx)?,
+        };
+        self.desktop_in(viewport, desktop)
+    }
+
+    /// Whether the system sampled the pointer, including when only its physical pixels are available.
+    pub(crate) fn has_system_pointer(&self) -> bool {
+        shared(&self.ctx, |shared| shared.system_pointer.is_some() || shared.system_pointer_pixels.is_some())
     }
 
     /// The inner rect of `viewport`'s window on the desktop, as the window last reported it.

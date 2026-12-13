@@ -441,6 +441,10 @@ impl StackDialog for SliceOptionsDialog {
         None
     }
 
+    fn confirms_accepted(&self) -> bool {
+        true
+    }
+
     fn held_state(&self) -> Option<HeldOk> {
         self.held.as_ref().and_then(HeldAnswer::state)
     }
@@ -718,6 +722,10 @@ impl StackDialog for DivideSlicesDialog {
             held.file(self.axes);
         }
         None
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
     }
 
     fn held_state(&self) -> Option<HeldOk> {
