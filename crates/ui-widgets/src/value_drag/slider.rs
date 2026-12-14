@@ -353,6 +353,18 @@ impl<'a> Slider<'a> {
         let TrackPress::PageOnRelease(steps) = self.track_press else { return None };
         let current = current?;
         let pointer_step = self.pointer_model_step.filter(|step| step.is_finite() && *step > 0.0);
+        if pointer_step.is_none() && scale.by_position() {
+            let movement = match scale.at_position(position).total_cmp(&current) {
+                std::cmp::Ordering::Less => NavMove::Back,
+                std::cmp::Ordering::Equal => return Some(current),
+                std::cmp::Ordering::Greater => NavMove::Forward,
+            };
+            let mut next = current;
+            for _ in 0..steps.get() {
+                next = scale.stepped(next, (scale.min, scale.max), movement, MoveMods::default())?;
+            }
+            return Some(next);
+        }
         let page = f64::from(steps.get()) * pointer_step.unwrap_or_else(|| scale.small());
         let offset = match scale.at_position(position).total_cmp(&current) {
             std::cmp::Ordering::Less => -page,

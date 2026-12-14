@@ -5,7 +5,7 @@ use craft_ui::contract::{Bind, Props as _, Role, Show as _};
 use craft_ui::form::SliderField;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
-use craft_ui::value_drag::{Slider, SliderScale};
+use craft_ui::value_drag::{Slider, SliderScale, TrackPress};
 use egui::{Id, Key, Modifiers, Pos2, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -38,12 +38,16 @@ struct Rig {
 
 impl Rig {
     fn new(scale: SliderScale, range: std::ops::RangeInclusive<f64>, step: Option<f64>) -> Self {
+        Self::with_track_press(scale, range, step, TrackPress::OnRelease)
+    }
+
+    fn with_track_press(scale: SliderScale, range: std::ops::RangeInclusive<f64>, step: Option<f64>, track_press: TrackPress) -> Self {
         let value = Rc::new(RefCell::new(*range.start()));
         let id = Rc::new(Cell::new(Id::NULL));
         let (held, seen) = (Rc::clone(&value), Rc::clone(&id));
         let mut fixture = Fixture::new(move |ui| {
             let mut value = held.borrow_mut();
-            let slider = Slider::new(Bind::bound(&mut *value), range.clone()).scale(scale).label("Mapped");
+            let slider = Slider::new(Bind::bound(&mut *value), range.clone()).scale(scale).track_press(track_press).label("Mapped");
             let slider = match step {
                 Some(step) => slider.step(step),
                 None => slider,
@@ -184,4 +188,38 @@ fn custom_scale_does_not_change_builtin_linear_power_or_log_tracks() {
         assert!((*rig.value.borrow() - value).abs() < 0.001, "{scale:?} midpoint");
         assert!((rig.thumb().center().x - rig.at(0.5).x).abs() < 0.001);
     }
+}
+
+#[trial]
+fn unstepped_log_track_pages_match_arrow_steps_and_keep_pointer_drag_endpoints() {
+    let mut rig = Rig::with_track_press(SliderScale::Log, 1.0..=10_000.0, None, TrackPress::PageOnRelease(std::num::NonZeroU8::MIN));
+    let one_tenth_decade = 10.0_f64.powf(0.1);
+
+    rig.set(100.0);
+    rig.click(0.9);
+    assert!((*rig.value.borrow() - 100.0 * one_tenth_decade).abs() < 1e-9);
+
+    rig.set(100.0);
+    rig.click(0.1);
+    assert!((*rig.value.borrow() - 100.0 / one_tenth_decade).abs() < 1e-9);
+
+    let mut edges = Rig::with_track_press(
+        SliderScale::Log,
+        1.0..=10_000.0,
+        None,
+        TrackPress::PageOnRelease(std::num::NonZeroU8::new(6).expect("nonzero page count")),
+    );
+    edges.set(3_000.0);
+    edges.click(1.0);
+    assert_eq!(*edges.value.borrow(), 10_000.0, "a page past the upper endpoint stays bounded");
+
+    edges.set(3.0);
+    edges.click(0.0);
+    assert_eq!(*edges.value.borrow(), 1.0, "a page past the lower endpoint stays bounded");
+
+    rig.set(100.0);
+    let from = rig.thumb().center();
+    let to = rig.at(0.6);
+    rig.fixture.advance(1.0).drag_at(from, to - from).settle();
+    assert!((*rig.value.borrow() - 10_000.0_f64.powf(0.6)).abs() < 1e-8, "a drag still follows its released pointer endpoint");
 }
