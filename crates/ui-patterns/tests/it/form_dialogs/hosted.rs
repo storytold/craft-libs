@@ -13,7 +13,7 @@ use craft_ui::patterns::form_dialogs::{
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::measure;
-use craft_ui::testing::{Fixture, Target, pointer, trial};
+use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -461,6 +461,7 @@ fn export_as_writes_one_file_per_scale_all_row_and_only_from_its_button() {
     assert_eq!(ExportOptions::default().profile, ExportProfile::Srgb, "Convert to sRGB is on by default");
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = fixture(&host);
+    fixture.window(Vec2::new(1400.0, 1400.0));
     host.borrow_mut().open(HostedExportAs::new("Poster", PICTURE, ExportOptions::default()));
     fixture.idle(10);
     let options = |host: &Rc<RefCell<DialogHost>>| host.borrow().get::<HostedExportAs>().map(|dialog| dialog.options().clone()).expect("open");
@@ -485,25 +486,9 @@ fn export_as_writes_one_file_per_scale_all_row_and_only_from_its_button() {
         [ScaleRow::default(), ScaleRow::new(ScaleSize::X0_5, "@0.5x"), ScaleRow::new(ScaleSize::X0_75, "@0.75x")],
         "+ adds the next sizes"
     );
-    let visible_third = |fixture: &Fixture| -> Option<Target> {
-        let target = fixture.by_label("Remove size 3")?;
-        let rect = fixture.platform_tree().bounds_of(target.node)?;
-        Some(Target { node: target.node, rect })
-    };
-    if !visible_third(&fixture).is_some_and(|target| target.rect.width() > 0.0 && target.rect.height() > 0.0) {
-        // The root arena clip misses this body's nested scroll clip. Use platform-clamped bounds and scroll until the
-        // button has visible area before clicking; a fully clipped node has zero-area bounds.
-        for _ in 0..8 {
-            if visible_third(&fixture).is_some_and(|target| target.rect.width() > 0.0 && target.rect.height() > 0.0) {
-                break;
-            }
-            let scale_all = fixture.by_label("Scale All").expect("the Scale All section");
-            fixture.frame(vec![pointer::moved(scale_all.center()), pointer::wheel(-120.0)]).settle();
-        }
-    }
-    let third = visible_third(&fixture)
-        .filter(|target| target.rect.width() > 0.0 && target.rect.height() > 0.0)
-        .expect("the third row's nonempty platform-visible part after scrolling");
+    let third = fixture.by_label("Remove size 3").expect("the third row's remove button");
+    let visible_third = fixture.platform_tree().bounds_of(third.node).expect("the third row is in the platform tree");
+    assert!(visible_third.width() > 0.0 && visible_third.height() > 0.0, "the third row is visible in the explicit test window: {visible_third:?}");
     fixture.click(&third).idle(4);
     assert_eq!(options(&host).scale_all.len(), 2);
 

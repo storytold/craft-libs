@@ -112,7 +112,7 @@ fn pixel_aligned_pictures_cover_pan_edges_and_align_the_fitting_axis() {
     let mut fixture = Fixture::new(move |ui| {
         let view = shown_view.borrow().clone();
         let observed_paint = Rc::clone(&observed_paint);
-        let pane = PreviewPane::new("Preview", SizedTexture::new(TextureId::default(), vec2(800.0, 160.0)), &view)
+        let pane = PreviewPane::new("Preview", SizedTexture::new(TextureId::default(), vec2(800.0, 120.0)), &view)
             .pixel_aligned_origin(true)
             .overlay(move |painter, _, picture| {
                 *observed_paint.borrow_mut() =
@@ -130,7 +130,7 @@ fn pixel_aligned_pictures_cover_pan_edges_and_align_the_fitting_axis() {
     let (rect, parent_clip, fitted, pixels_per_point, thin) = observation();
     let clip = rect.shrink(thin).intersect(parent_clip);
     assert!(fitted.height() < clip.height(), "the vertical axis fits: {fitted:?} in {clip:?}");
-    assert_eq!(fitted.size(), vec2(800.0, 160.0), "pixel alignment does not change the picture scale");
+    assert_eq!(fitted.size(), vec2(800.0, 120.0), "pixel alignment does not change the picture scale");
     assert!(on_device_pixel(fitted.min.y, pixels_per_point), "the fitting axis aligns: {fitted:?}");
 
     view.borrow_mut().transform.offset.x = 10_000.0;
