@@ -357,6 +357,9 @@ struct CurrentOffer {
     offer: WlDataOffer,
     mimes: Vec<String>,
     expired: bool,
+    /// The first selection after our own write's sync, offering exactly our source's formats: the
+    /// compositor's echo of our copy. While it is expired (no focus) our source still answers.
+    own_echo: bool,
 }
 
 struct SeatEntry {
@@ -514,8 +517,9 @@ impl State {
 
     /// The seat's source only while it can stand in for reading the current offer.
     fn seat_published_source(&self, seat_id: u32) -> Option<&SourceEntry> {
-        let source_id = self.seats.get(&seat_id)?.published_source?;
-        self.sources.get(&source_id).filter(|source| source.local_read_sync.is_some())
+        let seat = self.seats.get(&seat_id)?;
+        let echo_unfocused = seat.selection.as_ref().is_some_and(|sel| sel.own_echo && sel.expired);
+        self.sources.get(&seat.published_source?).filter(|source| source.local_read_sync.is_some() || echo_unfocused)
     }
 
     fn current_formats(&self) -> Vec<String> {
@@ -1122,17 +1126,22 @@ impl Dispatch<WlDataDevice, u32> for State {
                 // The compositor can echo our own selection before the write's sync. After it,
                 // follow the new selection (including a clear) even if cancellation is delayed.
                 // Keep the source alive for send requests and normal seat teardown.
+                let mut ended_source_mimes = None;
                 if let Some(source) = entry.published_source.and_then(|id| state.sources.get_mut(&id))
                     && source.local_read_sync.is_some_and(|sync| state.last_sync_done >= sync)
                 {
                     source.local_read_sync = None;
+                    ended_source_mimes = Some(source.payload.iter().map(|(mime, _)| mime.clone()).collect::<Vec<_>>());
                 }
                 if let Some(old) = entry.selection.take() {
                     old.offer.destroy();
                 }
                 if let Some(offer) = id {
                     let mimes = state.pending_offers.remove(&offer.id()).unwrap_or_default();
-                    entry.selection = Some(CurrentOffer { offer, mimes, expired: false });
+                    let own_echo = ended_source_mimes.is_some_and(|own| {
+                        own.len() == mimes.len() && own.iter().all(|mime| mimes.contains(mime)) && mimes.iter().all(|mime| own.contains(mime))
+                    });
+                    entry.selection = Some(CurrentOffer { offer, mimes, expired: false, own_echo });
                 }
             }
             wl_data_device::Event::Enter { id: Some(offer), .. } => {
