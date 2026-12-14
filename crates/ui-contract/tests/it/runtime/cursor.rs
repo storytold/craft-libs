@@ -146,6 +146,7 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
         PaintedCursor::Locator,
         PaintedCursor::arrow(false),
         PaintedCursor::arrow(true),
+        PaintedCursor::badged_arrow(true, CursorBadge::Add),
         PaintedCursor::BlackArrow,
         PaintedCursor::path_text(true, false),
         PaintedCursor::pointer_tool(PointerGlyph::Crosshair, IconId::new("crop")),

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use craft_behavior::kurbo::Point;
 use craft_behavior::{EditEvent, Metrics, Mixed};
 use craft_keymap::{Chord, Key, Mods};
+use craft_theme::Srgba;
 use craft_ui::canvas::{canvas_snap, canvas_space};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
@@ -26,7 +27,9 @@ use egui::{Color32, Pos2, Rect, Response, Vec2, vec2};
 
 use super::gradient_line::{at_screen, midpoint_location};
 use super::{GradientStyle, LineGradient, LinePart};
-use craft_color_ui::ui::gradient::{GradientWords, Sampler, StopColor, StopRef, StopRow, StopRows, StopRules, marker_texts};
+use craft_color_ui::ui::gradient::{
+    GradientStops, GradientWords, Sampler, StopColor, StopRef, StopRow, StopRows, StopRules, default_sampler, marker_texts, stops,
+};
 use parts::{END, LINE, MIDPOINT, START, STOP, line_part};
 
 craft_ui::words! {
@@ -98,8 +101,9 @@ const TEAR_OFF: f32 = 36.0;
 ///   the drag ends there, more than the style's tear-off distance from the line while its row is above `rules.min`, a
 ///   midpoint moves within its segment. Alt drags a copy of a stop with [`alt_copies`](Self::alt_copies). Every update is
 ///   the whole edit of the gradient at the press. Ends and the line snap through the canvas's `Snap`.
-/// - A press on a stop or midpoint selects it and the selection follows a dragged stop. A click on the line adds a colour
-///   stop there and selects it. A double-click on a stop, or on an end for the stop there, sets
+/// - A press on a stop or midpoint selects it and the selection follows a dragged stop. A click adds and selects a
+///   colour stop on the line by default. With [`side_stop_color`](Self::side_stop_color), clicks beside the line or
+///   on its start extension add a stop at the projection of the click. A double-click on a stop, or on an end for the stop there, sets
 ///   [`color_requested`](GradientOverlayOutput::color_requested). A secondary click sets
 ///   [`context`](GradientOverlayOutput::context).
 /// - Keys (one Tab stop): Page Down and Page Up pick the next and previous part, Home and End the first and last: the
@@ -123,6 +127,10 @@ pub struct GradientOverlay<'a> {
     /// Colours a stop added on the line; the default sampler of the rules' rows by default.
     #[prop]
     sampler: Option<&'a Sampler>,
+    /// Enables adding a stop beside the line and on its start extension, using this colour.
+    /// The line still drags the gradient and the overlay's Add Stop keys use the same colour.
+    #[prop]
+    side_stop_color: Option<Srgba>,
     /// Whether midpoint diamonds show.
     #[prop]
     midpoints: bool,
@@ -173,6 +181,7 @@ impl<'a> GradientOverlay<'a> {
             value,
             rules: StopRules::default(),
             sampler: None,
+            side_stop_color: None,
             midpoints: true,
             reverse: false,
             style: GradientStyle::Linear,
@@ -232,6 +241,17 @@ impl<'a> GradientOverlay<'a> {
         let stop = value.stops.color.get(index)?;
         let request = craft_ui::runtime::requests::ColorRequest::new("gradient.stop", stop.color);
         Some(StopColor::new(index, stop.tag, request))
+    }
+
+    fn add_stop(&self, value: &GradientStops, at: f32) -> Option<(GradientStops, usize)> {
+        let add = |sampler: &Sampler| stops::add(value, StopRow::Color, at, sampler, &self.rules);
+        match self.side_stop_color {
+            Some(color) => add(&move |_: &GradientStops, _: f32| color),
+            None => {
+                let default = default_sampler(self.rules.rows);
+                add(self.sampler.unwrap_or(&default))
+            }
+        }
     }
 
     /// The group's accessible value.

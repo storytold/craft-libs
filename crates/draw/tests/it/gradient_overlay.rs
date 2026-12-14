@@ -3,8 +3,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
+use craft_behavior::{CanvasView, Cursor, CursorBadge, PaintedCursor};
 use craft_color_ui::ui::gradient::{ColorStop, GradientStops, StopRef, StopRow};
 use craft_draw::ui::gradient::GradientOverlay;
 use craft_draw::ui::gradient::gradient_line::{GradientLine, LineGradient};
@@ -44,6 +44,10 @@ fn shown() -> Shown {
 
 /// The overlay over [`gradient`], with or without `arrows_turn`.
 fn shown_with(arrows_turn: bool) -> Shown {
+    shown_with_side_stop(arrows_turn, None)
+}
+
+fn shown_with_side_stop(arrows_turn: bool, color: Option<Srgba>) -> Shown {
     let value = Rc::new(RefCell::new(gradient()));
     let selected = Rc::new(RefCell::new(None));
     let requested = Rc::new(RefCell::new(0));
@@ -62,6 +66,9 @@ fn shown_with(arrows_turn: bool) -> Shown {
             if arrows_turn {
                 overlay = overlay.arrows_turn();
             }
+            if let Some(color) = color {
+                overlay = overlay.side_stop_color(color);
+            }
             let out = overlay.show_at(ui, body.rect);
             *asked.borrow_mut() += usize::from(out.color_requested.is_some());
             let mut edits = edits.borrow_mut();
@@ -72,6 +79,73 @@ fn shown_with(arrows_turn: bool) -> Shown {
     });
     fixture.settle();
     Shown { fixture, value, selected, requested, ended, read_only }
+}
+
+const FOREGROUND: Srgba = Srgba { r: 0.2, g: 0.4, b: 0.7, a: 1.0 };
+
+fn line_start(shown: &Shown) -> Pos2 {
+    shown.fixture.by_label("Start point").expect("the start handle is visible").center()
+}
+
+#[trial]
+fn clicking_either_side_projects_and_selects_one_foreground_stop() {
+    for y in [-23.0, -8.0, 8.0, 23.0] {
+        let mut shown = shown_with_side_stop(false, Some(FOREGROUND));
+        let along = 65.47_f32;
+        let point = line_start(&shown) + egui::vec2(along, y);
+        shown.fixture.frame(vec![egui::Event::PointerMoved(point)]).settle();
+        let cursor = craft_ui::runtime::cursor::current(shown.fixture.ctx());
+        shown.fixture.click_at(point).settle();
+        let value = shown.value.borrow();
+        assert_eq!(value.stops.color.len(), 4, "one stop added");
+        assert_eq!(*shown.selected.borrow(), Some(StopRef::Color(1)));
+        let stop = &value.stops.color[1];
+        let rounded = (along / 200.0 * 1_000.0).round() / 1_000.0;
+        assert!((stop.location - rounded).abs() < 1e-5, "the stop is projected and rounded to a tenth of a percent");
+        assert_eq!(stop.color, FOREGROUND);
+        assert_eq!(stop.midpoint, 0.5);
+        assert_eq!(shown.ended.borrow().0, 1, "one completed edit for the host");
+        assert_eq!(cursor, Some(Cursor::Painted(PaintedCursor::badged_arrow(true, CursorBadge::Add))));
+    }
+}
+
+#[trial]
+fn only_the_side_bands_and_start_extension_add_to_an_opted_in_gradient() {
+    let mut shown = shown_with_side_stop(false, Some(FOREGROUND));
+    let start = line_start(&shown);
+    for offset in [egui::vec2(83.0, 0.0), egui::vec2(83.0, 7.0), egui::vec2(83.0, 24.0), egui::vec2(5.0, 18.0)] {
+        let point = start + offset;
+        shown.fixture.click_at(point).settle();
+        assert_eq!(shown.value.borrow().stops.color.len(), 3, "no stop at {offset:?}");
+        assert_eq!(shown.ended.borrow().0, 0);
+    }
+
+    shown.fixture.click_at(start - egui::vec2(19.0, 0.0)).settle();
+    let value = shown.value.borrow();
+    assert_eq!(value.stops.color.len(), 4);
+    let Some(StopRef::Color(index)) = *shown.selected.borrow() else { panic!("the added stop is selected") };
+    assert_eq!(value.stops.color[index].location, 0.0);
+    assert_eq!(value.stops.color[index].color, FOREGROUND);
+    assert_eq!(shown.ended.borrow().0, 1);
+}
+
+#[trial]
+fn the_side_policy_is_opt_in_and_keyboard_add_uses_its_color() {
+    let mut ordinary = shown();
+    let start = line_start(&ordinary);
+    ordinary.fixture.click_at(start + egui::vec2(83.0, 15.0)).settle();
+    assert_eq!(ordinary.value.borrow().stops.color.len(), 3, "an ordinary overlay has no add band");
+    ordinary.fixture.click_at(start + egui::vec2(83.0, 0.0)).settle();
+    assert_eq!(ordinary.value.borrow().stops.color.len(), 4, "an ordinary overlay adds on the line");
+
+    let mut opted_in = shown_with_side_stop(false, Some(FOREGROUND));
+    focus_line(&mut opted_in);
+    opted_in.fixture.key(Key::Insert, Modifiers::NONE).settle();
+    let value = opted_in.value.borrow();
+    let Some(StopRef::Color(index)) = *opted_in.selected.borrow() else { panic!("the keyboard selects the new stop") };
+    assert_eq!(value.stops.color.len(), 4);
+    assert_eq!(value.stops.color[index].color, FOREGROUND);
+    assert_eq!(opted_in.ended.borrow().0, 1);
 }
 
 /// The pointer drifting while the second press of a double click on a stop is held asks for its color and moves
