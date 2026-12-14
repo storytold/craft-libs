@@ -339,6 +339,21 @@ fn a_deleted_text_box_writes_its_text_deleted() {
 }
 
 #[test]
+fn a_deleted_text_box_writes_its_empty_paragraph_mark_deleted() {
+    // An empty paragraph in a deleted box has no runs to delete: its paragraph mark is
+    // the deletion, written as `w:del` in the mark's run properties inside the box's
+    // content, and it reads back as a deleted mark.
+    let bytes = box_anchored_in_a_deletion("", None);
+    let xml = document_xml(&bytes);
+    let content = xml.split("txbxContent").nth(1).and_then(|t| t.split("</w:txbxContent>").next()).unwrap_or("");
+    assert!(content.contains("<w:del "), "{xml}");
+    let r = craft_docx::read(&bytes).unwrap();
+    let id = boxes(&r)[0];
+    let para = r.parts.get(&id).unwrap().blocks[0].as_para().unwrap();
+    assert_eq!(para.mark.del, Some(0), "{para:?}");
+}
+
+#[test]
 fn a_deleted_opaque_object_writes_its_fallback_text_deleted() {
     // The Opaque fallback is ordinary run text: in a deleted run it goes in `w:delText`,
     // where readers look for deleted text, not `w:t` inside `w:del`.

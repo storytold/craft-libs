@@ -413,6 +413,9 @@ fn deleted_blocks_memo(
                             c.del = Some(del);
                         }
                     });
+                    if p.mark.del.is_none() {
+                        p.mark.del = Some(del);
+                    }
                     std::sync::Arc::new(Block::Para(p))
                 }
                 Block::Table(t) if depth < MAX_DEPTH => {
@@ -733,6 +736,22 @@ mod deleted_blocks_tests {
         let inner = a.as_table().unwrap();
         let para = inner.rows[0].cells[0].blocks[0].as_para().unwrap();
         assert_eq!(para.props_at(0).del, Some(7));
+    }
+
+    #[test]
+    fn paragraph_marks_are_marked_deleted_with_their_runs() {
+        // The mark is part of the paragraph: a deleted box deletes the marks too (an empty
+        // paragraph has nothing else to delete). A mark already carrying its own revision
+        // keeps it, like a run that is already deleted.
+        let plain = para_block(Paragraph::with_text("leaf", Default::default()));
+        let empty = para_block(Paragraph::with_text("", Default::default()));
+        let mut own = Paragraph::with_text("own", Default::default());
+        own.mark.del = Some(3);
+        let own = para_block(own);
+        let out = deleted_blocks(&[plain, empty, own], 7, 0);
+        assert_eq!(out[0].as_para().unwrap().mark.del, Some(7));
+        assert_eq!(out[1].as_para().unwrap().mark.del, Some(7));
+        assert_eq!(out[2].as_para().unwrap().mark.del, Some(3));
     }
 
     #[test]
