@@ -76,8 +76,10 @@ impl Outcome for DynamicControlRowOutput {
 
 /// Photoshop's `Control: [Off ▾] [25] [~]` row under a jitter slider: the control `Select`, the
 /// Fade steps field (1 to 9999, only while the current control is [`fade`](DynamicControl::fade))
-/// and the response curve toggle (only while it takes a [`curve`](DynamicControl::curve); lit while
-/// the curve is open or not linear). The app lists the entries it offers (the direction controls
+/// and the response curve toggle (only while the current control is an offered entry marked
+/// [`curve`](DynamicControl::curve), or is the unoffered value the app passed to
+/// [`curve_for_unoffered`](Self::curve_for_unoffered); lit while the curve is open or not
+/// linear). The app lists the entries it offers (the direction controls
 /// only for Angle Jitter) and shows its curve editor in its own slot under the row when
 /// [`DynamicControlRowOutput::curve_toggled`] opens it.
 ///
