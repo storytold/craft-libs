@@ -799,6 +799,10 @@ impl Component for PrintPreview<'_> {
     /// reads both, keeping nothing across passes. Only a running drag takes the release: a part that senses no click
     /// reports `click: false` within the slop too.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // A provider can remove cropping before Release; its old snapshot must not cancel a later crop.
+        if self.sheet.crop.is_none() || self.sheet.image_box().is_none() {
+            cx.press_slot::<CropDrag>().take();
+        }
         let Some(place) = self.place(cx.rect) else { return };
         if let (Some(crop), Some(image)) = (self.sheet.crop, self.sheet.image_box()) {
             for (edge, key) in CROP_EDGES.into_iter().enumerate() {

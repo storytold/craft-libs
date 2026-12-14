@@ -18,6 +18,7 @@ struct CropFixture {
     updates: Rc<RefCell<Vec<Rect>>>,
     moves: Rc<Cell<usize>>,
     texture: Rc<Cell<Option<egui::TextureId>>>,
+    crop_enabled: Rc<Cell<bool>>,
 }
 
 fn rig(enabled: bool) -> CropFixture {
@@ -33,6 +34,8 @@ fn rig_with(enabled: bool, image: Rect, selected: Rect, paper_color: Option<Colo
     let moved = moves.clone();
     let texture = Rc::new(Cell::new(None));
     let tex = texture.clone();
+    let crop_enabled = Rc::new(Cell::new(enabled));
+    let enabled = crop_enabled.clone();
     let mut settings = Settings::default();
     let mut fields = DialogFields::new();
     let printers = vec![Printer::new("Synthetic")];
@@ -43,7 +46,7 @@ fn rig_with(enabled: bool, image: Rect, selected: Rect, paper_color: Option<Colo
         if let Some(color) = paper_color {
             sheet = sheet.paper_color(color);
         }
-        if enabled {
+        if enabled.get() {
             sheet = sheet.crop(PrintCrop::new(current.get(), vec2(1.0 / 600.0, 1.0 / 400.0)).unwrap());
         }
         let out = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields)).sheet(&sheet).ready(true).show(ui);
@@ -54,7 +57,7 @@ fn rig_with(enabled: bool, image: Rect, selected: Rect, paper_color: Option<Colo
         }
     });
     fixture.room(vec2(1200.0, 900.0)).settle();
-    CropFixture { fixture, crop, updates, moves, texture }
+    CropFixture { fixture, crop, updates, moves, texture, crop_enabled }
 }
 
 #[trial]
@@ -507,4 +510,30 @@ fn enlarged_pointer_targets_keep_crossing_triangles_separate_and_rectangles_expa
     assert!(crop.get().left() > initial().left(), "noncrossing rectangle retains its expanded pointer target");
     f.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(crop.get(), initial());
+}
+
+#[trial]
+fn disabling_crop_during_a_drag_cannot_cancel_a_later_provider_rectangle() {
+    let CropFixture { fixture: mut f, crop, updates, moves, crop_enabled, .. } = rig(true);
+    let opening = crop.get();
+    let target = f.by_label(CROP_LABELS[0]).unwrap();
+    let delta = vec2(12.0, 0.0);
+    f.drag_hold_at(target.center(), delta).settle();
+    assert_ne!(crop.get(), opening, "the first real drag creates a saved crop snapshot");
+    crop_enabled.set(false);
+    f.frame(Vec::new());
+    assert!(f.by_label(CROP_LABELS[0]).is_none(), "the provider actually removed crop controls before Release");
+    f.release_at(target.center() + delta).settle();
+
+    let replacement = Rect::from_min_max(pos2(0.3, 0.35), pos2(0.7, 0.65));
+    crop.set(replacement);
+    crop_enabled.set(true);
+    f.settle();
+    assert_eq!(crop.get(), replacement, "the reenabled provider owns its new rectangle");
+    let events_before = updates.borrow().len();
+    let target = f.by_label(CROP_LABELS[0]).unwrap();
+    f.press(&target).key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(crop.get(), replacement, "an unmoved new press must not restore the disabled gesture's crop");
+    assert_eq!(updates.borrow().len(), events_before, "Cancel before a new drag emits no stale crop event");
+    assert_eq!(moves.get(), 0, "neither crop gesture moves the image");
 }
