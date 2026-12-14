@@ -124,7 +124,8 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
         self
     }
 
-    /// The app's rows after Warp in the box menu; a pick is reported as [`TransformOverlayOutput::menu_row`].
+    /// The app's rows in the box menu, as their own group before Rotate Object; a pick is reported as
+    /// [`TransformOverlayOutput::menu_row`].
     #[must_use]
     pub fn menu_rows(mut self, rows: &'a [Entry<String>]) -> Self {
         self.menu_rows = rows;
@@ -276,14 +277,13 @@ fn far_context_click<W: TransformWarp>(
     (distance.is_finite() && distance > pixels).then_some(doc_at)
 }
 
-/// `entries` (the session's menu) with the app's `rows` after the Warp entry, set off by a separator; the presets
-/// group that follows starts with its own separator. Row `i` picks as [`TransformChoice::Row`]`(i)`.
+/// `entries` (the session's menu) with the app's `rows` as their own group before Rotate Object: the separator after
+/// Toggle Guides comes before them and one more after them. Row `i` picks as [`TransformChoice::Row`]`(i)`.
 fn splice_rows(mut entries: Vec<Entry<TransformChoice>>, rows: &[Entry<String>]) -> Vec<Entry<TransformChoice>> {
     if rows.is_empty() {
         return entries;
     }
-    let after_warp = entries.iter().position(|entry| entry.value() == Some(&TransformChoice::Warp)).map_or(entries.len(), |at| at + 1);
-    let app_rows = std::iter::once(Entry::separator()).chain(rows.iter().enumerate().map(|(i, row)| {
+    let app_rows = rows.iter().enumerate().map(|(i, row)| {
         if row.is_separator() {
             return Entry::separator();
         }
@@ -295,8 +295,13 @@ fn splice_rows(mut entries: Vec<Entry<TransformChoice>>, rows: &[Entry<String>])
             Some(reason) => entry.disabled_reason(reason.clone()),
             None => entry,
         }
-    }));
-    entries.splice(after_warp..after_warp, app_rows);
+    });
+    match entries.iter().position(|entry| entry.value() == Some(&TransformChoice::RotateObject)) {
+        Some(at) => {
+            entries.splice(at..at, app_rows.chain(std::iter::once(Entry::separator())));
+        }
+        None => entries.extend(std::iter::once(Entry::separator()).chain(app_rows)),
+    }
     entries
 }
 

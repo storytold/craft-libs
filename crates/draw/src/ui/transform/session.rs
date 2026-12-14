@@ -544,61 +544,54 @@ impl<W: TransformWarp> TransformSession<W> {
         self.history.can_redo()
     }
 
-    /// The box's right-click menu: Free Transform, Scale, Rotate, Skew, Distort, Perspective, Warp,
-    /// a separator, Rotate 180°, Rotate 90° Clockwise, Rotate 90° Counter Clockwise, a separator,
-    /// Flip Horizontal, Flip Vertical. The current mode is checked; modes the content refuses (Distort, Perspective under
-    /// `allow.distort == false`), Warp when the content refuses it (`allow.warp == false`) and every
-    /// preset in the Warp phase are disabled. Puppet Warp and Content-Aware Scale rows are the app's to
-    /// add, after Warp, with [`TransformOverlay::menu_rows`](super::TransformOverlay::menu_rows).
+    /// The box's right-click menu, as measured in the reference application (photocraft#16728), a separator between
+    /// the groups: Free Transform / Scale, Rotate, Skew, Distort, Perspective / Warp, Split Warp Horizontally, Split
+    /// Warp Vertically, Split Warp Crosswise, Remove Warp Split / Convert Warp Anchor Point / Toggle Guides / Rotate
+    /// Object / Rotate 180°, Rotate 90° Clockwise, Rotate 90° Counter Clockwise / Flip Horizontal, Flip Vertical. No row
+    /// is ever checked. Modes the content refuses (Distort, Perspective under `allow.distort == false`), Warp when the
+    /// content refuses it (`allow.warp == false`) and every preset in the Warp phase are disabled; the warp rows follow
+    /// [`warp_rows`](Self::warp_rows), and Rotate Object is always disabled. Puppet Warp and Content-Aware Scale rows
+    /// are the app's to add, in their own group before Rotate Object, with
+    /// [`TransformOverlay::menu_rows`](super::TransformOverlay::menu_rows).
     ///
-    /// With the [placement menu](Self::placement_menu) on, the list follows the placement order instead: Place and Cancel first, no Free Transform row.
+    /// With the [placement menu](Self::placement_menu) on, the list follows the placement order instead: Place and
+    /// Cancel first, no Free Transform row.
     pub fn menu(&self, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
-        // pc: crates/ui-egui/src/canvas/canvas_tool_menu.rs:75 (`TRANSFORM_MENU`).
         if self.placement_menu {
             return self.placement_entries(words);
         }
-        let warping = self.phase() == TransformPhase::Warp;
         let allow = self.allow;
-        let mode = |label: &Label, mode: TransformMode, allowed: bool, checked: bool| {
-            Entry::new(TransformChoice::Mode(mode), label.clone()).checked(checked && !warping).enabled(allowed)
-        };
-        let free = self.mode == TransformMode::Free;
-        let preset = |label: &Label, preset: TransformPreset| Entry::new(TransformChoice::Preset(preset), label.clone()).enabled(!warping);
-        vec![
-            mode(&words.free_transform, TransformMode::Free, true, free),
-            mode(&words.scale, TransformMode::Scale, true, self.mode == TransformMode::Scale),
-            mode(&words.rotate, TransformMode::Rotate, allow.rotate, self.mode == TransformMode::Rotate),
-            mode(&words.skew, TransformMode::Skew, allow.skew, self.mode == TransformMode::Skew),
-            mode(&words.distort, TransformMode::Distort, allow.distort, self.mode == TransformMode::Distort),
-            mode(&words.perspective, TransformMode::Perspective, allow.distort, self.mode == TransformMode::Perspective),
-            Entry::new(TransformChoice::Warp, words.warp.clone()).checked(warping).enabled(allow.warp),
+        let mode = |label: &Label, mode: TransformMode, allowed: bool| Entry::new(TransformChoice::Mode(mode), label.clone()).enabled(allowed);
+        let mut entries = vec![
+            mode(&words.free_transform, TransformMode::Free, true),
             Entry::separator(),
-            preset(&words.rotate_180, TransformPreset::Rotate180),
-            preset(&words.rotate_90_clockwise, TransformPreset::Rotate90Clockwise),
-            preset(&words.rotate_90_counter_clockwise, TransformPreset::Rotate90CounterClockwise),
+            mode(&words.scale, TransformMode::Scale, true),
+            mode(&words.rotate, TransformMode::Rotate, allow.rotate),
+            mode(&words.skew, TransformMode::Skew, allow.skew),
+            mode(&words.distort, TransformMode::Distort, allow.distort),
+            mode(&words.perspective, TransformMode::Perspective, allow.distort),
             Entry::separator(),
-            preset(&words.flip_horizontal, TransformPreset::FlipHorizontal),
-            preset(&words.flip_vertical, TransformPreset::FlipVertical),
-        ]
+        ];
+        entries.extend(self.warp_rows(words));
+        entries.push(Entry::separator());
+        entries.push(Self::rotate_object(words));
+        let [rotate_180, rotate_cw, rotate_ccw, flip_h, flip_v] = self.preset_rows(words);
+        entries.extend([Entry::separator(), rotate_180, rotate_cw, rotate_ccw, Entry::separator(), flip_h, flip_v]);
+        entries
     }
 
     /// The placement menu, separators between the groups: Place, Cancel / Scale, Rotate, Skew, Perspective, Distort /
     /// Rotate Object / the three rotations / Warp, the three warp splits, Remove Warp Split / Convert Warp Anchor Point /
-    /// Toggle Guides / the two flips. No Free Transform row. Place and Cancel are always enabled; the modes, Warp and
-    /// the presets follow [`menu`](Self::menu)'s rules. The warp splits and Toggle Guides are enabled only in the Warp
-    /// phase, where the app handles their picks; Rotate Object, Remove Warp Split and Convert Warp Anchor Point stay
-    /// disabled in both phases.
+    /// Toggle Guides / the two flips. No Free Transform row and, as in [`menu`](Self::menu), no checked row. Place and
+    /// Cancel are always enabled; the modes, Warp, the warp rows and the presets follow [`menu`](Self::menu)'s rules.
     fn placement_entries(&self, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
-        let warping = self.phase() == TransformPhase::Warp;
         let allow = self.allow;
-        let mode = |label: &Label, mode: TransformMode, allowed: bool| {
-            Entry::new(TransformChoice::Mode(mode), label.clone()).checked(self.mode == mode && !warping).enabled(allowed)
-        };
-        let preset = |label: &Label, preset: TransformPreset| Entry::new(TransformChoice::Preset(preset), label.clone()).enabled(!warping);
-        let row = |label: &Label, choice: TransformChoice, enabled: bool| Entry::new(choice, label.clone()).enabled(enabled);
-        vec![
-            row(&words.place, TransformChoice::Place, true),
-            row(&words.cancel, TransformChoice::Cancel, true),
+        let mode = |label: &Label, mode: TransformMode, allowed: bool| Entry::new(TransformChoice::Mode(mode), label.clone()).enabled(allowed);
+        let row = |label: &Label, choice: TransformChoice| Entry::new(choice, label.clone());
+        let [rotate_180, rotate_cw, rotate_ccw, flip_h, flip_v] = self.preset_rows(words);
+        let mut entries = vec![
+            row(&words.place, TransformChoice::Place),
+            row(&words.cancel, TransformChoice::Cancel),
             Entry::separator(),
             mode(&words.scale, TransformMode::Scale, true),
             mode(&words.rotate, TransformMode::Rotate, allow.rotate),
@@ -606,13 +599,27 @@ impl<W: TransformWarp> TransformSession<W> {
             mode(&words.perspective, TransformMode::Perspective, allow.distort),
             mode(&words.distort, TransformMode::Distort, allow.distort),
             Entry::separator(),
-            row(&words.rotate_object, TransformChoice::RotateObject, false),
+            Self::rotate_object(words),
             Entry::separator(),
-            preset(&words.rotate_180, TransformPreset::Rotate180),
-            preset(&words.rotate_90_clockwise, TransformPreset::Rotate90Clockwise),
-            preset(&words.rotate_90_counter_clockwise, TransformPreset::Rotate90CounterClockwise),
+            rotate_180,
+            rotate_cw,
+            rotate_ccw,
             Entry::separator(),
-            Entry::new(TransformChoice::Warp, words.warp.clone()).checked(warping).enabled(allow.warp),
+        ];
+        entries.extend(self.warp_rows(words));
+        entries.extend([Entry::separator(), flip_h, flip_v]);
+        entries
+    }
+
+    /// Both menus' warp groups: Warp, the three warp splits, Remove Warp Split / Convert Warp Anchor Point / Toggle
+    /// Guides, with separators between them. Warp is disabled when the content refuses it. The warp splits and Toggle
+    /// Guides are enabled only in the Warp phase, where the app handles their picks; Remove Warp Split and Convert Warp
+    /// Anchor Point are always disabled.
+    fn warp_rows(&self, words: &TransformMenuWords) -> [Entry<TransformChoice>; 9] {
+        let warping = self.phase() == TransformPhase::Warp;
+        let row = |label: &Label, choice: TransformChoice, enabled: bool| Entry::new(choice, label.clone()).enabled(enabled);
+        [
+            row(&words.warp, TransformChoice::Warp, self.allow.warp),
             row(&words.split_warp_horizontally, TransformChoice::SplitWarpHorizontally, warping),
             row(&words.split_warp_vertically, TransformChoice::SplitWarpVertically, warping),
             row(&words.split_warp_crosswise, TransformChoice::SplitWarpCrosswise, warping),
@@ -621,7 +628,23 @@ impl<W: TransformWarp> TransformSession<W> {
             row(&words.convert_warp_anchor_point, TransformChoice::ConvertWarpAnchorPoint, false),
             Entry::separator(),
             row(&words.toggle_guides, TransformChoice::ToggleGuides, warping),
-            Entry::separator(),
+        ]
+    }
+
+    /// Rotate Object, always disabled: the reference application greyed it in every state measured.
+    fn rotate_object(words: &TransformMenuWords) -> Entry<TransformChoice> {
+        Entry::new(TransformChoice::RotateObject, words.rotate_object.clone()).enabled(false)
+    }
+
+    /// Rotate 180°, Rotate 90° Clockwise, Rotate 90° Counter Clockwise, Flip Horizontal, Flip Vertical, each disabled
+    /// in the Warp phase.
+    fn preset_rows(&self, words: &TransformMenuWords) -> [Entry<TransformChoice>; 5] {
+        let warping = self.phase() == TransformPhase::Warp;
+        let preset = |label: &Label, preset: TransformPreset| Entry::new(TransformChoice::Preset(preset), label.clone()).enabled(!warping);
+        [
+            preset(&words.rotate_180, TransformPreset::Rotate180),
+            preset(&words.rotate_90_clockwise, TransformPreset::Rotate90Clockwise),
+            preset(&words.rotate_90_counter_clockwise, TransformPreset::Rotate90CounterClockwise),
             preset(&words.flip_horizontal, TransformPreset::FlipHorizontal),
             preset(&words.flip_vertical, TransformPreset::FlipVertical),
         ]
