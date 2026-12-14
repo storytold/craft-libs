@@ -4,9 +4,10 @@
 //! description a node's kind gives, and the wires' looks and routes.
 
 use craft_behavior::{CanvasTransform, EditEvent, IconId, Selection, keyed};
-use craft_theme::{ColorToken, ColorTokens, Rgba};
+use craft_theme::{ColorToken, ColorTokens, Contrast, Mode, Rgba, contrast_ratio, non_text_contrast_min, text_contrast_min};
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _, SpaceAction, TooltipSpec, lead_position};
+use craft_ui::contract::{Bind, CollectionEvent, PaintUi, Props as _, ShowCollection as _, SpaceAction, TooltipSpec, lead_position};
+use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::graph::{
     Node, NodeEvent, NodeFooter, NodeGraph, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, PortSide,
     Wire, WireEvent, WireLook, WireRoute,
@@ -67,6 +68,8 @@ struct Kind {
     icon: bool,
     /// Its input sits on the top and its output on the bottom (`NodeKind::port_side`).
     column: bool,
+    /// It shows a disclosure control with no fill of its own, named "Details" (`NodeKind::controls`).
+    folds: bool,
 }
 
 impl Kind {
@@ -85,6 +88,7 @@ impl Kind {
             white_title: false,
             icon: false,
             column: false,
+            folds: false,
         }
     }
 }
@@ -134,6 +138,12 @@ impl NodeKind for Kind {
 
     fn shape(&self) -> NodeShape {
         self.shape
+    }
+
+    fn controls(&self, ui: &mut PaintUi<'_>, rect: Rect) -> Option<()> {
+        let side = Rect::from_min_size(rect.min, Vec2::splat(16.0));
+        let edits = self.folds.then(|| ui.child("fold", side, Disclosure::new(Bind::given(true)).label("Details")).events)?;
+        (!edits.is_empty()).then_some(())
     }
 
     fn tooltip(&self) -> Option<String> {
@@ -1383,4 +1393,113 @@ fn a_dashed_wire_leaves_gaps_along_its_path_and_takes_clicks_in_them() {
 
     rig.click(Pos2::new(gap, dashed_band.center().y), Modifiers::NONE);
     assert_eq!(rig.wires_selected(), [2], "a click in a gap takes the dashed wire");
+}
+
+/// `shape`'s fill where it covers `at`.
+fn fill_at(shape: &egui::Shape, at: Pos2) -> Option<egui::Color32> {
+    match shape {
+        egui::Shape::Rect(rect) if rect.blur_width == 0.0 && rect.rect.contains(at) => Some(rect.fill),
+        egui::Shape::Circle(circle) if circle.center.distance(at) <= circle.radius => Some(circle.fill),
+        _ => None,
+    }
+}
+
+/// What shows at `at` on `canvas` once `shapes` are painted, with the pixel `ink` painted there after the first `index`
+/// of them when one is given: whatever is painted over an ink changes the ink too.
+fn shown_at(shapes: &[egui::Shape], canvas: Rgba, at: Pos2, ink: Option<(usize, egui::Color32)>) -> Rgba {
+    let mut shown = egui::Color32::from_rgb(canvas.0[0], canvas.0[1], canvas.0[2]);
+    for (index, shape) in shapes.iter().enumerate() {
+        match ink {
+            Some((inked, ink)) if inked == index => shown = shown.blend(ink),
+            _ => shown = fill_at(shape, at).map_or(shown, |fill| shown.blend(fill)),
+        }
+    }
+    Rgba::from(shown)
+}
+
+/// The contrast of the ink of shape `index` with what shows beside it at `at`.
+fn shown_contrast(shapes: &[egui::Shape], canvas: Rgba, at: Pos2, index: usize, ink: egui::Color32) -> f64 {
+    contrast_ratio(shown_at(shapes, canvas, at, Some((index, ink))), shown_at(shapes, canvas, at, None))
+}
+
+/// The text run `text` among `shapes`: its index, centre and ink.
+fn text_in(shapes: &[egui::Shape], text: &str) -> (usize, Pos2, egui::Color32) {
+    let found = shapes.iter().enumerate().find_map(|(index, shape)| match shape {
+        egui::Shape::Text(run) if run.galley.job.text == text => {
+            let ink = run.override_text_color.unwrap_or(run.galley.job.sections[0].format.color);
+            let ink = if ink == egui::Color32::PLACEHOLDER { run.fallback_color } else { ink };
+            Some((index, run.visual_bounding_rect().center(), ink))
+        }
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("{text} is painted"))
+}
+
+/// The topmost outline among `shapes` that runs along `around`, within a point: its index and ink.
+fn outline_in(shapes: &[egui::Shape], around: Rect) -> Option<(usize, egui::Color32)> {
+    let along = |rect: Rect| rect.min.distance(around.min) <= 1.5 && rect.max.distance(around.max) <= 1.5;
+    shapes.iter().enumerate().rev().find_map(|(index, shape)| match shape {
+        egui::Shape::Rect(rect) if along(rect.rect) && rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 => Some((index, rect.stroke.color)),
+        _ => None,
+    })
+}
+
+/// In every built-in theme's high contrast, a dimmed node's card shows darker than a plain node's, while its title,
+/// footer, port names and selected edge, and its inline control with the control's focus ring, keep the theme's contrast
+/// minimums against what is painted behind and over them. The control still takes a click.
+#[trial]
+fn a_dimmed_node_stays_readable_in_high_contrast() {
+    let modes = [Mode::Light, Mode::Dark];
+    for (theme, mode) in craft_theme::builtins().iter().flat_map(|theme| modes.map(|mode| (theme.id.clone(), mode))) {
+        let dim = Kind { folds: true, footer: Some("48 kHz"), ..Kind::new("Dim", ["B in", "B out"]) };
+        let kinds = vec![Kind::new("Plain", ["A in", "A out"]), dim];
+        let size = Vec2::new(160.0, 120.0);
+        let places = vec![Pos2::new(20.0, 20.0), Pos2::new(220.0, 20.0)];
+        let setup = Setup { sizes: vec![size; 2], labels: PortLabels::OnHover, dimmed: vec![1], ..Setup::cards(kinds, places) };
+        let mut rig = rig(setup);
+        rig.fixture.theme_id(theme.clone()).theme(mode, Contrast::High).settle();
+        let case = format!("{theme:?} {mode:?}");
+        let canvas = (*rig.colors.borrow()).expect("the graph was shown").surface.canvas;
+        let (text_least, mark_least) = (text_contrast_min(Contrast::High), non_text_contrast_min(Contrast::High));
+
+        let details = rig.fixture.by_label("Details").expect("the control shows");
+        rig.click(details.center(), Modifiers::NONE);
+        let edits = rig.events.borrow().iter().filter(|event| matches!(event, CollectionEvent::Item(_, NodeEvent::Edit(())))).count();
+        assert_eq!(edits, 1, "{case}: the control of a dimmed node takes a click");
+
+        let card = rig.fixture.by_label("Dim").expect("the node shows").rect;
+        rig.click(card.right_top() + Vec2::new(-20.0, 40.0), Modifiers::NONE);
+        assert_eq!(rig.nodes.borrow().items, [NodeId::new(1)], "{case}: the dimmed node takes a click");
+        let shapes = rig.fixture.frame_shapes();
+
+        let luminance = |at: Pos2| craft_theme::relative_luminance(shown_at(&shapes, canvas, at, None));
+        let blank = Vec2::new(-20.0, 20.0);
+        let plain = rig.fixture.by_label("Plain").expect("the node shows").rect;
+        assert!(luminance(card.right_top() + blank) < luminance(plain.right_top() + blank), "{case}: the dimmed card shows darker");
+
+        for text in ["Dim", "48 kHz", "B in", "B out"] {
+            let (index, at, ink) = text_in(&shapes, text);
+            let ratio = shown_contrast(&shapes, canvas, at, index, ink);
+            assert!(ratio >= text_least, "{case}: {text} reads at {ratio:.2}:1");
+        }
+        let (index, ink) = outline_in(&shapes, card).expect("the selected edge is painted");
+        let ratio = shown_contrast(&shapes, canvas, card.left_top() + Vec2::new(20.0, 4.0), index, ink);
+        assert!(ratio >= mark_least, "{case}: the selected edge shows at {ratio:.2}:1");
+
+        rig.fixture.key(Key::Tab, Modifiers::NONE).access(AccessActionKind::Focus, &details).settle();
+        let shapes = rig.fixture.frame_shapes();
+        let (index, ink) = outline_in(&shapes, details.rect).unwrap_or_else(|| panic!("{case}: the focused control is ringed"));
+        let ratio = shown_contrast(&shapes, canvas, details.rect.left_top() + Vec2::splat(1.0), index, ink);
+        assert!(ratio >= mark_least, "{case}: the control's focus ring shows at {ratio:.2}:1");
+        let glyph = shapes.iter().enumerate().find_map(|(index, shape)| match shape {
+            // A polygon's fill is a mesh whose edge fades out: its ink is its most opaque vertex's.
+            egui::Shape::Mesh(mesh) if details.rect.contains_rect(mesh.calc_bounds()) => {
+                mesh.vertices.iter().map(|vertex| vertex.color).max_by_key(|color| color.a()).map(|ink| (index, ink))
+            }
+            _ => None,
+        });
+        let (index, ink) = glyph.unwrap_or_else(|| panic!("{case}: the control paints its glyph"));
+        let ratio = shown_contrast(&shapes, canvas, details.center(), index, ink);
+        assert!(ratio >= mark_least, "{case}: the control's glyph shows at {ratio:.2}:1");
+    }
 }

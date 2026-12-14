@@ -822,6 +822,7 @@ pub(crate) fn paint_face<C: Show>(
             fade: None,
             node: false,
             kids: None,
+            shown: None,
         };
         face.paint(&mut pui, &cx);
     }
