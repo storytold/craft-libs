@@ -1548,6 +1548,41 @@ mod field_paragraphs {
             doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
         }
     }
+
+    #[test]
+    fn an_unclosed_link_in_a_chunk_cannot_close_the_link_around_it() {
+        // A Word document brought in by `w:altChunk` is a story of its own: its link, still open
+        // at its end, links nothing and can't take the end of the link begun before the chunk,
+        // which links the chunk's text too. The field the chunk closes stays one field.
+        let document = |body: &str| {
+            format!(
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}</w:body></w:document>"#
+            )
+        };
+        let chunk = document(&format!(
+            r#"<w:p>{}<w:r><w:t>Q</w:t></w:r></w:p><w:p><w:r><w:t>R</w:t></w:r>{END}</w:p><w:p>{}<w:r><w:t>In</w:t></w:r></w:p><w:p><w:r><w:t>Chunk</w:t></w:r></w:p>"#,
+            start("QUOTE kept"),
+            start(r#"HYPERLINK \l "chunk""#)
+        ));
+        let host = document(&format!(
+            r#"<w:p>{}<w:r><w:t>A</w:t></w:r></w:p><w:altChunk r:id="rIdC"/><w:p><w:r><w:t>B</w:t></w:r>{END}<w:r><w:t>After</w:t></w:r></w:p>"#,
+            start(r#"HYPERLINK \l "outer""#)
+        ));
+        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdC" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="afchunk.docx"/></Relationships>"#;
+        let inner = super::zip(&[("word/document.xml", chunk.as_bytes())]);
+        let files = [("word/document.xml", host.as_bytes()), ("word/_rels/document.xml.rels", rels.as_bytes()), ("word/afchunk.docx", &inner[..])];
+        let mut doc = craft_docx::read(&super::zip(&files)).unwrap();
+        for cycle in 0..2 {
+            let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+            assert_eq!(paras.iter().map(|p| p.plain_text()).collect::<Vec<_>>(), ["A", "Q", "R", "In", "Chunk", "BAfter"], "save {cycle}");
+            let outer = Some("#outer");
+            let want =
+                [(0, "A", outer), (1, "Q", outer), (2, "R", outer), (3, "In", outer), (4, "Chunk", outer), (5, "B", outer), (5, "After", None)];
+            assert_links(&doc, &want, &format!("save {cycle}"));
+            assert_eq!(ranges(&doc), [("QUOTE kept".to_string(), Path::top(1), Path::top(2))], "save {cycle}");
+            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        }
+    }
 }
 
 #[test]
