@@ -267,7 +267,15 @@ impl Brush {
             && self.extra.len() <= MAX_EXTRA_PROPS
             && self.extra.iter().all(|(name, value)| {
                 // The reader trims a foreign name, so a padded one would not survive a save.
-                name == name.trim() && !name.is_empty() && !is_known_property(name) && name.len() <= MAX_EXTRA_NAME && value.len() <= MAX_EXTRA_VALUE
+                // The writer refuses XML-invalid characters, so validity must refuse them too: a
+                // NUL in a name or value would otherwise pass validation and fail the save.
+                name == name.trim()
+                    && !name.is_empty()
+                    && !is_known_property(name)
+                    && name.len() <= MAX_EXTRA_NAME
+                    && value.len() <= MAX_EXTRA_VALUE
+                    && name.chars().all(craft_xml::is_xml_char)
+                    && value.chars().all(craft_xml::is_xml_char)
             })
     }
 }
@@ -690,6 +698,13 @@ mod tests {
         brush.scale = 1.0;
         brush.extra.push(("width".into(), "1".into()));
         assert!(!brush.is_valid(), "an extra property may not shadow a read one");
+        brush.extra.clear();
+        brush.extra.push(("vendorTag".into(), "\0".into()));
+        assert!(!brush.is_valid(), "a NUL is not an XML character");
+        brush.extra[0].1 = "ok".into();
+        assert!(brush.is_valid());
+        brush.extra[0].0 = "bad\u{0}name".into();
+        assert!(!brush.is_valid(), "a NUL in a name is not an XML character");
         brush.extra.clear();
         brush.extra.push(("vendorPhase".into(), "2".into()));
         assert!(brush.is_valid());
