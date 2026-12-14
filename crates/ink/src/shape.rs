@@ -128,12 +128,19 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     if gap > 0.2 * size || length < 2.0 * size {
         return None;
     }
+    // A long thin ellipse hugs the same box as a long thin rectangle and is below the ellipse
+    // aspect gate below, so decide it from its low RMS before the rectangle fast path claims the
+    // box. A rectangle's corners sit far off the inscribed ellipse and cannot pass this.
+    let bounds_rms = ellipse_rms(&p, x0, y0, w, h);
+    if w.min(h) <= 0.1 * diag && bounds_rms < 0.03 {
+        let (x, y, w, h) = snap_square(x0, y0, w, h);
+        return Some(InkShape::Ellipse { x, y, w, h });
+    }
     // A long thin rectangle whose short side is below the diagonal's RDP tolerance loses its
     // short-side corners before the polygon test sees them. The bounds are the candidate: the
-    // stroke must go around all four sides of its box, and a long thin ellipse inscribed in the
-    // same box is left to the ellipse test below.
+    // stroke must go around all four sides of its box.
     if w.min(h) <= 0.1 * diag
-        && ellipse_rms(&p, x0, y0, w, h) >= 0.06
+        && bounds_rms >= 0.06
         && let Some((x, y, w, h)) = thin_rectangle(&p, [x0, y0, w, h])
     {
         return Some(InkShape::Rectangle { x, y, w, h });
@@ -749,12 +756,12 @@ mod tests {
     }
 
     #[test]
-    fn a_long_thin_ellipse_is_not_a_rectangle() {
+    fn a_long_thin_ellipse_is_an_ellipse_not_a_rectangle() {
         // It hugs the same box, but its points sit on the inscribed ellipse: only a stroke that
         // goes around the box's sides is a rectangle.
         let flat: Vec<[f32; 2]> =
             (0..=64).map(|i| i as f32 / 64.0 * std::f32::consts::TAU).map(|a| [50.0 + 50.0 * a.cos(), 2.0 + 2.0 * a.sin()]).collect();
-        assert!(!matches!(recognise(&flat), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&flat));
+        assert!(matches!(recognise(&flat), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&flat));
     }
 
     #[test]
