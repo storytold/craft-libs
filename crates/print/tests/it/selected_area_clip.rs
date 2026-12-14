@@ -402,6 +402,17 @@ fn crop_numeric_access_actions_report_values_and_share_the_edge_clamp() {
         crop.set(selected);
         f.settle();
     }
+    let left = f.by_label("Crop left edge").unwrap();
+    let bottom = f.by_label("Crop bottom edge").unwrap();
+    f.frame(vec![
+        craft_ui::testing::focus::access_request_on(AccessActionKind::SetValue(0.3), &left),
+        craft_ui::testing::focus::access_request_on(AccessActionKind::Decrement, &bottom),
+    ])
+    .settle();
+    assert!((crop.get().left() - 0.3).abs() < 1e-6);
+    assert!(crop.get().bottom() < selected.bottom(), "mixed AX requests retain both addressed edge edits");
+    assert_eq!(crop.get().right(), selected.right());
+    assert_eq!(crop.get().top(), selected.top());
     assert_eq!(moves.get(), 0);
 }
 
@@ -423,7 +434,10 @@ fn hosted_crop_queue_preserves_feedback_and_discards_only_replaced_or_unavailabl
     hosted.crops.push(feedback);
     hosted.set_sheet(sheet(1, 1, feedback));
     assert_eq!(hosted.take_crops(), vec![feedback], "same-source feedback retains pending output");
-    for replacement in [Some(sheet(2, 1, selected)), Some(sheet(1, 2, selected)), None] {
+    let unavailable =
+        PrintSheet::new(vec2(300.0, 400.0), image, egui::load::SizedTexture::new(egui::TextureId::User(1), vec2(20.0, 20.0)), "Synthetic".into())
+            .crop_source(1);
+    for replacement in [Some(sheet(2, 1, selected)), Some(sheet(1, 2, selected)), Some(unavailable), None] {
         hosted.set_sheet(sheet(1, 1, selected));
         hosted.crops.push(feedback);
         hosted.set_sheet(replacement);

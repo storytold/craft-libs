@@ -778,6 +778,44 @@ impl<'a> PrintPreview<'a> {
         if self.grayscale { GRAYSCALE_TINT } else { Color32::WHITE }
     }
 
+    /// Explicit numeric part actions precede generic navigation and share one current crop, so
+    /// multiple addressed edges in the same pass retain each other's accepted edits.
+    fn adjust_crop_access(&mut self, cx: &mut Cx<'_, Self>, crop: PrintCrop) -> bool {
+        let unit = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        let mut current = crop;
+        let available = CROP_EDGES.map(|key| cx.part_if_declared(key).is_some());
+        for (edge, key) in CROP_EDGES.into_iter().enumerate() {
+            if !available[edge] {
+                continue;
+            }
+            if let Some(value) = cx.intents().take_set_value_at(key).filter(|value| value.is_finite()) {
+                let mut point = crop_point(current, edge);
+                if edge < 2 {
+                    point.x = value.clamp(0.0, 1.0) as f32;
+                } else {
+                    point.y = value.clamp(0.0, 1.0) as f32;
+                }
+                if let Some(rect) = crop_to_pointer(current, edge, unit, point) {
+                    current.rect = rect;
+                    self.cropped = Some(rect);
+                }
+            }
+        }
+        while let Some(request) = cx.intents().take_access_where(|request| {
+            matches!(request.action, AccessAction::Increment | AccessAction::Decrement)
+                && CROP_EDGES.iter().enumerate().any(|(edge, key)| available[edge] && request.target == Some((*key).into()))
+        }) {
+            let Some(edge) = CROP_EDGES.iter().position(|key| request.target == Some((*key).into())) else { continue };
+            let direction = if request.action == AccessAction::Increment { 1.0 } else { -1.0 };
+            let point = nudge_crop_point(current, edge, direction);
+            if let Some(rect) = crop_to_pointer(current, edge, unit, point) {
+                current.rect = rect;
+                self.cropped = Some(rect);
+            }
+        }
+        self.cropped.is_some()
+    }
+
     fn place(&self, room: Rect) -> Option<Placement> {
         let paper = self.sheet.paper;
         if !(paper.x > 0.0 && paper.y > 0.0) {
@@ -885,40 +923,9 @@ impl Component for PrintPreview<'_> {
         }
         let Some(place) = self.place(cx.rect) else { return };
         if let (Some(crop), Some(image)) = (self.sheet.crop, self.sheet.image_box()) {
-            // Numeric access actions are explicit part requests. Consume them before navigation
-            // can translate an Increment/Decrement into a generic move of another focus stop.
-            if cx.press_slot::<CropDrag>().is_none() {
-                let unit = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-                let mut current = crop;
-                for (edge, key) in CROP_EDGES.into_iter().enumerate() {
-                    if let Some(value) = cx.intents().take_set_value_at(key).filter(|value| value.is_finite()) {
-                        let mut point = crop_point(current, edge);
-                        if edge < 2 {
-                            point.x = value.clamp(0.0, 1.0) as f32;
-                        } else {
-                            point.y = value.clamp(0.0, 1.0) as f32;
-                        }
-                        if let Some(rect) = crop_to_pointer(current, edge, unit, point) {
-                            current.rect = rect;
-                            self.cropped = Some(rect);
-                        }
-                    }
-                }
-                while let Some(request) = cx.intents().take_access_where(|request| {
-                    matches!(request.action, AccessAction::Increment | AccessAction::Decrement)
-                        && CROP_EDGES.iter().any(|key| request.target == Some((*key).into()))
-                }) {
-                    let Some(edge) = CROP_EDGES.iter().position(|key| request.target == Some((*key).into())) else { continue };
-                    let direction = if request.action == AccessAction::Increment { 1.0 } else { -1.0 };
-                    let point = nudge_crop_point(current, edge, direction);
-                    if let Some(rect) = crop_to_pointer(current, edge, unit, point) {
-                        current.rect = rect;
-                        self.cropped = Some(rect);
-                    }
-                }
-                if self.cropped.is_some() {
-                    return;
-                }
+            // Handle explicit AX requests before generic navigation can reinterpret them.
+            if cx.press_slot::<CropDrag>().is_none() && self.adjust_crop_access(cx, crop) {
+                return;
             }
             if cx.press_slot::<CropDrag>().is_none()
                 && let Some(edge) = cx.active_part().and_then(|part| CROP_EDGES.iter().position(|key| part.key == *key))
