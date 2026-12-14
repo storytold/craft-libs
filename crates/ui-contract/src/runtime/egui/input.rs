@@ -539,6 +539,7 @@ fn verified_pointer_kind(tablet: Option<&PenPass>, injected_step: bool, injected
 pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let os = crate::runtime::windows::os_of(ctx);
     let synthesized = crate::runtime::windows::synthesized_releases(ctx);
+    let numeric_cleanup = !synthesized.is_empty() || crate::runtime::windows::caption_numeric_cleanup(ctx);
     let injected_pen = super::injected::pen(ctx);
     let pen = crate::runtime::pen::source(ctx).filter(|_| injected_pen.is_none());
     let pointed = ctx.input(|input| input.raw.events.iter().any(|event| matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. })));
@@ -553,9 +554,9 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         Some(sample) => Some(PenPass::injected(sample)),
         None => pen.as_ref().map(|source| match (pointed, physical_pointed) {
             (true, true) => PenPass::read(source),
-            // H4 adds repair releases after physical delivery was recorded. Retire their
-            // numeric contact, but leave an origin-only update for the next real move.
-            (true, false) if !injected_input && !synthesized.is_empty() => PenPass::repair(source),
+            // H4 repairs and synthetic caption cancellation retire their numeric contact,
+            // but leave an origin-only update for the next real move.
+            (true, false) if !injected_input && numeric_cleanup => PenPass::repair(source),
             (true, false) => PenPass::peek(source),
             (false, _) => PenPass::live(source),
         }),

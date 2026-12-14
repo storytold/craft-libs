@@ -6732,31 +6732,57 @@ fn caption_cancel_ends_the_press_without_consuming_a_physical_origin() {
     use craft_behavior::PointerKind;
     use craft_ui::runtime::pointer::with_pass_pointer;
     use craft_window::native::{CaptionEvent, Hits};
-    let (mut frames, source, sink) = caption_origin_fixture();
-    let clicks = Cell::new(0);
-    frames.idle(2, |ui| caption_origin_probe(ui, &clicks));
-    assert!(matches!(sink.answer(Pos2::new(60.0, 40.0)), Some(craft_ui::runtime::windows::WindowHit::Caption(_))));
-    for event in [CaptionEvent::Hover(craft_window::Button::Maximize), CaptionEvent::Press(craft_window::Button::Maximize)] {
+    for lifted_contact in [false, true] {
+        let (mut frames, source, sink) = caption_origin_fixture();
+        let clicks = Cell::new(0);
+        frames.idle(2, |ui| caption_origin_probe(ui, &clicks));
+        assert!(matches!(sink.answer(Pos2::new(60.0, 40.0)), Some(craft_ui::runtime::windows::WindowHit::Caption(_))));
+        for event in [CaptionEvent::Hover(craft_window::Button::Maximize), CaptionEvent::Press(craft_window::Button::Maximize)] {
+            source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+            sink.caption(event);
+            frames.frame(vec![], |ui| {
+                caption_origin_probe(ui, &clicks);
+                with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, Some(PointerKind::Mouse)));
+            });
+        }
+        // A queued pen reading followed by Mouse is genuinely mixed origin. Cleanup
+        // must preserve that uncertainty, while the origin-only case stays known Mouse.
+        if lifted_contact {
+            source.set(Some(craft_behavior::PointerSample::new(0.7)));
+        }
         source.set_with_verified_kind(None, Some(PointerKind::Mouse));
-        sink.caption(event);
+        sink.caption(CaptionEvent::Cancel);
         frames.frame(vec![], |ui| {
             caption_origin_probe(ui, &clicks);
-            with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, Some(PointerKind::Mouse)));
+            assert!(!ui.ctx().input(|input| input.pointer.any_down()));
+            with_pass_pointer(ui.ctx(), |pass| {
+                let frame = pass.frame.as_ref().unwrap();
+                assert_eq!(frame.verified_kind, None, "Cancel is not physical origin delivery");
+                assert_eq!(frame.sample.map(|sample| sample.pressure), lifted_contact.then_some(0.7));
+            });
         });
+        frames.frame(vec![moved(Pos2::new(130.0, 80.0))], |ui| {
+            caption_origin_probe(ui, &clicks);
+            with_pass_pointer(ui.ctx(), |pass| {
+                let frame = pass.frame.as_ref().unwrap();
+                assert_eq!(frame.verified_kind, (!lifted_contact).then_some(PointerKind::Mouse), "Cancel leaves the real origin queued");
+                assert_eq!(frame.kind, PointerKind::Mouse);
+                assert_eq!(frame.sample, None, "Cancel retired the lifted numeric contact");
+            });
+        });
+        source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+        frames.frame(vec![moved(Pos2::new(140.0, 80.0))], |ui| {
+            caption_origin_probe(ui, &clicks);
+            with_pass_pointer(ui.ctx(), |pass| {
+                let frame = pass.frame.as_ref().unwrap();
+                assert_eq!(frame.verified_kind, Some(PointerKind::Mouse));
+                assert_eq!(frame.kind, PointerKind::Mouse);
+                assert_eq!(frame.sample, None);
+            });
+        });
+        frames.idle(2, |ui| caption_origin_probe(ui, &clicks));
+        assert_eq!(clicks.get(), 0, "Cancel cleanup never activates the caption");
     }
-    source.set_with_verified_kind(None, Some(PointerKind::Mouse));
-    sink.caption(CaptionEvent::Cancel);
-    frames.frame(vec![], |ui| {
-        caption_origin_probe(ui, &clicks);
-        assert!(!ui.ctx().input(|input| input.pointer.any_down()));
-        with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, None));
-    });
-    frames.frame(vec![moved(Pos2::new(130.0, 80.0))], |ui| {
-        caption_origin_probe(ui, &clicks);
-        with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, Some(PointerKind::Mouse)));
-    });
-    frames.idle(2, |ui| caption_origin_probe(ui, &clicks));
-    assert_eq!(clicks.get(), 0, "Cancel cleanup never activates the caption");
 }
 
 #[trial]
