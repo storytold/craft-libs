@@ -69,7 +69,13 @@ impl GradientOverlay<'_> {
                     *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods));
                     let selected = selection_of(part).or_else(|| {
                         (self.style == GradientStyle::Angle && part == LinePart::End)
-                            .then(|| value.stops.color.iter().position(|stop| stop.location == if self.reverse { 0.0 } else { 1.0 }))
+                            .then(|| {
+                                if self.reverse {
+                                    value.stops.color.iter().position(|stop| stop.location == 0.0)
+                                } else {
+                                    value.stops.color.iter().rposition(|stop| stop.location == 1.0)
+                                }
+                            })
                             .flatten()
                             .map(StopRef::Color)
                     });
@@ -192,7 +198,17 @@ impl GradientOverlay<'_> {
                 out.value.line = GradientLine { start: base.line.start + by, end: base.line.end + by };
             }
             LinePart::Stop(i) => {
-                let (t, off) = self.located(view, &base.line, pointer);
+                let (mut t, mut off) = self.located(view, &base.line, pointer);
+                if self.style == GradientStyle::Angle {
+                    let endpoint = self.endpoint_at(view.to_screen(base.line.start), view.to_screen(base.line.end));
+                    let distance = pointer.distance(endpoint);
+                    // The final angular stop is drawn outside the ring. Following that handle must not tear it off
+                    // or wrap its exact seam to the first stop; beyond the handle the same tear-off limit applies.
+                    if distance < off {
+                        t = if self.reverse { 0.0 } else { 1.0 };
+                        off = distance;
+                    }
+                }
                 let at = round_location(t);
                 // At the row's minimum a stop dragged off the line stays and moves.
                 let torn = (!held.copy && off > tear_off).then(|| stops::remove(&base.stops, StopRow::Color, i, &self.rules)).flatten();

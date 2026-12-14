@@ -261,15 +261,20 @@ struct AngleShown {
     value: Rc<RefCell<LineGradient>>,
     selected: Rc<RefCell<Option<StopRef>>>,
     commits: Rc<Cell<usize>>,
+    requested: Rc<RefCell<Vec<usize>>>,
 }
 fn angle_shown(style: craft_draw::ui::gradient::GradientStyle, locations: &[f32]) -> AngleShown {
+    angle_shown_with(style, locations, false)
+}
+fn angle_shown_with(style: craft_draw::ui::gradient::GradientStyle, locations: &[f32], reverse: bool) -> AngleShown {
     let value = Rc::new(RefCell::new(LineGradient::new(
         GradientLine::new(Point::new(400.0, 300.0), Point::new(600.0, 300.0)),
         GradientStops::new(locations.iter().map(|t| ColorStop::new(*t, black())).collect()),
     )));
     let selected = Rc::new(RefCell::new(None));
     let commits = Rc::new(Cell::new(0));
-    let (held, chosen, ended) = (value.clone(), selected.clone(), commits.clone());
+    let requested = Rc::new(RefCell::new(Vec::new()));
+    let (held, chosen, ended, requests) = (value.clone(), selected.clone(), commits.clone(), requested.clone());
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
         let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
@@ -277,20 +282,23 @@ fn angle_shown(style: craft_draw::ui::gradient::GradientStyle, locations: &[f32]
             let mut value = held.borrow_mut();
             let mut selection = chosen.borrow_mut();
             let sampler = |_: &GradientStops, _: f32| Srgba::rgb(1.0, 0.0, 0.0);
-            let out = GradientOverlay::new("Gradient", Bind::bound(&mut *value))
+            let overlay = GradientOverlay::new("Gradient", Bind::bound(&mut *value))
                 .style(style)
                 .midpoints(true)
                 .arrows_turn()
                 .sampler(&sampler)
-                .shared_selection(Bind::bound(&mut *selection))
-                .show_at(ui, body.rect);
+                .shared_selection(Bind::bound(&mut *selection));
+            let out = if reverse { overlay.reverse() } else { overlay }.show_at(ui, body.rect);
+            if let Some(request) = out.color_requested {
+                requests.borrow_mut().push(request.index);
+            }
             if out.edit.events.committed().is_some() {
                 ended.set(ended.get() + 1);
             }
         });
     });
     fixture.room(egui::vec2(800.0, 600.0)).settle();
-    AngleShown { fixture, value, selected, commits }
+    AngleShown { fixture, value, selected, commits, requested }
 }
 fn circle_style() -> craft_draw::ui::gradient::GradientStyle {
     craft_draw::ui::gradient::GradientStyle::Angle
@@ -378,4 +386,88 @@ fn angle_midpoint_drag_uses_clockwise_fraction_without_changing_radius() {
     assert_eq!(after.line, before.line);
     assert!((after.stops.color[0].midpoint - 0.25).abs() < 0.0001);
     assert_eq!(s.commits.get(), 1);
+}
+
+fn small_marker_shapes(fixture: &mut Fixture, at: Pos2) -> Vec<(f32, f32, Color32)> {
+    fixture
+        .frame_shapes()
+        .into_iter()
+        .filter_map(|shape| {
+            let Shape::Circle(circle) = shape else { return None };
+            (circle.center.distance(at) < 0.1 && circle.radius < 20.0 && circle.stroke.width > 0.0).then_some((
+                circle.radius,
+                circle.stroke.width,
+                circle.stroke.color,
+            ))
+        })
+        .collect()
+}
+
+#[trial]
+fn angle_start_keyboard_focus_marks_the_center_without_picking_a_ring_stop() {
+    for locations in [&[0.0, 0.5, 1.0][..], &[0.2, 0.8][..]] {
+        let mut s = angle_shown(circle_style(), locations);
+        let start = s.fixture.by_label("Start point").unwrap();
+        let stop = s.fixture.by_label(&format!("Color stop 1 of {}", locations.len())).unwrap();
+        let neutral = small_marker_shapes(&mut s.fixture, start.center());
+        let ring = small_marker_shapes(&mut s.fixture, stop.center());
+        assert!(!neutral.is_empty() && !ring.is_empty(), "both actual markers are painted");
+        s.fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).key(Key::PageDown, Modifiers::NONE).settle();
+        assert_eq!(s.fixture.tree().focused_key(), start.node);
+        assert_eq!(*s.selected.borrow(), None);
+        let focused = small_marker_shapes(&mut s.fixture, start.center());
+        assert!(focused.iter().any(|shape| shape.0 > neutral.iter().map(|s| s.0).fold(0.0, f32::max)), "focus enlarges the center marker");
+        assert_ne!(focused, neutral, "the actual center has a focus indicator");
+        assert_eq!(small_marker_shapes(&mut s.fixture, stop.center()), ring, "Start does not focus a circular stop");
+        assert_eq!(s.commits.get(), 0);
+    }
+}
+
+#[trial]
+fn angle_endpoint_selection_and_color_request_agree_with_duplicate_locations() {
+    for (reverse, locations, index) in [(false, [0.0, 1.0, 1.0], 2), (true, [0.0, 0.0, 1.0], 0)] {
+        let mut s = angle_shown_with(circle_style(), &locations, reverse);
+        let end = s.fixture.by_label("End point").unwrap();
+        s.fixture.click(&end).settle();
+        assert_eq!(*s.selected.borrow(), Some(StopRef::Color(index)));
+        s.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(&*s.requested.borrow(), &[index]);
+        assert_eq!(s.value.borrow().stops.color.len(), 3);
+        assert_eq!(s.commits.get(), 0);
+    }
+}
+
+#[trial]
+fn angle_stop_follows_the_outer_endpoint_across_the_seam_without_tearing_off() {
+    for reverse in [false, true] {
+        let mut s = angle_shown_with(circle_style(), &[0.0, 0.5, 1.0], reverse);
+        let c = center(&s);
+        let stop = s.fixture.by_label("Color stop 2 of 3").unwrap();
+        let angle = 0.9996 * std::f32::consts::TAU;
+        let near_seam = c + egui::vec2(angle.cos(), angle.sin()) * 200.0;
+        s.fixture.drag_hold_at(stop.center(), near_seam - stop.center()).settle();
+        let endpoint = c + egui::vec2(250.0, 0.0);
+        s.fixture.frame(vec![egui::Event::PointerMoved(endpoint)]).settle();
+        assert_eq!(s.value.borrow().stops.color.len(), 3, "following the displayed handle keeps the stop");
+        s.fixture.release_at(endpoint).settle();
+        let value = s.value.borrow();
+        let at = if reverse { 0.0 } else { 1.0 };
+        assert_eq!(value.stops.color.iter().filter(|stop| stop.location == at).count(), 2);
+        let Some(StopRef::Color(index)) = *s.selected.borrow() else { panic!("the moved stop stays selected") };
+        assert_eq!(value.stops.color[index].location, at);
+        assert_eq!(s.commits.get(), 1);
+    }
+}
+
+#[trial]
+fn angle_outer_handle_keeps_the_existing_tear_off_limit_and_minimum_stop_count() {
+    for (locations, remaining) in [(&[0.0, 0.5, 1.0][..], 2), (&[0.0, 1.0][..], 2)] {
+        let mut s = angle_shown(circle_style(), locations);
+        // Drag a real stop, not the higher-priority End handle.
+        let stop = s.fixture.by_label("Color stop 1 of 2").or_else(|| s.fixture.by_label("Color stop 2 of 3")).unwrap();
+        let to = center(&s) + egui::vec2(300.0, 0.0);
+        s.fixture.drag_at(stop.center(), to - stop.center()).settle();
+        assert_eq!(s.value.borrow().stops.color.len(), remaining);
+        assert_eq!(s.commits.get(), 1);
+    }
 }

@@ -458,7 +458,8 @@ impl GradientOverlay<'_> {
                 }
             }
             if self.style == GradientStyle::Angle {
-                draw.marker(&style.marker, &Marker::filled(start, style.line.egui()).radius(4.5));
+                let focused = marked(START, LinePart::Start);
+                draw.marker(&style.marker, &Marker::filled(start, style.line.egui()).radius(if focused { 7.5 } else { 4.5 }).selected(focused));
             }
             for (at, location, focused) in ends {
                 if self.style == GradientStyle::Angle && at == start {
@@ -478,7 +479,9 @@ impl GradientOverlay<'_> {
                     StopRows::Combined => color,
                     _ => Color32::from_rgb(color.r(), color.g(), color.b()),
                 };
-                let focused_end = ends.iter().any(|&(_, location, focused)| stop.location == location && focused);
+                let focused_end = ends
+                    .iter()
+                    .any(|&(at, location, focused)| (self.style != GradientStyle::Angle || at != start) && stop.location == location && focused);
                 let (radius, look) = if selected == Some(StopRef::Color(i)) || focused_end { (7.5, &picked) } else { (4.5, &rest) };
                 draw.marker(look, &Marker::filled(at, color).radius(radius));
             }
