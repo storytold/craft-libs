@@ -887,9 +887,7 @@ pub(crate) fn press_captured_in(ctx: &Context, viewport: ViewportId) -> bool {
     let (probe, surface) = PerViewport::<Memory>::with(ctx, viewport, |memory| (memory.press_probe, memory.surface_held));
     surface.is_some()
         || probe.is_some_and(|probe| probe(ctx, viewport))
-        || PerViewport::<TextClicks>::with(ctx, viewport, |clicks| {
-            clicks.by_widget.values().any(|state| state.machine.start().is_some() && !state.machine.release_held())
-        })
+        || PerViewport::<TextClicks>::with(ctx, viewport, |clicks| clicks.by_widget.values().any(TextClick::captured))
 }
 
 /// Records that a container holds a press on its own surface in the running pass, so the press counts as captured
@@ -1901,10 +1899,11 @@ struct TextClicks {
     by_widget: IdMap<TextClick>,
 }
 
-impl crate::runtime::frame::Stored for TextClicks {
-    fn forget_restarted(ctx: &Context, viewport: ViewportId) {
-        let _ = PerViewport::<Self>::with_existing(ctx, viewport, |clicks| clicks.by_widget.clear());
-    }
+impl crate::runtime::frame::Stored for TextClicks {}
+
+/// Discards the old viewport's text presses before new input can read them.
+pub(crate) fn clear_text_presses(ctx: &Context, viewport: ViewportId) {
+    let _ = PerViewport::<TextClicks>::with_existing(ctx, viewport, |clicks| clicks.by_widget.clear());
 }
 
 /// One text widget's press machine and what it reported in the pass it last ran in.
@@ -1918,10 +1917,16 @@ struct TextClick {
     initial_selection: Option<(usize, usize)>,
     /// Whether the press changed a Shift selection, extended it on press, or extended it while held.
     selected: bool,
-    /// The modifiers of a deferred release that can still click.
-    held_mods: Option<Mods>,
+    /// The click position and modifiers as they were in the release pass.
+    held_click: Option<SelectionClick>,
     /// The click reported in `pass`.
     click: Option<SelectionClick>,
+}
+
+impl TextClick {
+    fn captured(&self) -> bool {
+        self.machine.start().is_some() && !self.machine.release_held()
+    }
 }
 
 /// Steps the widget's primary press once per pass. A release within slop can click at any duration. Changing the
@@ -1952,8 +1957,10 @@ pub(crate) fn text_click(
     // press selects and does not click.
     let slop = frame.slop.min(crate::runtime::egui::input::max_click_dist(ctx));
     let extends_on_press = crate::runtime::egui::input::extends_selection_on_press(ctx);
-    let release_mods = frame.release_mods.of(PointerButton::Primary).filter(|_| frame.releases.iter().any(|up| up.button == PointerButton::Primary));
     let layer_map = areas::layer_map(ctx, layer);
+    let to_layer = |pos| layer_map.map_or(pos, |map| map.to_layer(pos));
+    let primary_release = frame.releases.iter().rfind(|up| up.button == PointerButton::Primary);
+    let release = primary_release.zip(frame.release_mods.of(PointerButton::Primary)).map(|(up, mods)| SelectionClick { pos: to_layer(up.pos), mods });
     let cancel = cancel_of_pass(ctx);
     crate::runtime::frame::register_end_sweep(ctx, std::any::TypeId::of::<TextClicks>(), sweep_text_clicks);
     let input = PassInput::new(&pointer.events, slop, frame.pos.unwrap_or(Pos2::ZERO), pointer.primary_down).delta(frame.delta);
@@ -1974,7 +1981,8 @@ pub(crate) fn text_click(
         if !was_held && primary.is_none() && start.is_some() {
             state.selected |= selection != state.initial_selection && selection.is_some_and(|(caret, anchor)| caret != anchor);
         }
-        let reported_mods = if was_held { state.held_mods } else { release_mods.filter(|_| !state.selected) };
+        let held_click = state.held_click;
+        let reported_release = release.filter(|_| !state.selected);
         let step = state
             .machine
             .step(input, |_, button| (takes && button == PointerButton::Primary).then(|| PressPick::new(widget, Sense::CLICK | Sense::DRAG)));
@@ -1990,11 +1998,15 @@ pub(crate) fn text_click(
         }
         let release_held = state.machine.release_held();
         if !release_held || !was_held || new_press {
-            state.held_mods = release_mods.filter(|_| release_held && !state.selected);
+            state.held_click = release.filter(|_| release_held && !state.selected);
         }
         state.click = match step.phase {
             Some(PressPhase::Release { pos, click: true, .. }) if step.activated == Some(widget) => {
-                reported_mods.map(|mods| SelectionClick { pos: layer_map.map_or(pos, |map| map.to_layer(pos)), mods })
+                if was_held {
+                    held_click
+                } else {
+                    reported_release.map(|release| SelectionClick { pos: to_layer(pos), mods: release.mods })
+                }
             }
             _ => None,
         };
@@ -2007,11 +2019,14 @@ pub(crate) fn text_click(
     click
 }
 
-/// Drops presses for text widgets that were absent this pass.
+/// Drops presses for text widgets that were absent or still held when a cancel reached the pass.
 fn sweep_text_clicks(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
-    PerViewport::<TextClicks>::with(ctx, viewport, |clicks| clicks.by_widget.retain(|_, state| state.pass == Some(pass_nr)));
+    let cancelled = cancel_of_pass(ctx).is_some();
+    PerViewport::<TextClicks>::with(ctx, viewport, |clicks| {
+        clicks.by_widget.retain(|_, state| state.pass == Some(pass_nr) && !(cancelled && state.captured()));
+    });
 }
 
 /// Reads the click of a text widget in the running pass.
