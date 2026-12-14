@@ -1,5 +1,5 @@
-//! The classic preferences window: OK, Cancel, Prev and Next in a column beside the page, Prev and Next stepping
-//! through the listed pages, OK and Cancel as before, the steps keyed under the window.
+//! The classic preferences window: OK, Cancel, Prev and Next in a column beside the page, Prev and Next clearing the
+//! search and stepping through every page, OK and Cancel as before, the steps keyed under the window.
 
 use craft_ui::contract::Bind;
 use craft_ui::patterns::preferences::{

@@ -9,7 +9,7 @@ use craft_text::ui::spelling::{CheckSpellingDialog, SpellingAction, SpellingItem
 use craft_ui::contract::Role;
 use craft_ui::dialog::StackDialog as _;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers};
+use egui::{Key, Modifiers, Rect};
 use serde_json::json;
 
 /// Two misspellings in two text objects.
@@ -103,6 +103,15 @@ fn only_the_current_item_with_a_language_shows_its_label() {
     }
 }
 
+/// Not in Dictionary and Change To share one label column: their fields start at one edge.
+#[trial]
+fn the_two_word_fields_start_at_one_edge() {
+    let (fixture, _) = shown_dialog(CheckSpellingDialog::new(items()));
+    let start = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect.min.x;
+    let (word, change_to) = (start("Not in Dictionary:"), start("Change To:"));
+    assert!((word - change_to).abs() <= 0.5, "Not in Dictionary starts at {word}, Change To at {change_to}");
+}
+
 #[trial]
 fn ignore_reports_its_item_and_restart_shows_the_first_item() {
     let dialog = Rc::new(RefCell::new(CheckSpellingDialog::new(items())));
@@ -142,6 +151,28 @@ fn restarting_drops_a_change_waiting_on_the_previous_word() {
     let change = fixture.by_label("Change").expect("the restarted Change button");
     fixture.click(&change).settle();
     assert_eq!(dialog.borrow_mut().take_action(), Some(SpellingAction::Change { item: next, to: "and".to_owned() }));
+}
+
+/// The suggestions list's rect in a dialog over `items`.
+fn suggestions_list(items: Vec<SpellingItem>) -> Rect {
+    let (fixture, _) = shown_dialog(CheckSpellingDialog::new(items));
+    let list = fixture.by_role(Role::LIST).into_iter().find(|list| fixture.tree().name_of(list.node) == Some("Suggestions:"));
+    list.expect("the suggestions list").rect
+}
+
+/// The suggestions list keeps five rows for a word with fewer suggestions or none, and once the check is complete.
+#[trial]
+fn the_suggestions_list_keeps_its_height_with_few_suggestions_or_none() {
+    let suggested = |count: usize| {
+        let suggestions = (0..count).map(|at| format!("word {at}")).collect();
+        suggestions_list(vec![SpellingItem::new(1, 0..3, "teh", suggestions)]).height()
+    };
+    let five = suggested(5);
+    for count in [0, 1, 4] {
+        assert_eq!(suggested(count), five, "{count} suggestions");
+    }
+    assert_eq!(suggestions_list(Vec::new()).height(), five, "the check is complete");
+    assert!(suggested(6) > five, "the list grows with more suggestions");
 }
 
 /// A fixture showing the dialog, with whether it has closed.

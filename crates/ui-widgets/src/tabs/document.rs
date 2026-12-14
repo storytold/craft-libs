@@ -216,7 +216,9 @@ pub enum DocumentTabsEvent<D> {
         /// The tab they go before.
         before: Option<D>,
     },
-    /// The strip's empty room after the tabs was double-clicked: the host opens a new document there.
+    /// The strip's empty room after the tabs was double-clicked: the host opens a new document there. Not reported for
+    /// a strip on a window's active move band, whose empty room moves the window and acts on a double click as the band
+    /// does. A strip in a native-frame title bar still reports this event.
     EmptyDoubleClick,
 }
 

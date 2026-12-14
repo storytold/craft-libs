@@ -322,6 +322,10 @@ fn a_modified_wheel_scrolls_time_or_zooms_and_the_wheel_option_swaps_plain_and_c
         let before = rig.shown().points_per_second;
         rig.turn(over_area, DOWN, Modifiers::ALT);
         assert!(rig.shown().points_per_second < before, "{option:?}: Alt+wheel zooms");
+        let (before, row) = (rig.shown().points_per_second, rig.row_top(ROW));
+        rig.turn(over_pane, -DOWN, Modifiers::ALT);
+        assert!(rig.shown().points_per_second > before, "{option:?}: Alt+wheel zooms over the pane too");
+        assert_eq!(rig.row_top(ROW), row, "{option:?}: Alt+wheel scrolls no pane");
     }
 }
 

@@ -57,8 +57,12 @@ pub struct FontEnv {
     pub xdg_data_dirs: Option<OsString>,
     /// `XDG_CONFIG_HOME`.
     pub xdg_config_home: Option<PathBuf>,
-    /// `FONTCONFIG_FILE`: the main fontconfig file instead of `/etc/fonts/fonts.conf`.
+    /// `FONTCONFIG_FILE`: the main fontconfig file instead of `/etc/fonts/fonts.conf`. A relative
+    /// name is looked up in the [`FontEnv::fontconfig_path`] folders, then in the standard ones.
     pub fontconfig_file: Option<PathBuf>,
+    /// `FONTCONFIG_PATH`: the folders searched for the main fontconfig file, in order, before the
+    /// standard ones (`/etc/fonts`, `/usr/local/etc/fonts`).
+    pub fontconfig_path: Option<OsString>,
     /// Inside a Flatpak sandbox (`/.flatpak-info` exists): the host's fontconfig folders are read
     /// too, under `/run/host`.
     pub flatpak: bool,
@@ -85,6 +89,7 @@ impl FontEnv {
             xdg_data_dirs: var("XDG_DATA_DIRS"),
             xdg_config_home: path("XDG_CONFIG_HOME"),
             fontconfig_file: path("FONTCONFIG_FILE"),
+            fontconfig_path: var("FONTCONFIG_PATH"),
             flatpak: os == Os::Unix && Path::new("/.flatpak-info").exists(),
             windir: path("WINDIR"),
             local_app_data: path("LOCALAPPDATA"),

@@ -26,6 +26,7 @@ const LINE: &str = "fn main";
 struct FieldCodec {
     reject_bang: bool,
     numeric: bool,
+    suffix: Option<&'static str>,
 }
 
 impl Codec for FieldCodec {
@@ -44,7 +45,12 @@ impl Codec for FieldCodec {
     }
 
     fn filter(&self, c: char) -> bool {
-        !self.reject_bang || c != '!'
+        if self.suffix.is_some() { c.is_ascii_digit() } else { !self.reject_bang || c != '!' }
+    }
+
+    fn filter_draft(&self, text: &str) -> String {
+        let suffix = self.suffix.filter(|&suffix| text.ends_with(suffix)).unwrap_or("");
+        text[..text.len() - suffix.len()].chars().filter(|&c| self.filter(c)).chain(suffix.chars()).collect()
     }
 
     fn applies_as_typed(&self, text: &str) -> bool {
@@ -233,7 +239,16 @@ fn field(options: TextOptions, read_only: bool) -> (Fixture, Rc<RefCell<String>>
 }
 
 fn inspected_field(options: TextOptions, read_only: bool, reject_bang: bool) -> (Fixture, Rc<RefCell<String>>, Id, Rc<RefCell<String>>) {
-    let value = Rc::new(RefCell::new(String::from("Before")));
+    field_with_codec(options, read_only, "Before", FieldCodec { reject_bang, ..FieldCodec::default() })
+}
+
+fn field_with_codec(
+    options: TextOptions,
+    read_only: bool,
+    initial: &str,
+    codec: FieldCodec,
+) -> (Fixture, Rc<RefCell<String>>, Id, Rc<RefCell<String>>) {
+    let value = Rc::new(RefCell::new(initial.to_owned()));
     let id = Rc::new(Cell::new(Id::NULL));
     let debug = Rc::new(RefCell::new(String::new()));
     let observed = debug.clone();
@@ -244,7 +259,7 @@ fn inspected_field(options: TextOptions, read_only: bool, reject_bang: bool) -> 
             common: Common::new(),
             value: Bind::bound(&mut *text),
             options: options.clone(),
-            codec: FieldCodec { reject_bang, ..FieldCodec::default() },
+            codec: codec.clone(),
             debug: Some(observed.clone()),
         }
         .label("Name")
@@ -532,6 +547,33 @@ fn a_rejected_replacement_keeps_the_mapping_of_an_earlier_committed_insertion() 
     fixture.frame(events).settle();
     assert_eq!(&*values[0].borrow(), "11911", "the original second 1 stays after the committed insertion when the invalid edit is rolled back");
     assert_eq!(&*values[1].borrow(), "5678");
+}
+
+#[trial]
+fn a_replacement_commits_before_later_invalid_keyboard_input() {
+    let value = Rc::new(RefCell::new(String::from("1234")));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (held, seen) = (value.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = Field {
+            common: Common::new(),
+            value: Bind::bound(&mut *held.borrow_mut()),
+            options: TextOptions::default(),
+            codec: FieldCodec { numeric: true, ..FieldCodec::default() },
+            debug: None,
+        }
+        .label("Number")
+        .show(ui);
+        seen.set(out.response.id);
+    });
+    fixture.settle();
+    let id = id.get();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 0, 4)).settle();
+    let mut events = request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("99"));
+    events.push(Event::Text("x".into()));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "99", "the later invalid draft leaves the preceding valid replacement committed");
 }
 
 #[trial]
@@ -2221,6 +2263,36 @@ fn an_ime_commit_applies_before_a_replacement_moves_focus_to_another_field() {
 }
 
 #[trial]
+fn an_ime_commit_after_a_replacement_moves_with_the_focus() {
+    let values = [Rc::new(RefCell::new(String::from("Before"))), Rc::new(RefCell::new(String::new()))];
+    let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+    let (held, seen) = (values.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
+            let out = Field {
+                common: Common::new(),
+                value: Bind::bound(&mut *value.borrow_mut()),
+                options: TextOptions::default(),
+                codec: FieldCodec::default(),
+                debug: None,
+            }
+            .label(label)
+            .show(ui);
+            id.set(out.response.id);
+        }
+    });
+    fixture.settle();
+    let (first, second) = (ids[0].get(), ids[1].get());
+    fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+    let mut events = request(second.accesskit_id(), AccessAction::ReplaceSelectedText, text("XY"));
+    events.push(Event::Ime(egui::ImeEvent::Commit("ka".into())));
+    fixture.frame(events).settle();
+    assert_eq!(fixture.tree().focused_key().raw(), second.accesskit_id().0, "the replacement focuses the second field");
+    assert_eq!(&*values[0].borrow(), "Before", "the following commit leaves the first field alone");
+    assert_eq!(&*values[1].borrow(), "XYka", "the following commit reaches the newly focused field");
+}
+
+#[trial]
 fn a_child_field_keeps_its_ime_commit_before_a_replacement_moves_focus() {
     for action in [AccessAction::ReplaceSelectedText, AccessAction::SetValue] {
         let windows = craft_ui_test_kit::windows::Windows::new();
@@ -2352,4 +2424,51 @@ fn editor_access_requests_keep_their_places_among_keys_and_text() {
         ],
         "each access request follows the keys and text that precede it"
     );
+}
+
+#[trial]
+fn a_clipboard_paste_at_the_character_limit_preserves_unselected_text() {
+    let options = TextOptions { limit: Some(7), ..TextOptions::default() };
+    for ((anchor, focus), pasted, expected) in [((1, 3), "XYZW", "BXYZore"), ((3, 1), "éβ文Z", "Béβ文ore"), ((1, 1), "XY", "BXefore")] {
+        let (mut fixture, value, id) = field(options.clone(), false);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(select(&fixture, id, anchor, focus)).settle();
+        fixture.frame(vec![Event::Paste(pasted.into())]).settle();
+        assert_eq!(&*value.borrow(), expected, "paste over {anchor}..{focus} keeps the unselected text");
+    }
+}
+
+#[trial]
+fn a_limited_clipboard_paste_keeps_valid_text_after_a_rejected_character() {
+    let options = TextOptions { limit: Some(7), ..TextOptions::default() };
+    let (mut fixture, value, id, _) = inspected_field(options, false, true);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 6, 6)).settle();
+    fixture.frame(vec![Event::Paste("!é".into())]).settle();
+    assert_eq!(&*value.borrow(), "Beforeé", "the rejected character uses none of the room for the paste");
+}
+
+#[trial]
+fn a_limited_clipboard_paste_uses_room_freed_by_rejected_draft_text() {
+    let options = TextOptions { limit: Some(3), ..TextOptions::default() };
+    let (mut fixture, value, id, _) = inspected_field(options, false, true);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 6, 6)).settle();
+    let mut events = request(id.accesskit_id(), AccessAction::SetValue, text("!Be"));
+    events.push(Event::Paste("X".into()));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "BeX", "the rejected draft character uses none of the room for the paste");
+}
+
+#[trial]
+fn a_limited_clipboard_paste_keeps_a_suffix_retained_by_the_draft_filter() {
+    let options = TextOptions { limit: Some(5), ..TextOptions::default() };
+    let codec = FieldCodec { suffix: Some(" m2"), ..FieldCodec::default() };
+    let (mut fixture, value, id, _) = field_with_codec(options, false, "1 m2", codec);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 1, 1)).settle();
+    fixture.frame(vec![Event::Paste("3456".into())]).settle();
+    assert_eq!(&*value.borrow(), "13 m2");
+    let selection = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+    assert_eq!(selection, Some((2, 2)), "the caret stays between the inserted digit and the suffix");
 }

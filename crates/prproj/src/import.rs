@@ -80,6 +80,7 @@ fn map(document: &Document, opts: &ImportOptions<'_>, report: &mut Report, limit
     for s in &document.sequences {
         imp.sequence(s);
     }
+    imp.label_sequences();
     imp.panel();
     imp.file_bins();
     imp.b.top = top.iter().filter_map(|s| imp.sequences.get(s.object_uid.as_str()).copied()).collect();
@@ -226,6 +227,27 @@ impl<'d> Imp<'d, '_, '_> {
         }
     }
 
+    /// Give each sequence the colour label of its first panel listing. This runs after every
+    /// sequence is built: a clip without a label of its own copies the label its item has when
+    /// the clip is built, and a clip that plays a sequence keeps the importer's default, as one
+    /// that plays media does.
+    fn label_sequences(&mut self) {
+        let document: &'d Document = self.document;
+        let mut listed: HashSet<&str> = HashSet::new();
+        for entry in &document.items {
+            let Some(uid) = entry.nested_sequence.as_deref() else { continue };
+            if !listed.insert(uid) {
+                continue;
+            }
+            if let Some(label) = label_of(entry.color_label)
+                && let Some(&id) = self.sequences.get(uid)
+                && let Some(item) = self.b.p.item_mut(id)
+            {
+                item.label = label;
+            }
+        }
+    }
+
     fn settings(&self, s: &Sequence) -> SequenceSettings {
         self.sequences.get(s.object_uid.as_str()).and_then(|id| self.b.p.sequence(*id)).map(|q| q.settings.clone()).unwrap_or_default()
     }
@@ -366,6 +388,10 @@ impl<'d> Imp<'d, '_, '_> {
         }
         let source = self.source(settings, kind, item)?;
         let mut c = self.b.clip(source, kind, &item.label, item.start, duration, item.source_in);
+        // The clip's own label, else the item's it was built with.
+        if let Some(label) = label_of(item.color_label) {
+            c.label = label;
+        }
         c.speed = item.speed;
         self.cover(source, c.source_out());
         c.enabled = !item.disabled;
@@ -755,7 +781,7 @@ impl<'d> Imp<'d, '_, '_> {
             {
                 self.info(format!("project item \"{}\" has the same source as \"{first}\"; imported as one item", entry.name));
             }
-            self.file_in(id, bin, &entry.name);
+            self.file_in(id, bin, &entry.name, entry.color_label);
             self.media_markers(id, &entry.markers);
         }
     }
@@ -774,7 +800,8 @@ impl<'d> Imp<'d, '_, '_> {
             self.warn(format!("subclip \"{}\" has no source; skipped", entry.name));
             return;
         };
-        let id = self.b.p.add_item(&entry.name, Label::Iris, ItemKind::Subclip { parent, range: TimeRange::from_bounds(start, end) }, None);
+        let label = label_of(entry.color_label).unwrap_or(Label::Iris);
+        let id = self.b.p.add_item(&entry.name, label, ItemKind::Subclip { parent, range: TimeRange::from_bounds(start, end) }, None);
         if let Some(bin) = bin {
             self.filed.insert(id, bin);
         }
@@ -788,9 +815,9 @@ impl<'d> Imp<'d, '_, '_> {
         }
     }
 
-    /// File an item in bin `bin` (an index into `Document::bins`) under the panel's name, the
-    /// first time the panel lists it.
-    fn file_in(&mut self, id: ItemId, bin: Option<usize>, name: &str) {
+    /// File an item in bin `bin` (an index into `Document::bins`) under the panel's name and colour
+    /// label, the first time the panel lists it.
+    fn file_in(&mut self, id: ItemId, bin: Option<usize>, name: &str, label: Option<u8>) {
         if !self.placed.insert(id) {
             return;
         }
@@ -799,8 +826,17 @@ impl<'d> Imp<'d, '_, '_> {
         }
         if let Some(item) = self.b.p.item_mut(id) {
             name.clone_into(&mut item.name);
+            if let Some(label) = label_of(label) {
+                item.label = label;
+            }
         }
     }
+}
+
+/// The shared label for a panel label index; none (the item keeps the importer's default) when
+/// the item stores none or one past the sixteen labels.
+fn label_of(index: Option<u8>) -> Option<Label> {
+    Label::ALL.get(usize::from(index?)).copied()
 }
 
 /// `{"prproj": value}` as `ext` text.
