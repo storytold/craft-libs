@@ -67,7 +67,7 @@ impl Transcript {
     /// The transcript repaired for a source of `frames` frames, or `None` when no span is left.
     ///
     /// Spans are cut to the source, empty ones dropped, and overlapping ones merged (the
-    /// earlier span's model and language are kept). Words are cut to the source and dropped
+    /// earlier span's model and language are kept); spans that only meet stay apart. Words are cut to the source and dropped
     /// when empty, outside every span, or without text; confidence is clamped to 0..=1.
     pub fn sanitized(mut self, frames: u64) -> Option<Transcript> {
         let frames = Samples::try_from(frames).unwrap_or(MAX_POSITION).min(MAX_POSITION);
@@ -83,7 +83,7 @@ impl Transcript {
             truncate_chars(&mut span.model, Self::MAX_LABEL_CHARS);
             truncate_chars(&mut span.language, Self::MAX_LABEL_CHARS);
             match spans.last_mut() {
-                Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+                Some(last) if span.start < last.end => last.end = last.end.max(span.end),
                 _ => spans.push(span),
             }
         }
@@ -126,9 +126,9 @@ mod tests {
 
     #[test]
     fn spans_are_cut_to_the_source_merged_where_they_overlap_and_dropped_when_empty() {
-        let t = transcript(vec![span(800, 1200), span(-50, 100), span(50, 300), span(400, 400)], vec![]);
+        let t = transcript(vec![span(800, 1200), span(-50, 100), span(50, 300), span(400, 400), span(300, 350)], vec![]);
         let back = t.sanitized(1000).map(|t| t.spans.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>());
-        assert_eq!(back, Some(vec![(0, 300), (800, 1000)]));
+        assert_eq!(back, Some(vec![(0, 300), (300, 350), (800, 1000)]), "spans that only meet stay apart");
         assert_eq!(transcript(vec![span(1000, 1200), span(5, 5)], vec![]).sanitized(1000), None);
     }
 
