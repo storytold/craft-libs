@@ -167,8 +167,7 @@ pub struct DialFace {
     pub radius: f32,
     /// The needle's screen direction (y down), a unit vector; `None` while the value is mixed.
     pub direction: Option<Vec2>,
-    /// The value's share of the range, 0 at the start and 1 at the end, when the dial draws a sweep; `None` while mixed
-    /// or without a sweep.
+    /// The value's share of the range, 0 at the start and 1 at the end, with or without a sweep; `None` while mixed.
     pub share: Option<f32>,
     /// The sweep in degrees either side of 12 o'clock, when the dial has one.
     pub sweep: Option<f32>,

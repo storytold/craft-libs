@@ -494,7 +494,7 @@ impl Component for AngleDial<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (center, radius) = (cx.rect.center(), cx.rect.width().min(cx.rect.height()) / 2.0);
         if let Some(painter) = ControlSkin::in_paint(ui).filter(|painter| painter.dial()) {
-            let share = self.sweep.and(cx.value().copied()).map(|value| self.share(value) as f32);
+            let share = cx.value().map(|value| self.share(*value) as f32);
             let face = DialFace {
                 rect: cx.rect,
                 center,

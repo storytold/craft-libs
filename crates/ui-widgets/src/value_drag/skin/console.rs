@@ -80,9 +80,9 @@ pub struct ConsolePalette {
     /// The cap, as its artwork: its rim, the top of its upper face, the bottom of its upper face, the top and the
     /// bottom of its lower face, and its groove. A cap is a physical part, light in every theme.
     pub cap: [Color32; 6],
-    /// A disabled cap's face, drawn flat as a disabled built-in cap is.
+    /// A disabled knob's and cap's face, drawn flat as a disabled built-in face is.
     pub disabled_fill: Color32,
-    /// A disabled cap's rim, groove and notches.
+    /// A disabled knob's ring, pointer and lit arc, and a disabled cap's rim, groove and notches.
     pub disabled_edge: Color32,
 }
 
@@ -90,8 +90,8 @@ impl ConsolePalette {
     /// The palette from the theme's colours: the knob takes `surface.sunken`, dark in a dark theme and light in a
     /// light one, so its pointer in `text.normal` and its ring in `text.muted` read on it; the arc and the slot are
     /// `line.frame`, near black in a dark theme and a mid grey in a light one; the lit arc is `status.good.fg`;
-    /// shadows are `surface.shadow` and lights `edge.light`. A disabled cap is drawn flat in `state.disabled_fill`
-    /// with its edge in `text.disabled`, as a disabled built-in cap is.
+    /// shadows are `surface.shadow` and lights `edge.light`. A disabled knob or cap is drawn flat in `state.disabled_fill`
+    /// with its edge in `text.disabled`, as a disabled built-in face is.
     pub fn from_theme(colors: &ColorTokens) -> Self {
         let c = crate::style::rgba_color;
         let grey = Color32::from_gray;
@@ -162,17 +162,29 @@ impl SkinPainter for ConsoleSkin {
         let arc = |from: f32, to: f32| -> Vec<Pos2> {
             (0..=ARC_POINTS).map(|i| center + clockwise(from + (to - from) * i as f32 / ARC_POINTS as f32) * arc_radius).collect()
         };
-        let (pointer, lit) = if dial.state.enabled { (palette.pointer, palette.arc_lit) } else { (palette.ring, palette.ring) };
+        let enabled = dial.state.enabled;
+        // A disabled knob is flat in the theme's disabled colours, as a disabled built-in face is, so it reads as
+        // disabled even while mixed, with no pointer.
+        let (pointer, lit, ring) = if enabled {
+            (palette.pointer, palette.arc_lit, palette.ring)
+        } else {
+            (palette.disabled_edge, palette.disabled_edge, palette.disabled_edge)
+        };
         painter.add(Shape::line(arc(-sweep, sweep), Stroke::new(ARC_WIDTH, palette.arc)));
-        if let Some(share) = dial.share {
+        // The arc lights only along the dial's own sweep; a dial without one points round a full turn.
+        if let (Some(share), Some(_)) = (dial.share, dial.sweep) {
             let at = (2.0 * share - 1.0) * sweep;
             painter.add(Shape::line(arc(at.min(0.0), at.max(0.0)), Stroke::new(ARC_WIDTH, lit)));
         }
-        painter.circle_filled(center + Vec2::new(0.0, KNOB_DROP), knob, palette.shadow.gamma_multiply_u8(KNOB_SHADOW));
-        let face = Rect::from_center_size(center, Vec2::splat(2.0 * knob));
-        let [top, bottom] = KNOB_SHADES.map(|share| shade(palette.knob, share));
-        cx.vertical_gradient(face, knob, top, bottom);
-        painter.circle_stroke(center, knob - RING_WIDTH / 2.0, Stroke::new(RING_WIDTH, palette.ring));
+        if enabled {
+            painter.circle_filled(center + Vec2::new(0.0, KNOB_DROP), knob, palette.shadow.gamma_multiply_u8(KNOB_SHADOW));
+            let face = Rect::from_center_size(center, Vec2::splat(2.0 * knob));
+            let [top, bottom] = KNOB_SHADES.map(|share| shade(palette.knob, share));
+            cx.vertical_gradient(face, knob, top, bottom);
+        } else {
+            painter.circle_filled(center, knob, palette.disabled_fill);
+        }
+        painter.circle_stroke(center, knob - RING_WIDTH / 2.0, Stroke::new(RING_WIDTH, ring));
         if let Some(direction) = dial.direction {
             let tip = (knob - POINTER_INSET).max(0.0);
             painter.line_segment([center + direction * knob * POINTER_FROM, center + direction * tip], Stroke::new(POINTER_WIDTH, pointer));

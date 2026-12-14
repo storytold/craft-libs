@@ -2,7 +2,7 @@
 //! same accessible value under every skin, a painted skin paints in place of the built-in look, and high contrast
 //! always draws the built-in look.
 
-use craft_behavior::Axis;
+use craft_behavior::{Axis, Mixed};
 use craft_theme::{Contrast, Mode};
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::style::UiTokens;
@@ -334,4 +334,64 @@ fn a_disabled_console_fader_draws_its_cap_flat_as_a_disabled_built_in_cap_does()
     let (mut enabled, mut disabled) = (shown(on, ControlSkin::console()), shown(off, ControlSkin::console()));
     let (lit, flat) = (shaded(&mut enabled), shaded(&mut disabled));
     assert!(flat < lit, "the disabled cap drops its shading: {flat} shaded shapes against {lit} enabled");
+}
+
+/// A painter that takes over dials and records the share of the range each face it paints reports.
+struct Shares {
+    seen: Arc<Mutex<Vec<Option<f32>>>>,
+}
+
+impl SkinPainter for Shares {
+    fn name(&self) -> &str {
+        "shares"
+    }
+
+    fn key(&self) -> u64 {
+        4
+    }
+
+    fn dial(&self) -> bool {
+        true
+    }
+
+    fn paint_dial(&self, _: &SkinCx<'_>, dial: &DialFace) {
+        self.seen.lock().expect("the shares").push(dial.share);
+    }
+}
+
+/// The share the last face [`Shares`] painted reported for a dial shown by `show`.
+fn last_share(show: fn(&mut Ui, &mut StoryData) -> StoryOutput) -> Option<f32> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut fixture = shown(show, ControlSkin::painted(Shares { seen: Arc::clone(&seen) }));
+    fixture.idle(2);
+    let last = seen.lock().expect("the shares").last().copied();
+    last.expect("the painter painted the dial")
+}
+
+#[trial]
+fn a_painted_face_gets_the_value_s_share_of_the_range_with_or_without_a_sweep_and_none_while_mixed() {
+    let plain = |ui: &mut Ui, data: &mut StoryData| -> StoryOutput {
+        AngleDial::new(data.bind("value", 90.0)).range(0.0..=360.0).label("Angle").show(ui).into()
+    };
+    let mixed = |ui: &mut Ui, data: &mut StoryData| -> StoryOutput {
+        AngleDial::new(data.bind_mixed("value", Mixed::Mixed)).range(0.0..=360.0).label("Angle").show(ui).into()
+    };
+    let share = last_share(plain).expect("a dial with a value reports its share without a sweep");
+    assert!(share > 0.0 && share < 0.5, "90 of 0 to 360 lies in the first half of the range: {share}");
+    assert!(last_share(pan).is_some(), "a dial with a sweep reports its share");
+    assert_eq!(last_share(mixed), None, "a mixed dial has no share");
+}
+
+/// A pan knob bound to a mixed value, enabled or not.
+fn mixed_pan(ui: &mut Ui, data: &mut StoryData, enabled: bool) -> StoryOutput {
+    AngleDial::new(data.bind_mixed("value", Mixed::Mixed)).label("Pan").range(-100.0..=100.0).sweep(135.0).enabled(enabled).show(ui).into()
+}
+
+#[trial]
+fn a_disabled_console_dial_draws_its_face_flat_even_while_mixed() {
+    let on = |ui: &mut Ui, data: &mut StoryData| mixed_pan(ui, data, true);
+    let off = |ui: &mut Ui, data: &mut StoryData| mixed_pan(ui, data, false);
+    let (mut enabled, mut disabled) = (shown(on, ControlSkin::console()), shown(off, ControlSkin::console()));
+    let (lit, flat) = (shaded(&mut enabled), shaded(&mut disabled));
+    assert!(flat < lit, "the disabled face drops its shading: {flat} shaded shapes against {lit} enabled");
 }
