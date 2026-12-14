@@ -757,8 +757,8 @@ impl<'a> PianoRoll<'a> {
                         // A release back within reach of where the drag began changes nothing: a drag that only went up
                         // or down leaves an off-grid length alone.
                         let dlen = if (pos.x - origin).abs() <= seen.reach { Tick::ZERO } else { self.resized(note, start, len, least, pos, seen) };
-                        let before = NoteEdit::Resize { notes: notes.clone(), dlen: Tick::ZERO, least };
-                        self.out.edit = Some(EditEvent::commit(id, Mixed::Same(before), NoteEdit::Resize { notes, dlen, least }));
+                        let before = NoteEdit::Resize { note, notes: notes.clone(), dlen: Tick::ZERO, least };
+                        self.out.edit = Some(EditEvent::commit(id, Mixed::Same(before), NoteEdit::Resize { note, notes, dlen, least }));
                     }
                     _ => {}
                 }
@@ -794,7 +794,7 @@ impl<'a> PianoRoll<'a> {
         let notes = if self.selection.contains(&note.id) { self.selection.to_vec() } else { vec![note.id] };
         if hit.is_some_and(|hit| hit.clip == ClipId(note.id) && hit.edge == ClipEdge::Out) {
             let least = least_len(cx, note.start);
-            let before = NoteEdit::Resize { notes: notes.clone(), dlen: Tick::ZERO, least };
+            let before = NoteEdit::Resize { note: note.id, notes: notes.clone(), dlen: Tick::ZERO, least };
             let (start, len) = (note.start, note.len);
             *cx.press_slot::<Hold>() = Some(Hold::Resize { id, notes, note: note.id, start, len, least, origin: origin.x, dlen: Tick::ZERO });
             self.out.edit = Some(EditEvent::begin(id, Mixed::Same(before), label, None));
@@ -828,7 +828,7 @@ impl<'a> PianoRoll<'a> {
                 if let Some(Hold::Resize { dlen, .. }) = cx.press_slot::<Hold>().as_mut() {
                     *dlen = now;
                 }
-                self.out.edit = Some(EditEvent::update(id, NoteEdit::Resize { notes, dlen: now, least }));
+                self.out.edit = Some(EditEvent::update(id, NoteEdit::Resize { note, notes, dlen: now, least }));
             }
             Hold::Paint { id, origin, step, lo, hi } => {
                 // At most `PAINT_BURST` cells a pass, in sweep order; the next pass goes on from the last one placed.
@@ -897,8 +897,8 @@ impl<'a> PianoRoll<'a> {
             Some(Hold::Move { id, grab, .. }) => {
                 self.out.edit = Some(EditEvent::cancel(id, reason.into(), Some(Mixed::Same(grab.before()))));
             }
-            Some(Hold::Resize { id, notes, least, .. }) => {
-                let before = NoteEdit::Resize { notes, dlen: Tick::ZERO, least };
+            Some(Hold::Resize { id, note, notes, least, .. }) => {
+                let before = NoteEdit::Resize { note, notes, dlen: Tick::ZERO, least };
                 self.out.edit = Some(EditEvent::cancel(id, reason.into(), Some(Mixed::Same(before))));
             }
             Some(Hold::Level { id, note, before }) => {
@@ -1248,6 +1248,8 @@ pub enum NoteEdit {
     /// changed by `dlen` and none shorter than `least`, as one edit. A release back within reach of where the drag
     /// began commits `dlen` zero; Escape and a lost keyboard cancel.
     Resize {
+        /// The id of the note whose end was grabbed.
+        note: u64,
         /// The ids of the notes.
         notes: Vec<u64>,
         /// The change of length: the grabbed note's, its end on the snapped time and its length at least `least`.

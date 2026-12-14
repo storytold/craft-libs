@@ -401,7 +401,7 @@ fn an_end_drag_resizes_the_whole_selection_once_on_release_and_a_release_near_it
     let mut roll = Roll::new(Setup { notes: vec![first.clone(), second.clone(), other], top: 66.0, ..Setup::default() });
     roll.host.borrow_mut().selection = vec![1, 2];
     roll.fixture.idle(2);
-    let rect = roll.note(0);
+    let rect = roll.note(1);
     let beat = rect.width() / 2.0;
     let end = pos2(rect.right() - 1.0, rect.center().y);
 
@@ -413,6 +413,7 @@ fn an_end_drag_resizes_the_whole_selection_once_on_release_and_a_release_near_it
     assert_eq!(dlen, beats(2), "the preview's change is the grabbed note's, to the snapped end");
     roll.fixture.release_at(end + vec2(beat * 2.0 + beat / 8.0, 0.0));
     let committed = one_gesture(&[held, roll.take_edits()].concat(), GesturePhase::Commit);
+    assert!(matches!(committed.value(), Some(NoteEdit::Resize { note: 2, .. })), "the second selected note was grabbed");
     assert_eq!(resize_of(&committed), (vec![1, 2], beats(2)), "the release commits once, to every note it held");
     roll.fixture.idle(60);
 
