@@ -29,6 +29,33 @@ fn body(xml: &str) -> Vec<u8> {
 }
 
 #[test]
+fn numeric_expressions_keep_their_cached_results_when_imported_and_rewritten() {
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" xmlns:ooow="http://openoffice.org/2004/writer"><office:body><office:text>
+          <text:p><text:expression text:formula="of:=3*4" office:value-type="float" office:value="99">99</text:expression></text:p>
+          <text:p><text:expression text:formula="ooow:(2+5)" office:value-type="float" office:value="7">7</text:expression></text:p>
+          <text:p><text:expression text:formula="of:=SUM([.A1:.A2])" office:value-type="float" office:value="45">45</text:expression></text:p>
+          <text:p><text:expression text:formula="of:=2(3)" office:value-type="float" office:value="60">60</text:expression></text:p>
+          <text:p>99</text:p>
+          <text:p><text:page-number>3</text:page-number></text:p>
+        </office:text></office:body></office:document-content>"#,
+    );
+    let doc = import(&package(&content, None)).unwrap();
+    let expected: [(String, String); 3] = [("= 3*4".into(), "99".into()), ("= (2+5)".into(), "7".into()), ("PAGE".into(), "3".into())];
+    assert_eq!(fields(&doc), expected);
+    for (index, text) in [(2, "45"), (3, "60"), (4, "99")] {
+        assert_eq!(doc.body[index].as_para().unwrap().text, text);
+    }
+
+    let rewritten = crate::text::tests::export_model(&doc).unwrap();
+    let content = crate::text::tests::content_of(&rewritten);
+    assert_eq!(content.matches("<text:expression ").count(), 2, "{content}");
+    assert!(content.contains(r#"text:formula="of:=3*4" office:value-type="float" office:value="99">99</text:expression>"#));
+    let reopened = import(&rewritten).unwrap();
+    assert_eq!(fields(&reopened), expected);
+}
+
+#[test]
 fn fields_open_as_fields_with_their_shown_text() {
     let d = import(&body(concat!(
         r#"<text:p>Page <text:page-number text:select-page="current">3</text:page-number> of <text:page-count>9</text:page-count>.</text:p>"#,
