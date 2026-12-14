@@ -289,12 +289,7 @@ impl GlobalHotkeys {
         let _ = self.release(Some(&keys), []);
         // global-hotkey reports each event with the id of the hotkey registered: an entry on another
         // key with the same id (after a layout change) would take this chord's events.
-        if self.entries.iter().any(|e| e.slot == slot || e.hotkey.id() == hotkey.id()) {
-            return Err(GlobalError::Duplicate(chord));
-        }
-        if self.stuck.iter().any(|(stuck, _)| stuck.id() == hotkey.id()) {
-            return Err(GlobalError::Taken(chord));
-        }
+        registration_available(&self.entries, &self.stuck, (hotkey, slot), chord)?;
         if let Err(error) = self.manager.register(hotkey) {
             shared().queue.lock().unwrap_or_else(PoisonError::into_inner).discard_rejected(hotkey.id(), &self.entries);
             return Err(os_error(error, chord));
@@ -458,6 +453,13 @@ impl GlobalHotkeys {
     /// On X11 a failed request can leave some grabs. Roll those back before retrying the entries
     /// one by one under the current mapping.
     fn register_many(&mut self, new: &mut [Result<Entry, GlobalError>], at: &[usize], held: &mut Vec<u64>) {
+        for &i in at {
+            if let Ok(entry) = &new[i]
+                && let Err(error) = registration_available(&self.entries, &self.stuck, (entry.hotkey, entry.slot), entry.chord)
+            {
+                new[i] = Err(error);
+            }
+        }
         let hotkeys: Vec<HotKey> = at.iter().filter_map(|&i| new[i].as_ref().ok().map(|e| e.hotkey)).collect();
         if hotkeys.is_empty() {
             return;
@@ -470,6 +472,7 @@ impl GlobalHotkeys {
                 let (hotkey, chord) = (entry.hotkey, entry.chord);
                 if let Some(keys) = &retry_keys
                     && let Err(error) = confirm_registration(keys.as_ref().map_err(Clone::clone), (hotkey, entry.slot), chord)
+                        .and_then(|()| registration_available(&self.entries, &self.stuck, (hotkey, entry.slot), chord))
                 {
                     *result = Err(error);
                     continue;
@@ -950,6 +953,17 @@ type Wanted = (CommandRef, Chord, HotKey, u64);
 
 /// A registered hotkey and its slot ([`KeyMap::grab`]).
 type Grab = (HotKey, u64);
+
+/// Checks again after releases, which can rename a surviving entry or leave a stuck grab.
+fn registration_available(entries: &[Entry], stuck: &[Grab], grab: Grab, chord: Chord) -> Result<(), GlobalError> {
+    if entries.iter().any(|entry| !entry.retired && (entry.slot == grab.1 || entry.hotkey.id() == grab.0.id())) {
+        return Err(GlobalError::Duplicate(chord));
+    }
+    if stuck.iter().any(|(hotkey, _)| hotkey.id() == grab.0.id()) {
+        return Err(GlobalError::Taken(chord));
+    }
+    Ok(())
+}
 
 fn confirm_registration(keys: Result<&KeyMap, GlobalError>, grab: Grab, chord: Chord) -> Result<(), GlobalError> {
     keys.and_then(|keys| {
@@ -2205,6 +2219,48 @@ mod tests {
         let symbols = key_map(&[(59, [0x3b, 0x2e, 0x3b, 0x2e, 0, 0])]);
         let period = grab(&symbols, "Ctrl+.").unwrap();
         assert_eq!(confirm_registration(Ok(&symbols), period, chord("Ctrl+.")), Ok(()));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn x11_retry_rejects_a_survivors_renamed_event_id() {
+        let us = key_map(&[(24, [0x71, 0x51, 0x71, 0x51, 0, 0]), (38, [0x61, 0x41, 0x61, 0x41, 0, 0])]);
+        let fr = key_map(&[(24, [0x61, 0x41, 0x61, 0x41, 0, 0]), (38, [0x71, 0x51, 0x71, 0x51, 0, 0])]);
+        let q = grab(&us, "Ctrl+Q").unwrap();
+        let mut kept = entry("Ctrl+A", "select.all");
+        (kept.hotkey, kept.slot) = grab(&us, "Ctrl+A").unwrap();
+        kept.hotkey = fr.release(kept.hotkey, kept.slot).unwrap();
+        assert_ne!(kept.slot, q.1);
+        assert_eq!(confirm_registration(Ok(&us), q, chord("Ctrl+Q")), Ok(()));
+        assert_eq!(registration_available(std::slice::from_ref(&kept), &[], q, chord("Ctrl+Q")), Err(GlobalError::Duplicate(chord("Ctrl+Q"))));
+        let mut entries = [kept];
+        let delivered = translate(&mut entries, &mut BTreeMap::new(), GlobalHotKeyEvent { id: q.0.id(), state: HotKeyState::Pressed }).unwrap();
+        assert_eq!(delivered.command.key(), "select.all");
+        entries[0].retired = true;
+        assert_eq!(registration_available(&entries, &[], q, chord("Ctrl+Q")), Ok(()));
+    }
+
+    #[test]
+    fn registration_checks_live_slots() {
+        let candidate = entry("Ctrl+F9", "record.toggle");
+        let grab = (candidate.hotkey, candidate.slot);
+        assert_eq!(registration_available(&[], &[], grab, candidate.chord), Ok(()));
+        let mut other = entry("Ctrl+F10", "mic.mute");
+        assert_eq!(registration_available(std::slice::from_ref(&other), &[], grab, candidate.chord), Ok(()));
+        other.slot = candidate.slot;
+        assert_eq!(registration_available(&[other], &[], grab, candidate.chord), Err(GlobalError::Duplicate(candidate.chord)));
+    }
+
+    #[test]
+    fn registration_rejects_unreleased_event_ids() {
+        let candidate = entry("Ctrl+F9", "record.toggle");
+        let grab = (candidate.hotkey, candidate.slot);
+        assert_eq!(
+            registration_available(&[], &[(candidate.hotkey, candidate.slot + 1)], grab, candidate.chord),
+            Err(GlobalError::Taken(candidate.chord))
+        );
+        let unrelated = entry("Ctrl+F10", "mic.mute");
+        assert_eq!(registration_available(&[], &[(unrelated.hotkey, unrelated.slot)], grab, candidate.chord), Ok(()));
     }
 
     #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
