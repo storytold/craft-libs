@@ -646,9 +646,7 @@ fn an_image_this_build_cannot_decode_is_listed_and_drawn_from_the_callers_copy()
     assert_eq!(bitmaps(&parse(&file).unwrap()), 0);
     assert_eq!(crate::undecodable_images(&file), vec![img]);
 
-    let copy = |rgba: Vec<u8>| {
-        crate::parse_with(&file, std::rc::Rc::new(move |_: &[u8]| Some(crate::Decoded { width: 2, height: 2, rgba: rgba.clone() }))).unwrap()
-    };
+    let copy = |rgba: Vec<u8>| crate::parse_with(&file, std::rc::Rc::new(move |_: &[u8]| Some(crate::Decoded::new(2, 2, rgba.clone())))).unwrap();
     let drawn = copy([200, 0, 0, 255].repeat(4));
     assert_eq!(bitmaps(&drawn), 1);
     assert!(drawn.dropped_images < parse(&file).unwrap().dropped_images);

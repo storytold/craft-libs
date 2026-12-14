@@ -266,10 +266,19 @@ pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
 
 /// A bitmap a caller decoded for an image file inside a metafile: RGBA8 rows top-down, straight alpha.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Decoded {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+impl Decoded {
+    /// A `width` by `height` bitmap from its RGBA8 bytes.
+    #[must_use]
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        Self { width, height, rgba }
+    }
 }
 
 /// Decodes an image file this build has no decoder for (TIFF without the `tiff` feature, WebP).
