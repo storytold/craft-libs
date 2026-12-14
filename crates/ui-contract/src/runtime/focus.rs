@@ -1457,10 +1457,16 @@ pub(crate) fn menu_bar(ctx: &Context, viewport: ViewportId) -> Option<Id> {
     with_viewport(ctx, viewport, |state| state.record.menu_bar)
 }
 
-/// Whether a text field has the keys in `viewport`, as its last end hook recorded: the focused stop types text, or
-/// egui focus is on a text edit the app drew itself.
+/// Whether the focused owner in `viewport` takes text editing keys, including a document editor.
 pub(crate) fn typing(ctx: &Context, viewport: ViewportId) -> bool {
     with_viewport(ctx, viewport, |state| state.record.host_text || state.record.keys.is_some_and(|keys| keys.owner == OwnerClass::Text))
+}
+
+/// Whether native menu shortcuts should go to a text field in `viewport`.
+pub(crate) fn typing_in_field(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| {
+        state.record.host_text || state.record.keys.is_some_and(|keys| keys.owner == OwnerClass::Text && !keys.is_document_editor())
+    })
 }
 
 /// Whether the last `request` or move of focus landed on component `id`, once, and on which of its parts: the

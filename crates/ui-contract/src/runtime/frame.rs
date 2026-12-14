@@ -928,12 +928,18 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     }
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
-    let held_back = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    let (held_back, restarted) = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
         if external_modal {
             record.held.keep_under_external_modal();
         }
-        raw_input::hold_back_presses(&mut events, frame, &mut record.held)
+        let held_back = raw_input::hold_back_presses(&mut events, frame, &mut record.held);
+        (held_back, record.began.is_some_and(|began| pass_nr <= began))
     });
+    // The key stage probes captured text presses before the begin hook can clear restarted viewport records.
+    if restarted {
+        pointer::clear_text_presses(ctx, viewport);
+    }
     // H4's touch contact is followed here when a modal layer in another viewport drops the touch events.
     if overlay::modal_elsewhere(ctx, viewport) {
         windows::follow_contact_under_modal(ctx, viewport, &events);

@@ -17,7 +17,7 @@ const DOCUMENT: Size = Size::new(3000.0, 2000.0);
 /// Ctrl leads off macOS and Cmd on it: each test sets the platform whose keys it presses, so the host does not matter.
 const PC: Os = Os::Windows;
 /// The keys that lead Home and End to the overscroll endpoints, per platform.
-const LEADS: [(Os, Modifiers); 2] = [(PC, Modifiers::CTRL.plus(Modifiers::COMMAND)), (Os::Mac, Modifiers::MAC_CMD.plus(Modifiers::COMMAND))];
+const LEADS: [(Os, Modifiers); 2] = [(PC, craft_keymap::Mods::CMD.to_egui(PC)), (Os::Mac, craft_keymap::Mods::CMD.to_egui(Os::Mac))];
 
 #[trial]
 fn ctrl_home_and_end_keep_one_hundred_screen_points_of_the_corner_at_every_zoom() {
