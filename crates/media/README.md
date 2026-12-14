@@ -200,6 +200,7 @@ Boxes with 64-bit sizes and with size 0 (runs to the end of the file) are suppor
 | `av01` + `av1C` | `Av1(Av1Config)` |
 | `dvh1`/`dvhe` + `hvcC` (Dolby Vision) | `Hevc(HevcConfig)`, as `hvc1`/`hev1` |
 | `dva1`/`dvav` + `avcC` (Dolby Vision) | `Avc(AvcConfig)`, as `avc1`/`avc3` |
+| `ai5p ai5q ai52 ai53 ai55 ai56 ai1p ai1q ai12 ai13 ai15 ai16` (AVC-Intra) | `Avc(AvcConfig)` with an `avcC`. Without one `Unknown { fourcc, raw }`, whose `codec_id()` is `H264` and whose `extradata()` is empty: the samples are Annex B byte streams with the parameter sets in them |
 | `dav1` + `av1C` (Dolby Vision) | `Av1(Av1Config)`, as `av01` |
 | `vp09` + `vpcC` | `Vp9(VpcConfig)` |
 | `apch apcn apcs apco ap4h ap4x` | `ProRes { fourcc }` |
@@ -214,6 +215,11 @@ Boxes with 64-bit sizes and with size 0 (runs to the end of the file) are suppor
 | `ac-3`/`ec-3` | `Ac3 { dac3 }` / `Eac3 { dec3 }` |
 | `tmcd` | `Timecode(TimecodeConfig)`: flags (drop frame), timescale, frame duration, fps, start frame, reel name; `format_frame()` |
 | anything else | `Unknown { fourcc, raw }` |
+
+The AVC-Intra types are the twelve of Softron's public *List of FourCC codes for video codecs*. SMPTE
+RP 2027:2012 §6 says what the samples are: an Annex B byte stream, with the parameter sets in every
+picture or only in the first. Without an `avcC`, samples of the second kind only decode from the first
+one on.
 
 An encoder's parameter sets give the `avcC` and `hvcC` records directly:
 `AvcConfig::from_parameter_sets(sps, pps, length_size)` and

@@ -90,7 +90,9 @@ pub enum CodecConfig {
     },
     #[allow(missing_docs)]
     Timecode(TimecodeConfig),
-    /// Anything else; `raw` is the full sample entry payload (after the 8-byte box header).
+    /// Anything else; `raw` is the full sample entry payload (after the 8-byte box header). An
+    /// AVC-Intra entry (`ai12`, `ai55`, …) without an `avcC` is also here, so that it is written
+    /// back as it was read; [`codec_id`](Self::codec_id) still says that it is H.264.
     Unknown {
         #[allow(missing_docs)]
         fourcc: FourCc,
@@ -121,13 +123,15 @@ impl CodecConfig {
             CodecConfig::Eac3 { .. } => CodecId::Eac3,
             CodecConfig::Dnx { .. } => CodecId::Dnxhd,
             CodecConfig::Apv(_) => CodecId::Apv,
+            CodecConfig::Unknown { fourcc, .. } if parse::is_avc_intra_fourcc(&fourcc.0) => CodecId::H264,
             CodecConfig::Timecode(_) | CodecConfig::Unknown { .. } => CodecId::Unknown,
         }
     }
 
     /// The codec configuration in Matroska's `CodecPrivate` form (see [`crate::CodecParams`]):
     /// the `OpusHead` built from `dOps`, `fLaC` + the `dfLa` metadata blocks, the other records
-    /// as stored.
+    /// as stored. Empty for AVC-Intra without an `avcC`: its samples are Annex B byte streams that
+    /// hold the parameter sets themselves.
     pub fn extradata(&self) -> Vec<u8> {
         match self {
             CodecConfig::Avc(c) => c.to_bytes(),
@@ -165,6 +169,7 @@ impl CodecConfig {
             CodecConfig::Ac3 { .. } => "ac3",
             CodecConfig::Eac3 { .. } => "eac3",
             CodecConfig::Timecode(_) => "timecode",
+            CodecConfig::Unknown { fourcc, .. } if parse::is_avc_intra_fourcc(&fourcc.0) => "h264",
             CodecConfig::Unknown { .. } => "unknown",
         }
     }
@@ -335,6 +340,31 @@ mod tests {
                 assert_eq!(e.video.map(|v| (v.width, v.height)), Some((64, 64)), "{ctx}");
             }
         }
+    }
+
+    /// The AVC-Intra types of QuickTime files are H.264. An entry without an `avcC`, as ffmpeg
+    /// writes them, has byte-stream samples with the parameter sets in them, so there is no
+    /// configuration, and it is written back as it was, with the boxes nothing here reads. One with
+    /// an `avcC` has length-prefixed samples, as `avc1` has.
+    #[test]
+    fn avc_intra_entries_read_as_h264_with_and_without_a_configuration() {
+        let avc = avc_config();
+        for format in [b"ai5p", b"ai5q", b"ai52", b"ai53", b"ai55", b"ai56", b"ai1p", b"ai1q", b"ai12", b"ai13", b"ai15", b"ai16"] {
+            let ctx = FourCc(*format).to_string();
+            let stored = visual_entry(format, &[(b"fiel", &[2, 9]), (b"what", &[1, 2, 3])]);
+            let e = read_entry(&stored, b"vide", true);
+            assert_eq!((e.codec.codec_id(), e.codec.extradata()), (CodecId::H264, vec![]), "{ctx}");
+            assert_eq!(e.video.as_ref().and_then(|v| v.field_info), Some(FieldInfo { fields: 2, detail: 9 }), "{ctx}");
+            let mut written = BoxBuf::new();
+            e.write(&mut written, true).unwrap();
+            assert_eq!(written.buf, stored, "{ctx}");
+
+            let e = read_entry(&visual_entry(format, &[(b"avcC", &avc.to_bytes())]), b"vide", true);
+            assert_eq!(e.codec, CodecConfig::Avc(avc.clone()), "{ctx}");
+        }
+        // A type that only looks like one of them stays unknown.
+        let e = read_entry(&visual_entry(b"ai99", &[]), b"vide", true);
+        assert_eq!(e.codec.codec_id(), CodecId::Unknown);
     }
 
     /// A `dvcC`, `dvvC` or `dvwC` box is read under any video entry, plain or Dolby Vision, and
