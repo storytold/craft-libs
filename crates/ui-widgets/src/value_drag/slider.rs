@@ -91,6 +91,38 @@ fn model_grid_landing(value: f64, step: f64, bounds: (f64, f64)) -> Option<f64> 
     Some(if landed.is_nan() { bounds.0 } else { landed.clamp(bounds.0, bounds.1) })
 }
 
+/// Only an infinite sum bypasses snapping for its approached endpoint; finite sums, even beyond a bound, keep the
+/// original grid-then-clamp behavior.
+fn page_value(current: f64, offset: f64, scale: &Scale, pointer_step: Option<f64>) -> f64 {
+    let sum = current + offset;
+    if sum.is_infinite() {
+        return if sum.is_sign_positive() { scale.max } else { scale.min };
+    }
+    pointer_step.and_then(|step| model_grid_landing(sum, step, (scale.min, scale.max))).unwrap_or_else(|| scale.snap(sum))
+}
+
+#[cfg(test)]
+mod page_value_tests {
+    use super::{Scale, SliderScale, page_value};
+
+    #[test]
+    fn finite_sums_keep_grid_then_clamp_while_signed_overflow_uses_the_endpoint() {
+        let wide = Scale::new(&(-f64::MAX..=f64::MAX), None, SliderScale::Linear);
+        assert_eq!(page_value(f64::MAX * 0.75, f64::MAX, &wide, Some(f64::MAX)), f64::MAX);
+        assert_eq!(page_value(-f64::MAX * 0.75, -f64::MAX, &wide, Some(f64::MAX)), -f64::MAX);
+
+        let positive = Scale::new(&(90.0..=94.0), None, SliderScale::Linear);
+        assert_eq!(page_value(90.0, 10.0, &positive, Some(10.0)), 94.0);
+        let negative = Scale::new(&(-94.0..=-90.0), None, SliderScale::Linear);
+        assert_eq!(page_value(-90.0, -10.0, &negative, Some(10.0)), -94.0);
+
+        let ordinary = Scale::new(&(0.0..=100.0), None, SliderScale::Linear);
+        assert_eq!(page_value(50.0, 10.0, &ordinary, Some(10.0)), 60.0);
+        assert_eq!(page_value(0.0, 0.0, &ordinary, Some(10.0)), 0.0);
+        assert_eq!(page_value(0.0, f64::NAN, &ordinary, Some(10.0)), ordinary.min);
+    }
+}
+
 /// A slider over `range`.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Slider<'a> {
@@ -349,8 +381,7 @@ impl<'a> Slider<'a> {
             std::cmp::Ordering::Equal => 0.0,
             std::cmp::Ordering::Greater => page,
         };
-        let next = current + offset;
-        Some(pointer_step.and_then(|step| model_grid_landing(next, step, (scale.min, scale.max))).unwrap_or_else(|| scale.snap(next)))
+        Some(page_value(current, offset, scale, pointer_step))
     }
 
     fn update_key_moves(&self, cx: &mut Cx<'_, Self>, scale: &Scale, pressing: bool) {
