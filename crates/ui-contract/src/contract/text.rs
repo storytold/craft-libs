@@ -1112,6 +1112,10 @@ pub(crate) fn run<C: Component>(
     if part.options.complete.is_some() {
         drive_completions(cx, &mut pass.state);
     }
+    // Typing owns a new edit, not the preceding wheel gesture: rejecting its draft must not undo a successful notch.
+    if pass.state.dirty && cx.in_wheel_run() {
+        cx.commit();
+    }
     let resolved = resolve(&mut pass.state, cx.value(), pass.text.commit_now, pass.keeps_escape);
     // Enter hands the typed value to the app, and the app's Undo takes it back. The typing that led to it leaves the
     // field's own history, so Undo and Redo pressed while the field keeps the focus go on to the app's commands

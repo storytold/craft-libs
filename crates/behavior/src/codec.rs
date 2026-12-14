@@ -466,16 +466,23 @@ impl NumberCodec {
             return Err(NotAValue);
         }
         let ratio = if self.colon_ratio { kept.split_once(['/', ':']) } else { kept.split_once('/') };
+        let read = |operand: &str| {
+            if self.strict_decimal {
+                self.reader.read_tagged_strict(operand, None).map(|(number, _)| number).map_err(|_| NotAValue)
+            } else {
+                self.reader.read(operand, None)
+            }
+        };
         let number = match ratio {
             Some((part, whole)) => {
-                let part = self.reader.read(part, None)?;
-                let whole = self.reader.read(whole, None)?;
+                let part = read(part)?;
+                let whole = read(whole)?;
                 if whole == 0.0 {
                     return Err(NotAValue);
                 }
                 part / whole * 100.0
             }
-            None => self.reader.read(kept, None)?,
+            None => read(kept)?,
         };
         Ok((number, ParseNote { cut, ..ParseNote::default() }))
     }
@@ -870,6 +877,25 @@ mod review_tests {
             }
             assert_eq!(strict.parse("50%", &Some(10.0)), Ok(Some(5.0)), "shares need no registered percent unit");
             assert!(strict.parse(local, &None).is_err(), "a share still needs its starting value");
+        }
+    }
+
+    #[test]
+    fn strict_zoom_reads_each_operand_without_changing_ordinary_zoom() {
+        for (decimal, group, wrong, local) in [(',', '.', "12.345", "12,345"), ('.', ',', "12,345", "12.345")] {
+            let ordinary = NumberCodec::new(Reader::new().decimal(decimal).group(group), 3).zoom_typing().colon_ratio();
+            let strict = ordinary.clone().strict_decimal(true);
+            assert!(strict.parse(wrong, &None).is_err());
+            assert_eq!(ordinary.parse(wrong, &None), Ok(Some(12345.0)));
+            assert_eq!(strict.parse(local, &None), Ok(Some(12.345)));
+            for separator in ['/', ':'] {
+                assert!(strict.parse(&format!("{wrong}{separator}2"), &None).is_err());
+                assert!(strict.parse(&format!("2{separator}{wrong}"), &None).is_err());
+                assert_eq!(ordinary.parse(&format!("{wrong}{separator}5"), &None), Ok(Some(246900.0)));
+                assert_eq!(strict.parse(&format!(" 1{decimal}5 {separator} 2 "), &None), Ok(Some(75.0)));
+                assert!(strict.parse(&format!("1{separator}0"), &None).is_err());
+            }
+            assert_eq!(strict.parse(&format!("12{decimal}5{decimal}8"), &None), Ok(Some(12.5)), "zoom still cuts at its second locale separator");
         }
     }
 

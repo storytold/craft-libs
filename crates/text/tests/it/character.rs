@@ -660,9 +660,18 @@ fn character_rejected_submit_keeps_the_dialog_open_but_valid_enter_and_escape_ke
             assert!(sizes.is_empty(), "{end}: rejected and cancelled drafts apply no size: {sizes:?}");
         }
         if !valid && end == "enter" {
-            let size = fixture.by_label("Font size").unwrap();
-            fixture.click(&size).settle();
-            fixture.key(Key::A, Modifiers::COMMAND).type_text("12,5").key(Key::Enter, Modifiers::NONE).settle();
+            let focused = fixture.focused_stop();
+            assert!(focused.is_some(), "the rejected field retains focus");
+            fixture.key(Key::A, Modifiers::COMMAND);
+            for character in "12,5".chars() {
+                fixture.type_text(&character.to_string()).settle();
+            }
+            assert_eq!(fixture.focused_stop(), focused, "the correction stays in the same field");
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert!(
+                edits.borrow().iter().any(|event| matches!(event.value(), Some(CharacterChange::Size(value)) if *value == 12.5)),
+                "the corrected draft really commits"
+            );
             assert!(!open.get(), "a later valid Enter still accepts this same dialog");
             assert_eq!(&*picks.borrow(), &[0]);
             assert_eq!(reports.borrow().len(), 1, "the earlier refusal is not repeated");
@@ -672,5 +681,63 @@ fn character_rejected_submit_keeps_the_dialog_open_but_valid_enter_and_escape_ke
             assert_eq!(&*picks.borrow(), &[0]);
             assert!(reports.borrow().is_empty(), "a rejected blur never becomes a refused Submit");
         }
+    }
+}
+
+/// A refused deferred draft must not undo the successful wheel edit that immediately preceded it.
+#[trial]
+fn character_rejected_typing_preserves_the_preceding_wheel_edit() {
+    use craft_behavior::{EditEvent, GESTURE_GAP};
+    use craft_host::{AppInfo, Host};
+    use craft_text::ui::character::CharacterChange;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use egui::{Key, Modifiers};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+        sync::Arc,
+    };
+
+    for end in [Key::Enter, Key::Escape] {
+        let size = Rc::new(Cell::new(30.0));
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let reports = Rc::new(Cell::new(0));
+        let (held, changes, alerts) = (size.clone(), edits.clone(), reports.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { size: Some(held.get()), ..Default::default() };
+            let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+            for event in &out.edits {
+                if let Some(CharacterChange::Size(value)) = event.value() {
+                    held.set(*value);
+                }
+            }
+            changes.borrow_mut().extend(out.edits);
+            alerts.set(alerts.get() + usize::from(out.size_invalid_entry.is_some()));
+        });
+        let (i18n, problems) = craft_i18n::I18n::from_owned([], &[]);
+        assert!(problems.is_empty());
+        i18n.set_format(craft_i18n::Format::from_tag("de"));
+        let host = Host::builder(AppInfo { id: "character-wheel-draft", name: "Character", version: "0" }).i18n(Arc::new(i18n)).build();
+        fixture.host(Arc::new(host)).room(vec2(700.0, 1400.0)).settle();
+        let field = fixture.by_label("Font size").unwrap();
+        fixture.click(&field).settle();
+        fixture.frame(vec![moved(field.center())]);
+        edits.borrow_mut().clear();
+        let started = fixture.ctx().input(|input| input.time);
+        fixture.frame(vec![wheel_lines(1.0)]);
+        assert_eq!(size.get(), 31.0, "the actual wheel notch applies before typing");
+        assert!(!edits.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the wheel has not timed out");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("abc").key(end, Modifiers::NONE);
+        assert!(fixture.ctx().input(|input| input.time) - started < GESTURE_GAP, "typing ends before the wheel timeout");
+        assert_eq!(size.get(), 31.0, "{end:?}: refusing the text preserves the successful notch");
+        assert_eq!(
+            edits.borrow().iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(),
+            1,
+            "the wheel commits once before the separate typing run"
+        );
+        assert_eq!(reports.get(), usize::from(end == Key::Enter));
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(size.get(), 31.0, "the later wheel end never restores its old start");
+        assert_eq!(edits.borrow().iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1);
     }
 }
