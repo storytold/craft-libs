@@ -215,7 +215,7 @@ struct Run {
 ///   setting.
 /// - [`PenMode::Corners`] adds corner anchors without pulling handles. A [`PenShape::Closed`] draft closes on Enter,
 ///   Escape or interruption once it has enough anchors; shorter drafts are discarded on Escape or interruption.
-/// - [`sensing`](Self::sensing) false: keys kept, no press taken and not drawn: the host's path overlay, which it passes
+/// - [`sensing`](Self::sensing) false: keys kept, no press taken and not drawn (but while a press is held, which ⌘ pressed mid-drag does not end, the Pen goes on drawing its pull): the host's path overlay, which it passes
 ///   the draft to, draws and edits it ([`PathMode`](super::PathMode)), so a drag there shows the edited path alone.
 ///   [`auto_add_delete`](Self::auto_add_delete) (Pen mode): a press on a segment of the draft inserts an anchor, on
 ///   an anchor that is not the first or the last deletes it, each an `Update`; off while ⇧, ⌥ or ⌘ is held. The hover
@@ -967,7 +967,7 @@ impl CanvasTool for PenTool {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
-        if self.shown.knots.is_empty() || !self.sensing {
+        if self.shown.knots.is_empty() || (!self.sensing && self.drag.is_none()) {
             return;
         }
         let look = PenStyle::of(style, &self.options);
