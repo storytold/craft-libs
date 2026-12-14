@@ -59,6 +59,19 @@ pub enum FieldKind {
     /// An angle dial and field, −180..=180°. With the effect's `useGlobalLight` on, it edits the
     /// shared light angle.
     Angle,
+    /// An angle dial beside a degree field that takes `min..=max`, for an angle the reference
+    /// application lets a user type past half a turn (Pattern Overlay: −360..=360). The dial keeps
+    /// one turn, −180..=180; a value committed as a full turn either way, ±360°, is stored as 0,
+    /// the same direction. A range with a bound that is not finite, or `min` above `max`, gives
+    /// −180..=180. With the effect's `useGlobalLight` on, it edits the shared light angle. Built
+    /// with [`FieldKind::angle_range`], so the variant can gain fields without a break.
+    #[non_exhaustive]
+    AngleRange {
+        /// The lowest value the field takes, in degrees.
+        min: f64,
+        /// The highest value the field takes, in degrees.
+        max: f64,
+    },
     /// A pattern from the host's pattern list; the first entry when the value is empty.
     Pattern,
     /// A contour thumbnail with the preset picker and the Contour Editor; `anti_alias` is the
@@ -154,8 +167,9 @@ impl EffectSpec {
     ///   angle; scale Scale 10..150 %; method Method (GradientMethod). Defaults: Normal, 100,
     ///   black to white, false, linear, 90, 100, smooth, and `offset` (0, 0), a point with no
     ///   field that the drag on the image moves.
-    /// - Pattern Overlay: blend; opacity; pattern Pattern; angle; scale Scale 1..1000 %; link Link
-    ///   with Layer. Defaults: Normal, 100, "", 0, 100, true.
+    /// - Pattern Overlay: blend; opacity; pattern Pattern; angle Angle −360..360 ° (`AngleRange`,
+    ///   a typed full turn stored as 0, photocraft#14973); scale Scale 1..1000 %; link Link with
+    ///   Layer. Defaults: Normal, 100, "", 0, 100, true.
     /// - Bevel & Emboss: style Style (outer Outer Bevel, inner Inner Bevel, emboss Emboss, pillow
     ///   Pillow Emboss, stroke Stroke Emboss); technique Technique (smooth Smooth, chiselHard Chisel Hard, chiselSoft
     ///   Chisel Soft); depth Depth 1..1000 %; direction Direction (up Up, down Down); size 0..250
@@ -366,7 +380,7 @@ impl EffectSpec {
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("opacity", "Opacity", percent()),
                     field("pattern", "Pattern", FieldKind::Pattern),
-                    field("angle", "Angle", FieldKind::Angle),
+                    field("angle", "Angle", FieldKind::angle_range(-360.0, 360.0)),
                     field("scale", "Scale", slider(1.0, 1000.0, Percent)),
                     field("link", "Link with Layer", FieldKind::Check),
                 ],
@@ -475,6 +489,13 @@ impl EffectSpec {
 
 fn field(key: &'static str, label: &'static str, kind: FieldKind) -> EffectField {
     EffectField { key: Cow::Borrowed(key), label: Cow::Borrowed(label), kind }
+}
+
+impl FieldKind {
+    /// A [`FieldKind::AngleRange`] whose degree field takes `min..=max`.
+    pub fn angle_range(min: f64, max: f64) -> Self {
+        FieldKind::AngleRange { min, max }
+    }
 }
 
 fn slider(min: f64, max: f64, unit: FieldUnit) -> FieldKind {

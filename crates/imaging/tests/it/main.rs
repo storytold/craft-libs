@@ -29,6 +29,7 @@ pub(crate) mod layer_style_channel_names;
 pub(crate) mod layer_style_gradient_method;
 pub(crate) mod layer_style_inner_shadow_copy;
 pub(crate) mod layer_style_opacity_alert;
+pub(crate) mod layer_style_pattern_angle;
 pub(crate) mod layer_style_plus_copy;
 pub(crate) mod layer_style_range_alerts;
 pub(crate) mod liquify;

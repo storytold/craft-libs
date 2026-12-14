@@ -15,6 +15,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{PresetPicker, PresetSource, PresetState};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units, WheelScope, with_env};
+use craft_ui::runtime::memory::with_session;
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::sections::{HeaderStrength, Section};
 use craft_ui::text::{NumberField, RangeAlert};
@@ -30,8 +31,10 @@ use crate::layer_style::{
 
 /// The angle field shows whole degrees.
 const WHOLE: usize = 0;
-/// The angle dial's range, in degrees.
+/// The angle dial's range, in degrees, and the degree field's for [`FieldKind::Angle`].
 const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
+/// One turn, in degrees.
+const TURN: f64 = 360.0;
 
 /// What a part of the dialog did to the style: the operation an event replays on the style it started from.
 #[derive(Clone, Debug)]
@@ -113,6 +116,8 @@ pub(super) struct PageOutput {
 ///   arrow a `Set`.
 /// - `Angle`: an `AngleDial` beside a number field, −180..=180; with the instance's `useGlobalLight` on its edits go to
 ///   the shared light angle.
+/// - `AngleRange`: as `Angle`, with the number field over the field's range (the dial keeps −180..=180); a value the
+///   field commits as a full turn either way, ±360°, is stored as 0.
 /// - `Color`: a `Swatch`; a click or Space reports `pick_color`.
 /// - `Blend`: a `Select` over `blend_modes`; a value missing from the list shows as its key. The mode under the
 ///   pointer in the open list is proposed (an `Update`), as the keys' lead is, and closing the list without a pick
@@ -237,18 +242,22 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 }
             }
         }
-        FieldKind::Angle => {
+        FieldKind::Angle | FieldKind::AngleRange { .. } => {
+            // The dial keeps its own one turn; only the degree field takes the field's range.
+            let (range, wide) = angle_field(&field.kind);
             let value = shown.number(key).unwrap_or(0.0);
+            // The dial reports the same direction within its own half turn either way (a stored 270 as −90).
+            let pointed = half_turn(value);
             let edits = Field::new(label.clone())
                 .id_salt(key)
                 .show(ui, |ui, _| {
                     Row::new()
                         .show(ui, |ui, _| {
-                            let dial = AngleDial::new(Bind::given(value)).label(label.clone()).id_salt("dial").show(ui);
+                            let dial = AngleDial::new(Bind::given(pointed)).label(label.clone()).id_salt("dial").show(ui);
                             let number = NumberField::new(label.clone(), Bind::given(Some(value)))
                                 .codec(NumberCodec::new(input.units.reader(Some(UnitKind::Degrees)), WHOLE))
                                 .unit_kind(UnitKind::Degrees)
-                                .range(ANGLE_RANGE)
+                                .range(range.clone())
                                 .id_salt("field")
                                 .show(ui);
                             (dial, number)
@@ -258,11 +267,13 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .inner
                 .flatten();
             if let Some((dial, number)) = edits {
+                let dial = dial_from_stored(ui, dial, pointed, value);
                 push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
                 if let Some(alert) = number.out_of_range {
                     out.range_alert = Some((alert, number.edit.response.id));
                 }
-                push_edit(&mut out.edit, style_edit(&number.edit.map(|v| v.unwrap_or(value)), input.style, |v| param(StyleValue::Number(*v))));
+                let typed = typed_angle(number.edit.map(|v| v.unwrap_or(value)), wide);
+                push_edit(&mut out.edit, style_edit(&typed, input.style, |v| param(StyleValue::Number(*v))));
             }
         }
         FieldKind::Color => {
@@ -432,13 +443,90 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
     }
 }
 
+/// The degree field's range of an angle field, and whether it is an `AngleRange` (a full turn typed in it is stored as
+/// 0). An `AngleRange` with a bound that is not finite, or its `min` above its `max`, takes −180..=180.
+fn angle_field(kind: &FieldKind) -> (std::ops::RangeInclusive<f64>, bool) {
+    match kind {
+        FieldKind::AngleRange { min, max } if min.is_finite() && max.is_finite() && min <= max => (*min..=*max, true),
+        FieldKind::AngleRange { .. } => (ANGLE_RANGE, true),
+        _ => (ANGLE_RANGE, false),
+    }
+}
+
+/// The degree field's edit with a committed full turn either way, ±360°, as 0 (the same direction) when `wide`, and a
+/// one-step change that then changes nothing dropped. Only the value a `Set` or `Commit` stores is mapped: every
+/// `before` keeps the value the edit started from (an imported 360 stays 360 there), and a running gesture's proposals
+/// keep their value, so the field's gesture goes on from what it proposed; its commit stores the 0.
+fn typed_angle(mut typed: EditResponse<f64>, wide: bool) -> EditResponse<f64> {
+    if wide {
+        let zero = |degrees: f64| if degrees.abs() == TURN { 0.0 } else { degrees };
+        typed.events = std::mem::take(&mut typed.events)
+            .into_iter()
+            .filter_map(|event| match event {
+                EditEvent::Commit { id, before, after, .. } => Some(EditEvent::commit(id, before, zero(after))),
+                EditEvent::Set { before, after, label, doc_key, .. } => {
+                    let after = zero(after);
+                    (!matches!(&before, Mixed::Same(was) if *was == after)).then(|| EditEvent::set(before, after, label, doc_key))
+                }
+                event => Some(event),
+            })
+            .collect();
+    }
+    typed
+}
+
+/// `degrees` as the same direction within −180..=180, the dial's range: a value inside it stays, one past it is
+/// brought round by whole turns (270 is −90, −270 is 90). A value that is not finite stays.
+fn half_turn(degrees: f64) -> f64 {
+    if !degrees.is_finite() || ANGLE_RANGE.contains(&degrees) {
+        return degrees;
+    }
+    (degrees + TURN / 2.0).rem_euclid(TURN) - TURN / 2.0
+}
+
+/// The dial's edit with the stored value as the value it started from where the dial was given that value brought
+/// within half a turn (`pointed` for `stored`), so a Cancel or an undo restores the stored 270, not the −90 the dial
+/// showed. A gesture that began on an earlier pass finds the value it started from in the dial's session slot, which
+/// its end empties.
+fn dial_from_stored(ui: &Ui, mut dial: EditResponse<f64>, pointed: f64, stored: f64) -> EditResponse<f64> {
+    let started = dial.response.id.with("stored");
+    let begun = |before: Mixed<f64>| match before {
+        Mixed::Same(was) if was == pointed => Mixed::Same(stored),
+        before => before,
+    };
+    let ended = |before: Mixed<f64>| {
+        let kept = with_session::<Option<f64>, _>(ui.ctx(), started, Option::take);
+        match (before, kept) {
+            (Mixed::Same(was), Some(kept)) if half_turn(kept) == was => Mixed::Same(kept),
+            (before, _) => before,
+        }
+    };
+    dial.events = std::mem::take(&mut dial.events)
+        .into_iter()
+        .map(|event| match event {
+            EditEvent::Begin { id, before, label, doc_key, .. } => {
+                let before = begun(before);
+                if let Mixed::Same(kept) = before {
+                    with_session::<Option<f64>, _>(ui.ctx(), started, |slot| *slot = Some(kept));
+                }
+                EditEvent::begin(id, before, label, doc_key)
+            }
+            EditEvent::Commit { id, before, after, .. } => EditEvent::commit(id, ended(before), after),
+            EditEvent::Cancel { id, reason, before, .. } => EditEvent::cancel(id, reason, before.map(ended)),
+            EditEvent::Set { before, after, label, doc_key, .. } => EditEvent::set(begun(before), after, label, doc_key),
+            event => event,
+        })
+        .collect();
+    dial
+}
+
 /// The first field of `spec` whose value in `params` has the wrong type: a slider or angle not a number, a check not a
 /// bool, a colour not a colour, a contour not a contour, a choice, blend or pattern not text. Missing keys are fine
 /// (the defaults show). A contour's Anti-aliased key is held to a bool as well.
 fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s EffectField> {
     let wrong = |key: &str, ok: fn(&StyleValue) -> bool| params.get(key).is_some_and(|v| !ok(v));
     spec.fields.iter().find(|field| match &field.kind {
-        FieldKind::Slider { .. } | FieldKind::Angle => wrong(&field.key, |v| matches!(v, StyleValue::Number(_))),
+        FieldKind::Slider { .. } | FieldKind::Angle | FieldKind::AngleRange { .. } => wrong(&field.key, |v| matches!(v, StyleValue::Number(_))),
         FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
         FieldKind::Color => wrong(&field.key, |v| matches!(v, StyleValue::Color(_))),
         FieldKind::Gradient => wrong(&field.key, |v| matches!(v, StyleValue::Gradient(_))),
