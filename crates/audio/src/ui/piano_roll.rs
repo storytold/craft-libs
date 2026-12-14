@@ -695,6 +695,10 @@ impl<'a> PianoRoll<'a> {
                         } else if !self.selection.contains(&note.id) {
                             self.out.select = Some(SelectionChange::Set(vec![note.id]));
                         }
+                        // The second press of a double click opens it; only its Down knows it is one.
+                        if press.double_pressed() {
+                            self.out.open = Some(note.id);
+                        }
                     }
                     (Some(note), NoteTool::Slice) => {
                         // On the grid when that falls inside the note, where the pointer is otherwise.
@@ -761,7 +765,7 @@ impl<'a> PianoRoll<'a> {
                 // A click moves nothing: only a drag reports an edit.
                 if click {
                     match (&note, self.tool) {
-                        (Some(note), tool) if tool.handles_notes() && (press.mods.alt || press.double_pressed()) => self.out.open = Some(note.id),
+                        (Some(note), tool) if tool.handles_notes() && press.mods.alt => self.out.open = Some(note.id),
                         (None, NoteTool::Select) => self.out.select = Some(SelectionChange::Clear),
                         _ => {}
                     }

@@ -535,6 +535,19 @@ fn the_cursors_modified_arrows_are_the_hosts_until_the_keyboard_shows_the_cursor
     assert!(host.cursor.1 > shown.1, "Shift+Up moves the shown cursor up a key");
 }
 
+/// One click on a note opens nothing; the second click of a double click opens that note's properties, once.
+#[trial]
+fn a_double_click_on_a_note_opens_it_once() {
+    let note = PianoNote::new(4, beats(1), beats(1), 60);
+    let mut roll = Roll::new(Setup { notes: vec![note], top: 62.0, ..Setup::default() });
+    let at = roll.note(0).center();
+    roll.fixture.click_at(at);
+    assert!(roll.host.borrow().opened.is_empty(), "one click opens nothing");
+    roll.fixture.click_at(at);
+    roll.fixture.settle();
+    assert_eq!(roll.host.borrow().opened, [4], "the double click opens the note once");
+}
+
 /// A key press and its release with `modifiers`, as two frames.
 fn key_frames(key: Key, modifiers: Modifiers) -> [Vec<Event>; 2] {
     [vec![input::key_press(key, modifiers)], vec![focus::key_release(key, modifiers)]]
