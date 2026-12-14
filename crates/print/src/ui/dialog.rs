@@ -686,9 +686,14 @@ impl Component for PrintPreview<'_> {
             } else {
                 Rect::from_x_y_ranges(marked.left()..=paper.right(), marked.bottom() + gap..=paper.bottom())
             };
+            // Text the paper's edge cuts off completely is not shown, so it is not read out either.
+            let visible = band.intersect(paper);
+            if !(visible.width() > 0.0 && visible.height() > 0.0) {
+                continue;
+            }
             let node = access.node(part, Role::LABEL);
             node.name = Name::Text(text.to_owned());
-            node.bounds(band.intersect(paper));
+            node.bounds(visible);
         }
     }
 

@@ -647,6 +647,7 @@ fn the_page_text_is_cut_at_the_paper_edge() {
     let _ = fixture.frame_shapes();
     let label = fixture.texts().iter().find(|run| run.text == LABEL).expect("the label is painted");
     assert!(label.clip.top() >= image.top() - 0.5, "the label is cut at the paper's top edge {}: clip {:?}", image.top(), label.clip);
+    assert!(fixture.by_label(LABEL).is_none(), "a screen reader does not read the label the paper's edge cuts off completely");
 }
 
 /// The page's text is set as the page prints it, whatever the interface's direction: a right-to-left interface lays the
