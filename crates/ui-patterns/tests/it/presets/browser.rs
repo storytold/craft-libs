@@ -342,8 +342,7 @@ fn multi_selection_ranges_toggles_and_reports_select_for_each_plain_pick() {
         assert_eq!((items(), selects()), (vec![1, 3], 0), "Cmd/Ctrl toggles and reports no Select in {view:?}");
 
         let before = items();
-        // The Control key on every platform: on macOS Cmd+Space is the system's.
-        fixture.key(Key::Space, Modifiers::CTRL);
+        fixture.chord(craft_behavior::keys::COLLECTION_TOGGLE_CHORD);
         fixture.idle(2);
         assert_ne!(items(), before, "Ctrl+Space toggles the lead in {view:?}");
         assert_eq!(selects(), 0, "Ctrl+Space is no pick in {view:?}");

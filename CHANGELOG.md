@@ -9,10 +9,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The Camera Raw Filter's Temperature and Tint follow measured curves per channel, with a measured colour correction
   on top, instead of fixed channel gains. Mid grey at Temperature −50 becomes about 102 / 146 / 211 (it was
   118 / 129 / 139). A ProPhoto or Adobe RGB document reads the curves in sRGB's channels, so a colour develops as it
-  does in an sRGB document. Rendered pixels change wherever Temperature or Tint is set; Exposure alone is unchanged.
+  does in an sRGB document. `encoding_gamma` 1.8 means ProPhoto and 563/256 Adobe RGB; any other value, such as a
+  BT.709 document's 2.2, means sRGB's primaries. Rendered pixels change wherever Temperature or Tint is set; Exposure alone is unchanged.
 - `per_pixel` returns `None` while Temperature or Tint is set, so a GPU preview built on it develops those settings on
   the CPU. The new `white_balance_steps` (with `BalanceStep`, `BALANCE_STEPS` and `FIX_GRID`) describes the stage for
   a GPU implementation. `white_balance_gains` is unchanged. Part of storytold/photocraft#12228.
+
+### A floating window answers a screenshot request
+
+- Repinned egui at `2bb73d8a200c75634e547460124e6ed1b280547f`, matching
+  `craft::egui_fork::REV`. With the wgpu renderer, a `ViewportCommand::Screenshot` sent to an immediate viewport is
+  answered, also when its window is minimized or covered, and a request that no paint could answer stays queued for the
+  next one (storytold/egui#121). Before, such a request could go unanswered, and a screenshot of a floating panel
+  waited until it timed out. The glow renderer is unchanged, and `ui.screenshot` in craft-automation still reports a
+  minimized window as an error. The winit pin does not change.
 
 ### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
 

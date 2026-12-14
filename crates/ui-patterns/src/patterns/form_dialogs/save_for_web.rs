@@ -11,10 +11,10 @@ use crate::patterns::presets::PresetState;
 use crate::runtime::requests::{HostAnswer, PathFilter, PathRequest};
 use crate::sections::{DialogRole, FooterButton};
 
-use crate::contract::{Bind, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use crate::contract::{Bind, Gap, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _};
 
 use crate::display::Text;
-use crate::layout_components::{Row, Stack};
+use crate::layout_components::{Grid, Stack};
 use crate::style::TypeRole;
 
 use crate::runtime::env::{Env, Label};
@@ -23,7 +23,7 @@ use crate::runtime::memory::{Remember as _, SaveKey};
 
 use crate::runtime::motion::Animate;
 use crate::runtime::overlay::CloseReason;
-use craft_behavior::{PixelSize, Selection};
+use craft_behavior::{ColumnWidth, PixelSize, Selection};
 use craft_keymap::{Chord, Key, Mods};
 
 use craft_theme::{Rgba, variant::Tone};
@@ -103,6 +103,9 @@ const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 760.0);
 
 /// The least size the user can resize the dialog to, in points: two panes beside the settings column.
 const LEAST_SIZE: egui::Vec2 = egui::vec2(720.0, 520.0);
+
+/// Give the image comparison most of the room while honoring the export controls' minimum widths.
+const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(3.0), ColumnWidth::fill(2.0)];
 
 craft_ui::words! {
     /// The words of Save for Web, beside the common OK and Cancel.
@@ -785,8 +788,8 @@ impl<'a> SaveForWebDialog<'a> {
 
             let mut slice_click = None;
             let failed = failed_of(&pictures, live.selected);
-            Row::new().fill().show(ui, |ui, _| {
-                Stack::new().fill().id_salt("preview").show(ui, |ui, _| {
+            Grid::new(&COLUMNS).fill().gap(Gap::Section).show(ui, |ui, _| {
+                Stack::new().fill().gap(Gap::Stack).id_salt("preview").show(ui, |ui, _| {
                     let reads = panes::Panes {
                         words: &words,
                         units: &units,
@@ -806,7 +809,7 @@ impl<'a> SaveForWebDialog<'a> {
                         Text::new(warning.clone()).role(TypeRole::Caption).tone(Tone::Warn).show(ui);
                     }
                 });
-                Stack::new().sizing(Sizing::FillHeight).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
+                Stack::new().fill().scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
                     let kit = options::Kit {
                         words: &words,
                         sizing: &sizing,
