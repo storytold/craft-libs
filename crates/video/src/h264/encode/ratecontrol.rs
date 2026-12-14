@@ -32,6 +32,11 @@ fn type_factor(t: SliceType) -> f64 {
 /// (0.02 to 0.5 on natural footage, up to 1.1 on synthetic sources).
 const INITIAL_COEF: [f64; 3] = [1.0, 1.0, 0.3];
 
+/// 1-pass ABR: how many times the complexity of the virtual history's frames a frame must have for the rate model
+/// to start over with it. Black and plain cards are this far below any picture, and of two scenes only one with
+/// hardly any detail is this far below the other.
+const START_OVER_RATIO: f64 = 8.0;
+
 /// Statistics of one frame from the first pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameStat {
@@ -112,8 +117,10 @@ pub struct RateControl {
     model_done: f64,
     inflight: std::collections::VecDeque<f64>,
     last_q: f64,
-    /// Virtual history for 1-pass ABR: (frame count, complexity of one virtual frame), fixed at the first frame.
+    /// Virtual history for 1-pass ABR: (frame count, complexity of one virtual frame), fixed at the first frame
+    /// the rate model started with, and how many frames were coded before that one (see `start_over`).
     prior: Option<(f64, f64)>,
+    model_from: u64,
     /// 1-pass ABR: the rate-model terms (`coef · cplx^QCOMP / type_factor`) of the recently coded P and B frames,
     /// averaged per type, and how many frames of each type have been coded (indexed like `coef`; I unused).
     type_s: [f64; 3],
@@ -161,6 +168,7 @@ impl RateControl {
             inflight: std::collections::VecDeque::new(),
             last_q: 0.0,
             prior: None,
+            model_from: 0,
             type_s: [0.0; 3],
             type_n: [0; 3],
             b_per_p,
@@ -247,10 +255,27 @@ impl RateControl {
         RcKind::TwoPass { kbps, plan, planned_bits, planned_total, remaining_bits }
     }
 
+    /// 1-pass ABR: forget what the frames coded so far taught the rate model, and let the next frame set the virtual
+    /// history as the first one did. After an opening that is all but empty (black, a plain card) they say nothing
+    /// about the picture that follows: their sizes are headers and skipped macroblocks, so the model took that
+    /// picture, often a whole IDR, for nearly free as well, and planned several seconds' bits for it. The bits
+    /// spent so far, and those left unspent, still count in the overflow correction.
+    fn start_over(&mut self) {
+        self.coef = INITIAL_COEF;
+        self.coef_n = [0; 3];
+        self.type_n = [0; 3];
+        self.sum_s = 0.0;
+        self.prior = None;
+        self.model_from = self.frames;
+    }
+
     /// Choose the frame QP (fractional) for frame `index` (display order) of `t` with lookahead complexity `cplx`.
     pub fn frame_qp(&mut self, t: SliceType, cplx: f64, index_in_coding_order: usize) -> f64 {
         let ti = type_idx(t);
         let cplx = cplx.max(1.0);
+        if self.prior.is_some_and(|(_, c0)| cplx > START_OVER_RATIO * c0) {
+            self.start_over();
+        }
         let qp = match &self.kind {
             RcKind::Qp(q) => {
                 let q = *q as f64;
@@ -279,10 +304,11 @@ impl RateControl {
                 let fps = self.fps;
                 let (pn0, c0) = *self.prior.get_or_insert_with(|| (fps.max(1.0), if t == SliceType::I { 0.5 * cplx } else { cplx }));
                 let per_frame = self.inter_term(c0);
-                let fade = (1.0 - self.frames as f64 / pn0).max(0.0);
+                let coded = (self.frames - self.model_from) as f64;
+                let fade = (1.0 - coded / pn0).max(0.0);
                 let (pn, ps) = (pn0 * fade, pn0 * fade * per_frame);
                 let s = self.sum_s + s_here + ps;
-                let wanted = bpf * (self.frames as f64 + 1.0 + pn);
+                let wanted = bpf * (coded + 1.0 + pn);
                 let mut rf = s / wanted;
                 // A quarter second of bits: with a longer horizon the correction is so weak that a short clip
                 // that starts over target never pays the excess back (+10..14% on 2 s of high motion at 1 s).
