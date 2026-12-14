@@ -146,11 +146,12 @@ fn route_points(route: WireRoute, controls: [Pos2; 4]) -> Vec<Pos2> {
 /// The corners of an orthogonal wire from `from` to `to`, `out` and `into` being the points `MIN_LEAD` out from each
 /// end along its side's normal. Ends on the left or right run horizontally out and in, with a vertical run between
 /// (`runs`); ends on the top or bottom are the same turned a quarter. An end on a side of each kind takes one corner
-/// where its runs meet, when that corner lies ahead of both ends; otherwise it leaves along the first end's normal,
-/// turns once to run level with the second end's lead point, and enters along its normal.
+/// where its runs meet, when that corner lies strictly ahead of both ends; otherwise (also when the corner is level
+/// with an end, which would leave that end no run along its normal) it leaves along the first end's normal, turns
+/// once to run level with the second end's lead point, and enters along its normal.
 fn elbows([from, out, into, to]: [Pos2; 4]) -> Vec<Pos2> {
     let flip = |p: Pos2| Pos2::new(p.y, p.x);
-    let ahead = |corner: Pos2, end: Pos2, lead: Pos2| (corner - end).dot(lead - end) >= 0.0;
+    let ahead = |corner: Pos2, end: Pos2, lead: Pos2| (corner - end).dot(lead - end) > 0.0;
     let mut points = match ((out - from).y == 0.0, (into - to).y == 0.0) {
         (true, true) => runs([from, out, into, to]),
         (false, false) => runs([from, out, into, to].map(flip)).into_iter().map(flip).collect(),
@@ -179,8 +180,9 @@ fn elbows([from, out, into, to]: [Pos2; 4]) -> Vec<Pos2> {
 /// The corners of an orthogonal wire between ends on the left or right side, as `elbows` takes them.
 ///
 /// When both ends face the same way, the vertical run stands at the lead point further out, so ends stacked at one x
-/// still leave their nodes. When the middle between the ends lies ahead of both, the wire runs horizontally out of
-/// `from`, vertically at that middle, and horizontally into `to`. Otherwise the input lies behind the output (a wire that feeds back to the left): the wire leaves the
+/// still leave their nodes. When the middle between the ends lies strictly ahead of both, the wire runs horizontally
+/// out of `from`, vertically at that middle, and horizontally into `to`. Otherwise the input lies behind the output (a
+/// wire that feeds back to the left) or at its very x, where the middle would leave neither end a run: the wire leaves the
 /// output along its normal to its lead point, runs vertically to the middle height between the ends, across to the
 /// input's lead point, and vertically to the input's height before it enters. The detour keeps both ends leaving and
 /// entering their ports the way a forward wire does, instead of running back through the output's own node. Ends on
@@ -189,7 +191,7 @@ fn elbows([from, out, into, to]: [Pos2; 4]) -> Vec<Pos2> {
 /// quarter). The wire does not route around nodes.
 fn runs([from, out, into, to]: [Pos2; 4]) -> Vec<Pos2> {
     let middle = (from.x + to.x) / 2.0;
-    let ahead = |x: f32, end: Pos2, lead: Pos2| (x - end.x) * (lead.x - end.x) >= 0.0;
+    let ahead = |x: f32, end: Pos2, lead: Pos2| (x - end.x) * (lead.x - end.x) > 0.0;
     if (out.x - from.x) * (into.x - to.x) > 0.0 {
         let x = if out.x > from.x { out.x.max(into.x) } else { out.x.min(into.x) };
         vec![from, Pos2::new(x, from.y), Pos2::new(x, to.y), to]

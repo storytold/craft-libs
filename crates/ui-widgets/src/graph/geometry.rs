@@ -26,14 +26,15 @@ impl Curve {
     fn new(route: WireRoute, controls: Option<[Pos2; 4]>) -> Self {
         Self { route, controls, samples: Default::default() }
     }
-    /// The rect culling, hit-testing and the marquee find the wire by. A curve lies in its controls' hull; an
-    /// orthogonal wire's corners may stand past its controls (the detour of ends on one row), so they join it.
+    /// The rect culling, hit-testing and the marquee find the wire by. A curve lies in its controls' hull, so its
+    /// samples wait until the wire is painted or hit; an orthogonal wire's corners may stand past its controls (the
+    /// detour of ends on one row), so they join it.
     fn bounds(&self) -> Rect {
         let Some(controls) = self.controls.as_ref() else { return Rect::NOTHING };
         let hull = Rect::from_points(controls);
-        match (self.route, self.points()) {
-            (WireRoute::Orthogonal, Some(corners)) => hull.union(Rect::from_points(corners)),
-            _ => hull,
+        match self.route {
+            WireRoute::Curve => hull,
+            WireRoute::Orthogonal => self.points().map_or(hull, |corners| hull.union(Rect::from_points(corners))),
         }
     }
     fn points(&self) -> Option<&Arc<[Pos2]>> {

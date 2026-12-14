@@ -1120,6 +1120,44 @@ fn an_orthogonal_wire_back_between_ports_on_one_row_detours_off_the_row() {
     }
 }
 
+/// An orthogonal wire whose ends leave no room between them on the axis it runs along (facing ports at one x, or at one
+/// y turned a quarter), or whose one corner would be level with an end, still leaves its output and enters its input
+/// along each port's normal: the wire is painted on both leads, and takes a click and a marquee on them.
+#[trial]
+fn an_aligned_orthogonal_wire_leaves_and_enters_along_its_ports_normals() {
+    // Whether each node's ports sit on the top and bottom, where they stand, and each lead's way out of its port.
+    let cases = [
+        // Facing ports at one x: B's input lies straight below A's output.
+        ([false, false], [Pos2::new(40.0, 40.0), Pos2::new(140.0, 180.0)], [Vec2::X, -Vec2::X]),
+        // The same turned a quarter: B's input lies level with A's output, to its right.
+        ([true, true], [Pos2::new(40.0, 40.0), Pos2::new(160.0, 100.0)], [Vec2::Y, -Vec2::Y]),
+        // A side of each kind, the corner level with the output: B's top input lies straight below A's output.
+        ([false, true], [Pos2::new(40.0, 40.0), Pos2::new(90.0, 180.0)], [Vec2::X, -Vec2::Y]),
+        // A side of each kind, the corner level with the input: B's top input lies level with A's output.
+        ([false, true], [Pos2::new(40.0, 40.0), Pos2::new(240.0, 70.0)], [Vec2::X, -Vec2::Y]),
+    ];
+    for (column, places, [departs, enters]) in cases {
+        let mut kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+        for (kind, column) in kinds.iter_mut().zip(column) {
+            kind.column = column;
+        }
+        let wires = vec![Wire::new(1, port(0, 1), port(1, 0))];
+        let mut graph = rig(Setup { wires, route: Some(WireRoute::Orthogonal), ..Setup::cards(kinds, places.to_vec()) });
+        let (out, into) = (graph.at("A out"), graph.at("B in"));
+        let departure = out + departs * 15.0;
+        let approach = into + enters * 15.0;
+
+        assert!(painted_through(&mut graph, departure), "{places:?}: the wire leaves along the output's normal");
+        assert!(painted_through(&mut graph, approach), "{places:?}: the wire enters along the input's normal");
+        graph.click(departure, Modifiers::NONE);
+        assert_eq!(graph.wires_selected(), [1], "{places:?}: a click on the lead out takes the wire");
+        graph.click(departure + departs * 40.0 - enters * 40.0, Modifiers::NONE);
+        assert!(graph.wires_selected().is_empty(), "{places:?}: a click on empty canvas clears it");
+        graph.drag(approach - Vec2::splat(5.0), approach + Vec2::splat(5.0));
+        assert_eq!(graph.wires_selected(), [1], "{places:?}: the marquee across the lead in takes the wire");
+    }
+}
+
 /// A dimmed wire paints in a tone of lower contrast with the canvas than a wire in the default look, and takes a click;
 /// a dimmed node stays in the accessibility tree and takes a click. A wire with an ink of its own keeps that ink when it
 /// touches a selected node.
