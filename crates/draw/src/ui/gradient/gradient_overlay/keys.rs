@@ -63,7 +63,7 @@ impl GradientOverlay<'_> {
         let mut nudge = cx.intents().take_nudge();
         // Under `arrows_turn` Left and Right turn the line and Up and Down are spent doing nothing; a midpoint keeps its arrows.
         let mut turn = None;
-        if self.arrows_turn && !matches!(part, LinePart::Midpoint(_)) {
+        if self.arrows_turn && !matches!(part, LinePart::Midpoint(_) | LinePart::AspectRatio) {
             turn = nudge.take().filter(|(direction, _)| direction.x != 0.0).map(|(direction, mods)| {
                 let degrees = if mods.shift { TURN_FAR } else { TURN };
                 let clockwise = (direction.x > 0.0) != flip_x;
@@ -71,6 +71,12 @@ impl GradientOverlay<'_> {
             });
         }
         match part {
+            LinePart::AspectRatio => {
+                if let Some((direction, mods)) = nudge.filter(|(direction, _)| direction.x != 0.0) {
+                    let by = direction.x.signum() * if mods.shift { 1.0 } else { 0.1 };
+                    value.aspect_ratio = super::valid_ratio(super::valid_ratio(value.aspect_ratio) + by);
+                }
+            }
             LinePart::Stop(i) | LinePart::Midpoint(i) if i < value.stops.color.len() => {
                 if delete && matches!(part, LinePart::Stop(_)) {
                     if let Some((removed, j)) = stops::remove(&value.stops, StopRow::Color, i, &self.rules) {
@@ -116,6 +122,9 @@ impl GradientOverlay<'_> {
             // A read-only or disabled overlay refuses the Set, so no turn reaches the host.
             self.report.turned = turn.is_some() && !cx.resolved.read_only && cx.resolved.enabled;
             cx.set(value);
+            if part == LinePart::AspectRatio {
+                self.select(cx, None);
+            }
             if let Some(selected) = selection_of(part) {
                 self.select(cx, Some(selected));
             }

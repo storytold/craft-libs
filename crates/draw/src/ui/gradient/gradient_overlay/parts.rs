@@ -17,6 +17,8 @@ pub(super) const LINE: PartKey = PartKey::new("line");
 pub(super) const START: PartKey = PartKey::new("start");
 /// The end handle.
 pub(super) const END: PartKey = PartKey::new("end");
+/// The perpendicular radius handle.
+pub(super) const ASPECT_RATIO: PartKey = PartKey::new("aspect-ratio");
 /// Colour stop `i`: `STOP.at(i)`.
 pub(super) const STOP: PartKey = PartKey::new("stop");
 /// The diamond after colour stop `i`: `MIDPOINT.at(i)`.
@@ -28,6 +30,7 @@ pub(super) fn part_ref(part: LinePart) -> PartRef {
         LinePart::Line => LINE.into(),
         LinePart::Start => START.into(),
         LinePart::End => END.into(),
+        LinePart::AspectRatio => ASPECT_RATIO.into(),
         LinePart::Stop(i) => STOP.at(i as u64),
         LinePart::Midpoint(i) => MIDPOINT.at(i as u64),
     }
@@ -40,6 +43,7 @@ pub(super) fn line_part(part: PartRef) -> Option<LinePart> {
         (LINE, _) => Some(LinePart::Line),
         (START, _) => Some(LinePart::Start),
         (END, _) => Some(LinePart::End),
+        (ASPECT_RATIO, _) => Some(LinePart::AspectRatio),
         (STOP, Some(i)) => Some(LinePart::Stop(i)),
         (MIDPOINT, Some(i)) => Some(LinePart::Midpoint(i)),
         _ => None,
@@ -51,12 +55,12 @@ pub(super) fn selection_of(part: LinePart) -> Option<StopRef> {
     match part {
         LinePart::Stop(i) => Some(StopRef::Color(i)),
         LinePart::Midpoint(i) => Some(StopRef::Midpoint(StopRow::Color, i)),
-        LinePart::Line | LinePart::Start | LinePart::End => None,
+        LinePart::Line | LinePart::Start | LinePart::End | LinePart::AspectRatio => None,
     }
 }
 
 /// The parts of `value` in keyboard order: the line, the start, the stops and midpoints by location, the end.
-pub(super) fn keyboard_order(value: &LineGradient, midpoints: bool) -> Vec<LinePart> {
+pub(super) fn keyboard_order(value: &LineGradient, midpoints: bool, elliptical: bool) -> Vec<LinePart> {
     let mut order = vec![LinePart::Line, LinePart::Start];
     for i in 0..value.stops.color.len() {
         order.push(LinePart::Stop(i));
@@ -65,6 +69,9 @@ pub(super) fn keyboard_order(value: &LineGradient, midpoints: bool) -> Vec<LineP
         }
     }
     order.push(LinePart::End);
+    if elliptical {
+        order.push(LinePart::AspectRatio);
+    }
     order
 }
 
@@ -79,23 +86,25 @@ impl GradientOverlay<'_> {
         let sense = if live { Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS | Sense::CONTEXT_CLICK } else { Sense::HOVER };
         let radius = |part: LinePart| match part {
             LinePart::Start | LinePart::End => Marker::reach(&style.marker, MarkerSize::Large),
-            LinePart::Stop(_) => Marker::reach(&style.marker, MarkerSize::Regular),
+            LinePart::Stop(_) | LinePart::AspectRatio => Marker::reach(&style.marker, MarkerSize::Regular),
             _ => style.diamond_radius,
         };
         let at = |part: LinePart| -> Pos2 {
             match part {
                 LinePart::Start => start,
                 LinePart::End => end,
+                LinePart::AspectRatio => space.view.to_screen(super::ratio_handle(value)),
                 LinePart::Stop(i) => at_screen(start, end, value.stops.color[i].location, self.reverse),
                 LinePart::Midpoint(i) => at_screen(start, end, midpoint_location(&value.stops, i).unwrap_or(0.0), self.reverse),
                 LinePart::Line => start,
             }
         };
-        for part in keyboard_order(value, self.midpoints) {
+        for part in keyboard_order(value, self.midpoints, self.has_ellipse()) {
             let (shape, level, sub, cursor) = match part {
                 LinePart::Line => (HitShape::segment(start, end), HitLevel::Edge, 0, CursorIcon::Move),
                 LinePart::End => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 4, CursorIcon::Move),
                 LinePart::Start => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 3, CursorIcon::Move),
+                LinePart::AspectRatio => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 3, CursorIcon::Grab),
                 LinePart::Stop(_) => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 2, CursorIcon::Grab),
                 LinePart::Midpoint(_) => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 1, CursorIcon::Grab),
             };

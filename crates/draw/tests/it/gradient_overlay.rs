@@ -6,8 +6,8 @@ use std::rc::Rc;
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
 use craft_color_ui::ui::gradient::{ColorStop, GradientStops, StopRef, StopRow};
-use craft_draw::ui::gradient::GradientOverlay;
 use craft_draw::ui::gradient::gradient_line::{GradientLine, LineGradient};
+use craft_draw::ui::gradient::{GradientOverlay, GradientStyle};
 use craft_theme::Srgba;
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -44,7 +44,14 @@ fn shown() -> Shown {
 
 /// The overlay over [`gradient`], with or without `arrows_turn`.
 fn shown_with(arrows_turn: bool) -> Shown {
+    shown_options(arrows_turn, GradientStyle::Linear, false)
+}
+
+fn shown_options(arrows_turn: bool, style: GradientStyle, elliptical: bool) -> Shown {
     let value = Rc::new(RefCell::new(gradient()));
+    if elliptical {
+        value.borrow_mut().line = GradientLine::new(Point::new(400.0, 300.0), Point::new(600.0, 300.0));
+    }
     let selected = Rc::new(RefCell::new(None));
     let requested = Rc::new(RefCell::new(0));
     let ended = Rc::new(RefCell::new((0, 0)));
@@ -57,10 +64,15 @@ fn shown_with(arrows_turn: bool) -> Shown {
         Canvas::new("Document").view(view).show(ui, |ui, body| {
             let mut value = held.borrow_mut();
             let mut selection = chosen.borrow_mut();
-            let mut overlay =
-                GradientOverlay::new("Gradient", Bind::bound(&mut *value)).shared_selection(Bind::bound(&mut *selection)).read_only(locked.get());
+            let mut overlay = GradientOverlay::new("Gradient", Bind::bound(&mut *value))
+                .style(style)
+                .shared_selection(Bind::bound(&mut *selection))
+                .read_only(locked.get());
             if arrows_turn {
                 overlay = overlay.arrows_turn();
+            }
+            if elliptical {
+                overlay = overlay.elliptical();
             }
             let out = overlay.show_at(ui, body.rect);
             *asked.borrow_mut() += usize::from(out.color_requested.is_some());
@@ -70,8 +82,67 @@ fn shown_with(arrows_turn: bool) -> Shown {
             out
         });
     });
+    if elliptical {
+        fixture.room(egui::vec2(800.0, 600.0));
+    }
     fixture.settle();
     Shown { fixture, value, selected, requested, ended, read_only }
+}
+
+#[trial]
+fn elliptical_radial_and_diamond_drags_keep_the_main_radius_and_commit_once() {
+    for style in [GradientStyle::Radial, GradientStyle::Diamond] {
+        for (vertical, expected) in [(49.0, 200.0 / 151.0), (100.0, 2.0), (195.0, 20.0), (-50.0, 1.0)] {
+            let mut s = shown_options(false, style, true);
+            *s.selected.borrow_mut() = Some(StopRef::Color(1));
+            s.fixture.settle();
+            let base = s.value.borrow().clone();
+            let handle = s.fixture.by_label("Elliptical ratio").expect("the radius handle is accessible");
+            let start = s.fixture.by_label("Start point").unwrap().center();
+            let end = s.fixture.by_label("End point").unwrap().center();
+            let axis = end - start;
+            assert!(handle.center().distance(start + egui::vec2(axis.y, -axis.x)) < 1.0, "handle is counter-clockwise from the endpoint");
+            s.fixture.drag(&handle, egui::vec2(0.0, vertical)).settle();
+            let after = s.value.borrow();
+            assert!((after.aspect_ratio - expected).abs() < 1e-4, "{style:?}: {after:?}");
+            assert_eq!(after.line, base.line, "the main radius and centre stay fixed");
+            assert_eq!(after.stops, base.stops, "the palette does not change");
+            assert_eq!(*s.selected.borrow(), None, "a ratio drag deselects a stop");
+            assert_eq!(s.ended.borrow().0, 1, "one Commit even when the outward drag leaves ratio 1");
+        }
+    }
+}
+
+#[trial]
+fn elliptical_handle_is_opt_in_style_scoped_and_read_only() {
+    for style in [GradientStyle::Linear, GradientStyle::Angle, GradientStyle::Reflected] {
+        let mut s = shown_options(false, style, true);
+        assert!(s.fixture.by_label("Elliptical ratio").is_none(), "{style:?} keeps its existing parts");
+    }
+    let mut legacy = shown_options(false, GradientStyle::Radial, false);
+    assert!(legacy.fixture.by_label("Elliptical ratio").is_none(), "other hosts retain the old radial overlay");
+    let mut s = shown_options(false, GradientStyle::Radial, true);
+    s.read_only.set(true);
+    s.fixture.settle();
+    let before = s.value.borrow().clone();
+    let handle = s.fixture.by_label("Elliptical ratio").unwrap();
+    s.fixture.drag(&handle, egui::vec2(0.0, 100.0)).settle();
+    assert_eq!(*s.value.borrow(), before);
+    assert_eq!(s.ended.borrow().0, 0);
+}
+
+#[trial]
+fn elliptical_ratio_keyboard_edit_uses_real_focus_without_turning_the_radius() {
+    let mut s = shown_options(true, GradientStyle::Radial, true);
+    focus_line(&mut s);
+    s.fixture.key(Key::End, Modifiers::NONE).settle();
+    let handle = s.fixture.by_label("Elliptical ratio").unwrap();
+    assert_eq!(s.fixture.tree().focused_key(), handle.node);
+    let before = s.value.borrow().line;
+    s.fixture.key(Key::ArrowRight, Modifiers::SHIFT).settle();
+    assert_eq!(s.value.borrow().aspect_ratio, 2.0);
+    assert_eq!(s.value.borrow().line, before, "the rotation opt-in does not repurpose the ratio handle's keys");
+    assert_eq!(*s.ended.borrow(), (1, 0));
 }
 
 /// The pointer drifting while the second press of a double click on a stop is held asks for its color and moves
