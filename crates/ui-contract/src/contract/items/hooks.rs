@@ -170,7 +170,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // A collection in a view's body (a canvas's node graph) never scrolls: the view pans what it shows, and the
         // body it paints at its own origin (wires, captions) could not follow an offset.
         let scrolls = self.scrolls && !self.in_view;
-        if scrolls && opening && comp.items().reset_scroll_on_open && bound.is_none() {
+        let reset_scroll_on_open = scrolls && opening && comp.items().reset_scroll_on_open && bound.is_none();
+        if reset_scroll_on_open {
             *stage.session::<Scrolled>(sub(id, "scroll")) = Scrolled::default();
         }
         self.end_anchor = scrolls && comp.items().scroll_anchor == crate::contract::ScrollAnchor::End;
@@ -188,7 +189,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         (self.offset, self.offset_x, self.anchor) = (read.offset.y, read.offset.x, read.anchor);
         (self.offset_at_read, self.offset_x_at_read, self.anchor_at_read) = (read.at_read.y, read.at_read.x, read.anchor);
         // A bound distance from the end follows the end at 0; otherwise the end is followed until the user leaves it.
-        self.follows_end = self.end_anchor && self.from_end.map_or(!end.left, |distance| distance <= AT_END);
+        self.follows_end = should_follow_end(self.end_anchor, reset_scroll_on_open, self.from_end, end.left);
         // The wheel's share along y moves the rows off the end, and away from it by as much.
         let wheeled = read.at_read.y - read.offset.y;
         if let Some(distance) = self.from_end.as_mut() {
@@ -955,6 +956,25 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }));
         cx.core.visible_rows = self.visible.clone();
         cx.core.gestures = Gestures::of(comp.items());
+    }
+}
+
+/// A reset-on-open starts an unbound list at its leading origin, even if its previous opening left it following the
+/// end. The regular settlement path records that it left the end; later scrolling back to the end resumes following.
+fn should_follow_end(end_anchor: bool, reset_scroll_on_open: bool, from_end: Option<f64>, left: bool) -> bool {
+    end_anchor && !reset_scroll_on_open && from_end.map_or(!left, |distance| distance <= AT_END)
+}
+
+#[cfg(test)]
+mod scroll_open_tests {
+    use super::{AT_END, should_follow_end};
+
+    #[test]
+    fn opening_reset_suppresses_inherited_end_follow_for_unbound_scroll() {
+        assert!(!should_follow_end(true, true, None, false));
+        assert!(should_follow_end(true, false, None, false));
+        assert!(!should_follow_end(true, false, None, true));
+        assert!(should_follow_end(true, false, Some(AT_END), true));
     }
 }
 
