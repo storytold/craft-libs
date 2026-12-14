@@ -75,7 +75,11 @@ fn close_tag<'a>(body: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
 }
 
 fn tag(xml: &str, name: &str) -> Option<String> {
-    let (_, after) = xml.split_once(&format!("<{name}"))?;
+    let prefix = format!("<{name}");
+    let after = xml
+        .match_indices(&prefix)
+        .map(|(i, _)| &xml[i + prefix.len()..])
+        .find(|s| s.starts_with(['>', '/']) || s.starts_with(char::is_whitespace))?;
     let (attrs, body) = open_end(after)?;
     if attrs.trim_end().ends_with('/') {
         return None;

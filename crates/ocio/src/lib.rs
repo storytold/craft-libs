@@ -470,7 +470,7 @@ fn block_text(lines: &mut std::iter::Peekable<std::str::Lines<'_>>, parent: usiz
 
 struct Lines {
     invalid: std::cell::Cell<bool>,
-    /// (indent, content without comment), blank lines removed.
+    /// (indent, content without comment), retaining blank lines in quoted flow scalars.
     v: Vec<(usize, String)>,
 }
 
@@ -486,7 +486,13 @@ impl Lines {
                 balance = Balance::default();
             }
             let line = balance.content(raw).trim_end();
-            if line.is_empty() || (!continuation && line.trim_start().starts_with('%')) {
+            if line.is_empty() {
+                if continuation && (balance.sq || balance.dq) {
+                    v.push((0, String::new()));
+                }
+                continue;
+            }
+            if !continuation && line.trim_start().starts_with('%') {
                 continue;
             }
             if ended || (line == "---" && (started || !v.is_empty())) {
@@ -553,10 +559,15 @@ impl Lines {
             while open > 0
                 && let Some((_, next)) = self.v.get(*i)
             {
+                // A single break folds to a space (or nothing after a backslash).
+                // Each extra blank line contributes one newline instead.
                 if bal.escaped_break {
                     text.pop();
-                } else {
+                } else if !next.is_empty() && !text.ends_with('\n') {
                     text.push(' ');
+                }
+                if next.is_empty() {
+                    text.push('\n');
                 }
                 text.push_str(next);
                 open = bal.feed(next);
@@ -623,9 +634,9 @@ impl Lines {
                 if *ind < indent {
                     break;
                 }
-                // Over-indented stray line: skip.
-                *i += 1;
-                continue;
+                // Never accept a partial mapping after dropping a misplaced transform.
+                self.invalid.set(true);
+                break;
             }
             let Some((k, rest)) = split_key(c) else { break };
             *i += 1;

@@ -62,6 +62,20 @@ fn escaped_and_folded_flow_breaks_differ() {
 }
 
 #[test]
+fn quoted_flow_blank_lines_survive_folding() {
+    let text = "colorspaces: [{name: \"Camera\n  \n Log\"}, {name: 'Day\n\n\n Light'}, {name: \"A\\\n\n B\"}]";
+    let cfg = Config::<NoFiles>::parse(text, Path::new(".")).unwrap();
+    assert_eq!(cfg.space_names(), ["Camera\nLog", "Day\n\nLight", "A\nB"]);
+}
+
+#[test]
+fn over_indented_transform_cannot_silently_become_identity() {
+    let text = "colorspaces:\n  - name: src\n      to_reference: !<ExponentTransform> {value: 2}\n  - name: dst";
+    assert!(Config::<NoFiles>::parse(text, Path::new(".")).is_err());
+    assert!(Config::<NoFiles>::parse(&text.replace("      to_", "    to_"), Path::new(".")).is_ok());
+}
+
+#[test]
 fn invalid_log_and_cdl_parameters_are_reported() {
     for xf in [
         "!<LogTransform> {base: 1}",
@@ -390,6 +404,14 @@ fn yaml_nesting_is_bounded() {
     let dashes: String = (0..2_000).map(|i| format!("{}- x{i}:\n", " ".repeat(2 * i))).collect();
     let _ = parse_yaml(&dashes);
     assert!(Config::<NoFiles>::parse(&flow, Path::new(".")).is_err());
+
+    // Both inputs are balanced configurations. Only the nesting depth differs.
+    let nested = |n| {
+        let text = format!("colorspaces: [{{name: src}}]\nextra: {}1{}", "[".repeat(n), "]".repeat(n));
+        Config::<NoFiles>::parse(&text, Path::new("."))
+    };
+    assert!(nested(MAX_YAML_DEPTH).is_ok());
+    assert!(nested(MAX_YAML_DEPTH + 1).is_err());
 }
 
 /// A closing bracket of the wrong kind ends the collection instead of being read forever, and a
@@ -636,6 +658,12 @@ fn cdl_cdata_is_text_even_when_it_contains_markup() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0, "active");
     assert_eq!(rows[0].1.slope, [2.0; 3]);
+}
+
+#[test]
+fn cdl_ignores_longer_element_names() {
+    let rows = parse_cdl_xml("<ColorCorrection><SlopeXYZ>9 9 9</SlopeXYZ><Slope unit='x'>2 3 4</Slope></ColorCorrection>");
+    assert_eq!(rows[0].1.slope, [2., 3., 4.]);
 }
 
 #[test]
