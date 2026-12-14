@@ -97,6 +97,18 @@ pub enum PopupSliderEscape {
     Restore,
 }
 
+/// Where a number field's popup slider opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PopupSliderPlace {
+    /// Below the field, aligned to it, at the same position for every value.
+    #[default]
+    FieldAligned,
+    /// An unframed strip below the chevron, with the thumb under it at the value shown when the slider opened. The strip
+    /// stays there while the value changes.
+    UnderThumb,
+}
+
 /// How a number field sets its value and unit. An app sets it once at its root (`RootEnv::values`); the default is
 /// the centred number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -290,9 +302,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// value at once, as far as the slider would, and the release closes the slider.
     #[prop]
     popup_slider: Option<RangeInclusive<f64>>,
-    /// Shows an unframed popup strip with its opening thumb under the chevron.
+    /// Where the popup slider opens: aligned to the field (the default) or as a strip with its opening thumb under
+    /// the chevron ([`PopupSliderPlace::UnderThumb`]).
     #[prop]
-    popup_slider_under_thumb: bool,
+    popup_slider_place: PopupSliderPlace,
     /// Whether the popup slider snaps to the configured step; defaults to true.
     #[prop]
     snap_popup_slider: bool,
@@ -484,7 +497,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             presets: None,
             preset_click: PresetClick::Caret,
             popup_slider: None,
-            popup_slider_under_thumb: false,
+            popup_slider_place: PopupSliderPlace::FieldAligned,
             snap_popup_slider: true,
             popup_slider_escape: PopupSliderEscape::KeepLast,
             snap_typed: false,

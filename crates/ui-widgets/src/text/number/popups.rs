@@ -1,7 +1,7 @@
 //! The presets list and the popup slider of a number field.
 
 use super::value::{NumberPick, NumberValue};
-use super::{NumberField, PopupSliderEscape, SLIDER, round_to};
+use super::{NumberField, PopupSliderEscape, PopupSliderPlace, SLIDER, round_to};
 use crate::contract::overlay::{Anchor, Dismiss, Place};
 use crate::contract::{
     Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Remember as _, Show as _, ShowCollection as _,
@@ -102,7 +102,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 None => slider.show(ui),
             }
         };
-        let edit = if self.popup_slider_under_thumb
+        let edit = if self.popup_slider_place == PopupSliderPlace::UnderThumb
             && let Anchor::Rect(arrow) = ui.anchor_part(SLIDER)
         {
             if popup.is_open(cx) && popup.changed(cx) {

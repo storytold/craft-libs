@@ -28,7 +28,7 @@ use crate::runtime::env::{Env, Label, Message, UnitKind, Units, with_env};
 
 use crate::sections::{HeaderStrength, Section};
 use crate::style::{SurfaceKind, TypeRole};
-use crate::text::{NumberField, NumberPrecision, RangeAlert, SelectableText, TextField, UnitPlacement};
+use crate::text::{NumberField, NumberPrecision, PopupSliderPlace, RangeAlert, SelectableText, TextField, UnitPlacement};
 
 use crate::value_drag::{AngleDial, PointPicker, SliderScale};
 
@@ -1164,7 +1164,11 @@ impl<'p> Pass<'p> {
                 }
                 .range(range.clone())
                 .popup_slider(range.clone())
-                .popup_slider_under_thumb(line.param.option().popup_slider_under_thumb)
+                .popup_slider_place(if line.param.option().popup_slider_under_thumb {
+                    PopupSliderPlace::UnderThumb
+                } else {
+                    PopupSliderPlace::FieldAligned
+                })
                 .snap_popup_slider(set_step.is_some())
                 .scrub_by_label();
                 if let Some(key) = &line.automation_key {
