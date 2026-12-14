@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### A floating window answers a screenshot request
 
-- Repinned egui at `7af71c1f84537c0b9b86219502051ff8c8864873`, the head of egui's `next` branch and
+- Repinned egui at `2bb73d8a200c75634e547460124e6ed1b280547f`, matching
   `craft::egui_fork::REV`. With the wgpu renderer, a `ViewportCommand::Screenshot` sent to an immediate viewport is
   answered, also when its window is minimized or covered, and a request that no paint could answer stays queued for the
   next one (storytold/egui#121). Before, such a request could go unanswered, and a screenshot of a floating panel
