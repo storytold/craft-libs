@@ -41,8 +41,8 @@ pub struct Target {
 ///
 /// The surface of a pixel is the nearest opaque surface drawn there (after an alpha test or a
 /// single-sided back face hands the pixel to the next surface), or a transparent fragment that
-/// adds alpha above 0 and is nearer in camera depth than the surface before it. Equal `f32`
-/// depths are compared in `f64` with a rounding bound and an exact expansion fallback. Normalized
+/// adds alpha above 0 and is nearer in camera depth than the surface before it. Surface
+/// comparisons use `f64` with a rounding bound and an exact expansion fallback. Normalized
 /// depths are compared by cross-multiplying their total original-vertex weights, without the view
 /// translation. Equal depths keep the earlier surface. All three planes name the same surface.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -83,27 +83,36 @@ pub(crate) struct AuxSurface {
     l: [f32; 3],
 }
 
-struct DepthTieKey {
-    terms: [(f64, f64); 27],
-    weights: [f64; 9],
+struct DepthEstimate {
     numerator: f64,
     total: f64,
     magnitude: f64,
     weight_magnitude: f64,
 }
 
-impl DepthTieKey {
-    fn is_nearer_than(&self, other: &Self) -> bool {
+impl DepthEstimate {
+    fn is_nearer_than(&self, other: &Self) -> Option<bool> {
         let difference = self.numerator * other.total - other.numerator * self.total;
-        // Each numerator has 27 rounded products and additions; each total has 9 additions.
-        // Each cross-product path has at most 38 rounding steps. With u = EPSILON / 2,
-        // gamma(38) < 20 * EPSILON. The computed absolute sums have at most 38 steps too.
-        // 128 * EPSILON bounds both paths, the subtraction, and the absolute sums' rounding.
+        // Even the 27-term fallback has at most 38 rounding steps on either cross-product path.
+        // With u = EPSILON / 2, gamma(38) < 20 * EPSILON. The computed absolute sums have at most
+        // 38 steps too. The factor below bounds both paths, their subtraction and their absolute sums.
         let bound = (self.magnitude * other.weight_magnitude + other.magnitude * self.weight_magnitude) * (128.0 * f64::EPSILON);
         let positive_totals =
             self.total > self.weight_magnitude * (16.0 * f64::EPSILON) && other.total > other.weight_magnitude * (16.0 * f64::EPSILON);
-        if positive_totals && difference.abs() > bound {
-            return difference < 0.0;
+        (positive_totals && difference.abs() > bound).then_some(difference < 0.0)
+    }
+}
+
+struct DepthTieKey {
+    terms: [(f64, f64); 27],
+    weights: [f64; 9],
+    estimate: DepthEstimate,
+}
+
+impl DepthTieKey {
+    fn is_nearer_than(&self, other: &Self) -> bool {
+        if let Some(nearer) = self.estimate.is_nearer_than(&other.estimate) {
+            return nearer;
         }
         #[cfg(test)]
         DEPTH_TIE_EXPANSIONS.with(|calls| calls.set(calls.get() + 1));
@@ -129,17 +138,21 @@ impl AuxRow<'_> {
         self.part[i] = part;
     }
 
-    /// Make the surface of pixel `i` the given one when its camera depth `z` is nearer than the
-    /// pixel's. Comparison keys are computed only for `f32` ties. A NaN depth always replaces it and is never replaced.
+    /// Make the surface of pixel `i` the given one when its normalized camera depth is nearer.
+    /// A NaN depth always replaces it and is never replaced.
     fn offer(&mut self, i: usize, z: f32, surface: (&STri, [f32; 3]), band: &Band<'_>, n: impl FnOnce() -> [f32; 3], part: u32) {
         if !self.depth[i].is_nan()
             && (z.is_nan()
-                || z < self.depth[i]
-                || (z == self.depth[i]
-                    && self.surface[i].is_some_and(|s| {
-                        band.fragment_depth_tie_key(surface.0.tri, &surface.0.w, surface.1)
-                            .is_nearer_than(&band.fragment_depth_tie_key(s.tri, &s.w, s.l))
-                    })))
+                || self.surface[i].map_or(z < self.depth[i], |current| {
+                    let candidate = AuxSurface { tri: surface.0.tri, w: surface.0.w, l: surface.1 };
+                    band.fragment_depth_estimate(&candidate).is_nearer_than(&band.fragment_depth_estimate(&current)).unwrap_or_else(|| {
+                        band.fragment_depth_tie_key(candidate.tri, &candidate.w, candidate.l).is_nearer_than(&band.fragment_depth_tie_key(
+                            current.tri,
+                            &current.w,
+                            current.l,
+                        ))
+                    })
+                }))
         {
             self.set(i, z, surface, n(), part);
         }
@@ -713,6 +726,26 @@ impl Band<'_> {
         row[0] * f64::from(p[0]) + row[1] * f64::from(p[1]) + row[2] * f64::from(p[2])
     }
 
+    /// Project the three original vertices, then apply the combined f64 weights.
+    /// Keep absolute sums before combining either set of terms to bound cancellation.
+    fn fragment_depth_estimate(&self, surface: &AuxSurface) -> DepthEstimate {
+        let base = surface.tri as usize * 3;
+        let row = self.s.view[2].map(f64::from);
+        let mut estimate = DepthEstimate { numerator: 0.0, total: 0.0, magnitude: 0.0, weight_magnitude: 0.0 };
+        for k in 0..3 {
+            let p = self.s.vertices[self.s.indices[base + k] as usize].pos.map(f64::from);
+            let z = [row[0] * p[0], row[1] * p[1], row[2] * p[2]];
+            let clip = [0, 1, 2].map(|c| f64::from(surface.l[c]) * f64::from(surface.w[c][k]));
+            let weight = clip.into_iter().sum::<f64>();
+            let abs_weight = clip.into_iter().map(f64::abs).sum::<f64>();
+            estimate.numerator += weight * z.into_iter().sum::<f64>();
+            estimate.total += weight;
+            estimate.magnitude += abs_weight * z.into_iter().map(f64::abs).sum::<f64>();
+            estimate.weight_magnitude += abs_weight;
+        }
+        estimate
+    }
+
     /// The auxiliary comparison numerator and total original-vertex weight, without the view translation.
     fn fragment_depth_tie_key(&self, tri: u32, w: &[[f32; 3]; 3], l: [f32; 3]) -> DepthTieKey {
         #[cfg(test)]
@@ -731,7 +764,7 @@ impl Band<'_> {
         });
         let total = weights.iter().sum();
         let weight_magnitude = weights.iter().map(|w| w.abs()).sum();
-        DepthTieKey { terms, weights, numerator, total, magnitude, weight_magnitude }
+        DepthTieKey { terms, weights, estimate: DepthEstimate { numerator, total, magnitude, weight_magnitude } }
     }
 
     /// The unit view-space normal for [`AuxPlanes::normal`] of screen triangle `t` at
@@ -1160,7 +1193,32 @@ mod tests {
     }
 
     #[test]
-    fn auxiliary_exact_depth_keys_are_computed_only_for_f32_ties() {
+    fn auxiliary_surface_order_survives_reversed_rounded_depths() {
+        let near = 1.0f32;
+        let far = f32::from_bits(near.to_bits() + 1);
+        let vertices = [near, far].into_iter().flat_map(|z| [Vertex { pos: [0.0, 0.0, z], ..Vertex::default() }; 3]);
+        let mut scene = Scene { vertices: vertices.collect(), indices: (0..6).collect(), ..Scene::default() };
+        scene.view[2] = [0.0, 0.0, 1.0, 0.0];
+        let spent = AtomicU64::new(0);
+        let band = Band { s: &scene, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0, fallback_tests: &FALLBACK_TESTS };
+        let triangles = [0, 1].map(point_triangle);
+        let weights = [[0.5 + 2f32.powi(-24), 0.25 + 2f32.powi(-25), 0.25], [0.5 - 2f32.powi(-25), 0.25 - 2f32.powi(-26), 0.25]];
+        let depths = [0, 1].map(|i| band.cam_z(super::frag(&scene, &triangles[i], weights[i]).pos));
+        assert!(depths[0] > depths[1], "interpolated rounding reverses the surfaces: {depths:?}");
+        for order in [[0, 1], [1, 0]] {
+            let mut depth = [f32::INFINITY];
+            let mut normal = [[0.0; 3]];
+            let mut part = [super::NO_PART];
+            let mut row = AuxRow { depth: &mut depth, surface: vec![None], normal: &mut normal, part: &mut part };
+            for i in order {
+                row.offer(0, depths[i], (&triangles[i], weights[i]), &band, || [0.0, 0.0, 1.0], i as u32);
+            }
+            assert_eq!(part[0], 0, "the exact nearer surface owns the auxiliary outputs");
+        }
+    }
+
+    #[test]
+    fn auxiliary_exact_depth_keys_are_computed_only_for_uncertain_estimates() {
         let vertices = [3.0, 2.0, 1.0].into_iter().flat_map(|z| [Vertex { pos: [0.0, 0.0, z], ..Vertex::default() }; 3]);
         let mut s = Scene { vertices: vertices.collect(), indices: (0..9).collect(), ..Scene::default() };
         s.view[2] = [0.0, 0.0, 1.0, 0.0];
@@ -1182,15 +1240,14 @@ mod tests {
         row.set(0, 3.0, surface(0), n, 10);
         row.offer(0, 2.0, surface(1), &b, || n, 20);
         assert_eq!(row.part[0], 20);
-        super::DEPTH_TIE_KEY_CALLS.with(|calls| assert_eq!(calls.get(), 0, "unequal depths computed an exact key"));
         row.offer(0, 2.0, surface(2), &b, || n, 30);
         assert_eq!(row.part[0], 30);
-        super::DEPTH_TIE_KEY_CALLS.with(|calls| assert_eq!(calls.get(), 2, "a tie must compare both exact keys"));
         row.offer(0, 2.0, surface(1), &b, || panic!("the previous surface was compared after replacement"), 20);
         assert_eq!(row.part[0], 30);
-        super::DEPTH_TIE_KEY_CALLS.with(|calls| assert_eq!(calls.get(), 4));
-        super::DEPTH_TIE_EXPANSIONS.with(|calls| assert_eq!(calls.get(), 0, "separated f64 estimates computed exact expansions"));
+        super::DEPTH_TIE_KEY_CALLS.with(|calls| assert_eq!(calls.get(), 0, "separated estimates computed exact keys"));
+        super::DEPTH_TIE_EXPANSIONS.with(|calls| assert_eq!(calls.get(), 0, "separated estimates computed exact expansions"));
         row.offer(0, 2.0, surface(2), &b, || panic!("equal depth replaced the surface"), 40);
+        super::DEPTH_TIE_KEY_CALLS.with(|calls| assert_eq!(calls.get(), 2, "a tie must compare both exact keys"));
         super::DEPTH_TIE_EXPANSIONS.with(|calls| assert_eq!(calls.get(), 1, "equal estimates must use exact expansions"));
     }
 
