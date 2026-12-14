@@ -238,7 +238,6 @@ pub(super) fn accepts_drop<T: LayerTree>(
     relaxed: bool,
     mods: Mods,
 ) -> bool {
-    let parent_of = |id: &T::Id| tree.parent(id);
     match accepted_layer_drop(tree, mv, order, relaxed) {
         Some(LayerDrop::Layers(layers)) => {
             let parent = match layers.position {
