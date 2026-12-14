@@ -11,8 +11,8 @@ use craft_behavior::{
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Input, LabelScheme, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx,
-    Pointer as _, Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Validity, WordSetCx as _, clicked,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, LabelScheme, MeasureCx, Name, NoValue, Outcome,
+    PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Validity, WordSetCx as _, clicked,
 };
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
@@ -223,6 +223,8 @@ pub struct PrintSheet {
     pub content: SheetContent,
     /// An image-only crop; absent preserves the ordinary preview and its input parts.
     pub crop: Option<PrintCrop>,
+    /// A host generation for the source of an active crop, independent of preview placement.
+    crop_source: Option<u64>,
     /// The borders drawn around the pages, in paper points.
     pub borders: Vec<egui::Rect>,
     /// The cut lines, in paper points.
@@ -261,6 +263,7 @@ impl PrintSheet {
             outlines: Vec::new(),
             content,
             crop: None,
+            crop_source: None,
             borders: Vec::new(),
             cuts: Vec::new(),
             notes: Vec::new(),
@@ -272,6 +275,20 @@ impl PrintSheet {
     pub fn crop(mut self, crop: PrintCrop) -> Self {
         self.crop = Some(crop);
         self
+    }
+
+    /// Identifies the source image while a crop gesture is held. Change this value when replacing
+    /// an image under a reused texture handle. Without it, crop gestures identify the picture by
+    /// its texture ID and pixel size; updating pixels under that same handle cannot be detected.
+    #[must_use]
+    pub fn crop_source(mut self, generation: u64) -> Self {
+        self.crop_source = Some(generation);
+        self
+    }
+
+    fn crop_identity(&self) -> Option<CropIdentity> {
+        let SheetContent::Image { picture, .. } = &self.content else { return None };
+        Some(CropIdentity { texture: picture.id, size: picture.size, source: self.crop_source })
     }
 
     /// The image box of an `Image` sheet; none for pages or a message.
@@ -653,13 +670,25 @@ fn crop_handles(image: Rect, paper: Rect, crop: PrintCrop, visible: Rect, half: 
     Some(CropHandles { points, half, available })
 }
 
+/// A source identity never includes viewport or paper geometry: clips and placement can change
+/// while a press retains its acquired mapping. Hosts can disambiguate a reused texture handle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CropIdentity {
+    texture: TextureId,
+    size: Vec2,
+    source: Option<u64>,
+}
+
 /// Only displaced controls use relative travel. In-view crop actions retain their absolute mapping.
 #[derive(Clone, Copy, Default)]
 struct CropDrag {
     initial: Option<PrintCrop>,
+    identity: Option<CropIdentity>,
     image: Option<Rect>,
     marker: Pos2,
     displaced: bool,
+    /// Acquiring a press is not an edit: only a real proposal can need rollback.
+    started: bool,
 }
 
 impl CropDrag {
@@ -786,11 +815,11 @@ impl Component for PrintPreview<'_> {
                     .any(|(other, hit)| handles.available[other] && (other < 2) != (i < 2) && hit.intersect(bounds[i]).is_positive());
                 let shape =
                     if crosses_axis { HitShape::Polygon(crop_marker_points(at, handles.half, i).to_vec()) } else { HitShape::Rect(bounds[i]) };
-                let part = cx.part(key, shape).sense(Sense::DRAG).priority(HitPriority::new(HitLevel::Handle, 0));
+                let part =
+                    cx.part(key, shape).sense(Sense::DRAG | Sense::TAKE_FOCUS).focusable().nudges().priority(HitPriority::new(HitLevel::Handle, 0));
                 // Expanded triangle hits would take presses in the other axis's painted region.
                 let part = if crosses_axis { part.exact_hit() } else { part };
-                part.cursor(if i < 2 { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical })
-                    .pointer_only("the host exposes the selected area through its command parameters");
+                part.cursor(if i < 2 { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
             }
         }
     }
@@ -799,45 +828,100 @@ impl Component for PrintPreview<'_> {
     /// reads both, keeping nothing across passes. Only a running drag takes the release: a part that senses no click
     /// reports `click: false` within the slop too.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        // A provider can remove cropping before Release; its old snapshot must not cancel a later crop.
-        if self.sheet.crop.is_none() || self.sheet.image_box().is_none() {
+        // Once its source disappears or changes, the acquired gesture is gone for good. A later
+        // switch back to that source must not revive an old held press or its rollback rectangle.
+        let identity = self.sheet.crop_identity();
+        if self.sheet.crop.is_none() || cx.press_slot::<CropDrag>().as_ref().is_some_and(|drag| drag.identity != identity) {
             cx.press_slot::<CropDrag>().take();
         }
         let Some(place) = self.place(cx.rect) else { return };
         if let (Some(crop), Some(image)) = (self.sheet.crop, self.sheet.image_box()) {
+            if cx.press_slot::<CropDrag>().is_none()
+                && let Some(edge) = cx.active_part().and_then(|part| CROP_EDGES.iter().position(|key| part.key == *key))
+                && let Some((direction, mods)) = cx.intents().take_nudge()
+            {
+                let step = if mods.shift { 10.0 } else { 1.0 };
+                let mut point = match edge {
+                    0 => crop.rect.left_center(),
+                    1 => crop.rect.right_center(),
+                    2 => crop.rect.center_top(),
+                    _ => crop.rect.center_bottom(),
+                };
+                if edge < 2 {
+                    point.x += direction.x * crop.minimum.x * step;
+                } else {
+                    point.y += direction.y * crop.minimum.y * step;
+                }
+                self.cropped = crop_to_pointer(crop, edge, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), point);
+                return;
+            }
             for (edge, key) in CROP_EDGES.into_iter().enumerate() {
                 let Some(result) = cx.part_if_declared(key) else { continue };
                 let phase = result.press.phase;
                 let passed_slop = result.press.passed_slop();
                 match phase {
-                    PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
+                    PressPhase::Down { start } if start.button == PointerButton::Primary => {
                         let image = place.rect(image);
                         let paper = place.rect(Rect::from_min_size(Pos2::ZERO, self.sheet.paper));
                         let Some(handles) = crop_handles(image, paper, crop, cx.rect.intersect(cx.visible), cx.style.handle) else { return };
-                        // The clip can shrink after Down. Do not start a new gesture from an omitted proxy.
-                        // An already-owned drag and its Cancel keep using their saved snapshot below.
+                        // Capture the mapping the actual press acquired, before the clip can change.
+                        // An unavailable edge cannot acquire a new gesture.
                         if !handles.available[edge] {
                             return;
                         }
                         let marker = crop_markers(image, paper, crop)[edge];
-                        let drag = CropDrag { initial: Some(crop), image: Some(image), marker, displaced: handles.points[edge] != marker };
+                        let drag = CropDrag {
+                            initial: Some(crop),
+                            identity,
+                            image: Some(image),
+                            marker,
+                            displaced: handles.points[edge] != marker,
+                            started: false,
+                        };
                         *cx.press_slot::<CropDrag>() = Some(drag);
-                        self.cropped = drag.proposal(crop, edge, image, start.origin, pos);
+                    }
+                    PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
+                        let image = place.rect(image);
+                        let paper = place.rect(Rect::from_min_size(Pos2::ZERO, self.sheet.paper));
+                        let available = crop_handles(image, paper, crop, cx.rect.intersect(cx.visible), cx.style.handle)
+                            .is_some_and(|handles| handles.available[edge]);
+                        let drag = cx.press_slot::<CropDrag>().as_ref().copied().filter(|drag| drag.identity == identity);
+                        if !available || drag.is_none() {
+                            cx.press_slot::<CropDrag>().take();
+                            return;
+                        }
+                        self.cropped = drag.and_then(|drag| drag.proposal(crop, edge, image, start.origin, pos));
+                        if self.cropped.is_some()
+                            && let Some(drag) = cx.press_slot::<CropDrag>().as_mut()
+                        {
+                            drag.started = true;
+                        }
                     }
                     PressPhase::Drag { start, pos, .. } if start.button == PointerButton::Primary && passed_slop => {
-                        self.cropped =
-                            cx.press_slot::<CropDrag>().as_ref().and_then(|drag| drag.proposal(crop, edge, place.rect(image), start.origin, pos));
+                        self.cropped = cx
+                            .press_slot::<CropDrag>()
+                            .as_ref()
+                            .filter(|drag| drag.started && drag.identity == identity)
+                            .and_then(|drag| drag.proposal(crop, edge, place.rect(image), start.origin, pos));
                     }
                     PressPhase::Release { start, pos, .. } if start.button == PointerButton::Primary => {
                         if passed_slop {
-                            self.cropped =
-                                cx.press_slot::<CropDrag>().as_ref().and_then(|drag| drag.proposal(crop, edge, place.rect(image), start.origin, pos));
+                            self.cropped = cx
+                                .press_slot::<CropDrag>()
+                                .as_ref()
+                                .filter(|drag| drag.started && drag.identity == identity)
+                                .and_then(|drag| drag.proposal(crop, edge, place.rect(image), start.origin, pos));
                         }
                         // A later press can cancel before DragStart; it must not restore this completed drag.
                         cx.press_slot::<CropDrag>().take();
                     }
                     PressPhase::Cancel { start, .. } if start.button == PointerButton::Primary => {
-                        self.cropped = cx.press_slot::<CropDrag>().take().and_then(|drag| drag.initial).map(|crop| crop.rect);
+                        self.cropped = cx
+                            .press_slot::<CropDrag>()
+                            .take()
+                            .filter(|drag| drag.started && drag.identity == identity)
+                            .and_then(|drag| drag.initial)
+                            .map(|crop| crop.rect);
                     }
                     _ => continue,
                 }

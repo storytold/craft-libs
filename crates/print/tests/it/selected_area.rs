@@ -123,9 +123,14 @@ fn crop_clips_texture_uvs_and_dims_paper_outside_the_area() {
         && (rect.rect.max - image.calc_bounds().max).length() < 0.05)),
         "only the cropped image area stays paper-white"
     );
+    let image_box = f.by_label("Image box").unwrap().rect;
+    let scale = image_box.width() / IMAGE.width();
+    let paper = Rect::from_min_size(image_box.min - IMAGE.min.to_vec2() * scale, vec2(300.0, 400.0) * scale);
     assert!(
-        shapes.iter().any(|s| matches!(s,Shape::Rect(r) if r.fill!=Color32::WHITE && r.rect.contains(image.calc_bounds().center()))),
-        "the paper is dimmed behind the clipped bright area"
+        shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill != Color32::WHITE
+            && (rect.rect.min - paper.min).length() < 0.05
+            && (rect.rect.max - paper.max).length() < 0.05)),
+        "the dimmed fill must cover the physical paper, not merely the larger preview well"
     );
     let triangles = shapes.iter().filter(|s| matches!(s,Shape::Mesh(m) if m.texture_id!=id && m.vertices.len()==3)).count();
     assert!(triangles >= 4, "four triangular markers are painted");
@@ -428,7 +433,7 @@ fn ordinary_in_view_markers_keep_their_absolute_geometry_and_mapping() {
 #[trial]
 fn coincident_same_axis_edges_get_distinct_proxies_and_keep_relative_drag_mapping() {
     let next = f32::from_bits(0.5_f32.to_bits() + 1);
-    for edge in 0..4 {
+    for (edge, label) in CROP_LABELS.into_iter().enumerate() {
         let horizontal = edge < 2;
         let initial =
             if horizontal { Rect::from_min_max(pos2(0.5, 0.25), pos2(next, 0.75)) } else { Rect::from_min_max(pos2(0.25, 0.5), pos2(0.75, next)) };
@@ -441,7 +446,7 @@ fn coincident_same_axis_edges_get_distinct_proxies_and_keep_relative_drag_mappin
         let before = f.by_label(CROP_LABELS[first]).unwrap();
         let after = f.by_label(CROP_LABELS[first + 1]).unwrap();
         assert_ne!(before.center(), after.center(), "both same-axis edges need their own press location");
-        let target = f.by_label(CROP_LABELS[edge]).unwrap();
+        let target = f.by_label(label).unwrap();
         let by = if horizontal { vec2(if edge == 0 { -12.0 } else { 12.0 }, 0.0) } else { vec2(0.0, if edge == 2 { -12.0 } else { 12.0 }) };
         f.drag_hold_at(target.center(), by).settle();
         let changed = crop.get();
