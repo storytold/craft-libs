@@ -185,7 +185,6 @@ impl<'a> ImageSize<'a> {
     /// output window in pixels. Supply the centred part of the resized image (or the whole image when smaller),
     /// with the texture size in output pixels. Cache the render across unchanged requests; this callback may run
     /// each UI frame. Supplying no callback keeps the fields-only layout.
-    #[must_use]
     pub fn preview(mut self, picture: impl Fn(&egui::Context, &ImageSizeResult, PixelSize) -> PreviewState + 'a) -> Self {
         self.preview = Some(Box::new(picture));
         self
