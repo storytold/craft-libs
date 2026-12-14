@@ -93,8 +93,8 @@ pub use timecode::{
     TimecodeRowKind, TimecodeScale, TimecodeShown, TimecodeSource, TimecodeText, TimecodeWords,
 };
 pub use transition::{
-    TransitionEdit, TransitionEnds, TransitionFace, TransitionInfo, TransitionKind, TransitionLane, TransitionLaneOutput, TransitionSpanEvents,
-    TransitionSpans,
+    TransitionContent, TransitionEdit, TransitionEnds, TransitionFace, TransitionInfo, TransitionKind, TransitionLane, TransitionLaneOutput,
+    TransitionPlace, TransitionSpanEvents, TransitionSpans,
 };
 pub use transport::{
     MediaControls, MediaControlsOutput, TransportBar, TransportBarOutput, TransportBarSettings, TransportButton, TransportLook, TransportWords,

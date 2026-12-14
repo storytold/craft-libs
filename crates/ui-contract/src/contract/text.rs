@@ -16,8 +16,8 @@ use crate::runtime::keys;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::Animate as _;
 use craft_behavior::{
-    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, EditorInput, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey,
-    PartRef, Typed, TypingRun,
+    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, Typed,
+    TypingRun,
 };
 use craft_keymap::Mods;
 use egui::{Rect, Ui};
@@ -191,6 +191,7 @@ pub(crate) struct TextPart {
     pub options: TextOptions,
     caret: Caret,
     filter: Box<dyn Fn(char) -> bool>,
+    filter_draft: Box<dyn Fn(&str) -> String>,
     /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
     takes_key: Box<dyn Fn(char) -> bool>,
 }
@@ -415,6 +416,7 @@ impl<C: Component> PartsCx<'_, C> {
         let shown = if options.mixed { String::new() } else { codec.format(value) };
         let reads = codec.clone();
         let filters = codec.clone();
+        let drafts = codec.clone();
         let keys = codec.clone();
         let declared = TextOptions { whole_paste: Some(Arc::new(move |pasted: &str| reads.whole_paste(pasted))), ..options.clone() };
         let resolve = Box::new(resolver(codec.clone(), &declared, rect, value.clone()));
@@ -426,6 +428,7 @@ impl<C: Component> PartsCx<'_, C> {
                 shown,
                 options: declared,
                 filter: Box::new(move |c| filters.filter(c)),
+                filter_draft: Box::new(move |text| drafts.filter_draft(text)),
                 takes_key: Box::new(move |c| keys.takes_key(c)),
             },
             resolve: Some(resolve),
@@ -486,9 +489,8 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
                 .or_else(|| state.rows.as_ref().map(|rows| (rows.reported_chars(anchor), rows.reported_chars(focus))));
             if let Some((anchor, focus)) = chars {
                 // A selection keeps out text inserted at either of its ends; a caret goes after it.
-                // The widget selects in the draft, as the input method's edits do (`adapter::apply_ime`).
                 let (anchor, focus) = Splice::selection(edits, anchor, focus);
-                adapter::select(&ctx, widget, to_draft(state, &decl.shown, anchor), to_draft(state, &decl.shown, focus));
+                adapter::select_displayed(&ctx, state, widget, &decl.shown, anchor, focus);
                 selected = true;
             }
         } else if let Some(text) = text_access::requested_value(&request)
@@ -577,63 +579,10 @@ fn insert_access(
     state.end = Some(End::Blur);
 }
 
-/// Character `at` of the text the part shows, composing text included, in the draft: a position inside the composing
-/// text goes to its place.
-/// The composing text stands at most at the end of the draft over `shown`, as `displayed` shows it.
-fn to_draft(state: &TextState, shown: &str, at: usize) -> usize {
-    state.preedit.as_ref().map_or(at, |preedit| {
-        let place = preedit.at.min(state.draft.as_deref().unwrap_or(shown).chars().count());
-        adapter::Preedit { at: place, text: preedit.text.clone() }.draft_at(at)
-    })
-}
-
 /// The text the part shows over the draft (or `shown`, the value's own text): the composing text of the input method
 /// stands at its place, as in the rows AccessKit reads.
 fn displayed(state: &TextState, shown: &str) -> String {
-    let mut text = state.draft.clone().unwrap_or_else(|| shown.to_owned());
-    if let Some(preedit) = &state.preedit {
-        let byte = text.char_indices().nth(preedit.at).map_or(text.len(), |(byte, _)| byte);
-        text.insert_str(byte, &preedit.text);
-    }
-    text
-}
-
-/// The change input method edit `edit` makes to the text the part shows, composing text included.
-fn splice_of_ime(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft: &str, edit: &EditorInput) -> Option<Splice> {
-    let end = draft.chars().count();
-    // The adapter edits at the selection and the composing place clamped to the draft (`adapter::apply_ime`).
-    let selection = adapter::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(end), anchor.min(end)));
-    let composing = state.preedit.as_ref().map(|p| (p.at.min(end), p.text.chars().count()));
-    match edit {
-        EditorInput::Preedit { text, .. } => {
-            if state.preedit.as_ref().is_some_and(|p| p.text == text.as_ref()) {
-                return None;
-            }
-            let (start, removed) = composing.unwrap_or((selection.1, 0));
-            Some(Splice { start, removed, inserted: text.chars().count() })
-        }
-        EditorInput::Text(typed) => {
-            if state.preedit.as_ref().is_some_and(|p| p.text == typed.as_ref()) {
-                return None;
-            }
-            let (start, removed) = composing.unwrap_or_else(|| {
-                let (lo, hi) = (selection.0.min(selection.1), selection.0.max(selection.1));
-                (lo, hi - lo)
-            });
-            Some(Splice { start, removed, inserted: typed.chars().count() })
-        }
-        _ => None,
-    }
-}
-
-/// The characters of the draft `draft` that an input method's surrounding delete keeps between the two stretches it
-/// removes: the place of the marked text while it composes, otherwise the selection (`adapter::apply_ime`).
-fn kept_range(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft: &str) -> (usize, usize) {
-    let end = draft.chars().count();
-    if let Some(preedit) = &state.preedit {
-        return (preedit.at.min(end), preedit.at.min(end));
-    }
-    adapter::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(anchor).min(end), caret.max(anchor).min(end)))
+    adapter::displayed_text(state.draft.as_deref().unwrap_or(shown), state.preedit.as_ref())
 }
 
 /// Applies the input method's edits to the text part's widget `widget` from before `place` among the frame's events to
@@ -655,22 +604,7 @@ fn apply_ime_before(
         crate::runtime::ime::take_before(ctx, widget, place)
     };
     let mut text = state.draft.clone().unwrap_or_else(|| shown.to_owned());
-    let mut changed = false;
-    for edit in edits {
-        changes.extend(splice_of_ime(ctx, state, widget, &text, &edit));
-        let deleting = matches!(edit, EditorInput::DeleteSurrounding { .. }).then(|| (text.chars().count(), kept_range(ctx, state, widget, &text)));
-        changed |= adapter::apply_ime(ctx, state, &mut text, widget, vec![edit]);
-        if let Some((count, (lo, _))) = deleting {
-            let (new_lo, new_hi) = kept_range(ctx, state, widget, &text);
-            let removed = count.saturating_sub(text.chars().count());
-            let before = lo.saturating_sub(new_lo).min(removed);
-            changes.extend((before > 0).then_some(Splice { start: new_lo, removed: before, inserted: 0 }));
-            // The part shows the composing text at its place, so the stretch after it starts past that text.
-            let shown_hi = new_hi + state.preedit.as_ref().map_or(0, |preedit| preedit.text.chars().count());
-            changes.extend((removed > before).then_some(Splice { start: shown_hi, removed: removed - before, inserted: 0 }));
-        }
-    }
-    if changed {
+    if adapter::apply_ime(ctx, state, &mut text, widget, edits, changes) {
         state.draft = Some(text);
         state.dirty = true;
     }
@@ -707,9 +641,10 @@ fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapt
         state.rows = None;
         return;
     }
-    let rows = adapter::Rows::of(&out.layout, out.layout.full(), rect.min);
+    let rows = adapter::Rows::keep(&mut state.rows, &out.layout, rect.min);
     let text = out.layout.full().to_owned();
-    let selection = adapter::selection(&core.ctx, widget).map(|(caret, anchor)| (rows.pos(&text, anchor), rows.pos(&text, caret)));
+    let selection = if state.preedit.is_some() { out.selection } else { adapter::selection(&core.ctx, widget) };
+    let selection = selection.map(|(caret, anchor)| (rows.pos(&text, anchor), rows.pos(&text, caret)));
     *core.text_access.borrow_mut() = Some(text_access::TextFacts {
         editor_edits: None,
         edit_target: state.edit_target,
@@ -722,7 +657,6 @@ fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapt
         lines: rows.lines.clone(),
         selection,
     });
-    state.rows = Some(rows);
 }
 
 /// The component's shown copy of its value, shared.
@@ -906,6 +840,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             rect: decl.rect,
             shown: &decl.shown,
             options: &decl.options,
+            filter_draft: &*decl.filter_draft,
             takes_key: &*decl.takes_key,
             keys,
             read_only,
@@ -966,8 +901,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     // the whole text at once; one on the text when it is released, after the widget's own word selection ran.
     let double_released = text_press.released.is_some_and(|(released, start)| released == frame_nr && start.clicks == 2);
     if decl.options.double_click_selects_all && out.focused && ((double_press && !owns_press) || double_released) {
-        let len = state.draft.as_deref().unwrap_or(current).chars().count();
-        adapter::select(&ctx, widget, 0, len);
+        select_all_after_pointer(&ctx, state, widget, current, &mut out);
     }
     text_press.blocked = text_press
         .blocked
@@ -1003,7 +937,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     }
     if state.select_on_click {
         if out.clicked && out.focused {
-            adapter::select(&ctx, widget, 0, decl.shown.chars().count());
+            select_all_after_pointer(&ctx, state, widget, current, &mut out);
             state.select_on_click = false;
         } else if !out.focused || frame.buttons.is_empty() {
             // A drag, or a press that ended elsewhere: the pointer's caret or range stays.
@@ -1011,6 +945,22 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         }
     }
     PreparedText { widget, out, read_only, list_open, caret_visible, commit_now, was_focused, window_blur, menu_open: held, left_for_part }
+}
+
+fn select_all_after_pointer(ctx: &egui::Context, state: &mut TextState, widget: egui::Id, current: &str, out: &mut adapter::AdapterOut) {
+    let len = out.layout.full().chars().count();
+    adapter::select_displayed(ctx, state, widget, current, 0, len);
+    let selection = Some((len, 0));
+    if out.selection != selection {
+        // Report the applied range this pass. The widget already painted, so redraw as soon as the pass budget allows.
+        out.selection = selection;
+        use crate::runtime::egui::{repaint, sizing};
+        if sizing::discardable(ctx) {
+            sizing::request_discard(ctx, sizing::Rerun::Input("craft_ui: pointer selected all text"));
+        } else {
+            repaint::request(ctx);
+        }
+    }
 }
 
 /// Where a click that brought the focus to a `pointer_caret_on_focus` part of a scrubbing field puts its caret: the

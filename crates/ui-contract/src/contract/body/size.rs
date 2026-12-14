@@ -39,12 +39,12 @@ pub(super) struct MeasureKey {
 }
 
 impl MeasureKey {
-    /// Whether `other` was measured under the same props, with the footer in the same orientation and at the same line
-    /// length: a content-sized column that settles wider than the line length sweeps again with its width as the line
+    /// Whether `other` was measured under the same props, use of width, footer orientation and line length.
+    /// A content-sized column that settles wider than the line length sweeps again with its width as the line
     /// (`layout::run_column`), and a container whose paragraphs or wrapping rows broke at the old line measures again
-    /// across the new one.
+    /// across the new one. A content-width record cannot serve a row that now fills its room, even at the same width.
     pub(super) fn same_layout(&self, other: &Self) -> bool {
-        self.props == other.props && self.squeezed == other.squeezed && self.env.measure == other.env.measure
+        self.props == other.props && self.wide == other.wide && self.squeezed == other.squeezed && self.env.measure == other.env.measure
     }
 }
 
@@ -159,7 +159,11 @@ impl<'b> BodyHooks<'b> {
     /// too: the line is a fixed cross extent, and the container fills it (a bar in a shell slot). A container that
     /// fills its height where its parent sizes from its content is capped (`capped`), and `given_room` decides whether
     /// it is given its room.
-    pub(super) fn given_axes(&self, props: &ContainerProps, env: &Env, at: ShowAt) -> (bool, bool) {
+    ///
+    /// `width` is the width a measure asks at (`Proposal::Width`): an inline container that fills its width is given
+    /// it, also where its parent sizes from its content (a dock group measured in a flyout), as it is in the rect of
+    /// that width its caller then shows it in.
+    pub(super) fn given_axes(&self, props: &ContainerProps, env: &Env, at: ShowAt, width: Option<f32>) -> (bool, bool) {
         let sizing = self.sizing(props);
         let fills_line = sizing == Sizing::FillWidth && unwrapped_row(props) && env.row_line.is_some();
         let fits_bar = props.content_in_bar && env.values.get::<crate::contract::InBar>().0;
@@ -169,7 +173,7 @@ impl<'b> BodyHooks<'b> {
         let role = sizing.role_width().is_some() && !(sizing.role_width_narrows() && env.least);
         match (at, &props.mount) {
             (ShowAt::Rect(_), _) => (true, true),
-            (ShowAt::Flow, Mount::Inline) => (x && (role || env.gives_width()), y && !env.content.1),
+            (ShowAt::Flow, Mount::Inline) => (x && (role || width.is_some_and(f32::is_finite) || env.gives_width()), y && !env.content.1),
             (ShowAt::Flow, _) => (x, y),
         }
     }
