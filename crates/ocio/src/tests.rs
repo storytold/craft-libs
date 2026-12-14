@@ -540,6 +540,26 @@ colorspaces:
 }
 
 #[test]
+fn reverse_diagnostics_name_a_missing_inverse() {
+    let text = "colorspaces: [{name: lin}, {name: flat, from_reference: !<MatrixTransform> {matrix: [0,0,0, 0,1,0, 0,0,1]}}]";
+    let cfg = Config::<NoFiles>::parse(text, Path::new(".")).unwrap();
+    let (lin, flat) = (cfg.space("lin").unwrap(), cfg.space("flat").unwrap());
+    let path = cfg.path(lin, flat);
+    assert!(path.unsupported_list().is_empty());
+    assert_eq!(path.unsupported_list_in(false), path.unsupported_list());
+    // The same compiled path applied in reverse needs the singular matrix's inverse.
+    let reverse = path.unsupported_list_in(true);
+    assert!(reverse.iter().any(|s| s.contains("singular")), "{reverse:?}");
+    let colour = [0.2, 0.4, 0.6];
+    assert_eq!(path.apply(colour, false), [0.0, 0.4, 0.6]);
+    assert_eq!(path.apply(colour, true), colour);
+    // The opposite path carries the inverse step, so its directions swap.
+    let back = cfg.path(flat, lin);
+    assert_eq!(back.unsupported_list(), reverse);
+    assert!(back.unsupported_list_in(true).is_empty());
+}
+
+#[test]
 fn display_data_override_and_unknown_look_space() {
     let cfg = Config::<NoFiles>::parse(
         r#"

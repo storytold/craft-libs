@@ -36,6 +36,9 @@
 //! Other transforms (`GradingPrimaryTransform`, `GradingToneTransform`, the ACES output
 //! transforms…) pass colours through; [`Config::unsupported`] lists them for a config and
 //! [`Xf::unsupported_list`] for one conversion, and callers should report or reject these steps.
+//! `unsupported_list` checks the forward direction (`apply(c, false)`); a caller that applies a
+//! conversion in reverse (`apply(c, true)`) checks it with
+//! [`Xf::unsupported_list_in`]`(true)`, which also names the inverses that don't exist.
 //!
 //! The YAML reader covers what configs use: block mappings and sequences, flow `{}` / `[]`
 //! collections (also spanning lines), `!<Tag>` tags, quoted scalars, `|` / `>` block scalars
@@ -1236,10 +1239,19 @@ impl<F: FileTransform> Xf<F> {
     }
 
     /// The transforms of this one that can't be applied (and pass colours through), sorted and
-    /// without repeats: for warnings.
+    /// without repeats: for warnings. This is the forward direction, `apply(c, false)`; use
+    /// [`unsupported_list_in`](Self::unsupported_list_in) for a path applied in reverse.
     pub fn unsupported_list(&self) -> Vec<String> {
+        self.unsupported_list_in(false)
+    }
+
+    /// Like [`unsupported_list`](Self::unsupported_list), for the direction the caller passes to
+    /// [`apply`](Self::apply): `inverse: true` also names the steps without an inverse (a
+    /// singular matrix, a constant RangeTransform, a zero-saturation CDLTransform) that pass
+    /// colours through when this path is applied in reverse.
+    pub fn unsupported_list_in(&self, inverse: bool) -> Vec<String> {
         let mut out = vec![];
-        self.unsupported(&mut out, false);
+        self.unsupported(&mut out, inverse);
         out.sort();
         out.dedup();
         out
