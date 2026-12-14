@@ -384,12 +384,14 @@ impl RateControl {
     /// The current GOP's I frame's excess, in frames' budgets: as the rate model expects it, its term against
     /// the average frame of a GOP (the I frame and `keyint - 1` inter frames of the average P/B mix), but no more
     /// than the frame really took. A share it left unspent is not handed to the frames after it: the model's share
-    /// is only as good as its guess of what each frame type costs.
+    /// is only as good as its guess of what each frame type costs. Nor is it more than the frames that pay it back
+    /// have: next to inter frames that cost almost nothing (black, a still) the model expects nearly the whole
+    /// GOP's bits of the I frame, and what `payback` frames' budgets do not cover counts as spent.
     fn excess_of_i(&self, c0: f64) -> f64 {
         let (term, over) = self.gop_i;
         let mean = (term + (self.keyint - 1.0) * self.inter_term(c0)) / self.keyint;
         let model = if mean > 0.0 && mean.is_finite() { term / mean - 1.0 } else { 0.0 };
-        model.min(over).max(0.0)
+        model.min(over).min(self.payback).max(0.0)
     }
 
     /// How many frames' budgets the bits spent so far may be ahead of an even spread when a frame of type `t` is
@@ -784,6 +786,27 @@ mod tests {
         // A GOP of 4 frames codes I B B P (I P B B in coding order) with 2 or 3 B-frames.
         let ipbb: Vec<SliceType> = [I, P, B, B].into_iter().cycle().take(72).collect();
         assert_eq!(abr_qps(4, 3, &ipbb), abr_qps(4, 2, &ipbb));
+    }
+
+    #[test]
+    fn an_i_frame_is_not_forgiven_more_than_the_frames_after_it_can_pay_back() {
+        use SliceType::{B, I, P};
+        // A second of a still, whose inter frames cost next to nothing, then a cut to an I frame that takes 100
+        // budgets. The model expects that much of it, with 249 nearly free inter frames to come, but only a second
+        // of them (24) pays it back.
+        let mut rc = RateControl::new(RcKind::Abr { kbps: 1_000 }, 24.0, None, None, 250, 2, TypeFactors::new(false));
+        let budget = 1_000_000.0 / 24.0;
+        let mut code = |t, cplx, bits: f64| {
+            let qp = rc.frame_qp(t, false, cplx, cplx, 0, 1.0);
+            rc.update(t, false, qp, cplx, bits as u64, 1.0);
+            rc.lead(P)
+        };
+        code(I, 400_000.0, budget);
+        for i in 0..24 {
+            code(if i % 3 == 0 { P } else { B }, 1.0, 100.0);
+        }
+        let lead = code(I, 400_000.0, 100.0 * budget);
+        assert!(lead > 12.0 && lead <= 24.0, "{lead:.1} budgets forgiven, 24 frames to pay them back");
     }
 
     #[test]
