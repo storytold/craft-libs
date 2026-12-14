@@ -137,6 +137,21 @@ fn export_as_keeps_its_resized_footer_reachable_when_the_window_shrinks() {
     fixture.window(Vec2::new(1440.0, 1000.0)).settle();
     let restored = fixture.by_role(Role::DIALOG).first().expect("Export As remains open").rect;
     assert_eq!(restored.size(), resized.size(), "the original user-sized dimensions return when the window grows");
+
+    fixture.drag_at(egui::pos2(restored.center().x, restored.top() + 10.0), Vec2::new(450.0, 350.0)).idle(4);
+    let moved = fixture.by_role(Role::DIALOG).first().expect("Export As remains open after moving").rect;
+    assert!(
+        moved.width() <= 1200.0 && moved.height() <= 900.0 && moved.right() > 1200.0 && moved.bottom() > 900.0,
+        "the saved dimensions fit but the moved position would hide the footer: {moved:?}"
+    );
+
+    fixture.window(Vec2::new(1200.0, 900.0)).settle();
+    let viewport = fixture.ctx().viewport_rect();
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("Export As remains open in the smaller viewport").rect;
+    let export = fixture.by_label("Export…").expect("the export action after the move");
+    assert!(viewport.contains_rect(export.rect), "the footer remains in the viewport after a saved move: {export:?} in {viewport:?}");
+    assert!(dialog.contains_rect(export.rect), "the footer remains in the dialog after a saved move: {export:?} in {dialog:?}");
+    assert_eq!(dialog.size(), moved.size(), "the saved size already fits and remains unchanged");
 }
 
 #[trial]
