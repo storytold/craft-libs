@@ -136,12 +136,22 @@ fn boxed(anchor: Point, to: Point) -> PerspectiveQuad {
     (x1 > x0 && y1 > y0).then_some([Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)])
 }
 
+/// The kinds a box drag's start snaps to when the host asks for layer edges too: the document bounds and the layer
+/// edges, no centres, guides, grid or selection.
+const START_AND_LAYER_EDGES: SnapKinds = SnapKinds::ALL
+    .without(SnapKind::Guide)
+    .without(SnapKind::Grid)
+    .without(SnapKind::Center)
+    .without(SnapKind::LayerCenter)
+    .without(SnapKind::Selection);
+
 /// Where a box drag pressed at `press` starts. While the canvas snaps to the document bounds
 /// ([`ToolContext::snaps_to_document_bounds`]), a press beyond a document corner (outside on both axes) starts at that
 /// corner, and one within the snap distance of an edge starts on the nearest edge ([`ToolContext::snap_of`]). Any other
-/// press, and every press on a document whose size is negative or not finite, starts where it was. Clicked corners
-/// don't come here: they keep their place.
-fn drag_start(press: Point, cx: &ToolContext<'_>) -> Point {
+/// press, and every press on a document whose size is negative or not finite, starts where it was. With
+/// `layer_edges` ([`PerspectiveInput::start_snaps_to_layer_edges`]) the host's layer-edge targets pull the start too.
+/// Clicked corners don't come here: they keep their place.
+fn drag_start(press: Point, cx: &ToolContext<'_>, layer_edges: bool) -> Point {
     let document = cx.space().and_then(|space| space.document_bounds());
     // A size that is negative or not finite has no bounds to start on (and would make `clamp` panic): no snap at all.
     if document.is_some_and(|document| !(document.is_finite() && document.x0 <= document.x1 && document.y0 <= document.y1)) {
@@ -154,7 +164,7 @@ fn drag_start(press: Point, cx: &ToolContext<'_>) -> Point {
     {
         return Point::new(press.x.clamp(document.x0, document.x1), press.y.clamp(document.y0, document.y1));
     }
-    cx.snap_of(press, SnapKinds::only(SnapKind::Bounds))
+    cx.snap_of(press, if layer_edges { START_AND_LAYER_EDGES } else { SnapKinds::only(SnapKind::Bounds) })
 }
 
 /// What the host hands the perspective crop pass each frame.
@@ -168,6 +178,9 @@ pub struct PerspectiveInput<'a> {
     pub show_grid: bool,
     /// The shield over the area outside the quad; `None` shows none.
     pub shield: Option<&'a CropShield>,
+    /// Whether a box drag's start also snaps to the canvas snap's layer-edge targets, besides the document bounds. The
+    /// host decides which edges those are (PhotoCraft: the artboards' while this tool draws).
+    pub start_snaps_to_layer_edges: bool,
 }
 
 /// This pass's perspective crop tool for the host, borrowing its input; it is the canvas tool while the pass lives.
@@ -187,7 +200,8 @@ impl PerspectiveCropPass<'_> {
     fn place_drag_box(&mut self, press: Press, pointer: &ToolPointer, space: &craft_ui::canvas::CanvasSpace, cx: &ToolContext<'_>) {
         let end = space.view.to_doc(pointer.pos);
         let end = if cx.snaps_to_document_bounds() { super::perspective_crop::snap_dragged_corner(end, space.document(), &space.view) } else { end };
-        let (a, b) = Constraint::Free.corners(drag_start(press.anchor, cx), end, pointer.mods.shift, pointer.mods.alt);
+        let (a, b) =
+            Constraint::Free.corners(drag_start(press.anchor, cx, self.input.start_snaps_to_layer_edges), end, pointer.mods.shift, pointer.mods.alt);
         self.tool.quad = boxed(a, b);
         if self.tool.quad.is_some() {
             // A drag that makes no box keeps the corners clicked so far.
