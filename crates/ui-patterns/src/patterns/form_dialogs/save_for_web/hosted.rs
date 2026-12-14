@@ -577,6 +577,7 @@ impl StackDialog for HostedSaveForWeb {
             self.requests.request_color(request);
         }
         if let Some(request) = shown.requests.take_path() {
+            self.path = None;
             self.requests.request_path(request);
             self.saving = true;
         }

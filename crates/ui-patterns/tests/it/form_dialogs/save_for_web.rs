@@ -924,7 +924,16 @@ fn a_path_named_for_another_format_is_asked_for_again() {
     fixture.idle(6);
     let again = host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::pick_path).expect("asked again, still open");
     assert_eq!(again.key, request.key);
-    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_path(again.key.clone(), PathBuf::from("/tmp/poster.JPEG"));
+    // Cancelling the replacement picker must not leave the rejected `.png` path cached for `confirm`.
+    {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        web.cancel_requests();
+        assert!(web.confirm(fixture.ctx()).is_none(), "confirm asks again instead of returning the rejected path");
+        let retry = web.pick_path().expect("confirm asks for a fresh path");
+        assert_eq!(retry.key, request.key);
+        web.answer_path(retry.key, PathBuf::from("/tmp/poster.JPEG"));
+    }
     fixture.idle(6);
     let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("a JPEG name finishes the dialog");
     assert_eq!((result.options.format, result.path), (WebFormat::Jpeg, Some(PathBuf::from("/tmp/poster.JPEG"))));
