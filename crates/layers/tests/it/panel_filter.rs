@@ -113,6 +113,43 @@ fn the_app_decides_what_only_it_knows() {
     assert_eq!(rig.rows(), ["Linked Logo"]);
 }
 
+/// The Smart Object filter's out-of-date button toggles Out of Date, which the automation interface names `outOfDate`,
+/// and the app's `listed` decides which layers it lists.
+#[trial]
+fn the_out_of_date_button_toggles_a_kind_only_the_app_lists() {
+    let mut rig = rig(|filter| filter.by = FilterBy::SmartObject);
+    let button = rig.fixture.by_label("Filter for linked smart objects that are out of date").expect("the out-of-date button is shown");
+    rig.fixture.click(&button);
+    rig.fixture.settle();
+    assert_eq!(rig.filter.borrow().smart, [SmartKind::OutOfDate]);
+    let saved = serde_json::to_value(&*rig.filter.borrow()).expect("the filter serializes");
+    assert_eq!(saved["smart"], serde_json::json!(["outOfDate"]));
+    assert!(!rig.rows().contains(&"Linked Logo"), "the generic rule lists no out-of-date layer");
+}
+
+/// The Smart Object filter's library button lists nothing among local links, embedded smart objects and other layers,
+/// alone or beside other buttons, while the filter stays on (#18181 in storytold/photocraft).
+#[trial]
+fn the_library_button_lists_no_local_or_embedded_smart_object() {
+    let mut layers = matching_layers();
+    let mut embedded = LayerInfo::new("Embedded Logo", LayerKind::SmartObject);
+    embedded.smart = Some(SmartSource::Embedded);
+    layers.push(embedded);
+    let smart = |kinds: Vec<SmartKind>| {
+        let mut filter = LayerFilter::default();
+        (filter.by, filter.smart) = (FilterBy::SmartObject, kinds);
+        filter
+    };
+    let library = smart(vec![SmartKind::Library]);
+    assert!(library.active(), "the library button turns the filter on");
+    assert!(listed(&library, &layers).is_empty(), "no layer here is linked in a library");
+    for other in [SmartKind::Linked, SmartKind::Embedded] {
+        let alone = listed(&smart(vec![other]), &layers);
+        assert!(!alone.is_empty(), "{other:?} alone lists its smart object");
+        assert_eq!(listed(&smart(vec![SmartKind::Library, other]), &layers), alone, "the library button adds nothing to {other:?}");
+    }
+}
+
 /// The layers of the matching table, top first: a type layer, a group, two pixel layers (the lower one hidden and with
 /// a stroke, Multiply), a Normal group, then a path with effects, a locked shape, a hidden image, a linked smart object
 /// and a hidden guide (their blend key matches no Mode case).
@@ -216,6 +253,11 @@ fn each_filter_type_lists_its_matches() {
         (by(&|f| (f.by, f.objects) = (FilterBy::Objects, vec![FilterObject::LinkedFiles])), vec!["Placed Logo"], "Objects: Linked Files"),
         (by(&|f| (f.by, f.objects) = (FilterBy::Objects, vec![FilterObject::Effects])), vec!["Curve"], "Objects: Effects"),
         (by(&|f| (f.by, f.objects) = (FilterBy::Objects, vec![FilterObject::Groups])), vec!["Sheets", "Normal group"], "Objects: Groups"),
+        (
+            by(&|f| (f.by, f.smart) = (FilterBy::SmartObject, vec![SmartKind::OutOfDate])),
+            vec![],
+            "Smart Out of Date: only the app knows, so a linked smart object is not listed",
+        ),
     ];
     for (filter, want, case) in cases {
         if filter.attribute == LayerAttribute::NotVisible && filter.by == FilterBy::Attribute {
