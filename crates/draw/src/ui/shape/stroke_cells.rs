@@ -55,8 +55,8 @@ pub(super) fn style_button(
 ///   [`ShapeChange::ENABLED_STROKE_WIDTH`].
 /// - The style button shows only with [`stroke_open`](Self::stroke_open) and is off while the width is 0.
 /// - A width typed past its range is clamped and reported once in [`StrokeCellsOutput::out_of_range`].
-/// - Only a caption would scrub the width (it has none shown): a drag on the field selects its text, as in an
-///   options bar.
+/// - With [`bar_field`](Self::bar_field) only a caption would scrub the width (it has none shown): a drag on the field
+///   selects its text, as in an options bar.
 /// - With [`length_unit`](Self::length_unit) the width shows in that unit and a right click opens its units menu
 ///   (Pixels, Inches, Centimeters, Millimeters, Points, Picas); a pick, or a typed length in another of those units,
 ///   is reported in [`StrokeCellsOutput::unit`]. The width itself stays in pixels.
@@ -69,12 +69,13 @@ pub struct StrokeCells<'a> {
     stroke_open: Option<Bind<'a, bool>>,
     keeps_decimals: bool,
     unit: Option<UnitKind>,
+    bar: bool,
 }
 
 impl<'a> StrokeCells<'a> {
     /// The cells for `appearance`, in a document of `pixels_per_inch`.
     pub fn new(appearance: &'a ShapeAppearance, pixels_per_inch: f64) -> Self {
-        StrokeCells { appearance, pixels_per_inch, corners: true, stroke_open: None, keeps_decimals: false, unit: None }
+        StrokeCells { appearance, pixels_per_inch, corners: true, stroke_open: None, keeps_decimals: false, unit: None, bar: false }
     }
 
     /// Whether the style popover offers corner joins; off for an ellipse.
@@ -97,6 +98,13 @@ impl<'a> StrokeCells<'a> {
         self
     }
 
+    /// The width is an options bar's field: a drag on it selects its text and never scrubs, and the pointer over it is
+    /// the text cursor. Off by default (the drag on the field scrubs).
+    pub fn bar_field(mut self) -> Self {
+        self.bar = true;
+        self
+    }
+
     /// Shows the width in `unit`, with the units menu on a right click; the pick comes back in
     /// [`StrokeCellsOutput::unit`] for the host to keep. Without it the width shows in pixels and has no menu.
     pub fn length_unit(mut self, unit: UnitKind) -> Self {
@@ -106,11 +114,12 @@ impl<'a> StrokeCells<'a> {
 
     /// Adds the cells to the bar's row `ui` and reports each change.
     pub fn show(self, ui: &mut Ui) -> StrokeCellsOutput {
-        let StrokeCells { appearance, pixels_per_inch, corners, mut stroke_open, keeps_decimals, unit } = self;
+        let StrokeCells { appearance, pixels_per_inch, corners, mut stroke_open, keeps_decimals, unit, bar } = self;
         let env = Env::of(ui);
         let (words, units) = (env.words::<ShapeWords>(), env.units());
         let mut events = Vec::new();
-        let cell = width_cell(&words, &units, pixels_per_inch, appearance).bar_field();
+        let cell = width_cell(&words, &units, pixels_per_inch, appearance);
+        let cell = if bar { cell.bar_field() } else { cell };
         let cell = if keeps_decimals { cell.step_keeps_decimals() } else { cell };
         let cell = match unit {
             Some(unit) => cell.shown_in(&units, unit),
