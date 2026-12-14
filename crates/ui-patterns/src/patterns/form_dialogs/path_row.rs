@@ -4,7 +4,7 @@
 pub(crate) mod stories;
 
 use crate::buttons::{Button, IconButton};
-use crate::contract::{Bind, NoValue, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
+use crate::contract::{Bind, NoValue, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing, Tooltip, TooltipSpec, clicked};
 use crate::layout_components::Row;
 use crate::runtime::env::{Env, Label};
 use crate::text::TextField;
@@ -26,6 +26,8 @@ craft_ui::words! {
 pub struct PathRowOutput {
     /// The row's response.
     pub response: Response,
+    /// The actual path field or Browse child under the pointer in this pass.
+    pub hovered_child: Option<egui::Id>,
     /// The text field's edits of the path in this pass; a given value is applied by the caller.
     pub edit: EditEvents<String>,
     /// Browse was pressed this pass: the host asks for a path by its own route and writes the answer into the value.
@@ -80,6 +82,10 @@ pub struct PathRow<'a> {
     /// Browse is disabled and this tells why.
     #[prop(into)]
     browse_reason: Option<Label>,
+    /// Help for the path and Browse accessibility nodes. An unavailable Browse keeps its own explanation.
+    /// Unset by default and independent of painted tooltips.
+    #[prop(into)]
+    child_help: Option<Tooltip>,
     /// Gives the text field the automation key `key` and the Browse button `<key>.browse`. Without a key nothing is keyed.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
@@ -110,6 +116,7 @@ impl<'a> PathRow<'a> {
             placeholder: None,
             pick: None,
             browse_reason: None,
+            child_help: None,
             automation_key: None,
             browse_key: None,
             sizing: Sizing::FillWidth,
@@ -119,13 +126,29 @@ impl<'a> PathRow<'a> {
 
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
-        let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key, sizing, browse_look } = self;
+        let PathRow { name, mut value, button, placeholder, pick, browse_reason, child_help, automation_key, browse_key, sizing, browse_look } = self;
         let browse_key = browse_key.or_else(|| automation_key.as_deref().map(|key| crate::runtime::access::part_key(key, "browse")));
         let button = button.unwrap_or_else(|| Env::of(ui).words::<PathRowWords>().browse.clone());
+        let env = Env::of(ui);
+        let child_description = child_help.as_ref().map(|help| {
+            let spec = help.spec();
+            let text = if env.enabled { &spec.text } else { spec.disabled_text.as_ref().unwrap_or(&spec.text) };
+            env.view().resolve(text).as_str().to_owned()
+        });
+        let browse_description = child_description.as_ref().map(|description| match &browse_reason {
+            Some(reason) => env.view().resolve(reason).as_str().to_owned(),
+            None => description.clone(),
+        });
         let mut edit = EditEvents::new();
         let mut browse = false;
         let mut browsing = None;
         let mut picked = None;
+        let mut hovered_child = None;
+        let mut observe = |response: &Response| {
+            if crate::runtime::pointer::hovers(&response.ctx, response.id) {
+                hovered_child = Some(response.id);
+            }
+        };
         let shown = Row::new().sizing(sizing).show(ui, |ui, cx| {
             if pick.is_some()
                 && let Some(ticket) = cx.memory::<Ticket>().0
@@ -145,7 +168,12 @@ impl<'a> PathRow<'a> {
             if let Some(placeholder) = placeholder.clone() {
                 field = field.placeholder(placeholder);
             }
-            edit = field.show(ui).events;
+            if let Some(description) = &child_description {
+                field = field.description(description.clone());
+            }
+            let field = field.show(ui);
+            observe(field.response());
+            edit = field.events;
             // A disabled button with a reason stays focusable, so the reason is reachable without a pointer. An icon
             // button tells its words in a tooltip.
             let tooltip = match &browse_reason {
@@ -162,7 +190,12 @@ impl<'a> PathRow<'a> {
                     if let Some(key) = &browse_key {
                         shown = shown.automation_key(key.clone());
                     }
-                    clicked(&shown.show(ui))
+                    if let Some(description) = &browse_description {
+                        shown = shown.description(description.clone());
+                    }
+                    let shown = shown.show(ui);
+                    observe(shown.response());
+                    clicked(&shown)
                 }
                 BrowseLook::Icon => {
                     let mut shown = IconButton::new(IconId::new("folder_open")).label(button.clone()).id_salt("browse").enabled(enabled);
@@ -172,7 +205,12 @@ impl<'a> PathRow<'a> {
                     if let Some(key) = &browse_key {
                         shown = shown.automation_key(key.clone());
                     }
-                    clicked(&shown.show(ui))
+                    if let Some(description) = &browse_description {
+                        shown = shown.description(description.clone());
+                    }
+                    let shown = shown.show(ui);
+                    observe(shown.response());
+                    clicked(&shown)
                 }
             };
             if browse
@@ -184,6 +222,6 @@ impl<'a> PathRow<'a> {
                 browsing = Some(id);
             }
         });
-        PathRowOutput { response: shown.output, edit, browse, browsing, picked }
+        PathRowOutput { response: shown.output, hovered_child, edit, browse, browsing, picked }
     }
 }

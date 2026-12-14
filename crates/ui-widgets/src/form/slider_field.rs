@@ -219,6 +219,8 @@ pub struct SliderField<'a> {
     rejected: bool,
     /// The field's emptied entry of this pass, which `finish` reports.
     emptied: Option<RangeAlert>,
+    /// The actual child that won this pass's hover resolution.
+    hovered_child: Option<egui::Id>,
 }
 
 /// What a slider field reports: the edit of its value and its field's range alert.
@@ -234,6 +236,9 @@ pub struct SliderFieldOutput {
     /// The field's text was emptied and committed (Enter, Tab, focus loss), in that pass; the value stays. The alert
     /// words the field's range, with `typed` and `kept` the value kept.
     pub emptied: Option<RangeAlert>,
+    /// The number field or slider that wins the current hover resolution, rather than this composite's root.
+    /// `None` while neither child hovers, including while a press is captured.
+    pub hovered_child: Option<egui::Id>,
 }
 
 impl Deref for SliderFieldOutput {
@@ -302,6 +307,7 @@ impl<'a> SliderField<'a> {
             out_of_range: None,
             rejected: false,
             emptied: None,
+            hovered_child: None,
         }
         .label(label)
     }
@@ -753,6 +759,7 @@ impl Component for SliderField<'_> {
         self.out_of_range = typed.out_of_range.clone();
         self.rejected = typed.rejected;
         self.emptied = typed.emptied.clone();
+        self.hovered_child = [typed.response.id, dragged.response.id].into_iter().find(|id| crate::runtime::pointer::hovers(&cx.core.ctx, *id));
         let start = *self.range.start();
         cx.adopt(&typed, &start, |value, mine| {
             if let Some(value) = value {
@@ -772,7 +779,13 @@ impl Component for SliderField<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> SliderFieldOutput {
-        SliderFieldOutput { edit: cx.edit_response(), out_of_range: self.out_of_range, rejected: self.rejected, emptied: self.emptied }
+        SliderFieldOutput {
+            edit: cx.edit_response(),
+            out_of_range: self.out_of_range,
+            rejected: self.rejected,
+            emptied: self.emptied,
+            hovered_child: self.hovered_child,
+        }
     }
 }
 

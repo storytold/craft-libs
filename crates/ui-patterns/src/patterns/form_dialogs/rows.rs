@@ -39,7 +39,7 @@ use craft_keymap::{Chord, Key};
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use egui::{Id, Response, Ui};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -100,6 +100,9 @@ pub struct ParamRowsOutput {
     pub action: Option<String>,
     /// The keys of the rows whose values an edit of this pass changed; defaults the pass fills in are no edit.
     pub edited: Vec<String>,
+    /// The current hovered row's key, actual target and tooltip, only with `report_hover_help`.
+    /// This is fresh output for this pass; it is not the last tooltip that was shown.
+    pub hovered_help: Option<(String, Id, Label)>,
 }
 
 impl ParamRowsOutput {
@@ -122,7 +125,9 @@ impl ParamRowsOutput {
             actions,
             action,
             edited,
+            hovered_help,
         } = later;
+        self.hovered_help = hovered_help.or(self.hovered_help);
         self.response = self.response.union(response);
         self.changed |= changed;
         // The later rows read the values the earlier ones wrote, so theirs are the values after both.
@@ -188,6 +193,7 @@ pub struct ParamRows<'a> {
     heading: Option<Label>,
     automation_prefix: Option<Arc<str>>,
     radios: RadioLayout,
+    report_hover_help: bool,
 }
 
 /// How a radio row of a document dialog (`LabelScheme::Inline`) arranges its caption and options. Rows with
@@ -223,7 +229,15 @@ impl<'a> ParamRows<'a> {
             heading: None,
             automation_prefix: None,
             radios: RadioLayout::Line,
+            report_hover_help: false,
         }
+    }
+
+    /// Reports the existing tooltip of the row under the pointer, without changing its normal
+    /// tooltip or accessibility description. Hidden rows and gaps report no help.
+    pub fn report_hover_help(mut self) -> Self {
+        self.report_hover_help = true;
+        self
     }
 
     /// Gives each row's control the automation key `<prefix>.<param key>`; a Choice row's options and a `browse` row's
@@ -333,6 +347,7 @@ impl<'a> ParamRows<'a> {
             heading,
             automation_prefix,
             radios,
+            report_hover_help,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<ParamWords>();
@@ -344,6 +359,7 @@ impl<'a> ParamRows<'a> {
         pass.refusals = field_refusals;
         pass.sliders = sliders;
         pass.radios = radios;
+        pass.report_hover_help = report_hover_help;
         pass.shaded = labels == Some(LabelScheme::Inline);
         pass.heading = heading.map(|heading| plain(&heading).as_str().to_owned());
         let mut changed = false;
@@ -429,6 +445,7 @@ impl<'a> ParamRows<'a> {
             actions,
             action,
             edited,
+            hovered_help: pass.hovered_help,
         }
     }
 }
@@ -509,6 +526,8 @@ struct Pass<'p> {
     heading: Option<String>,
     /// The rows share a line with the rows beside them ([`Param::beside_previous`]): each is compact, as a pair's.
     beside_run: bool,
+    report_hover_help: bool,
+    hovered_help: Option<(String, Id, Label)>,
 }
 
 /// A parameter as the pass shows it: its key, its label without the colon, and whether it takes input.
@@ -522,6 +541,9 @@ struct Line<'r> {
     mixed: bool,
     /// The row's help button was pressed in this pass.
     helped: Cell<bool>,
+    hover_target: &'r Cell<Option<Id>>,
+    hover_explanation: &'r RefCell<Option<Label>>,
+    report_hover_help: bool,
     /// The row stands in a shared line: it takes its content's width, not the form's.
     compact: bool,
     /// The rows that stand under this head's radio options or Bool key.
@@ -538,9 +560,41 @@ struct Line<'r> {
 impl Line<'_> {
     /// Shows `body` in a field named by the row: its label beside the control, its tooltip over both, the reset dot
     /// after the label of a resettable row.
+    /// A row tooltip also describes its actual leaf while hover-help reporting is opted in;
+    /// a container's own tooltip does not replace a numeric or text control's description.
+    fn explained<T: crate::contract::Props>(&self, control: T) -> T {
+        match self.param.tooltip_text().filter(|_| self.report_hover_help) {
+            Some(tooltip) => control.tooltip(tooltip.clone()),
+            None => control,
+        }
+    }
+
+    fn observe(&self, response: &Response) {
+        if self.report_hover_help
+            && self.hover_target.get().is_none()
+            && response.contains_pointer()
+            && !crate::runtime::measure::active(&response.ctx)
+        {
+            self.hover_target.set(Some(response.id));
+        }
+    }
+
+    fn observe_explained(&self, response: &Response, explanation: Option<&Label>) {
+        self.observe(response);
+        // Radio responses reflect their arena's member state (disabled members report no hover).
+        // Match Description's current exact-owner validation rather than requiring an enabled member response.
+        if self.report_hover_help && !crate::runtime::measure::active(&response.ctx) && crate::runtime::pointer::hovers(&response.ctx, response.id) {
+            self.hover_target.set(Some(response.id));
+        }
+        if self.hover_target.get() == Some(response.id) {
+            *self.hover_explanation.borrow_mut() = explanation.cloned();
+        }
+    }
+
     fn show(&self, ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
         if self.bare {
-            Row::new().id_salt(self.key).enabled(self.enabled).show(ui, |ui, _| body(ui));
+            let shown = Row::new().id_salt(self.key).enabled(self.enabled).show(ui, |ui, _| body(ui));
+            self.observe(&shown.output);
             return;
         }
         let mut field = Field::new(self.name.clone()).id_salt(self.key).enabled(self.enabled);
@@ -578,13 +632,14 @@ impl Line<'_> {
             }
             field = field.side(side);
         }
-        field.show(ui, |ui, _| match options.help_link() {
+        let shown = field.show(ui, |ui, _| match options.help_link() {
             None => body(ui),
             Some(_) => beside(ui, |ui| {
                 body(ui);
                 self.help_button(ui);
             }),
         });
+        self.observe(&shown.output);
     }
 
     /// Shows `body` in a field named by the row with its caption hidden: where the rows of the form share a label
@@ -605,7 +660,8 @@ impl Line<'_> {
         if let Some(reason) = &self.refused {
             field = field.help(Help::Status(Tone::Bad, reason.clone()));
         }
-        field.show(ui, |ui, _| body(ui));
+        let shown = field.show(ui, |ui, _| body(ui));
+        self.observe(&shown.output);
     }
 
     /// The help button after a row's control: a press is noted for the pass, which reports the row's link.
@@ -704,6 +760,8 @@ impl<'p> Pass<'p> {
             shaded: false,
             heading: None,
             beside_run: false,
+            report_hover_help: false,
+            hovered_help: None,
         }
     }
 
@@ -715,6 +773,7 @@ impl<'p> Pass<'p> {
         self.ended_prev = std::mem::take(&mut memo.ended);
         self.memo = memo;
         self.events = EditEvents::new();
+        self.hovered_help = None;
         self.unparsed = false;
         self.help_link = None;
         self.actions.clear();
@@ -945,7 +1004,15 @@ impl<'p> Pass<'p> {
     }
 
     /// `param` as the pass shows it, `compact` in a pair.
-    fn make_line<'r>(&self, param: &'r Param, compact: bool, nested: &'r [Param], bare: bool) -> Line<'r> {
+    fn make_line<'r>(
+        &self,
+        param: &'r Param,
+        compact: bool,
+        nested: &'r [Param],
+        bare: bool,
+        hover_target: &'r Cell<Option<Id>>,
+        hover_explanation: &'r RefCell<Option<Label>>,
+    ) -> Line<'r> {
         let key = param.key.as_str();
         Line {
             param,
@@ -955,6 +1022,9 @@ impl<'p> Pass<'p> {
             enabled: param.enabled(&self.work) && !self.locked,
             mixed: self.work.is_mixed(key),
             helped: Cell::new(false),
+            hover_target,
+            hover_explanation,
+            report_hover_help: self.report_hover_help,
             compact,
             nested,
             bare,
@@ -979,7 +1049,9 @@ impl<'p> Pass<'p> {
         }
         // An uncaptioned row beside others on a line has no caption to align with the form's: it is its control alone.
         let bare = bare || (self.beside_run && plain(&param.label).as_str().is_empty());
-        let mut line = self.make_line(param, compact || self.beside_run, nested, bare);
+        let hover_target = Cell::new(None);
+        let hover_explanation = RefCell::new(None);
+        let mut line = self.make_line(param, compact || self.beside_run, nested, bare, &hover_target, &hover_explanation);
         let held = self.work.get(line.key).cloned();
         // A disabled row shows its `disabled_value` over the values, which keep its own.
         let own = param.shown_disabled().filter(|_| !line.enabled).map(|shown| {
@@ -988,7 +1060,25 @@ impl<'p> Pass<'p> {
             work.set(line.key, shown.clone());
             std::mem::replace(&mut self.work, work)
         });
+        // Help from a descendant shown by this row wins over the parent's enclosing Field.
+        // Isolate this call so a later independent hovered row can still replace an earlier report.
+        let previous_help = self.hovered_help.take();
         param.with_draft_owner(ui, |ui| self.show_row(ui, &line));
+        if self.hovered_help.is_none() {
+            self.hovered_help = line
+                .hover_target
+                .get()
+                .and_then(|target| {
+                    let text = line.hover_explanation.borrow().clone().or_else(|| {
+                        param.tooltip_text().map(|tooltip| {
+                            let spec = tooltip.spec();
+                            if line.enabled { spec.text.clone() } else { spec.disabled_text.as_ref().unwrap_or(&spec.text).clone() }
+                        })
+                    });
+                    text.map(|text| (line.key.to_owned(), target, text))
+                })
+                .or(previous_help);
+        }
         if let Some(own) = own {
             self.work = own;
         }
@@ -1112,7 +1202,14 @@ impl<'p> Pass<'p> {
                     slider = slider.tooltip(tip.clone());
                 }
             }
-            let shown = slider.show(ui);
+            let shown = line.explained(slider).show(ui);
+            line.observe(shown.response());
+            if line.report_hover_help
+                && !crate::runtime::measure::active(ui.ctx())
+                && let Some(target) = shown.hovered_child
+            {
+                line.hover_target.set(Some(target));
+            }
             let value = shown.edit.events.landed().copied();
             self.unparsed |= shown.edit.unparsed;
             self.note(&shown.edit.events, |v| Some(rounded(v, places)));
@@ -1194,7 +1291,8 @@ impl<'p> Pass<'p> {
                 if symbol.is_some() {
                     field = field.unit_placement(UnitPlacement::After);
                 }
-                let shown = field.show(ui);
+                let shown = line.explained(field).show(ui);
+                line.observe(shown.response());
                 if let Some(symbol) = &symbol {
                     Text::new(symbol.clone()).show(ui);
                 }
@@ -1241,7 +1339,8 @@ impl<'p> Pass<'p> {
             if option.refuses_typed_decimal() {
                 field = field.refuse_typed_decimal(true);
             }
-            let shown = field.show(ui);
+            let shown = line.explained(field).show(ui);
+            line.observe(shown.response());
             let alert = shown.out_of_range.map(|mut alert| {
                 if let Some(places) = option.alert_decimals() {
                     alert.decimals = places..=places;
@@ -1296,7 +1395,8 @@ impl<'p> Pass<'p> {
                 if option.refuses_typed_decimal() {
                     field = field.refuse_typed_decimal(true);
                 }
-                let shown = field.show(ui);
+                let shown = line.explained(field).show(ui);
+                line.observe(shown.response());
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 self.note(&shown.edit.events, |v| v.map(|v| FieldValue::Number(v * factor)));
@@ -1310,6 +1410,9 @@ impl<'p> Pass<'p> {
             let mut field = UnitSelect::new(line.name.clone(), line.bind(Some(base / factor), None), Bind::given(chosen.kind), &entries)
                 .unit_label(unit_name.clone())
                 .id_salt("field");
+            if let Some(help) = line.param.tooltip_text().filter(|_| line.report_hover_help) {
+                field = field.child_help(help.clone());
+            }
             if let Some(key) = &line.automation_key {
                 field = field.automation_key(key.clone());
             }
@@ -1319,7 +1422,11 @@ impl<'p> Pass<'p> {
             if option.refuses_typed_decimal() {
                 field = field.refuse_typed_decimal(true);
             }
-            let shown = field.show(ui);
+            let shown = line.explained(field).show(ui);
+            line.observe(shown.response());
+            if let Some(target) = shown.hovered_child.filter(|_| line.report_hover_help && !crate::runtime::measure::active(ui.ctx())) {
+                line.hover_target.set(Some(target));
+            }
             self.alert(shown.out_of_range);
             self.unparsed |= shown.edit.unparsed;
             self.note(&shown.edit.events, |v| v.map(|v| FieldValue::Number(v * factor)));
@@ -1347,7 +1454,8 @@ impl<'p> Pass<'p> {
                 if let Some(range) = range.clone() {
                     field = field.range(range);
                 }
-                let shown = field.show(ui);
+                let shown = line.explained(field).show(ui);
+                line.observe(shown.response());
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 self.note(&shown.edit.events, |v| v.map(|v| FieldValue::Int(v.round() as i64)));
@@ -1390,6 +1498,7 @@ impl<'p> Pass<'p> {
             }
             _ => check().show(ui),
         };
+        line.observe(shown.response());
         self.note(&shown.events, |v| Some(FieldValue::Bool(v)));
         if let Some(v) = shown.value().cloned() {
             self.work.set(line.key, FieldValue::Bool(v));
@@ -1432,7 +1541,8 @@ impl<'p> Pass<'p> {
             if let Some(pictures) = row.option_pictures() {
                 select = select.picture(|id, cx, rect| (pictures.paint)(id.as_str(), cx, rect)).picture_aspect(pictures.aspect);
             }
-            let shown = select.show(ui);
+            let shown = line.explained(select).show(ui);
+            line.observe(shown.response());
             self.note(&shown.events, |v| Some(FieldValue::Text(v)));
             if let Some(v) = shown.value().cloned() {
                 self.work.set(line.key, FieldValue::Text(v));
@@ -1461,7 +1571,8 @@ impl<'p> Pass<'p> {
             if let Some(key) = &line.automation_key {
                 select = select.automation_key(key.clone());
             }
-            let shown = select.show(ui);
+            let shown = line.explained(select).show(ui);
+            line.observe(shown.response());
             self.note(&shown.events, |v| Some(FieldValue::Text(v)));
             if let Some(v) = shown.value().cloned() {
                 self.work.set(line.key, FieldValue::Text(v));
@@ -1642,7 +1753,8 @@ impl<'p> Pass<'p> {
                         match line.param.option_description_text(id) {
                             Some(text) => {
                                 let side = SideLabel::new().layout(FieldLayout::After).detail(text.clone());
-                                cx.labelled(ui, id.as_str(), label.clone(), side, radio);
+                                let shown = cx.labelled(ui, id.as_str(), label.clone(), side, radio);
+                                line.observe_explained(shown.response(), line.param.disabled_reason(id));
                             }
                             None if beside => {
                                 let least = LeastWidth::Points(widest.ceil().clamp(0.0, f32::from(u16::MAX)) as u16);
@@ -1651,6 +1763,7 @@ impl<'p> Pass<'p> {
                                     if let Some(radio) = radio.take() {
                                         let left = ui.min_rect().left();
                                         let shown = radio.show(ui);
+                                        line.observe_explained(shown.response(), line.param.disabled_reason(id));
                                         // The radio's whole run, its label included: the content it took in the stack.
                                         let right = ui.min_rect().right().max(Outcome::response(&shown).rect.right());
                                         measured.set(measured.get().max(right - left));
@@ -1658,7 +1771,8 @@ impl<'p> Pass<'p> {
                                 });
                             }
                             None => {
-                                radio.label(label.clone()).show(ui);
+                                let shown = radio.label(label.clone()).show(ui);
+                                line.observe_explained(shown.response(), line.param.disabled_reason(id));
                             }
                         }
                         self.under(ui, nested, id, in_row || beside);
@@ -1736,7 +1850,8 @@ impl<'p> Pass<'p> {
                 .range(range.clone())
                 .commit_decimals(decimals as usize)
                 .id_salt("field");
-                let shown = field.show(ui);
+                let shown = line.explained(field).show(ui);
+                line.observe(shown.response());
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 self.note(&dial.events, |v| Some(FieldValue::Number(v)));
@@ -1794,7 +1909,8 @@ impl<'p> Pass<'p> {
                         .range(PERCENT)
                         .enabled(color.is_some())
                         .id_salt("opacity");
-                    let shown = field.show(ui);
+                    let shown = line.explained(field).show(ui);
+                    line.observe(shown.response());
                     self.alert(shown.out_of_range);
                     if let (Some([r, g, b, _]), Some(percent)) = (color, shown.edit.value().cloned().flatten()) {
                         self.work.set(line.key, FieldValue::Rgba([r, g, b, (percent / 100.0) as f32]));
@@ -1840,6 +1956,7 @@ impl<'p> Pass<'p> {
                             ]);
                             let cell = number_field(self.units, Label::from(name), Some(cells[at] as f64), WHOLE, None).id_salt(at);
                             let shown = cell.show(ui);
+                            line.observe(shown.response());
                             self.unparsed |= shown.edit.unparsed;
                             if let Some(v) = shown.edit.value().cloned().flatten() {
                                 next[at] = v.round() as i64;
@@ -1870,7 +1987,8 @@ impl<'p> Pass<'p> {
                 };
                 for (axis, name) in names.iter().enumerate() {
                     let field = number_field(self.units, name.clone(), Some(point[axis]), 1, Some(UnitKind::Percent)).range(PERCENT).id_salt(axis);
-                    let shown = field.show(ui);
+                    let shown = line.explained(field).show(ui);
+                    line.observe(shown.response());
                     self.alert(shown.out_of_range);
                     self.unparsed |= shown.edit.unparsed;
                     if let Some(v) = shown.edit.value().cloned().flatten() {
@@ -1893,7 +2011,8 @@ impl<'p> Pass<'p> {
             if let Some(key) = &line.automation_key {
                 select = select.automation_key(key.clone());
             }
-            let shown = select.show(ui);
+            let shown = line.explained(select).show(ui);
+            line.observe(shown.response());
             if let Some(v) = shown.value().cloned() {
                 self.work.set(line.key, FieldValue::Int(i64::try_from(v).unwrap_or(0)));
             }
@@ -1908,6 +2027,9 @@ impl<'p> Pass<'p> {
             let typed = match &browse {
                 Some(kind) => {
                     let mut row = PathRow::new(line.name.clone(), Bind::given(value.clone()));
+                    if let Some(help) = line.param.tooltip_text().filter(|_| line.report_hover_help) {
+                        row = row.child_help(help.clone());
+                    }
                     if let Some(key) = &line.automation_key {
                         row = row.automation_key(key.clone());
                     }
@@ -1922,6 +2044,10 @@ impl<'p> Pass<'p> {
                         row = row.browse_reason(Env::of(ui).words::<ParamWords>().browse_unavailable.clone());
                     }
                     let shown = row.show(ui);
+                    line.observe(shown.response());
+                    if let Some(target) = shown.hovered_child.filter(|_| line.report_hover_help && !crate::runtime::measure::active(ui.ctx())) {
+                        line.hover_target.set(Some(target));
+                    }
                     if shown.browse {
                         self.path = Some(PathRequest::new(line.key, kind.clone()));
                     }
@@ -1954,7 +2080,9 @@ impl<'p> Pass<'p> {
                     if across {
                         field = field.sizing(Sizing::FillWidth);
                     }
-                    field.show(ui).value().cloned()
+                    let shown = line.explained(field).show(ui);
+                    line.observe(shown.response());
+                    shown.value().cloned()
                 }
             };
             if let Some(v) = typed {
@@ -1982,7 +2110,8 @@ impl<'p> Pass<'p> {
                 let field =
                     line.scalar_field(self.units, Bind::given(Some(last)), decimals, None, written(ui, self.shaded, None, line)).range(range.clone());
                 let field = field.id_salt("field").enabled(self.work.number(line.key).is_some());
-                let shown = field.show(ui);
+                let shown = line.explained(field).show(ui);
+                line.observe(shown.response());
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 if let Some(v) = shown.edit.value().cloned().flatten() {
@@ -2008,7 +2137,8 @@ impl<'p> Pass<'p> {
             ..*line
         };
         line.show_body(ui, |ui| {
-            let _ = row.draw(ui, &mut self.work, &mut context);
+            let shown = row.draw(ui, &mut self.work, &mut context);
+            line.observe(&shown);
         });
         self.unparsed |= context.is_unparsed();
         for step in context.take_gestures() {
@@ -2059,7 +2189,8 @@ impl<'p> Pass<'p> {
         };
         let body = |ui: &mut Ui| match action {
             Some((id, label)) => beside(ui, |ui| {
-                text().show(ui);
+                let shown = line.explained(text()).show(ui);
+                line.observe(shown.response());
                 let button = Button::new(label.clone()).id_salt(id.as_str());
                 let button = match &action_key {
                     Some(key) => button.automation_key(key.clone()),
@@ -2068,7 +2199,8 @@ impl<'p> Pass<'p> {
                 pressed |= clicked(&button.show(ui));
             }),
             None => {
-                text().show(ui);
+                let shown = line.explained(text()).show(ui);
+                line.observe(shown.response());
             }
         };
         // A note and a content line that leads its line both stand across the form from the row's start, not in the
