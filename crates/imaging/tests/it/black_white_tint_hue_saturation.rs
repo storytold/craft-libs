@@ -310,32 +310,124 @@ fn a_gray_host_replacement_during_hue_drag_cancels_once_without_restoring_the_ol
 }
 
 #[trial]
-fn hue_drag_ownership_accepts_normal_preview_echoes_and_commit_only_hosts() {
+fn a_host_replacement_and_escape_in_the_same_pass_keeps_the_whole_tint_value() {
+    for label in ["Hue", "Saturation"] {
+        let (mut fixture, host) = editor(gray_tint());
+        type_into(&mut fixture, "Hue", "240");
+        let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| name(fixture.tree(), target.node) == Some(label)).unwrap();
+        let by = vec2(slider.rect.width() * 0.15, 0.0);
+        fixture.drag_hold_at(slider.center(), by).settle();
+        let selected_hue = shown(&fixture, "Hue");
+        assert!(host.borrow().events.iter().any(|event| matches!(event, EditEvent::Begin { .. })), "a real held {label} edit began");
+        host.borrow_mut().events.clear();
+        let mut replacement = host.borrow().value;
+        replacement.tint_color = Srgba::new(0.3, 0.3, 0.3, 0.8);
+        host.borrow_mut().value = replacement;
+        // Deliberately no intervening settle/frame: the new host value and Escape
+        // reach the row together, before Slider::follow_target can cancel it.
+        fixture.frame(vec![craft_ui::testing::input::key_press(Key::Escape, Modifiers::NONE)]);
+        assert_eq!(host.borrow().value, replacement, "same-pass Escape must not restore the old {label} snapshot");
+        assert_eq!(shown(&fixture, "Hue"), selected_hue, "a replaced gray target keeps the editor's current selected Hue");
+        fixture.frame(vec![craft_ui::testing::focus::key_release(Key::Escape, Modifiers::NONE)]);
+        fixture.release_at(slider.center() + by).settle();
+        assert_eq!(host.borrow().value, replacement, "release must not revive the old {label} gesture");
+        let held = host.borrow();
+        let cancels: Vec<_> = held
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                EditEvent::Cancel { reason, before, .. } => Some((*reason, before)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cancels.len(), 1, "the original actor cancels exactly once: {:?}", held.events);
+        assert_eq!(cancels[0].0, CancelReason::Escape, "this covers cancellation before target-follow handling");
+        assert!(cancels[0].1.is_none(), "a replaced target owns no stale composite restore value");
+        assert!(!held.events.iter().any(|event| matches!(event, EditEvent::Commit { .. })));
+    }
+}
+
+#[trial]
+fn a_weight_replacement_on_saturation_release_cannot_be_overwritten_by_commit() {
     for commit_only in [false, true] {
-        for gray in [false, true] {
-            let value = if gray { gray_tint() } else { BlackWhite::new([5.0; 6], true, Srgba::new(0.7, 0.2, 0.3, 0.4)) };
-            let (mut fixture, host) = editor_with_policy(value, Rc::new(Cell::new(0)), commit_only);
-            let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| name(fixture.tree(), target.node) == Some("Hue")).unwrap();
-            let by = vec2(slider.rect.width() * 0.15, 0.0);
-            fixture.drag_hold_at(slider.center(), by).settle();
-            if commit_only {
-                assert_eq!(host.borrow().value, value, "the host really waits for Commit");
-            }
-            let end = slider.center() + by + vec2(15.0, 0.0);
-            fixture.frame(vec![craft_ui::testing::pointer::moved(end)]).settle();
-            fixture.release_at(end).settle();
-            let held = host.borrow();
-            assert!(
-                !held.events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })),
-                "own echo/unchanged given value must not cancel: {:?}",
-                held.events
-            );
-            assert_eq!(held.events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1);
-            assert_eq!(held.value.tint_color.a, value.tint_color.a);
-            assert_eq!(held.value.weights, value.weights);
-            assert!((held.value.tint_color.to_hsb().b - value.tint_color.to_hsb().b).abs() < 0.00001);
-            if !gray {
-                assert_ne!(held.value.tint_color, value.tint_color);
+        let (mut fixture, host) = editor_with_policy(gray_tint(), Rc::new(Cell::new(0)), commit_only);
+        type_into(&mut fixture, "Hue", "240");
+        let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| name(fixture.tree(), target.node) == Some("Saturation")).unwrap();
+        let by = vec2(slider.rect.width() * 0.15, 0.0);
+        host.borrow_mut().events.clear();
+        fixture.drag_hold_at(slider.center(), by).settle();
+        assert!(host.borrow().events.iter().any(|event| matches!(event, EditEvent::Begin { .. })));
+        let mut replacement = host.borrow().value;
+        replacement.weights[0] += 20.0;
+        host.borrow_mut().value = replacement;
+        // Only another component changed; the scalar alone cannot notice it.
+        // Deliver the actual pointer release without a preceding empty frame.
+        fixture.release_at(slider.center() + by).settle();
+        assert_eq!(host.borrow().value, replacement, "Saturation must not restore old weights on release");
+        assert_eq!(shown(&fixture, "Hue"), 240.0, "Saturation ownership is independent of retained Hue");
+        let held = host.borrow();
+        let cancels: Vec<_> = held
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                EditEvent::Cancel { reason, before, .. } => Some((*reason, before)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cancels.len(), 1);
+        assert_eq!(cancels[0].0, CancelReason::HostChanged);
+        assert!(cancels[0].1.is_none());
+        assert!(!held.events.iter().any(|event| matches!(event, EditEvent::Commit { .. })));
+    }
+}
+
+#[trial]
+fn ordinary_weight_drag_keeps_its_rollback_with_targeted_tint_rows() {
+    let (mut fixture, host) = editor(gray_tint());
+    type_into(&mut fixture, "Hue", "240");
+    let before = host.borrow().value;
+    host.borrow_mut().events.clear();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| name(fixture.tree(), target.node) == Some("Reds")).unwrap();
+    let by = vec2(slider.rect.width() * 0.15, 0.0);
+    fixture.drag_hold_at(slider.center(), by).settle();
+    assert_ne!(host.borrow().value.weights[0], before.weights[0]);
+    fixture.key(Key::Escape, Modifiers::NONE).release_at(slider.center() + by).settle();
+    let held = host.borrow();
+    assert_eq!(held.value, before, "target memory for Hue/Saturation must not clear ordinary row rollback");
+    assert!(held.events.iter().any(|event| matches!(event, EditEvent::Cancel { before: Some(_), .. })));
+    assert!(!held.events.iter().any(|event| matches!(event, EditEvent::Commit { .. })));
+    assert_eq!(shown(&fixture, "Hue"), 240.0);
+}
+
+#[trial]
+fn tint_drag_ownership_accepts_normal_preview_echoes_and_commit_only_hosts() {
+    for label in ["Hue", "Saturation"] {
+        for commit_only in [false, true] {
+            for gray in [false, true] {
+                let value = if gray { gray_tint() } else { BlackWhite::new([5.0; 6], true, Srgba::new(0.7, 0.2, 0.3, 0.4)) };
+                let (mut fixture, host) = editor_with_policy(value, Rc::new(Cell::new(0)), commit_only);
+                let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| name(fixture.tree(), target.node) == Some(label)).unwrap();
+                let by = vec2(slider.rect.width() * 0.15, 0.0);
+                fixture.drag_hold_at(slider.center(), by).settle();
+                if commit_only {
+                    assert_eq!(host.borrow().value, value, "the host really waits for Commit");
+                }
+                let end = slider.center() + by + vec2(15.0, 0.0);
+                fixture.frame(vec![craft_ui::testing::pointer::moved(end)]).settle();
+                fixture.release_at(end).settle();
+                let held = host.borrow();
+                assert!(
+                    !held.events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })),
+                    "own echo/unchanged given value must not cancel: {:?}",
+                    held.events
+                );
+                assert_eq!(held.events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1);
+                assert_eq!(held.value.tint_color.a, value.tint_color.a);
+                assert_eq!(held.value.weights, value.weights);
+                assert!((held.value.tint_color.to_hsb().b - value.tint_color.to_hsb().b).abs() < 0.00001);
+                if !gray || label == "Saturation" {
+                    assert_ne!(held.value.tint_color, value.tint_color);
+                }
             }
         }
     }

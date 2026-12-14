@@ -8,6 +8,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -260,6 +261,11 @@ pub(super) struct Run<'b, 'a, V: Value> {
     unparsed: bool,
 }
 
+/// Composite ownership follows the declared row target even when Escape has
+/// already ended the scalar actor before its HostChanged cancellation runs.
+#[derive(Clone, Default)]
+struct RowTargets(BTreeMap<&'static str, u64>);
+
 impl<'b, 'a, V: Value> Run<'b, 'a, V> {
     /// A pass over `now`, with the value a running gesture began with.
     pub(super) fn start(bind: &'b mut Bind<'a, V>, context: AdjustContext, now: V, began: Option<V>) -> Self {
@@ -351,6 +357,13 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
     }
 
     fn slider_row_for(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, field: &AdjustField, value: f64, target: Option<u64>, set: impl Fn(&V, f64) -> V) {
+        if let Some(target) = target
+            && cx.memory::<RowTargets>().0.insert(field.key, target).is_some_and(|previous| previous != target)
+        {
+            // Cancel may already carry Escape instead of HostChanged in this
+            // pass. Neither reason owns the old composite on a replaced target.
+            self.began = None;
+        }
         let context = self.context;
         let row = field.slider(ui, field.clamp(value), context).id_salt(field.key);
         let row = match target {

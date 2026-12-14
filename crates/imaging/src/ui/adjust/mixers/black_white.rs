@@ -58,9 +58,11 @@ struct BlackWhiteMemory {
     hue: Option<f32>,
     /// The chosen hue at the start of the Hue row's existing edit gesture, for Escape rollback.
     began_hue: Option<(GestureId, f32)>,
-    /// Last host answer and own preview during Hue's gesture. A commit-only host can keep the former unchanged.
-    hue_owner: Option<(BlackWhite, BlackWhite)>,
-    hue_target: u64,
+    /// The running Hue or Saturation gesture owns the complete value, not just its scalar component.
+    tint_gesture: Option<GestureId>,
+    /// Last host answer and own preview. A commit-only host can keep the former unchanged.
+    tint_owner: Option<(BlackWhite, BlackWhite)>,
+    tint_target: u64,
 }
 
 /// What [`BlackWhiteEditor::show`] reports.
@@ -134,10 +136,11 @@ impl<'a> BlackWhiteEditor<'a> {
         let shown = editor_group(ui, label, context, |ui, cx| {
             let now = read(&mut value, cx).unwrap_or_default();
             let mut memory = cx.memory::<BlackWhiteMemory>().clone();
-            if memory.began_hue.is_some() && memory.hue_owner.is_some_and(|(given, emitted)| now != given && now != emitted) {
-                // Retained Hue alone cannot reveal an external gray brightness/alpha (or other field) change.
+            let owner_changed = memory.tint_gesture.is_some() && memory.tint_owner.is_some_and(|(given, emitted)| now != given && now != emitted);
+            if owner_changed {
+                // Neither tint scalar alone can reveal a replacement of another component or weight.
                 // A new edit target makes the existing scalar actor cancel and ignore the rest of this press.
-                memory.hue_target = memory.hue_target.wrapping_add(1);
+                memory.tint_target = memory.tint_target.wrapping_add(1);
             }
             let mut hsb = now.tint_color.to_hsb();
             // A gray picker answer can change brightness or alpha without carrying a hue. Keep this editor's
@@ -183,12 +186,12 @@ impl<'a> BlackWhiteEditor<'a> {
                 ui,
                 |scope| scope.enabled = Some(now.tint),
                 |ui| {
-                    run.slider_row_targeted(ui, cx, &hue, f64::from(hsb.h).round().clamp(0.0, 359.0), memory.hue_target, |now, h| {
+                    run.slider_row_targeted(ui, cx, &hue, f64::from(hsb.h).round().clamp(0.0, 359.0), memory.tint_target, |now, h| {
                         chosen_hue.set(Some(h as f32));
                         let hsb = now.tint_color.to_hsb();
                         BlackWhite { tint_color: Srgba::from_hsb(Hsb { h: h as f32, ..hsb }).with_alpha(now.tint_color.a), ..*now }
                     });
-                    run.slider_row(ui, cx, &saturation, f64::from(hsb.s * 100.0).round(), |now, s| {
+                    run.slider_row_targeted(ui, cx, &saturation, f64::from(hsb.s * 100.0).round(), memory.tint_target, |now, s| {
                         let hsb = now.tint_color.to_hsb();
                         let h = chosen_hue.get().or(memory.hue).unwrap_or(hsb.h);
                         BlackWhite { tint_color: Srgba::from_hsb(Hsb { h, s: (s / 100.0) as f32, ..hsb }).with_alpha(now.tint_color.a), ..*now }
@@ -199,6 +202,15 @@ impl<'a> BlackWhiteEditor<'a> {
             let landed = run.landed();
             let edit = run.finish();
             for event in &edit.events {
+                match event {
+                    EditEvent::Begin { id, label, .. } if label.as_ref() == words.hue.as_str() || label.as_ref() == words.saturation.as_str() => {
+                        memory.tint_gesture = Some(*id);
+                    }
+                    EditEvent::Commit { id, .. } | EditEvent::Cancel { id, .. } if memory.tint_gesture == Some(*id) => {
+                        memory.tint_gesture = None;
+                    }
+                    _ => {}
+                }
                 match event {
                     EditEvent::Begin { id, label, .. } if label.as_ref() == words.hue.as_str() => {
                         memory.began_hue = Some((*id, memory.hue.unwrap_or(hsb.h)));
@@ -217,6 +229,7 @@ impl<'a> BlackWhiteEditor<'a> {
                     EditEvent::Cancel { id, reason, .. } if memory.began_hue.is_some_and(|(owner, _)| owner == *id) => {
                         if let Some((_, hue)) = memory.began_hue.take()
                             && !reason.document_moved()
+                            && !owner_changed
                         {
                             memory.hue = Some(hue);
                         }
@@ -224,7 +237,7 @@ impl<'a> BlackWhiteEditor<'a> {
                     _ => {}
                 }
             }
-            memory.hue_owner = memory.began_hue.map(|_| (now, landed));
+            memory.tint_owner = memory.tint_gesture.map(|_| (now, landed));
             *cx.memory::<BlackWhiteMemory>() = memory;
             out = Some((edit, pick_color, auto));
         });
