@@ -1,5 +1,6 @@
 //! `Button`: a push button with an optional leading icon or picture, a trailing icon and a busy state.
 
+use super::ControlPlace;
 use super::face::{self, Arrangement, FaceLook, FaceSpec};
 use crate::contract::{
     Access, Common, Component, Cx, Hover, LeastWidth, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role,
