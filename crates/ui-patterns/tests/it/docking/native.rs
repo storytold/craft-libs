@@ -3525,3 +3525,57 @@ fn a_native_palettes_tab_torn_off_floats_it_at_its_own_float_size() {
     );
     assert!(!MAIN_AT.intersects(desktop), "outside the main window: {desktop:?}");
 }
+
+/// Applying a report and undoing it before the root frame ends is an edit, even when it restores the pre-report value.
+#[trial]
+fn a_same_frame_native_undo_is_distinct_from_an_unapplied_report() {
+    let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
+    let viewport = dock.palette.expect("the palette opened");
+    let before = dock.workspace.layout().floating[0].native.clone();
+    let moved = FLOAT_AT.translate(Vec2::new(150.0, 110.0));
+    dock.windows.child_info(info(true, moved));
+    dock.windows.child_listed(Some(info(true, FLOAT_AT)));
+    dock.windows.frame(vec![], vec![], |ui| {
+        let out = DockArea::new("Native dock", Bind::given(Arc::clone(&dock.workspace)), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+        let read =
+            |workspace: &Workspace<u32>| native::native_place(ui.ctx(), &workspace.layout().floating[0], viewport).expect("the palette is known");
+        assert_eq!(read(&dock.workspace).position(), Some(moved.min.into()), "an unapplied report reads the OS position");
+        Arc::make_mut(&mut dock.workspace).apply_all(out.actions, false, |_| Permissions::ALL).expect("apply the report");
+        assert_eq!(read(&dock.workspace).position(), Some(moved.min.into()), "the applied report reads the same position");
+        Arc::make_mut(&mut dock.workspace).apply(Action::set_native(1, before.clone()), false, |_| Permissions::ALL).expect("undo the report");
+        assert_eq!(read(&dock.workspace), before.clone().expect("the saved position"), "the same frame reads the undo");
+    });
+}
+
+/// A direct host command changes the placement the app reads before a size edit. A newer child report supplies
+/// the unedited position, rather than comparing that position with the previous draw.
+#[trial]
+fn a_native_size_edit_uses_the_placement_last_read_by_the_app() {
+    for (os, axis) in [Os::Linux, Os::Mac].into_iter().flat_map(|os| (0..2).map(move |axis| (os, axis))) {
+        let mut dock = NativeDock::on(os, Arc::new(FakeSystem::new()));
+        let viewport = dock.palette.expect("the palette opened");
+        let commanded = FLOAT_AT.min + Vec2::splat(100.0);
+        let moved = Rect::from_min_size(FLOAT_AT.min + Vec2::new(200.0, 70.0), FLOAT_AT.size() + Vec2::new(30.0, 40.0));
+        dock.windows.child_info(info(true, moved));
+        dock.windows.child_listed(Some(info(true, FLOAT_AT)));
+        let out = dock.windows.frame(vec![], vec![], |ui| {
+            let host = craft_ui::runtime::windows::WindowHost::of(ui.ctx());
+            assert!(host.act(viewport, craft_ui::runtime::windows::WindowAction::SetOuterPosition(commanded)));
+            let mut place = native::native_place(ui.ctx(), &dock.workspace.layout().floating[0], viewport).expect("the palette is known");
+            assert_eq!(place.position(), Some(commanded.into()), "the app reads the direct command");
+            place.normal.size[axis] += 100.0;
+            Arc::make_mut(&mut dock.workspace)
+                .apply(Action::set_native(1, Some(place)), false, |_| Permissions::ALL)
+                .expect("edit only one size axis");
+            let pending = native::native_place(ui.ctx(), &dock.workspace.layout().floating[0], viewport).expect("the pending edit");
+            assert_eq!(Some(&pending), dock.workspace.layout().floating[0].native.as_ref(), "rereading preserves the pending edit");
+            DockArea::new("Native dock", Bind::bound(&mut dock.workspace), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+        });
+        let commands: Vec<_> = out.commands.into_iter().filter(|(id, _)| *id == viewport).map(|(_, command)| command).collect();
+        let actual = dock.workspace.layout().floating[0].native.as_ref().expect("the placement");
+        assert_eq!(actual.position(), Some(moved.min.into()), "{os:?}, axis {axis}: the size edit keeps the new OS position");
+        assert!(actual.normal.size[axis] > moved.size()[axis], "the app's size survives");
+        assert_eq!(actual.normal.size[1 - axis], moved.size()[1 - axis], "the unedited size comes from the OS");
+        assert_eq!(placed_by(&commands, moved).min, moved.min, "{os:?}: the final commands agree with the model");
+    }
+}

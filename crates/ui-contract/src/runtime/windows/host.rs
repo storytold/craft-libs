@@ -438,6 +438,15 @@ impl WindowHost {
         placement_of(&self.ctx, &super::viewport::at_known(&self.ctx, viewport, facts), previous)
     }
 
+    /// The placement after the child's changed geometry is recorded, without overlaying commands queued earlier
+    /// in this root frame. Unchanged report axes retain their known values. Used to merge app edits with new OS
+    /// geometry before correcting commands already sent in this frame.
+    #[doc(hidden)]
+    pub fn observed_placement(&self, viewport: ViewportId, previous: Option<Placement>) -> Option<Placement> {
+        let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
+        placement_of(&self.ctx, &super::viewport::at_recorded(&self.ctx, viewport, facts, false), previous)
+    }
+
     /// The connected monitors, in desktop pixels; none where the platform does not list them.
     /// [`Monitor::points_at`] gives one in the points of a window ([`WindowFacts::scale`]).
     pub fn monitors(&self) -> Vec<Monitor> {
@@ -474,7 +483,7 @@ impl WindowHost {
     }
 
     /// After `viewport`'s pass, sends its window to position `pos` and inner size `size`, within its size limits, where
-    /// they differ from its known place with the position and size its mount sent in this pass. `None` skips that
+    /// they differ from its known place with the latest position and size sent in this root frame. `None` skips that
     /// value. The host skips both while the window is minimized, maximized or full screen, or during a move gesture.
     /// Returns the clamped size even when no size command goes out, or `None` if `size` was omitted.
     #[doc(hidden)]

@@ -6649,3 +6649,123 @@ fn a_child_window_shown_again_in_a_later_pass_of_its_frame_runs_its_component_on
     }
     assert!(seen.borrow().id.is_some(), "the child window ran its component");
 }
+
+/// A later resize supersedes the size a content-sized mount sent. Position-only corrections and lagging child
+/// reports must keep that last command visible to placement readers.
+#[trial]
+fn a_position_only_merge_keeps_the_latest_native_resize() {
+    use craft_ui::runtime::windows::WindowAction;
+    for os in [Os::Linux, Os::Mac] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+        let report = |at| ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
+        windows.child_info(report(at));
+        let viewport = Cell::new(None);
+        let pending_checked = Cell::new(false);
+        let frame = |content: Vec2, resize: bool| {
+            windows.frame(vec![], vec![], |ui| {
+                let overlay = Overlay::floating().placed(Rect::from_min_size(at.min, content));
+                let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+                Palette { common: Common::new(), props }.label("tool").id_salt("tool").show(ui, |ui, _| {
+                    ui.allocate_exact_size(content, egui::Sense::hover());
+                    let host = WindowHost::of(ui.ctx());
+                    if host.current() != ViewportId::ROOT && !ui.is_sizing_pass() {
+                        viewport.set(Some(host.current()));
+                        if resize {
+                            let place = host.placement(host.current(), None).expect("the pending placement");
+                            assert_eq!(place.normal.size, [content.x, content.y], "a lagging child report keeps the pending mount size");
+                            pending_checked.set(true);
+                        }
+                    }
+                });
+                if resize {
+                    let host = WindowHost::of(ui.ctx());
+                    let viewport = viewport.get().expect("the palette opened");
+                    let size = Vec2::new(320.0, 240.0);
+                    let position = host.placement(viewport, None).expect("the position before resizing").position();
+                    assert!(host.act(viewport, WindowAction::SetInnerSize(size)));
+                    assert_eq!(
+                        host.placement(viewport, None).expect("the position after resizing").position(),
+                        position,
+                        "{os:?}: resizing keeps the pending position rather than the lagging report"
+                    );
+                    host.keep_merged(viewport, Some(at.min + Vec2::splat(20.0)), None);
+                    assert_eq!(
+                        host.placement(viewport, None).expect("the placement").normal.size,
+                        [size.x, size.y],
+                        "{os:?}: the later resize survives the position correction"
+                    );
+                }
+            })
+        };
+        frame(Vec2::new(200.0, 100.0), false);
+        frame(Vec2::new(200.0, 100.0), false);
+        windows.child_info(report(at.translate(Vec2::splat(10.0))));
+        frame(Vec2::new(250.0, 120.0), true);
+        assert!(pending_checked.get(), "the actual child pass checked the pending placement");
+    }
+}
+
+/// Commands stay pending across root passes. After their frame ends, a report may update one geometry axis while
+/// another still reports the value from before the command.
+#[trial]
+fn native_geometry_survives_root_passes_and_reports_only_update_changed_axes() {
+    use craft_ui::runtime::windows::WindowAction;
+    for os in [Os::Linux, Os::Mac] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+        let report =
+            |rect| ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
+        let show = |ui: &mut egui::Ui, size| {
+            let overlay = Overlay::floating().placed(Rect::from_min_size(at.min, size));
+            let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+            Palette { common: Common::new(), props }.label("Pending").id_salt("Pending").show(ui, |_, _| {});
+        };
+        windows.child_info(report(at));
+        let opened = windows.frame(vec![], vec![], |ui| show(ui, at.size()));
+        let viewport = builder_titled(&opened, "Pending").0;
+        windows.frame(vec![], vec![], |ui| show(ui, at.size()));
+        let pending = Vec2::new(320.0, 240.0);
+        let desired = Cell::new(at.size());
+        let passes = Cell::new(0);
+        let stale = Rect::from_min_size(at.min + Vec2::splat(10.0), at.size() + Vec2::splat(10.0));
+        windows.frame(vec![], vec![], |ui| {
+            passes.set(passes.get() + 1);
+            show(ui, desired.get());
+            let host = WindowHost::of(ui.ctx());
+            if passes.get() == 1 {
+                assert!(host.act(viewport, WindowAction::SetInnerSize(pending)));
+                desired.set(pending);
+                windows.child_info(report(stale));
+                ui.ctx().request_discard("read another child report before the commands leave this root frame");
+            } else {
+                assert_eq!(
+                    host.placement(viewport, None).expect("the pending resize").normal.size,
+                    [pending.x, pending.y],
+                    "{os:?}: another root pass preserves the command"
+                );
+            }
+        });
+        assert!(passes.get() > 1, "a later root pass checked the pending command");
+        let width = stale.width() + 20.0;
+        let next = Rect::from_min_size(at.min + Vec2::splat(20.0), Vec2::new(width, stale.height()));
+        windows.child_info(report(next));
+        windows.frame(vec![], vec![], |ui| {
+            show(ui, desired.get());
+            let place = WindowHost::of(ui.ctx()).placement(viewport, None).expect("the partially acknowledged resize");
+            assert_eq!(
+                place.normal.size,
+                [width, pending.y],
+                "{os:?}: the changed width wins, and the unchanged report does not erase the pending height"
+            );
+        });
+        desired.set(Vec2::new(width, pending.y));
+        let height = pending.y + 20.0;
+        windows.child_info(report(Rect::from_min_size(next.min, Vec2::new(width, height))));
+        windows.frame(vec![], vec![], |ui| {
+            show(ui, desired.get());
+            let place = WindowHost::of(ui.ctx()).placement(viewport, None).expect("the updated height");
+            assert_eq!(place.normal.size, [width, height], "{os:?}: a later height report replaces the pending height");
+        });
+    }
+}

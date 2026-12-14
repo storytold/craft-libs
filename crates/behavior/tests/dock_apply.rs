@@ -987,3 +987,22 @@ fn showing_a_panel_with_set_visible_still_leaves_a_collapsed_column_closed() {
     assert!(column_of(workspace.layout(), 2).iconic, "the column stays collapsed");
     assert_eq!(front(workspace.layout(), 2), 2, "the tab is selected");
 }
+
+#[test]
+fn native_actions_record_restores_but_failed_transactions_keep_the_revision() {
+    use craft_behavior::placement::Placement;
+    let mut layout = Layout::new(None, vec![Floating::single(101, vec![1u32], 0, window())]);
+    let before = layout.clone();
+    let revision = layout.floating[0].native_revision();
+    layout.apply(Action::set_native(1, Some(Placement::new([300.0, 400.0], 1.0)))).unwrap();
+    layout.apply(Action::set_native(1, None)).unwrap();
+    assert_eq!(layout, before, "a restore preserves layout equality");
+    assert_ne!(layout.floating[0].native_revision(), revision, "actions remain distinguishable after a restore");
+    let mut workspace = Workspace::new(layout);
+    let revision = workspace.layout().floating[0].native_revision();
+    assert!(workspace.apply_all([Action::set_native(1, None), Action::set_native(999, None)], false, |_| Permissions::ALL).is_err());
+    assert_eq!(workspace.layout().floating[0].native_revision(), revision, "a failed batch acknowledges no actions");
+    let saved = serde_json::to_string(&workspace).unwrap();
+    let loaded: Workspace<u32> = serde_json::from_str(&saved).unwrap();
+    assert_eq!(loaded, workspace, "the transient revision changes no saved layout");
+}

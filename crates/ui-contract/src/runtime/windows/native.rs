@@ -138,12 +138,16 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
         }
         WindowAction::SetOuterPosition(pos) => {
             viewports::command(ctx, viewport, egui::ViewportCommand::OuterPosition(pos));
-            PerViewport::<Record>::with(ctx, viewport, |record| record.known = record.known.map(|known| Rect::from_min_size(pos, known.size())));
+            PerViewport::<Record>::with(ctx, viewport, |record| {
+                record.known = record.queued_geometry().map(|known| Rect::from_min_size(pos, known.size()));
+                record.queued_place.0 = Some(pos);
+            });
         }
         WindowAction::SetInnerSize(size) => {
             viewports::command(ctx, viewport, egui::ViewportCommand::InnerSize(size));
             let known = PerViewport::<Record>::with(ctx, viewport, |record| {
-                record.known = record.known.map(|known| Rect::from_min_size(known.min, size));
+                record.known = record.queued_geometry().map(|known| Rect::from_min_size(known.min, size));
+                record.queued_place.1 = Some(size);
                 record.known
             });
             // AppKit keeps a window's bottom-left corner when its size changes (`setContentSize`), so a new height
@@ -153,6 +157,7 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
                 && let Some(known) = known
             {
                 viewports::command(ctx, viewport, egui::ViewportCommand::OuterPosition(known.min));
+                PerViewport::<Record>::with(ctx, viewport, |record| record.queued_place.0 = Some(known.min));
             }
         }
         WindowAction::Restore => viewports::command(ctx, viewport, egui::ViewportCommand::Minimized(false)),

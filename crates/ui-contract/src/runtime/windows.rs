@@ -271,8 +271,8 @@ pub(crate) struct Record {
     /// now; the facts the root's input lists for it can be passes older (wordcraft#8838), so a known place taken from a
     /// maximized window is never read as a normal window that moved.
     known_held: bool,
-    /// The position and size the mount sent before the window ran its pass.
-    mounted_place: (Option<Pos2>, Option<Vec2>),
+    /// The latest position and size commands in this root frame. Child reports do not erase them.
+    queued_place: (Option<Pos2>, Option<Vec2>),
     /// The place the window's own pass last saw. Where the platform tells no window position (Wayland) its corner is
     /// the origin and its size is the pass's content rect's.
     seen: Option<Rect>,
@@ -330,6 +330,12 @@ struct Geometry {
 }
 
 impl Record {
+    /// The known geometry with the latest commands queued in this root frame.
+    fn queued_geometry(&self) -> Option<Rect> {
+        let (pos, size) = self.queued_place;
+        self.known.map(|known| Rect::from_min_size(pos.unwrap_or(known.min), size.unwrap_or(known.size())))
+    }
+
     /// A window that shows no pixels is out of desktop hit testing and the tool-window keyboard cycle.
     fn is_hidden(&self) -> bool {
         self.hidden || self.opacity_yields_to_popup
@@ -771,6 +777,15 @@ pub(crate) fn is_document(ctx: &Context, viewport: ViewportId) -> bool {
 /// a modal in another viewport blocks it (the modal's window then comes forward with the window the user clicked).
 pub(crate) fn begin(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
+    let frame = pass::root_frame_nr(ctx);
+    // Every pass shares the root frame's output. Once its commands leave, retain their effective geometry;
+    // later reports can update changed axes without losing a command that is still landing on another axis.
+    if viewport == ViewportId::ROOT && PerViewport::<Record>::with(ctx, viewport, |record| record.facts_frame != Some(frame)) {
+        PerViewport::<Record>::each(ctx, |record| {
+            record.known = record.queued_geometry();
+            record.queued_place = (None, None);
+        });
+    }
     root::flush(ctx);
     // A viewport's first pass has no previous facts and is not a focus gain.
     let had_focus_before = PerViewport::<Record>::with(ctx, viewport, |record| record.facts.map(|facts| facts.focused));
@@ -779,7 +794,6 @@ pub(crate) fn begin(ctx: &Context) {
         facts.zoom = shared(ctx, |shared| shared.input_zoom);
     }
     refresh(ctx, viewport, facts);
-    let frame = pass::root_frame_nr(ctx);
     PerViewport::<Record>::with(ctx, viewport, |record| record.facts_frame = Some(frame));
     viewport::take_pending_focus_return(ctx, viewport, &facts);
     let title = PerViewport::<Record>::with(ctx, viewport, |record| {

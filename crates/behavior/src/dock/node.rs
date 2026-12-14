@@ -71,7 +71,7 @@ pub struct StackEntry<P> {
 /// newer feature. Every window writes its `id`; a window read without one, or with one an earlier window took, gets an
 /// id above every saved one.
 ///
-/// Equality ignores `id`: two windows with the same contents and place are the same layout.
+/// Equality ignores the native placement revision and `id`: two windows with the same contents and place are the same layout.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Floating<P> {
@@ -89,6 +89,8 @@ pub struct Floating<P> {
     /// Where the window is on the desktop while it is in its own OS window: the record app windows keep too, placed
     /// with [`place`](crate::placement::place).
     pub native: Option<Placement>,
+    /// Successful native placement actions, including a same-frame restore. Not saved or compared as layout.
+    pub(super) native_revision: u64,
     /// The edge of the float area, in reading order, the window keeps to, as the area decided it from where the strip
     /// of the collapsed column was dropped ([`Action::MoveFloating`](super::Action::MoveFloating),
     /// [`Target::Float`](super::Target::Float)): the collapsed column shows against that edge of `rect`. `None`: the edge nearer `rect`, which the area takes. Collapsing
@@ -131,7 +133,13 @@ impl<P> Floating<P> {
     /// from [`Layout::fresh_window_id`](super::Layout::fresh_window_id). The same id is the same window, and the same
     /// OS window, on every frame.
     pub fn new(id: u64, column: Column<P>, rect: Rect) -> Self {
-        Self { id, column, rect, native: None, edge: None }
+        Self { id, column, rect, native: None, native_revision: 0, edge: None }
+    }
+
+    /// The revision of native placement actions applied to this window. Direct edits to [`Self::native`] do not
+    /// advance it. It is transient and does not affect layout equality or serialization.
+    pub fn native_revision(&self) -> u64 {
+        self.native_revision
     }
 
     /// The window `id` with one group.
@@ -356,7 +364,10 @@ pub(super) mod floating_serde {
             }
             let native = native.and_then(|native| native.repaired());
             let mut id = id;
-            Ok(columns.into_iter().map(|(column, rect)| (id.take(), Floating { id: 0, column, rect, native: native.clone(), edge })).collect())
+            Ok(columns
+                .into_iter()
+                .map(|(column, rect)| (id.take(), Floating { id: 0, column, rect, native: native.clone(), native_revision: 0, edge }))
+                .collect())
         }
     }
 

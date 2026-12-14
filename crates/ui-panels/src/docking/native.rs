@@ -5,7 +5,7 @@
 //! group's Close action. What is left is policy, in these functions: whether a window of the dock model gets an
 //! OS window, what kind of window it is, where it opens on the connected monitors, and what the dock model records
 //! when the OS moves or resizes it. `DockArea` and `FloatingGroup` call them. A native window keeps the
-//! [`Placement`](craft_behavior::placement::Placement) app windows keep, and opens where [`place`] puts it.
+//! [`Placement`] app windows keep, and opens where [`place`] puts it.
 
 use super::{DockConfig, FloatingGroupOutput, PanelSpec, WindowColumn};
 use crate::runtime::frame::{PerViewport, Stored};
@@ -277,7 +277,7 @@ pub fn waited(ctx: &Context, opening: &Opening, output: &FloatingGroupOutput) {
 /// The action that records where the OS put the native window `window`, shown in `viewport`: its placement, as an
 /// app window's is recorded, with the rect `kept` gives for the rect the OS shows the window at (outer top-left corner
 /// and inner size, in desktop points), so a collapsed window keeps its expanded rect
-/// ([`WindowColumn::kept`](super::WindowColumn::kept)). `None` while the model already holds what the OS reports, so a
+/// ([`WindowColumn::kept`]). `None` while the model already holds what the OS reports, so a
 /// window at rest costs no action. A caller skips it while the window's move runs ([`FloatingGroupOutput::moving`]).
 #[doc(hidden)]
 pub fn reported<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, kept: impl FnOnce(Rect) -> Rect) -> Option<Action<P>> {
@@ -318,10 +318,13 @@ struct Drawn {
     frame: u64,
     /// The placement the dock model holds at the start of the pass.
     before: Option<Placement>,
+    /// Native action revision before the pass and after its report is applied.
+    revisions: (u64, u64),
+    /// The most recent runtime placement returned before the app's pending edit, used as its baseline.
+    read: Option<Placement>,
     /// The placement the dock model holds for the window once the pass's actions are applied.
     after: Option<Placement>,
-    /// Where the window was once its pass ran, as [`native_place`] reads it until the next pass: the placement an app
-    /// changes part of.
+    /// The runtime placement immediately after the pass, used as an edit baseline until the app reads its placement.
     seen: Option<Placement>,
 }
 
@@ -332,10 +335,12 @@ impl Drawn {
     }
 
     /// Whether the app changed the placement the dock model holds for `window`, read in root frame `frame`: the model
-    /// holds neither the placement the pass recorded nor, in the frame of the pass, the one it held before the pass (a
-    /// host that has not applied the pass's actions yet).
+    /// holds neither the placement and revision the pass recorded nor, in the frame of the pass, the ones it held
+    /// before the pass (a host that has not applied the report). Applied actions distinguish an undo from that host.
     fn edited<P>(&self, window: &Floating<P>, frame: u64) -> bool {
-        window.native.is_some() && window.native != self.after && (frame != self.frame || window.native != self.before)
+        window.native.is_some()
+            && (window.native != self.after || window.native_revision() != self.revisions.1)
+            && (frame != self.frame || window.native != self.before || window.native_revision() != self.revisions.0)
     }
 }
 
@@ -349,7 +354,8 @@ impl Stored for NativePlacement {}
 /// keeps its rect, with the window's `rect`, title row height and reading direction, as [`WindowColumn::kept`] takes
 /// them. `None` while the window's move runs (`moving`). An app that changed part of the window's placement in
 /// [`Floating::native`] since the dock last drew did so before the window's pass saw the latest move or resize of the
-/// OS: the window keeps what the app changed and takes the rest from where the OS put it, and is sent there.
+/// OS: the window keeps what the app changed and takes the rest from its latest known placement, updated by changed
+/// OS reports, and is sent there.
 #[doc(hidden)]
 pub fn recorded<P: Clone>(
     ctx: &Context,
@@ -361,32 +367,45 @@ pub fn recorded<P: Clone>(
 ) -> Option<Action<P>> {
     let last = PerViewport::<NativePlacement>::with(ctx, viewport, |kept| kept.0.take());
     let frame = WindowHost::of(ctx).root_frame();
-    let mut drawn = Drawn { column, rect, chrome, rtl, frame, before: window.native.clone(), after: window.native.clone(), seen: None };
+    let revision = window.native_revision();
+    let mut drawn = Drawn {
+        column,
+        rect,
+        chrome,
+        rtl,
+        frame,
+        before: window.native.clone(),
+        after: window.native.clone(),
+        seen: None,
+        revisions: (revision, revision),
+        read: None,
+    };
     let action = if moving {
         None
-    } else if let Some(base) = last.filter(|last| last.edited(window, frame)).and_then(|last| last.seen.or(last.after)) {
+    } else if let Some(base) = last.filter(|last| last.edited(window, frame)).and_then(|last| last.read.or(last.seen).or(last.after)) {
         merged(ctx, window, viewport, &drawn, &base)
     } else {
         reported(ctx, window, viewport, |shown| drawn.kept(shown))
     };
     if let Some(Action::SetNative { placement, .. }) = &action {
         drawn.after.clone_from(placement);
+        drawn.revisions.1 = revision.wrapping_add(1);
     }
     drawn.seen = WindowHost::of(ctx).placement(viewport, drawn.after.clone()).map(|seen| keeping(seen, |shown| drawn.kept(shown)));
     PerViewport::<NativePlacement>::with(ctx, viewport, |kept| kept.0 = Some(drawn));
     action
 }
 
-/// Records the geometry the app changed from `base`, with the remaining geometry and window state from the OS
-/// ([`reported`]). The window is sent to the merged position. When it shows at its rect, the window and the model
+/// Records the geometry the app changed from `base`, with the host's latest geometry on the other axes and window
+/// state from the OS ([`reported`]). The window is sent to the merged position. When it shows at its rect, the window and the model
 /// use the merged size within the window's size limits. The model records the merged expanded size for a
 /// content-sized window.
 fn merged<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, drawn: &Drawn, base: &Placement) -> Option<Action<P>> {
     let panel = window.panels().next()?;
     let app = window.native.as_ref()?;
     let host = WindowHost::of(ctx);
-    let mut next = keeping(host.placement(viewport, window.native.clone())?, |shown| drawn.kept(shown));
-    // A change of half a physical pixel or more, as the window host sends one.
+    let mut next = keeping(host.observed_placement(viewport, window.native.clone())?, |shown| drawn.kept(shown));
+    // A change of more than half a physical pixel, as the window host sends one.
     let scale = app.scale.max(1.0);
     let changed = |a: f32, b: f32| (a - b).abs() * scale > SETTLED;
     let mut at = next.position();
@@ -423,15 +442,24 @@ fn merged<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, d
 /// last saw itself or the dock last sent it, with the expanded size of a collapsed or minimized window. A report
 /// reaches [`Floating::native`] only through the actions of the pass that reads it, so an app that changes part of a
 /// native window's place (its width alone) takes the rest from here. The dock keeps the app's changes to position and
-/// size and takes the other geometry from the OS. The OS controls whether the window is maximized or full screen.
-/// Returns `None` before the dock shows the window in `viewport` and after the runtime drops the closed viewport.
+/// size and takes changed OS reports for the other geometry. The OS controls whether the window is maximized or full screen.
+/// Apply placement changes through [`Action::SetNative`] so a same-frame restore can be distinguished from an
+/// unapplied report. Returns `None` before the dock shows the window in `viewport` and after the runtime drops it.
 pub fn native_place<P>(ctx: &Context, window: &Floating<P>, viewport: ViewportId) -> Option<Placement> {
     let drawn = PerViewport::<NativePlacement>::with_existing(ctx, viewport, |kept| kept.0.clone()).flatten()?;
     if drawn.edited(window, WindowHost::of(ctx).root_frame()) {
         return window.native.clone();
     }
-    let Some(next) = WindowHost::of(ctx).placement(viewport, window.native.clone()) else { return window.native.clone() };
-    Some(keeping(next, |shown| drawn.kept(shown)))
+    let next = WindowHost::of(ctx)
+        .placement(viewport, window.native.clone())
+        .map(|next| keeping(next, |shown| drawn.kept(shown)))
+        .or_else(|| window.native.clone());
+    let _ = PerViewport::<NativePlacement>::with_existing(ctx, viewport, |kept| {
+        if let Some(drawn) = &mut kept.0 {
+            drawn.read.clone_from(&next);
+        }
+    });
+    next
 }
 
 /// The action that records the place a drop in the main window moves the native window `window` to: `rect`, the
