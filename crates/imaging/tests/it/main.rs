@@ -3,6 +3,7 @@
 pub(crate) mod adjust_editors;
 pub(crate) mod adjust_tone;
 pub(crate) mod adjustment_kinds;
+pub(crate) mod black_white_tint_hue_saturation;
 pub(crate) mod blur_pins;
 pub(crate) mod brightness_contrast_clip_sdr;
 pub(crate) mod brightness_contrast_limits;

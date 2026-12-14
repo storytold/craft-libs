@@ -333,8 +333,36 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
     /// One row: `field`'s slider showing `value`, its edit lifted onto the editor's value by `set` with
     /// the number rounded to the field's step.
     pub(super) fn slider_row(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, field: &AdjustField, value: f64, set: impl Fn(&V, f64) -> V) {
+        self.slider_row_for(ui, cx, field, value, None, set);
+    }
+
+    /// A row whose whole-value owner can change while its scalar remains equal. The existing slider/field actor
+    /// cancels the old press without losing focus; other rows retain their ordinary value-based ownership.
+    pub(super) fn slider_row_targeted(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut BodyCx<'_>,
+        field: &AdjustField,
+        value: f64,
+        target: u64,
+        set: impl Fn(&V, f64) -> V,
+    ) {
+        self.slider_row_for(ui, cx, field, value, Some(target), set);
+    }
+
+    fn slider_row_for(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, field: &AdjustField, value: f64, target: Option<u64>, set: impl Fn(&V, f64) -> V) {
         let context = self.context;
-        let mut edit = field.slider(ui, field.clamp(value), context).id_salt(field.key).show(ui).edit;
+        let row = field.slider(ui, field.clamp(value), context).id_salt(field.key);
+        let row = match target {
+            Some(target) => row.edit_target(target),
+            None => row,
+        };
+        let mut edit = row.show(ui).edit;
+        if target.is_some() && edit.events.iter().any(|event| matches!(event, EditEvent::Cancel { reason, .. } if reason.document_moved())) {
+            // The scalar actor deliberately supplied no restore value. Do not reattach the composite's stale
+            // Begin snapshot while lifting its cancellation onto the whole value.
+            self.began = None;
+        }
         // A drag proposes the slider's own stops and the slider compares what it is shown with what it proposed, so
         // the running gesture carries them as they are; the value that ends the edit is rounded to the field's places.
         edit.events = std::mem::take(&mut edit.events)
