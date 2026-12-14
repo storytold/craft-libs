@@ -739,7 +739,7 @@ impl<'a> TimelineView<'a> {
     fn zoom(&mut self, view: &mut TimeView, factor: f64, anchor: Tick, width: f32) {
         let x = ((anchor - view.start).seconds() * view.points_per_second) as f32;
         let x = if (0.0..=width).contains(&x) { x } else { width / 2.0 };
-        view.zoom_about(factor, anchor, width, self.end);
+        view.zoom_about_within(factor, anchor, width, self.end);
         self.anim.anchor = Some((anchor, x));
     }
 

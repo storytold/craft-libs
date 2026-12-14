@@ -15,7 +15,7 @@ use craft_ui::style::DataColor;
 use craft_ui::tile_grid::{BadgeLook, CaptionPlace, GridZoom, Tile, TileGrid, TilePartEvent};
 use egui::{Color32, Rect, Ui, Vec2};
 
-use super::list::{drop_items, inside_any, item_of, open_event, open_how_of, rename_event, reorder_event, sort_entries, stack_event};
+use super::list::{drop_items, inside_any, item_of, open_event, open_how_of, rename_event, reorder_event, sorted_entries, stack_event};
 use super::{BinEntry, BinEvent, BinModel, BinState, BinWords, FOLDER_ZOOM, ThumbPair, ViewIn, ViewOut};
 use craft_ui::runtime::env::Env;
 
@@ -120,7 +120,7 @@ where
     } else {
         model.children(state.shown.as_ref(), &mut found);
     }
-    (sort_entries(model, sort, collator, found), sort.is_none() && !searching)
+    (sorted_entries(model, sort, collator, found), sort.is_none() && !searching)
 }
 
 /// The tiles as a source.

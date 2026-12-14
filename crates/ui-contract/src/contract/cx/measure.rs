@@ -52,6 +52,12 @@ impl<C: Component> MeasureCx<'_, C> {
         self.env.measure()
     }
 
+    /// How far in this layer's points a shape's feathered edge spans when tessellated into [`Draw::kept_mesh`](crate::primitives::Draw::kept_mesh)
+    /// (`0.0` when feathering is off).
+    pub fn feather_reach(&self) -> f32 {
+        crate::runtime::egui::areas::feather_reach(self.ui.ctx(), self.ui.layer_id())
+    }
+
     /// The bound command as step 1 resolved it, with the scoped bindings of the scopes above the component.
     pub fn command(&self) -> Option<&ResolvedCommand> {
         self.resolved.command
@@ -197,6 +203,16 @@ impl<C: Component> MeasureCx<'_, C> {
         let mut under = self.under();
         under.inside = crate::contract::label::inside(self.env, side, under.enabled);
         crate::contract::measure_under(child, self.ui, Some(id), proposal, Some(&under))
+    }
+
+    /// The width the label `label` with `side` takes beside a child that `PaintUi::labelled_in_column` shows (`lead`
+    /// 0) or `PaintUi::labelled_in_column_after` shows with `lead` points kept free before it: the label column of the
+    /// group around the composite, which a measuring run reports the lead and the label to, or the lead and the
+    /// label's own width where no column is shared. The gap after it is the composite's to add.
+    pub fn label_column(&self, key: impl Hash + Debug, label: &Label, side: &crate::contract::SideLabel, lead: f32) -> f32 {
+        // The child is not known here: the column is capped as for a control of no least width.
+        let key = self.id.with(key).with("label");
+        crate::contract::label::caption_column(self.ui, self.scope, key, label, side, &self.under(), (lead, 0.0)).width
     }
 
     fn under(&self) -> crate::contract::cx::Under {

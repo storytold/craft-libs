@@ -100,8 +100,10 @@ fn large_import(compressed: bool) {
     let values = 150 * MIB / (sequences * VALUE.len()) + 1;
     let xml = project(sequences, values);
     assert!(xml.len() >= 150 * MIB);
-    let nodes = roxmltree::Document::parse(&xml).unwrap().descendants().len();
-    eprintln!("synthetic: expanded_bytes={}, nodes={nodes}, sequences={sequences}, gzip={compressed}", xml.len());
+    // the node count comes from the generator's shape (two nodes per value, see `VALUE`), not from
+    // parsing a second tree here, which would set the peak memory this receipt measures
+    let nodes = sequences * values * 2;
+    eprintln!("synthetic: expanded_bytes={}, nodes>={nodes}, sequences={sequences}, gzip={compressed}", xml.len());
     if compressed {
         let bytes = gzip(xml.as_bytes());
         drop(xml);

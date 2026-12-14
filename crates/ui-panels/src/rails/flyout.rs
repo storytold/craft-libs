@@ -39,6 +39,8 @@ pub enum FlyoutReleaseAway {
 
 /// The face over the whole button.
 const FACE: PartKey = PartKey::new("face");
+/// Tool slots reveal their flyout after 150 ms; other popup holds keep the shared default.
+const TOOL_HOLD: f64 = 0.15;
 /// The corner mark: a press on it opens the flyout at once, and releasing over a row picks it.
 const MARK: PartKey = PartKey::new("mark");
 /// The tear-off bar's one part, over the whole bar.
@@ -129,6 +131,8 @@ struct Laid {
     resolved: Vec<Option<Arc<ResolvedCommand>>>,
     /// The click command as resolved, when the button has one.
     click: Option<Arc<ResolvedCommand>>,
+    /// The host's title for the face, resolved, when it supplies a non-empty one.
+    title: Option<Arc<str>>,
     shown: usize,
 }
 
@@ -181,6 +185,11 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// its command tooltip to the tip the host shows the button with.
     #[prop]
     tips: Option<&'a dyn ToolTips<T>>,
+    /// The accessible name and tooltip title of the button, whichever tool it shows: the command still supplies its
+    /// shortcut and description. The title stays on the button when the user picks another tool, so the host keeps it
+    /// in step with the shown tool. A button showing its `idle_icon` ignores it and uses its own label.
+    #[prop(into)]
+    button_title: Option<Label>,
     /// A row above the tools in the flyout, named by the label and showing the idle icon (an ellipsis unless set):
     /// running it reports `lead_ran` and closes the flyout.
     #[prop(into)]
@@ -232,6 +241,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             shift_click: None,
             tear_off: false,
             tips: None,
+            button_title: None,
             lead_row: None,
             idle_icon: None,
             context_selects: false,
@@ -304,12 +314,23 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             Some(resolved) => resolved.to_vec(),
             None => self.tools.iter().map(|tool| cx.resolve_command(tool.command.clone())).collect(),
         };
-        Laid { resolved, click: self.click.clone().and_then(|command| cx.resolve_command(command)), shown: self.shown_at() }
+        let title = self.button_title.as_ref().map(|title| cx.env.resolve(title)).filter(|title| !title.as_str().is_empty());
+        Laid {
+            resolved,
+            click: self.click.clone().and_then(|command| cx.resolve_command(command)),
+            title: title.map(|title| Arc::from(title.as_str())),
+            shown: self.shown_at(),
+        }
     }
 
     /// The command the face stands for: the click command when there is one, else the shown tool's.
     fn lead<'l>(&self, laid: &'l Laid) -> Option<&'l ResolvedCommand> {
         if self.click.is_some() { laid.click.as_deref() } else { laid.resolved.get(laid.shown).and_then(Option::as_deref) }
+    }
+
+    /// The name of the face for a command: the host's title when it supplies one, else the command's label.
+    fn face_title(laid: &Laid, command: &ResolvedCommand) -> Arc<str> {
+        laid.title.clone().unwrap_or_else(|| command.label.clone())
     }
 }
 
@@ -358,9 +379,10 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                 face.tooltip(Label::from(own));
             }
         } else if let Some(resolved) = self.lead(&laid).filter(|_| !tipped) {
+            let title = Self::face_title(&laid, resolved);
             face.tooltip(match &resolved.chord_text {
-                Some(chord) => Label::from(format!("{} ({chord})", resolved.label)),
-                None => Label::Shared(resolved.label.clone()),
+                Some(chord) => Label::from(format!("{title} ({chord})")),
+                None => Label::Shared(title),
             });
         }
         if self.has_flyout() {
@@ -403,7 +425,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let mut open = false;
         if self.has_flyout() {
             let menu = cx.popup("menu");
-            menu.trigger(Trigger::Hold, cx);
+            menu.trigger_hold(TOOL_HOLD, cx);
             menu.trigger(Trigger::Context, cx);
             let away = match cx.press().phase {
                 PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => {
@@ -560,17 +582,19 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         {
             // The press that opened the flyout, released away from it and from the button, closes it and picks
             // nothing, as the reference application's flyouts do (photocraft#17831); `FlyoutReleaseAway::StaysOpen`
-            // keeps it open.
-            popup.close(cx);
+            // keeps it open. With the pointer away from the rail, nothing else runs its view again to show the
+            // flyout closed.
+            popup.close_and_refresh(cx);
         }
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let idle = self.idle(cx.resolved.selected == Some(true));
-        let resolved = self.laid.as_ref().and_then(|laid| self.lead(laid)).filter(|_| !idle);
+        let laid = self.laid.as_ref();
+        let resolved = laid.and_then(|laid| self.lead(laid)).filter(|_| !idle);
         // A command that does not resolve leaves the button's own label as its name.
         let own = (!cx.resolved.label.is_empty()).then(|| cx.resolved.label.to_owned());
-        let name = resolved.map(|resolved| resolved.label.as_ref().to_owned()).or(own);
+        let name = laid.zip(resolved).map(|(laid, resolved)| Self::face_title(laid, resolved).as_ref().to_owned()).or(own);
         if let Some(name) = &name {
             access.name(Name::Text(name.clone()));
         }

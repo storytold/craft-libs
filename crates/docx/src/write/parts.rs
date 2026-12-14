@@ -44,6 +44,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         anchor_z: 0,
         footnotes: Vec::new(),
         endnotes: Vec::new(),
+        numbered_notes: std::collections::HashSet::new(),
         hf: Vec::new(),
         linked_headers: Default::default(),
         wm_header: (0..=u32::MAX).rev().find(|id| !doc.parts.contains_key(id)).unwrap_or(u32::MAX),
@@ -66,6 +67,8 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
             .enumerate()
             .flat_map(|(n, c)| c.iter().enumerate().map(move |(seq, id)| (*id, (n as u32 + 1, seq as u32))))
             .collect(),
+        box_del: None,
+        group_del: None,
     };
     (wr.z, wr.zmap) = super::stacking(doc);
     wr.assign_media();
@@ -247,14 +250,9 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     if !doc.sources.is_empty() {
         let mut item_rels = PartRels::default();
         item_rels.add(rt::CUSTOM_XML_PROPS, "itemProps1.xml", false);
-        push_part(
-            &mut entries,
-            &mut overrides,
-            "customXml/item1.xml",
-            bibliography_xml(doc),
-            "application/vnd.openxmlformats-officedocument.customXml+xml",
-            item_rels,
-        );
+        // Word discovers the bibliography store when its data part uses the default XML type.
+        entries.push(("customXml/_rels/item1.xml.rels".into(), item_rels.xml()));
+        entries.push(("customXml/item1.xml".into(), bibliography_xml(doc)));
         push_part(
             &mut entries,
             &mut overrides,
@@ -304,7 +302,9 @@ fn write_settings(doc: &Document, wr: &Writer<'_>, options: WriteOptions) -> Res
     };
     let generated = settings_xml(doc, notes_part(doc, wr, true), notes_part(doc, wr, false), template_rel.as_deref(), mail_merge.as_deref());
     let settings = match doc.passthrough.get(crate::package::SETTINGS_ORIG) {
-        Some(orig) => settings_merge::merge(orig, &generated).unwrap_or(generated),
+        // The merge keeps the file's own markup byte for byte. Where that isn't XML (the reader
+        // reads past some damage), the part is the model's alone.
+        Some(orig) => settings_merge::merge(orig, &generated).filter(|merged| crate::xml::well_formed(merged)).unwrap_or(generated),
         None => generated,
     };
     if mail_merge.is_some() {
@@ -466,8 +466,17 @@ fn write_comments(
             ],
         );
         // Assigned in BTreeMap comment-ID order above, including gaps for missing parts.
-        let pid_of =
-            |cid: u32| comment_paras.binary_search_by_key(&cid, |(c, _)| *c).ok().and_then(|i| comment_paras.get(i)).map(|(_, p)| p.as_str());
+        let pid_of = |cid: u32| {
+            comment_paras
+                .binary_search_by_key(&cid, |(c, _)| {
+                    #[cfg(test)]
+                    super::save_cost::step(&super::save_cost::PARA_ID_STEPS);
+                    *c
+                })
+                .ok()
+                .and_then(|i| comment_paras.get(i))
+                .map(|(_, p)| p.as_str())
+        };
         for (cid, c) in &doc.comments {
             let Some(pid) = pid_of(*cid) else { continue };
             let done = if c.resolved { "1" } else { "0" };

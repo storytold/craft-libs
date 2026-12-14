@@ -16,6 +16,10 @@ use std::sync::OnceLock;
 /// HDR reference white in cd/m² (ITU-R BT.2408).
 pub const REFERENCE_WHITE_NITS: f64 = 203.0;
 
+/// PQ's peak in cd/m²: SMPTE ST 2084 codes absolute luminance up to 10 000 cd/m², which
+/// [`pq_eotf`] gives as 1.0. No PQ signal is brighter, so it also bounds HDR light levels.
+pub const PQ_PEAK_NITS: f64 = 10_000.0;
+
 /// YUV ↔ RGB matrix coefficients.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Matrix {
@@ -177,7 +181,7 @@ impl HdrMetadata {
             (Some(c), _) => c,
             (None, m) => m?,
         };
-        Some(p.clamp(REFERENCE_WHITE_NITS as f32, 10_000.0))
+        Some(p.clamp(REFERENCE_WHITE_NITS as f32, PQ_PEAK_NITS as f32))
     }
 }
 
@@ -411,7 +415,7 @@ pub fn from_linear(v: f32, t: Transfer) -> f32 {
     }
 }
 
-/// SMPTE ST 2084 EOTF, output normalised to 10 000 nits = 1.0.
+/// SMPTE ST 2084 EOTF, output normalised to [`PQ_PEAK_NITS`] = 1.0.
 pub fn pq_eotf(e: f32) -> f32 {
     let (m1, m2) = (0.159_301_76_f32, 78.84375_f32);
     let (c1, c2, c3) = (0.835_937_5_f32, 18.851_563_f32, 18.6875_f32);
@@ -425,6 +429,18 @@ pub fn pq_inverse_eotf(y: f32) -> f32 {
     let (c1, c2, c3) = (0.835_937_5_f32, 18.851_563_f32, 18.6875_f32);
     let p = y.max(0.0).powf(m1);
     ((c1 + c2 * p) / (1.0 + c3 * p)).powf(m2)
+}
+
+/// SMPTE ST 2084 (PQ) signal for HDR light relative to [`REFERENCE_WHITE_NITS`], clamped to the
+/// coded range: non-finite or negative light encodes as black, and light at or above
+/// [`PQ_PEAK_NITS`] as the peak signal. [`pq_inverse_eotf`] takes light normalised to
+/// [`PQ_PEAK_NITS`] as given and keeps rising past 1.0, so a coder that must write a signal in
+/// 0..=1 brings the light into the curve's domain first; this is that clamped encode.
+pub fn linear_to_pq(linear: f32) -> f32 {
+    // Light is brought to cd/m² before the clamp, so light whose conversion overflows f32 to
+    // +∞ is still far past the peak and reads as the peak, not as NaN.
+    let nits = if linear.is_finite() { linear.max(0.0) * (REFERENCE_WHITE_NITS as f32) } else { 0.0 };
+    pq_inverse_eotf((nits / (PQ_PEAK_NITS as f32)).clamp(0.0, 1.0))
 }
 
 /// ARIB STD-B67 HLG OETF.
@@ -641,6 +657,20 @@ mod tests {
         }
         assert!((pq_inverse_eotf(1.0) - 1.0).abs() < 1e-6);
         assert!((pq_eotf(1.0) - 1.0).abs() < 1e-6);
+    }
+
+    /// The clamped encode: light past the peak encodes as the curve at the top of its domain,
+    /// and negative or non-finite light as black — including light whose conversion to cd/m²
+    /// overflows f32 to +∞, which must still reach the peak and not NaN.
+    #[test]
+    fn clamped_linear_to_pq_saturates_at_the_peak_and_reads_unusable_light_as_black() {
+        let past_peak = 2.0 * (PQ_PEAK_NITS as f32 / REFERENCE_WHITE_NITS as f32);
+        for bright in [past_peak, past_peak * 10.0, 1.0e30, (f32::MAX / (REFERENCE_WHITE_NITS as f32)) * 2.0, f32::MAX] {
+            assert_eq!(linear_to_pq(bright), pq_inverse_eotf(1.0), "{bright}");
+        }
+        for unusable in [-f32::EPSILON, -1.0, f32::MIN, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(linear_to_pq(unusable), pq_inverse_eotf(0.0), "{unusable}");
+        }
     }
 
     /// Report ITU-R BT.2408-7 Table 1: display luminance in cd/m², then the nominal signal level in

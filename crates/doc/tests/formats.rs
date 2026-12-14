@@ -4,7 +4,7 @@
 use super::common;
 
 use common::*;
-use craft_doc::{Error, Limits, RenditionKind, info, outline, rendition, renditions};
+use craft_doc::{Error, Kind, Limits, RenditionKind, info, outline, rendition, renditions};
 
 fn limits() -> Limits {
     Limits::default()
@@ -207,4 +207,117 @@ fn pcraft_refuses_invalid_or_missing_full_size_composites() {
     let selected = renditions(&pc, &limits()).unwrap().pop().unwrap();
     assert_eq!(selected.bytes, preview);
     assert!(!selected.is_full_composite);
+}
+
+/// A file saved by a newer writer still gives its preview and PDF, though its document is not
+/// read.
+#[test]
+fn vectorcraft_renditions_of_a_newer_version() {
+    let newer = Kind::VectorCraft.supported_version() + 1;
+    let preview = png(3, 3, 1);
+    let file = |version: u32| {
+        let mut file = format!(
+            r#"{{"format":"vectorcraft","version":{version},"generator":"VectorCraft 99.0.0","preview":{},"pdf":{},"document":{{"shapes":[{{"star":{{}}}}]}}}}"#,
+            inline("image/png", &preview),
+            blob("application/pdf", 0, PDF.len())
+        )
+        .into_bytes();
+        file.extend(BLOB_MAGIC);
+        file.extend(PDF);
+        file
+    };
+    for bytes in [file(newer), gzip(&file(newer))] {
+        let r = renditions(&bytes, &limits()).unwrap();
+        assert_eq!(
+            r.iter().map(|r| (r.kind, r.bytes.as_slice())).collect::<Vec<_>>(),
+            [(RenditionKind::Thumbnail, preview.as_slice()), (RenditionKind::Pdf, PDF)]
+        );
+        assert_eq!(rendition(&bytes, RenditionKind::Pdf, &limits()).unwrap().unwrap().bytes, PDF);
+        assert!(!info(&bytes, &limits()).unwrap().supported);
+        assert!(matches!(outline(&bytes, &limits()), Err(Error::TooNew { kind: Kind::VectorCraft, version, .. }) if version == newer));
+    }
+}
+
+/// A newer file whose top-level members do not read is too new rather than damaged.
+#[test]
+fn vectorcraft_renditions_of_a_newer_unreadable_envelope() {
+    for (version, too_new) in [(Kind::VectorCraft.supported_version() + 1, true), (Kind::VectorCraft.supported_version(), false)] {
+        let bytes = format!(r#"{{"format":"vectorcraft","version":{version},"pdf":{}}}"#, inline("application/pdf", PDF)).into_bytes();
+        for result in [renditions(&bytes, &limits()).map(|_| ()), rendition(&bytes, RenditionKind::Pdf, &limits()).map(|_| ())] {
+            if too_new {
+                assert!(matches!(result, Err(Error::TooNew { kind: Kind::VectorCraft, .. })), "{result:?}");
+            } else {
+                assert!(matches!(result, Err(Error::Malformed(_))), "{result:?}");
+            }
+        }
+        // A PDF member of a shape this crate does not read is too new in a newer file, and absent
+        // in a supported one; a `null` one is absent in both, and an unrequested preview of the
+        // wrong shape is not read.
+        let file = |pdf: &str| {
+            format!(r#"{{"format":"vectorcraft","version":{version},"preview":{{"kind":"png"}},"pdf":{pdf},"document":{{}}}}"#).into_bytes()
+        };
+        let reshaped = file(r#"{"type":"pdf","bytes":"JVBERg=="}"#);
+        let pdf = rendition(&reshaped, RenditionKind::Pdf, &limits());
+        if too_new {
+            assert!(matches!(pdf, Err(Error::TooNew { kind: Kind::VectorCraft, .. })), "{pdf:?}");
+        } else {
+            assert_eq!(pdf, Ok(None));
+        }
+        // A PDF whose payload is in a member this crate does not know.
+        let moved = rendition(&file(r#"{"mime":"application/pdf","bytes":"JVBERg=="}"#), RenditionKind::Pdf, &limits());
+        if too_new {
+            assert!(matches!(moved, Err(Error::TooNew { kind: Kind::VectorCraft, .. })), "{moved:?}");
+        } else {
+            assert_eq!(moved.unwrap().unwrap().bytes, b"");
+        }
+        assert_eq!(rendition(&file("null"), RenditionKind::Pdf, &limits()), Ok(None));
+        let readable = rendition(&file(&inline("application/pdf", PDF)), RenditionKind::Pdf, &limits());
+        assert_eq!(readable.unwrap().unwrap().bytes, PDF);
+
+        let preview = png(3, 3, 1);
+        let bytes = format!(
+            r#"{{"format":"vectorcraft","version":{version},"preview":{},"pdf":{{"type":"pdf","bytes":"JVBERg=="}},"document":{{}}}}"#,
+            inline("image/png", &preview)
+        )
+        .into_bytes();
+        let all = renditions(&bytes, &limits());
+        if too_new {
+            assert!(matches!(all, Err(Error::TooNew { kind: Kind::VectorCraft, .. })), "{all:?}");
+        } else {
+            let all = all.unwrap();
+            assert_eq!(all.iter().map(|r| (r.kind, r.bytes.as_slice())).collect::<Vec<_>>(), [(RenditionKind::Thumbnail, preview.as_slice())]);
+        }
+        assert_eq!(rendition(&bytes, RenditionKind::Thumbnail, &limits()).unwrap().unwrap().bytes, preview);
+    }
+}
+
+/// A newer `.pcraft` bundle still gives its previews when its envelope reads, and is too new when
+/// the envelope names entries this crate does not know.
+#[test]
+fn pcraft_renditions_of_a_newer_version() {
+    let newer = Kind::PhotoCraft.supported_version() + 1;
+    let thumb = png(4, 3, 20);
+    let bundle = |version: u32, previews: &str| {
+        let manifest = format!(r#"{{"format_version":{version},"generator":"photocraft-format 99.0.0","document":{{"pages":[]}}{previews}}}"#);
+        zip(&[store("thumb.png", &thumb), store("manifest.json", manifest.as_bytes())])
+    };
+    let pc = bundle(newer, r#","thumbnail":"thumb.png""#);
+    let r = renditions(&pc, &limits()).unwrap();
+    assert_eq!(r.iter().map(|r| (r.kind, r.bytes.as_slice())).collect::<Vec<_>>(), [(RenditionKind::Thumbnail, thumb.as_slice())]);
+    assert_eq!(rendition(&pc, RenditionKind::Thumbnail, &limits()).unwrap().unwrap().bytes, thumb);
+    assert!(matches!(outline(&pc, &limits()), Err(Error::TooNew { kind: Kind::PhotoCraft, version, .. }) if version == newer));
+    let renamed = r#","thumbnail":"previews/thumb.png""#;
+    assert!(matches!(renditions(&bundle(newer, renamed), &limits()), Err(Error::TooNew { kind: Kind::PhotoCraft, .. })));
+    assert!(matches!(renditions(&bundle(newer - 1, renamed), &limits()), Err(Error::Malformed(_))));
+    assert!(matches!(renditions(&bundle(newer, r#","thumbnail":7"#), &limits()), Err(Error::TooNew { kind: Kind::PhotoCraft, .. })));
+}
+
+/// A newer `.ecproj` project gives no renditions, as an older one does, and its outline is too new.
+#[test]
+fn ecproj_renditions_of_a_newer_schema() {
+    let newer = Kind::EffectCraft.supported_version() + 1;
+    let project = ecproj(newer);
+    assert_eq!(renditions(project.as_bytes(), &limits()).unwrap(), []);
+    assert!(rendition(project.as_bytes(), RenditionKind::Pdf, &limits()).unwrap().is_none());
+    assert!(matches!(outline(project.as_bytes(), &limits()), Err(Error::TooNew { kind: Kind::EffectCraft, .. })));
 }

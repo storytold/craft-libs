@@ -3,6 +3,7 @@
 
 pub(crate) mod drawer;
 pub(crate) mod extras;
+pub(crate) mod flyout_hold_threshold;
 pub(crate) mod locate;
 pub(crate) mod work;
 
@@ -25,7 +26,7 @@ use std::rc::Rc;
 const UNDO: u8 = 1;
 const REDO: u8 = 2;
 const CUT: u8 = 3;
-/// More than the 0.5 s a press must be held to open the flyout.
+/// More than the 0.15 s a press must be held to open the flyout.
 const HELD: f64 = 0.7;
 
 fn tools(ids: &[u8]) -> Vec<RailTool<u8>> {
@@ -80,6 +81,30 @@ fn fired(rig: &Rig) -> usize {
 
 fn button(rig: &Rig) -> craft_ui::testing::Target {
     rig.fixture.by_role(Role::BUTTON).into_iter().next().expect("the flyout button shows")
+}
+
+#[trial]
+fn a_host_title_names_only_the_button_and_keeps_its_command_shortcut() {
+    let mut fixture = Fixture::new(|ui| {
+        let all = tools(&[UNDO]);
+        FlyoutButton::new(&all, &UNDO).button_title(craft_ui::runtime::env::Label::from("Reverse the last edit")).show(ui);
+    });
+    fixture.settle();
+    let button = fixture.by_label("Reverse the last edit").expect("the face uses the supplied name");
+    let command = craft_ui::runtime::commands::resolve(fixture.ctx(), EditCommands::Undo);
+    assert_eq!(command.label.as_ref(), "Undo", "the command keeps its own title");
+    let chord = command.chord_text.as_deref().expect("Undo has a shortcut");
+    let tip = format!("Reverse the last edit ({chord})");
+    fixture.frame(vec![moved(button.center())]);
+    fixture.advance(craft_ui::contract::tooltip::DELAY);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == tip), "the button shows the new title and its command's shortcut");
+
+    fixture.click(&button);
+    fixture.idle(2);
+    let fired = take_output(fixture.ctx()).fired;
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].command, EditCommands::Undo.into(), "the same command still fires");
 }
 
 #[trial]

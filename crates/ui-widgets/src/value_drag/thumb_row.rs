@@ -12,7 +12,7 @@ use super::track::{self, Pick, Press, Scale, SliderScale, ThumbRing, TrackFace, 
 use super::words::ValueDragWords;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, Outcome, PaintUi, PartsCx,
-    Pointer as _, Remember as _, Role, Styled as _, WordSetCx as _,
+    Pointer as _, Props, Remember as _, Role, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{DataWidth, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::access::Name;
@@ -976,9 +976,7 @@ pub struct ThumbRow<'a, const N: usize> {
     /// Each thumb's value in the caller's words beside its tip, and as its AccessKit value text.
     #[prop]
     value_texts: Option<[Label; N]>,
-    /// Paints a groove above the thumbs with `face`, a component shown as the look of the track (a colour gradient);
-    /// the thumbs point up at it.
-    #[prop]
+    /// The groove above the thumbs ([`ThumbRow::track_face`]).
     track_face: Option<TrackFace<'a>>,
     /// The press, key or value step behind this pass's edit: the thumbs `thumb_events` names.
     pressed: Option<Press>,
@@ -1023,6 +1021,16 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
             track_face: None,
             pressed: None,
         }
+    }
+
+    /// Paints a groove above the thumbs with `face`, a component shown as the look of the track (a colour gradient);
+    /// the thumbs point up at it. A face paints left to right in either direction, so the row keeps its axis's
+    /// left-to-right order under a right-to-left interface ([`Props::ltr_axis`]) and each thumb stays under the colour
+    /// of its value.
+    #[must_use]
+    pub fn track_face(mut self, face: TrackFace<'a>) -> Self {
+        self.track_face = Some(face);
+        self.ltr_axis()
     }
 
     /// What the values of this row may be.
@@ -1268,9 +1276,19 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 pressed = Some(Press::Grab(thumb));
             }
         }
-        if let Some(wheel) = cx.take_wheel().filter(|_| !running) {
-            // A falling thumb moves the way the wheel points, so its value goes the other way.
-            let wheel = if falling { Wheel::new(-wheel.scroll, wheel.mods, wheel.unit, wheel.phase) } else { wheel };
+        let wheel = if running {
+            let _ = cx.take_wheel();
+            None
+        } else {
+            cx.take_value_wheel()
+        };
+        // A share without scroll (part of a notch, or a gesture's end) leaves the row, a mixed thumb included.
+        if let Some(mut wheel) = wheel.filter(|wheel| wheel.scroll.x != 0.0 || wheel.scroll.y != 0.0) {
+            // A falling thumb moves the way the wheel points, so its value goes the other way; the share keeps its
+            // notches.
+            if falling {
+                wheel.scroll = -wheel.scroll;
+            }
             cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Wheel(wheel, rtl)), &current(&*cx)));
             pressed = Some(Press::Grab(thumb));
         }
