@@ -126,7 +126,8 @@ impl Writer<'_> {
                 }
                 w.open("w:tc", &[]);
                 let cell_changes = self.table_changes(c.props.ins, c.props.del, c.props.fmt_change.as_ref().map(|ch| ch.rev), None);
-                tcpr(w, &c.props, &cell_changes);
+                let merge = c.props.merge_change.map(|m| self.change_attrs(m.rev));
+                tcpr(w, &c.props, &cell_changes, merge.as_ref());
                 self.blocks(w, &c.blocks, rels, false, depth + 1);
                 w.close("w:tc");
                 let n = c.controls.close.min(open_cells);
