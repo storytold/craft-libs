@@ -581,14 +581,54 @@ fn lit_corners(corners: Option<MenuRowCorners>) -> egui::CornerRadius {
     lit
 }
 
-/// Menu rows are square unless the app asks at its root for rounded ones, which then read as inset in the rounded popup
-/// card as a popup list's options do.
+/// The corners of the highlight a menu bar paints on the title under the pointer, with `corners` set at the root or the
+/// default.
+fn lit_title_corners(corners: Option<MenuRowCorners>) -> egui::CornerRadius {
+    use craft_ui::menu::bar::{MenuBar, MenuTitle};
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                if let Some(corners) = corners {
+                    overrides.values.set(corners);
+                }
+            },
+            |ui| {
+                let titles = vec![MenuTitle::new("Layer", |ui| {
+                    MenuItem::new("New").show(ui);
+                })];
+                MenuBar::new("Main menu", titles).show(ui);
+            },
+        );
+    });
+    fixture.settle();
+    let title = fixture.by_label("Layer").expect("the Layer title").rect;
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(title.center())]);
+    let lit: Vec<_> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect)
+                if rect.fill.a() > 0 && title.expand(0.5).contains_rect(rect.rect) && rect.rect.height() > title.height() / 2.0 =>
+            {
+                Some(rect.corner_radius)
+            }
+            _ => None,
+        })
+        .collect();
+    let [lit] = lit[..] else { panic!("the title under the pointer paints one highlight: {lit:?}") };
+    lit
+}
+
+/// Menu rows and the menu bar's titles are square unless the app asks at its root for rounded ones, which then read as
+/// inset in the rounded popup card as a popup list's options do.
 #[trial]
 fn a_root_menu_row_corners_rounds_the_active_rows_highlight() {
     let square = egui::CornerRadius::ZERO;
     assert_eq!(lit_corners(None), square, "rows are square by default");
     assert_eq!(lit_corners(Some(MenuRowCorners::Square)), square, "square is the default");
     assert_ne!(lit_corners(Some(MenuRowCorners::Rounded)), square, "a rounded app rounds the highlight");
+    assert_eq!(lit_title_corners(None), square, "bar titles are square by default");
+    assert_ne!(lit_title_corners(Some(MenuRowCorners::Rounded)), square, "a rounded app rounds a bar title's highlight");
 }
 
 /// An open value menu of "Fit" and the current "100%" under the value mark `mark`: the fixture, and each row's rect.

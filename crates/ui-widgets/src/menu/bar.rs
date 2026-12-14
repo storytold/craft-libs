@@ -138,6 +138,11 @@ impl Component for TitleFace {
             (MenuTitleLook::Row, MenuTitlePad::Regular) => (surface, tokens.space.pad.regular, control.height),
             (MenuTitleLook::Row, MenuTitlePad::Control) => (surface, tokens.space.pad.control, control.height),
         };
+        // A row title rounds as the menu rows do when the app asks for rounded rows (`MenuRowCorners`).
+        let surface = match (cx.env::<MenuTitleLook>(), cx.env::<super::MenuRowCorners>()) {
+            (MenuTitleLook::Row, super::MenuRowCorners::Rounded) => surface.radius(UiTokens::corner(tokens.shape.radius.control)),
+            _ => surface,
+        };
         TitleFaceStyle {
             surface,
             metrics: Metrics::new().padding(craft_behavior::Insets::horizontal(pad)).min_size(Vec2::new(0.0, height)).gap(control.gap),

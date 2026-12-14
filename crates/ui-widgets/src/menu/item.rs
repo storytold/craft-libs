@@ -287,13 +287,14 @@ impl crate::runtime::env::EnvValue for MenuIcons {
     }
 }
 
-/// The corners of a menu row's fill: the active row's highlight, the row whose submenu is open, a label colour. An app
-/// sets it once at its root (`RootEnv::values`); it holds for every menu and its submenus. The default is square.
+/// The corners of a menu row's fill (the active row's highlight, the row whose submenu is open, a label colour) and of a
+/// menu bar title's highlight in the row look (`MenuTitleLook::Row`). An app sets it once at its root
+/// (`RootEnv::values`); it holds for every menu and its submenus. The default is square.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]
 pub enum MenuRowCorners {
-    /// Square corners, as the menu bar's row titles keep.
+    /// Square corners.
     #[default]
     Square,
     /// Rounded at `radius.control`, as a popup list's options are: the fill reads as inset in the rounded popup card.
