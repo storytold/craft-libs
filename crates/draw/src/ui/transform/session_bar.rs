@@ -195,14 +195,14 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         // Reset Warp and the mode switch stay in view with Cancel and Commit while the fields scroll.
         let trailing = |ui: &mut Ui, _: &mut BodyCx<'_>| {
             if warping {
-                let reset = IconButton::new(IconId::new("undo")).label(words.reset_warp.clone()).show(ui);
+                let reset = IconButton::new(IconId::new("undo")).id_salt("reset-warp").label(words.reset_warp.clone()).show(ui);
                 reset_warp = clicked(&reset);
             }
             if warp_allowed {
                 if !actions_after_fields {
                     Divider::vertical().show(ui);
                 }
-                let switch = IconButton::new(IconId::new("grid")).label(words.switch_warp.clone()).selected(warping).show(ui);
+                let switch = IconButton::new(IconId::new("grid")).id_salt("switch-warp").label(words.switch_warp.clone()).selected(warping).show(ui);
                 switched = clicked(&switch);
             }
             if actions_after_fields && (warping || warp_allowed) {

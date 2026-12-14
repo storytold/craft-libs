@@ -76,7 +76,30 @@ fn transform_bar_without_a_host_slot_keeps_the_default_strip_and_existing_extra(
 
 const WARP_SWITCH: &str = "Switch between free transform and warp modes";
 
+#[trial]
+fn transform_bar_actions_keep_their_identity_when_warp_ends() {
+    let warping = std::rc::Rc::new(std::cell::Cell::new(true));
+    let phase = warping.clone();
+    let mut bar = action_bar_phase(true, move || phase.get(), 2200.0);
+    let actions = |bar: &Fixture, cancel, commit| [WARP_SWITCH, cancel, commit].map(|label| bar.by_label(label).unwrap().node);
+    let warp = actions(&bar, "Cancel warp", "Commit warp");
+    let reset = bar.by_label("Reset warp").unwrap().node;
+
+    warping.set(false);
+    bar.settle();
+    assert_eq!(actions(&bar, "Cancel transform", "Commit transform"), warp);
+    assert!(bar.target(reset).is_none());
+
+    warping.set(true);
+    bar.settle();
+    assert_eq!(bar.by_label("Reset warp").unwrap().node, reset);
+}
+
 fn action_bar(adjacent: bool, warping: bool, width: f32) -> Fixture {
+    action_bar_phase(adjacent, move || warping, width)
+}
+
+fn action_bar_phase(adjacent: bool, warping: impl Fn() -> bool + 'static, width: f32) -> Fixture {
     let mut fixture = Fixture::new(move |ui| {
         Bar::new("Options", BarKind::Options)
             .trailing(|ui, _| {
@@ -85,7 +108,7 @@ fn action_bar(adjacent: bool, warping: bool, width: f32) -> Fixture {
             .show(ui, |ui, _| {
                 Text::new("Current tool").show(ui);
                 let mut session = TransformSession::<()>::new(Rect::new(0.0, 0.0, 200.0, 100.0));
-                if warping {
+                if warping() {
                     let _ = session.apply(TransformEdit::Warp(()), 0.0);
                 }
                 let bar = TransformBar::new("Transform", &session, Bind::given(TransformSettings::default()))

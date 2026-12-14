@@ -425,8 +425,8 @@ impl Container for Bar<'_> {
                 show_trailing(ui);
             }
             if let Some((commit, cancel)) = commit_cancel {
-                IconButton::command(IconId::new("ban"), BarCommands::Cancel).label(cancel.clone()).show(ui);
-                IconButton::command(IconId::new("check"), BarCommands::Commit).label(commit.clone()).show(ui);
+                IconButton::command(IconId::new("ban"), BarCommands::Cancel).id_salt("bar-cancel").label(cancel.clone()).show(ui);
+                IconButton::command(IconId::new("check"), BarCommands::Commit).id_salt("bar-commit").label(commit.clone()).show(ui);
             }
             if !trailing_before_actions {
                 show_trailing(ui);
