@@ -1402,8 +1402,11 @@ fn unhide_stage(stage: &File, path: &Path, replaced: Option<&std::fs::Metadata>)
         return;
     }
     // `chflags` works by path (nix has no `fchflags`): it runs only while the name is still the
-    // open stage, not a link swapped in. A swap between that check and the call is the race left,
-    // accepted because it can only clear a hidden flag.
+    // open stage, not a link swapped in. A swap between that check and the call is the race left.
+    // `chflags` sets every flag, not just the hidden bit, and follows links, so a file swapped in
+    // there (one the saver owns) would get the stage's flags minus `UF_HIDDEN`, which can clear
+    // flags such as `UF_IMMUTABLE`. It is accepted because it needs write access to the folder and
+    // a win over a random stage name in a narrow window.
     let same = std::fs::symlink_metadata(path).is_ok_and(|p| p.st_dev() == meta.st_dev() && p.st_ino() == meta.st_ino());
     if same {
         let _ = nix::unistd::chflags(path, FileFlag::from_bits_retain(meta.st_flags()).difference(FileFlag::UF_HIDDEN));
