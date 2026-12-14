@@ -1671,3 +1671,21 @@ fn table_sizes_take_lengths_only_and_points_before_percentages() {
     let grid: Vec<f32> = c.grid.iter().map(|w| w.round()).collect();
     assert_eq!(grid, [120.0, 280.0], "30 % and 70 % of 400 pt");
 }
+
+/// storytold/craft-libs#2038 review: `width="1%"` keeps a column narrow, not the table; a stated
+/// table width with no cell widths fills the grid; an empty row's height isn't a later row's.
+#[test]
+fn table_widths_from_small_shares_even_splits_and_empty_rows() {
+    let text = craft_flow::to_doc(&parse("<p>x</p>")).last_section.text_width();
+    let [a] = &doc_tables("<table><tr><td width='1%'>Name</td><td width='1%'>Value</td></tr></table>")[..] else { panic!() };
+    assert_eq!(a.props.width_pct, None, "no 2 % table");
+    assert!(a.grid.iter().all(|w| *w > 100.0), "readable columns: {:?}", a.grid);
+    let [b] = &doc_tables("<table width='50%'><tr><td>a<td>b</table>")[..] else { panic!() };
+    assert_eq!(b.props.width_pct, Some(50.0));
+    assert!((b.grid.iter().sum::<f32>() - text / 2.0).abs() < 0.5, "half the text width: {:?}", b.grid);
+    assert!(b.rows[0].cells.iter().all(|c| c.props.width.is_some_and(|w| (w - text / 4.0).abs() < 0.5)));
+    let [c] = &doc_tables("<table style='width:200pt'><tr><td>a<td>b</table>")[..] else { panic!() };
+    assert_eq!(c.grid, [100.0, 100.0]);
+    let [d] = &doc_tables("<table><tr style='height:90pt'></tr><td>x</td></table>")[..] else { panic!() };
+    assert_eq!(d.rows.last().and_then(|r| r.props.height), None, "an empty row's height is its own");
+}

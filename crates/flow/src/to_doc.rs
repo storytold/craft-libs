@@ -841,22 +841,36 @@ impl<'a> Builder<'a> {
             tb.props.style = None;
         }
         let relative = t.extra.as_ref().is_some_and(|x| x.relative_widths);
+        // The width a table of proportions or of an even split takes: its own, its share of the
+        // text width, else (`or_text`) the text width.
+        let target = |x: &crate::types::TableExtra, or_text: bool| -> Option<f32> {
+            x.width
+                .filter(|w| w.is_finite() && *w > 0.0)
+                .or_else(|| x.width_pct.filter(|p| p.is_finite() && *p > 0.0).map(|p| width * p.min(100.0) / 100.0))
+                .or(or_text.then_some(width))
+                .map(|w| w.min(1584.0))
+        };
         if t.widths.len() == cols && t.widths.iter().all(|w| w.is_finite() && (*w > 1.0 || relative && *w > 0.0)) {
             // Narrow columns stay as they are: raising them would widen the table past its source.
             tb.grid = t.widths.iter().map(|w| w.min(1584.0)).collect();
             // Proportions (HTML's percentages) take the table's own width, its share of the text
             // width, or the text width.
-            if let Some(x) = t.extra.as_ref().filter(|x| x.relative_widths) {
-                let target = x
-                    .width
-                    .filter(|w| w.is_finite() && *w > 0.0)
-                    .or_else(|| x.width_pct.filter(|p| p.is_finite() && *p > 0.0).map(|p| width * p.min(100.0) / 100.0))
-                    .unwrap_or(width)
-                    .min(1584.0);
+            if let Some(x) = t.extra.as_ref().filter(|x| x.relative_widths)
+                && let Some(target) = target(x, true)
+            {
                 let sum: f32 = tb.grid.iter().sum();
                 if sum > 0.0 && sum.is_finite() {
                     tb.grid.iter_mut().for_each(|w| *w = *w * target / sum);
                 }
+            }
+        } else if let Some(x) = t.extra.as_ref().filter(|x| x.grid_style)
+            && let Some(target) = target(x, false)
+        {
+            // An even split of a table that states its width (HTML's) fills that width, so the
+            // grid and the cells agree with it.
+            let sum: f32 = tb.grid.iter().sum();
+            if sum > 0.0 && sum.is_finite() {
+                tb.grid.iter_mut().for_each(|w| *w = *w * target / sum);
             }
         }
         tb.rows.clear();

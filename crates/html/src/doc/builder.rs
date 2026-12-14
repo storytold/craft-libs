@@ -71,10 +71,11 @@ struct TableB {
 impl TableB {
     /// The row being read is complete: it goes into `rows`, with its height and percentages.
     fn end_row(&mut self) {
+        let (height, pcts) = (self.height.take(), std::mem::take(&mut self.pct_row));
         if let Some(r) = self.row.take() {
             self.rows.push(r);
-            self.heights.push(self.height.take());
-            self.pcts.push(std::mem::take(&mut self.pct_row));
+            self.heights.push(height);
+            self.pcts.push(pcts);
         }
     }
 
@@ -573,6 +574,8 @@ fn cell_borders(css: &str) -> Option<craft_wordmodel::props::Borders> {
 
 /// Most columns given widths in one table.
 const MAX_TABLE_COLS: usize = 63;
+/// Cell percentages adding up to less than this don't make a table that wide.
+const MIN_SHARES_PCT: f32 = 25.0;
 
 /// The sizes an HTML table states (storytold/wordcraft#6925), as `ft`'s [`model::TableExtra`]:
 /// its width (points, or its percentage of the text width), each row's height (at least: a CSS
@@ -598,9 +601,14 @@ fn table_sizes(ft: &mut FTable, width: Option<Size>, heights: Vec<Option<f32>>, 
         Some(Size::Pct(p)) => (None, Some(p)),
         None => (None, None),
     };
-    // Cells sharing out a table of no stated width: it is as wide as their shares add up to.
+    // Cells sharing out a table of no stated width: it is as wide as their shares add up to. A
+    // small sum is HTML's way of keeping columns as narrow as their content (`width="1%"`), not a
+    // table that narrow: that one takes the text width.
     if relative && width.is_none() && width_pct.is_none() {
-        width_pct = Some(ft.widths.iter().sum::<f32>().min(100.0));
+        let sum = ft.widths.iter().sum::<f32>().min(100.0);
+        if sum >= MIN_SHARES_PCT {
+            width_pct = Some(sum);
+        }
     }
     if width.is_some_and(|w| !w.is_finite()) {
         width = None;
