@@ -291,7 +291,7 @@ fn gradient_map_library_actions_require_a_pick_and_reject_removed_or_ambiguous_a
     fixture.click(&row).settle();
     assert!(matches!(host.borrow().actions.as_slice(), [craft_draw::ui::gradient::map::GradientMapPresetAction::Delete(_)]));
 
-    open_presets(&mut fixture);
+    assert!(fixture.by_label("Gradient preset options").is_some(), "a library request closes its menu and keeps the underlying picker open");
     let duplicate = host.borrow().presets[0].items[1].clone();
     host.borrow_mut().presets[0].items.push(duplicate);
     fixture.settle();
@@ -314,4 +314,48 @@ fn gradient_map_default_picker_keeps_its_display_fallback_after_the_picked_alias
     assert!(host.borrow().actions.is_empty());
     open_presets(&mut fixture);
     assert!(fixture.by_label("Gradient preset options").is_none(), "the default editor still has no library menu");
+}
+
+#[trial]
+fn gradient_map_original_word_struct_and_scoped_overrides_still_work_with_the_opt_in_menu() {
+    use craft_draw::ui::gradient::map::{GradientMapPresetWords, GradientMapWords};
+    use craft_ui::runtime::env::{WordSet as _, WordsOverride, with_env};
+    // An external host's original exhaustive literal must compile without any of the opt-in menu's fields.
+    let legacy = GradientMapWords {
+        gradient_map: "Map adjustment".into(),
+        stops: "Map ramp".into(),
+        preset: "Library choice".into(),
+        custom: "User ramp".into(),
+        add_stop_hint: "Add a colour below the ramp.".into(),
+        import_presets: "Read gradient library".into(),
+        reverse: "Reverse map".into(),
+        dither: "Dither map".into(),
+        __words: 0,
+    };
+    let rows =
+        legacy.rows().row(GradientMapPresetWords::word("gradientMap.presetOptions").expect("the existing keyed toolbar label"), "Library actions");
+    let value = GradientMap::new(
+        GradientStops::new(vec![ColorStop::new(0.0, Srgba::rgb(0.0, 0.0, 0.0)), ColorStop::new(1.0, Srgba::rgb(1.0, 1.0, 1.0))]),
+        false,
+        false,
+    );
+    let presets = [GradientGroup::new("Library", vec![GradientItem::new("Basic", value.stops.clone())])];
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |scope| scope.words = Some(WordsOverride::Overlay(rows.clone())),
+            |ui| {
+                let _ = GradientMapEditor::new("Gradient Map", &value).presets(&presets).preset_menu(true).show(ui);
+            },
+        );
+    });
+    fixture.room(egui::vec2(580.0, 650.0)).settle();
+    assert!(fixture.by_label("Reverse map").is_some());
+    assert!(fixture.by_label("Dither map").is_some());
+    let picker = fixture.by_label("Library choice").expect("the original word set still labels the actual picker");
+    fixture.click(&picker).settle();
+    let gear = fixture.by_label("Library actions").expect("the new separate word set accepts the same keyed scope override");
+    fixture.click(&gear).settle();
+    let new = menu_row(&fixture, "New Gradient Preset…");
+    assert!(!fixture.tree().is_disabled_key(new.node), "unoverridden new menu labels retain their English fallback");
 }

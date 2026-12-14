@@ -85,6 +85,18 @@ craft_ui::words! {
         add_stop_hint: "gradientMap.addStopHint" = "Click below the ramp to add a stop.";
         /// The command that imports presets.
         import_presets: "gradientMap.importPresets" = "Import .GRD";
+        /// The Reverse option.
+        reverse: "gradientMap.reverse" = "Reverse";
+        /// The Dither option.
+        dither: "gradientMap.dither" = "Dither";
+    }
+}
+
+craft_ui::words! {
+    /// The opt-in Gradient Map preset toolbar and menu. Separate from the original editor word set so existing
+    /// hosts can keep constructing and overriding `GradientMapWords` with its original field surface.
+    #[non_exhaustive]
+    pub struct GradientMapPresetWords {
         /// The picker toolbar's menu.
         preset_options: "gradientMap.presetOptions" = "Gradient preset options";
         /// Save the current map as a preset.
@@ -109,10 +121,6 @@ craft_ui::words! {
         import_menu: "gradientMap.importMenu" = "Import Gradients…";
         /// Export the selected preset through the host.
         export_selected: "gradientMap.exportSelected" = "Export Selected Gradients…";
-        /// The Reverse option.
-        reverse: "gradientMap.reverse" = "Reverse";
-        /// The Dither option.
-        dither: "gradientMap.dither" = "Dither";
     }
 }
 
@@ -172,7 +180,7 @@ struct PickerControls {
     import: Cell<bool>,
 }
 
-fn picker_tools(ui: &mut Ui, words: &GradientMapWords, selected: Option<GradientRef>, controls: &PickerControls) {
+fn picker_tools(ui: &mut Ui, words: &GradientMapPresetWords, selected: Option<GradientRef>, controls: &PickerControls) {
     Row::new().show(ui, |ui, _| {
         let add = IconButton::new(IconSpec::svg(IconId::new("plus"))).label(words.new_preset.clone()).tooltip(words.new_preset.clone()).show(ui);
         if clicked(&add) {
@@ -261,6 +269,7 @@ impl<'a> GradientMapEditor<'a> {
     /// Shows the editor across the available width.
     pub fn show(self, ui: &mut Ui) -> GradientMapOutput {
         let words = Env::of(ui).words::<GradientMapWords>();
+        let preset_words = Env::of(ui).words::<GradientMapPresetWords>();
         let base = self.value.clone();
         let label: Arc<str> = Arc::from(words.gradient_map.as_str());
         let set = |after: GradientMap| EditEvent::set(Mixed::Same(base.clone()), after, Arc::clone(&label), None);
@@ -298,7 +307,7 @@ impl<'a> GradientMapEditor<'a> {
                         .field(PickerField::Name)
                         .placeholder(custom.clone());
                     let picker = if self.preset_menu {
-                        picker.toolbar(true).view(view).list_style(list_style).tools(|ui| picker_tools(ui, &words, preferred, &controls))
+                        picker.toolbar(true).view(view).list_style(list_style).tools(|ui| picker_tools(ui, &preset_words, preferred, &controls))
                     } else {
                         picker
                     };
