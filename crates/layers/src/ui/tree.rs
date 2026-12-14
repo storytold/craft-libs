@@ -115,10 +115,30 @@ pub trait LayerTree: PlainData {
         true
     }
 
-    /// Whether the layer move may land at its named target and position.
-    /// The panel consults this for the drop marker, canvas preview and reported row move.
-    /// Use this when acceptance depends on actual layers rather than display row indices.
-    fn accepts_layer_move(&self, _movement: &LayerMove<Self::Id>) -> bool {
+    /// Whether a resolved layer move may land at its target and position.
+    /// Unlike [`accepts_drop`](Self::accepts_drop), this receives the layer destination after
+    /// expanded effect and filter rows have been resolved. The panel applies it consistently to
+    /// the hover marker, preview, reported drop and stacking commands. Accepts every layer move by
+    /// default.
+    fn accepts_layer_move(&self, movement: &LayerMove<Self::Id>) -> bool {
+        let _ = movement;
+        true
+    }
+
+    /// Whether the dragged `rows` may lie at the top level, beside its layers. Where they may not, a drop over any part
+    /// of a top-level row goes into that row, and one below the last row in it stays in it (VectorCraft: objects lie
+    /// only in layers). The mark is on the whole row, except over the lower edge of an open row, where it is the line
+    /// above its first child. A top-level leaf that cannot hold children shows no mark and takes no drop. A row that
+    /// takes nothing refuses the drop in [`accepts_drop`](Self::accepts_drop). By default every row may lie at the top
+    /// level. While a filter lists rows without the groups that hold them, a drop beside a top-level layer is refused
+    /// instead of going into it.
+    ///
+    /// A stacking key that would take such rows before a top-level row takes them first inside it, and one that would
+    /// take them to the end of the list takes them into the last top-level row: last when it is open, first when it is
+    /// closed. The move is refused when that end is below the last row's effects or Smart Filter rows. No drop or
+    /// stacking key takes them past those rows to a place beside their top-level layer.
+    fn top_level_takes(&self, rows: &[LayerRowKey<Self::Id>]) -> bool {
+        let _ = rows;
         true
     }
 

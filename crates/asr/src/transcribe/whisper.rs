@@ -409,9 +409,11 @@ impl Transcriber for Whisper {
                 return Err(SpeechError::Cancelled);
             }
             let p = crate::transcribe::diarize::Params { max_speakers: opts.max_speakers, ..Default::default() };
-            crate::transcribe::diarize::diarize(audio, &mut t, &p);
+            crate::transcribe::diarize::diarize_cancellable(audio, &mut t, &p, progress)?;
         }
-        progress(1.0, "Done");
+        if !progress(1.0, "Done") {
+            return Err(SpeechError::Cancelled);
+        }
         Ok(t)
     }
 }
