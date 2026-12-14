@@ -20,6 +20,11 @@ const MAX_DEFLATE_RATIO: u64 = 1032;
 /// from these alone: ancillary chunks (text, ICC, an unused trailing run) hold no pixels, and the decoder refuses
 /// an IDAT after other chunks.
 fn idat_chunks(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+    idat_chunks_declared(b).map(|(data, _)| data)
+}
+
+/// [`idat_chunks`], each with the length its chunk header declares (more than the data held, for a chunk the file ends in).
+fn idat_chunks_declared(b: &[u8]) -> impl Iterator<Item = (&[u8], u64)> {
     let (mut p, mut in_run) = (8usize, false);
     std::iter::from_fn(move || {
         while let (Some(len), Some(kind)) = (b.get(p..p.saturating_add(4)), b.get(p.saturating_add(4)..p.saturating_add(8))) {
@@ -28,7 +33,7 @@ fn idat_chunks(b: &[u8]) -> impl Iterator<Item = &[u8]> {
             p = data.saturating_add(len).saturating_add(4);
             if kind == b"IDAT" {
                 in_run = true;
-                return Some(b.get(data..data.saturating_add(len).min(b.len())).unwrap_or_default());
+                return Some((b.get(data..data.saturating_add(len).min(b.len())).unwrap_or_default(), len as u64));
             } else if in_run {
                 break;
             }
@@ -41,6 +46,14 @@ fn idat_chunks(b: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// How many bytes [`idat_chunks`] holds.
 fn idat_bytes(b: &[u8]) -> u64 {
     idat_chunks(b).map(|c| c.len() as u64).sum()
+}
+
+/// [`idat_bytes`] with the chunk the file ends in counted at the length its header declares. A file cut off inside its
+/// image data holds only the rows before the cut, so the bytes it holds could not make the whole image, but the chunk
+/// it was cut in was meant to hold more. A header is easily forged, so this lifts the inflate bound only for such a
+/// file, and what a lifted bound lets through is still bounded by the limits and by the rows the data really inflates to.
+fn idat_declared_bytes(b: &[u8]) -> u64 {
+    idat_chunks_declared(b).map(|(data, declared)| (data.len() as u64).max(declared)).sum()
 }
 
 /// Refuses a bad filter byte at `from` or any later row start (every `row_len` bytes of the
@@ -139,7 +152,7 @@ pub(crate) fn probe(bytes: &[u8], limits: &Limits) -> Result<(u32, u32, Option<V
         limits.check_size(w, h)?;
         idat = idat_bytes(bytes);
         let stored = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(info.bits_per_pixel() as u64).div_ceil(8);
-        check_inflatable(stored, idat)?;
+        check_inflatable(stored, idat_declared_bytes(bytes))?;
     }
     let reader = decoder.read_info().map_err(map_png_err)?;
     if reader.info().interlaced {
@@ -305,9 +318,11 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
             // zlib never beats 1032:1; refuse a file whose IDAT data is too small for the declared
             // image before the output buffer exists. Measured on the stored samples: palette, tRNS
             // and 1, 2 or 4-bit expansion multiply them by up to 32 with no more data, so a sound
-            // bound on the expanded output is no tighter than this one.
+            // bound on the expanded output is no tighter than this one. A file cut off inside its
+            // image data counts the chunk it was cut in at its declared length: the bytes it holds
+            // cover only the rows before the cut.
             let stored = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(info.bits_per_pixel() as u64).div_ceil(8);
-            check_inflatable(stored, idat)?;
+            check_inflatable(stored, idat_declared_bytes(bytes.as_ref()))?;
         }
         let reader = decoder.read_info().map_err(map_png_err)?;
         // APNG: the IDAT image is the first frame, or an extra default image when no fcTL precedes it.

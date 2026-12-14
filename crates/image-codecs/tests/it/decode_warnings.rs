@@ -685,6 +685,25 @@ fn damaged_png_image_data_stays_an_error() {
     assert!(decode(&crc).is_err(), "a bad IDAT CRC");
 }
 
+/// A very compressible image cut early holds far fewer IDAT bytes than the 1032:1 bound allows for the
+/// whole image, yet still holds whole rows: the bound counts the chunk the file was cut in at its declared length.
+#[test]
+fn a_very_compressible_png_cut_early_keeps_its_rows() {
+    let (w, h) = (1000u32, 800u32);
+    let raw = [vec![0u8], vec![9u8; w as usize * 3]].concat().repeat(h as usize);
+    let ihdr = [&w.to_be_bytes()[..], &h.to_be_bytes(), &[8, 2, 0, 0, 0]].concat();
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    std::io::Write::write_all(&mut z, &raw).unwrap();
+    let whole = [&b"\x89PNG\r\n\x1a\n"[..], &png_chunk(b"IHDR", &ihdr), &png_chunk(b"IDAT", &z.finish().unwrap()), &png_chunk(b"IEND", &[])].concat();
+    let (at, len) = idat(&whole);
+    let cut = &whole[..at + len / 10];
+    assert!(len / 10 < w as usize * h as usize * 3 / 1032, "the cut data alone is below the inflate bound");
+    let img = decode(cut).unwrap();
+    assert_eq!((img.dimensions(), img.warnings.as_slice()), ((w, h), &[PNG_TRUNCATED][..]));
+    assert_eq!(&img.data()[..3], &[9, 9, 9]);
+    assert!(img.data().ends_with(&[0, 0, 0]));
+}
+
 #[test]
 fn a_png_cut_off_before_its_first_row_stays_an_error() {
     let whole = png_file(64, 2, 8, &[], &zlib(&png_rows(64, 2, 8, 1).concat()));
