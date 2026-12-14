@@ -134,6 +134,15 @@ fn export_as_keeps_its_resized_footer_reachable_when_the_window_shrinks() {
     fixture.click(&export).settle();
     assert!(asked.borrow().is_some(), "the footer action remains reachable after the resize");
 
+    fixture.window(Vec2::new(800.0, 600.0)).settle();
+    let before_move = fixture.by_role(Role::DIALOG).first().expect("Export As remains open after the smaller resize").rect;
+    fixture.drag_at(egui::pos2(before_move.center().x, before_move.top() + 10.0), Vec2::new(8.0, 8.0)).idle(4);
+    let after_move = fixture.by_role(Role::DIALOG).first().expect("Export As remains open after moving").rect;
+    assert!(
+        after_move.min.x > before_move.min.x + 4.0 && after_move.min.y > before_move.min.y + 4.0,
+        "a move starts from the fitted visible rect instead of the larger saved size: {before_move:?} -> {after_move:?}"
+    );
+
     fixture.window(Vec2::new(1440.0, 1000.0)).settle();
     let restored = fixture.by_role(Role::DIALOG).first().expect("Export As remains open").rect;
     assert_eq!(restored.size(), resized.size(), "the original user-sized dimensions return when the window grows");
@@ -253,6 +262,8 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     let output_size = egui::vec2(source.width as f32, source.height as f32);
     set_preview(ExportPreview::new(revision, texture(output_size)).output_pixels());
     fixture.settle();
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("the resizable Export As dialog").rect;
+    fixture.drag_at(dialog.right_bottom() - Vec2::splat(1.0), Vec2::new(440.0, 340.0)).idle(4);
     let painted = |fixture: &mut Fixture| {
         let mesh = fixture
             .frame_shapes()
@@ -312,6 +323,17 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     assert!((beyond_limit.x - at_limit.x).abs() < 0.01, "panning remains bounded at the edge: {at_limit:?} -> {beyond_limit:?}");
     let fit = fixture.by_label("Fit").expect("the return to fit");
     fixture.click(&fit).settle();
+    assert_whole_picture(&mut fixture);
+
+    let actual = fixture.by_label("Actual Pixels").expect("the one-device-pixel view");
+    fixture.click(&actual).settle();
+    let preview = fixture.by_label("Preview").expect("the preview to double click");
+    fixture.double_press_at(preview.center()).settle();
+    assert_whole_picture(&mut fixture);
+    let fitted_width = painted(&mut fixture).0.width();
+    fixture.room(Vec2::new(1440.0, 1000.0)).settle();
+    let larger_fitted_width = painted(&mut fixture).0.width();
+    assert!(larger_fitted_width > fitted_width + 10.0, "a double-clicked Fit view follows the larger well: {fitted_width} -> {larger_fitted_width}");
     assert_whole_picture(&mut fixture);
 
     let width = fixture.by_label("Width").expect("export width");

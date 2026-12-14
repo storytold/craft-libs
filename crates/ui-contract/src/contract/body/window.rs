@@ -539,9 +539,9 @@ impl BodyHooks<'_> {
         };
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
-        // Where the layer stands: at the placement's size, where it is shown, which the window's keep rule
-        // (`Overlay::drag_bounds`) may have moved from the stored position a drag past the window's edge left.
-        let shown = Rect::from_min_size(rect.min, current.rect_over(rect).size());
+        // The host's rect already has the size fitted for this pass; a move or resize starts from what the user sees,
+        // while a move still leaves the remembered size unchanged below.
+        let shown = rect;
         let (start, pos, gesture) = match phase {
             PressPhase::Down { .. } => {
                 self.mode.pressed = Some(shown);
