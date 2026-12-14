@@ -953,20 +953,6 @@ pub struct TextLayout {
     pub(crate) flags: Vec<(Range<usize>, Tone)>,
 }
 
-/// Baseline of the row's primary font, even when the first glyph is a centred fallback.
-/// Its own position includes egui's centring of the fallback face. Using that position
-/// as the line baseline shifts the entire label, including any Latin text after it.
-pub(crate) fn first_baseline(galley: &Galley) -> Option<f32> {
-    let placed = galley.rows.first()?;
-    let Some(glyph) = placed.row.glyphs.first() else { return Some(placed.pos.y + placed.row.size.y) };
-    let mut baseline = placed.pos.y + glyph.pos.y;
-    if glyph.font_face_align == egui::epaint::text::FallbackAlign::Center {
-        let centred = glyph.font_face_ascent + 0.5 * (glyph.font_height - glyph.font_face_height);
-        baseline += glyph.font_ascent - centred;
-    }
-    Some(baseline)
-}
-
 impl TextLayout {
     pub(crate) fn new(galley: Arc<Galley>, elided: bool, full: String) -> TextLayout {
         let full = (galley.job.text != full).then(|| Arc::<str>::from(full));
@@ -975,7 +961,7 @@ impl TextLayout {
 
     /// The layout of `galley`; `full` is the full text when it differs from the galley's.
     pub(super) fn from_job(galley: Arc<Galley>, elided: bool, full: Option<Arc<str>>) -> TextLayout {
-        let first_baseline = first_baseline(&galley).unwrap_or_default();
+        let first_baseline = text_layout::first_baseline(&galley).unwrap_or_default();
         TextLayout { galley, elided, full, first_baseline, runs: Arc::default(), rotation: 0.0, flags: Default::default() }
     }
 
@@ -1139,7 +1125,7 @@ pub(crate) mod memo_tests {
     /// must leave the following Latin glyph where it would sit in a Latin-only label.
     #[trial]
     fn a_centred_fallback_at_the_start_keeps_the_primary_baseline() {
-        use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId};
+        use egui::{FontData, FontDefinitions, FontFamily};
 
         let ctx = Context::default();
         let mut fonts = FontDefinitions::empty();
@@ -1149,12 +1135,13 @@ pub(crate) mod memo_tests {
         fonts.font_data.insert("kana".into(), Arc::new(kana));
         fonts.families.insert(FontFamily::Proportional, vec!["latin".into(), "kana".into()]);
         ctx.set_fonts(fonts);
+        let tokens = tokens();
+        let env = env(&tokens);
         pass(&ctx, |ctx| {
-            let baseline = |text: &str| {
-                let galley = ctx.fonts_mut(|fonts| fonts.layout_no_wrap(text.into(), FontId::proportional(48.0), Color32::BLACK));
-                super::TextLayout::new(galley, false, text.into()).first_baseline
-            };
-            assert!((baseline("フA") - baseline("Aフ")).abs() < 1.0);
+            let baseline = |text| TextRun::new(text).layout(ctx, &env, f32::INFINITY).first_baseline;
+            // egui rounds each glyph position to a physical pixel.
+            let pixel = ctx.pixels_per_point().recip();
+            assert!((baseline("フA") - baseline("Aフ")).abs() < pixel);
         });
     }
 

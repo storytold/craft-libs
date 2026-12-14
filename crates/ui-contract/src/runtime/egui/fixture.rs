@@ -327,7 +327,7 @@ pub(crate) fn run_frame(
                 if !fixture_draws(shape, *transform, *clip, *in_chunk, pixels_per_point, options) {
                     return None;
                 }
-                let baseline = crate::primitives::text::first_baseline(&text.galley).unwrap_or_default();
+                let baseline = super::text_layout::first_baseline(&text.galley).unwrap_or_default();
                 // egui snaps a text origin before a paint transform; an untransformed text is reported at its own origin.
                 let pos = if options.round_text_to_pixels && *transform != TSTransform::IDENTITY {
                     egui::emath::GuiRounding::round_to_pixels(text.pos, pixels_per_point)
