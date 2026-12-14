@@ -4,7 +4,7 @@ use crate::integration::selected_area::{CROP_LABELS, painted_marker};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::primitives::TextureCache;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Rect, Shape, Vec2, pos2, vec2};
+use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Rect, Shape, pos2, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
