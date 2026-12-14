@@ -25,7 +25,9 @@
 //! `gridcraftTool` and `gridcraftOrder`; both spellings are read, only the neutral one is written,
 //! and Office drops unknown brush properties without refusing the part.
 //!
-//! An unknown brush property is kept in [`crate::stroke::Brush::extra`] and written back, so
+//! `inkml:annotation` and `inkml:annotationXML` are ignored (they carry recognition metadata,
+//! not ink), as Office writes them beside a trace or in its group. An unknown brush property is
+//! kept in [`crate::stroke::Brush::extra`] and written back, so
 //! another producer's data is not silently dropped. Unknown *elements* are refused
 //! ([`Error::Unsupported`]): the alternative is to guess their meaning or lose them, and the spec
 //! lets a reader reject markup it does not process. Unknown attributes are ignored.
@@ -552,6 +554,11 @@ fn channel_resolution(property: &El, channel: &str) -> Result<f64, Error> {
 
 fn read_brush(el: &El) -> Result<BrushDef, Error> {
     only_children(&["inkml:brushProperty"], el)?;
+    // A brush that inherits from another brush is not representable: refuse it rather than drop
+    // the base brush's properties.
+    if let Some(reference) = el.attr("brushRef") {
+        return Err(Error::BadValue { what: "brushRef", value: reference.to_owned() });
+    }
     let mut brush = Brush::default();
     let mut color = Color::BLACK;
     let mut order = 0u32;
@@ -722,14 +729,20 @@ fn decode_trace(el: &El, context: &Context, max_points: usize) -> Result<Vec<Str
     let mut state = vec![Channel::default(); context.channels.len()];
     let mut points: Vec<StrokePoint> = Vec::new();
     let text = el.text();
-    for point in text.split(',') {
+    let samples: Vec<&str> = text.split(',').collect();
+    let last = samples.len().saturating_sub(1);
+    for (index, point) in samples.iter().enumerate() {
+        // InkML allows one optional final comma; an empty sample anywhere else carries no point.
         if point.trim().is_empty() {
-            continue;
+            if index == last {
+                continue;
+            }
+            return Err(Error::BadValue { what: "trace point", value: String::new() });
         }
         if points.len() == max_points {
             return Err(Error::TooManyPoints { max: max_points });
         }
-        let mut rest = point;
+        let mut rest = *point;
         let mut values: Vec<i64> = Vec::with_capacity(context.channels.len());
         for channel in state.iter_mut() {
             let (written, raw, tail) = scan_value(rest).ok_or_else(|| Error::BadValue { what: "trace value", value: point.trim().to_owned() })?;
@@ -738,6 +751,9 @@ fn decode_trace(el: &El, context: &Context, max_points: usize) -> Result<Vec<Str
                 // The InkML wildcard: the value stays when the channel is explicit, and under
                 // difference encoding it continues the previous velocity (`'`) or acceleration
                 // (`"`). It changes no prefix, so following unprefixed values still inherit one.
+                if channel.prefix.is_none() {
+                    return Err(Error::BadValue { what: "trace value", value: point.trim().to_owned() });
+                }
                 let (value, diff, accel) = match channel.prefix {
                     None | Some('!') => (Some(channel.value), 0, 0),
                     Some('\'') => (channel.value.checked_add(channel.diff), channel.diff, 0),
@@ -754,6 +770,10 @@ fn decode_trace(el: &El, context: &Context, max_points: usize) -> Result<Vec<Str
                 *channel = Channel { value, diff, accel, prefix: channel.prefix };
                 values.push(value);
                 continue;
+            }
+            // A difference or wildcard with no earlier value has no history to apply to.
+            if matches!(written, Some('\'') | Some('"')) && channel.prefix.is_none() {
+                return Err(Error::BadValue { what: "trace value", value: point.trim().to_owned() });
             }
             // A value with no prefix of its own carries the channel's previous difference order.
             let prefix = written.or(channel.prefix).unwrap_or('!');

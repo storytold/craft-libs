@@ -77,7 +77,7 @@ impl Lasso {
         let mut inside = false;
         for i in 0..n {
             let (Some(a), Some(b)) = (self.polygon.get(i), self.polygon.get((i + n - 1) % n)) else { continue };
-            if (a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0] {
+            if (a[1] > y) != (b[1] > y) && x < a[0] + (b[0] - a[0]) * ((y - a[1]) / (b[1] - a[1])) {
                 inside = !inside;
             }
         }

@@ -4,7 +4,7 @@
 //!
 //! The fit is our own: an open stroke is a line when it stays close to the chord between its ends;
 //! a closed one is an ellipse when its points sit on the ellipse inscribed in its bounds (low RMS
-//! of the normalised radius), else a polygon from its corners (the closed path simplified with
+//! of the normalised radius and a full perimeter traversal), else a polygon from its corners (the closed path simplified with
 //! Ramer–Douglas–Peucker, near-straight and crowded corners merged) when that polygon stays close
 //! to every point. An arrow is a line-like shaft plus a head of two barbs drawn in the same stroke
 //! (shaft first or head first). Anything else (scribbles, curves, letters) stays ink.

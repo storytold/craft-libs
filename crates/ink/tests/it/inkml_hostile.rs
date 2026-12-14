@@ -344,3 +344,35 @@ fn a_nested_annotation_xml_is_accepted() {
     let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:traceGroup><inkml:annotationXML type="word" encoding="utf-8">hi</inkml:annotationXML><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:traceGroup></inkml:ink>"##;
     assert!(read(part.as_bytes(), &Limits::default()).is_ok());
 }
+
+#[test]
+fn an_empty_trace_sample_is_refused() {
+    for trace in ["!0 0,,!1000 0", ",!1000 0", "!0 0,,", "!0 0,"] {
+        let part = format!(
+            r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">{trace}</inkml:trace></inkml:ink>"##
+        );
+        let result = read(part.as_bytes(), &Limits::default());
+        // A single trailing comma is allowed; an interior or leading empty sample is not.
+        if trace.ends_with(',') && !trace.ends_with(",,") {
+            assert!(result.is_ok(), "{trace:?}: {result:?}");
+        } else {
+            assert!(matches!(result, Err(InkmlError::BadValue { .. })), "{trace:?}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn a_difference_without_history_is_refused() {
+    for trace in ["'1000 0", "\"1000 0", "* 0"] {
+        let part = format!(
+            r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">{trace}</inkml:trace></inkml:ink>"##
+        );
+        assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { .. })), "{trace:?}");
+    }
+}
+
+#[test]
+fn a_brush_that_inherits_another_brush_is_refused() {
+    let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="base"><inkml:brushProperty name="color" value="#FF0000"/></inkml:brush><inkml:brush xml:id="b" brushRef="#base"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##;
+    assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { .. })));
+}

@@ -235,7 +235,7 @@ impl Replay {
             .windows(2)
             .map(|p| (p[1].x - p[0].x).hypot(p[1].y - p[0].y))
             .filter(|d| d.is_finite())
-            .fold(0.0f64, |total, d| (total + d).min(MAX_LENGTH * 1e6));
+            .fold(0.0f64, |total, d| (total + d).min(f64::MAX / 4.0));
         let scale = if raw > MAX_LENGTH { MAX_LENGTH / raw } else { 1.0 };
         let mut out = Vec::new();
         out.push(first);
@@ -422,6 +422,12 @@ mod tests {
         replay.seek(0.5);
         let visible = replay.visible(0, &collinear[0].points);
         assert!((visible.last().map_or(0.0, |p| p.x) - 1e12).abs() < 1e6, "{:?}", visible.last());
+        // Above the 1e12 cap the scale stays MAX_LENGTH/raw: half of a 2e18 path is 1e18.
+        let huge = [stroke(&[[0.0, 0.0], [2e18, 0.0]], 0)];
+        let mut replay = Replay::new(&huge, Options { min_duration: 1.0, max_duration: 1.0, ..Options::default() }).expect("a replay");
+        replay.seek(0.5);
+        let visible = replay.visible(0, &huge[0].points);
+        assert!((visible.last().map_or(0.0, |p| p.x) - 1e18).abs() < 1e12, "{:?}", visible.last());
     }
 
     #[test]
