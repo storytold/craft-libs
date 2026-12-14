@@ -1818,7 +1818,17 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let empty = if self.source.is_empty() { comp.empty_height(width, ui, scx) } else { 0.0 };
         let rows = (self.content.y + self.lead_room).max(empty).max(floor);
         // Space occupied by the header and scrollbar is outside the requested row count.
-        let lane = if self.scrolls && self.header.has_columns() && self.max_offset_x(width) > 0.0 {
+        // In flow a role can place the table narrower than the room used to measure the columns.
+        // Match sized() without requesting a second share of the parent layout.
+        let sizing = comp.props(Internal::new()).sizing;
+        let view_width = match (&measuring.at, sizing.role_width()) {
+            (ShowAt::Flow, Some(role)) => {
+                let limit = (role.points(scx.tokens) - 2.0 * Self::props_pad(comp, scx.tokens)).max(0.0);
+                if sizing.role_width_narrows() { room.x.min(limit) } else { limit }
+            }
+            _ => width,
+        };
+        let lane = if self.scrolls && self.header.has_columns() && self.max_offset_x(view_width) > 0.0 {
             bar_look(scx.tokens, env.view(), true).thickness
         } else {
             0.0

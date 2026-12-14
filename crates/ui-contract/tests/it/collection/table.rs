@@ -632,18 +632,25 @@ fn sideways_bar_moves_the_header_with_the_rows() {
 
 #[trial]
 fn sideways_bar_adds_room_under_capped_rows_and_owns_the_track_at_a_grip() {
-    for count in [4, 100] {
+    use craft_ui::contract::{LeastWidth, Sizing};
+    let wide = Vec2::new(900., VIEW.y);
+    for (count, room, sizing) in [
+        (4, VIEW, Sizing::FillWidth),
+        (100, VIEW, Sizing::FillWidth),
+        (4, wide, Sizing::RoleWidth(LeastWidth::Points(400))),
+        (100, wide, Sizing::RoleWidthAtMost(LeastWidth::Points(400))),
+    ] {
         let rows = Rows::default();
         let mut frames = Frames::new();
         let bottom = std::cell::Cell::new(0.);
         let mut show = |ui: &mut Ui| {
-            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, room), |ui| {
                 let columns = vec![
                     ColumnSpec::new(ColumnKey::new("left"), "", ColumnWidth::Fixed(3. * COL)).resizable(),
                     ColumnSpec::new(ColumnKey::new("right"), "", ColumnWidth::Fixed(5. * COL)),
                 ];
                 let mut table = Table::new(CollectionProps::new().columns(columns).header(false).max_rows(4));
-                table.props = ContainerProps::new().sizing(craft_ui::contract::Sizing::FillWidth);
+                table.props = ContainerProps::new().sizing(sizing);
                 let out = table.show_items(ui, &Count(count), &mut |key, cx| {
                     rows.note(*key, cx.rect);
                     Row::new()
