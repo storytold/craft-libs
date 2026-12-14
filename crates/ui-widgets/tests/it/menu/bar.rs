@@ -1313,7 +1313,7 @@ fn a_menu_title_keeps_its_full_text_and_width_when_alt_is_held() {
     for modifiers in [Modifiers::NONE, Modifiers::ALT, Modifiers::NONE] {
         fixture.hold(modifiers);
         fixture.settle();
-        assert!(fixture.texts().iter().any(|run| run.text == "Type"), "the title stays whole: {modifiers:?}");
+        assert!(fixture.texts().iter().any(|run| run.text == "Type" && !run.elided), "the title stays whole: {modifiers:?}");
         assert_eq!(fixture.by_label("Type").expect("the Type title").rect, title);
         assert_eq!(fixture.by_label("Select").expect("the Select title").rect, neighbour);
     }
