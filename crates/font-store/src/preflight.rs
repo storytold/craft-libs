@@ -472,16 +472,36 @@ fn check_true_type_outlines(font: &FontRef<'_>, location_format: i16, glyphs: u1
             Some(Glyph::Composite(outline)) => {
                 let mut last_flags = None;
                 let mut has_instructions = false;
+                let mut component_bytes = 0;
                 for component in outline.components() {
                     if component.glyph.to_u16() >= glyphs {
                         return Err(TableData(GLYF));
                     }
-                    has_instructions |= component.flags.contains(CompositeGlyphFlags::WE_HAVE_INSTRUCTIONS);
-                    last_flags = Some(component.flags);
+                    let flags = component.flags;
+                    has_instructions |= flags.contains(CompositeGlyphFlags::WE_HAVE_INSTRUCTIONS);
+                    last_flags = Some(flags);
+                    let argument_bytes = if flags.contains(CompositeGlyphFlags::ARG_1_AND_2_ARE_WORDS) { 4 } else { 2 };
+                    let transform_bytes = if flags.contains(CompositeGlyphFlags::WE_HAVE_A_SCALE) {
+                        2
+                    } else if flags.contains(CompositeGlyphFlags::WE_HAVE_AN_X_AND_Y_SCALE) {
+                        4
+                    } else if flags.contains(CompositeGlyphFlags::WE_HAVE_A_TWO_BY_TWO) {
+                        8
+                    } else {
+                        0
+                    };
+                    // The flags and glyph ID take two bytes each.
+                    component_bytes += 4 + argument_bytes + transform_bytes;
                 }
                 let flags = last_flags.ok_or(TableData(GLYF))?;
-                if flags.contains(CompositeGlyphFlags::MORE_COMPONENTS) || (has_instructions && outline.instructions().is_none()) {
+                if flags.contains(CompositeGlyphFlags::MORE_COMPONENTS) {
                     return Err(TableData(GLYF));
+                }
+                // A flag on any component declares an instruction block after the last record.
+                if has_instructions {
+                    let tail = FontData::new(outline.component_data()).split_off(component_bytes).ok_or(TableData(GLYF))?;
+                    let length = usize::from(tail.read_at::<u16>(0).map_err(|_| TableData(GLYF))?);
+                    tail.read_array::<u8>(2..2 + length).map_err(|_| TableData(GLYF))?;
                 }
             }
             _ => {}
@@ -774,10 +794,21 @@ mod tests {
         outlines.add_glyph(&composite).map_err(|error| error.to_string())?;
         outlines.add_glyph(&write_fonts::tables::glyf::Glyph::Empty).map_err(|error| error.to_string())?;
         let (glyf, loca, _) = outlines.build();
-        let glyf = write_fonts::dump_table(&glyf).map_err(|error| error.to_string())?;
+        let mut glyf = write_fonts::dump_table(&glyf).map_err(|error| error.to_string())?;
         let loca = write_fonts::dump_table(&loca).map_err(|error| error.to_string())?;
-        let font = with_table(&standalone(Some(&loca))?, GLYF, &glyf)?;
+        let template = standalone(Some(&loca))?;
+        let font = with_table(&template, GLYF, &glyf)?;
         assert!(preflight_font(&font).is_ok());
+
+        // Move the composite instruction flag from the last component to the first.
+        // Both offsets fit in byte arguments, so each component occupies six bytes.
+        let first_flags = 10;
+        let last_flags = first_flags + 6;
+        let instructions_bit = (CompositeGlyphFlags::WE_HAVE_INSTRUCTIONS.bits() >> 8) as u8;
+        assert_ne!(glyf[last_flags] & instructions_bit, 0);
+        glyf[first_flags] |= instructions_bit;
+        glyf[last_flags] &= !instructions_bit;
+        assert!(preflight_font(&with_table(&template, GLYF, &glyf)?).is_ok());
         Ok(())
     }
 
