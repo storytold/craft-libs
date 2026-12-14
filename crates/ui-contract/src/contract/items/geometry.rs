@@ -29,9 +29,10 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         self.row_parts.iter().find(|(hash, ..)| part.index == Some(*hash)).map(|&(_, at, _)| at)
     }
 
-    /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height.
+    /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height, or the bar
+    /// zooms them.
     pub(super) fn shows_bar(&self, view: Rect) -> bool {
-        self.scrolls && !self.in_view && self.max_offset(view.height()) > self.min_offset(view.height())
+        self.scrolls && !self.in_view && (self.bar_zooms || self.max_offset(view.height()) > self.min_offset(view.height()))
     }
 
     /// The rows' rect `view` less the scroll bar's track while the bar shows.

@@ -10,7 +10,7 @@ use craft_font_manager::craft_font_catalog::{Limits, Os, Source};
 use craft_font_manager::missing::MissingFontsWords;
 use craft_font_manager::picker::{
     FamilyInfos, FamilySet, FilterLayout, FontClass, FontFilters, FontPicker, FontPickerKind, FontPickerSettings, FontPickerWords, FontPreviewSize,
-    FontScript, HostFontGroup, HostFontRow, MissingAdvice, NameClick, SIMILAR_COUNT, SampleText, family_rows,
+    FontScript, HostFontGroup, HostFontRow, IndicFontPreset, MissingAdvice, NameClick, SIMILAR_COUNT, SampleText, family_rows,
 };
 use craft_font_manager::{Catalog, FontEnv};
 use craft_theme::{Contrast, Mode};
@@ -27,7 +27,7 @@ use egui::{Color32, Event, Key, Modifiers, Shape};
 const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-SemiBold.ttf");
 
-fn catalog_of(faces: &[&[u8]]) -> Arc<Catalog> {
+pub(crate) fn catalog_of(faces: &[&[u8]]) -> Arc<Catalog> {
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
     for bytes in faces {
         catalog.add_bytes(bytes.to_vec(), Source::Bundled, &Limits::default()).expect("a font file");
@@ -117,7 +117,7 @@ fn rig_full(
     (fx, seen)
 }
 
-fn open(fx: &mut Fixture) {
+pub(crate) fn open(fx: &mut Fixture) {
     fx.key(Key::Tab, Modifiers::NONE);
     fx.key(Key::ArrowDown, Modifiers::ALT);
     fx.settle();
@@ -509,6 +509,62 @@ fn the_closed_fields_wheel_steps_one_family_per_line_through_the_filtered_order_
     assert_eq!(seen.borrow().picks, [(all[2].clone(), None)]);
 }
 
+/// Escape during a wheel run over the closed field puts the family back, and the notches left in that wheel gesture
+/// neither step a family nor reach a host row; the next gesture does.
+#[trial]
+fn after_escape_the_rest_of_a_wheel_gesture_reaches_no_family_and_no_host_row() {
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let host = vec![vec![HostFontRow::action("load", "Load font file")]];
+    let (mut fx, seen) = rig_with_host(three_faces(), vec![], host, None);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert_eq!(seen.borrow().family, all[1], "the notch steps the family");
+    fx.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(seen.borrow().family, all[0], "Escape puts the family back");
+    fx.frame(vec![wheel_lines(1.0)]);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[0], "the rest of the gesture steps no family");
+    assert!(seen.borrow().host_picks.is_empty(), "and runs no host row: {:?}", seen.borrow().host_picks);
+    assert!(seen.borrow().picks.is_empty(), "nothing is picked: {:?}", seen.borrow().picks);
+
+    fx.frame(vec![wheel_lines(1.0)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().host_picks, ["load"], "the next gesture reaches the host row");
+}
+
+/// A device that cancels the wheel gesture Escape ended, in the pass of a backward notch, hands the picker a `Cancel`
+/// share that still counts the gesture's end; the notch folded into it does not reach the host row.
+#[trial]
+fn after_escape_a_cancel_share_of_the_wheel_gesture_reaches_no_host_row() {
+    let cancel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::Vec2::ZERO,
+        phase: egui::TouchPhase::Cancel,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    let all = listed(&three_faces(), &FontFilters::default(), &[]);
+    let host = vec![vec![HostFontRow::action("load", "Load font file")]];
+    let (mut fx, seen) = rig_with_host(three_faces(), vec![], host, None);
+    seen.borrow_mut().family = all[0].clone();
+    aim_at_field(&mut fx);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert_eq!(seen.borrow().family, all[1], "the notch steps the family");
+    fx.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(seen.borrow().family, all[0], "Escape puts the family back");
+    fx.frame(vec![wheel_lines(1.0), cancel]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().family, all[0], "the canceled gesture steps no family");
+    assert!(seen.borrow().host_picks.is_empty(), "and runs no host row: {:?}", seen.borrow().host_picks);
+    assert!(seen.borrow().picks.is_empty(), "nothing is picked: {:?}", seen.borrow().picks);
+
+    fx.frame(vec![wheel_lines(1.0)]);
+    fx.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(seen.borrow().host_picks, ["load"], "the next gesture reaches the host row");
+}
+
 /// A huge or non-finite wheel delta takes at most one pass over the stops. The step counter fails the test on the
 /// first step past the last stop, so a walk that would run on stops there.
 #[trial]
@@ -665,7 +721,12 @@ fn styled_face(family: &str, style: &str, weight: u16) -> Vec<u8> {
 }
 
 /// [`styled_face`] with the PANOSE digits `panose` in its `OS/2` table.
-fn classified_face(family: &str, style: &str, weight: u16, panose: [u8; 10]) -> Vec<u8> {
+pub(crate) fn classified_face(family: &str, style: &str, weight: u16, panose: [u8; 10]) -> Vec<u8> {
+    named_face(family, style, &format!("{}-{style}", family.replace(' ', "")), weight, panose)
+}
+
+/// [`classified_face`] with the PostScript name `postscript`, which tells apart two faces of one family and style.
+pub(crate) fn named_face(family: &str, style: &str, postscript: &str, weight: u16, panose: [u8; 10]) -> Vec<u8> {
     use write_fonts::FontBuilder;
     use write_fonts::tables::maxp::Maxp;
     use write_fonts::tables::name::{Name, NameRecord};
@@ -676,7 +737,7 @@ fn classified_face(family: &str, style: &str, weight: u16, panose: [u8; 10]) -> 
         NameRecord::new(3, 1, 0x409, NameId::new(1), family.to_owned().into()),
         NameRecord::new(3, 1, 0x409, NameId::new(2), style.to_owned().into()),
         NameRecord::new(3, 1, 0x409, NameId::new(4), format!("{family} {style}").into()),
-        NameRecord::new(3, 1, 0x409, NameId::new(6), format!("{}-{style}", family.replace(' ', "")).into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(6), postscript.to_owned().into()),
     ];
     let mut builder = FontBuilder::new();
     builder.add_table(&Name::new(records)).expect("name");
@@ -827,6 +888,48 @@ fn an_indic_face_passes_its_own_scripts_filter() {
     assert!(with(FontScript::Gujarati).is_empty(), "nothing covers Gujarati: {:?}", with(FontScript::Gujarati));
 }
 
+/// Indic presets combine the Noto family name with actual script coverage; South Indian includes any of its four scripts.
+#[trial]
+fn indic_presets_match_noto_family_and_script_group() {
+    let faces = [
+        face_mapping("Noto Sans Devanagari", &['\u{0915}', '\u{093E}']),
+        face_mapping("Noto Serif Devanagari", &['\u{0915}', '\u{093E}']),
+        face_mapping("Noto Sans Gujarati", &['\u{0A95}', '\u{0ABE}']),
+        face_mapping("Noto Serif Gujarati", &['\u{0A95}', '\u{0ABE}']),
+        face_mapping("Noto Sans Tamil", &['\u{0B95}', '\u{0BBE}']),
+        face_mapping("Noto Sans Telugu", &['\u{0C15}', '\u{0C3E}']),
+        face_mapping("Noto Sans Kannada", &['\u{0C95}', '\u{0CBE}']),
+        face_mapping("Noto Sans Malayalam", &['\u{0D15}', '\u{0D3E}']),
+        face_mapping("Noto Serif Tamil", &['\u{0B95}', '\u{0BBE}']),
+        face_mapping("Other Devanagari", &['\u{0915}', '\u{093E}']),
+        face_mapping("Noto Serif Latin", &[]),
+    ];
+    let face_refs: Vec<&[u8]> = faces.iter().map(Vec::as_slice).collect();
+    let catalog = catalog_of(&face_refs);
+    let with = |preset| {
+        let mut filters = FontFilters::default();
+        filters.indic_preset = Some(preset);
+        assert!(filters.any(), "an Indic preset narrows the list");
+        listed(&catalog, &filters, &[])
+    };
+
+    for (preset, expected) in [
+        (IndicFontPreset::NotoSansDevanagari, vec!["Noto Sans Devanagari"]),
+        (IndicFontPreset::NotoSerifDevanagari, vec!["Noto Serif Devanagari"]),
+        (IndicFontPreset::NotoSansGujarati, vec!["Noto Sans Gujarati"]),
+        (IndicFontPreset::NotoSerifGujarati, vec!["Noto Serif Gujarati"]),
+        (IndicFontPreset::NotoSansSouthIndian, vec!["Noto Sans Tamil", "Noto Sans Telugu", "Noto Sans Kannada", "Noto Sans Malayalam"]),
+        (IndicFontPreset::NotoSerifSouthIndian, vec!["Noto Serif Tamil"]),
+    ] {
+        let found = with(preset);
+        let found: Vec<&str> = found.iter().map(String::as_str).collect();
+        assert_eq!(found.len(), expected.len(), "{preset:?}: {found:?}");
+        for family in expected {
+            assert!(found.contains(&family), "{preset:?} should include {family}: {found:?}");
+        }
+    }
+}
+
 /// A served family has no local face, so its scripts are unknown: a script filter keeps it listed.
 #[trial]
 fn a_script_filter_keeps_a_served_family() {
@@ -836,6 +939,15 @@ fn a_script_filter_keeps_a_served_family() {
     open(&mut fx);
     assert!(present(&fx, "Gotham"), "the served family lists");
     assert!(!present(&fx, "Inter"), "a local family without Thai is filtered out");
+}
+
+#[trial]
+fn an_indic_preset_excludes_a_served_family_with_unknown_script_coverage() {
+    let mut filters = FontFilters::default();
+    filters.indic_preset = Some(IndicFontPreset::NotoSansDevanagari);
+    let (mut fx, _) = rig_with(catalog_of(&[INTER_REGULAR]), vec!["Noto Sans Tamil".to_owned()], FontPickerSettings::default(), Some(filters));
+    open(&mut fx);
+    assert!(!present(&fx, "Noto Sans Tamil"), "unknown coverage must not pass a Devanagari preset");
 }
 
 #[trial]
@@ -1927,7 +2039,10 @@ fn the_sample_text_dropdown_picks_what_every_sample_shows() {
     assert_eq!(settings.borrow().sample_text.as_deref(), Some("word"), "the choice is kept in the settings");
     assert!(fx.by_label("Inter: Abc").is_some(), "the row follows the chosen sample text");
     assert!(fx.by_label("Inter: Hello").is_none(), "no row keeps the earlier text");
-    assert!(fx.texts().iter().any(|painted| painted.text == "Abc"), "the banner shows the chosen text");
+    let banner = fx.by_label("Font preview: Inter").expect("the banner names the current family").rect;
+    let in_banner = |text: &str| fx.texts().iter().any(|painted| painted.text == text && banner.contains(painted.rect.center()));
+    assert!(in_banner("Abc"), "the banner shows the chosen text");
+    assert!(!in_banner("Hello"), "the banner no longer shows the earlier text");
 
     let stored = |key: &str| {
         let mut settings = FontPickerSettings::default();

@@ -699,3 +699,60 @@ fn a_press_on_a_control_hides_its_tooltip_until_the_pointer_leaves() {
     fixture.settle();
     assert!(shows(&fixture), "once the pointer left and came back, a rest shows the tooltip again");
 }
+
+/// A select's own tooltip, shown under the face part its list opens from.
+const PROFILE_TIP: &str = "Variable width profile";
+
+/// Shows a select with a tooltip of its own; its face is a part that toggles the list.
+fn profile_select(ui: &mut Ui) {
+    let entries = [craft_ui::contract::Entry::new(0u8, "Uniform"), craft_ui::contract::Entry::new(1u8, "Taper")];
+    craft_ui::pickers::Select::new("Profile", craft_ui::contract::Bind::given(0u8), &entries)
+        .tooltip(PROFILE_TIP)
+        .show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(120.0, 24.0)));
+}
+
+/// A click on a select's face, a part of the select, opens its list and hides the select's own tooltip, which would
+/// lie over the list's first entry; it stays hidden while the pointer rests on the face after the click, and after
+/// Escape closes the list, until the pointer leaves the select.
+#[trial]
+fn a_click_on_a_selects_face_hides_its_tooltip_over_the_open_list() {
+    let mut fixture = Fixture::new(profile_select);
+    fixture.settle();
+    let shows = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text == PROFILE_TIP);
+    let center = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(120.0, 24.0)).center();
+    fixture.frame(vec![moved(center)]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture), "a rest on the select shows its tooltip");
+
+    fixture.click_at(center);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "the click opens the list");
+    assert!(!shows(&fixture), "the select's tooltip stays hidden over its open list while the pointer rests on the face");
+
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "Escape closes the list");
+    assert!(!shows(&fixture), "the press keeps the tooltip hidden after the list closes, until the pointer leaves the select");
+}
+
+/// A list opened with the keyboard hides the select's tooltip too: the keyboard's tooltip shows on the focused select,
+/// and goes when Space opens the list under it.
+#[trial]
+fn a_list_opened_with_the_keyboard_hides_its_selects_tooltip() {
+    let mut fixture = Fixture::new(profile_select);
+    fixture.settle();
+    let shows = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text == PROFILE_TIP);
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture), "the keyboard on the select shows its tooltip");
+
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "Space opens the list");
+    assert!(!shows(&fixture), "the select's tooltip hides while its list is open");
+}
