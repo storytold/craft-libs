@@ -320,6 +320,8 @@ pub struct PaintBar<'a, M: Value> {
     modes: &'a [Entry<M>],
     /// The percent fields step and scrub as an options bar's ([`bar_fields`](Self::bar_fields)).
     bar_fields: bool,
+    /// The percent fields step as an options bar's ([`bar_steps`](Self::bar_steps)).
+    bar_steps: bool,
     opacity_leading_plus_absolute: bool,
     erase_to_history_enabled: bool,
     whole_percent_typing: bool,
@@ -364,6 +366,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
             whole_percent_typing: false,
             opacity_key: None,
             bar_fields: false,
+            bar_steps: false,
         }
     }
 
@@ -398,6 +401,14 @@ impl<'a, M: Value> PaintBar<'a, M> {
     /// Off by default.
     pub fn bar_fields(mut self) -> Self {
         self.bar_fields = true;
+        self.bar_steps = true;
+        self
+    }
+
+    /// The percent fields' arrow keys step as an options bar's do (`NumberField::bar_steps`), and a drag on a field's
+    /// body still scrubs it: the keys of [`bar_fields`](Self::bar_fields) without its label-only scrub. Off by default.
+    pub fn bar_steps(mut self) -> Self {
+        self.bar_steps = true;
         self
     }
 
@@ -429,6 +440,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
             whole_percent_typing,
             opacity_key,
             bar_fields,
+            bar_steps,
         } = self;
         let words = Env::of(ui).words::<PaintBarWords>();
         let eraser = if tool == PaintTool::Eraser { eraser_mode.as_deref().copied().unwrap_or_default() } else { EraserMode::Brush };
@@ -445,6 +457,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
             load: false,
             clean: false,
             bar_fields,
+            bar_steps,
         };
         let shown = Row::new().gap(Gap::Item).show(ui, |ui, cx| {
             if tool == PaintTool::MixerBrush {
@@ -542,8 +555,10 @@ struct Pass<'p, M: Value> {
     invalid_entry: Option<RangeAlert>,
     load: bool,
     clean: bool,
-    /// The percent fields step and scrub as an options bar's.
+    /// The percent fields scrub only by their labels, as an options bar's.
     bar_fields: bool,
+    /// The percent fields' arrow keys step as an options bar's.
+    bar_steps: bool,
 }
 
 impl<M: Value> Pass<'_, M> {
@@ -600,6 +615,7 @@ impl<M: Value> Pass<'_, M> {
     fn percent(&mut self, ui: &mut Ui, salt: &'static str, caption: &Label, percents: Percents, current: f64, set: fn(&mut PaintValues<M>, f64)) {
         let Percents { range, enabled, pointer_caret, leading_plus_absolute, whole, key, tip, blank_when_disabled } = percents;
         let bar = self.bar_fields;
+        let bar_steps = self.bar_steps;
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
         // run's events and alert are collected.
         // Named because three results in one inline tuple type reads worse than an alias, and the lint gate says so:
@@ -621,7 +637,8 @@ impl<M: Value> Pass<'_, M> {
                 .pointer_caret_on_focus(pointer_caret)
                 .whole_percent_typing(whole)
                 .scrub_by_label();
-            let field = if bar { field.bar_steps().label_scrub_only() } else { field };
+            let field = if bar_steps { field.bar_steps() } else { field };
+            let field = if bar { field.label_scrub_only() } else { field };
             let field = match key {
                 Some(key) => field.doc_key(key),
                 None => field,
