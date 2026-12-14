@@ -701,9 +701,19 @@ impl Band<'_> {
     /// Camera-space depth of a world point, NaN when it overflows `f32` (infinity marks an
     /// empty pixel, and [`try_render`] rejects NaN).
     fn cam_z(&self, p: [f32; 3]) -> f32 {
-        let view = self.s.view;
-        let z = view[2][0] * p[0] + view[2][1] * p[1] + view[2][2] * p[2] + view[2][3];
-        if z.is_finite() { z } else { f32::NAN }
+        let row = self.s.view[2];
+        let z = row[0] * p[0] + row[1] * p[1] + row[2] * p[2] + row[3];
+        if z.is_finite() {
+            return z;
+        }
+        if !p.iter().all(|value| value.is_finite()) {
+            return f32::NAN;
+        }
+        // An intermediate product may overflow even when the completed dot product fits.
+        let [x, y, z, translation] = row.map(f64::from);
+        let [px, py, pz] = p.map(f64::from);
+        let wide = crate::scene::sum_of_products([(x, px), (y, py), (z, pz), (translation, 1.0)]) as f32;
+        if wide.is_finite() { wide } else { f32::NAN }
     }
 
     /// The untranslated camera-depth dot product in `f64` for auxiliary surface comparisons.
@@ -1192,6 +1202,38 @@ mod tests {
         super::DEPTH_TIE_EXPANSIONS.with(|calls| assert_eq!(calls.get(), 0, "separated f64 estimates computed exact expansions"));
         row.offer(0, 2.0, surface(2), &b, || panic!("equal depth replaced the surface"), 40);
         super::DEPTH_TIE_EXPANSIONS.with(|calls| assert_eq!(calls.get(), 1, "equal estimates must use exact expansions"));
+    }
+
+    #[test]
+    fn a_camera_depth_stays_finite_when_translation_cancels_an_overflowing_product() {
+        let mut scene = Scene {
+            width: 4,
+            height: 4,
+            vertices: [[2e38, -0.75, -0.75], [2e38, 0.75, -0.75], [2e38, 0.0, 0.75]].map(|pos| Vertex { pos, ..Vertex::default() }).to_vec(),
+            materials: vec![Material { unlit: true, double_sided: true, ..Material::default() }],
+            indices: vec![0, 1, 2],
+            opaque_count: 3,
+            part_ids: vec![7],
+            ..Scene::default()
+        };
+        scene.clip = [[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 0.5], [0.0, 0.0, 0.0, 1.0]];
+        scene.view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [2.0, 0.0, 1.0, -2e38], [0.0, 0.0, 0.0, 1.0]];
+        let limits = Limits::default();
+        let color = try_render(&scene, &limits).expect("the final camera depth is representable in an ordinary render");
+        let auxiliary = super::try_render_with_aux(&scene, &limits).expect("the final camera depth is representable in an auxiliary render");
+        assert_eq!(auxiliary.target.color, color.color);
+        let mut surfaces = 0;
+        for depth in auxiliary.aux.depth {
+            if depth != f32::INFINITY {
+                assert!((depth / 2e38 - 1.0).abs() < 0.0001, "camera depth was {depth}");
+                surfaces += 1;
+            }
+        }
+        assert!(surfaces > 0, "the triangle covers pixels");
+
+        scene.view[2][3] = 0.0;
+        assert!(matches!(try_render(&scene, &limits), Err(RenderError::BadPixel(_))));
+        assert!(matches!(super::try_render_with_aux(&scene, &limits), Err(RenderError::BadPixel(_))));
     }
 
     #[test]
