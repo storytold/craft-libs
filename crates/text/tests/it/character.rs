@@ -598,15 +598,79 @@ fn character_submit_diagnostic_valid_only() {
     character_submit_dialog_diagnostic(false, true);
 }
 
-fn character_submit_dialog_diagnostic(round_trip: bool, valid_only: bool) {
-    use craft_host::{AppInfo, Host};
+type CharacterSubmitSnapshots = std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<(bool, f32, Option<f32>, bool, bool, Option<usize>)>>>;
+
+fn character_submit_fixture(
+    round_trip: bool,
+    shown: std::rc::Rc<std::cell::Cell<bool>>,
+    answers: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
+    alerts: std::rc::Rc<std::cell::RefCell<Vec<craft_ui::text::RangeAlert>>>,
+    changes: std::rc::Rc<std::cell::RefCell<Vec<craft_behavior::EditEvent<craft_text::ui::character::CharacterChange>>>>,
+    observed: CharacterSubmitSnapshots,
+) -> Fixture {
     use craft_text::ui::character::CharacterChange;
     use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
     use craft_ui::dialog::Dialog;
     use craft_ui::sections::{DialogRole, FooterButton};
+    use egui::Key;
+    use std::cell::Cell;
+    let mut other = String::new();
+    let stored_size = Cell::new(30.0);
+    // Keep only the last 16 eventful frames of this fixture; assertions format these only on failure.
+    Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let enter = ui.ctx().input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::Enter, pressed: true, .. })));
+        let host_size = stored_size.get();
+        let mut size_edit = None;
+        let mut invalid = false;
+        let out = Dialog::new("Type settings")
+            .opened(Bind::bound(&mut now))
+            .buttons([FooterButton::new("Apply", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                let values = CharacterValues { size: Some(stored_size.get()), ..Default::default() };
+                let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+                size_edit = out
+                    .edits
+                    .iter()
+                    .filter_map(|event| match event.landed() {
+                        Some(CharacterChange::Size(value)) => Some(*value),
+                        _ => None,
+                    })
+                    .next_back();
+                invalid = out.size_invalid_entry.is_some();
+                if round_trip {
+                    for event in &out.edits {
+                        if let Some(CharacterChange::Size(value)) = event.landed() {
+                            stored_size.set(*value);
+                        }
+                    }
+                }
+                alerts.borrow_mut().extend(out.size_invalid_entry);
+                changes.borrow_mut().extend(out.edits);
+                craft_ui::text::TextField::new("Another field", Bind::bound(&mut other)).show(ui);
+            });
+        if enter || size_edit.is_some() || invalid || now != shown.get() || out.picked.is_some() {
+            let mut frames = observed.borrow_mut();
+            if frames.len() == 16 {
+                frames.pop_front();
+            }
+            // (Enter present, host size, last size edit, invalid entry, open, picked)
+            frames.push_back((enter, host_size, size_edit, invalid, now, out.picked));
+        }
+        if let Some(pick) = out.picked {
+            answers.borrow_mut().push(pick);
+        }
+        shown.set(now);
+    })
+}
+
+fn character_submit_dialog_diagnostic(round_trip: bool, valid_only: bool) {
+    use craft_host::{AppInfo, Host};
+    use craft_text::ui::character::CharacterChange;
     use egui::{Key, Modifiers};
     use std::{
         cell::{Cell, RefCell},
+        collections::VecDeque,
         rc::Rc,
         sync::Arc,
     };
@@ -619,46 +683,8 @@ fn character_submit_dialog_diagnostic(round_trip: bool, valid_only: bool) {
         let picks = Rc::new(RefCell::new(Vec::new()));
         let reports = Rc::new(RefCell::new(Vec::new()));
         let edits = Rc::new(RefCell::new(Vec::new()));
-        let (shown, answers, alerts, changes) = (open.clone(), picks.clone(), reports.clone(), edits.clone());
-        let mut other = String::new();
-        let stored_size = Cell::new(30.0);
-        let trace = std::env::var_os("CRAFT_CHARACTER_SUBMIT_TRACE").is_some();
-        let mut fixture = Fixture::new(move |ui| {
-            let mut now = shown.get();
-            let out = Dialog::new("Type settings")
-                .opened(Bind::bound(&mut now))
-                .buttons([FooterButton::new("Apply", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
-                .show(ui, |ui, _| {
-                    let values = CharacterValues { size: Some(stored_size.get()), ..Default::default() };
-                    let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
-                    if trace {
-                        eprintln!(
-                            "character-submit input={:?} host_size={} edits={:?} invalid={:?}",
-                            ui.ctx().input(|i| i.events.clone()),
-                            stored_size.get(),
-                            out.edits,
-                            out.size_invalid_entry
-                        );
-                    }
-                    if round_trip {
-                        for event in &out.edits {
-                            if let Some(CharacterChange::Size(value)) = event.landed() {
-                                stored_size.set(*value);
-                            }
-                        }
-                    }
-                    alerts.borrow_mut().extend(out.size_invalid_entry);
-                    changes.borrow_mut().extend(out.edits);
-                    craft_ui::text::TextField::new("Another field", Bind::bound(&mut other)).show(ui);
-                });
-            if trace {
-                eprintln!("character-submit dialog open_before={} open_after={now} picked={:?}", shown.get(), out.picked);
-            }
-            if let Some(pick) = out.picked {
-                answers.borrow_mut().push(pick);
-            }
-            shown.set(now);
-        });
+        let snapshots = Rc::new(RefCell::new(VecDeque::new()));
+        let mut fixture = character_submit_fixture(round_trip, open.clone(), picks.clone(), reports.clone(), edits.clone(), snapshots.clone());
         let (i18n, problems) = craft_i18n::I18n::from_owned([], &[]);
         assert!(problems.is_empty());
         i18n.set_format(craft_i18n::Format::from_tag("de"));
@@ -683,7 +709,7 @@ fn character_submit_dialog_diagnostic(round_trip: bool, valid_only: bool) {
             }
         }
         let valid = text == "12,5";
-        assert_eq!(open.get(), !valid && end != "escape", "{text} {end}: only the intended dialog ending closes it");
+        assert_eq!(open.get(), !valid && end != "escape", "{text} {end}: only the intended dialog ending closes it; frames={:?}", snapshots.borrow());
         assert_eq!(&*picks.borrow(), if valid { &[0][..] } else { &[][..] }, "{text} {end}: only valid Enter picks Apply");
         assert_eq!(reports.borrow().len(), usize::from(!valid && end == "enter"), "only the rejected Enter reports an invalid entry");
         let sizes: Vec<_> = edits
@@ -710,9 +736,10 @@ fn character_submit_dialog_diagnostic(round_trip: bool, valid_only: bool) {
             fixture.key(Key::Enter, Modifiers::NONE).settle();
             assert!(
                 edits.borrow().iter().any(|event| matches!(event.value(), Some(CharacterChange::Size(value)) if *value == 12.5)),
-                "the corrected draft really commits"
+                "the corrected draft really commits; frames={:?}",
+                snapshots.borrow()
             );
-            assert!(!open.get(), "a later valid Enter still accepts this same dialog");
+            assert!(!open.get(), "a later valid Enter still accepts this same dialog; frames={:?}", snapshots.borrow());
             assert_eq!(&*picks.borrow(), &[0]);
             assert_eq!(reports.borrow().len(), 1, "the earlier refusal is not repeated");
         } else if end == "blur" {
