@@ -685,21 +685,32 @@ fn polygonal_fill_two_point_closure_releases_pending_preview() {
         let c = rig.canvas() + vec2(0.0, 40.0);
 
         rig.fixture.click_at(a).click_at(b);
-        if close_with_pointer {
-            rig.fixture.click_at(a);
-        } else {
-            rig.fixture.key(egui::Key::Enter, NONE);
-        }
-        rig.fixture.idle(2);
-        assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "a two-point line does not make a fill edit");
+        assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "the open two-point line has not made a fill edit");
         assert_ne!(
             rig.with(|workspace| workspace.settings().color_adaptation),
             ColorAdaptation::High,
             "the preview change uses a distinct fill parameter"
         );
         let preview_jobs_before = rig.preview_jobs();
-        rig.with(|workspace| workspace.settings_mut().color_adaptation = ColorAdaptation::High);
+        rig.set("colorAdaptation", serde_json::json!("high"));
         rig.fixture.idle(2);
+        assert_eq!(
+            rig.with(|workspace| workspace.settings().color_adaptation),
+            ColorAdaptation::High,
+            "the fill parameter changed while the polygon stayed open"
+        );
+        assert_eq!(rig.preview_jobs(), preview_jobs_before, "an open polygon suppresses its changed preview request");
+
+        if close_with_pointer {
+            rig.fixture.click_at(a);
+        } else {
+            let canvas = rig.fixture.by_role(Role::CANVAS).into_iter().next().expect("the workspace shows a canvas");
+            rig.fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &canvas).idle(2);
+            assert_eq!(craft_ui::testing::access::focused_key(rig.fixture.tree()), canvas.node, "the canvas receives Enter");
+            rig.fixture.key(egui::Key::Enter, NONE);
+        }
+        rig.fixture.idle(2);
+        assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "a two-point line does not make a fill edit");
         assert!(rig.preview_jobs() > preview_jobs_before, "two-point closure releases the pending preview");
 
         for at in [a, b, c] {
