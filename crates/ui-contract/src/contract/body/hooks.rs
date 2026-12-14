@@ -438,7 +438,7 @@ impl BodyHooks<'_> {
                     _ => self.mount_room(&props, (at.ui, at.place), id, at.at, at.scx.tokens),
                 };
                 let inline = matches!((at.at, &props.mount), (ShowAt::Flow, Mount::Inline));
-                let given = self.given_axes(&props, at.place, at.at);
+                let given = self.given_axes(&props, at.place, at.at, None);
                 let shared_axis = inline
                     && [(craft_behavior::Axis::X, given.0), (craft_behavior::Axis::Y, given.1)]
                         .into_iter()
