@@ -769,10 +769,11 @@ let au: Vec<u8> = file.read_unit(&bytes, v, 0)?; // the first access unit
   them, whose PMT and video or audio packets (not scrambled) are in the file. A recorder that stores one program of
   a multiplex often keeps the multiplex's PAT, so the programs listed before it may be missing; the
   programs a later PAT adds come after those of the PATs before it. An earlier program is taken
-  however late it begins. When no program has video or audio packets, it is the first one with a
-  PMT; without any PMT there are no streams, and a warning says so. A program taken after an
-  earlier one's PMT was seen is read from its first video or audio packet on, any other from its
-  PMT on.
+  however late it begins. A packet counts for the programs whose PMT lists its PID at that point of
+  the file, so a PID that a later PMT leaves out no longer does. When no program has video or audio
+  packets, it is the first one with a PMT; without any PMT there are no streams, and a warning says
+  so. A program taken after an earlier one's PMT was seen is read from its first video or audio
+  packet on, any other from its PMT on.
 - **Program streams**: MPEG-2 and MPEG-1 packs, system headers, the program stream map (stream
   types for elementary stream ids), padding, private stream 2 (DVD navigation) skipped, private
   stream 1 split by sub-stream id. Garbage resynchronises on the next pack or PES start code,

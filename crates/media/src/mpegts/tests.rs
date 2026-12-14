@@ -1122,6 +1122,47 @@ fn a_program_with_a_pmt_but_no_video_or_audio_gives_way() {
     assert_eq!(open(&mux.out).unwrap().program, Some(2));
 }
 
+/// A packet counts for the programs whose PMT in use lists its PID as video or audio. A PID that an
+/// update takes out of one program is left to the next one that lists it; one that both list is the
+/// first one's.
+#[test]
+fn a_pid_that_a_pmt_update_leaves_out_no_longer_selects_the_program() {
+    const A: (u8, u16) = (0x03, 0x201);
+    const B: (u8, u16) = (0x03, 0x101);
+    // program, version, streams
+    type Pmt<'a> = (u16, u8, &'a [(u8, u16)]);
+    // the PMTs, then audio on A
+    let record = |pmts: &[Pmt]| {
+        let mut mux = TsMux::new(false);
+        mux.section(0, &pat_section(0, 0, &[(1, 0x100), (2, 0x200), (3, 0x300)]));
+        for &(n, version, streams) in pmts {
+            mux.section(n << 8, &pmt_section_for(n, version, true, 0x201, streams));
+        }
+        mux.put(&[Put::Audio(2, 1), Put::Audio(2, 2)]);
+        mux
+    };
+    for (pmts, want, what) in [
+        (&[(1, 0, &[A][..]), (2, 0, &[A]), (1, 1, &[B])][..], 2, "the update comes after the PMT of program 2"),
+        (&[(1, 0, &[A]), (1, 1, &[B]), (2, 0, &[A])], 2, "the update comes before the PMT of program 2"),
+        (&[(1, 0, &[A]), (3, 0, &[A]), (2, 0, &[A]), (1, 1, &[B])], 2, "program 3 lists it too"),
+        (&[(1, 0, &[A]), (2, 0, &[A]), (3, 0, &[A]), (1, 1, &[B]), (2, 1, &[])], 3, "it is left out of program 2 as well"),
+        (&[(1, 0, &[A]), (2, 0, &[A]), (1, 1, &[(0x06, A.1), B])], 2, "it is private data of program 1 now"),
+        (&[(1, 0, &[A]), (2, 0, &[A]), (1, 1, &[B, A])], 1, "the update keeps it"),
+        (&[(1, 0, &[A]), (2, 0, &[A]), (1, 1, &[B]), (1, 2, &[A])], 1, "a second update brings it back"),
+        (&[(2, 0, &[A]), (1, 0, &[B]), (1, 1, &[A])], 1, "the update adds it"),
+    ] {
+        let data = record(pmts).out;
+        let f = open(&data).unwrap();
+        assert_eq!(f.program, Some(want), "{what}");
+        let s = f.streams.iter().position(|s| s.id == StreamId::Pid(A.1)).unwrap();
+        assert_eq!(stream_bytes(&f, &data, s), [mp2_frame(1), mp2_frame(2)], "{what}");
+    }
+    // the first program is still read when its new audio begins later
+    let mut mux = record(&[(1, 0, &[A]), (2, 0, &[A]), (1, 1, &[B])]);
+    mux.put(&[Put::Audio(1, 3)]);
+    assert_eq!(open(&mux.out).unwrap().program, Some(1));
+}
+
 /// Programs past the limit on what is kept are forgotten, and their PIDs with them: a program listed
 /// after one of those, with its audio on the same PID, is still found.
 #[test]

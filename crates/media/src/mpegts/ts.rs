@@ -1,6 +1,6 @@
 //! Transport streams (H.222.0 §2.4.3): packets, PSI (PAT/PMT), PES reassembly.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::es::Splitter;
 use super::pes::{self, PesHeader};
@@ -502,10 +502,23 @@ fn resync(block: &[u8], from: usize, packet_size: usize, sync_offset: usize, at_
     (i, true)
 }
 
-/// Register the elementary streams a (CRC-checked) PMT section announces and that are not yet known.
+fn is_av(codec: &Codec) -> bool {
+    matches!(codec.kind(), Kind::Video | Kind::Audio)
+}
+
+/// Register the elementary streams a (CRC-checked) PMT section announces and that are not yet known,
+/// and set `av` to the PIDs it lists as video or audio, less those known as something else.
 /// For a `later` PMT version, returns whether it changed a known stream's type or left one out.
-fn add_pmt_streams(sec: &[u8], packet_size: usize, later: bool, es: &mut HashMap<u16, EsState>, order: &mut Vec<u16>) -> bool {
+fn add_pmt_streams(
+    sec: &[u8],
+    packet_size: usize,
+    later: bool,
+    es: &mut HashMap<u16, EsState>,
+    order: &mut Vec<u16>,
+    av: &mut BTreeSet<u16>,
+) -> bool {
     let mut changed = false;
+    av.clear();
     let mut listed: Vec<u16> = Vec::new();
     let pinfo = (((sec[10] & 0x0F) as usize) << 8) | sec[11] as usize;
     let prog_desc = sec.get(12..12 + pinfo).unwrap_or(&[]);
@@ -519,15 +532,18 @@ fn add_pmt_streams(sec: &[u8], packet_size: usize, later: bool, es: &mut HashMap
         let desc = sec.get(i + 5..(i + 5 + ilen).min(end)).unwrap_or(&[]);
         i += 5 + ilen;
         listed.push(pid);
+        let mut codec = codec_of(st, desc, hdmv);
+        if codec == Codec::Unknown(6) && prog_desc.windows(4).any(|w| w == b"AC-3") {
+            codec = Codec::Ac3;
+        }
+        if is_av(&codec) && es.get(&pid).is_none_or(|old| is_av(&old.stream.codec)) {
+            av.insert(pid);
+        }
         if let Some(old) = es.get(&pid) {
             if later && old.stream.stream_type != st {
                 changed = true;
             }
             continue;
-        }
-        let mut codec = codec_of(st, desc, hdmv);
-        if codec == Codec::Unknown(6) && prog_desc.windows(4).any(|w| w == b"AC-3") {
-            codec = Codec::Ac3;
         }
         let stream = Stream {
             id: StreamId::Pid(pid),
@@ -562,6 +578,8 @@ struct Program {
     es: HashMap<u16, EsState>,
     /// The streams' PIDs in PMT order.
     order: Vec<u16>,
+    /// The video and audio PIDs of the PMT in use. `es` also keeps those that only an earlier one listed.
+    av: BTreeSet<u16>,
     /// One timestamp unwrapper for the program: its streams share one clock, so a stream whose
     /// first timestamp lies just after the 33-bit wrap stays in step with one just before it.
     unwrap: Unwrap,
@@ -575,7 +593,9 @@ impl Program {
     fn read_pmt(&mut self, sec: &[u8], packet_size: usize, later: bool) {
         self.version = pmt_version(sec);
         self.pcr_pid = (((sec[8] & 0x1F) as u16) << 8) | sec[9] as u16;
-        self.pmt_changed |= add_pmt_streams(sec, packet_size, later, &mut self.es, &mut self.order);
+        self.pmt_changed |= add_pmt_streams(sec, packet_size, later, &mut self.es, &mut self.order, &mut self.av);
+        // its packets go to the section parser
+        self.av.remove(&self.pmt_pid);
     }
 
     /// Index from this packet on, with the PCRs read so far as the clock. Packets may have been
@@ -631,6 +651,40 @@ struct PmtPid {
     duplicates: u64,
 }
 
+/// For each video or audio PID, the places of the programs whose PMT in use lists it.
+#[derive(Default)]
+struct Waiting(HashMap<u16, BTreeSet<usize>>);
+
+impl Waiting {
+    fn first(&self, pid: u16) -> Option<usize> {
+        self.0.get(&pid)?.first().copied()
+    }
+
+    fn add(&mut self, pids: &BTreeSet<u16>, place: usize) {
+        for &pid in pids {
+            self.0.entry(pid).or_default().insert(place);
+        }
+    }
+
+    fn remove(&mut self, pids: &BTreeSet<u16>, place: usize) {
+        for pid in pids {
+            if let Some(places) = self.0.get_mut(pid) {
+                places.remove(&place);
+                if places.is_empty() {
+                    self.0.remove(pid);
+                }
+            }
+        }
+    }
+
+    fn keep_before(&mut self, place: usize) {
+        self.0.retain(|_, places| {
+            places.retain(|&k| k < place);
+            !places.is_empty()
+        });
+    }
+}
+
 /// Programs remembered from the PATs: more than one PAT can list (256 sections of 253 programs).
 const MAX_PROGRAMS: usize = 1 << 16;
 
@@ -660,8 +714,8 @@ struct Programs {
     weight: usize,
     /// The first place whose program has video or audio so far.
     taken: Option<usize>,
-    /// For each video or audio PID of the programs before `taken`, the first of those places.
-    waiting: HashMap<u16, usize>,
+    /// The programs of `known` before `taken`, by the PIDs whose next packet would take them.
+    waiting: Waiting,
     /// PMT sections with a bad CRC, by place.
     bad_crc: HashMap<usize, u64>,
     /// The PCRs so far of each PID that carries any, for the programs that are yet to start (a
@@ -739,7 +793,7 @@ impl Programs {
             }
         }
         if !pk.payload.is_empty()
-            && let Some(&place) = self.waiting.get(&pk.pid)
+            && let Some(place) = self.waiting.first(pk.pid)
         {
             self.take(place);
         }
@@ -773,6 +827,7 @@ impl Programs {
                 // a repeat of the PMT already used: no need to check it again
                 return;
             }
+            self.waiting.remove(&p.av, place);
             p.read_pmt(sec, packet_size, true);
         } else {
             let mut p = Program { number, pmt_pid: pid, ..Program::default() };
@@ -783,13 +838,7 @@ impl Programs {
         let Some(p) = self.known.get(&place) else { return };
         self.weight += p.weight() - before;
         if self.taken.is_none_or(|t| place < t) {
-            for e in p.es.values().filter(|e| matches!(e.stream.kind(), Kind::Video | Kind::Audio)) {
-                if let StreamId::Pid(av) = e.stream.id
-                    && av != pid
-                {
-                    self.waiting.entry(av).and_modify(|w| *w = place.min(*w)).or_insert(place);
-                }
-            }
+            self.waiting.add(&p.av, place);
         }
         while self.weight > MAX_STREAMS {
             // neither the first program nor the one taken
@@ -797,11 +846,7 @@ impl Programs {
             let Some(p) = self.known.remove(&last) else { break };
             self.weight -= p.weight();
             // a program listed after it may have the same PIDs and still fit
-            for pid in p.es.keys() {
-                if self.waiting.get(pid) == Some(&last) {
-                    self.waiting.remove(pid);
-                }
-            }
+            self.waiting.remove(&p.av, last);
         }
     }
 
@@ -817,7 +862,7 @@ impl Programs {
         self.taken = Some(place);
         self.known.retain(|&k, _| k <= place);
         self.weight = self.known.values().map(Program::weight).sum();
-        self.waiting.retain(|_, k| *k < place);
+        self.waiting.keep_before(place);
     }
 
     /// A scrambled packet on `pid`: its payload is noise to the splitter, only the continuity
