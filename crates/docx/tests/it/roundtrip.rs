@@ -3058,6 +3058,50 @@ fn wrap_text_sides_round_trip() {
 }
 
 #[test]
+fn a_picture_supplies_alt_text_only_when_its_frame_has_no_accessibility_properties() {
+    // The writer normally mirrors the properties. Give the two nodes independent values
+    // in a synthetic package made with our generated PNG, and inspect the first import.
+    let mut doc = Document::new();
+    let media = doc.add_media(tiny_png(), "png");
+    let mut p = Paragraph::new();
+    let pic = InlineObject::Image {
+        media,
+        w: 30.0,
+        h: 20.0,
+        alt: String::new(),
+        float: Float::default(),
+        crop: [0.0; 4],
+        fx: Default::default(),
+        ole: None,
+    };
+    p.insert_object(0, pic, &CharProps::default()).unwrap();
+    doc.body = vec![para_block(p)];
+    let bytes = craft_docx::write(&doc).unwrap();
+    let check = |frame, picture, expected: (&str, &str, bool)| {
+        let mut xml = document_xml(&bytes);
+        for (tag, (attrs, children)) in [("wp:docPr", frame), ("pic:cNvPr", picture)] {
+            let start = xml.find(&format!("<{tag} ")).unwrap();
+            let end = start + xml[start..].find("/>").unwrap() + 2;
+            xml.replace_range(start..end, &format!(r#"<{tag} id="1" name="Picture"{attrs}>{children}</{tag}>"#));
+        }
+        let read = craft_docx::read(&replace_part(&bytes, "word/document.xml", xml.as_bytes())).unwrap();
+        let obj = &paras(&read)[0].objects[0];
+        assert_eq!((obj.alt_text(), obj.frame().unwrap().2.alt.title.as_str(), obj.is_decorative()), expected);
+    };
+    let mark = concat!(
+        r#"<a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}">"#,
+        r#"<adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst>"#,
+    );
+    let off = mark.replace(r#"val="1""#, r#"val="0""#);
+    let described = (r#" descr="Sand &amp; sea" title="Coast""#, "");
+    check(("", ""), described, ("Sand & sea", "Coast", false));
+    check(("", ""), ("", mark), ("", "", true));
+    check((r#" descr="Map""#, ""), ("", mark), ("Map", "", false));
+    check((r#" descr="""#, ""), described, ("", "", false));
+    check(("", &off), ("", mark), ("", "", false));
+}
+
+#[test]
 fn alt_text_title_and_decorative_round_trip_for_every_object() {
     use craft_wordmodel::para::AltText;
     let mut d = Document::new();
