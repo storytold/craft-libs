@@ -152,7 +152,9 @@ impl<'a> BlackWhiteEditor<'a> {
             let chosen_hue = Cell::new(None);
             let names = [&words.reds, &words.yellows, &words.greens, &words.cyans, &words.blues, &words.magentas];
             let keys = ["reds", "yellows", "greens", "cyans", "blues", "magentas"];
-            let mut run = Run::start(&mut value, context, now, memory.began);
+            // Whole-value replacement invalidates the old composite before any row
+            // processes Escape or creates a new gesture in this pass.
+            let mut run = Run::start(&mut value, context, now, if owner_changed { None } else { memory.began });
             for (i, (name, key)) in names.into_iter().zip(keys).enumerate() {
                 let field = AdjustField::new(key, name.clone(), -200.0..=300.0, BlackWhite::DEFAULT_WEIGHTS[i])
                     .unit_kind(UnitKind::Percent)
