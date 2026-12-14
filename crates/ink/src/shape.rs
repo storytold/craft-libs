@@ -229,7 +229,7 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     }
     // Try each candidate from the farthest back: a farther sample can pass the shaft check yet
     // leave only one barb, and the earlier tip is then the real one.
-    for &ti in candidates.iter().rev() {
+    for &ti in candidates.iter().rev().take(16) {
         let tip = *p.get(ti)?;
         let shaft = dist(tail, tip);
         let straight = p.get(..=ti)?.iter().all(|q| seg_distance(tail, tip, *q) <= (0.06 * shaft).max(1.5));
@@ -249,7 +249,9 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
     // The head: the stroke after the tip leaves it twice, once for each barb.
     let head = p.get(ti..)?;
     let reach = head.iter().map(|q| dist(tip, *q)).fold(0.0, f32::max);
-    let (mut barbs, mut out, mut gap): (Vec<(f32, [f32; 2])>, bool, f32) = (Vec::new(), false, f32::INFINITY);
+    let mut barbs: Vec<(f32, [f32; 2])> = Vec::new();
+    let mut paths: Vec<Vec<[f32; 2]>> = Vec::new();
+    let (mut out, mut gap) = (false, f32::INFINITY);
     // A sparse return can overshoot the tip by a point or two; count that as the return too, or
     // the two barbs merge into one.
     let return_near = (0.25 * reach).max(0.03 * shaft);
@@ -261,9 +263,13 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
                     return None;
                 }
                 barbs.push((d, *q));
+                paths.push(Vec::new());
                 out = true;
             } else if let Some(b) = barbs.last_mut().filter(|b| d > b.0) {
                 *b = (d, *q);
+            }
+            if let Some(path) = paths.last_mut() {
+                path.push(*q);
             }
         } else {
             out = false;
@@ -273,6 +279,13 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
         }
     }
     let &[(l1, b1), (l2, b2)] = barbs.as_slice() else { return None };
+    // A barb is a straight excursion from the tip; a loop that doubles back inside it is not a
+    // barb, however far its farthest point is.
+    for ((len, end), path) in barbs.iter().zip(&paths) {
+        if path.iter().any(|q| seg_distance(tip, *end, *q) > 0.15 * len) {
+            return None;
+        }
+    }
     // The pen returns to the tip between the barbs.
     if gap > 0.35 * l1.min(l2) {
         return None;
@@ -501,7 +514,7 @@ fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
     ring
 }
 
-/// Whether the closed stroke goes once around its bounds' inscribed ellipse: every one of 16
+/// Whether the closed stroke goes once around its bounds' inscribed ellipse: every one of eight
 /// angular sectors around the centre has a sample. A stroke that retraces an arc leaves the
 /// sectors it never reached empty, though its radius RMS is as low as a full ellipse's.
 fn perimeter_traversal(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> bool {
@@ -510,10 +523,10 @@ fn perimeter_traversal(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> bool
         return false;
     }
     let (cx, cy) = (x0 + rx, y0 + ry);
-    let mut sectors = [false; 16];
+    let mut sectors = [false; 8];
     for q in p {
         let angle = ((q[1] - cy) / ry).atan2((q[0] - cx) / rx).rem_euclid(std::f32::consts::TAU);
-        if let Some(sector) = sectors.get_mut(((angle / std::f32::consts::TAU) * 16.0) as usize % 16) {
+        if let Some(sector) = sectors.get_mut(((angle / std::f32::consts::TAU) * 8.0) as usize % 8) {
             *sector = true;
         }
     }
@@ -797,6 +810,22 @@ mod tests {
             let hand = around(&[[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]], 12);
             assert_eq!(recognise(&hand).map(|s| s.name()), Some("rectangle"), "{w}x{h}: {:?}", recognise(&hand));
         }
+    }
+
+    #[test]
+    fn a_sparse_ellipse_still_fills_the_sectors() {
+        // 13 samples at 30 degrees cover all eight sectors: the traversal check must not require
+        // the 16 samples the old sector count did.
+        let sparse: Vec<[f32; 2]> = (0..=12).map(|i| i as f32 * 30.0f32.to_radians()).map(|a| [50.0 + 50.0 * a.cos(), 2.0 + 2.0 * a.sin()]).collect();
+        assert!(matches!(recognise(&sparse), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&sparse));
+    }
+
+    #[test]
+    fn a_looping_barb_is_not_an_arrow() {
+        // The first head excursion goes out to 100,-20 and back to 80,0: a triangular loop, not
+        // the straight barb of an arrow.
+        let looped = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [100.0, -20.0], [80.0, 0.0], [100.0, 0.0], [80.0, 20.0]];
+        assert!(!matches!(recognise(&looped), Some(InkShape::Arrow { .. })), "{:?}", recognise(&looped));
     }
 
     #[test]

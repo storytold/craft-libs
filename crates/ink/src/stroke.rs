@@ -252,7 +252,9 @@ impl Default for Brush {
 impl Brush {
     /// A solid brush of `tool` at the default thickness.
     pub fn new(tool: Tool) -> Brush {
-        Brush { tool, ..Brush::default() }
+        // The default 0.5 mm width, with the pencil's six-times and highlighter's twice height.
+        let (width_cm, height_cm) = ink_size_cm(tool, 0.5);
+        Brush { tool, width_cm, height_cm, ..Brush::default() }
     }
 
     /// Whether every value is one the format stores and a reader would get back unchanged.
@@ -682,6 +684,16 @@ mod tests {
         assert!(!stroke.is_valid());
         stroke.points[0].x = 0.0;
         assert!((stroke.length() - 13f64.sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_new_brush_has_its_tool_height() {
+        let pencil = Brush::new(Tool::Pencil);
+        assert!((pencil.height_cm - 6.0 * pencil.width_cm).abs() < 1e-6);
+        let highlighter = Brush::new(Tool::Highlighter);
+        assert!((highlighter.height_cm - 2.0 * highlighter.width_cm).abs() < 1e-6);
+        let pen = Brush::new(Tool::Pen);
+        assert_eq!(pen.height_cm, pen.width_cm);
     }
 
     #[test]

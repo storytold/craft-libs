@@ -198,7 +198,7 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Ink, Error> {
         return Err(Error::NotInkml(root.name));
     }
     only_children(&["inkml:definitions", "inkml:trace", "inkml:traceGroup", "inkml:timestamp", "inkml:annotation"], &root)?;
-    let timestamp = match root.child("inkml:timestamp") {
+    let timestamp = match only_child(&root, "inkml:timestamp")? {
         Some(element) => {
             only_children(&[], element)?;
             element.attr("timeString").map(str::to_owned)
@@ -576,6 +576,8 @@ fn read_brush(el: &El) -> Result<BrushDef, Error> {
             // dropped or changed by a save.
             "tip" => match value.trim() {
                 "rectangle" => mask_pen = true,
+                // Office defines `ellipse` as the default tip: a pen, written back without it.
+                "ellipse" => {}
                 other => return Err(Error::BadValue { what: "tip", value: other.to_owned() }),
             },
             "rasterOp" => match value.trim() {

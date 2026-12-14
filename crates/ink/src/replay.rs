@@ -228,16 +228,15 @@ impl Replay {
         }
         let Some(first) = finite.first().copied() else { return Vec::new() };
         let mut remaining = path_length(&finite) * fraction;
-        let mut walked = 0.0f64;
+        // Scale every segment by the same factor so the capped traversal is the geometric path
+        // compressed uniformly: a collinear extra point cannot move the head.
+        let raw: f64 = finite.windows(2).map(|p| (p[1].x - p[0].x).hypot(p[1].y - p[0].y)).filter(|d| d.is_finite()).sum();
+        let scale = if raw > MAX_LENGTH { MAX_LENGTH / raw } else { 1.0 };
         let mut out = Vec::new();
         out.push(first);
         for pair in finite.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            // Walk with the same total cap `path_length` applies, so the interpolated head and the
-            // timed length describe the same path.
-            let next = (walked + (b.x - a.x).hypot(b.y - a.y)).min(MAX_LENGTH);
-            let segment = next - walked;
-            walked = next;
+            let segment = (b.x - a.x).hypot(b.y - a.y) * scale;
             if segment <= remaining {
                 out.push(b);
                 remaining -= segment;
@@ -411,6 +410,13 @@ mod tests {
         let visible = replay.visible(0, &strokes[0].points);
         assert_eq!(visible.len(), 2);
         assert!((visible[1].x - 1e12).abs() < 1e6, "{}", visible[1].x);
+        // The same geometric path with a collinear middle point gives the same head: the cap is
+        // scaled over the whole path, not accumulated per segment.
+        let collinear = [stroke(&[[0.0, 0.0], [5e11, 0.0], [2e12, 0.0]], 0)];
+        let mut replay = Replay::new(&collinear, Options { min_duration: 1.0, max_duration: 1.0, ..Options::default() }).expect("a replay");
+        replay.seek(0.5);
+        let visible = replay.visible(0, &collinear[0].points);
+        assert!((visible.last().map_or(0.0, |p| p.x) - 1e12).abs() < 1e6, "{:?}", visible.last());
     }
 
     #[test]
