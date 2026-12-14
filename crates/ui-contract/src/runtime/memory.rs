@@ -994,6 +994,46 @@ pub trait StageAccess: sealed::Sealed {
     }
 }
 
+type ShownWrite = Box<dyn FnOnce(&Context) + Send>;
+
+#[derive(Default)]
+struct ShownWrites(Vec<ShownWrite>);
+
+impl Stored for ShownWrites {}
+
+pub(crate) fn apply_shown_writes(ctx: &Context, viewport: ViewportId, restarted: bool) {
+    if let Some(ShownWrites(writes)) = PerViewport::<ShownWrites>::with_existing(ctx, viewport, std::mem::take)
+        && !restarted
+        && pass::first_of_frame(ctx)
+    {
+        for write in writes {
+            write(ctx);
+        }
+    }
+}
+
+impl crate::contract::BodyCx<'_> {
+    /// Sets a shown slot for the next frame if this pass supplies the presented output. Call once per slot per pass.
+    #[doc(hidden)]
+    pub fn remember_when_shown<T: Slot + PartialEq>(&mut self, part: impl Hash + Debug, value: T) {
+        face_guard(self.stage());
+        let id = sub(self.base(), ("mem", part));
+        if self.stage().is_peek() || *self.stage_mut().shown::<T>(id) == value {
+            return;
+        }
+        let stage = self.stage();
+        let owner = stage.owner();
+        let ctx = stage.ctx();
+        crate::runtime::replay::block(ctx);
+        let write = move |ctx: &Context| {
+            let mut stage = MemoryStage::open_after(ctx, id, owner);
+            *stage.shown::<T>(id) = value;
+            stage.write_back();
+        };
+        PerViewport::<ShownWrites>::with(ctx, pass::current_viewport(ctx), |writes| writes.0.push(Box::new(write)));
+    }
+}
+
 impl<X: StageAccess> Remember for X {
     fn key(&self, part: impl Hash + Debug) -> Id {
         self.key_base().with(part)

@@ -16,9 +16,11 @@ use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, Target, trial};
-use egui::{Key, Modifiers, Pos2, Rect, Ui, vec2};
+use egui::{Context, FullOutput, Key, Modifiers, Plugin, Pos2, Rect, RepaintCause, Ui, vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const SNAP: &str = "Moves dragged objects to the nearest grid line.";
 const OFF: &str = "Only takes effect while a pen is connected.";
@@ -34,6 +36,8 @@ const NARROW: f32 = 760.0;
 
 struct Model {
     snap: bool,
+    replace_snap_key: bool,
+    discard_replacement_in_output: Option<Arc<AtomicBool>>,
     tablet: bool,
     gone: bool,
     show_gone: bool,
@@ -47,6 +51,8 @@ impl Default for Model {
     fn default() -> Self {
         Model {
             snap: false,
+            replace_snap_key: false,
+            discard_replacement_in_output: None,
             tablet: false,
             gone: false,
             show_gone: true,
@@ -65,7 +71,9 @@ impl PreferencesModel for Model {
                 "general",
                 "General",
                 vec![
-                    RowSpec::new("snap", "Snap to grid", RowKind::Bool(self.snap)).description(&self.snap_description).help(HELP),
+                    RowSpec::new(if self.replace_snap_key { "replacement" } else { "snap" }, "Snap to grid", RowKind::Bool(self.snap))
+                        .description(&self.snap_description)
+                        .help(HELP),
                     RowSpec::new("zoom", "Zoom with wheel", RowKind::Bool(false)).description(&self.zoom_description),
                     RowSpec::new("off", "Pen pressure", RowKind::Bool(false)).description(OFF).enabled(false),
                     RowSpec::new("tablet", "Tablet input", RowKind::CustomRows).description(TABLET),
@@ -100,6 +108,13 @@ impl PreferencesModel for Model {
     fn reset_page(&mut self, _: &str) {}
 
     fn nested(&mut self, ui: &mut Ui) {
+        if !ui.is_sizing_pass() && std::mem::take(&mut self.replace_snap_key) {
+            if let Some(armed) = &self.discard_replacement_in_output {
+                armed.store(true, Ordering::Relaxed);
+            } else {
+                ui.ctx().request_discard("test a temporary row replacement");
+            }
+        }
         if let Some(description) = self.restore_zoom_in_nested.take() {
             self.zoom_description = description;
             ui.ctx().request_discard("test a discard requested after the Preferences page");
@@ -219,6 +234,51 @@ fn the_line_keeps_its_row_while_the_pointer_is_off_the_rows() {
     let dialog = fixture.by_role(Role::DIALOG).first().map(|dialog| dialog.rect).expect("the window");
     point(&mut fixture, Pos2::new(dialog.center().x, dialog.top() + 8.0));
     assert!(painted(&fixture, SNAP), "the line still names the row the pointer left");
+}
+
+#[trial]
+fn a_nested_discard_keeps_the_last_described_row() {
+    a_discard_keeps_the_last_described_row(false);
+}
+
+#[trial]
+fn an_output_hook_discard_keeps_the_last_described_row() {
+    a_discard_keeps_the_last_described_row(true);
+}
+
+struct DiscardReplacement(Arc<AtomicBool>);
+
+impl Plugin for DiscardReplacement {
+    fn debug_name(&self) -> &'static str {
+        "discard a temporary row replacement"
+    }
+
+    fn output_hook(&mut self, _: &Context, output: &mut FullOutput) {
+        if self.0.swap(false, Ordering::Relaxed) {
+            output.platform_output.request_discard_reasons.push(RepaintCause::new_reason(self.debug_name()));
+        }
+    }
+}
+
+fn a_discard_keeps_the_last_described_row(discard_in_output: bool) {
+    let (mut fixture, model) = window(true, true);
+    if discard_in_output {
+        let armed = Arc::new(AtomicBool::new(false));
+        fixture.ctx().add_plugin(DiscardReplacement(Arc::clone(&armed)));
+        model.borrow_mut().discard_replacement_in_output = Some(armed);
+    }
+    let snap = control(&fixture, "Snap to grid");
+    point(&mut fixture, snap.rect.center());
+    let dialog = fixture.by_role(Role::DIALOG).first().map(|dialog| dialog.rect).expect("the window");
+    point(&mut fixture, Pos2::new(dialog.center().x, dialog.top() + 8.0));
+    assert!(painted(&fixture, SNAP), "the line remembers the departed row");
+
+    model.borrow_mut().replace_snap_key = true;
+    fixture.frame(Vec::new());
+    assert!(fixture.passes() >= 2, "the temporary row was followed by a rerun");
+    assert!(!model.borrow().replace_snap_key, "the nested host restored the original row");
+    fixture.settle();
+    assert!(painted(&fixture, SNAP), "a discarded replacement cannot clear the remembered row");
 }
 
 /// The line stands under the page, below every row and starting at the page's side, in each layout, the classic one

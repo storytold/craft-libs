@@ -1002,6 +1002,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     });
     pass_state::hold(&ctx);
     pass_state::begin_running(&ctx, PassFacts { viewport, pass_nr, frame_nr, now, elapsed });
+    memory::apply_shown_writes(&ctx, viewport, restarted);
     if root_pass.is_some() && pass::first_of_frame(&ctx) {
         prune_closed(&ctx);
     }

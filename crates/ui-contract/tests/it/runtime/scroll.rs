@@ -137,12 +137,10 @@ fn resetting_inside_a_body_cancels_an_access_scroll_from_its_old_offset() {
     let width = Cell::new(300.0);
     let mut show = |ui: &mut Ui| {
         in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(width.get(), 200.0)), |ui| {
-            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(owner).show(ui, |ui, _| {
+            let props = ContainerProps::new().scroll(Scroll::vertical());
+            ResettableBody { common: Common::default(), props, armed: &armed }.id(owner).show(ui, |ui, _| {
                 for _ in 0..40 {
                     Block::new(vec2(100.0, 20.0)).show(ui);
-                }
-                if armed.replace(false) {
-                    reset_scroll(ui.ctx(), owner);
                 }
             });
         });
@@ -160,6 +158,38 @@ fn resetting_inside_a_body_cancels_an_access_scroll_from_its_old_offset() {
     frames.frame(vec![access_request(AccessActionKind::ScrollDown, owner)], &mut show);
     assert!(scroll_position(&frames.ctx, owner).y > 0.0, "later access actions can scroll again");
 }
+
+#[derive(Component)]
+#[component(container)]
+struct ResettableBody<'a> {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    armed: &'a Cell<bool>,
+}
+
+impl Component for ResettableBody<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: ResettableBodyStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if !is_measuring(&cx.ctx) && self.armed.replace(false) {
+            reset_scroll(&cx.ctx, cx.id);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for ResettableBody<'_> {}
 
 #[trial]
 fn resetting_an_end_anchored_body_stops_following_content() {

@@ -8,7 +8,7 @@ use super::rows::{RowsOut, ShownRow, reset_button, show_row};
 use super::search::{self, Listed};
 use super::window::PreferencesState;
 use super::words::PreferencesWords;
-use crate::contract::{Bind, Gap, NoValue, Outcome, Pad, Pattern, Props, Scroll, Show as _, ShowContainer as _};
+use crate::contract::{Bind, BodyCx, Gap, NoValue, Outcome, Pad, Pattern, Props, Scroll, Show as _, ShowContainer as _};
 use crate::display::{Shade, Text};
 use crate::form::FieldGroup;
 use crate::layout::{CellAlign, GridFit};
@@ -144,17 +144,15 @@ struct LineMemory {
 }
 
 /// Returns the description for the line under the page ([`RowsOut::described`]). The live region announces a row's
-/// description once each time focus enters the row. Sizing passes and passes with a pending rerun only read the memory.
-fn description_line(ui: &Ui, cx: &mut impl Remember, rows: &RowsOut) -> Option<Label> {
+/// description once each time focus enters the row. Only the accepted pass remembers the displayed row.
+fn description_line(ui: &Ui, cx: &mut BodyCx<'_>, rows: &RowsOut) -> Option<Label> {
     let memory = cx.memory_at::<LineMemory>(LINE_PART).clone();
     let named = rows.described(memory.named.as_deref());
     if !ui.is_sizing_pass() {
         if let Some((key, description)) = rows.focused_description() {
             announce_focus_entry(ui.ctx(), cx.key(LINE_PART), cx.key((LINE_PART, key)), description.clone());
         }
-        if !crate::runtime::frame::will_rerun(ui.ctx()) {
-            *cx.memory_at::<LineMemory>(LINE_PART) = LineMemory { named: named.as_ref().map(|(key, _)| key.clone()) };
-        }
+        cx.remember_when_shown(LINE_PART, LineMemory { named: named.as_ref().map(|(key, _)| key.clone()) });
     }
     named.and_then(|(_, text)| text)
 }
@@ -210,8 +208,8 @@ impl<'a> PreferencesPage<'a> {
                 description_line(ui, cx, &out.rows)
             } else {
                 // A page that stops showing the line forgets it, so turning the line on again starts afresh.
-                if !ui.is_sizing_pass() && *cx.memory_at::<LineMemory>(LINE_PART) != LineMemory::default() {
-                    *cx.memory_at::<LineMemory>(LINE_PART) = LineMemory::default();
+                if !ui.is_sizing_pass() {
+                    cx.remember_when_shown(LINE_PART, LineMemory::default());
                 }
                 None
             };
