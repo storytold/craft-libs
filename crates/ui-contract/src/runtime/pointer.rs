@@ -1912,7 +1912,7 @@ struct TextClick {
     machine: PressMachine<Id>,
     /// The selection set on press, usually a collapsed caret.
     initial_selection: Option<(usize, usize)>,
-    /// Whether the press extended the selection on press or while held.
+    /// Whether the press changed a Shift selection, extended it on press, or extended it while held.
     selected: bool,
     /// The modifiers of a deferred release that can still click.
     held_mods: Option<Mods>,
@@ -1920,9 +1920,10 @@ struct TextClick {
     click: Option<SelectionClick>,
 }
 
-/// Steps the widget's primary press once per pass. A release within slop can click at any duration. Extending the
-/// selection on a single or Shift press, or during any held press, cancels the click. The press also ends if activation
-/// becomes unavailable, Escape cancels it, the window loses focus, or the widget is absent for a pass.
+/// Steps the widget's primary press once per pass. A release within slop can click at any duration. Changing the
+/// selection on a Shift press, or extending it on a single press or during any held press, cancels the click.
+/// The press also ends if activation becomes unavailable, Escape cancels it, the window loses focus, or the widget
+/// is absent for a pass.
 /// The selections contain the caret and anchor character indices, in that order, before and after the widget runs.
 pub(crate) fn text_click(
     ctx: &Context,
@@ -1976,11 +1977,12 @@ pub(crate) fn text_click(
         let new_press = state.machine.start() != start;
         if new_press {
             state.initial_selection = selection;
-            // A single or Shift press can extend an existing selection immediately. Other multiple presses
-            // establish their word or line selection as the baseline; extending it later still cancels the click.
+            // A single press can extend an existing selection immediately. A changed Shift selection also cancels
+            // the click when it collapses to a caret. Other multiple presses establish their word or line selection
+            // as the baseline; extending it later still cancels the click.
             state.selected = primary.is_some_and(|press| press.clicks == 1 || extends_on_press)
                 && selection != selection_before
-                && selection.is_some_and(|(caret, anchor)| caret != anchor);
+                && selection.is_some_and(|(caret, anchor)| extends_on_press || caret != anchor);
         }
         let release_held = state.machine.release_held();
         if !release_held || !was_held || new_press {

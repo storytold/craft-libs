@@ -345,6 +345,29 @@ fn selectable_text_suppresses_shift_selection_on_press() {
             assert_eq!(clicks.get(), 0, "Shift selection must not click");
             assert!(take_output(fixture.ctx()).fired.is_empty(), "Shift selection must not fire a command");
 
+            // A Shift press can also change a nonempty selection into an empty one.
+            fixture.advance(1.0);
+            fixture.hold(Modifiers::SHIFT);
+            let mut events = vec![Event::PointerMoved(from), primary(from, true, Modifiers::SHIFT)];
+            if immediate {
+                events.push(primary(from, false, Modifiers::SHIFT));
+            }
+            fixture.frame_through(events);
+            if !immediate {
+                fixture.frame_through(vec![primary(from, false, Modifiers::SHIFT)]);
+            }
+            assert!(copy_all_selected(&mut fixture).is_empty(), "Shift collapsed the selection");
+            assert_eq!(clicks.get(), 0, "a changed Shift selection must not click even when empty");
+            assert!(take_output(fixture.ctx()).fired.is_empty(), "collapsing with Shift must not fire a command");
+
+            // Recreate the range for the ordinary collapse below.
+            fixture.advance(1.0);
+            fixture.click_at(to);
+            fixture.hold(Modifiers::NONE);
+            assert_eq!(copy_all_selected(&mut fixture), ["2345"]);
+            assert_eq!(clicks.get(), 0);
+            assert!(take_output(fixture.ctx()).fired.is_empty());
+
             // Collapsing the selection with an ordinary press still activates.
             fixture.advance(1.0);
             fixture.click_at(from);
