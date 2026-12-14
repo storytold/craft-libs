@@ -85,6 +85,15 @@ fn invalid_or_ambiguous_targets_fail_atomically() {
         "<e:Event><r:Bag><r:li xml:lang='x-default'>A</r:li></r:Bag></e:Event>",
         "<e:Event><r:Alt><r:li xml:lang='x-default'><q:compound/></r:li></r:Alt></e:Event>",
         "<e:Event><r:Alt><r:li xml:lang='x-default' r:resource='urn:other'>A</r:li></r:Alt></e:Event>",
+        "<e:Event><r:Alt><r:li xml:lang='x-default' r:parseType='Resource'/></r:Alt></e:Event>",
+        "<e:Event><r:Alt><r:li xml:lang='x-default' r:parseType='Literal'>A</r:li></r:Alt></e:Event>",
+        "<e:Event><r:Alt><r:li xml:lang='x-default' r:parseType='unknown'>A</r:li></r:Alt></e:Event>",
+        "<e:Event><r:Alt><r:li xml:lang='x-default' r:parseType='Resource'><r:value r:parseType='Resource'/></r:li></r:Alt></e:Event>",
+        "<e:Event r:resource='urn:other'><r:Alt/></e:Event>",
+        "<e:Event r:datatype='urn:type'><r:Alt/></e:Event>",
+        "<e:Event r:parseType='Literal'><r:Alt/></e:Event>",
+        "<e:Event r:parseType='Resource'><r:Alt/></e:Event>",
+        "<e:Event><r:Alt r:resource='urn:other'/></e:Event>",
         "<e:Event><r:Alt><r:li xml:lang='x-default' r:parseType='Resource'><r:value xml:lang='de'>A</r:value></r:li></r:Alt></e:Event>",
         "<e:Event><r:Alt/></e:Event><e:Event><r:Alt/></e:Event>",
         "<e:Event><r:Alt/><r:Alt/></e:Event>",
@@ -108,6 +117,15 @@ fn invalid_or_ambiguous_targets_fail_atomically() {
     assert!(edit_xmp_default_text(&nested, &path, Some("text")).is_err());
     let out_of_range = [XmpAltStep::Field { namespace: EXT, local: "ArtworkOrObject" }, XmpAltStep::Item(usize::MAX)];
     assert!(edit_xmp_default_text(&nested, &out_of_range, Some("text")).is_err());
+    let title = "<e:AOTitle><r:Alt><r:li xml:lang='x-default'>Old</r:li></r:Alt></e:AOTitle>";
+    for malformed in [
+        format!("<e:ArtworkOrObject r:resource='urn:other'><r:Bag><r:li r:parseType='Resource'>{title}</r:li></r:Bag></e:ArtworkOrObject>"),
+        format!("<e:ArtworkOrObject><r:Bag r:parseType='unknown'><r:li r:parseType='Resource'>{title}</r:li></r:Bag></e:ArtworkOrObject>"),
+        format!("<e:ArtworkOrObject><r:Bag><r:li r:parseType='unknown'>{title}</r:li></r:Bag></e:ArtworkOrObject>"),
+        format!("<e:ArtworkOrObject><r:Bag><r:li><r:Description r:datatype='urn:type'>{title}</r:Description></r:li></r:Bag></e:ArtworkOrObject>"),
+    ] {
+        assert!(edit_xmp_default_text(&packet(&malformed), &path, Some("Changed")).is_err(), "{malformed}");
+    }
     let over_depth = format!("{}{}", "<n>".repeat(65), "</n>".repeat(65));
     assert!(edit_xmp_default_text(&over_depth, EVENT, Some("text")).is_err());
     assert!(edit_xmp_default_text(&" ".repeat(8 * 1024 * 1024 + 1), EVENT, Some("text")).is_err());

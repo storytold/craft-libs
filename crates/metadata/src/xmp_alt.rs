@@ -37,6 +37,7 @@ struct Element {
     empty: bool,
     language: Option<String>,
     non_text: bool,
+    resource: bool,
     mixed_text: bool,
     children: Vec<usize>,
 }
@@ -127,6 +128,7 @@ impl Scan {
         let (uri, local) = self.resolve(&raw_name, false)?;
         let mut language = None;
         let mut non_text = false;
+        let mut resource = false;
         let mut seen = HashSet::new();
         for (key, value) in attrs.values {
             let name = self.resolve(&key, true)?;
@@ -135,6 +137,8 @@ impl Scan {
             }
             if name.0 == XML && name.1 == "lang" {
                 language = Some(value);
+            } else if name.0 == RDF && name.1 == "parseType" && value == "Resource" {
+                resource = true;
             } else if name.0 == RDF && (matches!(name.1.as_str(), "resource" | "datatype") || (name.1 == "parseType" && value != "Resource")) {
                 non_text = true;
             }
@@ -154,6 +158,7 @@ impl Scan {
             empty,
             language,
             non_text,
+            resource,
             mixed_text: false,
             children: Vec::new(),
         });
@@ -256,11 +261,31 @@ fn field(nodes: &[Element], parent: usize, namespace: &str, local: &str) -> Resu
     // inside one rdf:Description. Never search arbitrary descendants.
     let inner = children(nodes, parent).filter(|(_, n)| n.is(RDF, "Description")).map(|(id, _)| id).collect::<Vec<_>>();
     let parent = match inner.as_slice() {
-        [] => parent,
-        [id] if parent.children.len() == 1 => node(nodes, *id)?,
+        [] if parent.resource || parent.is(RDF, "Description") => parent,
+        [id] if parent.children.len() == 1 && !parent.resource => node(nodes, *id)?,
         _ => return Err(invalid("ambiguous XMP structure")),
     };
+    if parent.non_text || parent.mixed_text || (parent.is(RDF, "Description") && parent.resource) {
+        return Err(invalid("invalid XMP structure description"));
+    }
     unique(children(nodes, parent).filter(|(_, n)| n.is(namespace, local)).map(|(id, _)| id))
+}
+
+fn top_property(nodes: &[Element], namespace: &str, local: &str) -> Result<usize, XmpError> {
+    let mut found = None;
+    for rdf in nodes.iter().filter(|n| n.is(RDF, "RDF")) {
+        for (_, description) in children(nodes, rdf).filter(|(_, n)| n.is(RDF, "Description")) {
+            for (id, _) in children(nodes, description).filter(|(_, n)| n.is(namespace, local)) {
+                if found.is_some() {
+                    return Err(invalid("ambiguous XMP alternative path"));
+                }
+                plain_wrapper(rdf)?;
+                plain_wrapper(description)?;
+                found = Some(id);
+            }
+        }
+    }
+    found.ok_or_else(|| invalid("XMP alternative path does not exist"))
 }
 
 fn container(nodes: &[Element], path: &[XmpAltStep<'_>]) -> Result<usize, XmpError> {
@@ -270,26 +295,19 @@ fn container(nodes: &[Element], path: &[XmpAltStep<'_>]) -> Result<usize, XmpErr
     let Some(XmpAltStep::Field { namespace, local }) = path.first() else {
         return Err(invalid("XMP alternative path must begin with a property"));
     };
-    let mut current = unique(
-        nodes
-            .iter()
-            .filter(|n| n.is(RDF, "RDF"))
-            .flat_map(|rdf| children(nodes, rdf))
-            .filter(|(_, n)| n.is(RDF, "Description"))
-            .flat_map(|(_, desc)| children(nodes, desc))
-            .filter(|(_, n)| n.is(namespace, local))
-            .map(|(id, _)| id),
-    )?;
+    let mut current = top_property(nodes, namespace, local)?;
     for step in path.iter().skip(1) {
         current = match step {
             XmpAltStep::Field { namespace, local } => field(nodes, current, namespace, local)?,
             XmpAltStep::Item(index) => {
                 let parent = node(nodes, current)?;
+                plain_wrapper(parent)?;
                 let array = unique(children(nodes, parent).filter(|(_, n)| n.is(RDF, "Bag") || n.is(RDF, "Seq")).map(|(id, _)| id))?;
                 if parent.children.len() != 1 || parent.mixed_text {
                     return Err(invalid("ambiguous XMP array"));
                 }
                 let array = node(nodes, array)?;
+                plain_wrapper(array)?;
                 if array.mixed_text || children(nodes, array).any(|(_, n)| !n.is(RDF, "li")) {
                     return Err(invalid("invalid XMP array item"));
                 }
@@ -298,16 +316,22 @@ fn container(nodes: &[Element], path: &[XmpAltStep<'_>]) -> Result<usize, XmpErr
         };
     }
     let property = node(nodes, current)?;
+    plain_wrapper(property)?;
     if property.children.len() != 1 || property.mixed_text {
         return Err(invalid("XMP property is not one language alternative"));
     }
     unique(children(nodes, property).filter(|(_, n)| n.is(RDF, "Alt")).map(|(id, _)| id))
 }
 
-fn default_item(nodes: &[Element], alt: usize) -> Result<Option<usize>, XmpError> {
-    if node(nodes, alt)?.mixed_text {
-        return Err(invalid("non-item text in XMP language alternative"));
+fn plain_wrapper(element: &Element) -> Result<(), XmpError> {
+    if element.non_text || element.resource || element.mixed_text {
+        return Err(invalid("conflicting XMP container shape"));
     }
+    Ok(())
+}
+
+fn default_item(nodes: &[Element], alt: usize) -> Result<Option<usize>, XmpError> {
+    plain_wrapper(node(nodes, alt)?)?;
     let mut languages = HashSet::new();
     let mut default = None;
     for (id, item) in children(nodes, node(nodes, alt)?) {
@@ -335,17 +359,17 @@ fn default_item(nodes: &[Element], alt: usize) -> Result<Option<usize>, XmpError
 
 fn simple_value(nodes: &[Element], item: usize) -> Result<usize, XmpError> {
     let item_node = node(nodes, item)?;
-    if item_node.children.is_empty() && !item_node.non_text {
+    if item_node.children.is_empty() && !item_node.non_text && !item_node.resource {
         return Ok(item);
     }
-    if item_node.non_text || item_node.mixed_text {
+    if item_node.non_text || item_node.mixed_text || !item_node.resource {
         return Err(invalid("XMP alternative default is not simple text"));
     }
     // General qualified RDF text: retain qualifier attributes and sibling nodes,
     // replacing only the simple rdf:value. Other compound values are refused.
     let value = unique(children(nodes, item_node).filter(|(_, n)| n.is(RDF, "value")).map(|(id, _)| id))?;
     let value_node = node(nodes, value)?;
-    if !value_node.children.is_empty() || value_node.non_text {
+    if !value_node.children.is_empty() || value_node.non_text || value_node.resource {
         return Err(invalid("XMP alternative default is not simple text"));
     }
     Ok(value)
