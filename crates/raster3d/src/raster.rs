@@ -746,21 +746,22 @@ impl Band<'_> {
         };
         let s = self.s;
         let base = t.tri as usize * 3;
-        // The weights over the original vertices, as `frag` computes them.
-        let mut wv = [0.0f32; 3];
-        for c in 0..3 {
-            for k in 0..3 {
-                wv[k] += l[c] * t.w[c][k];
-            }
-        }
-        let interpolation: [[(f64, f64); 3]; 3] =
-            std::array::from_fn(|i| std::array::from_fn(|k| (f64::from(s.vertices[s.indices[base + k] as usize].normal[i]), f64::from(wv[k]))));
+        // Keep each clipped-corner contribution through interpolation. Summing
+        // these weights before multiplying by a normal can discard a contribution
+        // that becomes visible when large normal components cancel.
+        let normals = [0, 1, 2].map(|k| s.vertices[s.indices[base + k] as usize].normal.map(f64::from));
+        let weights: [f64; 9] = std::array::from_fn(|k| f64::from(l[k / 3]) * f64::from(t.w[k / 3][k % 3]));
+        let interpolation: [[(f64, f64); 9]; 3] = std::array::from_fn(|axis| std::array::from_fn(|k| (normals[k % 3][axis], weights[k])));
         let expansion = interpolation.map(crate::scene::product_expansion);
         let sum = expansion.map(|e| e.sum());
         let mut expansion = if unit(sum, 1e-20).is_some() {
             expansion
         } else {
-            [0.0, 0.0, -1.0].map(|x| crate::scene::product_expansion([(x, 1.0), (0.0, 0.0), (0.0, 0.0)]))
+            [0.0, 0.0, -1.0].map(|x| {
+                let mut fallback = [(0.0, 0.0); 9];
+                fallback[0] = (x, 1.0);
+                crate::scene::product_expansion(fallback)
+            })
         };
         if !t.front {
             expansion = expansion.map(|e| e.negated());
@@ -790,8 +791,11 @@ impl Band<'_> {
             let dot = if bound <= big * NORMAL_ERROR {
                 dot
             } else {
-                let exact: [(f64, f64); 36] =
-                    std::array::from_fn(|k| (terms[i][k / 6].0, expansion[k / 12].terms().get(k % 6).copied().unwrap_or(0.0)));
+                let exact: [(f64, f64); 108] = std::array::from_fn(|k| {
+                    let (cofactor, _) = terms[i][k / 18];
+                    let component = expansion[k / 36].terms().get(k % 18).copied().unwrap_or(0.0);
+                    (cofactor, component)
+                });
                 crate::scene::sum_of_products(exact)
             };
             self.view_sign * dot
@@ -1157,6 +1161,22 @@ mod tests {
             front: true,
             bbox: [0; 4],
         }
+    }
+
+    #[test]
+    fn clipped_normal_keeps_weights_lost_by_f32_accumulation() {
+        let mut scene = Scene {
+            vertices: [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].map(|normal| Vertex { normal, ..Vertex::default() }).to_vec(),
+            indices: vec![0, 1, 2],
+            ..Scene::default()
+        };
+        scene.view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let spent = AtomicU64::new(0);
+        let band = Band { s: &scene, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0, fallback_tests: &FALLBACK_TESTS };
+        let triangle = STri { w: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.5, 0.0, 0.5]], ..point_triangle(0) };
+        let normal = band.view_normal(&triangle, [0.5, 0.5, 2f32.powi(-26)]);
+        let expected = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((normal[0] - expected).abs() < 1e-6 && (normal[1] - expected).abs() < 1e-6, "{normal:?}");
     }
 
     #[test]
