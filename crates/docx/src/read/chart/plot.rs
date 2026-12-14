@@ -115,12 +115,7 @@ impl Frame {
         }
         // The value axis stores where the category axis crosses it. Bar endpoints use
         // their own zero baseline or signed stack positions.
-        self.val(match crossing {
-            Crossing::Automatic => 0.0,
-            Crossing::Min => self.vs.lo,
-            Crossing::Max => self.vs.hi,
-            Crossing::At(value) => value,
-        })
+        self.val(crossing_value(crossing, self.vs))
     }
 
     /// x of category `i` for line and area points.
@@ -236,12 +231,30 @@ struct Margins {
     skip: usize,
 }
 
-/// Which side of a horizontal category axis or plot edge holds the tick labels.
-fn category_labels_on_right(position: TickLabelPosition, reverse_values: bool) -> bool {
+/// The value where the category axis crosses a value axis scaled `vs`.
+fn crossing_value(crossing: Crossing, vs: Scale) -> f64 {
+    match crossing {
+        Crossing::Automatic => 0.0,
+        Crossing::Min => vs.lo,
+        Crossing::Max => vs.hi,
+        Crossing::At(value) => value,
+    }
+}
+
+/// Which side of a horizontal category axis or plot edge holds the tick labels. On a reversed
+/// value axis the plot's left edge is the maximum: a category axis crossing there keeps its
+/// `nextTo` labels outside the plot, on its left.
+fn category_labels_on_right(position: TickLabelPosition, reverse_values: bool, crossing_at_left_edge: bool) -> bool {
     match position {
         TickLabelPosition::High => !reverse_values,
-        TickLabelPosition::Low | TickLabelPosition::NextTo => reverse_values,
+        TickLabelPosition::Low => reverse_values,
+        TickLabelPosition::NextTo => reverse_values && !crossing_at_left_edge,
     }
+}
+
+/// Whether a category axis crossing a reversed value axis scaled `vs` sits on the plot's left edge.
+fn crossing_at_left_edge(crossing: Crossing, vs: Scale, reverse_values: bool) -> bool {
+    reverse_values && crossing_value(crossing, vs) >= vs.hi
 }
 
 /// Room for the centered value labels at the two ends of a horizontal plot.
@@ -268,8 +281,9 @@ fn axis_margins(c: &Chart, ax: &Axes, area: Rect, reverse_values: bool) -> Margi
     } else {
         0.0
     };
+    let at_left = crossing_at_left_edge(c.val.crossing, ax.vs, reverse_values);
     let (label_left, label_right) =
-        if c.horizontal && category_labels_on_right(c.cat.tick_label_position, reverse_values) { (0.0, side) } else { (side, 0.0) };
+        if c.horizontal && category_labels_on_right(c.cat.tick_label_position, reverse_values, at_left) { (0.0, side) } else { (side, 0.0) };
     let (mut left, mut right) = if reverse_values { (label_left, label_right + title) } else { (label_left + title, label_right) };
     if c.horizontal && val_labels {
         let (tick_left, tick_right) = value_tick_margins(&ax.vticks, fs, reverse_values);
@@ -499,7 +513,8 @@ fn draw_category_labels(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, xticks
         }
     } else if g.horiz {
         let position = c.cat.tick_label_position;
-        let right = category_labels_on_right(position, g.reverse_values);
+        let at_left = crossing_at_left_edge(c.val.crossing, g.vs, g.reverse_values);
+        let right = category_labels_on_right(position, g.reverse_values, at_left);
         let anchor = match position {
             TickLabelPosition::NextTo => g.category_axis_x(c.val.crossing),
             _ if right => plot.right(),
