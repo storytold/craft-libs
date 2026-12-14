@@ -436,6 +436,11 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &SubNode, face: Op
         parent: node.under.map_or(parent, |under| access::sub_node_id(core.id, under)),
     };
     access::report_sub(&core.ctx, &decl);
+    // A part with a tooltip (`PartBuilder::tooltip`) has a hint, as a component with one does: the flag rides beside
+    // the node, as the component's does.
+    if declared.is_some_and(|(_, extras)| extras.tooltip.as_ref().is_some_and(|tip| !tip.spec().text.as_str().is_empty())) {
+        crate::runtime::egui::access::note_hinted(&core.ctx, access::sub_node_id(core.id, node.part));
+    }
     // A part that takes context requests offers the component's context menu on its own node.
     if decl.enabled && declared.is_some_and(|(decl, _)| decl.sense.contains(Sense::CONTEXT_CLICK)) {
         crate::runtime::egui::access::offer_part_context_menu(&core.ctx, core.id, access::sub_node_id(core.id, node.part));

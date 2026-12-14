@@ -61,6 +61,8 @@ craft_ui::words! {
         track_height: template "timeline.trackHeight" = "Drag to change the height of {track}";
         track_height_top: template "timeline.trackHeightTop" = "Drag the top edge to change the height of {track}";
         track_expand: template "timeline.trackExpand" = "Toggle the height of {track}";
+        track_rename: template "timeline.trackRename" = "Double-click to rename {track}";
+        track_color_hint: "timeline.trackColorHint" = "Click to pick the track's colour";
         header_width: "timeline.headerWidth" = "Drag to change the width of the track headers";
         tracks: "timeline.tracks" = "Video and audio tracks";
         divider: "timeline.divider" = "Drag to change how the room is shared between video and audio tracks";

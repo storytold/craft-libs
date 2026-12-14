@@ -629,7 +629,8 @@ impl Component for TransportItems {
             }
             let left = if cx.flow.is_rtl() { rect.max.x - x - more.x } else { rect.min.x + x };
             let cell = Rect::from_min_size(pos2(left, rect.center().y - more.y / 2.0), more);
-            cx.part(TRANSPORT_MORE, cell).sense(Sense::CLICK | Sense::FOCUS).focusable().toggles("menu");
+            let more_name = cx.words::<BarWords>().items_more.as_str().to_owned();
+            cx.part(TRANSPORT_MORE, cell).sense(Sense::CLICK | Sense::FOCUS).focusable().toggles("menu").tooltip(more_name);
             Some(cell)
         };
         cx.roving(Roving::new(NavShape::Flat));

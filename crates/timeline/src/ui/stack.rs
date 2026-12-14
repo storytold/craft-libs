@@ -1258,8 +1258,15 @@ impl Component for TrackRow<'_> {
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        // Each header part says what a press on it does, in the tooltip and the hint bar (L-196).
+        let words = cx.words::<TimelineWords>();
+        let (color_hint, expand_hint, rename_hint) = (
+            words.track_color_hint.as_str().to_owned(),
+            words.track_expand.fill(&[("track", self.track.name)]),
+            words.track_rename.fill(&[("track", self.track.name)]),
+        );
         if let Some(strip) = self.cell(&STRIP) {
-            cx.part(LABEL, strip).sense(Sense::CLICK).pointer_only("the track's context menu sets its colour label");
+            cx.part(LABEL, strip).sense(Sense::CLICK).pointer_only("the track's context menu sets its colour label").tooltip(color_hint);
         }
         // The detail line shows when the row holds two header lines, each a short track high; a one-line row keeps the
         // name alone, centred. The name, the switches and the buttons share the first line; under the labelled layout
@@ -1275,12 +1282,16 @@ impl Component for TrackRow<'_> {
             // Under the labelled layout the detail line under the switches is the header's too.
             let detail = self.label_detail(line, cx.style.pad, cx.flow.is_rtl()).filter(|_| labelled);
             let header = detail.map_or(name, |detail| name.union(detail));
-            cx.part(HEADER, header).sense(Sense::CLICK).pointer_only("the host's track height command");
+            cx.part(HEADER, header).sense(Sense::CLICK).pointer_only("the host's track height command").tooltip(expand_hint);
         }
         // The name above the switches is a part of its own over the header, ranked above it: a double click on the name
         // renames and never reaches the header's height toggle, which keeps the rest of the name column.
         if let Some(band) = self.name_band(line) {
-            cx.part(NAME_PART, band).sense(Sense::CLICK | Sense::TAKE_FOCUS).focusable().priority(HitPriority::new(HitLevel::Body, 1));
+            cx.part(NAME_PART, band)
+                .sense(Sense::CLICK | Sense::TAKE_FOCUS)
+                .focusable()
+                .priority(HitPriority::new(HitLevel::Body, 1))
+                .tooltip(rename_hint);
         }
         let faces = HeaderFaces::of(cx.tokens, cx.env.get::<TimelineLook>());
         let side = faces.side;

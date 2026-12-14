@@ -67,6 +67,12 @@ impl Component for Spot {
         }
     }
 
+    fn access(&self, access: &mut craft_ui::contract::Access, _: &Cx<'_, Self>) {
+        if self.tipped_part {
+            access.node(TIPPED, Role::BUTTON).name = craft_ui::contract::Name::Text("Tipped".to_owned());
+        }
+    }
+
     fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
         cx.response.clone()
     }
@@ -244,6 +250,9 @@ fn an_access_node_with_a_tooltip_or_command_hint_reports_hinted() {
     assert_eq!(hinted(&fixture, ids.tipped), (true, true), "a node with its own tooltip: [fixture, host] hinted");
     assert_eq!(hinted(&fixture, ids.parted), (true, true), "a node whose command has a hint: [fixture, host] hinted");
     assert_eq!(hinted(&fixture, ids.plain), (false, false), "a plain node: [fixture, host] hinted");
+    // A part's node is hinted by the part's own tooltip (L-196), so an agent sees every part of a composite explained.
+    let part = craft_ui::runtime::access::sub_node_id(ids.parted, TIPPED.into());
+    assert_eq!(hinted(&fixture, part), (true, true), "a part's node with the part's tooltip: [fixture, host] hinted");
 
     // The set rides with its update: a hint the command no longer has leaves no flag behind.
     fixture.command_state(explained(), CommandState::new());
