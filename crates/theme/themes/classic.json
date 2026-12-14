@@ -62,5 +62,12 @@
     "text.normal": "#000000",
     "text.on_selected": "{text.on_accent}",
     "text.on_strong": "#000000"
+  },
+  "apps": {
+    "photocraft": {
+      "light": {
+        "overlay.cursor": "#ffffff"
+      }
+    }
   }
 }

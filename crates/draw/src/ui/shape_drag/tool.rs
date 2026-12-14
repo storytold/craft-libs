@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 
+use crate::ui::pen::PathOptionsSettings;
 use craft_behavior::geometry::{SnapKind, SnapKinds, axis_or_diagonal};
 use craft_behavior::{CancelReason, Cursor, CursorIcon, EditEvent, GestureId, Mixed};
 use craft_keymap::{Key, Mods};
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::{line_run, path_runs};
-use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
+use craft_ui::style::DataColor;
 use kurbo::{Point, Vec2};
 
 use super::words::ShapeDragWords;
@@ -58,6 +60,7 @@ pub struct ShapeDragTool {
     /// What the press and the pointer snap to.
     snap: SnapKinds,
     preview: bool,
+    path_options: Option<PathOptionsSettings>,
     events: Vec<ShapeDragEvent>,
     drag: Option<Drag>,
     /// The id the next gesture takes.
@@ -71,6 +74,7 @@ impl Default for ShapeDragTool {
             rules: ShapeDragRules::default(),
             snap: SnapKinds::ALL,
             preview: true,
+            path_options: None,
             events: Vec::new(),
             drag: None,
             next: GestureId::default(),
@@ -140,6 +144,13 @@ impl ShapeDragTool {
         self
     }
 
+    /// Optional line styling for the live outline only. None preserves the themed default;
+    /// this never changes geometry, drag rules or emitted events. Hosts may update it during a drag.
+    pub fn path_options(&mut self, options: Option<PathOptionsSettings>) -> &mut Self {
+        self.path_options = options;
+        self
+    }
+
     /// The kind this pass draws (the options bar shows its fields).
     pub fn kind(&self) -> ShapeKind {
         self.options.kind
@@ -166,7 +177,7 @@ impl ShapeDragTool {
     /// `corner_radius` > 0, Rounded Rectangle always with them, Triangle filling the box (⇧: the equilateral
     /// triangle in the square's circle) with its corners rounded by `corner_radius`, Polygon and
     /// Star with the options' sides and ratio, Custom a `Custom` box keeping proportions with ⇧),
-    /// [`line_drag`] for a Line (weight at least 1, ⇧ snapping the end by [`line_shift`]), and
+    /// [`line_drag`] for a Line (weight at least 0, ⇧ snapping the end by [`line_shift`]), and
     /// [`RadialFrame::drag`] in the radial frame.
     fn shape_of(&self, drag: &Drag, mods: Mods) -> Option<ShapeGeometry> {
         // pc: crates/ui-egui/src/tools/vector_ui/shapes.rs:50-82 `shape_geometry`.
@@ -177,7 +188,7 @@ impl ShapeDragTool {
             // The drag's own length decides whether a line is drawn, before ⇧ shortens a diagonal.
             line_drag(drag.start, drag.at)?;
             let to = if mods.shift { line_shift(drag.start, drag.at) } else { drag.at };
-            return Some(ShapeGeometry::Line { from: drag.start, to, weight: o.line_weight.max(1.0) });
+            return Some(ShapeGeometry::Line { from: drag.start, to, weight: o.line_weight.max(0.0) });
         }
         if self.radial(o.kind) {
             let frame = RadialFrame::drag(drag.start, drag.at, mods.shift)?;
@@ -365,20 +376,41 @@ impl CanvasTool for ShapeDragTool {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         // pc: crates/ui-egui/src/tools/vector_ui/shapes.rs:148-166 `draw_shape_preview` (the path over
-        // a halo, :164 `contrast_path`).
+        // a halo, :164 `contrast_path`), in the ghost ink of a draft not yet committed.
         if !self.preview {
             return;
         }
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
         let Some(shape) = self.drag.as_ref().filter(|d| d.began).and_then(|d| d.shape.as_ref()) else { return };
         let overlay = &style.tokens.color.overlay;
-        let (halo, line) = (style.color(overlay.halo), style.color(overlay.line));
+        let (halo, line) = (style.color(overlay.halo), style.color(overlay.ghost));
         let tolerance = space.view.doc_len(OUTLINE_TOLERANCE);
         let runs: Vec<_> = path_runs(&space.view, &shape.to_path(tolerance)).into_iter().map(|(points, closed)| line_run(points, closed)).collect();
-        for (width, color) in [(StrokeWidth::Thick, halo), (StrokeWidth::Medium, line)] {
-            for (points, closed) in &runs {
-                let shape = if *closed { PaintShape::Polygon(points.clone()) } else { PaintShape::Path(points.clone()) };
-                draw.stroke(&shape, width, color);
+        let options = self.path_options;
+        // Preferences can be hand-edited: keep nonfinite or unbounded widths out of tessellation.
+        let width = options
+            .and_then(|o| o.thickness)
+            .filter(|w| w.is_finite())
+            .map(|w| w.clamp(*PathOptionsSettings::THICKNESS_RANGE.start(), *PathOptionsSettings::THICKNESS_RANGE.end()));
+        let color = options.and_then(|o| o.color).map(|[r, g, b]| DataColor::new(egui::Color32::from_rgb(r, g, b)));
+        for (points, closed) in &runs {
+            let shape = if *closed { PaintShape::Polygon(points.clone()) } else { PaintShape::Path(points.clone()) };
+            // Keep the theme's halo clearance around a wider user-selected preview line.
+            if let Some(width) = width {
+                let halo_width = width + (draw.width(StrokeWidth::Thick) - draw.width(StrokeWidth::Medium)).max(0.0);
+                draw.stroke(&shape, DataWidth::points(halo_width), halo);
+            } else {
+                draw.stroke(&shape, StrokeWidth::Thick, halo);
+            }
+        }
+        for (points, closed) in &runs {
+            let shape = if *closed { PaintShape::Polygon(points.clone()) } else { PaintShape::Path(points.clone()) };
+            if let Some(width) = width {
+                draw.stroke(&shape, DataWidth::points(width), color.unwrap_or_else(|| DataColor::new(line.egui())));
+            } else if let Some(color) = color {
+                draw.stroke(&shape, StrokeWidth::Medium, color);
+            } else {
+                draw.stroke(&shape, StrokeWidth::Medium, line);
             }
         }
     }

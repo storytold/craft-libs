@@ -4,7 +4,7 @@ use super::strip;
 use super::{ColorArea, ColorStrip};
 use crate::AreaMode;
 use craft_behavior::{EditEvent, EditEvents, Metrics, PartKey, Sense};
-use craft_theme::Srgba;
+use craft_theme::{ModelValues, Srgba};
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, EscapeEdit, MeasureCx, Outcome, POPOVER_PAD, PaintUi, PartsCx,
     Pattern, Props as _, Role, Show as _, ShowContainer as _, pad_of,
@@ -31,6 +31,18 @@ const STRIP: PartKey = PartKey::new("strip");
 
 /// The colour of a HUD whose binding shows none.
 const BLACK: Srgba = Srgba::rgb(0.0, 0.0, 0.0);
+
+/// `color` in the HUD's model, with `hue` in place of the hue of a colour that has none: a grey, black or white
+/// (saturation or brightness under 1 of 100, as the Color panel reads a grey).
+fn values_of(color: Srgba, hue: Option<f32>) -> ModelValues {
+    let mut values = MODE.model().from_srgb(color);
+    if let Some(hue) = hue
+        && (values.values[1] < 1.0 || values.values[2] < 1.0)
+    {
+        values.values[0] = hue;
+    }
+    values
+}
 
 /// The sizes of the HUD's content, from tokens, so that nothing is measured in an earlier pass: the area is a plot
 /// square, the strip stands to its right.
@@ -86,7 +98,9 @@ fn origin(tokens: &UiTokens, at: Pos2, start: Option<Srgba>) -> Pos2 {
 /// (a rerun pass of the frame has no move and picks nothing); no pick while the pointer is still `at`; one gesture
 /// per open; Escape or `held(false)` commits and closes. The HUD keeps no state.
 ///
-/// The host shows the HUD while its press is held and stops showing it once `closed` is reported.
+/// The host shows the HUD while its press is held and stops showing it once `closed` is reported. A host that keeps
+/// the reported `hue` and gives it back through [`ColorHud::hue`] keeps the hue of a grey, black or white: across opens,
+/// and through a gesture that reaches saturation or brightness 0.
 #[must_use = "show the HUD with `show`"]
 #[derive(Pattern)]
 pub struct ColorHud<'a> {
@@ -95,12 +109,13 @@ pub struct ColorHud<'a> {
     color: Bind<'a, Srgba>,
     start: Option<Srgba>,
     held: bool,
+    hue: Option<f32>,
 }
 
 impl<'a> ColorHud<'a> {
     /// A HUD named `label` at `at` over `color`.
     pub fn new(label: impl Into<Label>, at: Pos2, color: Bind<'a, Srgba>) -> Self {
-        ColorHud { label: label.into(), at, color, start: None, held: true }
+        ColorHud { label: label.into(), at, color, start: None, held: true, hue: None }
     }
 
     /// The colour under `at` when the host's press began; the popover is placed so this colour's point sits at `at`.
@@ -116,28 +131,36 @@ impl<'a> ColorHud<'a> {
         self
     }
 
+    /// The hue, from 0 to 360, the HUD shows and picks in while the colour has none (a grey, black or white): the hue
+    /// last picked. Without it such a colour shows hue 0.
+    pub fn hue(mut self, hue: f32) -> Self {
+        self.hue = Some(hue);
+        self
+    }
+
     /// Draws the HUD.
     pub fn show(self, ui: &mut Ui) -> ColorHudOutput {
-        let ColorHud { label, at, mut color, start, held } = self;
+        let ColorHud { label, at, mut color, start, held, hue } = self;
+        let mut shown = hue.unwrap_or(0.0);
         let origin = origin(&Env::of(ui).tokens, at, start);
-        let shown = Popover::new(label.clone(), Bind::given(true)).at_point(origin).initial_focus(Initial::First).show(ui, |ui, body| {
+        let popover = Popover::new(label.clone(), Bind::given(true)).at_point(origin).initial_focus(Initial::First).show(ui, |ui, body| {
             // A released press closes the HUD; the pick below commits in this same pass.
             if !held {
                 body.request_close();
             }
             let live = held && body.is_open();
-            let edit = HudPick::new(label.clone(), color.reborrowed(), at, live).show(ui);
+            let edit = HudPick::new(label.clone(), color.reborrowed(), at, live, hue, &mut shown).show(ui);
             // A commit while the press is held is Escape's: the picked colour stays and the popover closes.
             if held && (&edit.events).into_iter().any(|event| matches!(event, EditEvent::Commit { .. })) {
                 body.request_close_as(CloseReason::Escape);
             }
             edit
         });
-        let events = match shown.inner {
+        let events = match popover.inner {
             Some(edit) => edit.events,
             None => EditEvents::new(),
         };
-        ColorHudOutput { response: shown.output.response, events, closed: shown.output.closed }
+        ColorHudOutput { response: popover.output.response, events, closed: popover.output.closed, hue: shown }
     }
 }
 
@@ -151,6 +174,9 @@ pub struct ColorHudOutput {
     pub events: EditEvents<Srgba>,
     /// Why it closed this pass.
     pub closed: Option<CloseReason>,
+    /// The hue, from 0 to 360, the HUD shows after this pass: the colour's own, the one given through
+    /// [`ColorHud::hue`] while the colour has none, or the one the pointer picked on the strip.
+    pub hue: f32,
 }
 
 impl Outcome for ColorHudOutput {
@@ -199,11 +225,20 @@ struct HudPick<'a> {
     at: Pos2,
     /// Whether the press is held and the popover open.
     live: bool,
+    /// The hue to show while the colour has none.
+    hue: Option<f32>,
+    /// The hue shown after this pass, reported to the host.
+    shown: &'a mut f32,
 }
 
 impl<'a> HudPick<'a> {
-    fn new(label: impl Into<Label>, color: Bind<'a, Srgba>, at: Pos2, live: bool) -> Self {
-        HudPick { common: Common::new(), color, at, live }.label(label)
+    fn new(label: impl Into<Label>, color: Bind<'a, Srgba>, at: Pos2, live: bool, hue: Option<f32>, shown: &'a mut f32) -> Self {
+        HudPick { common: Common::new(), color, at, live, hue, shown }.label(label)
+    }
+
+    /// The colour's values, with the hue to show in place of the hue of a colour that has none.
+    fn values(&self, color: Srgba) -> ModelValues {
+        values_of(color, self.hue)
     }
 }
 
@@ -240,11 +275,17 @@ impl Component for HudPick<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let current = cx.value().copied().unwrap_or(BLACK);
+        *self.shown = self.values(current).values[0];
         let running = cx.gesture().is_some();
         if !self.live {
             if running {
                 cx.commit();
             }
+            return;
+        }
+        // A HUD that refuses edits picks nothing, its hue included: it keeps showing the hue it was given.
+        if !cx.resolved.enabled || cx.resolved.read_only {
             return;
         }
         // Only a pass the pointer moved in picks: a rerun pass of the frame has no move. The press that opened the HUD
@@ -253,8 +294,7 @@ impl Component for HudPick<'_> {
         let Some(pointer) = moved.filter(|pointer| *pointer != self.at || running) else { return };
         let geometry = cx.style.geometry();
         let (area, strip) = (geometry.area(cx.rect.min), geometry.strip(cx.rect.min));
-        let current = cx.value().copied().unwrap_or(BLACK);
-        let values = MODE.model().from_srgb(current);
+        let values = self.values(current);
         let picked = if area.contains(pointer) {
             Some(ColorArea::new("", MODE, Bind::given(values)).value_at(area, &values, pointer))
         } else if strip.contains(pointer) {
@@ -263,6 +303,9 @@ impl Component for HudPick<'_> {
             None
         };
         let Some(picked) = picked else { return };
+        // The pick's hue stays shown, so a pick at saturation or brightness 0 keeps it for the rest of the pass.
+        *self.shown = picked.values[0];
+        self.hue = Some(picked.values[0]);
         let mut next = MODE.model().to_srgb(&picked.values);
         next.a = current.a;
         if next != current {
@@ -272,7 +315,7 @@ impl Component for HudPick<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let model = MODE.model();
-        let values = model.from_srgb(cx.value().copied().unwrap_or(BLACK));
+        let values = self.values(cx.value().copied().unwrap_or(BLACK));
         ui.face(AREA, ColorArea::new(Label::from(MODE.name()), MODE, Bind::given(values)));
         ui.face(STRIP, ColorStrip::new(Label::from(model.channels()[MODE.strip()].name.to_owned()), MODE, Bind::given(values)));
     }

@@ -11,6 +11,7 @@ use egui::epaint::{ColorMode, Mesh, TessellationOptions, Tessellator};
 use egui::{Color32, Pos2, Rect, Shape, vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 fn view() -> CanvasView {
     CanvasView::new(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0)), Point::new(200.0, 150.0), 1.0)
@@ -132,6 +133,46 @@ fn spiked_path() -> BezPath {
     path
 }
 
+#[trial]
+fn a_shared_hover_path_reuses_its_mesh_until_the_path_view_or_colour_changes() {
+    let centre = Point::new(2000.0, 2000.0);
+    let path = craft_behavior::kurbo::Affine::translate((1800.0, 1850.0)) * spiked_path();
+    let state = Rc::new(RefCell::new((Arc::new(path), centre, RED)));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let (path, centre, color) = &*shown.borrow();
+        let view = CanvasView::new(ui.available_rect_before_wrap(), *centre, ZOOM);
+        let _ = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(view).show(ui, |ui, body| {
+            let _ = HoverOutline::new("Object", Some(HoverShape::SharedPath(Arc::clone(path)))).color(DataColor::new(*color)).show_at(ui, body.rect);
+        });
+    });
+    let mesh = |fixture: &mut Fixture, color| {
+        fixture
+            .frame_shapes()
+            .into_iter()
+            .find_map(|shape| match shape {
+                Shape::Mesh(mesh) if mesh.vertices.iter().any(|vertex| vertex.color == color) => Some(mesh),
+                _ => None,
+            })
+            .expect("the hover path paints its layer colour")
+    };
+    fixture.settle();
+    let first = mesh(&mut fixture, RED);
+    assert!(Arc::ptr_eq(&first, &mesh(&mut fixture, RED)), "the same hover and view share the mesh");
+
+    state.borrow_mut().0 = Arc::new(rect_path(Point::new(1980.0, 1990.0), 30.0, 20.0));
+    let reshaped = mesh(&mut fixture, RED);
+    assert_ne!(first.calc_bounds(), reshaped.calc_bounds(), "a new path moves the painted outline");
+
+    state.borrow_mut().1.x += 12.0;
+    let panned = mesh(&mut fixture, RED);
+    assert!(panned.calc_bounds().left() < reshaped.calc_bounds().left(), "panning moves the reused geometry to the new view");
+
+    state.borrow_mut().2 = Color32::BLUE;
+    let recolored = mesh(&mut fixture, Color32::BLUE);
+    assert_eq!(panned.calc_bounds(), recolored.calc_bounds(), "changing the layer colour keeps the outline geometry");
+}
+
 /// The shapes of one frame of `paint` on a canvas that shows the document unscaled.
 fn canvas_shapes(paint: impl Fn(&mut egui::Ui, Rect) + 'static) -> Vec<Shape> {
     let mut fixture = Fixture::new(move |ui| {
@@ -209,6 +250,69 @@ fn outlines_of_a_corner_that_turns_back_on_itself_stay_near_the_shape() {
             faults.push(format!("the {name} strokes nothing"));
         } else if farthest > MITER_REACH + 1e-3 {
             faults.push(format!("the {name} reaches {farthest} line widths past the shape"));
+        }
+    }
+    assert!(faults.is_empty(), "{faults:?}");
+}
+
+/// The widths of the lines among `shapes`, split into those left and right of the middle of all of them.
+fn widths_by_side(shapes: Vec<Shape>) -> (Vec<f32>, Vec<f32>) {
+    let lines: Vec<(Rect, f32)> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Path(path) => Some((Rect::from_points(&path.points), path.stroke.width)),
+            Shape::LineSegment { points, stroke } => Some((Rect::from_points(points), stroke.width)),
+            _ => None,
+        })
+        .collect();
+    let all = lines.iter().fold(Rect::NOTHING, |all, (bounds, _)| all.union(*bounds));
+    let (left, right): (Vec<_>, Vec<_>) = lines.into_iter().partition(|(bounds, _)| bounds.center().x < all.center().x);
+    (left.into_iter().map(|(_, width)| width).collect(), right.into_iter().map(|(_, width)| width).collect())
+}
+
+fn narrowest(widths: &[f32]) -> f32 {
+    widths.iter().copied().fold(f32::INFINITY, f32::min)
+}
+
+#[trial]
+fn the_key_outline_is_at_least_twice_as_heavy_as_the_selection_line_in_every_look() {
+    #[derive(Clone, Copy)]
+    enum Look {
+        Solid,
+        Dashed,
+        Faint,
+    }
+    let red = Some(DataColor::new(RED));
+    let looks = [
+        ("solid, overlay color", Look::Solid, None),
+        ("solid, layer color", Look::Solid, red),
+        ("dashed, layer color", Look::Dashed, red),
+        ("faint, layer color", Look::Faint, red),
+    ];
+    let mut faults = Vec::new();
+    for (name, look, color) in looks {
+        let (left, right) = widths_by_side(canvas_shapes(move |ui, at| {
+            let paths = [rect_path(Point::new(40.0, 40.0), 100.0, 80.0)];
+            let key = rect_path(Point::new(260.0, 40.0), 100.0, 80.0);
+            let outline = match look {
+                Look::Solid => SelectionOutline::solid("Selected", &paths),
+                Look::Dashed => SelectionOutline::dashed("Selected", &paths),
+                Look::Faint => SelectionOutline::faint("Selected", &paths),
+            }
+            .key(&key);
+            let _ = match color {
+                Some(color) => outline.color(color),
+                None => outline,
+            }
+            .show_at(ui, at);
+        }));
+        let (line, key) = (narrowest(&left), narrowest(&right));
+        if left.is_empty() || right.is_empty() {
+            faults.push(format!("{name}: the selection or the key strokes nothing"));
+        } else if key < 2.0 * line {
+            faults.push(format!("{name}: the key line is {key} wide over a selection line {line} wide"));
+        } else if color.is_none() && right.iter().all(|&width| width <= key) {
+            faults.push(format!("{name}: the key line has no halo past it"));
         }
     }
     assert!(faults.is_empty(), "{faults:?}");

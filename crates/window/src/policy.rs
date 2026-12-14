@@ -15,6 +15,9 @@
 //! | Wayland without server-side decorations, not GNOME | `Integrated(Generic)` | `Native` |
 //! | Web | `Native` (no frame code runs) | `Native` |
 //!
+//! An app whose bar keeps one caption look everywhere asks for it with [`decide_for_family`]: its integrated frames
+//! then take that family and its order in place of the desktop's.
+//!
 //! A tool window (a palette, a native dock window) draws its own title row whatever the main window has
 //! ([`tool_frame`]): `Inset` with the traffic lights hidden on macOS, `Integrated` without caption buttons elsewhere.
 //!
@@ -146,7 +149,10 @@ pub struct Decision {
 /// the desktop's own. A browser draws no frame code ([`Frame::Native`]). A tool window's frame is
 /// [`tool_frame`], whatever `pref` and `env` say.
 pub fn decide(os: Os, runtime: Runtime, backend: Backend, desktop: &Desktop, kind: WindowKind, pref: TitleBarPref, env: Option<&str>) -> Decision {
-    decide_with(&Inputs { os, runtime, backend, desktop, kind, pref, env, caption_style: None, caption_layout: None }, &layout::default_layout)
+    decide_with(
+        &Inputs { os, runtime, backend, desktop, kind, pref, env, caption_style: None, caption_layout: None, app_family: None },
+        &layout::default_layout,
+    )
 }
 
 /// What a decision reads.
@@ -162,12 +168,14 @@ struct Inputs<'a> {
     caption_style: Option<&'a str>,
     /// The caption layout override (`<PREFIX>_CAPTION_LAYOUT`).
     caption_layout: Option<&'a str>,
+    /// The app's own caption family ([`decide_for_family`]), in place of the desktop's.
+    app_family: Option<CaptionFamily>,
 }
 
 /// `layout` supplies the caption layout for a desktop kind; it is called only when the frame comes
 /// out integrated.
 fn decide_with(inputs: &Inputs<'_>, layout: &dyn Fn(DesktopKind) -> Layout) -> Decision {
-    let Inputs { os, runtime, backend, desktop, kind, pref, env, caption_style, caption_layout } = *inputs;
+    let Inputs { os, runtime, backend, desktop, kind, pref, env, caption_style, caption_layout, app_family } = *inputs;
     let overridden = crate::parse_override(env);
     if kind == WindowKind::Tool {
         return Decision { frame: tool_frame(os, runtime), overridden, desktop: desktop.clone() };
@@ -181,6 +189,13 @@ fn decide_with(inputs: &Inputs<'_>, layout: &dyn Fn(DesktopKind) -> Layout) -> D
     } else {
         Frame::Native
     };
+    // An app with one caption look of its own takes it, with that family's layout, wherever its bar has captions.
+    if let (Frame::Integrated(captions), Some(family)) = (&mut frame, app_family)
+        && captions.family != family
+    {
+        let kind = if family == CaptionFamily::Windows { DesktopKind::Other } else { desktop.kind };
+        *captions = Captions { family, layout: layout(kind) };
+    }
     // The overrides pick the look and order of the app's own caption buttons; an unknown family and a layout with no
     // usable button leave what the platform decided.
     if let Frame::Integrated(captions) = &mut frame {
@@ -251,8 +266,20 @@ pub fn decide_for(prefix: Prefix, backend: Backend, pref: TitleBarPref) -> Decis
     decide_for_kind(prefix, backend, WindowKind::Main, pref)
 }
 
+/// [`decide_for`] for an app whose bar keeps one caption look on every desktop: where the app draws its own captions
+/// (Windows and the Linux desktops), they are `family`'s, in that family's order, in place of the desktop's own (the
+/// Windows buttons on KDE too: FilmCraft's). macOS keeps its traffic lights; `<PREFIX>_CAPTION_STYLE` and
+/// `<PREFIX>_CAPTION_LAYOUT` still win.
+pub fn decide_for_family(prefix: Prefix, backend: Backend, pref: TitleBarPref, family: CaptionFamily) -> Decision {
+    decide_for_inputs(prefix, backend, WindowKind::Main, pref, Some(family))
+}
+
 /// [`decide_for`] for a window of `kind`.
 pub fn decide_for_kind(prefix: Prefix, backend: Backend, kind: WindowKind, pref: TitleBarPref) -> Decision {
+    decide_for_inputs(prefix, backend, kind, pref, None)
+}
+
+fn decide_for_inputs(prefix: Prefix, backend: Backend, kind: WindowKind, pref: TitleBarPref, app_family: Option<CaptionFamily>) -> Decision {
     let os = Os::current();
     let runtime = Runtime::current();
     let read = |own: String, shared: String| std::env::var(own).or_else(|_| std::env::var(shared)).ok();
@@ -272,6 +299,7 @@ pub fn decide_for_kind(prefix: Prefix, backend: Backend, kind: WindowKind, pref:
         env: env.as_deref(),
         caption_style: caption_style.as_deref(),
         caption_layout: caption_layout.as_deref(),
+        app_family,
     };
     decide_with(&inputs, &|kind| desktop_layout(os, kind))
 }
@@ -340,8 +368,44 @@ mod tests {
             env: None,
             caption_style: style,
             caption_layout: layout,
+            app_family: None,
         };
         decide_with(&inputs, &layout::default_layout).frame
+    }
+
+    /// The frame an app with its own caption `family` gets on `os` and the desktop `kind`.
+    fn decided_with_family(os: Os, kind: DesktopKind, family: CaptionFamily, style: Option<&str>) -> Frame {
+        let desktop = Desktop { kind, ssd: None, gtk_theme: None, icon_theme: None };
+        let inputs = Inputs {
+            os,
+            runtime: Runtime::Native,
+            backend: Backend::Wayland,
+            desktop: &desktop,
+            kind: WindowKind::Main,
+            pref: TitleBarPref::Integrated,
+            env: None,
+            caption_style: style,
+            caption_layout: None,
+            app_family: Some(family),
+        };
+        decide_with(&inputs, &layout::default_layout).frame
+    }
+
+    #[test]
+    fn an_apps_own_caption_family_replaces_the_desktops_with_its_layout() {
+        for kind in [DesktopKind::Kde, DesktopKind::Gnome, DesktopKind::Other] {
+            let windows = captions(decided_with_family(Os::Linux, kind, CaptionFamily::Windows, None));
+            assert_eq!(windows.family, CaptionFamily::Windows, "the app's family on {kind:?}");
+            assert_eq!(windows.layout, Layout::default(), "minimize, maximize and close at the right on {kind:?}, not GNOME's Close alone");
+        }
+        let styled = captions(decided_with_family(Os::Linux, DesktopKind::Kde, CaptionFamily::Windows, Some("breeze")));
+        assert_eq!(styled.family, CaptionFamily::Breeze, "the family variable still wins");
+        assert_eq!(
+            decided_with_family(Os::Mac, DesktopKind::Other, CaptionFamily::Windows, None),
+            Frame::Inset(MacInset::default()),
+            "macOS keeps its lights"
+        );
+        assert_eq!(captions(decided_with_family(Os::Windows, DesktopKind::Other, CaptionFamily::Windows, None)).family, CaptionFamily::Windows);
     }
 
     fn captions(frame: Frame) -> Captions {
