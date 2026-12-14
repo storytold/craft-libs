@@ -27,6 +27,10 @@ struct Parsed {
     headers_footers: Vec<Vec<(HeaderFooter, Vec<FBlock>)>>,
     notes: Vec<NoteData>,
     comments: Vec<CommentData>,
+    /// `\facingp`, `\deftab` (twips, 0 when not given) and `\margmirror`.
+    facing_pages: bool,
+    deftab: i32,
+    mirror_margins: bool,
 }
 
 /// `marks`: also read footnotes, endnotes and comments (as place markers in the flow's text, for
@@ -259,7 +263,18 @@ fn finalize(mut r: Reader) -> Parsed {
         blocks.push(FBlock::Para(Para::default()));
     }
     let default_font = r.fonts.get(&r.deff).filter(|n| !model::is_mono(n)).map(|n| n.to_string());
-    Parsed { flow: Flow { blocks, meta: r.meta }, page: r.page, last_section, default_font, headers_footers, notes: r.notes, comments: r.comments }
+    Parsed {
+        flow: Flow { blocks, meta: r.meta },
+        page: r.page,
+        last_section,
+        default_font,
+        headers_footers,
+        notes: r.notes,
+        comments: r.comments,
+        facing_pages: r.facing_pages,
+        deftab: r.deftab,
+        mirror_margins: r.mirror_margins,
+    }
 }
 
 /// Most grid columns a table gets (the document model's own cap).
@@ -396,7 +411,8 @@ fn nearest_edge(grid: &[i32], x: i32) -> usize {
 /// Parse RTF bytes into a document.
 pub fn import(bytes: &[u8]) -> Result<Document, String> {
     model::begin_import();
-    let Parsed { flow, last_section, default_font, headers_footers, notes, comments, .. } = parse_full(bytes, true)?;
+    let Parsed { flow, last_section, default_font, headers_footers, notes, comments, facing_pages, deftab, mirror_margins, .. } =
+        parse_full(bytes, true)?;
     let mut doc = model::to_doc_in(&flow, last_section);
     // Each section's own headers and footers; those it leaves out stay linked to the previous.
     let mut sets = Vec::with_capacity(headers_footers.len());
@@ -429,6 +445,11 @@ pub fn import(bytes: &[u8]) -> Result<Document, String> {
         (doc.last_section.headers, doc.last_section.footers) = (h, f);
     }
     place_notes_and_comments(&mut doc, notes, comments);
+    doc.settings.even_odd_headers = facing_pages;
+    doc.settings.mirror_margins = mirror_margins;
+    if deftab > 0 {
+        doc.settings.default_tab = deftab as f32 / 20.0;
+    }
     // RTF's paragraph defaults are single spacing and no space around paragraphs; what a file
     // wants beyond that it states on each paragraph.
     let dp = &mut Arc::make_mut(&mut doc.styles).default_para;
