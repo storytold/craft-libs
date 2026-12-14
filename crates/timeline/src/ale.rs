@@ -21,8 +21,13 @@
 //! `Tracks` lists the clip's tracks (`V`, `A1`…`A16`); `Start` and `End` are SMPTE timecode at the
 //! heading's `FPS`, `End` exclusive. Values never contain tabs or line breaks (they are replaced by
 //! spaces). Lines end with CR LF (Avid's own files); the reader accepts LF and CR too.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-use crate::time::{FrameRate, Tick, parse_timecode};
+use crate::rates::FrameRate;
+
+use crate::time::Tick;
+
+use crate::timecode::{TimeFormat, parse_time};
 
 /// A parsed or to-be-written ALE file.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -168,27 +173,47 @@ pub fn parse(text: &str) -> Result<AleDoc, String> {
     Ok(doc)
 }
 
-/// Start and end (exclusive) of a data row, in ticks at the heading's rate.
+/// Start and end (exclusive) of a data row, in ticks at the heading's rate. A label with `;` counts
+/// drop-frame, the way drop-frame timecode is written, so a drop-frame clip's range reads back as the
+/// frames it spans; a `:` label is non-drop.
 pub fn row_range(doc: &AleDoc, row: usize) -> Option<(Tick, Tick)> {
     let rate = doc.rate()?;
-    let a = parse_timecode(doc.get(row, "Start")?, rate, false, 0).ok()?;
-    let b = parse_timecode(doc.get(row, "End")?, rate, false, 0).ok()?;
-    Some((rate.tick_of(a), rate.tick_of(b)))
+    let tick = |label: &str| parse_time(label, &TimeFormat::timecode(rate).drop_frame(label.contains(';')), Tick::ZERO).ok();
+    Some((tick(doc.get(row, "Start")?)?, tick(doc.get(row, "End")?)?))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::time::format_timecode_frames;
+    use crate::timecode::format_timecode_frames;
+    use craft_ui::testing::trial;
 
-    #[test]
+    #[trial]
     fn utf8_bom_is_ignored() {
         let doc = parse("\u{feff}Heading\r\nFPS\t24\r\n\r\nColumn\r\nName\tStart\r\n\r\nData\r\nA\t01:00:00:00\r\n").unwrap();
         assert_eq!(doc.columns, ["Name", "Start"]);
         assert_eq!(doc.rows.len(), 1);
     }
 
-    #[test]
+    /// A `;` label reads drop-frame, so a drop-frame clip's Start and End read back as the frames
+    /// they name; a `:` label stays non-drop.
+    #[trial]
+    fn drop_frame_labels_read_back_drop_frame() {
+        // (FPS, Start, End, start frame, end frame)
+        let cases = [
+            ("29.97", "00;00;59;29", "00;01;00;02", 1799, 1800),
+            ("29.97", "01;00;00;00", "01;00;00;10", 107_892, 107_902),
+            ("29.97", "00:00:59:29", "00:01:00:02", 1799, 1802),
+            ("25", "01:00:00:00", "01:00:00:10", 90_000, 90_010),
+        ];
+        for (fps, start, end, a, b) in cases {
+            let doc = parse(&format!("Heading\nFPS\t{fps}\n\nColumn\nName\tStart\tEnd\n\nData\nA\t{start}\t{end}\n")).unwrap();
+            let rate = doc.rate().unwrap();
+            assert_eq!(row_range(&doc, 0), Some((rate.tick_of(a), rate.tick_of(b))), "{start} {end}");
+        }
+    }
+
+    #[trial]
     fn non_positive_or_non_finite_fps_is_rejected() {
         for fps in ["0", "-24", "nan", "inf", "1e300", "0.0001"] {
             let doc = parse(&format!("Heading\nFPS\t{fps}\n\nColumn\nName\tStart\tEnd\n\nData\nA\t01:00:00:00\t01:00:10:00\n")).unwrap();
@@ -196,7 +221,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[trial]
     fn writes_the_three_sections_and_round_trips() {
         let r = FrameRate::FPS_23_976;
         let mut columns: Vec<String> = STANDARD_COLUMNS.iter().map(|s| s.to_string()).collect();
@@ -244,7 +269,7 @@ mod tests {
         assert!(parse("hello").is_err());
     }
 
-    #[test]
+    #[trial]
     fn fps_and_formats() {
         assert_eq!(fps_text(FrameRate::FPS_29_97), "29.97");
         assert_eq!(fps_text(FrameRate::FPS_25), "25");
