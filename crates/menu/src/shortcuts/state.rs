@@ -1212,7 +1212,13 @@ impl DialogState {
     /// immediate editors retain their existing reset behavior.
     fn single_command_default(env: &Env, command: &CommandRef) -> Option<Binding> {
         let entry = env.keymap.bindable(command)?;
-        if env.options.cell_edit != CellEdit::Pending || matches!(entry.kind, CommandKind::Tool { .. }) || env.keymap.bindings(command).len() > 1 {
+        let current = env.keymap.bindings(command);
+        if env.options.cell_edit != CellEdit::Pending
+            || matches!(entry.kind, CommandKind::Tool { .. })
+            || current.len() > 1
+            // Holds live in the other column. Replacing one in a normal shortcut cell cannot mount its recorder.
+            || current.iter().any(|binding| binding.trigger.is_hold())
+        {
             return None;
         }
         let defaults = env.keymap.default_bindings(command);

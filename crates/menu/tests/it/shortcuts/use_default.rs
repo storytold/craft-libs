@@ -1,7 +1,7 @@
 //! A pending command's single default follows the same conflict/accept channel as a typed shortcut.
 
 use craft_keymap::{Binding, CommandRef, Keymap, Overrides, Platform, Policy};
-use craft_menu::shortcuts::{CellEdit, ConflictMode, Outcome};
+use craft_menu::shortcuts::{CellEdit, ConflictMode, HoldSetting, Outcome};
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
 use egui::{Key, Modifiers};
@@ -335,4 +335,69 @@ fn revealing_a_visible_default_preserves_an_unrelated_collapsed_group() {
     let group = rig.named("Object", Role::HEADING);
     assert_eq!(rig.fixture.tree().expanded_of(group.node), Some(false), "revealing Save never expands Object");
     assert!(rig.names_with(Role::ROW, "Bring to Front").is_empty());
+}
+
+#[trial]
+fn a_sole_current_hold_uses_complete_reset_with_the_same_conflict_behavior_as_immediate_editors() {
+    for conflict in [false, true] {
+        let run = |pending| {
+            let mut km = fixture::keymap(Platform::Windows);
+            km.set_holds(true);
+            let save = CommandRef::from("file.save");
+            km.clear(&save);
+            km.assign(&save, Binding::parse("Hold X").unwrap(), Policy::Keep).unwrap();
+            if conflict {
+                let export = CommandRef::from("file.export");
+                km.clear(&export);
+                km.assign(&export, Binding::parse("Cmd+S").unwrap(), Policy::Steal).unwrap();
+            }
+            let mut options = fixture::options();
+            options.cell_edit = if pending { CellEdit::Pending } else { CellEdit::Immediate };
+            options.conflicts = ConflictMode::Ask;
+            let mut rig = Rig::with_holds(km, options, HoldSetting::new(true, 0.5, 0.2..=2.0));
+            select(&mut rig, "file.save");
+            assert!(rig.has("Save: Hold X"), "the current binding really is a chip in the Hold column");
+            rig.click("Use Default");
+            assert_eq!(rig.bindings("file.save"), ["Cmd+S"]);
+            assert!(rig.has("Save: Ctrl+S"), "the restored normal binding is visible");
+            assert!(!rig.has("Save: Hold X"));
+            assert!(!rig.has("Save: press keys") && !rig.shared.borrow().state.is_recording(), "no inaccessible pending cell");
+            assert!(!enabled(&rig, "Accept"));
+            let shared = rig.shared.borrow();
+            assert!(shared.state.snapshot(&shared.km).unwrap().can_undo, "reset keeps the existing undoable edit");
+            let clashes = shared.km.conflicts().into_iter().filter(|clash| !shared.km.twins_in(clash)).count();
+            (rig.bindings("file.export"), clashes, shared.state.snapshot(&shared.km).unwrap().conflict)
+        };
+        assert_eq!(
+            run(true),
+            run(false),
+            "conflict {conflict}: use the established complete-reset policy rather than stealing or asking differently"
+        );
+    }
+}
+
+#[trial]
+fn a_hold_default_can_still_replace_a_normal_current_chip_through_its_visible_recorder() {
+    let original = fixture::keymap(Platform::Windows);
+    let mut catalog = original.catalog().to_vec();
+    catalog.iter_mut().find(|def| def.command.id == "file.save").unwrap().defaults = vec![Binding::parse("Hold H").unwrap()];
+    let mut overrides = Overrides::new();
+    overrides.insert("file.save", vec!["F12".into()]);
+    let mut km = Keymap::new(catalog, original.scopes().clone(), Platform::Windows).with_overrides(overrides);
+    km.set_holds(true);
+    let mut options = fixture::options();
+    options.cell_edit = CellEdit::Pending;
+    options.conflicts = ConflictMode::Ask;
+    let mut rig = Rig::with_holds(km, options, HoldSetting::new(true, 0.5, 0.2..=2.0));
+    select(&mut rig, "file.save");
+    assert!(rig.has("Save: F12"));
+    rig.click("Use Default");
+    let recorder = rig.named("Save: press keys", Role::BUTTON);
+    assert_eq!(rig.fixture.tree().focused_key(), recorder.node, "a normal old chip provides the recorder even for a hold default");
+    assert_eq!(rig.bindings("file.save"), ["F12"], "the default remains pending");
+    rig.press(Modifiers::NONE, Key::Enter);
+    assert_eq!(rig.bindings("file.save"), ["Hold H"]);
+    assert!(rig.has("Save: Hold H"));
+    assert!(!rig.shared.borrow().state.is_recording() && !enabled(&rig, "Accept"));
+    assert!(rig.is_open());
 }
