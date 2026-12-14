@@ -202,6 +202,56 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
         self.docked = if documents.is_empty() { Vec::new() } else { vec![DocumentGroup { id, documents, shown }] };
     }
 
+    /// Split one tab strip for an n-up `arrangement` as the reference application does. The
+    /// first group keeps the active document and every document not split out, in tab order,
+    /// the active one shown; each other group takes one document from the end of the tab order,
+    /// skipping the active one (the second group the last tab, the third the one before it).
+    /// The groups are stored in the cells' reading order, and the split-out documents fill the
+    /// cells of 4-up's and 6-up's grids column by column: with W1..W6 and W1 active, 6-up is
+    /// [W1] W5 W3 over W6 W4 W2. The active document falls back to the strip's shown one, then
+    /// its first. `false`, changing nothing, for any other arrangement, while documents stand in
+    /// more than one docked group or any window floats (the caller splits those as before).
+    pub fn split_out_from_end(&mut self, arrangement: Arrangement, active: Option<&D>) -> bool {
+        let (n, columns) = match arrangement {
+            Arrangement::TwoUpVertical | Arrangement::TwoUpHorizontal => (2, 1),
+            Arrangement::ThreeUpVertical | Arrangement::ThreeUpHorizontal | Arrangement::ThreeUpStacked => (3, 1),
+            Arrangement::FourUp => (4, 2),
+            Arrangement::SixUp => (6, 3),
+            _ => return false,
+        };
+        let mut strips = self.docked.iter().filter(|group| !group.documents.is_empty());
+        let (Some(strip), None) = (strips.next(), strips.next()) else { return false };
+        if !self.floating.is_empty() {
+            return false;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let documents: Vec<D> = strip.documents.iter().filter(|document| seen.insert(*document)).cloned().collect();
+        let lead = active
+            .filter(|a| documents.contains(a))
+            .or_else(|| strip.shown.as_ref().filter(|s| documents.contains(s)))
+            .or(documents.first())
+            .cloned();
+        let (Some(lead), id) = (lead, strip.id) else { return false };
+        let groups = n.min(documents.len());
+        let split_out: Vec<D> = documents.iter().rev().filter(|document| **document != lead).take(groups - 1).cloned().collect();
+        let kept: Vec<D> = documents.into_iter().filter(|document| !split_out.contains(document)).collect();
+        // The cells in the order they are filled: down each column of a grid, left to right.
+        let mut cells: Vec<usize> = (0..groups).collect();
+        cells.sort_by_key(|&cell| (cell % columns, cell / columns));
+        let mut contents: Vec<Vec<D>> = vec![Vec::new(); groups];
+        for (cell, documents) in cells.into_iter().zip(std::iter::once(kept).chain(split_out.into_iter().map(|document| vec![document]))) {
+            contents[cell] = documents;
+        }
+        let mut docked = Vec::with_capacity(groups);
+        for documents in contents {
+            let id = if docked.is_empty() { id } else { self.fresh_id_after(&docked) };
+            let shown = if documents.contains(&lead) { Some(lead.clone()) } else { documents.first().cloned() };
+            docked.push(DocumentGroup { id, documents, shown });
+        }
+        self.docked = docked;
+        true
+    }
+
     /// Split the docked documents into `n` groups for an n-up arrangement, in order. The first
     /// groups take the extra documents; with fewer documents than `n` there are fewer groups.
     pub fn split_into(&mut self, n: usize) {

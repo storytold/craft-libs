@@ -199,8 +199,12 @@ pub fn arrange<D: Clone + Eq + Hash>(windows: &mut DocumentWindows<D>, command: 
         | Arrangement::ThreeUpStacked
         | Arrangement::FourUp
         | Arrangement::SixUp => {
-            windows.consolidate(active.as_ref());
-            windows.split_into(arrangement.group_count(0).unwrap_or(0));
+            // From one tab strip the active document's pane keeps the rest and each other pane takes one document from
+            // the end; documents split up already (several panes, a floating window) are joined and cut into even runs.
+            if !windows.split_out_from_end(arrangement, active.as_ref()) {
+                windows.consolidate(active.as_ref());
+                windows.split_into(arrangement.group_count(0).unwrap_or(0));
+            }
             windows.arrangement = Some(arrangement);
         }
         Arrangement::ConsolidateAllToTabs if space.consolidate_in_pane_order => windows.consolidate_in_pane_order(active.as_ref()),
