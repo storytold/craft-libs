@@ -219,8 +219,12 @@ fn alt_mnemonics_do_not_elide_a_boundary_fit_title_or_change_overflow() {
     let width_seen = Rc::clone(&width);
     let natural = Rc::new(Cell::new(0.0));
     let natural_seen = Rc::clone(&natural);
+    let button = Rc::new(Cell::new(None));
+    let button_seen = Rc::clone(&button);
     let mut fixture = Fixture::new(move |ui| {
         let top = ui.max_rect().left_top();
+        ui.add_space(60.0);
+        button_seen.set(Some(craft_ui::buttons::Button::new("Layer").show(ui).response.id));
         let titles = vec![MenuTitle::new("File", |_| {}), MenuTitle::new("Type", |_| {}).mnemonic('y'), MenuTitle::new("Window", |_| {})];
         let output = MenuBar::new("Main menu", titles).show_at(ui, egui::Rect::from_min_size(top, egui::vec2(width_seen.get(), 24.0)));
         natural_seen.set(output.natural);
@@ -234,6 +238,8 @@ fn alt_mnemonics_do_not_elide_a_boundary_fit_title_or_change_overflow() {
     let shown_whole = |fixture: &Fixture| fixture.texts().iter().any(|text| text.text == "Type" && !text.elided);
     assert!(shown_whole(&fixture), "the title fits at its measured natural width without Alt");
 
+    // The bar gives the keyboard back to the widget that had it before the lone Alt.
+    focus_layer(&mut fixture, button.get().expect("the button ran"));
     fixture.hold(Modifiers::ALT).settle();
     assert!(shown_whole(&fixture), "the underlined mnemonic does not make the boundary-fit title elide");
     assert!(underlines_text(&fixture.frame_shapes()), "Alt still underlines the mnemonic");
