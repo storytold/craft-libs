@@ -760,3 +760,37 @@ fn a_desk_strips_head_and_fader_are_hinted_by_default_or_by_the_host() {
     let head = hosted[0].2.as_deref().unwrap_or_default();
     assert!(head.contains("Host head words"), "the host's head words replace the default: {head:?}");
 }
+
+/// The name of the group node `key` sits in: its nearest ancestor with the group role.
+fn group_of(fixture: &Fixture, key: craft_ui::testing::access::NodeKey) -> Option<String> {
+    let tree = fixture.tree();
+    std::iter::successors(tree.parent_of_key(key), |at| tree.parent_of_key(*at))
+        .find(|at| tree.role_of(*at) == Some(craft_ui::contract::Role::GROUP))
+        .map(|at| tree.name_of(at).unwrap_or_default().to_owned())
+}
+
+/// Each strip, in either layout, is a group named by its track with its own controls in it, so a control is named by
+/// what it is within the strip rather than repeating the track (LoopCraft #108: mixer strips as groups).
+#[trial]
+fn a_strip_is_a_group_named_by_its_track_holding_its_controls() {
+    for layout in [StripLayout::Console, StripLayout::Desk] {
+        let mut fixture = Fixture::new(move |ui| {
+            Row::new().show(ui, |ui, _| {
+                for (track, name) in [("Master", "Main"), ("Insert 1", "Drums")] {
+                    ChannelStrip::new(track, name)
+                        .layout(layout)
+                        .switches(|ui, _| {
+                            Button::new(format!("Audible {track}")).show(ui);
+                        })
+                        .show(ui);
+                }
+            });
+        });
+        fixture.room(Vec2::new(600.0, 600.0)).settle();
+        for track in ["Master", "Insert 1"] {
+            let audible = fixture.by_label(&format!("Audible {track}")).expect("the strip's control is in the tree");
+            let group = group_of(&fixture, audible.node);
+            assert_eq!(group.as_deref(), Some(track), "the {layout:?} strip's control sits in the group named by its track");
+        }
+    }
+}
