@@ -336,7 +336,7 @@ impl Scanner {
     }
 
     /// Name the physical device this service belongs to, such as a [`crate::discovery::Device`]'s `id`, so that it
-    /// runs one job at a time and rests after a failed job together with the device's other routes. Without it the
+    /// shares a lease and cooldown with the device's other routes in this process only. Without it the
     /// service address names the device.
     pub fn with_device_id(mut self, id: &str) -> Self {
         self.device = Some(id.to_owned());

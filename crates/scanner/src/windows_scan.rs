@@ -486,7 +486,7 @@ impl WindowsScanner {
 
     /// Configure before submitting, so another transport can safely supply a setting the driver refuses.
     /// Name the physical device this driver belongs to, such as a [`crate::discovery::Device`]'s `id`, so that it
-    /// runs one job at a time and rests after a failed job together with the device's other routes. Without it the
+    /// shares a lease and cooldown with the device's other routes in this process only. Without it the
     /// driver's device id names the device.
     pub fn with_device_id(mut self, id: &str) -> Self {
         self.key = id.to_owned();
