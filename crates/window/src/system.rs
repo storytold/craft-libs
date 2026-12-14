@@ -57,10 +57,24 @@ fn physical_buttons(physical: [bool; 5], swapped: bool) -> HeldButtons {
     held
 }
 
+/// One reading of the desktop pointer.
+#[derive(Clone, Copy, Debug)]
+pub struct DesktopPointer {
+    /// The platform's desktop points, when it can convert the sampled position.
+    pub points: Option<[f32; 2]>,
+    /// Physical desktop pixels, when the platform reports them for the same reading.
+    pub pixels: Option<[f32; 2]>,
+}
+
 /// OS services the multi-window driver reads. Every method runs in the UI's `set_input`, outside every egui lock.
 pub trait WindowSystem: Send + Sync {
     /// The system pointer in desktop points, or `None` where the platform does not tell (Wayland, the web).
     fn desktop_pointer(&self) -> Option<[f32; 2]>;
+
+    /// The pointer in desktop points, with the physical position when available.
+    fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
+        self.desktop_pointer().map(|points| DesktopPointer { points: Some(points), pixels: None })
+    }
 
     /// Every mouse button down now, or `None` where the platform does not tell. Read while the OS moves a window for a
     /// drag and sends the app no pointer events, and to find a release the window never received.
@@ -144,16 +158,21 @@ impl WindowSystem for SystemWindows {
         }
         #[cfg(windows)]
         {
-            // Physical pixels whatever this thread's DPI awareness.
-            let at = winsafe::GetPhysicalCursorPos().ok()?;
-            // 96 DPI is a scale of 1.
-            let scale = craft_win32::dpi_at(at)? as f32 / 96.0;
-            Some([at.x as f32 / scale, at.y as f32 / scale])
+            self.desktop_pointer_sample().and_then(|sample| sample.points)
         }
         #[cfg(not(any(all(feature = "appkit", target_os = "macos"), windows)))]
         {
             None
         }
+    }
+
+    #[cfg(windows)]
+    fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
+        // Physical pixels whatever this thread's DPI awareness.
+        let at = winsafe::GetPhysicalCursorPos().ok()?;
+        let pixels = [at.x as f32, at.y as f32];
+        let points = craft_win32::dpi_at(at).map(|dpi| pixels.map(|coordinate| coordinate / (dpi as f32 / 96.0)));
+        Some(DesktopPointer { points, pixels: Some(pixels) })
     }
 
     /// AppKit's `pressedMouseButtons` has one bit per button in the order of [`HeldButtons`]'s constants. Windows tells
@@ -423,6 +442,10 @@ impl WindowSystem for ListingWindows {
         SystemWindows.desktop_pointer()
     }
 
+    fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
+        SystemWindows.desktop_pointer_sample()
+    }
+
     fn buttons_held(&self) -> Option<HeldButtons> {
         SystemWindows.buttons_held()
     }
@@ -615,7 +638,7 @@ pub struct FakeSystem {
 
 #[derive(Debug, Default)]
 struct FakeState {
-    pointer: Option<[f32; 2]>,
+    pointer: Option<DesktopPointer>,
     buttons: Option<HeldButtons>,
     discards: usize,
     command: Option<bool>,
@@ -633,7 +656,12 @@ impl FakeSystem {
 
     /// Sets the desktop pointer.
     pub fn set_pointer(&self, pointer: Option<[f32; 2]>) {
-        self.with(|state| state.pointer = pointer);
+        self.with(|state| state.pointer = pointer.map(|points| DesktopPointer { points: Some(points), pixels: None }));
+    }
+
+    /// Sets the pointer's desktop points and physical pixels from the same reading.
+    pub fn set_pointer_sample(&self, pointer: DesktopPointer) {
+        self.with(|state| state.pointer = Some(pointer));
     }
 
     /// Sets the buttons the test system reports down; `None` where the platform does not tell.
@@ -675,6 +703,10 @@ impl FakeSystem {
 
 impl WindowSystem for FakeSystem {
     fn desktop_pointer(&self) -> Option<[f32; 2]> {
+        self.desktop_pointer_sample().and_then(|sample| sample.points)
+    }
+
+    fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
         self.with(|state| state.pointer)
     }
 
@@ -698,7 +730,7 @@ impl WindowSystem for FakeSystem {
     fn warp_pointer(&self, to: [f32; 2]) -> bool {
         self.with(|state| {
             state.warps.push(to);
-            state.pointer = Some(to);
+            state.pointer = Some(DesktopPointer { points: Some(to), pixels: None });
         });
         true
     }
