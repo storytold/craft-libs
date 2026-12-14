@@ -3,13 +3,15 @@
 
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, CollectionEvent, Props as _, Show as _};
+use craft_ui::contract::Pointer as _;
+use craft_ui::contract::{Bind, CollectionEvent, Common, Component, Cx, MeasureCx, Props as _, Role, Show as _};
 use craft_ui::notices::{Notice, NoticeAction, ToastStack};
-use craft_ui::runtime::commands::{AppCatalog, CommandDef, CommandInput, FireSource, Scope};
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, FireSource, Scope};
 use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::runtime::focus::{KeyUse, host_canvas};
 use craft_ui::runtime::frame::{ChromeToggle, take_output};
 use craft_ui::runtime::toast;
+use craft_ui::style::StyleCx;
 use craft_ui::table::{MetadataGroup, MetadataRow, MetadataTable};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{SelectableText, TextField};
@@ -314,6 +316,127 @@ fn reopened_selectable_text_does_not_deliver_an_old_viewports_release() {
     assert_eq!(clicks.get(), 2, "a fresh press still clicks in the reopened viewport");
 }
 
+#[trial]
+fn reopened_selectable_text_leaves_modified_escape_available() {
+    use craft_ui::testing::input::key_press;
+
+    const OPEN: &str = "trial.modified_escape";
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let child = ViewportId::from_hash_of("selectable text restart with a held press");
+    let center = Cell::new(egui::Pos2::ZERO);
+    let show = |ui: &mut egui::Ui| {
+        ui.ctx().show_viewport_immediate(child, egui::ViewportBuilder::default(), |ui, _| {
+            center.set(SelectableText::new("Length", "234 pt").show(ui).rect.center());
+        });
+    };
+    let root = egui::ViewportInfo { focused: Some(false), ..Default::default() };
+    windows.root_info(root.clone());
+    windows.focus(child);
+    let binding = Binding::parse("Ctrl+Escape").expect("modified Escape chord");
+    let catalog = AppCatalog::new(vec![CommandDef::new(OPEN, "Modified Escape", Scope::app()).with_default(binding)], 1).expect("catalog");
+    windows.commands(CommandInput::new().catalog(catalog));
+    windows.frame(vec![], vec![], show);
+    windows.frame(vec![], vec![], show);
+    let at = center.get();
+    windows.frame(vec![], vec![Event::PointerMoved(at)], show);
+    windows.frame(vec![], vec![primary(at, true, Modifiers::NONE)], show);
+    take_output(&windows.ctx);
+    windows.frame(vec![], vec![], |_| {});
+
+    // egui recreates the child while the integration still lists the native window.
+    let mut input = egui::RawInput::default();
+    input.viewports.insert(ViewportId::ROOT, root);
+    input.viewports.insert(child, windows.facts(child));
+    windows.send(child, vec![key_press(Key::Escape, Modifiers::CTRL)]);
+    let _ = windows.ctx.run_ui(input, show);
+    let fired = take_output(&windows.ctx).fired;
+    assert_eq!(fired.iter().map(|fire| fire.command.id.as_str()).collect::<Vec<_>>(), [OPEN]);
+}
+
+#[derive(craft_ui::contract::Component)]
+struct CancelTextPress {
+    #[common]
+    common: Common,
+}
+
+impl Component for CancelTextPress {
+    const ROLE: Role = Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: CancelTextPressStyleKey) -> Self::Style {
+        Self::Style::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::splat(8.0)
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        cx.cancel_press(craft_behavior::PressCancel::Host);
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn selectable_text_cancels_a_press_after_the_text_has_painted() {
+    let cancel = Rc::new(Cell::new(false));
+    let signal = cancel.clone();
+    let clicks = Rc::new(Cell::new(0));
+    let seen = clicks.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let response = SelectableText::new("Length", "234 pt").show(ui);
+        if craft_ui::contract::clicked(&response) {
+            seen.set(seen.get() + 1);
+        }
+        if signal.replace(false) {
+            CancelTextPress { common: Common::new() }.show(ui);
+        }
+    });
+    fixture.settle();
+    let at = painted(&fixture, "234 pt").center();
+    fixture.frame_through(vec![Event::PointerMoved(at), primary(at, true, Modifiers::NONE)]);
+    cancel.set(true);
+    fixture.frame(vec![]);
+    fixture.frame_through(vec![primary(at, false, Modifiers::NONE)]);
+    assert_eq!(clicks.get(), 0, "a host cancel after the text runs ends its captured press");
+    fixture.click_at(at);
+    assert_eq!(clicks.get(), 1, "the next press still clicks");
+}
+
+#[trial]
+fn selectable_text_suppresses_a_deferred_shift_selection_release() {
+    let clicks = Rc::new(Cell::new(0));
+    let seen = clicks.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        if craft_ui::contract::clicked(&SelectableText::new("Number", "2345").mono().show(ui)) {
+            seen.set(seen.get() + 1);
+        }
+    });
+    fixture.settle();
+    let rect = painted(&fixture, "2345");
+    let from = rect.left_center() + Vec2::new(1.0, 0.0);
+    let to = rect.right_center() - Vec2::new(1.0, 0.0);
+    fixture.frame(vec![Event::PointerMoved(from), primary(from, true, Modifiers::NONE)]);
+    fixture.frame(vec![
+        primary(from, false, Modifiers::NONE),
+        Event::ModifiersChanged(Modifiers::SHIFT),
+        Event::PointerMoved(to),
+        primary(to, true, Modifiers::SHIFT),
+        primary(to, false, Modifiers::SHIFT),
+    ]);
+    assert_eq!(clicks.get(), 1, "the first press clicks before the second release");
+    fixture.frame(vec![]);
+    assert_eq!(clicks.get(), 1, "the selection press owes delivery after its release");
+    fixture.frame(vec![]);
+    assert_eq!(clicks.get(), 1, "the deferred Shift release must not click");
+    fixture.hold(Modifiers::NONE);
+    assert_eq!(copy_all_selected(&mut fixture), ["2345"]);
+}
+
 /// A long press that crosses a character boundary within click slop selects a character without activating.
 #[trial]
 fn selectable_text_suppresses_a_long_press_that_extends_selection() {
@@ -603,6 +726,36 @@ fn selectable_text_click_is_in_its_layer_space() {
     let rect = shown.get();
     fixture.click_at((rect.center().to_vec2() * 2.0).to_pos2());
     assert_eq!(&*clicks.borrow(), &[rect.center()], "the screen point is mapped into the layer, inside {rect:?}");
+}
+
+#[trial]
+fn selectable_text_deferred_click_keeps_release_layer_space() {
+    let scale = Rc::new(Cell::new(2.0));
+    let zoom = scale.clone();
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let shown = Rc::new(Cell::new(Rect::NOTHING));
+    let (seen, placed) = (clicks.clone(), shown.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let id = Id::unique("zoomed deferred selectable");
+        ui.ctx().set_transform_layer(egui::LayerId::new(egui::Order::Foreground, id), egui::emath::TSTransform::from_scaling(zoom.get()));
+        egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(egui::Pos2::new(10.0, 10.0)).show(ui.ctx(), |ui| {
+            let response = SelectableText::new("Length", "234 pt").show(ui);
+            placed.set(response.rect);
+            if craft_ui::contract::clicked(&response) {
+                seen.borrow_mut().push(response.interact_pointer_pos_or_nan);
+            }
+        });
+    });
+    fixture.settle();
+    let at_layer = shown.get().center();
+    let at = (at_layer.to_vec2() * scale.get()).to_pos2();
+    fixture.frame(vec![Event::PointerMoved(at), primary(at, true, Modifiers::NONE)]);
+    fixture.frame(vec![primary(at, false, Modifiers::NONE), primary(at, true, Modifiers::NONE), primary(at, false, Modifiers::NONE)]);
+    fixture.frame(vec![]);
+    assert_eq!(&*clicks.borrow(), &[at_layer], "the second release is still deferred");
+    scale.set(4.0);
+    fixture.frame(vec![]);
+    assert_eq!(&*clicks.borrow(), &[at_layer, at_layer], "both releases happened at the original scale");
 }
 
 /// Read-only text, set on the text or inherited from its scope, reports no click and still selects and copies.
