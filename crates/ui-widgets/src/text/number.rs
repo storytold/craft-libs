@@ -13,7 +13,7 @@ use super::{FieldStyle, text_part};
 use crate::buttons::IconButton;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, MeasureCx, Numeric, OverlayUi, Overlays as _, PaintUi,
-    PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, Validity, WordSetCx as _,
+    PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, Tooltip, Validity, WordSetCx as _,
 };
 use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
@@ -23,7 +23,7 @@ use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, 
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
 use craft_behavior::{
     Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
-    PressPhase, Sense, ValueDrag, decimals_for_step,
+    PressPhase, Preview, Sense, ValueDrag, decimals_for_step,
 };
 use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
@@ -285,6 +285,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The rows of the list a chevron after the field opens; Alt+Down opens it too.
     #[prop]
     presets: Option<&'a [Entry<NumberPick>]>,
+    /// Report a reversible preview of the preset under the pointer. Hover leaves the bound value alone.
+    #[prop]
+    preview_presets: bool,
     /// What a click on the text of a field with presets does: place the caret (the default), or open the list.
     #[prop]
     preset_click: PresetClick,
@@ -295,6 +298,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Whether the popup slider snaps to the configured step; defaults to true.
     #[prop]
     snap_popup_slider: bool,
+    /// The tooltip of the popup slider's thumb; none by default.
+    #[prop(into)]
+    popup_slider_tooltip: Option<Tooltip>,
     /// What Escape does in the open popup slider: keep the last value (the default, each change its own edit) or put
     /// back the value from before it opened ([`PopupSliderEscape::Restore`]).
     #[prop]
@@ -416,6 +422,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// as a drag on the slider would.
     track: f32,
     picked: Option<NumberPick>,
+    preset_preview: Preview<NumberPick>,
     /// An arrow, the wheel or an AccessKit step or set proposed this pass's value, not the text: a draft the field
     /// still holds open is no keystroke of this pass, so it reports no live range alert.
     stepped: bool,
@@ -485,9 +492,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             field_look: super::FieldLook::default(),
             handle_ink: TextInk::Muted,
             presets: None,
+            preview_presets: false,
             preset_click: PresetClick::Caret,
             popup_slider: None,
             snap_popup_slider: true,
+            popup_slider_tooltip: None,
             popup_slider_escape: PopupSliderEscape::KeepLast,
             snap_typed: false,
             commit_typed: false,
@@ -522,6 +531,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             scrub: false,
             track: 0.0,
             picked: None,
+            preset_preview: Preview::Unchanged,
             stepped: false,
             leading: Vec::new(),
             trailing: Vec::new(),
@@ -1492,6 +1502,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         crate::menu::text_menu(ui, cx, &self.options);
         if let Some(rows) = self.presets {
             self.show_presets(ui, cx, rows);
+        } else {
+            self.end_preset_preview(cx);
         }
         if let Some(range) = self.popup_slider.clone() {
             self.show_slider(ui, cx, &range);
@@ -1561,6 +1573,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         NumberOutput {
             edit,
             preset: self.picked,
+            preset_preview: self.preset_preview,
             typed_unit: committed.and_then(|note| note.unit).and_then(UnitKind::from_tag),
             out_of_range,
             live_out_of_range,

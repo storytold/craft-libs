@@ -230,7 +230,7 @@ fn badge_box(painter: &ContentPainterCx<'_>, rect: Rect) -> (Rect, Color32) {
     (area, painter.ink_on(SurfaceKind::Well))
 }
 
-/// The app's badge on a layer thumbnail: a window glyph for a smart object, or for a shape layer a path with an
+/// The app's badge on a layer thumbnail: the theme's Smart Object glyph, or for a shape layer a path with an
 /// anchor point on each corner, painted so the anchors stay solid squares at this size.
 fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadge) {
     let (area, ink) = badge_box(painter, rect);
@@ -240,7 +240,8 @@ fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadg
         ThumbBadge::SmartObject => {
             let side = painter.style_cx().tokens.size.icon.glyph_sm.min(badge);
             let glyph = Rect::from_center_size(area.center(), vec2(side, side));
-            painter.icon(glyph, &IconSpec::svg(IconId::new("app_window")).ink(SurfaceKind::Well.ink()));
+            let icon = super::super::filter::smart_object_icon(painter.mode());
+            painter.icon(glyph, &IconSpec::svg(IconId::new(icon)).ink(SurfaceKind::Well.ink()));
         }
         ThumbBadge::Shape => {
             let path = area.shrink(badge * CROSS_INSET_SHARE * 2.0);
@@ -391,7 +392,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     // A spine is a blend's guide line, not a layer of its own: it has no eye or lock and starts no drag.
     let spine = info.kind == LayerKind::Spine;
 
-    let mut row = ListRow::new(info.name.clone()).layer(true);
+    // A name too long for the row keeps its start and its end, cut in the middle.
+    let mut row = ListRow::new(info.name.clone()).layer(true).elide_middle(true);
     if !spine {
         row = with_toggles(cx, &info, row, bar);
     }
