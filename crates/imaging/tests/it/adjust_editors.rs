@@ -244,12 +244,20 @@ fn hue_dialog_samples_rotate_both_bars_without_rotating_stored_values() {
     }
 }
 
+fn hue_range_thumb(fixture: &Fixture, label: &str) -> craft_ui::testing::Target {
+    // ThumbRow combines its row label and thumb label with the framework's normal joined-name separator.
+    let name = format!("Hue spectrum, after, {label}");
+    let target = fixture.by_label(&name).unwrap_or_else(|| panic!("the registered thumb hit target {name}"));
+    assert_eq!(fixture.tree().role_of(target.node), Some(Role::SLIDER));
+    target
+}
+
 #[trial]
 fn hue_dialog_reds_thumb_hits_and_drag_use_the_rotated_coordinate() {
     let (mut fixture, host) = hue_saturation(HueSaturation::default());
     click(&mut fixture, "Reds");
     let names = ["Range start", "Fully affected start", "Fully affected end", "Range end"];
-    let markers: Vec<_> = names.iter().map(|label| fixture.by_label(label).expect("the actual thumb hit target")).collect();
+    let markers: Vec<_> = names.iter().map(|label| hue_range_thumb(&fixture, label)).collect();
     assert!(markers.windows(2).all(|pair| pair[0].center().x < pair[1].center().x), "Reds form one contiguous block");
     let before = host.borrow().value;
     let step = markers[3].center().x - markers[2].center().x;
@@ -262,8 +270,8 @@ fn hue_dialog_reds_thumb_hits_and_drag_use_the_rotated_coordinate() {
 
     let (mut properties, _) = hue_saturation_in(HueSaturation::default(), AdjustContext::properties(true));
     click(&mut properties, "Reds");
-    let start = properties.by_label("Range start").unwrap();
-    let end = properties.by_label("Range end").unwrap();
+    let start = hue_range_thumb(&properties, "Range start");
+    let end = hue_range_thumb(&properties, "Range end");
     assert!(start.center().x > end.center().x, "Properties retains its existing wrap seam");
 }
 
@@ -274,28 +282,47 @@ fn hue_dialog_thumb_drag_cancel_restores_exact_fractional_bounds() {
     let (mut fixture, host) = hue_saturation(start);
     click(&mut fixture, "Reds");
     assert_eq!(host.borrow().value, start, "idle projection never rounds the stored range");
-    let target = fixture.by_label("Range end").expect("end thumb");
+    let target = hue_range_thumb(&fixture, "Range end");
     fixture.drag_hold_at(target.center(), vec2(12.0, 0.0)).settle();
     assert_ne!(host.borrow().value, start, "the actual pointer drag began");
     fixture.key(Key::Escape, Modifiers::NONE).release_at(target.center() + vec2(12.0, 0.0)).settle();
     assert_eq!(host.borrow().value, start, "cancellation restores the original whole adjustment");
 }
 
+/// The shared editor obeys its host's existing policy; requesting no opening focus remains an app/host choice.
 #[trial]
-fn hue_editor_presentation_does_not_claim_initial_field_focus() {
+fn hue_editor_preserves_the_hosts_requested_initial_focus_policy() {
     use craft_ui::dialog::DialogHost;
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let shown = host.clone();
-    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-    fixture.room(vec2(800.0, 800.0));
-    host.borrow_mut().open(HostedAdjustDialog::<HueSaturation>::new("hue-layout", "Hue/Saturation", HueSaturation::default(), |ui, value, cx| {
-        let _ = HueSaturationEditor::new("Hue/Saturation", Bind::bound(value)).context(cx.context).show(ui);
-        None
-    }));
-    fixture.settle();
-    let focused = fixture.tree().focused_key();
-    assert!(fixture.by_role(Role::SPIN_BUTTON).iter().all(|field| field.node != focused), "opening does not focus a numeric field");
-    let original = host.borrow().get::<HostedAdjustDialog<HueSaturation>>().unwrap().value().clone();
-    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
-    assert_eq!(*host.borrow().get::<HostedAdjustDialog<HueSaturation>>().unwrap().value(), original);
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::focus::DialogFocus;
+
+    for policy in [DialogFocus::Unfocused, DialogFocus::FirstField] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let mut root = RootEnv::new();
+        root.dialog_focus = policy;
+        fixture.root(root).room(vec2(800.0, 800.0));
+        host.borrow_mut().open(HostedAdjustDialog::<HueSaturation>::new(
+            "hue-layout",
+            "Hue/Saturation",
+            HueSaturation::default(),
+            |ui, value, cx| {
+                let _ = HueSaturationEditor::new("Hue/Saturation", Bind::bound(value)).context(cx.context).show(ui);
+                None
+            },
+        ));
+        fixture.settle();
+        let focused = fixture.tree().focused_key();
+        let numeric_focus = fixture.by_role(Role::SPIN_BUTTON).iter().any(|field| field.node == focused);
+        assert_eq!(numeric_focus, policy == DialogFocus::FirstField, "opening honors the configured host policy");
+        let original = *host.borrow().get::<HostedAdjustDialog<HueSaturation>>().unwrap().value();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        let after = *host.borrow().get::<HostedAdjustDialog<HueSaturation>>().unwrap().value();
+        if policy == DialogFocus::Unfocused {
+            assert_eq!(after, original, "no field focused means Up edits nothing");
+        } else {
+            assert_ne!(after, original, "the ordinary first-field host retains keyboard editing");
+        }
+    }
 }
