@@ -84,7 +84,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             .map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))))
             .filter(|grid| step.is_none_or(|step| !stops_on_grid(step, range, *grid)));
         let edit = ui.show(popup, overlay, |ui, _| {
-            let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
+            let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone()).page_keys(!self.dialog_step_keys);
             let slider = match grid {
                 Some(grid) => slider.pointer_model_step(grid),
                 None => slider,

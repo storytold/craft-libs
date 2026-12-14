@@ -18,6 +18,7 @@ pub(crate) mod number;
 pub(crate) mod number_bar;
 pub(crate) mod number_bar_keys;
 pub(crate) mod number_derived;
+pub(crate) mod number_dialog_steps;
 pub(crate) mod number_length;
 pub(crate) mod number_look;
 pub(crate) mod number_plus;

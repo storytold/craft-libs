@@ -351,6 +351,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// 2.5 commits 3.
     #[prop(flag)]
     step_keeps_decimals: bool,
+    /// Dialog arrow keys add from the current value (Shift ten steps), including Alt and Ctrl. Page keys do
+    /// nothing, including in this field's popup slider; Alt+Down steps instead of opening it. Pointer, wheel,
+    /// accessibility, custom steppers and fields without this opt-in retain their existing rules.
+    #[prop(flag)]
+    dialog_step_keys: bool,
     /// The arrow keys, the step buttons and the wheel move by whole steps whatever decimals the field shows: Alt takes
     /// the plain step instead of a tenth of it, and a wheel notch lands where the same arrow key does. For a field that
     /// shows typed values finer than its step. A label scrub keeps its Alt tenth.
@@ -530,6 +535,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             round_trip_f32: false,
             truncate_typed: false,
             step_keeps_decimals: false,
+            dialog_step_keys: false,
             whole_steps: false,
             step_from_typed: false,
             automatic: false,
@@ -1079,6 +1085,23 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         next.is_some()
     }
 
+    fn move_step(&self, mv: NavMove, mods: MoveMods, keyed: bool, fine_shows: bool) -> Option<(i32, f64)> {
+        if self.dialog_step_keys && matches!(mv, NavMove::PageUp | NavMove::PageDown) {
+            return None;
+        }
+        let scale = if self.dialog_step_keys { if mods.extend { LARGE_STEPS } else { 1.0 } } else { key_scale(mods, fine_shows) };
+        match mv {
+            NavMove::Up => Some((1, scale)),
+            NavMove::Down => Some((-1, scale)),
+            NavMove::PageUp => Some((1, LARGE_STEPS)),
+            NavMove::PageDown => Some((-1, LARGE_STEPS)),
+            // Left/Right belong to the text caret; only assistive Forward/Back step here.
+            NavMove::Forward if !keyed => Some((1, 1.0)),
+            NavMove::Back if !keyed => Some((-1, 1.0)),
+            _ => None,
+        }
+    }
+
     /// The step moves of the pass: arrows, Page keys and AccessKit Increment and Decrement (the Forward and Back no Left
     /// or Right key gave). A draft that is no number refuses them, except the Up and Down of a field that steps from
     /// typed text: those step from blank over an empty draft, even of a value that holds no blank, and from the applied
@@ -1115,23 +1138,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             if bar && bar_skips(mv, mods.lead || bar_ctrl) {
                 continue;
             }
-            let (notches, scale) = match mv {
-                NavMove::Up => (1, key_scale(mods, key_fine)),
-                NavMove::Down => (-1, key_scale(mods, key_fine)),
-                NavMove::PageUp => (1, LARGE_STEPS),
-                NavMove::PageDown => (-1, LARGE_STEPS),
-                // Left and Right move the text's caret (the inline look's from the end of its selected value), so only
-                // AccessKit Increment and Decrement step here.
-                NavMove::Forward if !keyed => (1, 1.0),
-                NavMove::Back if !keyed => (-1, 1.0),
-                _ => continue,
-            };
+            let Some((notches, scale)) = self.move_step(mv, mods, keyed, key_fine) else { continue };
             if from_typed && invalid {
                 // The typing run's edit keeps what it applied (a number typed before the text that is no number), so
                 // dropping the draft below ends the run without putting back the value from before it.
                 cx.commit();
             }
-            let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty, bar && vertical);
+            let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty, (bar || self.dialog_step_keys) && vertical);
             if from_typed {
                 // A draft that is no value goes: the step starts from blank or the applied value, and its text
                 // replaces the draft.
@@ -1332,7 +1345,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         let text = placed.text;
         // The look's alignment, face and role were set by `settle`.
-        self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
+        self.options.steps_value = self.dialog_step_keys || (self.presets.is_none() && self.popup_slider.is_none());
         self.options.commit_before_step = self.commit_typed;
         self.options.commit_before_arrow_step = self.step_from_typed;
         self.options.step_parts = STEP_HALVES;
