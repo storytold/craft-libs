@@ -418,9 +418,11 @@ impl<V: NumberValue> Codec for Ruled<V> {
             Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
+        // Cleared text waits for the commit, also where the codec reads it as a number (`NumberCodec::empty_as`).
         !self.snap
             && !self.defer_plain
             && !self.mixed
+            && !text.trim().is_empty()
             && is_plain(plain, self.live_whole_input)
             && matches!(self.inner.parse(text, &None), Ok(Some(_)))
     }
