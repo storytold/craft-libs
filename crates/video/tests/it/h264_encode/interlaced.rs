@@ -71,7 +71,7 @@ fn run(name: &str, (w, h): (usize, usize), order: FieldOrder, expected_order: &s
 }
 
 /// Encode `frames` as interlaced video (29.97 frames a second unless `setup` says otherwise) and check the stream
-/// with ffmpeg, ffprobe and craft-video's decoder. Returns the packets, or nothing without ffmpeg.
+/// with ffmpeg and ffprobe (where they are installed) and craft-video's decoder. Returns the packets.
 fn run_frames(
     name: &str,
     (w, h): (usize, usize),
@@ -80,10 +80,6 @@ fn run_frames(
     frames: Vec<Yuv>,
     setup: impl Fn(&mut EncoderConfig),
 ) -> Vec<Packet> {
-    let (Some(_), Some(ffprobe)) = (ffmpeg(), ffprobe()) else {
-        eprintln!("ffmpeg / ffprobe not found; skipping");
-        return Vec::new();
-    };
     let mut cfg = EncoderConfig::new(w as u32, h as u32, 30_000, 1001);
     cfg.bframes = 2;
     cfg.keyint = 4;
@@ -101,6 +97,33 @@ fn run_frames(
     packets.extend(enc.flush());
     let mut recon = enc.take_recon();
     recon.sort_by_key(|r| r.pts);
+    assert_eq!(recon.len(), frames.len(), "{name}");
+    decoded_by_ffmpeg(name, (w, h), order, expected_order, &packets, &recon);
+
+    // Every picture's timing SEI gives the field order of a frame picture or says which field a field picture is.
+    let mut frame_num_bits = 0;
+    for p in &packets {
+        let pics = pictures(&p.data, &mut frame_num_bits);
+        let structs: Vec<u8> = pics.iter().map(|q| q.pic_struct).collect();
+        let want = match (pics.len(), order) {
+            (1, FieldOrder::TopFirst) => vec![3],
+            (1, FieldOrder::BottomFirst) => vec![4],
+            (_, FieldOrder::TopFirst) => vec![1, 2],
+            (_, FieldOrder::BottomFirst) => vec![2, 1],
+        };
+        assert_eq!(structs, want, "{name}: pts {} pic_struct", p.pts);
+    }
+
+    // craft-video's decoder gives the same pictures.
+    #[cfg(feature = "h264-decode")]
+    decoded_by_craft_video(name, (w, h), &packets, &recon);
+    packets
+}
+
+/// ffmpeg decodes the stream with no errors to the reconstruction, and ffprobe reads it as interlaced in the field
+/// order given. Skipped, with a message, where they are not installed.
+fn decoded_by_ffmpeg(name: &str, (w, h): (usize, usize), order: FieldOrder, expected_order: &str, packets: &[Packet], recon: &[ReconFrame]) {
+    let (Some(_), Some(ffprobe)) = (ffmpeg(), ffprobe()) else { return };
     let stream: Vec<u8> = packets.iter().flat_map(|p| p.data.iter().copied()).collect();
 
     // ffmpeg: no errors, every frame as reconstructed.
@@ -109,8 +132,7 @@ fn run_frames(
     let (err, decoded) = ffmpeg_decode(&path);
     assert!(err.trim().is_empty(), "{name}: ffmpeg reported errors: {err}");
     let size = w * h * 3 / 2;
-    assert_eq!(decoded.len(), frames.len() * size, "{name}: decoded frame count");
-    assert_eq!(recon.len(), frames.len());
+    assert_eq!(decoded.len(), recon.len() * size, "{name}: decoded frame count");
     for (i, r) in recon.iter().enumerate() {
         let d = &decoded[i * size..(i + 1) * size];
         assert!(d[..w * h] == r.y[..], "{name}: frame {i} luma differs from the reconstruction");
@@ -136,26 +158,7 @@ fn run_frames(
     let text = String::from_utf8_lossy(&probe.stdout);
     let flags: Vec<&str> = text.lines().map(|l| l.trim().trim_end_matches(',')).collect();
     let tff = u8::from(order == FieldOrder::TopFirst);
-    assert_eq!(flags, vec![format!("1,{tff}"); frames.len()], "{name}: interlaced_frame,top_field_first of each frame");
-
-    // Every picture's timing SEI gives the field order of a frame picture or says which field a field picture is.
-    let mut frame_num_bits = 0;
-    for p in &packets {
-        let pics = pictures(&p.data, &mut frame_num_bits);
-        let structs: Vec<u8> = pics.iter().map(|q| q.pic_struct).collect();
-        let want = match (pics.len(), order) {
-            (1, FieldOrder::TopFirst) => vec![3],
-            (1, FieldOrder::BottomFirst) => vec![4],
-            (_, FieldOrder::TopFirst) => vec![1, 2],
-            (_, FieldOrder::BottomFirst) => vec![2, 1],
-        };
-        assert_eq!(structs, want, "{name}: pts {} pic_struct", p.pts);
-    }
-
-    // craft-video's decoder gives the same pictures.
-    #[cfg(feature = "h264-decode")]
-    decoded_by_craft_video(name, (w, h), &packets, &recon);
-    packets
+    assert_eq!(flags, vec![format!("1,{tff}"); recon.len()], "{name}: interlaced_frame,top_field_first of each frame");
 }
 
 #[cfg(feature = "h264-decode")]
@@ -346,9 +349,7 @@ fn check_progressive(order: FieldOrder, expected_order: &str) {
         let frames = (0..9).map(|t| progressive(w, h, t)).collect();
         let packets =
             run_frames(&format!("progressive_{what}_{expected_order}"), (w, h), order, expected_order, frames, |c| c.interlaced_coding = coding);
-        if !packets.is_empty() {
-            assert_eq!(structures(&packets), (9, 0), "{what}: frame pictures, field pairs");
-        }
+        assert_eq!(structures(&packets), (9, 0), "{what}: frame pictures, field pairs");
     }
 }
 
@@ -374,9 +375,6 @@ fn a_stream_switching_between_progressive_and_interlaced_footage_mixes_frames_an
             let packets = run_frames(&format!("mixed_{what}_{expected_order}"), (w, h), order, expected_order, frames, |c| {
                 c.interlaced_coding = coding;
             });
-            if packets.is_empty() {
-                return;
-            }
             let (frame_pictures, field_pairs) = structures(&packets);
             assert!(frame_pictures >= 6 && field_pairs >= 6, "{what}: {frame_pictures} frame pictures, {field_pairs} field pairs");
         }
@@ -396,9 +394,6 @@ fn a_pan_slow_and_fast_in_turn_changes_between_mbaff_frames_and_field_pairs() {
             (c.keyint, c.scenecut) = (25, false);
             c.rate = RateControl::Crf(24.0);
         });
-        if packets.is_empty() {
-            return;
-        }
         assert_eq!(packets.iter().filter(|p| p.keyframe).count(), 1, "{expected_order}: one GOP");
         // field pairs in each part of six frames
         let (mut field_pairs, mut frame_num_bits) = ([0; 4], 0);
@@ -447,10 +442,8 @@ fn intra_only_mbaff_frames() {
         c.intra_only = true;
         c.bframes = 0;
     });
-    if !packets.is_empty() {
-        assert!(packets.iter().all(|p| p.keyframe));
-        assert_eq!(structures(&packets), (4, 0), "frame pictures, field pairs");
-    }
+    assert!(packets.iter().all(|p| p.keyframe));
+    assert_eq!(structures(&packets), (4, 0), "frame pictures, field pairs");
 }
 
 /// The sequence parameter set of an interlaced stream: `frame_mbs_only_flag` 0, and `mb_adaptive_frame_field_flag`
