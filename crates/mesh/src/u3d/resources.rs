@@ -17,6 +17,8 @@ const CONSTANT_VERTEX_ALPHA_WARNING: &str = "U3D GEQUAL mask makes passing fragm
 struct Layer {
     name: String,
     uv_set: u32,
+    /// The layer's Alpha Texture Channels bit (§9.8.3.8); when it is clear, the texture's alpha counts as 1.0.
+    uses_alpha: bool,
     intensity: f32,
     blend: u8,
     mode: u8,
@@ -225,7 +227,8 @@ impl Resources {
             if texture_blend > 3 || source > 1 || mode > 4 || repeat & !3 != 0 {
                 return Err(malformed("texture shader parameters"));
             }
-            if source != 0 || texture_blend != 0 || mode != 0 || alpha_channels & (1 << uv_set) != 0 {
+            let uses_alpha = alpha_channels & (1 << uv_set) != 0;
+            if source != 0 || texture_blend != 0 || mode != 0 || uses_alpha {
                 self.warn(
                     "U3D texture blending, generated coordinates or per-layer alpha cannot be represented exactly by the shared material",
                     r.budget,
@@ -234,7 +237,7 @@ impl Resources {
             if uv_transform(transform).is_none() {
                 self.warn("U3D texture transforms with shear or projection are not applied", r.budget)?;
             }
-            push(&mut layers, Layer { name: texture, uv_set, intensity, blend: texture_blend, mode, transform, repeat }, r.budget)?;
+            push(&mut layers, Layer { name: texture, uv_set, uses_alpha, intensity, blend: texture_blend, mode, transform, repeat }, r.budget)?;
         }
         if layers.len() > 1 {
             self.warn("U3D additional texture layers are retained as images; only the first is mapped to the base-colour slot", r.budget)?;
@@ -383,6 +386,7 @@ impl Resources {
             push(&mut scene.images, std::mem::take(&mut texture.image), budget)?;
         }
         let mut skipped_alpha_tests = 0usize;
+        let mut kept_ignored_alpha = false;
         for shader in &self.shaders {
             budget.bytes(MATERIAL_METADATA_BYTES + shader.name.len() + self.materials.get(&shader.material).map_or(0, |m| m.name.len()))?;
             let mut material = self.materials.get(&shader.material).cloned().unwrap_or_else(|| Material::plain("U3D default", DEFAULT_COLOUR));
@@ -419,6 +423,11 @@ impl Resources {
                         ],
                         transform,
                     });
+                    // A clear alpha bit takes the texel alpha as 1.0 (§9.8.3.8), which the base-colour slot cannot
+                    // express: an RGBA or luminance-alpha image (§9.8.5.1.2.3) still masks or blends with its alpha.
+                    kept_ignored_alpha |= !layer.uses_alpha
+                        && self.textures.get(image).is_some_and(|t| t.channels & 1 != 0)
+                        && matches!(material.alpha_mode, AlphaMode::Mask(_) | AlphaMode::Blend);
                     if layer.blend == 0 {
                         for c in material.base_color.iter_mut().take(3) {
                             *c *= layer.intensity;
@@ -444,6 +453,9 @@ impl Resources {
             let message = ["U3D alpha comparison not applied to ", &count, " shader(s); see u3d_shader.alpha_function in material extras"].concat();
             budget.bytes(count.capacity() + message.capacity())?;
             push(&mut scene.warnings, message, budget)?;
+        }
+        if kept_ignored_alpha {
+            self.warn("U3D base-colour texture alpha still affects masked or blended coverage where the shader ignores it", budget)?;
         }
         for warning in self.warnings.drain(..) {
             push(&mut scene.warnings, warning, budget)?;

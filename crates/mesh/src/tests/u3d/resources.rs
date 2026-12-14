@@ -95,12 +95,16 @@ pub(super) fn png_pixel() -> Vec<u8> {
     out
 }
 fn texture(name: &str, png: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    typed_texture(name, 14, png)
+}
+// `kind` is the Texture Image Type and the channels of its one PNG continuation (§§9.8.5.1.2.3, 9.8.5.1.4.2).
+fn typed_texture(name: &str, kind: u8, png: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut d = Vec::new();
     string(&mut d, name);
     u32s(&mut d, &[1, 1]);
-    d.push(14);
+    d.push(kind);
     u32s(&mut d, &[1]);
-    d.extend([2, 14, 0, 0]);
+    d.extend([2, kind, 0, 0]);
     u32s(&mut d, &[png.len() as u32]);
     let mut c = Vec::new();
     string(&mut c, name);
@@ -238,6 +242,67 @@ fn flat_vertex_alpha_can_vary_across_faces_of_one_primitive() {
         assert_eq!(scene.warnings.len(), 1, "a face passes even at equality");
         assert!(scene.warnings[0].contains("varying vertex alpha"));
     }
+}
+
+/// A textured triangle drawn by the first of `shaders`, each `(attributes, opacity)` with GEQUAL 0.5
+/// as its alpha test and one layer whose alpha bit is `alpha` (§9.8.3.8). The reader goes by the
+/// image's declared type, `kind`, and keeps its encoded bytes, so one RGB pixel serves for every type.
+fn layer_alpha_file(shaders: &[(u32, f32)], alpha: u32, kind: u8) -> Vec<u8> {
+    let (shape, geometry) = textured_shape(&[1]);
+    let (image, pixels) = typed_texture("image", kind, &png_pixel());
+    let mut declarations = vec![shape, node("part", "", Some("shape"), 0.0), image];
+    for (i, &(flags, opacity)) in shaders.iter().enumerate() {
+        let name = if i == 0 { "paint".to_owned() } else { format!("paint{i}") };
+        let mut paint = Vec::new();
+        string(&mut paint, &name);
+        u32s(&mut paint, &[flags]);
+        floats(&mut paint, &[0.5]);
+        u32s(&mut paint, &[0x616, 0x606, 1, 1, alpha]); // GEQUAL, ordinary blending, one pass, layer 0
+        string(&mut paint, &format!("glass{i}"));
+        string(&mut paint, "image");
+        floats(&mut paint, &[1.0]);
+        paint.extend([0, 0]); // multiply, model coordinates
+        floats(&mut paint, &[1.0]);
+        paint.push(0);
+        for _ in 0..2 {
+            floats(&mut paint, &IDENTITY.map(|v| v as f32));
+        }
+        paint.push(3);
+        let mut glass = Vec::new();
+        string(&mut glass, &format!("glass{i}"));
+        u32s(&mut glass, &[0x20]); // opacity
+        floats(&mut glass, &[0.0; 13]);
+        floats(&mut glass, &[opacity]);
+        declarations.extend([block(0xffff_ff53, &paint), block(0xffff_ff54, &glass)]);
+    }
+    file(&declarations, &[geometry, pixels])
+}
+
+#[test]
+fn texture_alpha_a_shader_ignores_warns_once_under_a_mask_or_blend() {
+    let read = |shaders: &[(u32, f32)], alpha, kind| crate::u3d::read(&layer_alpha_file(shaders, alpha, kind), &Limits::default()).unwrap();
+    let (mask, blend, opaque) = ((3, 1.0), (1, 0.5), (1, 1.0));
+    // RGBA and luminance-alpha images (§9.8.5.1.2.3) keep their alpha in the base-colour slot.
+    for (shaders, kind) in [(vec![mask], 15), (vec![blend], 15), (vec![mask, blend], 15), (vec![mask, blend], 17)] {
+        let scene = read(&shaders, 0, kind);
+        assert_eq!(scene.warnings.len(), 1, "{shaders:?} on image type {kind}: {:?}", scene.warnings);
+        assert!(scene.warnings[0].contains("texture alpha") && scene.warnings[0].contains("coverage"));
+    }
+    // The texture stays bound and the modes stay as they were.
+    let scene = read(&[mask, blend, opaque], 0, 15);
+    assert!(matches!(scene.materials[0].alpha_mode, AlphaMode::Mask(_)));
+    assert_eq!(scene.materials[1].alpha_mode, AlphaMode::Blend);
+    assert_eq!(scene.materials[2].alpha_mode, AlphaMode::Opaque);
+    assert!(scene.materials.iter().all(|m| m.base_color_texture.is_some()));
+    // glTF ignores alpha on an opaque material, and RGB and luminance images have none.
+    assert!(read(&[opaque], 0, 15).warnings.is_empty());
+    for kind in [14, 16] {
+        assert!(read(&[mask, blend], 0, kind).warnings.is_empty(), "image type {kind}");
+    }
+    // A set bit asks for the texture's alpha: only the existing per-layer warning remains.
+    let used = read(&[mask, blend], 1, 15);
+    assert_eq!(used.warnings.len(), 1);
+    assert!(used.warnings[0].contains("per-layer alpha"));
 }
 
 #[test]
