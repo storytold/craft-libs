@@ -1214,6 +1214,10 @@ impl<'p> Pass<'p> {
                 if symbol.is_some() {
                     field = field.unit_placement(UnitPlacement::After);
                 }
+                // The field and the popup's thumb cover the row, so they carry its tooltip themselves.
+                if let Some(tip) = line.param.tooltip_text() {
+                    field = field.tooltip(tip.clone()).popup_slider_tooltip(tip.clone());
+                }
                 let shown = number_after_undo(ui, field).show(ui);
                 if let Some(symbol) = &symbol {
                     Text::new(symbol.clone()).show(ui);

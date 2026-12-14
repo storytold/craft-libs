@@ -13,7 +13,7 @@ use super::{FieldStyle, text_part};
 use crate::buttons::IconButton;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, MeasureCx, Numeric, OverlayUi, Overlays as _, PaintUi,
-    PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, Validity, WordSetCx as _,
+    PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, Tooltip, Validity, WordSetCx as _,
 };
 use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
@@ -298,6 +298,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Whether the popup slider snaps to the configured step; defaults to true.
     #[prop]
     snap_popup_slider: bool,
+    /// The tooltip of the popup slider's thumb; none by default.
+    #[prop(into)]
+    popup_slider_tooltip: Option<Tooltip>,
     /// What Escape does in the open popup slider: keep the last value (the default, each change its own edit) or put
     /// back the value from before it opened ([`PopupSliderEscape::Restore`]).
     #[prop]
@@ -493,6 +496,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             preset_click: PresetClick::Caret,
             popup_slider: None,
             snap_popup_slider: true,
+            popup_slider_tooltip: None,
             popup_slider_escape: PopupSliderEscape::KeepLast,
             snap_typed: false,
             commit_typed: false,

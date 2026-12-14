@@ -327,7 +327,8 @@ impl<T: Stored> Stored for Stamped<T> {
 
 impl<T: Stored> PerViewport<T> {
     /// Runs `f` on the record of `viewport`, created on first use.
-    pub(crate) fn with<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut T) -> R) -> R {
+    #[doc(hidden)]
+    pub fn with<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut T) -> R) -> R {
         let mut f = Some(f);
         let mut out = None;
         Self::visit(ctx, viewport, &mut |value| {
@@ -352,7 +353,8 @@ impl<T: Stored> PerViewport<T> {
     }
 
     /// Runs `f` on the record of `viewport` when it has one; creates none.
-    pub(crate) fn with_existing<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+    #[doc(hidden)]
+    pub fn with_existing<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut T) -> R) -> Option<R> {
         T::records(ctx, |records| records.records.iter_mut().find(|(id, _)| *id == viewport).map(|(_, record)| f(record)))
     }
 
