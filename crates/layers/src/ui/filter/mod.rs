@@ -11,7 +11,7 @@ pub(crate) mod stories;
 mod switch;
 
 use craft_behavior::{EditEvent, IconId, Mixed, SelectionChange};
-use craft_theme::{ControlSize, LabelColor};
+use craft_theme::{ControlSize, LabelColor, Mode};
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, MemoProps, NoValue, Outcome, PlainData, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -29,6 +29,14 @@ use egui::{Response, Ui};
 
 use super::panel::LayerSelect;
 use super::tree::{LayerInfo, LayerKind, LayerPart, LayerTree};
+
+/// Only the theme's resolved mode chooses the Smart Object silhouette, never interaction state.
+pub(crate) fn smart_object_icon(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Light => "layer_kind_smart_object_light",
+        Mode::Dark => "layer_kind_smart_object",
+    }
+}
 
 /// What the Layers panel filters by: the filter bar's type select, Photoshop's types in its order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, MemoProps)]
@@ -913,7 +921,9 @@ impl<'a> LayerFilterBar<'a> {
             let response = Row::new().show(ui, |_, _| {}).output;
             return LayerFilterOutput { response, search_focused: false, changed: false, edit: None, switched: None };
         }
-        let words = Env::of(ui).words::<LayerFilterWords>();
+        let env = Env::of(ui);
+        let words = env.words::<LayerFilterWords>();
+        let smart_icon = smart_object_icon(env.view().mode());
         let mut edit = None;
         let mut search_focused = false;
         let mut switched = None;
@@ -951,7 +961,7 @@ impl<'a> LayerFilterBar<'a> {
                         (FilterKind::Adjustment, "layer_kind_adjustment", &words.adjustment),
                         (FilterKind::Type, "text", &words.type_layers),
                         (FilterKind::Shape, "layer_kind_shape", &words.shape),
-                        (FilterKind::SmartObject, "layer_kind_smart_object", &words.smart_object),
+                        (FilterKind::SmartObject, smart_icon, &words.smart_object),
                     ];
                     toggles(ui, &kinds, FilterKind::name, &mut next.kinds, live);
                 }
@@ -1010,7 +1020,7 @@ impl<'a> LayerFilterBar<'a> {
                         (SmartKind::Linked, "link", &words.smart_linked),
                         (SmartKind::OutOfDate, "warning", &words.smart_out_of_date),
                         (SmartKind::Missing, "unlink", &words.smart_missing),
-                        (SmartKind::Embedded, "layer_kind_smart_object", &words.smart_embedded),
+                        (SmartKind::Embedded, smart_icon, &words.smart_embedded),
                     ];
                     toggles(ui, &kinds, smart_salt, &mut next.smart, live);
                 }
