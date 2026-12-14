@@ -89,7 +89,7 @@ impl Lasso {
             let span = (far[1] - near[1]).abs();
             let dy = (y - near[1]).abs();
             let width = far[0] - near[0];
-            if product_less(x - near[0], span, width, dy) {
+            if crossing_before(x, near[0], width, dy, span) {
                 inside = !inside;
             }
         }
@@ -124,52 +124,119 @@ impl Lasso {
     }
 }
 
-/// Whether `a * b < c * d`, comparing the products exactly from their sign, mantissa and binary
-/// exponent so tiny or huge products never round to zero or infinity.
-fn product_less(a: f64, b: f64, c: f64, d: f64) -> bool {
-    if ![a, b, c, d].iter().all(|v| v.is_finite()) {
-        return a * b < c * d;
+/// One finite f64 split into `sign * mantissa * 2^exp`, with `mantissa` normalised to 53 bits.
+fn f64_parts(v: f64) -> (i32, u64, i32) {
+    let bits = v.to_bits();
+    let sign = if bits >> 63 != 0 { -1 } else { 1 };
+    let exponent = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1u64 << 52) - 1);
+    if exponent == 0 {
+        if fraction == 0 {
+            return (0, 0, 0);
+        }
+        let msb = 63 - fraction.leading_zeros();
+        let shift = 52 - msb;
+        (sign, fraction << shift, -1074 - shift as i32)
+    } else {
+        (sign, fraction | (1u64 << 52), exponent - 1023 - 52)
     }
-    fn parts(v: f64) -> (i32, u64, i32) {
-        let bits = v.to_bits();
-        let sign = if bits >> 63 != 0 { -1 } else { 1 };
-        let exponent = ((bits >> 52) & 0x7ff) as i32;
-        let fraction = bits & ((1u64 << 52) - 1);
-        if exponent == 0 {
-            if fraction == 0 {
-                return (0, 0, 0);
-            }
-            let msb = 63 - fraction.leading_zeros();
-            let shift = 52 - msb;
-            (sign, fraction << shift, -1074 - shift as i32)
-        } else {
-            (sign, fraction | (1u64 << 52), exponent - 1023 - 52)
+}
+
+/// An exact signed dyadic value: `sign * mantissa * 2^exp`.
+#[derive(Clone, Copy)]
+struct Dyadic {
+    sign: i32,
+    mantissa: u128,
+    exp: i32,
+}
+
+impl Dyadic {
+    fn zero() -> Dyadic {
+        Dyadic { sign: 0, mantissa: 0, exp: 0 }
+    }
+
+    fn product(a: f64, b: f64) -> Dyadic {
+        let ((sa, ma, ea), (sb, mb, eb)) = (f64_parts(a), f64_parts(b));
+        let sign = sa * sb;
+        if sign == 0 {
+            return Dyadic::zero();
+        }
+        Dyadic { sign, mantissa: u128::from(ma) * u128::from(mb), exp: ea + eb }
+    }
+
+    fn negated(self) -> Dyadic {
+        Dyadic { sign: -self.sign, ..self }
+    }
+
+    /// One past the binary magnitude: `2^(top-1) <= |value| < 2^top`.
+    fn top(self) -> i32 {
+        self.exp + (128 - self.mantissa.leading_zeros()) as i32
+    }
+}
+
+/// Exact sum of two dyadics whose magnitudes are within a factor of two, so aligning them stays
+/// well inside 128 bits.
+fn dyadic_add_near(x: Dyadic, y: Dyadic) -> Dyadic {
+    if x.sign == 0 {
+        return y;
+    }
+    if y.sign == 0 {
+        return x;
+    }
+    let emin = x.exp.min(y.exp);
+    let ax = x.mantissa << (x.exp - emin) as u32;
+    let ay = y.mantissa << (y.exp - emin) as u32;
+    let (negative, magnitude) = if x.sign == y.sign {
+        (x.sign < 0, ax.saturating_add(ay))
+    } else if ax >= ay {
+        (x.sign < 0, ax - ay)
+    } else {
+        (y.sign < 0, ay - ax)
+    };
+    if magnitude == 0 { Dyadic::zero() } else { Dyadic { sign: if negative { -1 } else { 1 }, mantissa: magnitude, exp: emin } }
+}
+
+/// Exact sign of a sum of at most three dyadics.
+fn dyadic_sum_sign(terms: &[Dyadic]) -> i32 {
+    let mut live = [Dyadic::zero(); 3];
+    let mut n = 0;
+    for term in terms {
+        if term.sign != 0 {
+            live[n] = *term;
+            n += 1;
         }
     }
-    let ((sa, ma, ea), (sb, mb, eb)) = (parts(a), parts(b));
-    let ((sc, mc, ec), (sd, md, ed)) = (parts(c), parts(d));
-    let (s1, p1, e1) = (sa * sb, u128::from(ma) * u128::from(mb), ea + eb);
-    let (s2, p2, e2) = (sc * sd, u128::from(mc) * u128::from(md), ec + ed);
-    if s1 == 0 || s2 == 0 {
-        return match (s1 == 0, s2 == 0) {
-            (true, true) => false,
-            (true, false) => s2 > 0,
-            (false, true) => s1 < 0,
-            (false, false) => false,
-        };
+    live[..n].sort_by_key(|t| std::cmp::Reverse(t.top()));
+    if n == 0 {
+        return 0;
     }
-    if s1 != s2 {
-        return s1 < s2;
+    if n == 1 {
+        return live[0].sign;
     }
-    let (l1, l2) = (128 - p1.leading_zeros() as i32, 128 - p2.leading_zeros() as i32);
-    let (t1, t2) = (e1 + l1, e2 + l2);
-    let magnitude = if t1 != t2 {
-        t1.cmp(&t2)
-    } else {
-        let longest = l1.max(l2);
-        (p1 << (longest - l1) as u32).cmp(&(p2 << (longest - l2) as u32))
-    };
-    if s1 > 0 { magnitude == std::cmp::Ordering::Less } else { magnitude == std::cmp::Ordering::Greater }
+    if live[0].top() >= live[1].top() + 2 {
+        return live[0].sign;
+    }
+    let sum = dyadic_add_near(live[0], live[1]);
+    if n == 2 {
+        return sum.sign;
+    }
+    if sum.sign == 0 {
+        return live[2].sign;
+    }
+    let (ts, t2) = (sum.top(), live[2].top());
+    if ts >= t2 + 2 {
+        return sum.sign;
+    }
+    if t2 >= ts + 2 {
+        return live[2].sign;
+    }
+    dyadic_add_near(sum, live[2]).sign
+}
+
+/// Whether the crossing at `x` on an edge from `near` (offset `near_x`, `width` across) at `y`
+/// lies to the right of `x`: `x * span < near_x * span + width * dy`, evaluated exactly.
+fn crossing_before(x: f64, near_x: f64, width: f64, dy: f64, span: f64) -> bool {
+    dyadic_sum_sign(&[Dyadic::product(near_x, span), Dyadic::product(width, dy), Dyadic::product(x, span).negated()]) > 0
 }
 
 #[cfg(test)]
@@ -271,6 +338,14 @@ mod tests {
         for polygon in [outside, outside_rev] {
             let lasso = Lasso::new(&polygon).expect("a triangle");
             assert!(!lasso.contains([-m, 0.0]), "{polygon:?}");
+        }
+        // The subtraction `x - near_x` would round away this point's offset from the diagonal;
+        // the exact sum keeps it inside.
+        let narrow = [[-10.0, 0.0], [10.0, 2.0], [-10.0, 2.0]];
+        let narrow_rev = [[-10.0, 2.0], [10.0, 2.0], [-10.0, 0.0]];
+        for polygon in [narrow, narrow_rev] {
+            let lasso = Lasso::new(&polygon).expect("a triangle");
+            assert!(lasso.contains([-1e-16, 1.0]), "{polygon:?}");
         }
     }
 

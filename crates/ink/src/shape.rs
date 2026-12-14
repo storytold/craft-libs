@@ -162,9 +162,10 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     // result is the axis-aligned Rectangle or a rotated four-corner Polygon.
     let (fitted_clean, box_clean) = if corners.len() == 4 && upright(&corners) {
         let [x, y, w, h] = bbox(&corners);
-        if w.min(h) <= 0.1 * w.hypot(h) {
-            let sides: Vec<f32> = (0..4).map(|i| dist(corners[i], corners[(i + 1) % 4])).collect();
-            let min_side = sides.iter().copied().fold(f32::INFINITY, f32::min);
+        let sides: Vec<f32> = (0..4).map(|i| dist(corners[i], corners[(i + 1) % 4])).collect();
+        let min_side = sides.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_side = sides.iter().copied().fold(0.0f32, f32::max);
+        if w.min(h) <= 0.1 * w.hypot(h) || min_side * 10.0 <= max_side {
             let tol_box = (0.25 * w.min(h)).max(1.5);
             let ring = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
             let boxed = p.iter().all(|q| polygon_distance(&ring, *q) <= tol_box)
@@ -638,11 +639,20 @@ fn fitted_quad_clean(p: &[[f32; 2]], corners: &[[f32; 2]], tol: f32) -> bool {
 /// concave piecewise-linear function whose maximum lies at an end of the inside interval or where
 /// two edge distances are equal.
 fn segment_within_quad(q0: [f32; 2], q1: [f32; 2], ring: &[[f32; 2]; 4], tol: f32) -> bool {
-    let twice_area: f32 = (0..4).map(|i| ring[i][0] * ring[(i + 1) % 4][1] - ring[(i + 1) % 4][0] * ring[i][1]).sum();
+    // Translate to the first corner in f64 before the shoelace sum: far-from-origin f32 products
+    // cancel to zero even for a valid quadrilateral.
+    let origin = ring[0];
+    let mut twice_area = 0.0f64;
+    for i in 0..4 {
+        let (a, b) = (ring[i], ring[(i + 1) % 4]);
+        let (ax, ay) = (f64::from(a[0]) - f64::from(origin[0]), f64::from(a[1]) - f64::from(origin[1]));
+        let (bx, by) = (f64::from(b[0]) - f64::from(origin[0]), f64::from(b[1]) - f64::from(origin[1]));
+        twice_area += ax * by - bx * ay;
+    }
     if twice_area == 0.0 {
         return false;
     }
-    let orient = if twice_area > 0.0 { 1.0 } else { -1.0 };
+    let orient: f32 = if twice_area > 0.0 { 1.0 } else { -1.0 };
     let (dx, dy) = (q1[0] - q0[0], q1[1] - q0[1]);
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
     let mut sides = [(0.0f32, 0.0f32); 4];
@@ -1670,6 +1680,20 @@ mod tests {
         assert_eq!(recognise(&bulged), None, "{:?}", recognise(&bulged));
         let clean = [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0]];
         assert!(matches!(recognise(&clean), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&clean));
+        // A 5-degree rotation pushes the box height over the diagonal gate; the side ratio still
+        // enables validation, so the crossing stays ink while the clean outline remains a shape.
+        let a = 5f32.to_radians();
+        let rotate = |[x, y]: [f32; 2]| [x * a.cos() - y * a.sin(), x * a.sin() + y * a.cos()];
+        let crossing: Vec<[f32; 2]> = [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [50.0, 1.5], [0.0, 4.0], [0.0, 0.0]].into_iter().map(rotate).collect();
+        assert_eq!(recognise(&crossing), None, "{:?}", recognise(&crossing));
+        let outline: Vec<[f32; 2]> = [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0]].into_iter().map(rotate).collect();
+        assert!(recognise(&outline).is_some(), "{:?}", recognise(&outline));
+        // Translated far from the origin, the ring's orientation must not cancel to zero.
+        let translated = [[131072.0, 131072.0], [131172.0, 131074.0], [131172.0, 131078.0], [131072.0, 131076.0], [131072.0, 131072.0]];
+        let origin = [[0.0, 0.0], [100.0, 2.0], [100.0, 6.0], [0.0, 4.0], [0.0, 0.0]];
+        for outline in [&translated[..], &origin[..]] {
+            assert!(matches!(recognise(outline), Some(InkShape::Polygon(_))), "{:?}", recognise(outline));
+        }
     }
 
     #[test]
