@@ -456,6 +456,23 @@ fn a_discard_requested_by_nested_preferences_preserves_the_caption_reading_posit
     assert!((caption_offset(&fixture, &text) - offset).abs() < 1.0, "the transient description does not reset the reading position");
 }
 
+#[trial]
+fn preferences_announces_only_the_description_that_survives_a_nested_discard() {
+    let (mut fixture, model) = window(true, true);
+    let zoom = control(&fixture, "Zoom with wheel");
+    let _ = take_output(fixture.ctx());
+    let transient = "Temporary zoom description";
+    {
+        let mut model = model.borrow_mut();
+        model.zoom_description = transient.into();
+        model.restore_zoom_in_nested = Some(ZOOM.into());
+    }
+    fixture.access(AccessActionKind::Focus, &zoom).settle();
+    let said = take_output(fixture.ctx()).announcements;
+    assert!(!said.iter().any(|text| text.contains(transient)), "a discarded description is never announced: {said:?}");
+    assert_eq!(said.iter().filter(|text| text.contains(ZOOM)).count(), 1, "the accepted description is announced once: {said:?}");
+}
+
 /// Updating the selected row's text resets scrolling too, without a hover or focus change.
 #[trial]
 fn updating_the_selected_description_resets_its_scroll_position() {

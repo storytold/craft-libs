@@ -4,16 +4,23 @@
 //! adapter, and the first tree handed over after that must still carry the text.
 
 use super::Politeness;
-use crate::runtime::egui::{access as adapter, pass};
+use crate::runtime::egui::{access as adapter, pass, sizing};
+use crate::runtime::env::Label;
 use crate::runtime::frame::{self, PerViewport};
 use crate::runtime::memory::global;
-use egui::{Context, ViewportId};
+use egui::{Context, FullOutput, Id, IdMap, ViewportId};
 
 /// One announcement and the time of the frame that made it.
 struct Said {
     text: String,
     politeness: Politeness,
     at: f64,
+}
+
+struct FocusEntry {
+    group: Id,
+    item: Id,
+    label: Option<Label>,
 }
 
 /// How long the status node keeps an announcement after its frame, in seconds. The host hands the tree to the
@@ -34,6 +41,11 @@ pub(crate) struct Announced {
     /// The same for this frame, as its last pass wrote it.
     current: String,
     current_marked: bool,
+    /// Focus on the last accepted pass, keyed by the group that reported it.
+    focused: IdMap<Id>,
+    pending_focus: Vec<FocusEntry>,
+    pass_limit: usize,
+    pass_time: f64,
 }
 
 /// Ends the text of a status that repeats the previous frame's: some platform adapters raise a live-region event
@@ -46,9 +58,10 @@ pub fn announce(ctx: &Context, text: impl Into<String>, politeness: Politeness) 
     if !crate::runtime::measure::effect(ctx, "announce") {
         return;
     }
-    let text = text.into();
-    let viewport = pass::current_viewport(ctx);
-    let at = pass::now(ctx);
+    record(ctx, pass::current_viewport(ctx), pass::now(ctx), text.into(), politeness);
+}
+
+fn record(ctx: &Context, viewport: ViewportId, at: f64, text: String, politeness: Politeness) {
     let new = PerViewport::<Announced>::with(ctx, viewport, |announced| {
         let seen = announced.texts.iter().any(|old| old.text == text && old.politeness == politeness);
         if !seen {
@@ -61,6 +74,21 @@ pub fn announce(ctx: &Context, text: impl Into<String>, politeness: Politeness) 
     }
 }
 
+/// Reports a group's focused item. Its label is announced when an accepted pass first shows focus on that item.
+#[doc(hidden)]
+pub fn announce_focus_entry(ctx: &Context, group: Id, item: Id, label: Option<Label>) {
+    if crate::runtime::measure::effect(ctx, "announce_focus_entry") {
+        crate::runtime::replay::journal(
+            ctx,
+            || (group, item, label.clone()),
+            |ctx, (group, item, label)| announce_focus_entry(ctx, *group, *item, label.clone()),
+        );
+        PerViewport::<Announced>::with(ctx, pass::current_viewport(ctx), |announced| {
+            announced.pending_focus.push(FocusEntry { group, item, label });
+        });
+    }
+}
+
 /// The begin hook: the first pass of a frame starts with no announcements of its own and drops the held ones that are
 /// older than [`HOLD`]; a discarded pass of the frame keeps them, so the pass that is shown still carries the status
 /// node.
@@ -68,7 +96,13 @@ pub(crate) fn begin_pass(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
     let frame = pass::frame_nr(ctx, viewport);
     let now = pass::now(ctx);
+    let pass_limit = pass::first_of_frame(ctx).then(|| ctx.options(|options| options.max_passes.get()));
     PerViewport::<Announced>::with(ctx, viewport, |announced| {
+        announced.pending_focus.clear();
+        announced.pass_time = now;
+        if let Some(limit) = pass_limit {
+            announced.pass_limit = limit;
+        }
         if announced.frame != frame {
             announced.frame = frame;
             for said in std::mem::take(&mut announced.texts) {
@@ -87,7 +121,41 @@ pub(crate) fn begin_pass(ctx: &Context) {
 /// before it again, repeat marker included, so a held announcement is not read twice.
 pub(crate) fn end_pass(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
-    let (text, assertive) = PerViewport::<Announced>::with(ctx, viewport, |announced| {
+    let (text, assertive) = status_text(ctx, viewport);
+    adapter::write_status(ctx, status_id(viewport), &text, assertive);
+}
+
+/// Publishes focus entries after egui runs every end hook and collects the pass's discard requests.
+pub(crate) fn finish_pass(ctx: &Context, viewport: ViewportId, output: &mut FullOutput) {
+    let accepted = PerViewport::<Announced>::with(ctx, viewport, |announced| {
+        if sizing::output_will_rerun(output, announced.pass_limit) {
+            return None;
+        }
+        announced.focused.retain(|group, _| announced.pending_focus.iter().any(|entry| entry.group == *group));
+        let mut labels = Vec::new();
+        for entry in announced.pending_focus.drain(..) {
+            let previous = announced.focused.insert(entry.group, entry.item);
+            if previous != Some(entry.item)
+                && let Some(label) = entry.label
+            {
+                labels.push(label);
+            }
+        }
+        Some((announced.pass_time, labels))
+    });
+    let Some((at, entries)) = accepted else { return };
+    if entries.is_empty() {
+        return;
+    }
+    for label in entries {
+        record(ctx, viewport, at, label.as_str().to_owned(), Politeness::Polite);
+    }
+    let (text, assertive) = status_text(ctx, viewport);
+    adapter::write_output_status(output, status_id(viewport), &text, assertive);
+}
+
+fn status_text(ctx: &Context, viewport: ViewportId) -> (String, bool) {
+    PerViewport::<Announced>::with(ctx, viewport, |announced| {
         // Held announcements first; one the frame makes again moves to its own place.
         let held = announced.held.iter().filter(|old| !announced.texts.iter().any(|new| new.text == old.text && new.politeness == old.politeness));
         let said: Vec<&Said> = held.chain(announced.texts.iter()).collect();
@@ -102,8 +170,7 @@ pub(crate) fn end_pass(ctx: &Context) {
         announced.current = plain;
         announced.current_marked = marked;
         (text, assertive)
-    });
-    adapter::write_status(ctx, status_id(viewport), &text, assertive);
+    })
 }
 
 fn status_id(viewport: ViewportId) -> egui::Id {

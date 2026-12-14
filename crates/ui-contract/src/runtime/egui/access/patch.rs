@@ -2,7 +2,7 @@
 
 use super::Toggle;
 use crate::runtime::access::scope::{LabelPatch, MergePatch};
-use egui::{Context, Id};
+use egui::{Context, FullOutput, Id};
 
 /// Writes one label-scope change.
 pub(crate) fn write_label_patch(ctx: &Context, patch: &LabelPatch) {
@@ -94,12 +94,29 @@ pub(crate) fn write_set_position(ctx: &Context, id: Id, index: usize, size: Opti
 /// The status node `id`: one live node holding `text`, none while there is nothing to say.
 pub(crate) fn write_status(ctx: &Context, id: Id, text: &str, assertive: bool) {
     crate::runtime::egui::widgets::note_node(ctx, id);
-    ctx.accesskit_node_builder(id, |node| {
-        node.set_role(accesskit::Role::Status);
-        node.set_live(if assertive { accesskit::Live::Assertive } else { accesskit::Live::Polite });
-        node.set_live_atomic();
-        if !text.is_empty() {
-            node.set_label(text);
-        }
-    });
+    ctx.accesskit_node_builder(id, |node| set_status(node, text, assertive));
+}
+
+/// Updates the live status after the pass's output has been collected.
+pub(crate) fn write_output_status(output: &mut FullOutput, id: Id, text: &str, assertive: bool) {
+    let Some(update) = output.platform_output.accesskit_update.as_mut() else { return };
+    let id = id.accesskit_id();
+    if let Some((_, node)) = update.nodes.iter_mut().find(|(node_id, _)| *node_id == id) {
+        set_status(node, text, assertive);
+    } else {
+        let mut node = accesskit::Node::new(accesskit::Role::Status);
+        set_status(&mut node, text, assertive);
+        update.nodes.push((id, node));
+    }
+}
+
+fn set_status(node: &mut accesskit::Node, text: &str, assertive: bool) {
+    node.set_role(accesskit::Role::Status);
+    node.set_live(if assertive { accesskit::Live::Assertive } else { accesskit::Live::Polite });
+    node.set_live_atomic();
+    if text.is_empty() {
+        node.clear_label();
+    } else {
+        node.set_label(text);
+    }
 }

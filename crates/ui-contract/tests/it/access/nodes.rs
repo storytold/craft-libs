@@ -2,7 +2,26 @@
 
 use craft_ui::contract::announce;
 use craft_ui::contract::{Politeness, Role as UiRole};
+use craft_ui::runtime::access::announce_focus_entry;
+use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Frames, trial};
+use egui::{Id, Plugin, Ui};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+struct DiscardFirstPass(Arc<AtomicBool>);
+
+impl Plugin for DiscardFirstPass {
+    fn debug_name(&self) -> &'static str {
+        "discard the first announcement pass"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut Ui) {
+        if !self.0.swap(true, Ordering::Relaxed) {
+            ui.ctx().request_discard("the first status does not apply");
+        }
+    }
+}
 
 // The same text announced in two frames in a row reads as a change both times, and a discarded pass that
 // announces again adds nothing.
@@ -53,4 +72,22 @@ fn the_status_node_keeps_an_announcement_for_the_frames_after_it() {
     frames.advance(0.3);
     frames.frame(vec![], |_| {});
     assert_eq!(status_text(&mut frames), None, "past the hold the status node is empty");
+}
+
+#[trial]
+fn a_later_plugin_cannot_publish_focus_from_a_discarded_pass() {
+    let mut frames = Frames::new();
+    let discarded = Arc::new(AtomicBool::new(false));
+    frames.ctx.add_plugin(DiscardFirstPass(Arc::clone(&discarded)));
+    let group = Id::unique("announcement focus group");
+    let item = Id::unique("focused item");
+    frames.frame(vec![], |ui| {
+        let text = if discarded.load(Ordering::Relaxed) { "Accepted description" } else { "Discarded description" };
+        announce_focus_entry(ui.ctx(), group, item, Some(Label::Static(text)));
+    });
+
+    assert_eq!(craft_ui::runtime::frame::take_output(&frames.ctx).announcements, ["Accepted description"]);
+    let tree = frames.tree();
+    let status = tree.with_role(UiRole::STATUS);
+    assert_eq!(tree.name_of(status[0]), Some("Accepted description"));
 }

@@ -18,7 +18,7 @@ use super::{memory, pass};
 
 pub use accesskit::TreeUpdate;
 pub(crate) use node::{NodeAction, NodeSpec, Toggle, write_node};
-pub(crate) use patch::{write_label_patch, write_merge_patch, write_set_position, write_status};
+pub(crate) use patch::{write_label_patch, write_merge_patch, write_output_status, write_set_position, write_status};
 pub(crate) use text::{
     NodeEnd, RunNode, TextNode, fold_widget, from_leading_edge, is_text_request, requested_insert, requested_selection, requested_value, write_run,
     write_selection, write_text,
@@ -119,6 +119,9 @@ pub(crate) fn note_layout_body(ctx: &Context, id: Id) {
 /// ending viewport's, or forgets that viewport's update while AccessKit is off, and then clamps the bounds of the
 /// update the platform gets into the clips its nodes show under ([`note_clip`]).
 pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
+    if let Some(viewport) = memory::with::<Settled, _>(ctx, |settled| settled.ending.last().copied()) {
+        crate::runtime::access::finish_live_pass(ctx, viewport, output);
+    }
     settle_focus(output);
     // A closed window never runs again to replace or drop its entry, so the begin hook prunes the store to the viewports
     // that are open as a frame begins.

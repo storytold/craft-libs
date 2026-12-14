@@ -10,7 +10,7 @@ use craft_ui::style::StyleCx;
 use craft_ui::testing::contract::take_reveal;
 use craft_ui::testing::focus::{AccessActionKind, access_request, key_release};
 use craft_ui::testing::layout::{Block, in_region};
-use craft_ui::testing::{Frames, MemoRun, input, is_measuring, last_frame_memo_runs, pointer, trial};
+use craft_ui::testing::{Frames, MemoRun, input, is_measuring, last_frame_memo_runs, last_pass_memo_runs, pointer, trial};
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use craft_ui_test_kit::windows::Windows;
@@ -86,6 +86,22 @@ fn resetting_before_body_layout_cancels_its_pending_wheel_share() {
     reset.set(Some(other));
     frames.frame(vec![pointer::moved(Pos2::new(100.0, 100.0)), pointer::wheel(-80.0)], &mut show);
     assert!(scroll_position(&frames.ctx, owner).y > 0.0, "resetting another owner preserves the later wheel event");
+}
+
+#[trial]
+fn resetting_from_the_end_allows_the_next_wheel_event() {
+    let mut frames = Frames::new();
+    let owner = Id::unique("reset body at its scroll end");
+    let mut show = |ui: &mut Ui| body(ui, owner);
+    frames.idle(3, &mut show);
+    frames.frame(vec![pointer::moved(Pos2::new(100.0, 100.0))], &mut show);
+    frames.frame(vec![pointer::wheel(-10_000.0)], &mut show);
+    frames.idle(2, &mut show);
+    assert!(scroll_position(&frames.ctx, owner).y > 80.0, "the body starts at the end");
+
+    reset_scroll(&frames.ctx, owner);
+    frames.frame(vec![pointer::wheel(-80.0)], &mut show);
+    assert_eq!(scroll_position(&frames.ctx, owner).y, 80.0, "the first wheel event uses room at the reset offset");
 }
 
 #[trial]
@@ -603,7 +619,10 @@ fn resetting_a_body_invalidates_only_memoized_views_containing_it() {
         frames.idle(30, &mut show);
         assert!(scroll_position(&frames.ctx, owner).y > 0.0, "the memoized body starts scrolled");
         assert!(first.get().top() < top.top(), "its recorded content moved up");
-        assert!(last_frame_memo_runs(&frames.ctx).iter().all(|(_, _, run)| *run == MemoRun::Replayed), "both views settled");
+        let baseline = last_pass_memo_runs(&frames.ctx);
+        let [(_, reset_view_id, MemoRun::Replayed), (_, other_view_id, MemoRun::Replayed)] = baseline.as_slice() else {
+            panic!("both outer views replay in draw order: {baseline:?}");
+        };
         reset_scroll(&frames.ctx, Id::unique("absent memoized owner"));
         frames.idle(1, &mut show);
         assert!(last_frame_memo_runs(&frames.ctx).iter().all(|(_, _, run)| *run == MemoRun::Replayed), "an absent owner invalidates nothing");
@@ -611,9 +630,9 @@ fn resetting_a_body_invalidates_only_memoized_views_containing_it() {
         assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default());
         frames.idle(1, &mut show);
         assert_eq!(first.get(), top, "the next frame lays out the content at the top instead of replaying its old position");
-        let runs = last_frame_memo_runs(&frames.ctx);
-        assert!(runs.iter().any(|(_, _, run)| *run == MemoRun::Ran), "the containing views ran");
-        assert!(runs.iter().any(|(_, _, run)| *run == MemoRun::Replayed), "the unrelated view stayed settled");
+        let runs = last_pass_memo_runs(&frames.ctx);
+        assert!(runs.iter().any(|(_, id, run)| id == reset_view_id && *run == MemoRun::Ran), "the reset outer view ran: {runs:?}");
+        assert!(runs.iter().any(|(_, id, run)| id == other_view_id && *run == MemoRun::Replayed), "the unrelated outer view replayed: {runs:?}");
         frames.idle(30, &mut show);
         assert_eq!(first.get(), top, "the rebuilt run keeps the reset position");
         assert!(last_frame_memo_runs(&frames.ctx).iter().all(|(_, _, run)| *run == MemoRun::Replayed), "the reset views settle again");

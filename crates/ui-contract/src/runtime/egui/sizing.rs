@@ -95,6 +95,11 @@ pub(crate) fn note_foreign_output(ctx: &Context, output: &egui::FullOutput) {
     mark_foreign(ctx, note, output.platform_output.request_discard_reasons.iter().map(|cause| cause.reason.as_ref()));
 }
 
+/// Whether the collected pass output requests a rerun within the frame's pass limit.
+pub(crate) fn output_will_rerun(output: &egui::FullOutput, pass_limit: usize) -> bool {
+    output.platform_output.requested_discard() && output.platform_output.num_completed_passes < pass_limit
+}
+
 fn mark_foreign<'a>(ctx: &Context, PendingNote { id, pass }: PendingNote, mut reasons: impl Iterator<Item = &'a str>) {
     let asked = super::memory::peek_clone::<Asked>(ctx, id).filter(|asked| asked.pass == pass);
     let Some(asked) = asked else { return };

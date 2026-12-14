@@ -8,7 +8,7 @@ use super::rows::{RowsOut, ShownRow, reset_button, show_row};
 use super::search::{self, Listed};
 use super::window::PreferencesState;
 use super::words::PreferencesWords;
-use crate::contract::{Bind, Gap, NoValue, Outcome, Pad, Pattern, Politeness, Props, Scroll, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Gap, NoValue, Outcome, Pad, Pattern, Props, Scroll, Show as _, ShowContainer as _};
 use crate::display::{Shade, Text};
 use crate::form::FieldGroup;
 use crate::layout::{CellAlign, GridFit};
@@ -16,7 +16,7 @@ use crate::layout_components::{Grid, Row, Stack};
 use crate::list::{ListRow, RowInk};
 use crate::notices::{Notice, NoticeLayout};
 use crate::patterns::form_dialogs::SectionList;
-use crate::runtime::access::announce;
+use crate::runtime::access::announce_focus_entry;
 use crate::runtime::env::{Env, Label, Units};
 use crate::runtime::memory::Remember;
 use crate::runtime::requests::ColorRequest;
@@ -137,11 +137,10 @@ struct PageRun {
     description: Option<Label>,
 }
 
-/// The page remembers the row named by the description line and the row focused on the previous pass.
+/// The page remembers the row named by the description line.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct LineMemory {
     named: Option<String>,
-    focused: Option<String>,
 }
 
 /// Returns the description for the line under the page ([`RowsOut::described`]). The live region announces a row's
@@ -149,15 +148,13 @@ struct LineMemory {
 fn description_line(ui: &Ui, cx: &mut impl Remember, rows: &RowsOut) -> Option<Label> {
     let memory = cx.memory_at::<LineMemory>(LINE_PART).clone();
     let named = rows.described(memory.named.as_deref());
-    if !ui.is_sizing_pass() && !crate::runtime::frame::will_rerun(ui.ctx()) {
-        let focused = rows.focused_description();
-        if let Some((key, Some(text))) = focused
-            && memory.focused.as_ref() != Some(key)
-        {
-            announce(ui.ctx(), text.as_str(), Politeness::Polite);
+    if !ui.is_sizing_pass() {
+        if let Some((key, description)) = rows.focused_description() {
+            announce_focus_entry(ui.ctx(), cx.key(LINE_PART), cx.key((LINE_PART, key)), description.clone());
         }
-        let focused = focused.map(|(key, _)| key.clone());
-        *cx.memory_at::<LineMemory>(LINE_PART) = LineMemory { named: named.as_ref().map(|(key, _)| key.clone()), focused };
+        if !crate::runtime::frame::will_rerun(ui.ctx()) {
+            *cx.memory_at::<LineMemory>(LINE_PART) = LineMemory { named: named.as_ref().map(|(key, _)| key.clone()) };
+        }
     }
     named.and_then(|(_, text)| text)
 }

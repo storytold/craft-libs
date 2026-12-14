@@ -30,7 +30,8 @@ pub use emit::report_sub;
 pub use emit::sub_node_id;
 pub(crate) use emit::{FaceFacts, Own, PopupShown, hide_exiting_content, report, report_layer, report_modal};
 pub use live::announce;
-pub(crate) use live::{begin_pass as begin_live_pass, end_pass as end_live_pass};
+pub use live::announce_focus_entry;
+pub(crate) use live::{begin_pass as begin_live_pass, end_pass as end_live_pass, finish_pass as finish_live_pass};
 pub use scope::{FieldLabel, FieldLabelRole};
 
 /// Makes `parent` the node `id` attaches to. Call it before the node of `id` is created.
