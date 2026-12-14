@@ -26,10 +26,12 @@ pub fn open<S: ByteSource>(src: S) -> Result<MkvFile> {
 ///
 /// A full index (`opts.index`, without `verify_crc` or an `index_limit`) is taken from the
 /// [`crate::matroska::IndexStore`] registered with [`crate::matroska::set_index_store`] when it
-/// holds this file's, and saved there after a scan. A file that changed while its index was loaded
-/// is scanned, and one that changed during the scan is not saved. Only a source with a
-/// [`ByteSource::content_version`] (a file on disk) uses the store; see the `index_store` module
-/// for how a file is known and its saved tables are checked.
+/// holds this file's, and saved there after a scan. A file whose [`ByteSource::content_version`]
+/// is another one once its index is loaded is scanned, and one whose version is another one after
+/// the scan is not saved. A write that leaves the version as it was, or brings it back by then (on
+/// Windows, one that sets the modification time back), is not seen. Only a source with a content
+/// version (a file on disk) uses the store; see the `index_store` module for how a file is known
+/// and its saved tables are checked.
 pub fn open_with<S: ByteSource>(src: S, opts: &OpenOptions) -> Result<MkvFile> {
     let mut cache = Cache::default();
     open_stored(&src, opts, &mut cache)
@@ -68,8 +70,9 @@ pub(super) fn open_stored<S: ByteSource + ?Sized>(src: &S, opts: &OpenOptions, c
     // version than the one the key was made from.
     cache.forget_window();
     let (file, elements) = open_impl(src, opts, cache, None)?;
-    // A file whose content version changed during the scan (written meanwhile) is not saved: its
-    // tables may not be the ones of the bytes the key was made from.
+    // A file whose content version is another one after the scan (written meanwhile) is not saved:
+    // its tables may not be the ones of the bytes the key was made from. A version that changed and
+    // is back by now is not seen here.
     if let Some((key, version)) = &keyed
         && file.indexed
         && file.index_end.is_none()
