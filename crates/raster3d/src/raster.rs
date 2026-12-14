@@ -1225,9 +1225,11 @@ mod tests {
             let mut part = [super::NO_PART];
             let mut row = AuxRow { depth: &mut depth, surface: vec![None], normal: &mut normal, part: &mut part };
             for i in order {
-                row.offer(0, depths[i], (&triangles[i], weights[i]), &band, || [0.0, 0.0, 1.0], i as u32);
+                row.offer(0, depths[i], (&triangles[i], weights[i]), &band, || [i as f32, 0.0, 1.0 - i as f32], i as u32);
             }
             assert_eq!(part[0], 0, "the exact nearer surface owns the auxiliary outputs");
+            assert_eq!(depth[0], depths[0]);
+            assert_eq!(normal[0], [0.0, 0.0, 1.0]);
         }
     }
 
@@ -1573,6 +1575,18 @@ mod tests {
         let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0, fallback_tests: &FALLBACK_TESTS };
         let l = [0.5, 0.5, 0.0];
         assert!(b.fragment_depth_tie_key(near.tri, &near.w, l).is_nearer_than(&b.fragment_depth_tie_key(far.tri, &far.w, l)));
+        for order in [[near, far], [far, near]] {
+            let mut depth = [f32::INFINITY];
+            let mut normal = [[0.0; 3]];
+            let mut part = [super::NO_PART];
+            let mut row = AuxRow { depth: &mut depth, surface: vec![None], normal: &mut normal, part: &mut part };
+            super::DEPTH_TIE_EXPANSIONS.with(|calls| calls.set(0));
+            for t in &order {
+                row.offer(0, b.cam_z(super::frag(&s, t, l).pos), (t, l), &b, || [0.0, 0.0, 1.0], t.tri);
+            }
+            assert_eq!(row.part[0], near.tri, "cancellation must preserve the nearer surface in either draw order");
+            super::DEPTH_TIE_EXPANSIONS.with(|calls| assert_eq!(calls.get(), 1, "cancellation must reach the exact comparison"));
+        }
     }
 
     #[test]
