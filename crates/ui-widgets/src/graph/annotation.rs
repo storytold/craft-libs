@@ -407,12 +407,6 @@ impl<'a> Layers<'a> {
         let min = cx.style.backdrop_min;
         let frame = cx.ctx.cumulative_frame_nr();
         let mut drag = *cx.keep::<AnnotationDrag>();
-        if frame > drag.frame.saturating_add(1)
-            && let Some(active) = drag.active.take()
-        {
-            events.push(active.cancel(CancelReason::Removed, min));
-        }
-        drag.frame = frame;
         let parts = self
             .backdrops
             .iter()
@@ -423,6 +417,16 @@ impl<'a> Layers<'a> {
             .chain(self.notes.iter().map(|note| (NOTE.at(note.id), AnnotationKey::Note(note.id), None)))
             .chain(self.markers.iter().map(|marker| (MARKER.at(marker.id), AnnotationKey::Marker(marker.id), None)));
         let parts: Vec<_> = parts.collect();
+        // An absent annotation ends its edit even while the graph keeps updating. A hidden graph keeps the edit
+        // until its return, when the frame gap closes it instead.
+        if drag.active.is_some_and(|active| {
+            frame > drag.frame.saturating_add(1)
+                || !parts.iter().any(|(_, key, resize)| *key == active.key && resize.is_some() == active.resize_from.is_some())
+        }) && let Some(active) = drag.active.take()
+        {
+            events.push(active.cancel(CancelReason::Removed, min));
+        }
+        drag.frame = frame;
         for (part, key, resize) in parts {
             let Some(result) = cx.part_if_declared(part) else { continue };
             let press = result.press;
