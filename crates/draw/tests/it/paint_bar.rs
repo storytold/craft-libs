@@ -31,6 +31,8 @@ struct Host {
     /// The range alerts the passes reported, one per clamped commit.
     alerts: Vec<RangeAlert>,
     history_enabled: bool,
+    /// Whether a disabled Erase to History keeps showing the stored flag.
+    history_keeps_check: bool,
     /// The range alerts the passes reported while the text was still being typed, not committed.
     live: Vec<RangeAlert>,
     /// The alerts for entered text a field does not take (the Angle's fractions and non-numbers).
@@ -58,16 +60,20 @@ fn harness_with(tool: PaintTool, eraser: EraserMode, bar_fields: bool, prepare: 
         cleans: 0,
         alerts: Vec::new(),
         history_enabled: true,
+        history_keeps_check: false,
         live: Vec::new(),
         invalid: Vec::new(),
     }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Host { values, eraser, edits, cleans, alerts, history_enabled, live, invalid } = &mut *host;
+        let Host { values, eraser, edits, cleans, alerts, history_enabled, history_keeps_check, live, invalid } = &mut *host;
         let modes = [Entry::new(0u32, "Normal"), Entry::new(1u32, "Multiply")];
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
-            let mut bar = PaintBar::new(tool, &mut *values).modes(&modes).erase_to_history_enabled(*history_enabled);
+            let mut bar = PaintBar::new(tool, &mut *values)
+                .modes(&modes)
+                .erase_to_history_enabled(*history_enabled)
+                .erase_to_history_keeps_check(*history_keeps_check);
             if tool == PaintTool::Eraser {
                 bar = bar.eraser_mode(&mut *eraser);
             }
@@ -134,6 +140,29 @@ fn unavailable_history_is_unchecked_without_losing_the_hosts_choice() {
     let checkbox = fixture.by_label("Erase to History").expect("the restored checkbox");
     assert!(!disabled(&fixture, "Erase to History"));
     assert_eq!(fixture.tree().toggled_of(checkbox.node), Some(Mixed::Same(true)));
+}
+
+/// photocraft#17692: a host can grey Erase to History with its stored check mark still shown; a click on it changes
+/// nothing, and an unchecked stored flag still reads unchecked.
+#[trial]
+fn unavailable_history_can_keep_the_stored_check_mark() {
+    for stored in [true, false] {
+        let (mut fixture, host) = harness(PaintTool::Eraser, EraserMode::Brush, |values| values.erase_to_history = stored);
+        {
+            let mut host = host.borrow_mut();
+            host.history_enabled = false;
+            host.history_keeps_check = true;
+        }
+        fixture.idle(3);
+        page_to_end(&mut fixture);
+        let checkbox = fixture.by_label("Erase to History").expect("the history checkbox");
+        assert!(disabled(&fixture, "Erase to History"));
+        assert_eq!(fixture.tree().toggled_of(checkbox.node), Some(Mixed::Same(stored)), "stored={stored}");
+        fixture.click(&checkbox);
+        fixture.idle(3);
+        assert_eq!(host.borrow().values.erase_to_history, stored);
+        assert!(host.borrow().edits.is_empty(), "a disabled checkbox does not edit the host");
+    }
 }
 
 /// A keystroke that leaves a percent field's range while the text is still being typed is reported apart from the
@@ -967,6 +996,7 @@ fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture,
         cleans: 0,
         alerts: Vec::new(),
         history_enabled: true,
+        history_keeps_check: false,
         live: Vec::new(),
         invalid: Vec::new(),
     }));

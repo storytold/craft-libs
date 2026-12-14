@@ -69,8 +69,8 @@ impl Arrangement {
 
     /// Whether the entry is enabled with `documents` documents open, `groups` docked document groups and
     /// `floating` floating document windows: 2-up needs two documents and 3-up three, 4-up and 6-up grey below four,
-    /// Consolidate All to Tabs and Match Zoom, Location and All work from one document, Cascade needs a floating
-    /// document window, Float in Window a docked one. No entry greys because of how the documents are split up, so
+    /// Consolidate All to Tabs and every Match entry work from one document (Match Rotation then changes nothing),
+    /// Cascade needs a floating document window, Float in Window a docked one. No entry greys because of how the documents are split up, so
     /// `groups` decides nothing: Consolidate All to Tabs is also enabled with a single tab group.
     pub fn enabled(self, documents: usize, _groups: usize, floating: usize) -> bool {
         match self {
@@ -85,9 +85,8 @@ impl Arrangement {
             // Measured greyed with three documents and enabled with six; four and five documents keep the state
             // these entries had, which is why the threshold is four and not the number of cells.
             Self::FourUp | Self::SixUp => documents >= 4,
-            // Not measured (a rotated view needs a GPU): Match Rotation keeps its rule of two documents.
-            Self::MatchRotation => documents > 1,
-            Self::MatchZoom | Self::MatchLocation | Self::MatchAll => documents > 0,
+            // Match Rotation with one document is enabled and changes nothing (measured, photocraft#19791).
+            Self::MatchRotation | Self::MatchZoom | Self::MatchLocation | Self::MatchAll => documents > 0,
         }
     }
 }

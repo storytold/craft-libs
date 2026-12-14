@@ -324,6 +324,7 @@ pub struct PaintBar<'a, M: Value> {
     bar_steps: bool,
     opacity_leading_plus_absolute: bool,
     erase_to_history_enabled: bool,
+    erase_to_history_keeps_check: bool,
     whole_percent_typing: bool,
     opacity_key: Option<DocKey>,
 }
@@ -363,6 +364,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
             modes: &[],
             opacity_leading_plus_absolute: false,
             erase_to_history_enabled: true,
+            erase_to_history_keeps_check: false,
             whole_percent_typing: false,
             opacity_key: None,
             bar_fields: false,
@@ -386,6 +388,13 @@ impl<'a, M: Value> PaintBar<'a, M> {
     /// the host's stored flag stays in `PaintValues` and reappears when the option is enabled.
     pub fn erase_to_history_enabled(mut self, enabled: bool) -> Self {
         self.erase_to_history_enabled = enabled;
+        self
+    }
+
+    /// Shows the host's stored Erase to History flag while the option is disabled, a greyed check mark, instead of
+    /// unchecked (photocraft#17692). Clicks still change nothing.
+    pub fn erase_to_history_keeps_check(mut self, keep: bool) -> Self {
+        self.erase_to_history_keeps_check = keep;
         self
     }
 
@@ -437,6 +446,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
             modes,
             opacity_leading_plus_absolute,
             erase_to_history_enabled,
+            erase_to_history_keeps_check,
             whole_percent_typing,
             opacity_key,
             bar_fields,
@@ -526,7 +536,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
             }
             if tool == PaintTool::Eraser {
                 // Availability changes presentation, not the host's saved choice.
-                let checked = erase_to_history_enabled && pass.values.erase_to_history;
+                let checked = (erase_to_history_enabled || erase_to_history_keeps_check) && pass.values.erase_to_history;
                 pass.check(ui, &words.erase_to_history, erase_to_history_enabled, None, checked, |v, x| v.erase_to_history = x);
             }
             Divider::vertical().show(ui);

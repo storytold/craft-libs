@@ -232,6 +232,11 @@ pub struct NumberCodec {
     empty: Option<f64>,
     /// Only decimal digits, the locale decimal mark and a minus may be inserted.
     numeric_only: bool,
+    /// Letters are refused on insertion; digits, the locale decimal mark and `+ - * /` are kept ([`NumberCodec::refuse_letters`]).
+    refuse_letters: bool,
+    /// With `refuse_letters`, the characters of the reader's unit spellings and spaces are kept too
+    /// ([`NumberCodec::refuse_letters_but_units`]).
+    keep_unit_text: bool,
     /// A leading plus is an absolute sign when reading typed values.
     absolute_plus: bool,
     /// Whole-percent typed keys, plus `+` when the reader explicitly treats it as an absolute sign.
@@ -251,6 +256,8 @@ impl fmt::Debug for NumberCodec {
             .field("colon_ratio", &self.colon_ratio)
             .field("round_trip_f32", &self.round_trip_f32)
             .field("numeric_only", &self.numeric_only)
+            .field("refuse_letters", &self.refuse_letters)
+            .field("keep_unit_text", &self.keep_unit_text)
             .field("plus", &self.plus)
             .field("absolute_plus", &self.absolute_plus)
             .field("whole_percent", &self.whole_percent)
@@ -283,6 +290,8 @@ impl PartialEq for NumberCodec {
             && self.colon_ratio == other.colon_ratio
             && self.round_trip_f32 == other.round_trip_f32
             && self.numeric_only == other.numeric_only
+            && self.refuse_letters == other.refuse_letters
+            && self.keep_unit_text == other.keep_unit_text
             && self.plus == other.plus
             && self.empty.map(f64::to_bits) == other.empty.map(f64::to_bits)
             && self.absolute_plus == other.absolute_plus
@@ -346,6 +355,8 @@ impl NumberCodec {
             plus: false,
             empty: None,
             numeric_only: false,
+            refuse_letters: false,
+            keep_unit_text: false,
             absolute_plus: false,
             whole_percent: false,
         }
@@ -393,6 +404,32 @@ impl NumberCodec {
     #[must_use]
     pub const fn is_numeric_only(&self) -> bool {
         self.numeric_only
+    }
+
+    /// Limits inserted text to supported decimal digits, the reader's decimal mark, minus and the arithmetic operators
+    /// `+`, `*` and `/`, so letters are refused while typed arithmetic ("100/2", "10+5", "3*4") still reaches the parser.
+    /// Parsing is unchanged. [`numeric_only`](Self::numeric_only) and zoom typing, when also set, keep their own narrower
+    /// alphabets.
+    #[must_use]
+    pub fn refuse_letters(mut self) -> Self {
+        self.refuse_letters = true;
+        self
+    }
+
+    /// Whether inserted characters use the letter-refusing alphabet of [`refuse_letters`](Self::refuse_letters).
+    #[must_use]
+    pub const fn refuses_letters(&self) -> bool {
+        self.refuse_letters
+    }
+
+    /// [`refuse_letters`](Self::refuse_letters) for a field that reads unit text: the characters of the reader's unit
+    /// spellings (`c`, `m` and `p`, `x` where `cm` and `px` are registered) and spaces are kept too, so "12 cm" still
+    /// types, while a letter no unit spells (`q`) is refused. Parsing is unchanged.
+    #[must_use]
+    pub fn refuse_letters_but_units(mut self) -> Self {
+        self.refuse_letters = true;
+        self.keep_unit_text = true;
+        self
     }
 
     /// The same codec writing at least `decimals` decimal places (at most its own), trailing zeros up to them included,
@@ -646,6 +683,13 @@ impl Codec for NumberCodec {
     fn filter(&self, c: char) -> bool {
         if self.numeric_only {
             return crate::quantity::digit(c).is_some() || c == '-' || c == self.reader.decimal_separator();
+        }
+        // Zoom typing's own alphabet already refuses letters and keeps its narrower set of signs.
+        if self.refuse_letters && !self.zoom {
+            return crate::quantity::digit(c).is_some()
+                || matches!(c, '+' | '-' | '*' | '/')
+                || c == self.reader.decimal_separator()
+                || (self.keep_unit_text && (c == ' ' || self.reader.spells_unit_with(c)));
         }
         !self.zoom
             || crate::quantity::digit(c).is_some()
