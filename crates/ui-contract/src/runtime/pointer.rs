@@ -141,6 +141,9 @@ pub(crate) struct Shapes {
     /// running pass and the last: such a widget lies under every widget and shape on its layer and stands for none.
     this_grounds: IdSet,
     last_grounds: IdSet,
+    /// The components of the running pass and the last that are controls but take no press now (disabled, loading).
+    this_idle_controls: IdSet,
+    last_idle_controls: IdSet,
     /// The paint order the running pass's next registration takes.
     next: u32,
     /// What lies under the pass's hover point, found over `last` at the begin hook with the pass's egui targets:
@@ -248,6 +251,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         shapes.last_bodies = std::mem::take(&mut shapes.this_bodies);
         shapes.last_texts = std::mem::take(&mut shapes.this_texts);
         shapes.last_grounds = std::mem::take(&mut shapes.this_grounds);
+        shapes.last_idle_controls = std::mem::take(&mut shapes.this_idle_controls);
         shapes.next = 0;
         shapes.hover = None;
         shapes.winner = None;
@@ -459,6 +463,20 @@ pub(crate) fn record_layer_widget(ctx: &Context, widget: Id) {
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
         record.this_grounds.insert(widget);
     });
+}
+
+/// Records that the component `id` is a control that takes no press now (disabled, loading): its shapes only hover,
+/// yet they cover what lies beneath them.
+pub(crate) fn record_idle_control(ctx: &Context, id: Id) {
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| record_idle_control(ctx, id));
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
+        record.this_idle_controls.insert(id);
+    });
+}
+
+/// Whether last pass showed the component `id` as a control that takes no press ([`record_idle_control`]).
+pub(crate) fn idle_control(ctx: &Context, id: Id) -> bool {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.last_idle_controls.contains(&id))
 }
 
 /// Records that `layer` shows the transformed body of the root `root`, which is itself shown on `parent`: a press on
