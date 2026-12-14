@@ -156,7 +156,11 @@ impl<'a> ShapeBar<'a> {
                 if let Some(out) = stroke.inner {
                     pass.take_chip(ShapePaint::Stroke, out);
                 }
-                let mut cells = StrokeCells::new(appearance, pixels_per_inch).corners(kind != ShapeKind::Ellipse).step_keeps_decimals().bar_field().applies_on_commit();
+                let mut cells = StrokeCells::new(appearance, pixels_per_inch)
+                    .corners(kind != ShapeKind::Ellipse)
+                    .step_keeps_decimals()
+                    .bar_field()
+                    .applies_on_commit();
                 if let Some(open) = stroke_open.as_mut() {
                     cells = cells.stroke_open(open.reborrowed());
                 }
