@@ -151,8 +151,10 @@ struct HeldGuide;
 /// - A press on a guide selects it, so [`GuidesOutput::select`] reports the key. A press on the canvas background
 ///   (one that reaches the canvas's tool) clears the selection, reported as `Some(None)`. A guide a ruler drag
 ///   creates is not selected.
-/// - While a drag moves or creates a guide, a hairline in the drag colour follows the pointer across the canvas, and
-///   the guides draw as they were when the drag began: a moved guide stays at its old place until the release.
+/// - While a drag moves a guide, the guide itself draws where the pointer has it, kept inside its drag range as
+///   the release will commit it, and a hairline in the drag colour follows the pointer across the canvas: past the
+///   range the guide stops at the edge and the hairline alone goes on with the pointer. The other guides draw as
+///   they were when the drag began. A guide a ruler drag is creating keeps the hairline only, and appears on release.
 /// - The units, the zero point and the ruler a guide is placed in come from the canvas
 ///   ([`Canvas::rulers`](crate::canvas::Canvas::rulers)).
 /// - The guide a ruler drag is creating shows and commits through [`ruler_guide`](crate::canvas::ruler_guide): the canvas
@@ -621,12 +623,31 @@ impl Component for Guides<'_> {
         let painter = ui.content_painter(cx);
         let (style, ppp) = (&cx.style, painter.pixels_per_point());
         let focused = cx.focus_visible().then(|| cx.active_part()).flatten().filter(|part| part.key == GUIDE).and_then(|part| part.index);
-        // While a drag runs, the guides draw as the drag found them and the dragged guide's live place is the line.
+        // While a drag runs, the guides draw as the drag found them, except the one being dragged, which draws where
+        // the pointer has it (kept inside its drag range, where the release will commit it): the guide itself
+        // follows the pointer, and the drag-coloured line below still marks the pointer past that range.
         let dragging = matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update));
         let before = if dragging { cx.gesture_before() } else { None };
-        let drawn = match &before {
-            Some(Mixed::Same(before)) => before,
-            _ => guides,
+        let live = if dragging { Self::live(cx, &space, guides, true) } else { None };
+        let held = guides.iter().find_map(|guide| {
+            let press = cx.part_if_declared(guide.key.part(GUIDE))?.press;
+            let held = press.phase.button_down() && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary);
+            held.then_some(guide.key)
+        });
+        let mut moved: Option<Vec<Guide>> = None;
+        if let (Some(reading), Some(key), Some(Mixed::Same(before))) = (&live, held, &before) {
+            let mut list = before.clone();
+            if let Some(guide) = list.iter_mut().find(|guide| guide.key == key) {
+                guide.position = place::clamped(reading.position, self.drag_range(&space, guide.along));
+            }
+            moved = Some(list);
+        }
+        let drawn = match &moved {
+            Some(moved) => moved.as_slice(),
+            None => match &before {
+                Some(Mixed::Same(before)) => before.as_slice(),
+                _ => guides.as_slice(),
+            },
         };
         for guide in drawn {
             let Some([a, b]) = place::segment(&space.view, guide.along, guide.position, guide.span, cx.rect) else { continue };
@@ -644,8 +665,7 @@ impl Component for Guides<'_> {
                 painter.painter.extend(FocusRing::shapes(&style.focus, FocusKind::Halo, &footprint(&space, a, b, width), ppp));
             }
         }
-        let live = if dragging { Self::live(cx, &space, guides, true) } else { None };
-        if let Some(live) = live
+        if let Some(live) = &live
             && let Some([a, b]) = place::segment(&space.view, live.along, live.position, None, cx.rect)
         {
             painter.painter.extend(Rule::shapes(&RuleLook { color: style.drag.egui(), width: RuleWidth::Hairline }, a, b, ppp));
