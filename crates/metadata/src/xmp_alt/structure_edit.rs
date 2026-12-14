@@ -1,6 +1,13 @@
 //! Typed, original-index edits of an existing RDF structure array.
 
-use super::*;
+use std::collections::HashSet;
+
+use crate::XmpError;
+
+use super::{
+    Element, NamedAttribute, Patch, RDF, XML, XMLNS, XmpAltStep, alt_container, append_patch, attribute, children, default_patch, invalid, node,
+    plain_wrapper, property_attribute, property_node, scan, simple_value, splice, structure, text_patch, unique, validate_text,
+};
 
 const MAX_EDITS: usize = 1024;
 const MAX_FIELDS: usize = 128;
