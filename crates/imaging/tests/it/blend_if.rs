@@ -88,3 +88,28 @@ fn a_press_where_two_split_halves_meet_takes_the_half_under_the_pointer() {
     let [_, high, white_low, white_high] = bar.drag(120, -3.0, 80);
     assert!(white_low < 120 && white_high < 200 && high == 120, "not the white slider: {high}, {white_low}, {white_high}");
 }
+
+#[trial]
+fn a_press_on_the_visible_one_of_two_overlapping_halves_takes_that_half() {
+    // Black's high half is drawn right of level 118 and white's low half left of level 120: they overlap, and each
+    // has a part the other does not cover.
+    let mut bar = Bar::new([50, 118, 120, 200]);
+    let [low, high, white_low, white_high] = bar.drag(120, -5.0, 30);
+    assert!(white_low < 120 && white_high < 200 && [low, high] == [50, 118], "not the white slider: {low}, {high}, {white_low}");
+
+    let mut bar = Bar::new([50, 118, 120, 200]);
+    let [low, high, white_low, white_high] = bar.drag(118, 5.0, 220);
+    assert!(high > 118 && low > 50 && [white_low, white_high] == [120, 200], "not the black slider: {low}, {high}, {white_low}");
+}
+
+#[trial]
+fn two_low_halves_at_one_level_are_drawn_on_their_own_sides() {
+    // Black's low half stays left of level 100; white's moves to the free side.
+    let mut bar = Bar::new([100, 150, 100, 200]);
+    let [low, _, white_low, _] = bar.drag(100, -3.0, 30);
+    assert!(low < 100 && white_low == 100, "not the black slider: {low}, {white_low}");
+
+    let mut bar = Bar::new([100, 150, 100, 200]);
+    let [low, _, white_low, _] = bar.drag(100, 3.0, 60);
+    assert!(white_low < 100 && low == 100, "not the white slider: {low}, {white_low}");
+}

@@ -414,6 +414,8 @@ impl<const N: usize> RowRules<'_, N> {
     /// The half of a triangle each thumb draws with the thumbs at `values`; none is a whole one. A split pair draws two
     /// halves, or one triangle where they coincide. Where split thumbs pass each other, a triangle that another pair
     /// shares its place with keeps the side the other leaves free: of two triangles, the first pair takes the low side.
+    /// Two halves of different pairs on one side of one place likewise part: the later pair's half moves to the free
+    /// side.
     fn halves(&self, values: &[f64; N]) -> [Option<Half>; N] {
         let own: [Option<Half>; N] = std::array::from_fn(|i| match self.partner(i) {
             Some(j) if values[i] != values[j] => Some(if j > i { Half::Low } else { Half::High }),
@@ -423,7 +425,16 @@ impl<const N: usize> RowRules<'_, N> {
             return own;
         }
         std::array::from_fn(|i| {
-            let Some(j) = self.partner(i).filter(|_| own[i].is_none()) else { return own[i] };
+            if let Some(half) = own[i] {
+                // A half of another pair at the same place on the same side: the later pair's half takes the other.
+                let clash = (0..i).any(|k| values[k] == values[i] && own[k] == Some(half) && self.partner(i) != Some(k));
+                return Some(match (clash, half) {
+                    (false, half) => half,
+                    (true, Half::Low) => Half::High,
+                    (true, Half::High) => Half::Low,
+                });
+            }
+            let j = self.partner(i)?;
             let others = || (0..N).filter(move |&k| k != i && k != j && values[k] == values[i]);
             let taken = |half| others().any(|k| own[k] == Some(half));
             match (taken(Half::Low), taken(Half::High)) {
@@ -750,6 +761,8 @@ struct Layout<'r, const N: usize> {
     /// The press moves only the half of a split thumb it grabs.
     alone: bool,
     off: OffThumbs,
+    /// A thumb's drawn width.
+    width: f32,
 }
 
 impl<'r, const N: usize> Layout<'r, N> {
@@ -761,7 +774,7 @@ impl<'r, const N: usize> Layout<'r, N> {
             Some(period) if rules.scale.span() > 0.0 => ((right - left) as f64 * period / rules.scale.span()) as f32,
             _ => 0.0,
         };
-        Layout { rules, left, right, rtl, pick: Pick { reach, overlap: thumb.x, period, span: false }, alone, off }
+        Layout { rules, left, right, rtl, pick: Pick { reach, overlap: thumb.x, period, span: false }, alone, off, width: thumb.x }
     }
 
     fn x_of(&self, value: f64) -> f32 {
@@ -805,16 +818,30 @@ impl<'r, const N: usize> Layout<'r, N> {
     }
 
     /// Of the thumbs in `open`, those a press at `x` chooses among. Where split thumbs pass each other they are the two
-    /// halves of one of them: the thumb nearest the pointer, and of thumbs at one place the one drawn on the pointer's
-    /// side of the tip. Other rows choose among all of `open`.
+    /// halves of one of them: the thumb drawn under the pointer, or when none or several are, the one nearest the
+    /// pointer, and of thumbs at one place the one drawn on the pointer's side of the tip. Other rows choose among all
+    /// of `open`.
     fn slider_under(&self, values: &[f64; N], xs: &[f32; N], open: Vec<usize>, x: f32) -> Vec<usize> {
         if !self.rules.free_pairs() {
             return open;
         }
-        let Some(nearest) = open.iter().copied().min_by(|&a, &b| (x - xs[a]).abs().total_cmp(&(x - xs[b]).abs())) else { return open };
+        let halves = self.rules.halves(values);
+        let under: Vec<usize> = open
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let (left, right) = span(xs[i], self.width, halves[i], self.rtl);
+                (left..=right).contains(&x)
+            })
+            .collect();
+        if let [only] = under[..] {
+            let partner = self.rules.partner(only);
+            return open.into_iter().filter(|&i| i == only || Some(i) == partner).collect();
+        }
+        let among = if under.is_empty() { &open } else { &under };
+        let Some(nearest) = among.iter().copied().min_by(|&a, &b| (x - xs[a]).abs().total_cmp(&(x - xs[b]).abs())) else { return open };
         let low_side = if self.rtl { x > xs[nearest] } else { x <= xs[nearest] };
         let side = if low_side { Half::Low } else { Half::High };
-        let halves = self.rules.halves(values);
         let mut drawn = open.iter().copied().filter(|&i| xs[i] == xs[nearest] && halves[i].is_none_or(|half| half == side));
         // The last is painted on top.
         let top = drawn.next_back().unwrap_or(nearest);
