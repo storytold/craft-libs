@@ -620,99 +620,55 @@ fn the_direction_lines_are_drawn_in_the_path_colour() {
     }
 }
 
-/// The colours painted in the shapes centred on `at` (fills and strokes of rects and circles).
-fn colours_at(shapes: &[egui::Shape], at: Pos2) -> Vec<egui::Color32> {
-    let mut out = Vec::new();
-    for shape in shapes {
-        let (centre, fill, stroke) = match shape {
-            egui::Shape::Rect(r) => (r.rect.center(), r.fill, r.stroke.color),
-            egui::Shape::Circle(c) => (c.center, c.fill, c.stroke.color),
-            _ => continue,
-        };
-        if centre.distance(at) < 0.5 {
-            out.extend([fill, stroke].into_iter().filter(|c| c.a() > 0));
-        }
-    }
-    out
-}
-
-/// The contrast of the (premultiplied) colour `c` laid over the opaque `backdrop`, against that backdrop.
-fn contrast_over(c: egui::Color32, backdrop: u8) -> f64 {
-    let over = |v: u8| v.saturating_add(((255 - u16::from(c.a())) * u16::from(backdrop) / 255) as u8);
-    let shown = craft_theme::Rgba::rgb(over(c.r()), over(c.g()), over(c.b()));
-    craft_theme::contrast_ratio(shown, craft_theme::Rgba::rgb(backdrop, backdrop, backdrop))
-}
-
-/// The anchors and the direction handles' ends being drawn show on a white canvas, in every built-in theme light and
-/// dark: each has a colour that stands out 3:1 from white (storytold/photocraft#22332: white marks with a thin accent
-/// rim vanished on a white canvas under a light accent). The white ones (all but the last anchor, filled in the accent)
-/// still stand out 3:1 from a black canvas.
-#[trial]
-fn the_anchors_and_handle_ends_show_on_a_white_canvas() {
-    for theme in craft_theme::builtins() {
-        for mode in [craft_theme::Mode::Light, craft_theme::Mode::Dark] {
-            let mut pen = pen();
-            pen.fixture.fixture().theme_id(theme.id.clone()).theme(mode, craft_theme::Contrast::Standard).settle();
-            pen.click_doc(60.0, 60.0);
-            let (anchor, out, back) = (pen.at(160.0, 100.0), pen.at(200.0, 140.0), pen.at(120.0, 60.0));
-            pen.drag(anchor, out, Modifiers::NONE);
-            pen.move_to(pen.at(380.0, 20.0), Modifiers::NONE);
-            let shapes = pen.fixture.fixture().frame_shapes();
-            for at in [pen.at(60.0, 60.0), anchor, out, back] {
-                let colours = colours_at(&shapes, at);
-                assert!(!colours.is_empty(), "{} {mode:?}: a mark at {at:?}", theme.id.as_str());
-                let backdrops: &[u8] = if at == anchor { &[255] } else { &[255, 0] };
-                for &backdrop in backdrops {
-                    let best = colours.iter().map(|&c| contrast_over(c, backdrop)).fold(0.0, f64::max);
-                    assert!(
-                        best >= 3.0,
-                        "{} {mode:?}: the mark at {at:?} stands out from a canvas of {backdrop} only {best:.2}:1 ({colours:?})",
-                        theme.id.as_str()
-                    );
-                }
-            }
-        }
-    }
-}
-
-/// The radii and fills of the circles centred on `at`.
-fn circles_at(shapes: &[egui::Shape], at: Pos2) -> Vec<(f32, egui::Color32)> {
+/// The sizes of the rects and circles centred on `at`: an anchor or handle-end mark paints its fill
+/// and its rim at one size; a ring around it would be a larger centred shape.
+fn mark_sizes_at(shapes: &[egui::Shape], at: Pos2) -> Vec<f32> {
     shapes
         .iter()
-        .filter_map(|shape| if let egui::Shape::Circle(c) = shape { Some(c) } else { None })
-        .filter(|c| c.center.distance(at) < 0.5)
-        .map(|c| (c.radius, c.fill))
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(r) if r.rect.center().distance(at) < 0.5 => Some(r.rect.width()),
+            egui::Shape::Circle(c) if c.center.distance(at) < 0.5 => Some(2.0 * c.radius),
+            _ => None,
+        })
         .collect()
 }
 
-/// The out handle end of the anchor before the last, which the Pen shows while drawing so ⌥ can take it, shows on a
-/// white canvas as the last anchor's handle ends do: some colour of it stands out 3:1 from white, and the filled
-/// handle circle is still drawn inside that ring, in every built-in theme light and dark (storytold/photocraft#22332).
+/// Asserts no ring stands around the mark at `at`: something is drawn there, and everything centred
+/// there is the mark's own size.
+fn assert_no_ring(shapes: &[egui::Shape], at: Pos2) {
+    let sizes = mark_sizes_at(shapes, at);
+    assert!(!sizes.is_empty(), "a mark at {at:?}");
+    let (smallest, largest) = sizes.iter().fold((f32::INFINITY, 0.0f32), |(lo, hi), s| (lo.min(*s), hi.max(*s)));
+    assert!(largest - smallest < 0.5, "no ring around the mark at {at:?}: centred sizes {sizes:?}");
+}
+
+/// The anchors and the direction handles' ends being drawn carry no halo ring around their rim
+/// (#8485): each mark is its fill and rim in the path's colours over the canvas as it is.
 #[trial]
-fn the_out_handle_end_of_the_anchor_before_the_last_shows_on_a_white_canvas() {
-    for theme in craft_theme::builtins() {
-        for mode in [craft_theme::Mode::Light, craft_theme::Mode::Dark] {
-            let mut pen = pen();
-            pen.fixture.fixture().theme_id(theme.id.clone()).theme(mode, craft_theme::Contrast::Standard).settle();
-            pen.click_doc(60.0, 60.0);
-            let (anchor, out) = (pen.at(160.0, 100.0), pen.at(200.0, 140.0));
-            pen.drag(anchor, out, Modifiers::NONE);
-            pen.click_doc(300.0, 60.0);
-            pen.move_to(pen.at(380.0, 20.0), Modifiers::NONE);
-            let shapes = pen.fixture.fixture().frame_shapes();
-            let colours = colours_at(&shapes, out);
-            assert!(!colours.is_empty(), "{} {mode:?}: the handle end of the anchor before the last is drawn", theme.id.as_str());
-            let best = colours.iter().map(|&c| contrast_over(c, 255)).fold(0.0, f64::max);
-            assert!(best >= 3.0, "{} {mode:?}: the handle end stands out from a white canvas only {best:.2}:1 ({colours:?})", theme.id.as_str());
-            let circles = circles_at(&shapes, out);
-            let outer = circles.iter().map(|&(r, _)| r).fold(0.0, f32::max);
-            assert!(
-                circles.iter().any(|&(r, fill)| r < outer - 0.5 && fill.a() > 0),
-                "{} {mode:?}: a filled handle circle is drawn inside the handle end's ring ({circles:?})",
-                theme.id.as_str()
-            );
-        }
+fn the_anchors_and_handle_ends_carry_no_ring_around_them() {
+    let mut pen = pen();
+    pen.click_doc(60.0, 60.0);
+    let (anchor, out, back) = (pen.at(160.0, 100.0), pen.at(200.0, 140.0), pen.at(120.0, 60.0));
+    pen.drag(anchor, out, Modifiers::NONE);
+    pen.move_to(pen.at(380.0, 20.0), Modifiers::NONE);
+    let shapes = pen.fixture.fixture().frame_shapes();
+    for at in [pen.at(60.0, 60.0), anchor, out, back] {
+        assert_no_ring(&shapes, at);
     }
+}
+
+/// The out handle end of the anchor before the last, which the Pen shows while drawing so ⌥ can take it,
+/// carries no halo ring either (#8485).
+#[trial]
+fn the_out_handle_end_of_the_anchor_before_the_last_carries_no_ring() {
+    let mut pen = pen();
+    pen.click_doc(60.0, 60.0);
+    let (anchor, out) = (pen.at(160.0, 100.0), pen.at(200.0, 140.0));
+    pen.drag(anchor, out, Modifiers::NONE);
+    pen.click_doc(300.0, 60.0);
+    pen.move_to(pen.at(380.0, 20.0), Modifiers::NONE);
+    let shapes = pen.fixture.fixture().frame_shapes();
+    assert_no_ring(&shapes, out);
 }
 
 /// The painted runs of `shapes` with more than two points (outlines, not direction lines) whose last point is `end`.
