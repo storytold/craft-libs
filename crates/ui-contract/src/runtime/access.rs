@@ -30,6 +30,7 @@ pub use emit::report_sub;
 pub use emit::sub_node_id;
 pub(crate) use emit::{FaceFacts, Own, PopupShown, hide_exiting_content, report, report_layer, report_modal};
 pub use live::announce;
+pub use live::announce_focus_entry;
 pub(crate) use live::{begin_pass as begin_live_pass, end_pass as end_live_pass};
 pub use scope::{FieldLabel, FieldLabelRole};
 
