@@ -36,7 +36,8 @@ use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child};
 
-/// Maximum MIME types recorded for a single offer to bound memory on hostile peers.
+/// Maximum MIME types of one selection: an offer is recorded up to this many, to bound memory on hostile peers, and a
+/// write refuses more, so that the compositor's offer of our own copy is recorded whole.
 const MAX_OFFER_MIMES: usize = 512;
 /// Maximum retained `wl_data_source` instances if a compositor delays or omits `cancelled`.
 const MAX_SOURCES: usize = 8;
@@ -228,7 +229,8 @@ impl WaylandClipboard {
         }
     }
 
-    /// Publishes `offer` as a single multi-MIME clipboard selection; an empty slice clears it.
+    /// Publishes `offer` as a single multi-MIME clipboard selection; an empty slice clears it. More than 512 distinct
+    /// MIME types are refused with [`WriteError::Failed`], and the current selection stays.
     pub fn write(&self, offer: Vec<(String, Vec<u8>)>) -> Result<(), WriteError> {
         let deadline = Instant::now() + COMMAND_WAIT;
         let (reply_tx, reply_rx) = mpsc::channel();
@@ -734,16 +736,23 @@ fn write_offer(
         sync_bounded(queue, state, display, WRITE_SYNC_WAIT, stop, None).map_err(WriteError::Failed)?;
         return Ok(());
     }
+    // The compositor offers our copy back to us, and an offer is recorded only up to MAX_OFFER_MIMES formats: a larger
+    // copy could not be recognised as ours, so it is refused before anything is sent.
+    let mut payload: Vec<(String, Arc<[u8]>)> = Vec::with_capacity(offer.len().min(MAX_OFFER_MIMES));
+    for (mime, bytes) in offer {
+        if !payload.iter().any(|(existing, _)| existing == &mime) {
+            if payload.len() == MAX_OFFER_MIMES {
+                return Err(WriteError::Failed(format!("a Wayland clipboard selection can offer at most {MAX_OFFER_MIMES} formats")));
+            }
+            payload.push((mime, Arc::from(bytes)));
+        }
+    }
     state.prune_sources();
     let source_id = state.next_source_id;
     state.next_source_id += 1;
     let source = manager.create_data_source(&state.qh, source_id);
-    let mut payload = Vec::with_capacity(offer.len());
-    for (mime, bytes) in offer {
-        if !payload.iter().any(|(existing, _): &(String, Arc<[u8]>)| existing == &mime) {
-            source.offer(mime.clone());
-            payload.push((mime, Arc::from(bytes)));
-        }
+    for (mime, _) in &payload {
+        source.offer(mime.clone());
     }
     state.sources.insert(source_id, SourceEntry { source: source.clone(), payload, local_read_sync: Some(state.next_sync_id), published: false });
     if let Some(seat) = state.seats.get_mut(&seat_id) {
@@ -2126,6 +2135,71 @@ mod tests {
             read != Ok(Some(external)) && read != Ok(Some(b"own".to_vec())) && token != Ok(Some(b"token".to_vec())) && owns != Ok(Some(true)),
             "unfocused, the replaced copy answered: {read:?}, marker {token:?}, owns {owns:?}"
         );
+    }
+
+    // The client records an offer, the compositor's offer of our own copy included, only up to its format limit. A
+    // copy at the limit is still recognised as ours after a refocus; a larger one is refused, and the copy before it
+    // stays.
+    #[test]
+    fn a_copy_at_the_format_limit_stays_ours_and_a_larger_one_is_refused() {
+        let mime = "text/plain";
+        let marker = "application/x-craft-clipboard-owner";
+        let refused = || Err(WriteError::Failed(format!("a Wayland clipboard selection can offer at most {MAX_OFFER_MIMES} formats")));
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        for order in [server::SelectionOnEnter::Before, server::SelectionOnEnter::After] {
+            for count in [MAX_OFFER_MIMES, MAX_OFFER_MIMES + 1, 4 * MAX_OFFER_MIMES] {
+                let (server_end, client_end) = UnixStream::pair().unwrap();
+                let (done, destroyed) = mpsc::channel();
+                let shared = server::Shared { selection_on_enter: order, offer_destroyed: Some(done), ..Default::default() };
+                let stop = Arc::new(AtomicBool::new(false));
+                let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+                let window = Arc::new(TestWindow::connect(client_end));
+                let clip = WaylandClipboard::start("test-format-limit", Arc::clone(&window)).unwrap().unwrap();
+
+                clip.write(vec![(mime.to_owned(), b"before".to_vec()), (marker.to_owned(), b"before".to_vec())]).unwrap();
+                let mut offer = vec![(mime.to_owned(), b"own".to_vec())];
+                offer.extend((2..count).map(|i| (format!("application/x-craft-test-{i}"), b"x".to_vec())));
+                offer.push((marker.to_owned(), b"token".to_vec()));
+                let written = clip.write(offer);
+                // Whatever the writes replaced is destroyed before the refocus.
+                window.roundtrip();
+                while destroyed.try_recv().is_ok() {}
+                shared.send_leave.store(true, Ordering::SeqCst);
+                // The enter must follow the leave on the wire.
+                for _ in 0..100 {
+                    if !shared.send_leave.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                shared.send_enter.store(true, Ordering::SeqCst);
+                let echoed = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+                shared.send_leave.store(true, Ordering::SeqCst);
+                // While focused, the read goes through the compositor, whose offer here carries no bytes.
+                let mut read = clip.read(mime, 1024);
+                for _ in 0..100 {
+                    if read != Ok(Some(Vec::new())) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                    read = clip.read(mime, 1024);
+                }
+                let formats = clip.formats().map(|formats| formats.len());
+                outcomes.push((order, count, written, echoed, read, clip.owns(marker, b"token"), clip.owns(marker, b"before"), formats));
+                drop(clip);
+                stop.store(true, Ordering::SeqCst);
+                server_thread.join().unwrap();
+
+                expected.push(if count <= MAX_OFFER_MIMES {
+                    (order, count, Ok(()), true, Ok(Some(b"own".to_vec())), Ok(Some(true)), Ok(Some(false)), Ok(count))
+                } else {
+                    (order, count, refused(), true, Ok(Some(b"before".to_vec())), Ok(Some(false)), Ok(Some(true)), Ok(2))
+                });
+            }
+        }
+
+        assert_eq!(outcomes, expected);
     }
 
     #[test]
