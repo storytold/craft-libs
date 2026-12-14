@@ -2377,3 +2377,22 @@ fn widow_control_survives_export_and_import() {
     let got: Vec<_> = doc_paras(&back).iter().map(|p| (p.text.clone(), p.props.widow_control)).collect();
     assert_eq!(got, [("Default".to_string(), Some(true)), ("Off".to_string(), Some(false)), ("Explicit".to_string(), Some(true))]);
 }
+
+/// A footnote's paragraphs keep widow control off through export and import like the body's: the
+/// writer does not turn it on for them.
+#[test]
+fn widow_control_off_survives_in_a_footnote() {
+    let d = import(br"{\rtf1\ansi\pard Body{\super\chftn}{\footnote \pard\plain Note text\par}\par}").unwrap();
+    let note_widow = |d: &Document| {
+        let part =
+            d.parts.values().find(|p| p.blocks.iter().any(|b| matches!(&**b, craft_wordmodel::Block::Para(q) if q.text.contains("Note text"))));
+        part.and_then(|p| p.blocks.iter().find_map(|b| b.as_para().map(|q| q.props.widow_control)))
+    };
+    assert_eq!(doc_paras(&d)[0].props.widow_control, Some(false), "the body starts off");
+    assert_eq!(note_widow(&d), Some(Some(false)), "the note starts off");
+    let rtf = export(&d);
+    assert!(!rtf.contains("\\widctlpar"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    assert_eq!(doc_paras(&back)[0].props.widow_control, Some(false));
+    assert_eq!(note_widow(&back), Some(Some(false)), "the note stays off");
+}
