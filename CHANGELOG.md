@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas: a raster display that samples without filtering
+
+- New `RasterDisplay::unfiltered`, off by default, so existing displays are unchanged. With it on, a source picture's
+  textures are sampled nearest when shrunk as well as when magnified, at any zoom, with no mip levels: zoomed out,
+  each screen pixel shows one document pixel instead of an average, so a black-and-white threshold preview stays black
+  and white. Turning it on or off reads the textures again once (storytold/photocraft#9831).
+
 ### craft-i18n: upper case that keeps Georgian as written
 
 - New `to_display_upper`, `str::to_uppercase` with Georgian left as written, and `Folder::to_upper` uses it. Unicode maps
