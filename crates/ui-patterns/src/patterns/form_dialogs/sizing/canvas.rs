@@ -260,11 +260,11 @@ impl<'a> CanvasSize<'a> {
                             .unlisted_label(state.extension.label(words))
                             .show(ui);
                         let mut ask = false;
-                        if let (true, Some(extension)) = (has_background, picked.value().cloned()) {
+                        // The Select owns proposals and their rollback. Persist either a named
+                        // choice or the Other command only when the list commits the choice.
+                        if let (true, Some(extension)) = (has_background, picked.events.committed().cloned()) {
                             if matches!(extension, CanvasExtension::Other(_)) {
-                                // Keyboard navigation only proposes a choice until Enter/click commits it.
-                                ask = !matches!(state.extension, CanvasExtension::Other(_))
-                                    && picked.events.committed().is_some_and(|value| matches!(value, CanvasExtension::Other(_)));
+                                ask = !matches!(state.extension, CanvasExtension::Other(_));
                             } else {
                                 state.extension = extension;
                             }

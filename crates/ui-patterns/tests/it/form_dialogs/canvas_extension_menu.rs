@@ -182,3 +182,66 @@ fn keyboard_other_proposals_are_cancellable_and_only_commit_requests_the_picker(
     assert_eq!(host.borrow_mut().take_color_request().unwrap().1.color, Some(chosen), "the swatch independently reopens the confirmed color");
     assert!(host.borrow_mut().take_color_request().is_none());
 }
+
+/// Confirm an actual Other picker request, rather than injecting extension state.
+fn custom_colour(fixture: &mut Fixture, host: &RefCell<DialogHost>) -> (craft_ui::dialog::DialogId, Srgba) {
+    pick(fixture, "Other…");
+    let (id, request) = host.borrow_mut().take_color_request().expect("the committed Other choice requests the picker");
+    let colour = Srgba::rgb(0.25, 0.5, 0.75);
+    host.borrow_mut().answer_color(id, &request.key, colour);
+    fixture.idle(3);
+    assert_eq!(extension(host), json!({"other": [colour.r, colour.g, colour.b]}));
+    (id, colour)
+}
+
+fn propose_gray(fixture: &mut Fixture) {
+    let list = fixture.by_role(Role::COMBO_BOX).into_iter().find(|t| fixture.tree().name_of(t.node) == Some(LABEL)).unwrap();
+    fixture.click(&list).idle(3);
+    assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "ArrowUp is delivered to the open selector list");
+    fixture.key(egui::Key::ArrowUp, egui::Modifiers::NONE).idle(3);
+    let list = fixture.by_role(Role::COMBO_BOX).into_iter().find(|t| fixture.tree().name_of(t.node) == Some(LABEL)).unwrap();
+    assert_eq!(fixture.tree().value_of(list.node), Some("Gray"), "the Select actually previews the named choice");
+}
+
+#[trial]
+fn cancelling_a_named_proposal_keeps_the_confirmed_custom_colour() {
+    let (mut fixture, host) = open(true);
+    let (id, colour) = custom_colour(&mut fixture, &host);
+    propose_gray(&mut fixture);
+    assert_eq!(extension(&host), json!({"other": [colour.r, colour.g, colour.b]}), "a named proposal is not a saved choice");
+    assert!(host.borrow_mut().take_color_request().is_none(), "a named preview opens no picker");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).idle(3);
+    assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "Escape closes the list");
+    assert_eq!(host.borrow().get::<HostedCanvasSize>().expect("the outer form stays open").id(), id);
+    let list = fixture.by_role(Role::COMBO_BOX).into_iter().find(|t| fixture.tree().name_of(t.node) == Some(LABEL)).unwrap();
+    assert_eq!(fixture.tree().value_of(list.node), Some("Other…"), "Escape restores the committed selector label");
+    assert_eq!(extension(&host), json!({"other": [colour.r, colour.g, colour.b]}));
+    let well = swatch(&fixture);
+    fixture.click(&well).idle(3);
+    assert_eq!(host.borrow_mut().take_color_request().expect("the swatch still opens independently").1.color, Some(colour));
+    assert!(host.borrow_mut().take_color_request().is_none());
+    assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id));
+    let Some(DialogResult::Ok(result)) = host.borrow_mut().take::<HostedCanvasSize>() else { panic!("the confirmed form") };
+    assert_eq!(result.extension, CanvasExtension::Other([colour.r, colour.g, colour.b]), "OK keeps the picker-confirmed custom colour");
+}
+
+#[trial]
+fn committing_a_named_proposal_replaces_other_without_requesting_a_picker() {
+    let (mut fixture, host) = open(true);
+    let (id, colour) = custom_colour(&mut fixture, &host);
+    propose_gray(&mut fixture);
+    assert_eq!(extension(&host), json!({"other": [colour.r, colour.g, colour.b]}));
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).idle(3);
+    assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "Enter commits and closes the list");
+    assert_eq!(extension(&host), json!("gray"));
+    assert!(host.borrow_mut().take_color_request().is_none(), "committing Gray is not the Other command");
+    let well = swatch(&fixture);
+    fixture.click(&well).idle(3);
+    assert_eq!(
+        host.borrow_mut().take_color_request().expect("the swatch remains an independent picker command").1.color,
+        Some(Srgba::from_rgb_array([128.0 / 255.0; 3]))
+    );
+    assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id));
+    let Some(DialogResult::Ok(result)) = host.borrow_mut().take::<HostedCanvasSize>() else { panic!("the confirmed form") };
+    assert_eq!(result.extension, CanvasExtension::Gray);
+}
