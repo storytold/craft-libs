@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use skrifa::raw::ps::cff::CffFontRef;
 use skrifa::raw::tables::cmap::{CmapSubtable, SequentialMapGroup, SubHeader};
 use skrifa::raw::types::{BigEndian, Version16Dot16};
-use skrifa::raw::{FontRead, TableProvider, tables::compute_checksum};
+use skrifa::raw::{FontData, FontRead, TableProvider, tables::compute_checksum};
 use skrifa::{FontRef, Tag};
 
 use crate::{MAX_FILE_BYTES, Woff2DecodeError, WoffDecodeError, decode_woff, decode_woff2};
@@ -217,13 +217,17 @@ fn check_required_records(font: &FontRef<'_>, glyphs: u16) -> Result<(), FontPre
     if encodings.is_empty() || encodings.len() != usize::from(cmap.num_tables()) {
         return Err(TableData(CMAP));
     }
-    let mut checked_offsets = BTreeSet::new();
-    for row in encodings {
-        if !checked_offsets.insert(row.subtable_offset().to_u32()) {
-            continue;
+    let offsets: BTreeSet<_> = encodings.iter().map(|row| row.subtable_offset().to_u32() as usize).collect();
+    let data = cmap.offset_data();
+    let records_end = cmap.encoding_records_byte_range().end;
+    let mut offsets = offsets.into_iter().peekable();
+    while let Some(start) = offsets.next() {
+        // Encodings can share the same start. Distinct subtables have disjoint payloads.
+        let end = offsets.peek().copied().unwrap_or(data.len());
+        if start < records_end {
+            return Err(TableData(CMAP));
         }
-        let subtable = row.subtable(cmap.offset_data()).map_err(|_| TableData(CMAP))?;
-        check_cmap_subtable(subtable, glyphs)?;
+        check_cmap_subtable(data.slice(start..end).ok_or(TableData(CMAP))?, glyphs)?;
     }
     let name = font.name().map_err(|_| TableData(NAME))?;
     if name.version() > 1 || name.count() == 0 || name.name_record().len() != usize::from(name.count()) {
@@ -255,9 +259,10 @@ fn check_required_records(font: &FontRef<'_>, glyphs: u16) -> Result<(), FontPre
     Ok(())
 }
 
-fn check_cmap_subtable(subtable: CmapSubtable<'_>, glyphs: u16) -> Result<(), FontPreflightError> {
+fn check_cmap_subtable(data: FontData<'_>, glyphs: u16) -> Result<(), FontPreflightError> {
     use FontPreflightError::TableData;
 
+    let subtable = CmapSubtable::read(data).map_err(|_| TableData(CMAP))?;
     let length = match &subtable {
         CmapSubtable::Format0(table) => u32::from(table.length()),
         CmapSubtable::Format2(table) => u32::from(table.length()),
@@ -281,21 +286,29 @@ fn check_cmap_subtable(subtable: CmapSubtable<'_>, glyphs: u16) -> Result<(), Fo
                 return Err(TableData(CMAP));
             }
             let start = table.sub_header_keys_byte_range().end;
-            let count = usize::from(keys.iter().map(|key| key.get() / 8).max().unwrap_or(0)) + 1;
+            let referenced: BTreeSet<_> = keys.iter().map(|key| usize::from(key.get() / 8)).collect();
+            let count = referenced.last().copied().unwrap_or(0) + 1;
             let glyph_start = start + count * 8;
             let headers = data.read_array::<SubHeader>(start..glyph_start).map_err(|_| TableData(CMAP))?;
-            // Check each subheader once, even if many keys share it. Ranges may share glyphs.
             for (index, header) in headers.iter().enumerate() {
                 let count = usize::from(header.entry_count());
                 if count != 0 {
                     let offset = usize::from(header.id_range_offset());
                     let first = start + index * 8 + 6 + offset;
-                    if !offset.is_multiple_of(2) || first < glyph_start || first + count * 2 > length {
+                    if usize::from(header.first_code()) + count > 256
+                        || !offset.is_multiple_of(2)
+                        || first < glyph_start
+                        || first + count * 2 > length
+                    {
                         return Err(TableData(CMAP));
                     }
-                    let ids = data.read_array::<BigEndian<u16>>(first..first + count * 2).map_err(|_| TableData(CMAP))?;
-                    if ids.iter().any(|id| id.get() != 0 && id.get().wrapping_add_signed(header.id_delta()) >= glyphs) {
-                        return Err(TableData(CMAP));
+                    // The 256 high-byte keys bound the number of reachable subheaders.
+                    // Validate each such array once, even if several keys name it.
+                    if referenced.contains(&index) {
+                        let ids = data.read_array::<BigEndian<u16>>(first..first + count * 2).map_err(|_| TableData(CMAP))?;
+                        if ids.iter().any(|id| id.get() != 0 && id.get().wrapping_add_signed(header.id_delta()) >= glyphs) {
+                            return Err(TableData(CMAP));
+                        }
                     }
                 }
             }
@@ -352,6 +365,7 @@ fn check_cmap_subtable(subtable: CmapSubtable<'_>, glyphs: u16) -> Result<(), Fo
         }
         CmapSubtable::Format13(table) => {
             usize::try_from(table.num_groups()).ok() == Some(table.groups().len())
+                && table.groups().windows(2).all(|pair| pair[0].end_char_code() < pair[1].start_char_code())
                 && table.groups().iter().all(|group| group.start_char_code() <= group.end_char_code() && group.glyph_id() < u32::from(glyphs))
         }
         CmapSubtable::Format14(table) => {
@@ -398,13 +412,14 @@ fn check_cmap_subtable(subtable: CmapSubtable<'_>, glyphs: u16) -> Result<(), Fo
 
 /// A sequential group maps consecutive codes to consecutive glyphs. Check only its upper glyph.
 fn sequential_glyphs_fit(groups: &[SequentialMapGroup], glyphs: u16) -> bool {
-    groups.iter().all(|group| {
-        group
-            .end_char_code()
-            .checked_sub(group.start_char_code())
-            .and_then(|span| group.start_glyph_id().checked_add(span))
-            .is_some_and(|last| last < u32::from(glyphs))
-    })
+    groups.windows(2).all(|pair| pair[0].end_char_code() < pair[1].start_char_code())
+        && groups.iter().all(|group| {
+            group
+                .end_char_code()
+                .checked_sub(group.start_char_code())
+                .and_then(|span| group.start_glyph_id().checked_add(span))
+                .is_some_and(|last| last < u32::from(glyphs))
+        })
 }
 
 fn check_true_type_outlines(font: &FontRef<'_>, location_format: i16, glyphs: u16) -> Result<(), FontPreflightError> {
@@ -665,6 +680,28 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn grouped_character_maps_require_ordered_disjoint_ranges() -> Result<(), String> {
+        let font = standalone(Some(LOCATIONS))?;
+        for format in [8u16, 12, 13] {
+            let check = |groups: [(u32, u32, u32); 2]| {
+                let header_size = if format == 8 { 8208 } else { 16 };
+                let mut subtable = vec![0; header_size];
+                subtable[..2].copy_from_slice(&format.to_be_bytes());
+                subtable[4..8].copy_from_slice(&((header_size + 24) as u32).to_be_bytes());
+                subtable[header_size - 4..].copy_from_slice(&2u32.to_be_bytes());
+                for (start, end, glyph) in groups {
+                    subtable.extend([start, end, glyph].into_iter().flat_map(u32::to_be_bytes));
+                }
+                with_table(&font, CMAP, &cmap_with_subtable(&subtable, 12)).map(|font| preflight_font(&font))
+            };
+            assert_eq!(check([(65, 65, 1), (66, 66, 2)])?.map(|font| font.glyphs), Ok(3));
+            assert_eq!(check([(66, 66, 2), (65, 65, 1)])?, Err(FontPreflightError::TableData(CMAP)));
+            assert_eq!(check([(65, 66, 1), (66, 66, 2)])?, Err(FontPreflightError::TableData(CMAP)));
+        }
+        Ok(())
+    }
+
     fn compact_font(tag: Tag, outlines: &[u8]) -> Result<Vec<u8>, String> {
         let good = standalone(Some(LOCATIONS))?;
         let font = FontRef::new(&good).map_err(|error| error.to_string())?;
@@ -739,6 +776,11 @@ mod tests {
         format_two[..4].copy_from_slice(&[0, 2, 2, 16]);
         format_two[520..522].copy_from_slice(&1u16.to_be_bytes());
         format_two[524..526].copy_from_slice(&2u16.to_be_bytes());
+        format_two[518..520].copy_from_slice(&255u16.to_be_bytes());
+        assert!(preflight_font(&with_table(&good, CMAP, &cmap_with_subtable(&format_two, 12))?).is_ok());
+        let mut outside_byte = format_two.clone();
+        outside_byte[518..520].copy_from_slice(&256u16.to_be_bytes());
+        assert_eq!(preflight_font(&with_table(&good, CMAP, &cmap_with_subtable(&outside_byte, 12))?), Err(FontPreflightError::TableData(CMAP)));
         let words: [u16; 17] = [4, 34, 0, 4, 4, 1, 0, 65, 0xffff, 0, 65, 0xffff, 0, 1, 4, 0, 1];
         let format_four: Vec<u8> = words.into_iter().flat_map(u16::to_be_bytes).collect();
         for (valid, field) in [(&format_two, 524usize), (&format_four, 28)] {
