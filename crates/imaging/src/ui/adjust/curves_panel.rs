@@ -217,7 +217,7 @@ fn editor_and_display(
 ) -> CurveEditorOutput {
     // The responsive branches add different child UI scopes. Give the controls an identity from their shared parent so
     // keyboard focus survives crossing the breakpoint.
-    let display_id = craft_ui::runtime::memory::sub(ui.id(), "curves-display-options");
+    let display_id = craft_ui::runtime::memory::sub(ui.scope_id(), "curves-display-options");
     let width = [words.channel_overlays.clone(), words.histogram.clone(), words.baseline.clone(), words.intersection_line.clone()]
         .into_iter()
         .map(|label| Checkbox::new(Bind::given(true)).label(label).measure_in(ui, Proposal::Ideal).x)
