@@ -910,6 +910,9 @@ struct Typing {
     /// The pointer was over the open list's rows in the last pass.
     over_rows: bool,
     hide_classes: bool,
+    /// The room the class column and its gap took across the list's row when it last showed, in points: the list takes
+    /// it while the class column is hidden. 0 until the class column has shown.
+    class_room: f32,
     /// The `Chips` layout's Appearance chip is on, so the property dropdowns show.
     properties_open: bool,
     expanded: Vec<String>,

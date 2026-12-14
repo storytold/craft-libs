@@ -715,6 +715,12 @@ impl ListSize {
         ListPlace { width: self.star + name + sample, name, sample }
     }
 
+    /// The size with the name column `by` points wider where there is room: the list takes the room of the hidden class
+    /// column, so it fills the menu the class column left.
+    fn wider(self, by: f32) -> ListSize {
+        ListSize { name: self.name + by.max(0.0), ..self }
+    }
+
     /// The height of as many whole rows, each `row` points high, as the list holds unfiltered, up to what fits in `room`
     /// points.
     fn height(&self, room: f32, row: f32) -> f32 {
@@ -1000,6 +1006,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         (typing.draft.clone().unwrap_or_default(), typing.draft.is_some(), typing.lead.clone(), typing.expanded.clone())
     };
     let mut hide_classes = cx.memory::<Typing>().hide_classes;
+    let mut class_room = cx.memory::<Typing>().class_room;
     let mut properties_open = cx.memory::<Typing>().properties_open;
     let family = cx.value().cloned().unwrap_or_default();
     let settings = read(&mut picker.settings, cx);
@@ -1094,9 +1101,16 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 Divider::horizontal().show(ui);
             }
             Row::new().show(ui, |ui, _| {
+                let row_room = ui.available_width();
                 if let (Some(filters), false, false) = (filters.as_mut(), hide_classes, chips) {
                     class_column(ui, filters, &words);
+                    let taken = row_room - ui.available_width();
+                    if taken.is_finite() {
+                        class_room = taken.max(0.0);
+                    }
                 }
+                // A hidden class column leaves its room to the name column, so the list fills the menu's width.
+                let list_size = if has_filters && hide_classes && !chips { list_size.wider(class_room) } else { list_size };
                 let room = ui.available_size();
                 let place = list_size.within(room.x, beyond);
                 let (size, sample_size) =
@@ -1251,6 +1265,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     }
     let typing = cx.memory::<Typing>();
     typing.hide_classes = hide_classes;
+    typing.class_room = class_room;
     typing.properties_open = properties_open;
     typing.over_rows = over_rows;
     // A preview the pointer proposed ends when the pointer leaves the rows (a keyed row keeps its preview). The
