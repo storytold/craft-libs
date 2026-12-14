@@ -8,7 +8,8 @@ use super::spec::{WindowLevel, WindowSpec, frame_of_spec};
 use super::{Record, refuse_close_under_modal, shared};
 use crate::runtime::egui::viewports;
 use crate::runtime::frame::PerViewport;
-use craft_behavior::placement::{Defaults, place};
+use craft_behavior::monitor::Monitor;
+use craft_behavior::placement::{Defaults, Placement, place};
 use craft_host::target::{Backend, Os, WindowChrome, WindowKind};
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2, ViewportId};
 
@@ -599,10 +600,19 @@ fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Optio
         let mut saved = saved;
         saved.normal.size = size.into();
         let defaults = Defaults::new(saved.normal.size, min).with_no_position(!positions);
-        place(Some(&saved), &monitors(ctx), None, &defaults)
+        place_first_open_geometry(&saved, &monitors(ctx), &defaults, open.app_modal)
     };
     let pos = placement.position().filter(|_| positions).map(|pos| Pos2::from(pos) / zoom);
     Some((Vec2::from(placement.normal.size) / zoom, pos, placement.maximized, placement.scale))
+}
+
+/// Fits saved geometry before a viewport opens. If a modal has no monitor observations, its saved
+/// position cannot be checked and may point to a disconnected display; leave placement to the
+/// dialog's owner-relative fallback (or the OS when owner facts are unavailable). Keep its saved
+/// size and state. Existing open viewports bypass this helper and retain their live geometry.
+pub(crate) fn place_first_open_geometry(saved: &Placement, monitors: &[Monitor], defaults: &Defaults, app_modal: bool) -> Placement {
+    let defaults = defaults.clone().with_no_position(defaults.no_position || (app_modal && monitors.is_empty()));
+    place(Some(saved), monitors, None, &defaults)
 }
 
 /// Whether the OS asked the viewport of container `id` to close in this root frame; once.

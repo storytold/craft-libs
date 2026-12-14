@@ -60,7 +60,9 @@ use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
 pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
 #[cfg(feature = "suite")]
-pub(crate) use viewport::{dialog_position, recreated_window_state, restored_size, tool_window_recreated, x11_window_type};
+pub(crate) use viewport::{
+    dialog_position, place_first_open_geometry, recreated_window_state, restored_size, tool_window_recreated, x11_window_type,
+};
 
 /// Seconds between writes of a changed placement store.
 #[cfg(not(target_arch = "wasm32"))]
