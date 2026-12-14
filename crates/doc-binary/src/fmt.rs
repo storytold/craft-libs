@@ -237,7 +237,7 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
                 // The heavy and long forms ([MS-DOC] §2.9.133 Kul) have no style of their own in
                 // the model: each reads as its plain form, as their OOXML names do.
                 0x14 => Some(Underline::Dotted),
-                0x17 => Some(Underline::Thick),
+                0x17 => Some(Underline::Dash), // kulDashedHeavy
                 0x18 => Some(Underline::Dash),
                 0x19 => Some(Underline::DotDash),
                 0x1A => Some(Underline::DotDotDash),

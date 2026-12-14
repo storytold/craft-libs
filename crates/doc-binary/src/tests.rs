@@ -3210,6 +3210,7 @@ fn effects_and_underline_styles_are_read() {
         (0x0B, Underline::Wave),
         (0x2B, Underline::DoubleWave),
         (0x1B, Underline::Wave),
+        (0x17, Underline::Dash),
         (0x27, Underline::Dash),
         (0x37, Underline::Dash),
         (0x03, Underline::Double),
