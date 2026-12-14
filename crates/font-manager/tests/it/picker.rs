@@ -2241,16 +2241,17 @@ fn assert_library_reopens_at_recents(with_host_row: bool) {
         assert!(host.top() < hack, "the host row still precedes the recent group");
     }
 
-    // The reset view can end between the recent and regular groups. Scroll one line from the visible recent row to
-    // make the first regular family paint before comparing their on-screen order.
-    let recent = rows.iter().find(|(name, _)| name == "Hack").expect("the recent font paints again").1;
-    fx.frame(vec![moved(recent.center())]);
-    fx.frame(vec![wheel_lines(-1.0)]);
-    fx.settle();
+    // The host row can put the selected regular family below the reset view. Its selected row stays in the list's
+    // accessibility tree, so ScrollIntoView reaches it without changing the lead or keyboard choice.
+    if with_host_row {
+        let inter = fx.by_label("Inter").expect("the selected regular family remains accessible below the reset view");
+        fx.access(AccessActionKind::ScrollIntoView, &inter).settle();
+    }
     let rows = clipped_names_below_banner(&mut fx, banner.bottom());
-    let hack = rows.iter().find(|(name, _)| name == "Hack").expect("the recent font remains visible after one line").1;
+    let hack = rows.iter().find(|(name, _)| name == "Hack").expect("the recent font paints again").1;
     let inter = rows.iter().find(|(name, _)| name == "Inter").expect("the current font paints in the regular list").1;
     assert!(hack.top() < inter.top(), "the recent group is above the regular list");
+    assert_eq!(state.borrow().family, "Inter", "scrolling the current row into view does not change the keyboard choice");
 
     fx.key(Key::Enter, Modifiers::NONE);
     fx.settle();
