@@ -312,38 +312,62 @@ fn a_gray_host_replacement_during_hue_drag_cancels_once_without_restoring_the_ol
 #[trial]
 fn a_host_replacement_and_escape_in_the_same_pass_keeps_the_whole_tint_value() {
     for label in ["Hue", "Saturation"] {
-        let (mut fixture, host) = editor(gray_tint());
-        type_into(&mut fixture, "Hue", "240");
-        let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| name(fixture.tree(), target.node) == Some(label)).unwrap();
-        let by = vec2(slider.rect.width() * 0.15, 0.0);
-        fixture.drag_hold_at(slider.center(), by).settle();
-        let selected_hue = shown(&fixture, "Hue");
-        assert!(host.borrow().events.iter().any(|event| matches!(event, EditEvent::Begin { .. })), "a real held {label} edit began");
-        host.borrow_mut().events.clear();
-        let mut replacement = host.borrow().value;
-        replacement.tint_color = Srgba::new(0.3, 0.3, 0.3, 0.8);
-        host.borrow_mut().value = replacement;
-        // Deliberately no intervening settle/frame: the new host value and Escape
-        // reach the row together, before Slider::follow_target can cancel it.
-        fixture.frame(vec![craft_ui::testing::input::key_press(Key::Escape, Modifiers::NONE)]);
-        assert_eq!(host.borrow().value, replacement, "same-pass Escape must not restore the old {label} snapshot");
-        assert_eq!(shown(&fixture, "Hue"), selected_hue, "a replaced gray target keeps the editor's current selected Hue");
-        fixture.frame(vec![craft_ui::testing::focus::key_release(Key::Escape, Modifiers::NONE)]);
-        fixture.release_at(slider.center() + by).settle();
-        assert_eq!(host.borrow().value, replacement, "release must not revive the old {label} gesture");
-        let held = host.borrow();
-        let cancels: Vec<_> = held
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                EditEvent::Cancel { reason, before, .. } => Some((*reason, before)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(cancels.len(), 1, "the original actor cancels exactly once: {:?}", held.events);
-        assert_eq!(cancels[0].0, CancelReason::Escape, "this covers cancellation before target-follow handling");
-        assert!(cancels[0].1.is_none(), "a replaced target owns no stale composite restore value");
-        assert!(!held.events.iter().any(|event| matches!(event, EditEvent::Commit { .. })));
+        for pointer_drag in [true, false] {
+            let (mut fixture, host) = editor(gray_tint());
+            type_into(&mut fixture, "Hue", "240");
+            let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| name(fixture.tree(), target.node) == Some(label)).unwrap();
+            let by = vec2(slider.rect.width() * 0.15, 0.0);
+            if pointer_drag {
+                host.borrow_mut().events.clear();
+                fixture.drag_hold_at(slider.center(), by).settle();
+            } else {
+                // A focused wheel run has no captured pointer press. Its Escape
+                // intent reaches edit_intents before Slider::follow_target.
+                fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &slider).settle();
+                assert_eq!(fixture.tree().focused_key(), slider.node, "the actual {label} slider owns keyboard focus");
+                host.borrow_mut().events.clear();
+                fixture.frame(vec![craft_ui::testing::pointer::moved(slider.center())]);
+                fixture.frame(vec![craft_ui::testing::pointer::wheel_lines(1.0)]);
+            }
+            let selected_hue = shown(&fixture, "Hue");
+            assert!(
+                host.borrow().events.iter().any(|event| matches!(event, EditEvent::Begin { .. })),
+                "a real {label} edit began (pointer: {pointer_drag})"
+            );
+            assert!(!host.borrow().events.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the gesture must still be running");
+            host.borrow_mut().events.clear();
+            let mut replacement = host.borrow().value;
+            replacement.tint_color = Srgba::new(0.3, 0.3, 0.3, 0.8);
+            host.borrow_mut().value = replacement;
+            // No intervening settle/frame: replacement and Escape arrive together.
+            fixture.frame(vec![craft_ui::testing::input::key_press(Key::Escape, Modifiers::NONE)]);
+            assert_eq!(host.borrow().value, replacement, "same-pass Escape must not restore the old {label} snapshot");
+            assert_eq!(shown(&fixture, "Hue"), selected_hue, "a replaced gray target keeps the editor's current selected Hue");
+            fixture.frame(vec![craft_ui::testing::focus::key_release(Key::Escape, Modifiers::NONE)]);
+            if pointer_drag {
+                fixture.release_at(slider.center() + by).settle();
+            } else {
+                fixture.frame(vec![craft_ui::testing::pointer::wheel_lines(1.0)]);
+                fixture.advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+            }
+            assert_eq!(host.borrow().value, replacement, "release or the old wheel run must not revive the stale {label} gesture");
+            let held = host.borrow();
+            let cancels: Vec<_> = held
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    EditEvent::Cancel { reason, before, .. } => Some((*reason, before)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(cancels.len(), 1, "the original actor cancels exactly once: {:?}", held.events);
+            // Captured-press Escape goes to the pointer router, not component
+            // intents, so target replacement legitimately wins as HostChanged.
+            let reason = if pointer_drag { CancelReason::HostChanged } else { CancelReason::Escape };
+            assert_eq!(cancels[0].0, reason, "the real router path (pointer: {pointer_drag}) must be exercised");
+            assert!(cancels[0].1.is_none(), "a replaced target owns no stale composite restore value");
+            assert!(!held.events.iter().any(|event| matches!(event, EditEvent::Commit { .. })));
+        }
     }
 }
 
