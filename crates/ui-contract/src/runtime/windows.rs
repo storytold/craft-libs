@@ -263,19 +263,23 @@ pub(crate) struct Record {
     moved_pointer: Option<Pos2>,
     /// The `movable` flag last set on the OS window.
     movable_applied: Option<bool>,
-    /// Where a window `show_viewport` opened is as far as its caller knows: its outer top-left corner and inner size,
-    /// as its own pass last saw them, or as [`act`] last commanded. A caller that records the window's place records
-    /// this one, so a caller that follows the window places it here and sends it nothing.
+    /// The window's normal inner size and corner, from reports and geometry commands. Without an outer rect,
+    /// the report's inner origin is a fallback for geometry tracking.
     known: Option<Rect>,
     /// Whether the window's own pass last saw it minimized, maximized or full screen. Its own pass reads the window
-    /// now; the facts the root's input lists for it can be passes older (wordcraft#8838), so a known place taken from a
-    /// maximized window is never read as a normal window that moved.
+    /// before the root's listing may reflect that state.
     known_held: bool,
     /// The latest position and size commands in this root frame. Child reports do not erase them.
     queued_place: (Option<Pos2>, Option<Vec2>),
-    /// The place the window's own pass last saw. Where the platform tells no window position (Wayland) its corner is
-    /// the origin and its size is the pass's content rect's.
+    /// An explicit outer corner, retained until a later outer report moves it.
+    commanded_outer: Option<Pos2>,
+    /// The last normal place the window's own pass reported. On Wayland its corner is the origin and its size
+    /// comes from the pass's content rect.
     seen: Option<Rect>,
+    /// Whether that normal report supplied the outer rect.
+    seen_outer: bool,
+    /// Whether the window's own pass has reported geometry, including when it opened in a held state.
+    has_reported_place: bool,
     /// The smallest inner size its caller asks for, as the window's builder carries it.
     min_size: Option<Vec2>,
     /// The largest inner size its caller asks for, as the window's builder carries it.
@@ -777,11 +781,13 @@ pub(crate) fn is_document(ctx: &Context, viewport: ViewportId) -> bool {
 pub(crate) fn begin(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
     let frame = pass::root_frame_nr(ctx);
-    // Every pass shares the root frame's output. Once its commands leave, retain their effective geometry;
-    // later reports can update changed axes without losing a command that is still landing on another axis.
+    // Every pass shares the root frame's output. Carry the last queued size into the next frame.
+    // Explicit moves already update the known corner, where a subsequent outer report can supersede them.
     if viewport == ViewportId::ROOT && PerViewport::<Record>::with(ctx, viewport, |record| record.facts_frame != Some(frame)) {
         PerViewport::<Record>::each(ctx, |record| {
-            record.known = record.queued_geometry();
+            if let (Some(known), Some(size)) = (record.known, record.queued_place.1) {
+                record.known = Some(Rect::from_min_size(known.min, size));
+            }
             record.queued_place = (None, None);
         });
     }

@@ -1017,3 +1017,38 @@ fn native_actions_record_restores_but_failed_transactions_keep_the_revision() {
     let loaded: Workspace<u32> = serde_json::from_str(&saved).unwrap();
     assert_eq!(loaded, workspace, "the transient revision changes no saved layout");
 }
+
+#[test]
+fn reidentified_float_has_independent_native_report_receipts() {
+    let first = Floating::single(101, vec![1u32], 0, window());
+    let same = first.clone().with_id(first.id);
+    let mut second = first.clone().with_id(102);
+    second.column = Floating::single(102, vec![2], 0, window()).column;
+    let mut third = second.clone();
+    third.id = 103;
+    third.column = Floating::single(103, vec![3], 0, window()).column;
+    let first_receipt = first.native_source().watch();
+    let same_receipt = same.native_source().watch();
+    let second_receipt = second.native_source().watch();
+    let third_receipt = third.native_source().watch();
+    let mut live = Arc::new(Workspace::new(Layout::new(None, vec![first, second, third])));
+    let mut candidate = Arc::clone(&live);
+    assert!(Arc::make_mut(&mut candidate).apply(Action::set_native(999, None), false, allow).is_err());
+    Workspace::install(&mut live, candidate);
+    assert!(!first_receipt.accepted() && !second_receipt.accepted(), "a rejected edit supersedes neither window");
+
+    let mut candidate = Arc::clone(&live);
+    Arc::make_mut(&mut candidate).apply(Action::set_native(1, None), false, allow).unwrap();
+    Workspace::install(&mut live, candidate);
+    assert!(first_receipt.accepted() && same_receipt.accepted(), "same-window snapshots observe installation");
+    assert!(!second_receipt.accepted(), "the second window still has its own outstanding report");
+    let mut candidate = Arc::clone(&live);
+    Arc::make_mut(&mut candidate).apply(Action::set_native(2, None), false, allow).unwrap();
+    Workspace::install(&mut live, candidate);
+    assert!(second_receipt.accepted() && !third_receipt.accepted(), "writing an ID directly also separates the receipts");
+
+    let mut layout = live.layout().clone();
+    layout.floating[2].native = Some(craft_behavior::placement::Placement::new([300.0, 400.0], 1.0));
+    Workspace::install(&mut live, Arc::new(Workspace::new(layout)));
+    assert!(third_receipt.accepted(), "installing a direct placement edit acknowledges its window's report");
+}

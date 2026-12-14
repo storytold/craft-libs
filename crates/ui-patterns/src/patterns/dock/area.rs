@@ -88,12 +88,13 @@ pub struct DockAreaOutput<P> {
     /// The changes the user made through the area that the workspace took, in order: split divider sizes and a
     /// floating window's move or resize (also in `edit`), then tab picks, closes, moves, drops, floats and menu rows.
     /// An action the workspace refuses (a protected panel, a locked area) is left out. A given workspace is never
-    /// written: these are every change of the pass, for the host to apply. Use [`Workspace::install`] to install
-    /// the replayed changes so an undo can restore a snapshot before the next dock draw.
+    /// written. Use [`Self::edit`] to stage the changes with the dock's window ID floor, or [`Self::install_edit`]
+    /// to install the final snapshot.
     pub actions: Vec<Action<P>>,
     /// The actions the panel bodies requested through [`request_actions`](crate::docking::request_actions) while the
     /// pass ran, in the order they came. The area applies none of them, to either binding: the host applies them
-    /// after `actions`.
+    /// after the area's edits. When applying these without an edit snapshot after undo, use
+    /// [`Workspace::raise_window_floor`] with the floor saved before restoring the older workspace.
     pub requested: Vec<Action<P>>,
     /// Requests for host state and reports of where things ended up.
     pub events: Vec<DockEvent<P>>,
@@ -112,7 +113,7 @@ pub struct DockAreaOutput<P> {
     /// The edits of the whole workspace this pass, in order: a split divider's size, a floating window's move, and the
     /// applied `actions` as one undo step. A workspace bound by reference takes them itself; a given one needs the host
     /// to apply them. Use [`Self::install_edit`] to install the final snapshot, or stage the events for
-    /// [`Workspace::install`].
+    /// [`Workspace::install`]. The snapshots carry the dock's window ID floor.
     pub edit: EditEvents<Arc<Workspace<P>>>,
     /// Where commands float a panel, group or column: the area's float bounds and the sizes of what it drew.
     pub float_space: Option<FloatSpace<P>>,
@@ -322,7 +323,7 @@ struct AreaMemory<P> {
     /// The open flyout when the host binds none.
     open: Option<P>,
     /// The running resize or keyboard move of a floating window.
-    moving: Option<Moving<P>>,
+    moving: Option<Moving>,
     /// The least window id above every id the workspaces this area showed held: an undo that brings back an older
     /// workspace keeps its new windows above it ([`Workspace::raise_window_floor`]).
     window_floor: u64,
@@ -334,11 +335,13 @@ struct AreaMemory<P> {
     column_runs: u64,
 }
 
-/// A floating window's move or resize as one workspace edit: its gesture and the workspace when it began.
-#[derive(Clone)]
-struct Moving<P> {
+/// A floating window's gesture and its geometry when the gesture began.
+#[derive(Clone, Copy)]
+struct Moving {
     id: GestureId,
-    before: Arc<Workspace<P>>,
+    window: u64,
+    rect: Rect,
+    edge: Option<DockEdge>,
 }
 
 impl<P> Default for AreaMemory<P> {
@@ -1135,7 +1138,8 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
         let shown = root.show(ui, |ui, body| {
             let Some(sizes) = body.style::<DockRoot<'_, DockDropped<P>>>().map(|style| area_sizes(*style.sizes(), &config)) else { return };
             let memory = body.memory::<AreaMemory<P>>();
-            memory.window_floor = memory.window_floor.max(current.layout().window_floor());
+            let window_floor = memory.window_floor.max(current.layout().window_floor());
+            memory.window_floor = window_floor;
             let input = Input {
                 id,
                 ctx: &ctx,
@@ -1160,6 +1164,12 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 host_style: &host_style,
             };
             let mut result = show_area(ui, body, &input, &drops, rights, &mut *panels, flyout.as_mut());
+            result.edit = result.edit.map(|mut snapshot| {
+                if snapshot.layout().window_floor() < window_floor {
+                    Arc::make_mut(&mut snapshot).raise_window_floor(window_floor);
+                }
+                snapshot
+            });
             for edit in &result.edit {
                 workspace.reborrow().write(body, edit);
             }
@@ -1250,9 +1260,9 @@ struct Applied<P> {
     edit: Option<EditEvent<Arc<Workspace<P>>>>,
 }
 
-/// Applies `proposed` in order to the workspace after this pass's geometry edits, with the panels' permissions from `specs` (narrowed
-/// when `locked`; an action may open a panel the layout does not hold). A refused action changes nothing and is left
-/// out of the result. The accepted ones are written as one edit, which a given workspace does not take.
+/// Applies `proposed` after this pass's geometry edits. Permissions come from `specs`, narrowed when `locked`.
+/// A refused action changes nothing and is left out of the result. The accepted actions form one edit, which a
+/// given workspace leaves for the host to apply.
 /// New windows take ids above every id the area has shown (`AreaMemory::window_floor`).
 fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     body: &mut BodyCx<'_>,
@@ -1497,8 +1507,15 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         (Some(from), Some(to)) => split_changes(from, to).into_iter().map(|(path, size)| Action::resize_split(path, size)).collect(),
         _ => Vec::new(),
     };
-    let started = memory.moving.as_ref().map(|moving| moving.before.layout());
-    let moved = if prune.floating { pass.windows(ui, body, &open, started) } else { None };
+    // Only a float in this pass's in-app view can deliver the end of its gesture.
+    let started = memory.moving;
+    if started.is_some_and(|moving| !prune.floating || !layout.floating.iter().any(|window| window.id == moving.window)) {
+        memory.moving = None;
+    }
+    let moved = if prune.floating { pass.windows(ui, body, &open, &mut memory.moving) } else { None };
+    if let Some(removed) = started.filter(|_| memory.moving.is_none()) {
+        edit.push(EditEvent::cancel(removed.id, CancelReason::Removed, None));
+    }
     let mut report = pass.report;
     if report.column_ran {
         memory.column_runs = memory.column_runs.wrapping_add(1);
@@ -3082,9 +3099,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// The floating windows of the pruned layout, each a `FloatingGroup` holding its one column, drawn as a dock
     /// column is with the window's title row as the column's bar, in an OS window where the config, the platform and
     /// its panels allow one. A window takes the drops over it on its own layer, from the spots its column registers in
-    /// its own registry. `open` is the open flyout, which a collapsed window's icons share with the docks'. `started`
-    /// is the layout a running move or resize of a window began on. Returns the move or resize of a window in the app
-    /// window this pass, with the edge the window keeps to after it, which the area reports as a workspace edit.
+    /// its own registry. `open` is the open flyout, which a collapsed window's icons share with the docks'.
+    /// Clears the in-app gesture in `moving` if its float opens an OS window. Returns the move or resize of a window
+    /// in the app this pass, with the edge the window keeps to after it, which the area reports as a workspace edit.
     ///
     /// A window keeps to its edge of the float area (`Floating::edge`, else the one nearer it): its collapsed column
     /// shows against that edge of its rect, while its title row's double arrow sits at the row's end. A move or resize
@@ -3111,7 +3128,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         ui: &mut Ui,
         body: &mut BodyCx<'_>,
         open: &Option<P>,
-        started: Option<&Layout<P>>,
+        moving: &mut Option<Moving>,
     ) -> Option<(P, PlacementChange, Option<DockEdge>)> {
         let scene = self.scene;
         let ctx = ui.ctx().clone();
@@ -3134,6 +3151,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let os_scale = WindowHost::of(&ctx).viewport_of(group_id).and_then(|viewport| native::pixels_per_point(&ctx, viewport));
             let os_chrome = os_scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale)).window_chrome_ruled(false, ruled);
             let (opening, width, content) = self.window_opening(ui, body, window, &specs, (group_id, continued.is_some()), os_chrome);
+            if opening.spec.is_some() && moving.is_some_and(|gesture| gesture.window == window.id) {
+                *moving = None;
+            }
             let scale = opening.spec.as_ref().and(os_scale);
             let window_sizes = scale.map_or(scene.sizes, |scale| scene.sizes.at_scale(scale));
             let movable = rights.iter().all(|rights| rights.movable);
@@ -3159,7 +3179,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             body.env.get::<DockCommandNames>().retitle(&mut states, &body.words::<DockCommandWords>());
             let mut commands = Vec::new();
             let spec = scene.spec(&active);
-            let began = started.and_then(|layout| layout.floating.iter().find(|began| began.id == window.id));
+            let began = moving.filter(|began| began.window == window.id);
             // The window's rect in the app window: for an OS window, where it would sit there.
             let in_app = opening.spec.as_ref().and_then(|_| native::in_app(&ctx, opening.rect)).unwrap_or(opening.rect);
             let (began_rect, began_edge) = began.map_or((in_app, window.edge), |began| (began.rect, began.edge));
@@ -3378,38 +3398,39 @@ fn window_edit<P: Clone + Eq + Hash>(
     ctx: &Context,
     current: &Arc<Workspace<P>>,
     rights: &HashMap<P, Permissions>,
-    moving: &mut Option<Moving<P>>,
+    moving: &mut Option<Moving>,
     phase: GesturePhase,
     (panel, rect, edge): (&P, Rect, Option<DockEdge>),
     label: Arc<str>,
 ) -> Option<EditEvent<Arc<Workspace<P>>>> {
+    let window = current.layout().floating.iter().find(|window| window.contains(panel))?;
     let moved = |rect, edge, policy: &dyn Fn(&P) -> Permissions| {
         let mut next = Workspace::clone(current);
         next.apply(Action::move_floating_with_edge(panel.clone(), rect, edge), false, policy).ok().map(|_| Arc::new(next))
     };
     let placed = || moved(rect, edge, &|panel| rights.get(panel).copied().unwrap_or(Permissions::ALL));
-    let restored = |held: &Moving<P>| {
-        let window = current.layout().floating.iter().find(|window| window.contains(panel))?;
-        // Tabs can join the window and become its anchor during a resize.
-        let original = held.before.layout().floating.iter().find(|original| original.id == window.id)?;
-        moved(original.rect, original.edge, &|_| Permissions::ALL).map(Mixed::Same)
-    };
-    let begin = |moving: &mut Option<Moving<P>>| {
+    let restored = |held: Moving| moved(held.rect, held.edge, &|_| Permissions::ALL).map(Mixed::Same);
+    let begin = |moving: &mut Option<Moving>| {
         let id = crate::runtime::edit::next_gesture_id(ctx);
-        *moving = Some(Moving { id, before: Arc::clone(current) });
+        *moving = Some(Moving { id, window: window.id, rect: window.rect, edge: window.edge });
         EditEvent::begin(id, Mixed::Same(Arc::clone(current)), Arc::clone(&label), None)
     };
+    // Another tab can become the anchor during a resize. The window ID stays the same.
+    let matches = moving.is_some_and(|held| held.window == window.id);
     match phase {
-        GesturePhase::Begin => Some(begin(moving)),
-        GesturePhase::Update => match moving.as_ref() {
+        GesturePhase::Begin if moving.is_none() || matches => Some(begin(moving)),
+        GesturePhase::Update => match moving.as_ref().filter(|_| matches) {
             Some(held) => Some(EditEvent::update(held.id, placed()?)),
-            None => Some(begin(moving)),
+            None if moving.is_none() => Some(begin(moving)),
+            None => None,
         },
-        GesturePhase::Commit => match moving.take() {
-            Some(held) => Some(EditEvent::commit(held.id, restored(&held)?, placed()?)),
-            None => Some(EditEvent::set(Mixed::Same(Arc::clone(current)), placed()?, label, None)),
-        },
-        _ => moving.take().map(|held| EditEvent::cancel(held.id, CancelReason::Dismissed, restored(&held))),
+        GesturePhase::Commit if matches => {
+            let held = moving.take()?;
+            Some(EditEvent::commit(held.id, restored(held)?, placed()?))
+        }
+        GesturePhase::Commit => Some(EditEvent::set(Mixed::Same(Arc::clone(current)), placed()?, label, None)),
+        _ if matches => moving.take().map(|held| EditEvent::cancel(held.id, CancelReason::Dismissed, restored(held))),
+        _ => None,
     }
 }
 

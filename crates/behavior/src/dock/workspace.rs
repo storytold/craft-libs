@@ -122,7 +122,7 @@ impl<P> Workspace<P> {
     }
 
     /// Installs an edited workspace, acknowledging native placement reports before a snapshot can restore it.
-    /// Use this when installing a candidate assembled by replaying dock actions.
+    /// The installed snapshot supplies the window ID floor. Stage the dock's edit events to preserve its floor.
     pub fn install(current: &mut Arc<Self>, next: Arc<Self>) {
         let previous = std::mem::replace(current, next);
         previous.acknowledge_native_changes(current);
@@ -132,8 +132,14 @@ impl<P> Workspace<P> {
     #[doc(hidden)]
     pub fn acknowledge_native_changes(&self, next: &Self) {
         for window in &self.layout.floating {
-            if !next.layout.floating.iter().any(|after| after.id == window.id && after.native_source.same_as(&window.native_source)) {
-                window.native_source.supersede();
+            let source = window.native_source();
+            let retained = next
+                .layout
+                .floating
+                .iter()
+                .any(|after| after.id == window.id && after.native == window.native && after.native_source().same_as(&source));
+            if !retained {
+                source.supersede();
             }
         }
     }

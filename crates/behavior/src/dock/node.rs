@@ -1,8 +1,11 @@
 //! The docked tree, its leaves and the floating windows.
 
-use std::sync::{
-    Arc, Mutex, Weak,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use emath::Rect;
@@ -108,28 +111,32 @@ pub struct Floating<P> {
 /// The identity of a native placement and the receipt for a report based on it.
 #[derive(Clone, Debug, Default)]
 #[doc(hidden)]
-pub struct NativeSource(Arc<Mutex<Weak<AtomicBool>>>);
+pub struct NativeSource {
+    id: u64,
+    receipts: Arc<Mutex<HashMap<u64, Weak<AtomicBool>>>>,
+}
 
 impl NativeSource {
     /// Whether both values identify the same placement in the same workspace history.
     pub fn same_as(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        self.id == other.id && Arc::ptr_eq(&self.receipts, &other.receipts)
     }
 
     /// Starts watching for the host to supersede this placement. Repeated reports share the receipt until accepted.
     pub fn watch(&self) -> NativeReceipt {
-        let mut slot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let accepted = slot.upgrade().unwrap_or_else(|| {
-            let accepted = Arc::new(AtomicBool::new(false));
-            *slot = Arc::downgrade(&accepted);
-            accepted
-        });
+        let mut receipts = self.receipts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(accepted) = receipts.get(&self.id).and_then(Weak::upgrade) {
+            return NativeReceipt(accepted);
+        }
+        receipts.retain(|_, receipt| receipt.strong_count() > 0);
+        let accepted = Arc::new(AtomicBool::new(false));
+        receipts.insert(self.id, Arc::downgrade(&accepted));
         NativeReceipt(accepted)
     }
 
     pub(super) fn supersede(&self) {
-        let mut slot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(accepted) = std::mem::take(&mut *slot).upgrade() {
+        let mut receipts = self.receipts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(accepted) = receipts.remove(&self.id).and_then(|receipt| receipt.upgrade()) {
             accepted.store(true, Ordering::Relaxed);
         }
     }
@@ -191,10 +198,10 @@ impl<P> Floating<P> {
         self.native_revision
     }
 
-    /// Identifies this placement across workspace clones.
+    /// Identifies this window's placement across workspace clones. A clone with another window ID has its own receipt.
     #[doc(hidden)]
     pub fn native_source(&self) -> NativeSource {
-        self.native_source.clone()
+        NativeSource { id: self.id, ..self.native_source.clone() }
     }
 
     /// The window `id` with one group.

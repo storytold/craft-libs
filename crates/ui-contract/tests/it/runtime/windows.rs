@@ -6729,6 +6729,164 @@ fn a_position_only_merge_keeps_the_latest_native_resize() {
     }
 }
 
+#[trial]
+fn a_macos_resize_keeps_an_explicit_outer_position_from_an_earlier_frame() {
+    use craft_ui::contract::overlay::OverlayFit;
+    use craft_ui::runtime::windows::WindowAction;
+
+    let os = Os::Mac;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+    let frame = |inner: Rect, outer, action: Option<WindowAction>| {
+        windows.child_info(ViewportInfo {
+            inner_rect: Some(inner),
+            outer_rect: outer,
+            native_pixels_per_point: Some(1.0),
+            ..ViewportInfo::default()
+        });
+        windows.frame(vec![], vec![], |ui| {
+            let overlay = Overlay::floating().fit(OverlayFit::Resizable);
+            let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+            Palette { common: Common::new(), props }.label("tool").id_salt("tool").show(ui, |ui, _| {
+                let host = WindowHost::of(ui.ctx());
+                if let Some(action) = action.clone()
+                    && host.current() != ViewportId::ROOT
+                    && !ui.is_sizing_pass()
+                {
+                    assert!(host.act(host.current(), action));
+                }
+            });
+        })
+    };
+    let opened = frame(at, None, None);
+    let viewport = builder_titled(&opened, "tool").0;
+    let geometry = |out: Out| {
+        out.commands
+            .into_iter()
+            .filter_map(|(id, cmd)| {
+                (id == viewport && matches!(cmd, ViewportCommand::InnerSize(_) | ViewportCommand::OuterPosition(_))).then_some(cmd)
+            })
+            .collect::<Vec<_>>()
+    };
+    let size = at.size() + Vec2::new(0.0, 75.0);
+    let resize = || Some(WindowAction::SetInnerSize(size));
+    assert_eq!(geometry(frame(at, None, resize())), [ViewportCommand::InnerSize(size)]);
+    let commanded = at.min + Vec2::splat(45.0);
+    assert_eq!(geometry(frame(at, None, Some(WindowAction::SetOuterPosition(commanded)))), [ViewportCommand::OuterPosition(commanded)]);
+
+    for inner in [at, at.translate(Vec2::new(10.0, 25.0))] {
+        assert_eq!(
+            geometry(frame(inner, None, resize())),
+            [ViewportCommand::InnerSize(size), ViewportCommand::OuterPosition(commanded)],
+            "inner origins leave the explicit corner alone"
+        );
+    }
+    let reported = at.translate(Vec2::splat(95.0));
+    assert_eq!(
+        geometry(frame(reported, Some(reported), resize())),
+        [ViewportCommand::InnerSize(size), ViewportCommand::OuterPosition(reported.min)],
+        "an outer report can replace the corner"
+    );
+    assert_eq!(geometry(frame(reported, None, resize())), [ViewportCommand::InnerSize(size)], "the superseded command stays retired");
+}
+
+#[trial]
+fn a_macos_resize_uses_the_outer_report_that_constrained_a_move_in_its_frame() {
+    use craft_ui::contract::overlay::OverlayFit;
+    use craft_ui::runtime::windows::WindowAction;
+
+    let os = Os::Mac;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+    let report =
+        |rect| ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
+    let show = |ui: &mut egui::Ui| {
+        let overlay = Overlay::floating().fit(OverlayFit::Resizable);
+        let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+        Palette { common: Common::new(), props }.label("Tool").id_salt("tool").show(ui, |_, _| {});
+    };
+    windows.child_info(report(at));
+    let opened = windows.frame(vec![], vec![], show);
+    let viewport = builder_titled(&opened, "Tool").0;
+    let requested = at.min + Vec2::splat(80.0);
+    let constrained = at.translate(Vec2::new(30.0, 50.0));
+    windows.child_info(report(constrained));
+    windows.frame(vec![], vec![], |ui| {
+        let host = WindowHost::of(ui.ctx());
+        assert!(host.act(viewport, WindowAction::SetOuterPosition(requested)));
+        show(ui);
+        assert_eq!(host.placement(viewport, None).and_then(|place| place.position()), Some(requested.into()), "the queue wins in its own frame");
+        assert_eq!(host.observed_placement(viewport, None).and_then(|place| place.position()), Some(constrained.min.into()));
+    });
+    // The test host applies moves verbatim. The OS in this case continues to report the constrained corner.
+    windows.child_info(report(constrained));
+    let size = at.size() + Vec2::new(0.0, 75.0);
+    let out = windows.frame(vec![], vec![], |ui| {
+        show(ui);
+        let host = WindowHost::of(ui.ctx());
+        assert!(host.act(viewport, WindowAction::SetInnerSize(size)));
+    });
+    let geometry: Vec<_> = out
+        .commands
+        .into_iter()
+        .filter_map(|(id, cmd)| (id == viewport && matches!(cmd, ViewportCommand::InnerSize(_) | ViewportCommand::OuterPosition(_))).then_some(cmd))
+        .collect();
+    assert_eq!(
+        geometry,
+        [ViewportCommand::InnerSize(size), ViewportCommand::OuterPosition(constrained.min)],
+        "a later resize keeps the corner the OS reported"
+    );
+}
+
+#[trial]
+fn a_macos_resize_keeps_a_move_when_the_first_outer_report_is_stale() {
+    resize_after_first_stale_outer_report(Vec2::ZERO);
+}
+
+#[trial]
+fn a_macos_resize_keeps_a_move_when_the_first_outer_report_adds_decoration() {
+    resize_after_first_stale_outer_report(Vec2::new(8.0, 32.0));
+}
+
+fn resize_after_first_stale_outer_report(decoration: Vec2) {
+    use craft_ui::contract::overlay::OverlayFit;
+    use craft_ui::runtime::windows::WindowAction;
+
+    let os = Os::Mac;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+    let report = |outer_rect| ViewportInfo { inner_rect: Some(at), outer_rect, native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
+    let show = |ui: &mut egui::Ui| {
+        let overlay = Overlay::floating().fit(OverlayFit::Resizable);
+        let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+        Palette { common: Common::new(), props }.label("Tool").id_salt("tool").show(ui, |_, _| {});
+    };
+    windows.child_info(report(None));
+    let opened = windows.frame(vec![], vec![], show);
+    let viewport = builder_titled(&opened, "Tool").0;
+    let requested = at.min + Vec2::splat(80.0);
+    let outer = Rect::from_min_max(at.min - decoration, at.max);
+    windows.child_info(report(Some(outer)));
+    windows.frame(vec![], vec![], |ui| {
+        assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetOuterPosition(requested)));
+        show(ui);
+    });
+
+    // The child adds an outer rect before the first move reaches the OS, and its report still lags the resize.
+    windows.child_info(report(Some(outer)));
+    let size = at.size() + Vec2::new(0.0, 75.0);
+    let out = windows.frame(vec![], vec![], |ui| {
+        show(ui);
+        assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetInnerSize(size)));
+    });
+    let geometry: Vec<_> = out
+        .commands
+        .into_iter()
+        .filter_map(|(id, cmd)| (id == viewport && matches!(cmd, ViewportCommand::InnerSize(_) | ViewportCommand::OuterPosition(_))).then_some(cmd))
+        .collect();
+    assert_eq!(geometry, [ViewportCommand::InnerSize(size), ViewportCommand::OuterPosition(requested)]);
+}
+
 /// A host can mount a viewport without accepting geometry commands.
 #[trial]
 fn a_merge_reports_rejected_geometry_and_accepts_an_already_placed_window() {

@@ -54,7 +54,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             shared.shown.push(viewport);
         }
     });
-    let opened = PerViewport::<Record>::with(ctx, viewport, |record| record.seen.is_some());
+    let opened = PerViewport::<Record>::with(ctx, viewport, |record| record.has_reported_place);
     let (size, pos, saved_maximized, saved_scale) =
         saved_geometry(ctx, open, opened).map_or((open.size, None, false, 1.0), |(size, pos, maximized, scale)| (Some(size), pos, maximized, scale));
     let spec = open.spec;
@@ -620,7 +620,7 @@ pub(crate) fn take_close_request(ctx: &Context, id: Id) -> bool {
 /// is no size of its content.
 pub(crate) fn unplaced(ctx: &Context, id: Id, spec: Option<&super::WindowSpec>) -> bool {
     super::mount_window(ctx, id, spec)
-        && PerViewport::<Record>::with(ctx, viewports::viewport_id(id), |record| record.kind.is_some() && record.seen.is_none())
+        && PerViewport::<Record>::with(ctx, viewports::viewport_id(id), |record| record.kind.is_some() && !record.has_reported_place)
 }
 
 /// How far a caller's place may differ from the known place before it is a change, in physical pixels of the window's
@@ -642,21 +642,33 @@ fn place_of(facts: &viewports::Facts) -> Option<Rect> {
 }
 
 /// In the window's own pass, changed axes of its reported place update the known geometry. Unchanged axes keep
-/// their last command, which the report may not have acknowledged yet. Minimized, maximized and full-screen state
-/// is noted independently of geometry.
+/// their last command, which the report may not have acknowledged yet. Minimized, maximized and full-screen
+/// reports update the window state and leave its normal geometry available.
 /// On a platform that tells no window position (Wayland) the place is the pass's content rect at the origin: its size
 /// is known, and its corner is never sent ([`keep_placed`]).
 fn note_seen(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
     let positionless = || (!base_shell(ctx).window_positions()).then(|| content_room(ctx)).flatten();
-    let Some(place) = place_of(facts).or_else(|| positionless().map(|room| Rect::from_min_size(Pos2::ZERO, room.size()))) else { return };
+    let held = facts.minimized || facts.maximized || facts.fullscreen;
+    let place = place_of(facts).or_else(|| positionless().map(|room| Rect::from_min_size(Pos2::ZERO, room.size())));
     PerViewport::<Record>::with(ctx, viewport, |record| {
-        record.known_held = facts.minimized || facts.maximized || facts.fullscreen;
-        if record.seen != Some(place) {
+        record.known_held = held;
+        record.has_reported_place |= place.is_some();
+        let Some(place) = place.filter(|_| !held) else { return };
+        let outer = facts.outer.is_some();
+        let gained_outer = outer && !record.seen_outer;
+        record.seen_outer = outer;
+        if record.seen != Some(place) || gained_outer {
+            let track_origin = outer || record.commanded_outer.is_none();
+            // The first outer rect can still describe the place before a command. While acquiring it, compare the
+            // inner origins as well so a change in the reported frame of reference alone cannot displace the move.
+            let adopt_outer = gained_outer && record.commanded_outer.is_none();
+            let inner_origin = facts.inner.map_or(place.min, |inner| inner.min);
             let known = match (record.seen, record.known) {
                 (Some(seen), Some(known)) => {
                     let (mut pos, mut size) = (known.min, known.size());
                     for axis in 0..2 {
-                        if place.min[axis] != seen.min[axis] {
+                        let changed = place.min[axis] != seen.min[axis] && (!gained_outer || inner_origin[axis] != seen.min[axis]);
+                        if adopt_outer || (track_origin && changed) {
                             pos[axis] = place.min[axis];
                         }
                         if place.size()[axis] != seen.size()[axis] {
@@ -665,8 +677,11 @@ fn note_seen(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
                     }
                     Rect::from_min_size(pos, size)
                 }
-                _ => place,
+                _ => Rect::from_min_size(record.commanded_outer.filter(|_| !outer).unwrap_or(place.min), place.size()),
             };
+            if outer && record.commanded_outer.is_some_and(|pos| pos != known.min) {
+                record.commanded_outer = None;
+            }
             record.seen = Some(place);
             record.known = Some(known);
         }
@@ -676,9 +691,9 @@ fn note_seen(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
 /// Sends the window to the caller's position `pos` and inner size `size` where they differ from its known place by
 /// more than rounding. Nothing goes out while a move gesture moves the window (it sends the window's place itself),
 /// nor while the window is minimized, maximized or full screen, when a caller keeps its normal place: as its latest
-/// facts tell, or as its own pass saw it at its known place. A position or size already sent in this root frame
-/// is where the window goes, whatever its own pass saw since. The facts the
-/// root's input lists for a child window can be passes older than the window's own pass; sending a maximized window its
+/// facts tell, or as its own pass saw it at its known place. The latest position and size commands in this root
+/// frame take precedence over reports when comparing requested geometry. The facts the root's input lists for a
+/// child window can be passes older than the window's own pass; sending a maximized window its
 /// normal place on their word moved it, and winit on Windows takes a window that is moved out of the maximized state
 /// (wordcraft#8838).
 fn keep_placed(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> bool {
@@ -711,7 +726,11 @@ pub(super) fn at_known(ctx: &Context, viewport: ViewportId, facts: viewports::Fa
 
 /// `facts` at the recorded geometry, optionally overlaying the latest queued commands.
 pub(super) fn at_recorded(ctx: &Context, viewport: ViewportId, facts: viewports::Facts, queued: bool) -> viewports::Facts {
-    let known = PerViewport::<Record>::with(ctx, viewport, |record| if queued { record.queued_geometry() } else { record.known });
+    let (known, seen_outer) =
+        PerViewport::<Record>::with(ctx, viewport, |record| (if queued { record.queued_geometry() } else { record.known }, record.seen_outer));
+    if facts.minimized {
+        return viewports::Facts { inner: known, outer: known.filter(|_| seen_outer), ..facts };
+    }
     let (Some(known), Some(inner)) = (known, facts.inner) else { return facts };
     let outer = facts.outer.unwrap_or(inner);
     let shift = known.min - outer.min;
