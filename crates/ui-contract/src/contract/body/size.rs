@@ -159,7 +159,11 @@ impl<'b> BodyHooks<'b> {
     /// too: the line is a fixed cross extent, and the container fills it (a bar in a shell slot). A container that
     /// fills its height where its parent sizes from its content is capped (`capped`), and `given_room` decides whether
     /// it is given its room.
-    pub(super) fn given_axes(&self, props: &ContainerProps, env: &Env, at: ShowAt) -> (bool, bool) {
+    ///
+    /// `width` is the width a measure asks at (`Proposal::Width`): an inline container that fills its width is given
+    /// it, also where its parent sizes from its content (a dock group measured in a flyout), as it is in the rect of
+    /// that width its caller then shows it in.
+    pub(super) fn given_axes(&self, props: &ContainerProps, env: &Env, at: ShowAt, width: Option<f32>) -> (bool, bool) {
         let sizing = self.sizing(props);
         let fills_line = sizing == Sizing::FillWidth && unwrapped_row(props) && env.row_line.is_some();
         let fits_bar = props.content_in_bar && env.values.get::<crate::contract::InBar>().0;
@@ -169,7 +173,7 @@ impl<'b> BodyHooks<'b> {
         let role = sizing.role_width().is_some() && !(sizing.role_width_narrows() && env.least);
         match (at, &props.mount) {
             (ShowAt::Rect(_), _) => (true, true),
-            (ShowAt::Flow, Mount::Inline) => (x && (role || env.gives_width()), y && !env.content.1),
+            (ShowAt::Flow, Mount::Inline) => (x && (role || width.is_some_and(f32::is_finite) || env.gives_width()), y && !env.content.1),
             (ShowAt::Flow, _) => (x, y),
         }
     }

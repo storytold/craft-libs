@@ -1776,6 +1776,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let empty = if self.source.is_empty() { comp.empty_height(width, ui, scx) } else { 0.0 };
         let rows = (self.content.y + self.lead_room).max(empty).max(floor);
         let height = cap.map_or(rows, |cap| rows.min(cap)) + self.header.height;
+        // In a room with no bound a collection that scrolls its rows, with no `max_rows` of its own, takes at most an
+        // eighth of `MAX_EXTENT`, taller than a window, or its `min_rows`: past `MAX_EXTENT` it, or a body that stacks
+        // it with others, would show nothing (`steps::guard`).
+        let height = if self.scrolls && !self.in_view && cap.is_none() && !room.y.is_finite() {
+            height.min((crate::contract::MAX_EXTENT / 8.0).max(floor + self.header.height))
+        } else {
+            height
+        };
         if !(self.scrolls && room.y.is_finite()) {
             let wide =
                 if from_content { asked.unwrap_or_else(|| self.width_from_content(comp, (ui, env), id, room, item, scx)) } else { self.content.x };
