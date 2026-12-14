@@ -337,6 +337,29 @@ fn checkboxes_are_keyboard_reachable_and_space_changes_the_accessible_checked_st
     assert_ne!(craft_ui::testing::access::focused_key(rig.fixture.tree()), target.node, "Tab leaves the checkbox without a trap");
 }
 
+#[trial]
+fn histogram_checkbox_keeps_accessible_focus_across_responsive_layouts() {
+    let mut rig = rig(700.0);
+    let target = rig.fixture.by_label("Histogram").expect("Histogram checkbox");
+    for _ in 0..32 {
+        if craft_ui::testing::access::focused_key(rig.fixture.tree()) == target.node {
+            break;
+        }
+        rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
+    }
+    assert_eq!(craft_ui::testing::access::focused_key(rig.fixture.tree()), target.node);
+
+    for width in [300.0, 700.0] {
+        rig.fixture.room(vec2(width, 1000.0)).settle();
+        let histogram = rig.fixture.by_label("Histogram").expect("Histogram checkbox after resize");
+        assert_eq!(histogram.node, target.node, "the checkbox keeps its AccessKit identity at width {width}");
+        assert_eq!(craft_ui::testing::access::focused_key(rig.fixture.tree()), target.node, "focus survives width {width}");
+    }
+
+    rig.fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert!(!checked(&rig.fixture, "Histogram"), "the focused checkbox still receives Space");
+}
+
 fn underlined(shapes: &[Shape], label: &str) -> String {
     shapes
         .iter()

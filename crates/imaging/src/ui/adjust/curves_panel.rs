@@ -185,8 +185,8 @@ fn display_check(ui: &mut Ui, cx: &mut BodyCx<'_>, key: &'static str, label: Lab
     );
 }
 
-fn display_options(ui: &mut Ui, display: &mut DisplayOptions, words: &AdjustWords, composite: bool, pencil: bool) {
-    Stack::new().id_salt("display-options").show(ui, |ui, cx| {
+fn display_options(ui: &mut Ui, id: Id, display: &mut DisplayOptions, words: &AdjustWords, composite: bool, pencil: bool) {
+    Stack::new().id(id).show(ui, |ui, cx| {
         Row::new().show(ui, |ui, _| {
             for (fine, name, icon) in [(false, words.grid_quarters.clone(), "grid-four"), (true, words.grid_tenths.clone(), "grid-nine")] {
                 let shown =
@@ -215,6 +215,10 @@ fn editor_and_display(
     pencil: bool,
     gap: f32,
 ) -> CurveEditorOutput {
+    // The responsive branches add different child UI scopes. Give the editor and its controls identities from their
+    // shared parent so keyboard focus survives crossing the breakpoint.
+    let editor = editor.id(ui.make_persistent_id("curves-editor"));
+    let display_id = ui.make_persistent_id("curves-display-options");
     let width = [words.channel_overlays.clone(), words.histogram.clone(), words.baseline.clone(), words.intersection_line.clone()]
         .into_iter()
         .map(|label| Checkbox::new(Bind::given(true)).label(label).measure_in(ui, Proposal::Ideal).x)
@@ -238,13 +242,13 @@ fn editor_and_display(
                     editor.show(ui)
                 })
                 .inner;
-            display_options(ui, display, words, composite, pencil);
+            display_options(ui, display_id, display, words, composite, pencil);
             shown
         })
         .inner
     } else {
         let shown = editor.show(ui);
-        display_options(ui, display, words, composite, pencil);
+        display_options(ui, display_id, display, words, composite, pencil);
         shown
     }
 }
