@@ -1625,9 +1625,10 @@ impl<'a, 't: 'a> Run<'a, 't> {
             || !frame.buttons.is_empty()
             || !self.ctx.input(|input| input.focused)
             // A popup or a modal, by rank: a floating bar or panel takes keys only for its focus scope, and the pointer
-            // outside the canvas still scrolls the view with one open.
+            // outside the canvas still scrolls the view with one open. A modal contained in a region (an embedded
+            // shell's) counts too: it blocks only inside its region, but the view behind it must not scroll.
             || !overlay::open_popups(self.ctx).is_empty()
-            || overlay::any_open(self.ctx, OpenFilter::Modal)
+            || overlay::any_open(self.ctx, OpenFilter::AnyModal)
         {
             return;
         }
