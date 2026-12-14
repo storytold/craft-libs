@@ -409,7 +409,10 @@ impl PrintSection {
                     // Horizontal scrolling offers no intrinsic width to empty help. Reuse the section controls'
                     // measured column, bounded by the layout width API, without changing the scroll policy.
                     let width = controls_width.ceil().min(f32::from(u16::MAX)) as u16;
-                    Stack::new().width(craft_ui::contract::LeastWidth::Points(width)).show(ui, |ui, _| body(ui));
+                    Stack::new()
+                        .sizing(craft_ui::contract::Sizing::RoleWidth(craft_ui::contract::LeastWidth::Points(width)))
+                        .room_height(height)
+                        .show(ui, |ui, _| body(ui));
                 } else {
                     body(ui);
                 }
