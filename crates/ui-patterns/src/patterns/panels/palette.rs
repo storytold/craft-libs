@@ -23,6 +23,7 @@ use crate::runtime::words::common::CommonWords;
 use crate::style::{FieldLook, TypeRole};
 use crate::text::TextField;
 use callout::Pointed;
+use craft_behavior::overlay::MinWidth;
 use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection};
 use egui::{Id, Rect, Response, Ui};
 use std::borrow::Cow;
@@ -193,6 +194,11 @@ pub struct CommandPalette<'a> {
     /// The least width of the dialog face's content, from a size role; the box stays within its share of the window.
     #[prop]
     least_width: LeastWidth,
+    /// The least width of the in-place face's result list, in points. The list is as wide as the search field, or this
+    /// when the field is narrower, so a narrow field keeps each row's path and shortcut. Unset, the list is the
+    /// field's width.
+    #[prop(quantity = "least width of the in-place result list, in points")]
+    popup_min_width: Option<f32>,
 }
 
 impl<'a> CommandPalette<'a> {
@@ -213,6 +219,7 @@ impl<'a> CommandPalette<'a> {
             suggested: None,
             fallback: None,
             least_width: LeastWidth::Palette,
+            popup_min_width: None,
         }
     }
 
@@ -346,8 +353,21 @@ impl<'a> CommandPalette<'a> {
     }
 
     fn show_in_place(self, ui: &mut Ui) -> PaletteOutput {
-        let CommandPalette { label, entries, index, mut open, state: mut bound, uses, mut recents, look, placeholder, suggested, fallback, .. } =
-            self;
+        let CommandPalette {
+            label,
+            entries,
+            index,
+            mut open,
+            state: mut bound,
+            uses,
+            mut recents,
+            look,
+            placeholder,
+            suggested,
+            fallback,
+            popup_min_width,
+            ..
+        } = self;
         let ctx = ui.ctx().clone();
         let env = Env::of(ui);
         let words = env.words::<PanelWords>();
@@ -360,28 +380,25 @@ impl<'a> CommandPalette<'a> {
         let mut chosen = Chosen::default();
         let mut closed = None;
         let shown = Row::new().show(ui, |ui, cx| {
-            let mut is_open = open.reborrow().read(cx).and_then(|held| held.same().cloned()).unwrap_or(false);
-            // A click on the face and an app that sets `open` take the same path: the open branch below runs in this
-            // pass, and the field takes the key focus in it.
-            // The closed face is the search field's own look at its own size, so what sits beside it does not shift on open.
-            let closed_face = !is_open
-                && clicked(
-                    &TextField::search(label.clone(), Bind::given(String::new()))
-                        .look(look)
-                        .placeholder(face_hint.clone())
-                        .id(field_id)
-                        .show(ui)
-                        .response,
-                );
-            if closed_face {
-                let name: Arc<str> = Arc::from(label.as_str());
-                let _ = open.reborrow().write(cx, &EditEvent::set(Mixed::Same(false), true, name, None));
-                is_open = true;
-            }
-            // The closed-to-open transition, whichever route made it: the field takes the key focus in this pass.
+            let is_open = open.reborrow().read(cx).and_then(|held| held.same().cloned()).unwrap_or(false);
             let was_open = std::mem::replace(&mut cx.memory::<WasOpen>().0, is_open);
             let opening = is_open && !was_open;
             if !is_open {
+                let field =
+                    TextField::search(label.clone(), Bind::given(String::new())).look(look).placeholder(face_hint.clone()).id(field_id).show(ui);
+                // The text inside the field takes focus on press and handles its own click. The surrounding
+                // field (including its search icon) reports a click on the component instead.
+                let text_pressed = !ui.is_sizing_pass()
+                    && field.response.enabled()
+                    && focus::is_focused(&ctx, field_id)
+                    && crate::runtime::pointer::hovers(&ctx, field_id)
+                    && crate::runtime::pointer::press_state(&ctx).press.is_some_and(|p| p.button == craft_behavior::PointerButton::Primary);
+                if clicked(&field.response) || text_pressed {
+                    let name: Arc<str> = Arc::from(label.as_str());
+                    let _ = open.reborrow().write(cx, &EditEvent::set(Mixed::Same(false), true, name, None));
+                    // Show the editable field in a fresh pass. Both faces have the same component id.
+                    crate::runtime::frame::discard_pass(&ctx, "the command search field opened");
+                }
                 return;
             }
             // The container's memory is kept by its id across a close, so each opening starts a fresh session: an
@@ -410,7 +427,12 @@ impl<'a> CommandPalette<'a> {
                 if shared.query != query_before {
                     shared.selected = None;
                 }
-                let popup = PopupList::new(label.clone(), open.reborrowed()).opened_by(&field).list(list_id).show(ui, |ui, popup| {
+                let mut list = PopupList::new(label.clone(), open.reborrowed()).opened_by(&field).list(list_id);
+                if let Some(least) = popup_min_width {
+                    let width = field.rect.width().max(least);
+                    list = list.overlay(|overlay| overlay.min_width(MinWidth::Points(width)));
+                }
+                let popup = list.show(ui, |ui, popup| {
                     let recent = recent_of(&mut recents, popup);
                     let input = RowsInput {
                         ctx: &ctx,

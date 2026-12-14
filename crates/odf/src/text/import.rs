@@ -892,6 +892,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         pages.first = Some(unstated_page(paper));
     }
     styles.read(&content, true);
+    styles.resolve_relative_sizes();
     let settings = read_entry(&mut z, "settings.xml");
     // Where tab stops are measured from: as the document's settings say (LibreOffice's own), else
     // the margin, as Word (the standard ties it only to indexes, §19.512.3).
@@ -1019,7 +1020,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         outline: styles.outline.clone(),
         kern: styles.default_kern,
         widows: styles.stated_widows(),
-        scripts: styles.default_scripts.clone(),
+        scripts: styles.document_scripts(),
         default_lang: styles.document_lang(),
         default_tab: styles.default_tab,
         tabs_from_indent: styles.tabs_from_indent,

@@ -96,6 +96,8 @@ impl Disk {
         let guard = Guarded { inner: &*self.fs, path, expected, raced: Cell::new(false) };
         match private().atomic_write_custom(&guard, RenameRetry::platform(), path, bytes) {
             Ok(()) => Ok(()),
+            // The new file is in place, so the store's stamps and revision follow it.
+            Err(e) if craft_atomic::written_but_not_flushed(&e) => Ok(()),
             Err(_) if guard.raced.get() => Err(WriteError::Raced),
             Err(e) => Err(WriteError::Io(e)),
         }
@@ -162,7 +164,11 @@ impl Disk {
 
     pub fn create_theme(&self, stem: &str, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(self.dir.join(LIBRARY))?;
-        private().write_new_custom(&*self.fs, &self.theme_path(stem), bytes)
+        match private().write_new_custom(&*self.fs, &self.theme_path(stem), bytes) {
+            // The file exists now, so the import goes on as if it had been flushed.
+            Err(e) if craft_atomic::written_but_not_flushed(&e) => Ok(()),
+            written => written,
+        }
     }
 
     pub fn remove_theme(&self, stem: &str) -> io::Result<()> {

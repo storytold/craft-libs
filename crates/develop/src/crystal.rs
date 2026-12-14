@@ -923,6 +923,8 @@ fn tile_in(cache: &'static Cache, look: CrystalLook, seed: u32, wait: bool) -> O
             }
             let Some((_, done)) = busy.iter().find(|(d, _)| *d == id) else { break };
             waited_for = Some(done.clone());
+            #[cfg(test)]
+            tests::WAITING.raise();
             busy = DRAWN.wait(busy).unwrap_or_else(PoisonError::into_inner);
         }
         Some(Drawing::register(&mut busy, id))
@@ -976,6 +978,8 @@ fn draw_in_background(cache: &'static Cache, key: Key, look: CrystalLook, seed: 
         }
         drop(marker);
         *DRAWING.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        #[cfg(test)]
+        tests::BACKGROUND_DRAWN.raise();
     });
 }
 

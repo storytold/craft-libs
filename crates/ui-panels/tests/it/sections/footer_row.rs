@@ -277,6 +277,83 @@ fn a_footer_bar_too_narrow_for_its_actions_keeps_them_inside_it() {
     }
 }
 
+#[trial]
+fn each_wrapped_footer_end_group_line_reaches_the_end_edge() {
+    use craft_ui::runtime::env::Direction;
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let out = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&out);
+        let picked = Rc::new(Cell::new(None));
+        let activated = Rc::clone(&picked);
+        let mut fixture = Fixture::new(move |ui| {
+            let actions = ["ban", "check", "copy", "trash", "plus", "more", "list", "grid"];
+            let result = FooterBar::actions(actions.map(|name| FooterAction::new(IconId::new(name), name))).at_start(2).show_footer(ui);
+            seen.set(result.response.rect);
+            if let Some(index) = result.picked {
+                activated.set(Some(index));
+            }
+        });
+        fixture.direction(direction).room(Vec2::new(180.0, 300.0)).settle();
+        let bar = out.get();
+        let end = ["copy", "trash", "plus", "more", "list", "grid"].map(|label| fixture.by_label(label).expect("every action has a target").rect);
+        let distance_to_end = |r: Rect| if direction == Direction::Ltr { bar.right() - r.right() } else { r.left() - bar.left() };
+        assert!(end.iter().any(|r| (r.top() - end[0].top()).abs() > 1.0), "the end group wraps");
+        assert!(distance_to_end(end[0]).abs() <= 0.5, "the first action sits against the end edge: {end:?} in {bar:?}");
+        let first_tab = fixture.by_label("grid").expect("first action in display order");
+        let next_tab = fixture.by_label("list").expect("second action in display order");
+        fixture.click(&first_tab).settle();
+        assert_eq!(picked.get(), Some(7), "a pointer click activates the visibly placed action");
+        fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &first_tab).settle();
+        assert_eq!(fixture.tree().focused_key(), first_tab.node, "the first visible action takes focus");
+        fixture.key(egui::Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(fixture.tree().focused_key(), next_tab.node, "Tab follows the end group's reading order");
+        for action in &end {
+            let distance = end.iter().filter(|r| (r.top() - action.top()).abs() < 1.0).map(|r| distance_to_end(*r)).fold(f32::INFINITY, f32::min);
+            assert!(distance.abs() <= 0.5, "row of {action:?} ends {distance} points from the end edge of {bar:?}");
+        }
+    }
+}
+
+#[trial]
+fn a_memoized_action_moves_with_its_wrapped_line() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::runtime::env::Direction;
+
+    fn memo_action(_: &mut (), ui: &mut Ui) {
+        IconButton::new(IconId::new("check")).label("Memo action").show(ui);
+    }
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let row = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&row);
+        let mut fixture = Fixture::new(move |ui| {
+            let shown = Row::new().fill_width().wrap(true).align(RowAlign::EndEachLine).show(ui, |ui, _| {
+                for icon in ["copy", "trash", "plus", "more", "list", "grid"] {
+                    IconButton::new(IconId::new(icon)).label(icon).show(ui);
+                }
+                MemoView::new("memo action", (), memo_action).show(ui);
+            });
+            seen.set(shown.output.rect);
+        });
+        fixture.direction(direction).room(Vec2::new(96.0, 300.0)).settle();
+        let placed = fixture.by_label("Memo action").expect("the memoized action appears").rect;
+        let previous = fixture.by_label("grid").expect("the action before the memoized one appears").rect;
+        let first = fixture.by_label("copy").expect("the first row is drawn").rect;
+        assert!(placed.top() > first.top(), "the memoized action is on a later line");
+        let edge = if direction == Direction::Ltr { placed.right() - row.get().right() } else { placed.left() - row.get().left() };
+        assert!(edge.abs() <= 0.5, "the memoized action reaches the end edge of the row, gap {edge}");
+        assert!(!placed.intersects(previous), "the memoized action and its neighbor do not overlap");
+        let on_end_side = |a: Rect, b: Rect| if direction == Direction::Ltr { a.right() > b.right() } else { a.left() < b.left() };
+        assert!(
+            placed.top() > previous.top() || on_end_side(placed, previous),
+            "the memoized action follows the other actions toward the end edge: {previous:?}, {placed:?}",
+        );
+        fixture.settle();
+        assert_eq!(fixture.by_label("Memo action").expect("the replayed action appears").rect, placed, "a replay keeps the end placement");
+    }
+}
+
 /// A bar too narrow for its start group and end group side by side, even with an action on each of their lines, keeps
 /// every action inside it, and a focused action keeps the focus as the bar narrows.
 #[trial]
@@ -356,6 +433,46 @@ fn a_footer_bar_moves_its_actions_below_a_leading_control_that_cannot_narrow_fur
         assert!(actions.iter().all(|rect| rect.min.x >= -0.5 && rect.max.x <= width + 0.5), "the actions overflow: {actions:?}");
         assert!(actions.iter().all(|rect| rect.min.y >= slider.max.y), "the actions must follow the slider on later lines: {slider:?}, {actions:?}");
     }
+}
+
+/// The leading controls' rect and the actions' rects of a bar whose leading controls are a row of ten icon buttons,
+/// which do not narrow, and six actions, `width` wide.
+fn wide_leading_footer(width: f32) -> (Rect, Vec<Rect>) {
+    let seen = Rc::new(RefCell::new((Rect::NOTHING, Vec::new())));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let actions = ["trash", "plus", "new_folder", "copy", "ban", "check"].map(|icon| FooterAction::new(IconId::new(icon), icon));
+        let (output, leading) = FooterBar::actions(actions).show_footer_leading(ui, |ui, _| {
+            Row::new()
+                .show(ui, |ui, _| {
+                    for at in 0..10 {
+                        IconButton::new(IconId::new("settings")).label(format!("Setting {at}")).show(ui);
+                    }
+                })
+                .output
+                .rect
+        });
+        *out.borrow_mut() = (leading.unwrap_or(Rect::NOTHING), output.responses.iter().map(|response| response.rect).collect());
+    });
+    fixture.room(Vec2::new(width, 300.0)).settle();
+    seen.borrow().clone()
+}
+
+/// An end group that would stand as a column beside its leading controls, two actions a line on three lines, moves
+/// below them, where it takes one line.
+#[trial]
+fn a_footer_bar_moves_below_an_end_group_that_would_stand_as_a_column_beside_its_leading_controls() {
+    let (leading, wide) = wide_leading_footer(2000.0);
+    let action = wide[0].width();
+    let span =
+        wide.iter().map(|rect| rect.max.x).fold(f32::NEG_INFINITY, f32::max) - wide.iter().map(|rect| rect.min.x).fold(f32::INFINITY, f32::min);
+    // Room beside the leading controls for two actions a line at most, and room below them for all six on one line.
+    let width = (leading.width() + action * 2.5).ceil();
+    assert!(width >= span + 1.0, "premise: the six actions fit on one line below the leading controls");
+    let (leading, actions) = wide_leading_footer(width);
+    assert_eq!(actions.len(), 6);
+    assert!(actions.iter().all(|rect| rect.min.y >= leading.max.y - 0.5), "the actions stand below the leading control: {leading:?}, {actions:?}");
+    assert!(actions.iter().all(|rect| (rect.min.y - actions[0].min.y).abs() < 0.5), "below it they share one line: {actions:?}");
 }
 
 /// A narrow bar whose start group holds every action wraps the actions after its leading slider inside the bar.
@@ -512,6 +629,32 @@ fn a_footer_bar_places_its_end_group_by_the_leading_controls_remembered_state() 
 
 const DIALOG_BUTTONS: [&str; 4] = ["Reset", "Don't Save", "Cancel", "OK"];
 
+/// A bar whose end group sits beside leading view modes and a thumbnail slider (a media bin's footer), in a column that
+/// sizes its width from its content (a panel's), settles at any width: once it has, a frame with nothing new runs one
+/// pass. egui warns, and draws the warning over the window, when frame after frame runs a second pass.
+#[trial]
+fn a_footer_bar_beside_leading_controls_in_a_content_column_settles_at_every_width() {
+    let mut fixture = Fixture::new(move |ui| {
+        let modes = [Entry::new(0u8, "List").icon(IconId::new("list")), Entry::new(1, "Icons").icon(IconId::new("grid"))];
+        let actions = ["trash", "plus", "new_folder", "search", "sort"].map(|icon| FooterAction::new(IconId::new(icon), icon));
+        Stack::new().fill_width().show(ui, |ui, _| {
+            FooterBar::actions(actions.clone()).show_footer_leading(ui, |ui, _| {
+                Segmented::new("View", Bind::given(1u8), &modes).show(ui);
+                ThumbnailSlider::new("Size", Bind::given(1.0), TileZoom::Ladder).show(ui);
+            });
+        });
+    });
+    let mut unsettled = Vec::new();
+    for at in (120..520).step_by(7) {
+        fixture.room(Vec2::new(at as f32, 200.0)).settle();
+        let passes: Vec<usize> = (0..3).map(|_| fixture.frame(Vec::new()).passes()).collect();
+        if passes.iter().any(|&n| n > 1) {
+            unsettled.push((at, passes));
+        }
+    }
+    assert!(unsettled.is_empty(), "widths whose idle frames still run a second pass: {unsettled:?}");
+}
+
 #[trial]
 fn a_footer_bar_moves_its_buttons_below_leading_controls_when_they_do_not_fit_beside_them() {
     let (_, wide) = dialog_buttons(900.0, false);
@@ -596,4 +739,51 @@ fn a_footer_bar_too_narrow_for_its_dialog_buttons_keeps_them_inside_it() {
         let end = buttons.iter().map(|rect| rect.max.x).fold(f32::NEG_INFINITY, f32::max);
         assert!(end > bar.max.x - 1.0, "leading {leading}: the buttons end at {end}, short of the bar's end {}", bar.max.x);
     }
+}
+
+/// Under `RowUnitCount::Asked`, a media bin's footer, three view modes and a bare thumbnail slider leading six actions,
+/// in the footer region of a filling stack (a panel's bin), keeps every action inside the room at every width: once the slider has narrowed as
+/// far as it goes, the actions move below the leading controls rather than run past the room's end edge.
+#[trial]
+fn a_bin_footer_keeps_its_actions_inside_a_narrow_panel_at_every_width() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let modes = [
+            Entry::new(0u8, "List").icon(IconId::new("list")),
+            Entry::new(1, "Icons").icon(IconId::new("grid")),
+            Entry::new(2, "Freeform").icon(IconId::new("layout_grid")),
+        ];
+        // As a bin's: Delete and New Item take dropped rows, New Item and Sort open menus.
+        let icons = ["trash", "plus", "new_folder", "search", "copy", "sort"];
+        let actions = icons.map(|icon| {
+            let action = FooterAction::new(IconId::new(icon), icon);
+            let action = if matches!(icon, "plus" | "sort") { action.popup(craft_ui::contract::PopupKind::Menu) } else { action };
+            if matches!(icon, "trash" | "plus") { action.accepts_drops(|_: &ListDrag<u8>| true) } else { action }
+        });
+        let footer = |ui: &mut Ui, _: &mut craft_ui::contract::BodyCx<'_>| {
+            let (output, _) = FooterBar::actions(actions.clone()).show_footer_leading(ui, |ui, _| {
+                Segmented::new("View", Bind::given(1u8), &modes).show(ui);
+                ThumbnailSlider::bare("Size", Bind::given(1.0), TileZoom::Ladder).show(ui);
+            });
+            *out.borrow_mut() = output.responses.iter().map(|response| response.rect).collect::<Vec<_>>();
+        };
+        Stack::new().fill().footer(footer).show(ui, |_, _| {});
+    });
+    // FilmCraft's count: a row counts a body unit at the width it asks for.
+    fixture.root_value(craft_ui::layout::RowUnitCount::Asked);
+    let mut past = Vec::new();
+    // Narrowing from a wide panel, as a window that shrinks does, and then widening.
+    let narrowing = (200..520).rev().step_by(6);
+    for at in narrowing.clone().chain(narrowing.rev()) {
+        let width = at as f32;
+        fixture.room(Vec2::new(width, 300.0)).settle();
+        let actions = seen.borrow().clone();
+        assert_eq!(actions.len(), 6);
+        let end = actions.iter().map(|rect| rect.max.x).fold(f32::NEG_INFINITY, f32::max);
+        if end > width + 0.5 {
+            past.push((at, end));
+        }
+    }
+    assert!(past.is_empty(), "widths at which the actions run past the room's end edge (width, end): {past:?}");
 }

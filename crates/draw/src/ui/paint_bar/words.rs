@@ -33,7 +33,7 @@ craft_ui::words! {
         auto_erase: "paintBar.autoErase" = "Auto Erase";
         /// The tooltip of Auto Erase.
         auto_erase_tip: "paintBar.autoEraseTip" = "Draws background color over foreground colors";
-        /// The Pencil's Angle field's caption.
+        /// The Brush's and Pencil's Angle field's caption.
         angle: "paintBar.angle" = "Angle";
         /// The tooltip of the Angle field.
         angle_tip: "paintBar.angleTip" = "Set the brush angle";

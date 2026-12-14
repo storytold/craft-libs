@@ -81,3 +81,29 @@ fn a_pick_returns_its_key_once_and_the_list_stays_put_while_the_body_scrolls() {
     assert_eq!(*picks.borrow(), vec![1], "the pick is reported once, in the pass of the pick");
     assert_eq!(shown.get(), 1, "the caller keeps the picked section");
 }
+
+/// The height of a section row under app sizes `sizes`.
+fn section_row_height(sizes: &[u8]) -> f32 {
+    let mut fixture = Fixture::new(|ui| {
+        SectionList::new("Sections", &Names, 0).show(
+            ui,
+            |key| ListRow::new(NAMES[*key]),
+            |ui| {
+                Text::new("Body").show(ui);
+            },
+        );
+    });
+    let mut root = craft_ui::runtime::env::RootEnv::new();
+    root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("valid app sizes"));
+    fixture.root(root).room(Vec2::new(500.0, 400.0)).settle();
+    fixture.by_label("Marks").expect("the Marks row").rect.height()
+}
+
+/// A list of sections stands as compact as a tree: its rows take `size.row.tree` (a preferences window's page list
+/// that an app draws shorter than its pick lists), which follows `size.row.item` unless the app sets it.
+#[trial]
+fn a_section_list_row_takes_the_tree_row_height() {
+    let tree = section_row_height(br#"{ "all": { "size.row.item": 36, "size.row.tree": 22 } }"#);
+    let item = section_row_height(br#"{ "all": { "size.row.item": 36 } }"#);
+    assert!(tree < item - 0.5, "a section row takes the shorter tree height: {tree} against {item}");
+}
