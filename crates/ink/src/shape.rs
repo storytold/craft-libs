@@ -244,10 +244,9 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
             trough = trough.min(d);
             // Each point that leaves the last peak's shaft line and heads back toward the tail
             // marks a transition into a barb: the previous peak is a tip candidate no matter how
-            // the return jitters afterwards. Keep a bounded set of them so one early shaft-jitter
-            // peak cannot use up the only reservation.
-            if reserved.len() < 8
-                && let Some((pi, pd)) = last_peak
+            // the return jitters afterwards. The eight farthest transition peaks are kept below,
+            // so a run of early shaft-jitter transitions cannot use up the reserved slots.
+            if let Some((pi, pd)) = last_peak
                 && reserved.last().is_none_or(|prev| prev.0 != pi)
             {
                 let off = seg_distance(tail, p[pi], *q);
@@ -287,6 +286,8 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     // slots after the ranked candidates, so a shaft-jitter peak never outranks the real tip. The
     // whole fitting budget stays at 64 candidates.
     candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+    reserved.sort_by(|a, b| b.1.total_cmp(&a.1));
+    reserved.truncate(8);
     let ranked_cap = 64usize.saturating_sub(reserved.len());
     let mut order: Vec<(usize, f32)> = Vec::with_capacity(64);
     for peak in candidates {
@@ -1161,6 +1162,17 @@ mod tests {
         let off_axis = [[0.0, 0.0], [18.0, 0.0], [17.9, 0.6], [20.0, 0.0], [19.7, -1.0], [20.1, 0.0], [20.05, 0.0], [20.2, 0.0], [19.7, 1.0]];
         let Some(InkShape::Arrow { b, .. }) = recognise(&off_axis) else { panic!("{:?}", recognise(&off_axis)) };
         assert_eq!(b, [20.0, 0.0]);
+        // Eight shaft-jitter transitions fill the old reservation queue; the farthest transitions
+        // keep the real tip eligible whether all eight or only seven jitter pairs are present.
+        for start in [10..=17, 11..=17] {
+            let mut arrow = vec![[0.0, 0.0]];
+            for k in start {
+                arrow.extend([[k as f32, 0.0], [k as f32 - 0.1, 0.6]]);
+            }
+            arrow.extend([[20.0, 0.0], [19.7, -1.0], [20.1, 0.0], [20.05, 0.0], [20.2, 0.0], [19.7, 1.0]]);
+            let Some(InkShape::Arrow { b, .. }) = recognise(&arrow) else { panic!("{:?}", recognise(&arrow)) };
+            assert_eq!(b, [20.0, 0.0]);
+        }
     }
 
     #[test]
