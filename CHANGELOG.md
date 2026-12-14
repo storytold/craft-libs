@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-color: `parse_hex` reads `#rgb` and `#rgba`
+
+- `parse_hex` also reads the short hex forms, each digit doubled as in CSS: `#f80` is `#ff8800` and `#f80c` is
+  `#ff8800cc`. Before, it returned `None` for them, so a hex field that used it refused a colour typed the short way.
+  Other lengths are still refused, and `to_hex` still writes the long form.
+
 ### A floating window answers a screenshot request
 
 - Repinned egui at `2bb73d8a200c75634e547460124e6ed1b280547f`, matching
