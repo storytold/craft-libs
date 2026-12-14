@@ -678,6 +678,16 @@ fn damaged_png_image_data_stays_an_error() {
     let reserved = png_file(64, 0, 8, &[], &[&stored[..], &[0x07], &[0; 64]].concat());
     assert!(decode(&reserved[..at + stored.len() + 32]).is_err(), "a corrupt deflate stream");
 
+    // Every row, then a block of the reserved type as the last byte the file holds: png holds that
+    // byte back, but it is damage; the same file cut just before it is a clean cut after the rows.
+    let raw = png_rows(64, 0, 8, 6).concat();
+    let len16 = raw.len() as u16;
+    let stored = [&[0x78, 0x01, 0x00][..], &len16.to_le_bytes(), &(!len16).to_le_bytes(), &raw].concat();
+    let reserved = png_file(64, 0, 8, &[], &[&stored[..], &[0x07], &[0; 64]].concat());
+    let (at, _) = idat(&reserved);
+    assert_eq!(decode(&reserved[..at + stored.len()]).unwrap().warnings, [PNG_TRUNCATED], "cut right after the last row");
+    assert!(decode(&reserved[..at + stored.len() + 1]).is_err(), "a corrupt deflate block after the last row");
+
     // Every row decodes, but the image data's CRC is wrong.
     let mut crc = png_file(64, 0, 8, &[], &zlib(&png_rows(64, 0, 8, 9).concat()));
     let (at, len) = idat(&crc);
@@ -744,4 +754,27 @@ fn a_cut_off_png_decoded_in_steps_fills_its_missing_rows_a_step_at_a_time() {
     // A caller that yields after every row gets every row in its own step, the filled ones too.
     assert!(steps >= 64, "{steps} steps for 64 rows");
     assert_eq!((stepped.data(), stepped.warnings.as_slice()), (once.data(), &[PNG_TRUNCATED][..]));
+}
+
+#[test]
+fn checking_a_large_cut_off_png_never_blocks_a_step() {
+    // The check of the data png didn't deliver inflates the image data again from its start: a
+    // caller that yields after every step gets it spread over steps, never a MiB of it in one.
+    let side = 2048;
+    let whole = png_file(side, 0, 8, &[], &zlib(&png_rows(side, 0, 8, 17).concat()));
+    let (at, len) = idat(&whole);
+    let cut = &whole[..at + len * 9 / 10];
+    let mut inflate = flate2::Decompress::new(true);
+    let _ = inflate.decompress(&cut[at..], &mut vec![0; 8 << 20], flate2::FlushDecompress::None);
+    let mut rows = PngDecodeRows::new(cut, &Limits::default()).unwrap();
+    let mut steps = 0u64;
+    let img = loop {
+        steps += 1;
+        if let Some(img) = rows.step(&mut || false).unwrap() {
+            break img;
+        }
+    };
+    assert_eq!(img.warnings, [PNG_TRUNCATED]);
+    let checked = inflate.total_out();
+    assert!(steps - u64::from(side) >= checked / (1 << 20), "{steps} steps for {side} rows and {checked} bytes to check");
 }

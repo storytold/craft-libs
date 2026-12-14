@@ -25,15 +25,21 @@ fn idat_chunks(b: &[u8]) -> impl Iterator<Item = &[u8]> {
 
 /// [`idat_chunks`], each with the length its chunk header declares (more than the data held, for a chunk the file ends in).
 fn idat_chunks_declared(b: &[u8]) -> impl Iterator<Item = (&[u8], u64)> {
-    let (mut p, mut in_run) = (8usize, false);
+    idat_chunks_from(b, 8).map(|(_, data, declared)| (data, declared))
+}
+
+/// [`idat_chunks_declared`] from the chunk header at `p` (the signature's end, or an IDAT chunk's header), each with
+/// its header's position: a resumed walk never parses the chunks before `p` again.
+fn idat_chunks_from(b: &[u8], mut p: usize) -> impl Iterator<Item = (usize, &[u8], u64)> {
+    let mut in_run = false;
     std::iter::from_fn(move || {
         while let (Some(len), Some(kind)) = (b.get(p..p.saturating_add(4)), b.get(p.saturating_add(4)..p.saturating_add(8))) {
             let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
-            let data = p.saturating_add(8);
+            let (at, data) = (p, p.saturating_add(8));
             p = data.saturating_add(len).saturating_add(4);
             if kind == b"IDAT" {
                 in_run = true;
-                return Some((b.get(data..data.saturating_add(len).min(b.len())).unwrap_or_default(), len as u64));
+                return Some((at, b.get(data..data.saturating_add(len).min(b.len())).unwrap_or_default(), len as u64));
             } else if in_run {
                 break;
             }
@@ -56,47 +62,74 @@ fn idat_declared_bytes(b: &[u8]) -> u64 {
     idat_chunks_declared(b).map(|(data, declared)| (data.len() as u64).max(declared)).sum()
 }
 
-/// Refuses a bad filter byte at `from` or any later row start (every `row_len` bytes of the
-/// inflated image data, up to `end`) that the file holds. png checks a row's filter byte only once
-/// it delivers the whole row, and it holds back inflated output, so a file cut off inside its
-/// image data may hold rows (or a row's start) past the last one png delivered.
-fn check_cut_filters(b: &[u8], from: u64, row_len: u64, end: u64) -> Result<(), CodecError> {
-    // Raw deflate past the 2-byte zlib header (png accepted it to deliver a row), so the Adler-32,
-    // which png ignores, is not checked either.
-    let (mut z, mut header) = (flate2::Decompress::new(false), 2usize);
-    let mut scratch = vec![0; 32 * 1024];
-    let mut next = from;
-    for chunk in idat_chunks(b) {
-        let skip = header.min(chunk.len());
-        header -= skip;
-        let mut input = chunk.get(skip..).unwrap_or_default();
-        // Until the inflater makes no progress: this also drains output it holds once the input is used up.
-        loop {
-            let (before_in, before_out) = (z.total_in(), z.total_out());
-            if before_out >= end {
-                return Ok(());
-            }
-            let room = usize::try_from(end - before_out).unwrap_or(usize::MAX).min(scratch.len());
-            let out = scratch.get_mut(..room).unwrap_or_default();
-            let status = z.decompress(input, out, flate2::FlushDecompress::None).map_err(err)?;
-            while next < z.total_out() {
-                let i = usize::try_from(next.saturating_sub(before_out)).unwrap_or(usize::MAX);
-                if let Some(&filter @ 5..) = scratch.get(i) {
-                    return Err(err(format!("unknown filter method {filter} in the image data the file is cut off in")));
-                }
-                next = next.saturating_add(row_len.max(1));
-            }
-            let read = usize::try_from(z.total_in().saturating_sub(before_in)).unwrap_or(usize::MAX);
-            input = input.get(read..).unwrap_or_default();
-            if status == flate2::Status::StreamEnd {
-                return Ok(());
-            }
-            if read == 0 && z.total_out() == before_out {
-                break;
-            }
-        }
+/// The most inflated bytes (and compressed bytes read) one [`CutCheck::batch`] handles before it
+/// returns: checking a cut-off file's data never blocks a step much longer than a decoded row does.
+const CUT_CHECK_BATCH: u64 = 256 * 1024;
+
+/// The check of a file cut off inside its image data, resumable across steps. png checks a row's
+/// filter byte only once it delivers the whole row, and it holds back inflated output (and the
+/// last input bytes), so the data a cut file holds may reach rows, or damage, past what png
+/// delivered. This inflates all the IDAT data the file holds again from its start, a bounded batch
+/// at a time, and refuses a damaged deflate stream anywhere in it, or a bad filter byte at a row
+/// start from `next` up to the image's extent. It inflates raw deflate past the zlib header png
+/// already accepted, so the Adler-32, which png ignores, is not checked either.
+struct CutCheck {
+    z: flate2::Decompress,
+    /// The header position of the IDAT chunk inflated next, and how many of its bytes are already used.
+    chunk: usize,
+    offset: usize,
+    /// The zlib header bytes still to skip.
+    header: usize,
+    /// The next row start to check, the bytes per row (filter byte included), and the image's extent.
+    next: u64,
+    row_len: u64,
+    end: u64,
+    scratch: Vec<u8>,
+}
+
+impl CutCheck {
+    fn new(from: u64, row_len: u64, end: u64) -> Self {
+        let z = flate2::Decompress::new(false);
+        Self { z, chunk: 8, offset: 0, header: 2, next: from, row_len: row_len.max(1), end, scratch: vec![0; 32 * 1024] }
     }
-    Ok(())
+
+    /// Inflates about [`CUT_CHECK_BATCH`] more bytes of `b`'s image data; `true` once all the file
+    /// holds of it is checked.
+    fn batch(&mut self, b: &[u8]) -> Result<bool, CodecError> {
+        let (start_in, start_out) = (self.z.total_in(), self.z.total_out());
+        for (at, chunk, _) in idat_chunks_from(b, self.chunk) {
+            self.chunk = at;
+            // Until the inflater makes no progress: this also drains output it holds once the chunk is used up.
+            loop {
+                let (before_in, before_out) = (self.z.total_in(), self.z.total_out());
+                if before_out.saturating_sub(start_out) >= CUT_CHECK_BATCH || before_in.saturating_sub(start_in) >= CUT_CHECK_BATCH {
+                    return Ok(false);
+                }
+                let skip = self.header.min(chunk.len().saturating_sub(self.offset));
+                (self.header, self.offset) = (self.header - skip, self.offset.saturating_add(skip));
+                let input = chunk.get(self.offset..).unwrap_or_default();
+                let input = input.get(..input.len().min(self.scratch.len())).unwrap_or_default();
+                let status = self.z.decompress(input, &mut self.scratch, flate2::FlushDecompress::None).map_err(err)?;
+                while self.next < self.z.total_out().min(self.end) {
+                    let i = usize::try_from(self.next.saturating_sub(before_out)).unwrap_or(usize::MAX);
+                    if let Some(&filter @ 5..) = self.scratch.get(i) {
+                        return Err(err(format!("unknown filter method {filter} in the image data the file is cut off in")));
+                    }
+                    self.next = self.next.saturating_add(self.row_len);
+                }
+                let read = usize::try_from(self.z.total_in().saturating_sub(before_in)).unwrap_or(usize::MAX);
+                self.offset = self.offset.saturating_add(read);
+                if status == flate2::Status::StreamEnd {
+                    return Ok(true);
+                }
+                if read == 0 && self.z.total_out() == before_out {
+                    break;
+                }
+            }
+            self.offset = 0;
+        }
+        Ok(true)
+    }
 }
 
 /// The most bytes `idat` bytes of zlib data can inflate to, with the 1 MiB of slack
@@ -274,6 +307,11 @@ pub struct PngDecodeRows<B: AsRef<[u8]>> {
     /// The image data ended (the file was cut off): the rows from then on are filled with zero
     /// samples (opaque black, or transparent when it has alpha) without reading the file again.
     truncated: bool,
+    /// For a file cut off inside a row: the check of the image data png did not deliver, which
+    /// must pass before the image is complete.
+    cut: Option<CutCheck>,
+    /// Every row is decoded (or filled) and the image data read to its end.
+    rows_read: bool,
     images: u64,
     /// The chunks after the pixels: scanned from `text_at` up to `text_end`, a batch at a time,
     /// with `text` keeping what was accepted and the decompressor's state.
@@ -395,6 +433,8 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
             group_start: 0,
             interlaced,
             truncated: false,
+            cut: None,
+            rows_read: false,
             images,
             text_at: 8,
             text_end: 0,
@@ -528,7 +568,7 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
                         Err(png::DecodingError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof && self.rows > 0 => {
                             let row_len = self.reader.info().raw_row_length_from_width(self.width) as u64;
                             let (from, end) = ((self.rows as u64).saturating_mul(row_len), (self.height as u64).saturating_mul(row_len));
-                            check_cut_filters(self.bytes.as_ref(), from, row_len, end)?;
+                            self.cut = Some(CutCheck::new(from, row_len, end));
                             row.fill(0);
                             self.truncated = true;
                         }
@@ -540,7 +580,8 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
                     return Ok(None);
                 }
             }
-            if !self.interlaced {
+            if !self.interlaced && !self.rows_read {
+                self.rows_read = true;
                 #[cfg(test)]
                 {
                     self.pixel_finalizations += 1;
@@ -551,11 +592,25 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
                     match self.reader.read_row(&mut []) {
                         Ok(None) => {}
                         Ok(Some(_)) => return Err(err("the image has more rows than its header declares")),
-                        Err(png::DecodingError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => self.truncated = true,
+                        // png may hold back the last bytes the file holds: the deflate data is
+                        // checked below (every row was delivered, so no filter byte is).
+                        Err(png::DecodingError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                            self.cut = Some(CutCheck::new(0, 1, 0));
+                            self.truncated = true;
+                        }
                         Err(e) => return Err(map_png_err(e)),
                     }
                 }
                 self.buf.truncate(self.line.saturating_mul(self.height));
+            }
+            // The data png did not deliver of a cut-off file, a bounded batch per turn like a row:
+            // the image is complete only once it passes.
+            while let Some(cut) = &mut self.cut {
+                if cut.batch(self.bytes.as_ref())? {
+                    self.cut = None;
+                } else if !more() {
+                    return Ok(None);
+                }
             }
             // The chunks after the pixels, one bounded batch at a time: a large text chunk never
             // makes one step block, and what was accepted stays accepted when a step stops.
