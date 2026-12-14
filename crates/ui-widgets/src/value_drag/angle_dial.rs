@@ -225,9 +225,14 @@ impl<'a> AngleDial<'a> {
     /// `value`'s share of the range, 0 at its start and 1 at its end; a range of one value is half way.
     fn share(&self, value: f64) -> f64 {
         let (min, max) = self.bounds();
-        // Halved first, so the widest finite range does not overflow to infinity.
-        let span = max / 2.0 - min / 2.0;
-        if span > 0.0 { ((value / 2.0 - min / 2.0) / span).clamp(0.0, 1.0) } else { 0.5 }
+        let span = max - min;
+        let share = if span.is_finite() {
+            if span > 0.0 { (value - min) / span } else { return 0.5 }
+        } else {
+            // A range wider than f64 can hold: halved, which cannot overflow and loses nothing at this size.
+            (value / 2.0 - min / 2.0) / (max / 2.0 - min / 2.0)
+        };
+        share.clamp(0.0, 1.0)
     }
 
     /// The needle's screen direction at `value`: along the sweep from 12 o'clock when the dial has one, else at the

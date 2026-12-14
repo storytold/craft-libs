@@ -394,6 +394,15 @@ fn a_painted_face_gets_the_value_s_share_even_across_the_widest_finite_range() {
     assert_eq!(last_share(middle), Some(0.5), "zero is the middle of a range symmetric about it");
 }
 
+#[trial]
+fn a_painted_face_gets_the_value_s_share_even_across_the_narrowest_range() {
+    let top = |ui: &mut Ui, data: &mut StoryData| -> StoryOutput {
+        let tiny = f64::from_bits(1);
+        AngleDial::new(data.bind("value", tiny)).range(0.0..=tiny).label("Angle").show(ui).into()
+    };
+    assert_eq!(last_share(top), Some(1.0), "the end of the narrowest range is all of it");
+}
+
 /// A pan knob bound to a mixed value, enabled or not.
 fn mixed_pan(ui: &mut Ui, data: &mut StoryData, enabled: bool) -> StoryOutput {
     AngleDial::new(data.bind_mixed("value", Mixed::Mixed)).label("Pan").range(-100.0..=100.0).sweep(135.0).enabled(enabled).show(ui).into()
