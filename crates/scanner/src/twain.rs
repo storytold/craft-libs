@@ -469,10 +469,14 @@ fn pixel_type(colour: Colour) -> u32 {
     }
 }
 
-/// The largest scan area in three-hundredths of an inch, with ICAP_UNITS in inches.
-fn area(d: &mut impl Negotiate) -> Option<(u32, u32)> {
-    let mut side = |cap| Some((from_fix32(d.get(cap, true).ok()?.current()?) * 300.0).round()).filter(|&v| v >= 1.0).map(|v| v as u32);
+/// Physical limits in inches. Only the paper picker needs rounded units.
+fn area(d: &mut impl Negotiate) -> Option<(f64, f64)> {
+    let mut side = |cap| Some(from_fix32(d.get(cap, true).ok()?.current()?)).filter(|v| (v * 300.0).round() >= 1.0);
     Some((side(ICAP_PHYSICALWIDTH)?, side(ICAP_PHYSICALHEIGHT)?))
+}
+
+fn nominal((width, height): (f64, f64)) -> (u32, u32) {
+    ((width * 300.0).round() as u32, (height * 300.0).round() as u32)
 }
 
 fn glass_selected(d: &mut impl Negotiate) -> bool {
@@ -558,7 +562,7 @@ fn probe(d: &mut impl Negotiate) -> Vec<Profile> {
         if !select(d, mode, has_feeder) {
             continue;
         }
-        let Some(max) = area(d) else { continue };
+        let Some(max) = area(d).map(nominal) else { continue };
         for colour in [Colour::Colour, Colour::Gray, Colour::Mono] {
             if d.set(ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(colour)) != Ok(true) {
                 continue;
@@ -664,8 +668,12 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     }
     resolution_kept(d, s.dpi)?;
     let maximum = area(d).ok_or("The TWAIN driver did not report its scan area.")?;
-    let (width, height) = s.paper.dimensions(maximum);
-    let (width, height) = (f64::from(width) / 300.0, f64::from(height) / 300.0);
+    let (width, height) = if s.paper == crate::Paper::Full {
+        maximum
+    } else {
+        let (w, h) = s.paper.dimensions(nominal(maximum));
+        (f64::from(w) / 300.0, f64::from(h) / 300.0)
+    };
     let taken = d.set_area(width, height)?;
     // A smaller area, or one moved off the top left, would cut the page off rather than scan it.
     let slack = 1.0 / 300.0;

@@ -7,7 +7,6 @@ pub(super) type Sent = std::collections::BTreeMap<(u32, usize), bool>;
 
 /// The questions one send got out: the link and the place of each.
 #[cfg(any(
-    windows,
     target_os = "linux",
     target_os = "android",
     target_vendor = "apple",
@@ -20,7 +19,6 @@ pub(super) type Posted = std::collections::BTreeSet<(u32, usize)>;
 
 /// Record the first successful send of each question. A repeat cannot shorten an earlier response window.
 #[cfg(any(
-    windows,
     target_os = "linux",
     target_os = "android",
     target_vendor = "apple",
@@ -79,7 +77,12 @@ pub(super) fn subnets_by_link() -> Vec<super::Subnet> {
     target_os = "openbsd",
     target_os = "dragonfly"
 )))]
-pub(super) fn exchange(_: &[Vec<u8>], _: &impl Fn() -> bool, _: impl FnOnce(Vec<super::Subnet>), _: impl FnMut(u32, &[u8])) -> Result<Sent, String> {
+pub(super) fn exchange(
+    _: &[Vec<u8>],
+    _: &impl Fn() -> bool,
+    _: impl FnOnce(Vec<super::Subnet>, std::collections::BTreeSet<u32>),
+    _: impl FnMut(u32, &[u8]),
+) -> Result<Sent, String> {
     Err(super::UNCHECKED.into())
 }
 

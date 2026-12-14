@@ -419,12 +419,12 @@ fn a_link_that_comes_up_between_rounds_is_known_when_its_replies_arrive() {
         |questions, routes, receive| {
             round += 1;
             if round == 1 {
-                routes(vec![wifi]);
+                routes(vec![wifi], BTreeSet::from([1]));
                 for message in [answer(ty, PTR, &wire_name(&den)), answer(&den, TXT, b"\x07rs=eSCL"), answer(&den, SRV, &den_srv)] {
                     receive(1, &message);
                 }
             } else if round == 2 {
-                routes(vec![wifi, ethernet]);
+                routes(vec![wifi, ethernet], BTreeSet::from([1, 2]));
                 for message in [answer(ty, PTR, &wire_name(&full)), answer(&full, TXT, b"\x07rs=eSCL"), answer(&full, SRV, &srv)] {
                     receive(2, &message);
                 }
@@ -457,12 +457,12 @@ fn a_link_that_joins_after_the_first_exchange_is_asked_for_its_services() {
         |questions, routes, receive| {
             rounds.push((questions.contains(&services), questions.contains(&address)));
             if rounds.len() == 1 {
-                routes(vec![wifi]);
+                routes(vec![wifi], BTreeSet::from([1]));
                 for message in [answer(ty, PTR, &wire_name(&den)), answer(&den, TXT, b"\x07rs=eSCL"), answer(&den, SRV, &den_srv)] {
                     receive(1, &message);
                 }
             } else {
-                routes(vec![wifi, ethernet]);
+                routes(vec![wifi, ethernet], BTreeSet::from([1, 2]));
             }
             let mut sent = sent_on(1, questions);
             if rounds.len() >= 2 {
@@ -1067,7 +1067,9 @@ fn a_link_missing_its_initial_service_questions_gets_another_chance() {
         vec![link],
         &|| false,
         |_| {},
-        |questions, _, _| {
+        |questions, routes, _| {
+            // Loopback is still needed for route validation but cannot send these queries.
+            routes(vec![link, Subnet { link: 3, address: Ipv4Addr::LOCALHOST, prefix: 8 }], BTreeSet::from([2]));
             rounds += 1;
             assert!(questions.contains(&dns::question(SERVICES[0], PTR).unwrap()));
             Ok(sent_on(if rounds == 1 { 1 } else { 2 }, questions))

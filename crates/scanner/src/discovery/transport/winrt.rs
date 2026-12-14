@@ -15,8 +15,9 @@ use windows::Storage::Streams::DataWriter;
 use windows::core::{GUID, HSTRING, Ref};
 use windows_future::AsyncStatus;
 
+use super::Sent;
 use super::onlink::{self, Subnet};
-use super::{Posted, Sent, record};
+type Posted = std::collections::BTreeMap<(u32, usize), Instant>;
 
 /// The interface type of a loopback adapter (IANA ifType 24, softwareLoopback).
 const LOOPBACK: u32 = 24;
@@ -56,7 +57,7 @@ impl Drop for Link {
 pub(in super::super) fn exchange(
     questions: &[Vec<u8>],
     cancelled: &impl Fn() -> bool,
-    routes: impl FnOnce(Vec<Subnet>),
+    routes: impl FnOnce(Vec<Subnet>, std::collections::BTreeSet<u32>),
     receive: impl FnMut(u32, &[u8]),
 ) -> Result<Sent, String> {
     // The exchange's clock starts before its sockets are opened, so a bind or a send that does not finish is bounded too.
@@ -67,7 +68,7 @@ pub(in super::super) fn exchange(
     let (sender, replies) = mpsc::sync_channel(QUEUED);
     let (links, subnets) = open(&sender, &over).map_err(|e| format!("Windows could not browse network devices: {}", e.message()))?;
     drop(sender);
-    routes(subnets.clone());
+    routes(subnets.clone(), links.iter().map(|link| link.number).collect());
     // A cancel during setup ends the exchange as one during the replies does: with nothing sent, and no error.
     if cancelled() {
         return Ok(Sent::new());
@@ -80,7 +81,7 @@ pub(in super::super) fn exchange(
         for link in &links {
             for (place, question) in questions.iter().enumerate() {
                 if post(link, question, &over).is_ok() {
-                    sent.insert((link.number, place));
+                    sent.entry((link.number, place)).or_insert_with(Instant::now);
                 }
             }
         }
@@ -314,16 +315,13 @@ fn collect(
     cancelled: &impl Fn() -> bool,
     mut receive: impl FnMut(u32, &[u8]),
 ) -> Result<Sent, String> {
-    let mut sent = Sent::new();
-    let mut first = None;
+    let mut sent = Posted::new();
     let (mut next_send, mut next_beat) = (Duration::ZERO, Duration::ZERO);
     while !cancelled() && start.elapsed() < EXCHANGE {
         if start.elapsed() >= next_send && next_send < Duration::from_millis(1500) {
-            let posted = send();
-            if next_send.is_zero() {
-                first = Some(Instant::now());
+            for (question, at) in send() {
+                sent.entry(question).or_insert(at);
             }
-            record(&mut sent, posted, next_send.is_zero());
             next_send += Duration::from_secs(1);
         }
         match replies.recv_timeout(Duration::from_millis(40)) {
@@ -347,16 +345,14 @@ fn collect(
             next_beat += Duration::from_millis(120);
         }
     }
-    // A first send needs at least the interval between queries to hear an answer.
-    if first.is_none_or(|at| at.elapsed() < Duration::from_secs(1)) {
-        for full in sent.values_mut() {
-            *full = false;
-        }
-    }
     if sent.is_empty() && !cancelled() {
         return Err("Could not send scanner discovery queries on any interface.".into());
     }
-    Ok(sent)
+    Ok(response_windows(sent, Instant::now().min(start + EXCHANGE)))
+}
+
+fn response_windows(sent: Posted, end: Instant) -> Sent {
+    sent.into_iter().map(|(key, at)| (key, end.saturating_duration_since(at) >= Duration::from_secs(1))).collect()
 }
 
 #[cfg(test)]
@@ -398,7 +394,15 @@ mod tests {
         }
         drop(sender);
         let mut received = Vec::<u8>::new();
-        collect(&replies, || Posted::from([(1, 0)]), &[home], Instant::now(), &|| false, |_, packet| received.extend(packet.first())).unwrap();
+        collect(
+            &replies,
+            || Posted::from([((1, 0), Instant::now())]),
+            &[home],
+            Instant::now(),
+            &|| false,
+            |_, packet| received.extend(packet.first()),
+        )
+        .unwrap();
         // The group reply and the on-link unicast reply; not the routed one, one from another link's subnet, one
         // from another port, or a question.
         assert_eq!(received, [1, 2]);
@@ -414,7 +418,15 @@ mod tests {
         sender.send(reply(1, [224, 0, 0, 251], [192, 168, 1, 78], 9)).unwrap();
         drop(sender);
         let mut received = Vec::<u8>::new();
-        collect(&replies, || Posted::from([(1, 0)]), &[home], Instant::now(), &|| false, |_, packet| received.extend(packet.first())).unwrap();
+        collect(
+            &replies,
+            || Posted::from([((1, 0), Instant::now())]),
+            &[home],
+            Instant::now(),
+            &|| false,
+            |_, packet| received.extend(packet.first()),
+        )
+        .unwrap();
         assert_eq!(received.last(), Some(&9), "the scanner's reply after 300 others still reaches discovery");
     }
 
@@ -427,7 +439,7 @@ mod tests {
             &replies,
             || {
                 sends.set(sends.get() + 1);
-                Posted::from([(1, 0)])
+                Posted::from([((1, 0), Instant::now())])
             },
             &[],
             Instant::now(),
@@ -444,7 +456,7 @@ mod tests {
             asked.get() > 3
         };
         let beats = Cell::new(0);
-        collect(&replies, || Posted::from([(1, 0)]), &[], Instant::now(), &cancelled, |_, _| beats.set(beats.get() + 1)).unwrap();
+        collect(&replies, || Posted::from([((1, 0), Instant::now())]), &[], Instant::now(), &cancelled, |_, _| beats.set(beats.get() + 1)).unwrap();
         assert_eq!(asked.get(), 4, "the browse stops on the first time cancel says yes");
         assert!(beats.get() < 15, "cancel ends the browse before its full time");
         assert!(collect(&replies, Posted::new, &[], Instant::now(), &|| false, |_, _| {}).is_err(), "no question left this computer");
@@ -460,7 +472,7 @@ mod tests {
         let send = || {
             sends.set(sends.get() + 1);
             if sends.get() == 1 {
-                return Posted::from([(1, 0)]);
+                return Posted::from([((1, 0), Instant::now())]);
             }
             if let Some(sender) = sender.take() {
                 sender.send(reply(1, [224, 0, 0, 251], [192, 168, 1, 77], 7)).unwrap();
@@ -475,9 +487,20 @@ mod tests {
     }
 
     #[test]
+    fn each_adapter_and_question_has_its_own_response_window() {
+        let start = Instant::now();
+        let late = start + Duration::from_millis(1400);
+        let sent = Posted::from([((1, 0), start), ((1, 1), late), ((2, 0), late)]);
+        let result = response_windows(sent, start + EXCHANGE);
+        assert!(result[&(1, 0)] && !result[&(1, 1)] && !result[&(2, 0)]);
+    }
+
+    #[test]
     fn late_socket_setup_leaves_too_little_time_for_txt() {
         let (_sender, replies) = mpsc::channel::<Datagram>();
-        let sent = collect(&replies, || Posted::from([(1, 0)]), &[], Instant::now() - Duration::from_millis(1400), &|| false, |_, _| {}).unwrap();
+        let sent =
+            collect(&replies, || Posted::from([((1, 0), Instant::now())]), &[], Instant::now() - Duration::from_millis(1400), &|| false, |_, _| {})
+                .unwrap();
         assert_eq!(sent.get(&(1, 0)), Some(&false));
     }
 
@@ -488,7 +511,7 @@ mod tests {
         // The first send fails; the repeat, a second in, gets the question out.
         let send = || {
             sends.set(sends.get() + 1);
-            if sends.get() == 1 { Posted::new() } else { Posted::from([(1, 0)]) }
+            if sends.get() == 1 { Posted::new() } else { Posted::from([((1, 0), Instant::now())]) }
         };
         let sent = collect(&replies, send, &[], Instant::now(), &|| false, |_, _| {}).expect("the repeat got the question out");
         assert_eq!(sent, Sent::from([((1, 0), false)]), "a question sent only in the repeat was said to have had the whole window");

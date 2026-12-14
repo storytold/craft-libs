@@ -134,7 +134,7 @@ fn routes(candidates: impl IntoIterator<Item = Ipv4Addr>, mut join: impl FnMut(&
 pub(in crate::discovery) fn exchange(
     questions: &[Vec<u8>],
     cancelled: &impl Fn() -> bool,
-    routes: impl FnOnce(Vec<Subnet>),
+    routes: impl FnOnce(Vec<Subnet>, std::collections::BTreeSet<u32>),
     mut receive: impl FnMut(u32, &[u8]),
 ) -> Result<Sent, String> {
     let socket = listener().map_err(|e| e.to_string())?;
@@ -173,7 +173,7 @@ pub(in crate::discovery) fn exchange(
         sent
     };
     let subnets = subnets().map_err(|e| e.to_string())?;
-    routes(subnets.clone());
+    routes(subnets.clone(), candidates.iter().map(|(_, link)| *link).collect());
     let mut sent = Sent::new();
     record(&mut sent, send(), true);
     let start = Instant::now();

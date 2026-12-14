@@ -589,15 +589,21 @@ impl Capabilities {
     /// [`Self::common_resolutions`], checking at most `budget` advertised values and ranges for whether one source's
     /// offered values lie in the other's domain.
     pub(crate) fn common_resolutions_within(&self, feeder: Source, colour: Colour, mut budget: usize) -> (Vec<u32>, bool) {
-        let mut routes = std::collections::HashMap::new();
+        // The budget is shared. Spend it in first-profile order so partial offers are stable.
+        let mut positions = HashMap::new();
+        let mut routes = Vec::new();
         for p in &self.profiles {
-            routes.entry(p.route()).or_insert_with(|| Self { model: String::new(), profiles: Vec::new() }).profiles.push(p.clone());
+            let index = *positions.entry(p.route()).or_insert_with(|| {
+                routes.push(Self { model: String::new(), profiles: Vec::new() });
+                routes.len() - 1
+            });
+            routes[index].profiles.push(p.clone());
         }
         let mut values = Vec::new();
         let mut seen = 0;
         let mut met = 0;
         let mut complete = true;
-        for route in routes.values() {
+        for route in &routes {
             if !route.paired(feeder, |p| p.colours.contains(&colour)) {
                 continue;
             }

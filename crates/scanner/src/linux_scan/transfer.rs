@@ -1,5 +1,5 @@
 use super::options::{self, Options};
-use super::process::{Driver, QUERY_TIMEOUT, busy, chunk, command, nonblocking, query_command};
+use super::process::{Driver, QUERY_TIMEOUT, busy, chunk, command, nonblocking, query_with_lease};
 use crate::{Deskew, ErrorKind, ScanError, ScanEvent, Source, guard};
 use rustix::process::Signal;
 use std::fs;
@@ -241,6 +241,18 @@ fn stopped_by(status: i32) -> Option<ErrorKind> {
     })
 }
 
+fn stop_warning(previous: Option<String>, error: &io::Error, cleanup: io::Result<()>) -> String {
+    let reason = error.to_string();
+    let message = match previous {
+        Some(old) if old != reason => crate::error::joined(&old, &reason),
+        _ => reason,
+    };
+    match cleanup {
+        Ok(()) => message,
+        Err(stop) => crate::error::joined(&message, &stop.to_string()),
+    }
+}
+
 impl SaneJob {
     pub fn acquire(self, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
         self.acquire_with(command, cancelled, report)
@@ -257,10 +269,13 @@ impl SaneJob {
         }
         // Until a driver starts, the lease ends as unused: a scan cancelled before any attempt reached the scanner
         // starts no rest. Once one starts, the feeder's included, it ends as a job does.
-        let mut lease = guard::lease(&self.device)?.before_sending();
+        let mut lease = Some(guard::lease(&self.device)?.before_sending());
         let SaneJob { args, glass, feeder, source, deskew, dpi, hardware, device } = self;
         // scanimage says the feeder has no documents only once asked to scan it.
         let result = crate::capabilities::feeder_then_glass(source, |chosen| {
+            if lease.is_none() {
+                return Err(ScanError::new(ErrorKind::Busy, "The scanner is still stopping."));
+            }
             let (args, feeder, deskew, hardware) = match (&glass, chosen) {
                 (Some((glass, straightened, kept)), Source::Glass) => (glass.clone(), false, *straightened, kept.clone()),
                 _ => (args.clone(), feeder, deskew, hardware.clone()),
@@ -268,26 +283,33 @@ impl SaneJob {
             let mut listing = args.clone();
             listing.extend(["--all-options".into(), "--format=png".into()]);
             let attempt = SaneJob { args, glass: None, feeder, source: chosen, deskew, dpi, hardware: hardware.clone(), device: device.clone() };
-            let scan = attempt.run_started(command(), &cancelled, &report, &mut || lease.sent())?;
-            Ok(confirmed(scan, &hardware, dpi, || query_command(command().args(&listing), &cancelled, QUERY_TIMEOUT)))
+            let scan = attempt.run_started(command(), &cancelled, &report, &mut lease)?;
+            Ok(confirmed(scan, &hardware, dpi, || {
+                if lease.is_none() {
+                    return Err("The scanner is still stopping.".into());
+                }
+                query_with_lease(command().args(&listing), &cancelled, QUERY_TIMEOUT, &mut lease)
+            }))
         });
-        lease.ended(result.as_ref().is_ok_and(|scan| scan.warning.is_none()));
+        if let Some(lease) = lease {
+            lease.ended(result.as_ref().is_ok_and(|scan| scan.warning.is_none()));
+        }
         result
     }
 
     /// [`Self::run_started`] for a test that needs no word of the driver starting.
     #[cfg(test)]
     fn run(self, cmd: std::process::Command, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
-        self.run_started(cmd, cancelled, report, &mut || {})
+        self.run_started(cmd, cancelled, report, &mut None)
     }
 
-    /// Run one attempt; `started` is called once its driver process is running, before anything else.
+    /// Run one attempt, marking the lease sent as soon as the driver starts.
     fn run_started(
         self,
         mut cmd: std::process::Command,
         cancelled: impl Fn() -> bool,
         report: impl Fn(ScanEvent) + Sync,
-        started: &mut dyn FnMut(),
+        lease: &mut Option<guard::Lease>,
     ) -> Result<SaneScan, ScanError> {
         // Every attempt, the glass after an empty feeder included, starts only if the scan is not cancelled by then.
         if cancelled() {
@@ -304,7 +326,10 @@ impl SaneJob {
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped()),
         )?;
-        started();
+        if let Some(active) = lease.as_mut() {
+            active.sent();
+        }
+        driver.lease = Some(lease);
         report(ScanEvent::Scanning);
         let mut pipe = driver.child.stderr.take().ok_or("Could not read scan progress.")?;
         let mut warning = None;
@@ -400,10 +425,7 @@ impl SaneJob {
                 if kind.is_none() && error.kind() == io::ErrorKind::Interrupted {
                     kind = Some(ErrorKind::Cancelled);
                 }
-                warning = Some(match cleanup {
-                    Ok(()) => error.to_string(),
-                    Err(stop) => format!("{error}. {stop}"),
-                });
+                warning = Some(stop_warning(warning, &error, cleanup));
                 // Supervision failed, so the feeder's last word is not the end of the story: this is the
                 // supervision's error, never an empty feeder an automatic scan would answer with the glass.
                 (false, false)
@@ -954,6 +976,14 @@ mod tests {
         let scan =
             confirmed(scanned(Some(11811)), &hardware, 300, || Ok("--resolution 300dpi [300]\n--y-resolution 300|600dpi [600] [hardware]\n".into()));
         assert!(scan.dpi == 0.0 && scan.warning.is_some());
+    }
+
+    #[test]
+    fn supervision_and_cleanup_keep_the_original_stop_reason() {
+        for why in ["Scan cancelled.", "The scan reached the data limit."] {
+            let warning = stop_warning(Some(why.into()), &io::Error::other("lost pipe"), Err(io::Error::other("stop denied")));
+            assert!(warning.starts_with(why) && warning.contains("lost pipe") && warning.contains("stop denied"));
+        }
     }
 
     #[test]

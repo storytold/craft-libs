@@ -700,9 +700,11 @@ Breaking (migrate as shown):
   a feeder fault, by a final status read that confirms nothing, to explain a failed request, and when a cancel leaves
   no PDF. A page counts only once its PDF is kept, and a finished count no inspector checked cannot account for
   itself. A cancel heard while the tray is read wins over its fault, and a failed transfer's error stays with a
-  cancel heard after it. A scanner that refuses the connection is `Offline`, and a retry starts no connection with
-  less time left than its least connect wait.
-- `Capabilities::resolutions_complete` says whether `resolutions` is the whole offer. An automatic source compares
+  cancel heard after it. A refused connection during `Scanner::capabilities()` reports `Offline`.
+  Each address in a retry gets only the remaining connection budget. Cancellation is checked before
+  the glass job is sent, and cleanup preserves PDF inspection errors.
+- Automatic resolution offers use first-profile order when the shared comparison budget runs out.
+  `Capabilities::resolutions_complete` says whether `resolutions` is the whole offer. An automatic source compares
   every resolution range of the glass with the feeder's, within a bounded amount of work. Past that bound the list
   may be missing values, and this returns `false` instead of the list silently coming back short. A resolution list
   that many profiles share is looked through once, so repeating a reference to it does not spend that bound. A reply
@@ -722,6 +724,7 @@ Breaking (migrate as shown):
   it. A capability call the driver cannot answer in its current state is not taken as the capability missing, and a
   setting refused before the Source is enabled starts no rest. A resolution within half a dpi of an offered value is
   offered, both neighbours at an exact half. Automatic scans retain the full TWAIN resolution ranges.
+  TWAIN uses the exact physical extents for Full.
   TWAIN accepts a glass selection when the feeder reads off. A failed deskew read is an error.
   A failed close is reported even when a scan returned no pages.
 - `TwainJob::acquire` runs the scan on a thread of its own, so the calling thread's own window messages stay in its
@@ -752,6 +755,7 @@ Breaking (migrate as shown):
   the job runs stops it and keeps the device reserved until it ends, and a rest after a failed job holds the device
   whichever name it is asked by. A feeder offers the largest page size it takes, not only the selected one, and a
   fixed paper selects its page size before the scan area is checked. Full selects the largest available area.
+  Fixed paper choices use each supported area, so Letter and A4 can both be offered without Legal.
   Cancellation recovers files completed during the stop wait when the earlier files can be identified.
   A file over the limit leaves room for later files within the scan limits. A warning that joins two messages, on Windows
   or Linux, shows one period between them.
@@ -771,7 +775,9 @@ Breaking (migrate as shown):
   until the group's last signal, so a signal never reaches a group that reused its number, even when the host
   ignores SIGCHLD. A query whose driver the system reaped first is an error, as whether it succeeded is lost. A scan
   cancelled before its driver started leaves the device free, with no rest. A denied stop signal is reported
-  without waiting on the caller thread for a running driver. An unconstrained resolution retains its current DPI.
+  without waiting on the caller thread for a running driver. The cleanup worker starts before the driver,
+  keeps the scanner busy until it exits and preserves the original stop warning alongside cleanup errors.
+  An unconstrained resolution retains its current DPI.
 - Discovery offers a scanner only once its TXT record was read or asked for without an answer, so no scan path is
   guessed for one never asked. It accepts names of up to 255 bytes before the terminating zero (RFC 6762), keeps a
   reply's other records when one record's target cannot be read, and takes only the first occurrence of a TXT key
@@ -786,7 +792,8 @@ Breaking (migrate as shown):
   cancel or the browse's deadline. On a system whose sockets cannot say which interface a reply arrived on and where
   it was sent, discovery fails as `Unsupported` instead of trusting private source addresses. A network interface
   that is down has no subnet, and an address the scan client would refuse is not offered. A link that missed
-  service questions is asked again. A withdrawn last address also withdraws the hostname. A TXT question sent with only part of its window does not settle the
+  service questions is asked again only when eligible for discovery. Each Windows question has its own
+  response window. A withdrawn last address also withdraws the hostname. A TXT question sent with only part of its window does not settle the
   scan path, and a printer's scan path does not go to a scanner whose UUID names another device. On Windows, a
   socket operation still pending when the browse ends is cancelled, not waited for.
 

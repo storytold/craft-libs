@@ -658,9 +658,10 @@ fn browse_with(
     routes: Vec<Subnet>,
     cancelled: &impl Fn() -> bool,
     mut changed: impl FnMut(Vec<Device>),
-    mut exchange: impl FnMut(&[Vec<u8>], &mut dyn FnMut(Vec<Subnet>), &mut dyn FnMut(u32, &[u8])) -> Result<transport::Sent, String>,
+    mut exchange: impl FnMut(&[Vec<u8>], &mut dyn FnMut(Vec<Subnet>, BTreeSet<u32>), &mut dyn FnMut(u32, &[u8])) -> Result<transport::Sent, String>,
 ) -> Result<(), String> {
     let mut covered = BTreeSet::new();
+    let mut eligible = BTreeSet::new();
     let mut catalog = Catalog { routes, ..Catalog::default() };
     let mut last = Vec::new();
     let mut questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect::<Vec<_>>();
@@ -692,25 +693,32 @@ fn browse_with(
             }
         }
         let snapshot = std::cell::RefCell::new(None);
-        let exchanged = exchange(&packets, &mut |subnets| *snapshot.borrow_mut() = Some(subnets), &mut |link, packet| {
-            let now = Instant::now();
-            // The exchange's own subnets, given before its replies, decide them; endpoints are judged again with them
-            // even if no record changes.
-            if let Some(subnets) = snapshot.borrow_mut().take() {
-                catalog.routes = subnets;
-            }
-            catalog.expire(now);
-            if let Some(records) = dns::records(packet) {
-                for record in records {
-                    catalog.update(link, record, now);
+        let exchanged = exchange(
+            &packets,
+            &mut |subnets, links| {
+                eligible = links;
+                *snapshot.borrow_mut() = Some(subnets);
+            },
+            &mut |link, packet| {
+                let now = Instant::now();
+                // The exchange's own subnets, given before its replies, decide them; endpoints are judged again with them
+                // even if no record changes.
+                if let Some(subnets) = snapshot.borrow_mut().take() {
+                    catalog.routes = subnets;
                 }
-            }
-            let current = catalog.devices();
-            if current != last {
-                last = current.clone();
-                changed(current);
-            }
-        });
+                catalog.expire(now);
+                if let Some(records) = dns::records(packet) {
+                    for record in records {
+                        catalog.update(link, record, now);
+                    }
+                }
+                let current = catalog.devices();
+                if current != last {
+                    last = current.clone();
+                    changed(current);
+                }
+            },
+        );
         if let Some(subnets) = snapshot.into_inner() {
             catalog.routes = subnets;
         }
@@ -726,7 +734,7 @@ fn browse_with(
                 covered.insert((link, name.clone()));
             }
         }
-        let ask_services = catalog.routes.iter().any(|route| SERVICES.iter().any(|name| !covered.contains(&(route.link, (*name).to_owned()))));
+        let ask_services = eligible.iter().any(|link| SERVICES.iter().any(|name| !covered.contains(&(*link, (*name).to_owned()))));
         // A TXT question counts as asked only on the links it went out on.
         let queried: Vec<(u32, String)> = sent
             .iter()

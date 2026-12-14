@@ -166,6 +166,26 @@ fn select_page_size<E>(
     page_size_for(paper).is_some_and(|size| supported(size).unwrap_or(false) && select(size).is_ok())
 }
 
+/// Each fixed paper must fit a real area. The size with the greatest
+/// surface area need not be the widest one.
+fn area_profiles(mode: Source, min: (u32, u32), areas: &[Size], colour: Colour, resolutions: Vec<u32>) -> Vec<Profile> {
+    let mut profiles = Vec::new();
+    let resolutions: Arc<[u32]> = resolutions.into();
+    for max in areas.iter().copied().map(extent).filter(|&(w, h)| w > 0 && h > 0) {
+        profiles.push(Profile {
+            mode,
+            min,
+            max,
+            colours: vec![colour],
+            resolutions: resolutions.clone(),
+            ranges: Arc::default(),
+            twain: false,
+            escl: None,
+        });
+    }
+    profiles
+}
+
 /// The largest scan area a feeder offers. With page-size detection off, a feeder reports the area of the page size
 /// selected, so each size the driver says it `supported` is selected in turn (`select`) and its area read (`area`),
 /// after the area of the size selected now (`current`). A size the driver cannot answer for or take is passed over.
@@ -174,13 +194,24 @@ fn largest_area<E>(
     supported: impl Fn(PrintMediaSize) -> Result<bool, E>,
     select: impl Fn(PrintMediaSize) -> Result<(), E>,
     area: impl Fn() -> Result<Size, E>,
-) -> (Size, Option<PrintMediaSize>) {
-    [crate::Paper::Letter, crate::Paper::Legal, crate::Paper::A4].into_iter().filter_map(page_size_for).fold((current, None), |largest, size| {
-        match supported(size).unwrap_or(false).then(|| select(size).and_then(|()| area())) {
-            Some(Ok(other)) if other.Width * other.Height > largest.0.Width * largest.0.Height => (other, Some(size)),
-            _ => largest,
-        }
-    })
+) -> (Size, Option<PrintMediaSize>, Vec<Size>) {
+    [crate::Paper::Letter, crate::Paper::Legal, crate::Paper::A4].into_iter().filter_map(page_size_for).fold(
+        (current, None, vec![current]),
+        |mut largest, size| {
+            if supported(size).unwrap_or(false)
+                && let Ok(other) = select(size).and_then(|()| area())
+            {
+                if other.Width * other.Height > largest.0.Width * largest.0.Height {
+                    largest.0 = other;
+                    largest.1 = Some(size);
+                }
+                if !largest.2.contains(&other) {
+                    largest.2.push(other);
+                }
+            }
+            largest
+        },
+    )
 }
 
 fn refused(message: &str) -> windows::core::Error {
@@ -360,11 +391,9 @@ impl WindowsScanner {
         candidates.sort_unstable();
         candidates.dedup();
         let min = extent(cfg.MinScanArea()?);
-        let max = extent(if mode == Source::Glass { cfg.MaxScanArea()? } else { self.feeder_area(&cfg, false)? });
+        let areas = if mode == Source::Glass { vec![cfg.MaxScanArea()?] } else { self.feeder_area(&cfg, false)? };
         let mut profiles = Vec::new();
-        if max.0 == 0 || max.1 == 0 {
-            return Ok(profiles);
-        }
+
         let original_format = cfg.Format()?;
         let original_colour = cfg.ColorMode()?;
         for colour in [Colour::Colour, Colour::Gray, Colour::Mono] {
@@ -376,16 +405,7 @@ impl WindowsScanner {
                 cfg.SetDesiredResolution(ImageScannerResolution { DpiX: dpi as f32, DpiY: dpi as f32 }).and_then(|()| cfg.ActualResolution()).ok()
             });
             if !resolutions.is_empty() {
-                profiles.push(Profile {
-                    mode,
-                    min,
-                    max,
-                    colours: vec![colour],
-                    resolutions: resolutions.into(),
-                    ranges: Arc::default(),
-                    twain: false,
-                    escl: None,
-                });
+                profiles.extend(area_profiles(mode, min, &areas, colour, resolutions));
             }
         }
         cfg.SetFormat(original_format)?;
@@ -394,13 +414,13 @@ impl WindowsScanner {
         Ok(profiles)
     }
 
-    /// The feeder's largest scan area over the page sizes it takes ([`largest_area`]), with the page size and
+    /// The feeder's scan areas across supported page sizes ([`largest_area`]), with the page size and
     /// orientation restored when probing, or the largest supported size selected for a Full job.
     /// A driver that cannot report the selection supplies its current area.
-    fn feeder_area(&self, cfg: &IImageScannerSourceConfiguration, apply: bool) -> windows::core::Result<Size> {
+    fn feeder_area(&self, cfg: &IImageScannerSourceConfiguration, apply: bool) -> windows::core::Result<Vec<Size>> {
         let feeder = self.device.FeederConfiguration()?;
         let current = cfg.MaxScanArea()?;
-        let Ok((size, orientation)) = feeder.PageSize().and_then(|size| Ok((size, feeder.PageOrientation()?))) else { return Ok(current) };
+        let Ok((size, orientation)) = feeder.PageSize().and_then(|size| Ok((size, feeder.PageOrientation()?))) else { return Ok(vec![current]) };
         let largest = largest_area(
             current,
             |size| feeder.IsPageSizeSupported(size, PrintOrientation::Portrait),
@@ -414,7 +434,7 @@ impl WindowsScanner {
             feeder.SetPageSize(size)?;
             feeder.SetPageOrientation(orientation)?;
         }
-        Ok(largest.0)
+        Ok(largest.2)
     }
 
     fn configure(&self, s: Settings) -> Result<(ImageScannerScanSource, ImageScannerFormat, f64), ScanError> {
@@ -2475,6 +2495,29 @@ mod tests {
         );
         assert_eq!(largest.1, Some(PrintMediaSize::NorthAmericaLegal));
         assert!(largest.0.Height >= legal.Height, "the feeder's Legal area was left out: {largest:?}");
+    }
+
+    #[test]
+    fn letter_and_a4_are_both_available_without_legal() {
+        let letter = Size { Width: 8.5, Height: 11.0 };
+        let a4 = Size { Width: 210.0 / 25.4, Height: 297.0 / 25.4 };
+        let selected = std::cell::Cell::new(letter);
+        let (full, _, areas) = largest_area(
+            letter,
+            |size| Ok::<_, ()>(size != PrintMediaSize::NorthAmericaLegal),
+            |size| {
+                selected.set(if size == PrintMediaSize::IsoA4 { a4 } else { letter });
+                Ok(())
+            },
+            || Ok(selected.get()),
+        );
+        assert_eq!(full, a4);
+        let caps = crate::Capabilities { model: String::new(), profiles: area_profiles(Source::Feeder, (1, 1), &areas, Colour::Gray, vec![300]) };
+        let offered = caps.papers(Source::Feeder, Colour::Gray, 300);
+        for paper in [crate::Paper::Letter, crate::Paper::A4] {
+            assert!(offered.contains(&paper) && caps.supports(Settings::new(Source::Feeder, 300, Colour::Gray, paper)));
+        }
+        assert!(!offered.contains(&crate::Paper::Legal));
     }
 
     #[test]

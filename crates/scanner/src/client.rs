@@ -35,12 +35,6 @@ impl Edge {
         let edge = *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         cap_at(timeout, edge, Instant::now())
     }
-
-    /// As [`Self::cap`], for a connection: see [`cap_connect_at`].
-    fn cap_connect(&self, timeout: NextTimeout) -> Result<NextTimeout, ureq::Error> {
-        let edge = *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        cap_connect_at(timeout, edge, Instant::now())
-    }
 }
 
 /// The kind of a request that got no reply: a scanner that cannot be found, or that refuses, drops or never answers the
@@ -99,21 +93,57 @@ impl Connector<()> for EdgeConnector {
     type Out = Box<dyn Transport>;
 
     fn connect(&self, details: &ConnectionDetails, chained: Option<()>) -> Result<Option<Self::Out>, ureq::Error> {
-        let timeout = self.edge.cap_connect(details.timeout)?;
-        let details = ConnectionDetails {
-            uri: details.uri,
-            addrs: details.addrs.clone(),
-            config: details.config,
-            request_level: details.request_level,
-            resolver: details.resolver,
-            now: details.now,
-            timeout,
-            current_time: details.current_time.clone(),
-            run_connector: details.run_connector.clone(),
-            register_shutdown: details.register_shutdown.clone(),
-        };
-        self.inner.connect(&details, chained)
+        let edge = *self.edge.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(edge) = edge else { return self.inner.connect(details, chained) };
+        connect_before(&details.addrs, details.timeout, edge, Instant::now, |addr, timeout| {
+            let mut addrs = details.resolver.empty();
+            addrs.push(addr);
+            let details = ConnectionDetails {
+                uri: details.uri,
+                addrs,
+                config: details.config,
+                request_level: details.request_level,
+                resolver: details.resolver,
+                now: details.now,
+                timeout,
+                current_time: details.current_time.clone(),
+                run_connector: details.run_connector.clone(),
+                register_shutdown: details.register_shutdown.clone(),
+            };
+            self.inner.connect(&details, chained)
+        })
     }
+}
+
+/// The default connector can enforce a minimum wait on each address. Submit
+/// one address at a time within the shared connect and retry deadlines.
+fn connect_before<T>(
+    addresses: &[std::net::SocketAddr],
+    timeout: NextTimeout,
+    edge: Instant,
+    now: impl Fn() -> Instant,
+    mut connect: impl FnMut(std::net::SocketAddr, NextTimeout) -> Result<T, ureq::Error>,
+) -> Result<T, ureq::Error> {
+    use std::io::ErrorKind as Io;
+    let end = if timeout.after.is_not_happening() { edge } else { now().checked_add(*timeout.after).unwrap_or(edge).min(edge) };
+    let mut last = ureq::Error::ConnectionFailed;
+    for (index, &address) in addresses.iter().enumerate() {
+        let mut budget = cap_connect_at(timeout, Some(end), now())?;
+        if index + 1 < addresses.len() {
+            budget.after = ureq::unversioned::transport::time::Duration::Exact((*budget.after / 2).max(LEAST_CONNECT));
+        }
+        match connect(address, budget) {
+            Err(e @ ureq::Error::Timeout(_)) => last = e,
+            Err(ureq::Error::Io(e))
+                if matches!(e.kind(), Io::ConnectionRefused | Io::HostUnreachable | Io::NetworkUnreachable | Io::AddrNotAvailable)
+                    || (cfg!(windows) && e.raw_os_error() == Some(10013)) =>
+            {
+                last = ureq::Error::Io(e)
+            }
+            result => return result,
+        }
+    }
+    Err(last)
 }
 
 /// Closes the [`Edge`] when the request it was opened for returns.
@@ -407,6 +437,7 @@ impl Scanner {
                 }
             },
             None,
+            TransferLimits::default(),
         )
     }
 
@@ -417,7 +448,7 @@ impl Scanner {
         cancelled: impl Fn() -> bool + Sync,
         progress: impl Fn(ScanEvent) + Sync,
     ) -> Result<Acquisition, ScanError> {
-        self.acquire_inner(caps, settings, &cancelled, &progress, Some(&|n| progress(ScanEvent::ImagesScanned(n))))
+        self.acquire_inner(caps, settings, &cancelled, &progress, Some(&|n| progress(ScanEvent::ImagesScanned(n))), TransferLimits::default())
     }
 
     /// Each job gets its own retry deadline and connections. Expiring the feeder
@@ -445,6 +476,7 @@ impl Scanner {
         cancelled: &(impl Fn() -> bool + Sync),
         progress: &impl Fn(ScanEvent),
         image_count: Option<&(dyn Fn(u32) + Sync)>,
+        limits: TransferLimits,
     ) -> Result<Acquisition, ScanError> {
         // A cancel heard once counts for the rest of the scan, whichever check heard it, the release monitor's and the
         // status reads' included: a check that answers yes only once can neither go unsaid nor let another job start.
@@ -496,7 +528,7 @@ impl Scanner {
         let mut ticket = ticket;
         loop {
             let transfer = self.for_job();
-            let create = |ticket: &str, feeder: bool| {
+            let mut create = |ticket: &str, feeder: bool| {
                 std::thread::scope(|scope| {
                     let (finished, stop) = mpsc::channel::<()>();
                     let interrupt = transfer.agent.clone();
@@ -508,7 +540,13 @@ impl Scanner {
                             }
                         }
                     });
-                    let result = transfer.create_job(ticket, feeder);
+                    let result = if cancelled() {
+                        Err(ScanError::cancelled())
+                    } else {
+                        // Only a POST can start a job and make the device need rest.
+                        lease.sent();
+                        transfer.create_job(ticket, feeder)
+                    };
                     drop(finished);
                     // The watchdog runs the app's cancel check, which can panic. A job the scanner confirmed is released
                     // before the panic goes on, as from every other way out once a job is held.
@@ -521,8 +559,6 @@ impl Scanner {
                     result
                 })
             };
-            // From the first request that can start a job, the lease ends as a job does.
-            lease.sent();
             let job = create(&ticket, settings.source != Source::Glass);
             // The feeder was emptied after the status read: the scanner refused the feeder job and its status says the
             // feeder is empty (an unconfirmed request, a cancel or a jam is another error). An automatic scan then takes
@@ -537,6 +573,7 @@ impl Scanner {
             let feeder = settings.source != Source::Glass;
             let job = match job {
                 Ok(job) => job,
+                Err(error) if error.kind() == ErrorKind::Cancelled => return Err(error),
                 Err(_) if cancelled() => {
                     return Err(ScanError::new(
                         ErrorKind::Cancelled,
@@ -608,7 +645,7 @@ impl Scanner {
                     }
                     None
                 });
-                let mut limits = TransferLimits::default();
+                let mut limits = limits;
                 if feeder && caps.model.split(|c: char| c.is_whitespace() || c == ',').any(|word| word.eq_ignore_ascii_case("MFC-L2710DW")) {
                     limits.inter_document = Duration::from_secs(1);
                 }
@@ -889,6 +926,7 @@ impl Scanner {
                     retry_until.get_or_insert_with(|| Instant::now() + limits.retry);
                     continue;
                 }
+                Err(_) if cancelled() => return Err(ScanError::cancelled()),
                 Err(e) => return Err(format!("The scanner transfer stopped: {e}").into()),
             };
             if cancelled() {
@@ -912,7 +950,11 @@ impl Scanner {
                         if cancelled() {
                             return Err(ScanError::cancelled());
                         }
-                        let n = reader.read(&mut buffer).map_err(|e| format!("Could not read the scanned PDF: {e}"))?;
+                        let n = match reader.read(&mut buffer) {
+                            Ok(n) => n,
+                            Err(_) if cancelled() => return Err(ScanError::cancelled()),
+                            Err(e) => return Err(format!("Could not read the scanned PDF: {e}").into()),
+                        };
                         if n == 0 {
                             break;
                         }
@@ -1375,7 +1417,6 @@ fn transfer_outcome(
     fault: Option<(ScanError, bool)>,
     cancelled: bool,
 ) -> (Result<(), ScanError>, Option<bool>) {
-    let interrupted = cleanup.is_some() && fault.is_none();
     let (result, cleanup) = match fault {
         Some((message, released)) => (Err(message), Some(released)),
         None => (result, cleanup),
@@ -1385,7 +1426,7 @@ fn transfer_outcome(
     }
     let cancel = ScanError::cancelled();
     let error = match result {
-        Err(error) if error.kind() != ErrorKind::Cancelled && !interrupted => {
+        Err(error) if error.kind() != ErrorKind::Cancelled => {
             ScanError::new(ErrorKind::Cancelled, crate::error::joined(error.message(), cancel.message()))
         }
         _ => cancel,
@@ -1393,6 +1434,7 @@ fn transfer_outcome(
     (Err(error), cleanup)
 }
 
+#[derive(Clone, Copy)]
 struct TransferLimits {
     inter_document: Duration,
     headers: Duration,
@@ -1577,6 +1619,41 @@ mod transfer_tests {
     }
 
     #[test]
+    fn alternate_addresses_share_the_time_before_the_final_status_read() {
+        let start = Instant::now();
+        let addresses = [std::net::SocketAddr::from(([127, 0, 0, 1], 80)), std::net::SocketAddr::from(([127, 0, 0, 2], 80))];
+        let timeout = NextTimeout {
+            after: ureq::unversioned::transport::time::Duration::Exact(Duration::from_secs(3)),
+            reason: ureq::Timeout::Connect,
+            per_read: None,
+            per_write: None,
+        };
+        for left in [Duration::from_millis(6), Duration::from_millis(30)] {
+            let clock = std::cell::Cell::new(start);
+            let end = start + Duration::from_millis(40);
+            let result = connect_before(
+                &addresses,
+                timeout,
+                end,
+                || clock.get(),
+                |addr, budget| {
+                    if addr == addresses[0] {
+                        clock.set(end - left);
+                        return Err(ureq::Error::Timeout(timeout.reason));
+                    }
+                    assert!(*budget.after <= left);
+                    Ok(addr)
+                },
+            );
+            if left < LEAST_CONNECT {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap(), addresses[1]);
+            }
+        }
+    }
+
+    #[test]
     fn an_answer_after_the_edge_is_not_read_though_the_watchdog_is_late() {
         let edge = Instant::now();
         let phase = HeaderPhase::default();
@@ -1729,16 +1806,12 @@ mod transfer_tests {
 
     #[test]
     fn the_glass_job_can_start_after_the_feeder_watchdog_closed_its_agent() {
-        let (scanner, server) = crate::tests::answering(
-            |_| b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
-            Duration::from_secs(1),
-        );
-        let feeder = scanner.for_job();
-        feeder.edge.set(Some(Instant::now()));
-        feeder.agent.shutdown();
-        let glass = scanner.for_job();
-        assert!(glass.create_job("glass", false).is_ok());
-        server.join().unwrap();
+        let (scanner, caps, settings, finish) = crate::tests::held_feeder_then_glass();
+        let limits = TransferLimits { retry: Duration::from_millis(800), ..Default::default() };
+        let scan = scanner.acquire_inner(&caps, settings, &|| false, &|_| {}, None, limits).expect("a fresh glass job");
+        finish();
+        assert_eq!(scan.source, Source::Glass);
+        assert_eq!(scan.documents, [b"%PDF-glass"]);
     }
 
     #[test]

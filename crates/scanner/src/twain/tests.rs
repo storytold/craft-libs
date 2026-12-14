@@ -30,6 +30,7 @@ struct Caps {
     values: HashMap<u16, Container>,
     accepts: fn(u16, u32) -> Option<bool>,
     area: (f64, f64),
+    requested: Option<(f64, f64)>,
     /// Where the driver puts the frame's top left corner, whatever was asked.
     origin: (f64, f64),
     unreadable: Vec<u16>,
@@ -55,6 +56,7 @@ impl Negotiate for Caps {
     }
     fn set_area(&mut self, width: f64, height: f64) -> Result<Edges, ScanError> {
         let (left, top) = self.origin;
+        self.requested = Some((width, height));
         Ok(Edges { left, top, right: left + width.min(self.area.0), bottom: top + height.min(self.area.1) })
     }
 }
@@ -75,7 +77,7 @@ fn sheet_feeder() -> Caps {
         ICAP_XRESOLUTION | ICAP_YRESOLUTION => Some(value != fix32(300.0)),
         _ => Some(true),
     };
-    Caps { values, accepts, area: (8.5, 14.0), origin: (0.0, 0.0), unreadable: Vec::new() }
+    Caps { values, accepts, requested: None, area: (8.5, 14.0), origin: (0.0, 0.0), unreadable: Vec::new() }
 }
 
 #[test]
@@ -1181,4 +1183,13 @@ fn nominal_a4_fits_and_unreadable_deskew_is_not_off() {
     assert!(caps.supports(settings));
     d.unreadable.push(ICAP_AUTOMATICDESKEW);
     assert!(configure(&mut d, settings).is_err());
+}
+
+#[test]
+fn full_frame_stays_within_the_exact_twain_limits() {
+    let mut d = sheet_feeder();
+    let h = fix32(297.0 / 25.4);
+    d.values.insert(ICAP_PHYSICALHEIGHT, Container::One(h));
+    configure(&mut d, Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Full)).unwrap();
+    assert_eq!(d.requested.unwrap().1, from_fix32(h));
 }

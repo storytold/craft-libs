@@ -145,6 +145,10 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
                 stop.store(true, Ordering::Release);
                 continue;
             }
+            if headers == "hold headers" {
+                held_transfer = Some(stream);
+                continue;
+            }
             if headers == "hold for cancel during body" {
                 stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n%PDF-incomplete").unwrap();
                 held_transfer = Some(stream);
@@ -1172,39 +1176,41 @@ fn a_cancel_only_the_status_worker_heard_is_still_the_scans_outcome() {
 
 #[test]
 fn a_cancel_heard_once_after_an_empty_feeders_release_both_stops_the_glass_and_is_said() {
-    let posts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = posts.clone();
-    let released = std::sync::Arc::new(AtomicBool::new(false));
-    let deleted = released.clone();
-    let statuses = std::sync::atomic::AtomicUsize::new(0);
-    // The tray reads loaded, the feeder job finds it empty, and the job is released. The caller's cancel check answers
-    // yes once, the first time it is asked after the release, as one that consumes a notification does.
-    let (scanner, server) = answering(
-        move |line| {
-            let empty = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes();
-            let reply = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
-            if line.starts_with("POST") {
-                counted.fetch_add(1, Ordering::AcqRel);
-                b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
-            } else if line.contains("NextDocument") {
-                empty("404 Not Found")
-            } else if line.contains("ScannerStatus") {
-                let tray = if statuses.fetch_add(1, Ordering::AcqRel) == 0 { "ScannerAdfLoaded" } else { "ScannerAdfEmpty" };
-                reply(&format!("<ScannerStatus><AdfState>{tray}</AdfState></ScannerStatus>"))
-            } else {
-                deleted.store(true, Ordering::Release);
-                empty("204 No Content")
-            }
-        },
-        Duration::from_secs(2),
-    );
-    let heard = AtomicBool::new(false);
-    let cancelled = || released.load(Ordering::Acquire) && !heard.swap(true, Ordering::AcqRel);
-    let auto = Settings { source: Source::AutoDuplex, ..duplex() };
-    let error = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, cancelled, |_| {}).expect_err("cancelled");
-    server.join().unwrap();
-    assert_eq!(posts.load(Ordering::Acquire), 1, "a glass job followed a cancel");
-    assert_eq!(error.kind(), ErrorKind::Cancelled, "the cancel that stopped the glass job was not said: {error}");
+    for cancel_at in [1, 2] {
+        let posts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = posts.clone();
+        let released = std::sync::Arc::new(AtomicBool::new(false));
+        let deleted = released.clone();
+        let statuses = std::sync::atomic::AtomicUsize::new(0);
+        // The tray reads loaded, the feeder job finds it empty, and the job is released. The caller's cancel check answers
+        // yes once, on the release check or just before the fallback POST, as one that consumes a notification does.
+        let (scanner, server) = answering(
+            move |line| {
+                let empty = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes();
+                let reply = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
+                if line.starts_with("POST") {
+                    counted.fetch_add(1, Ordering::AcqRel);
+                    b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                } else if line.contains("NextDocument") {
+                    empty("404 Not Found")
+                } else if line.contains("ScannerStatus") {
+                    let tray = if statuses.fetch_add(1, Ordering::AcqRel) == 0 { "ScannerAdfLoaded" } else { "ScannerAdfEmpty" };
+                    reply(&format!("<ScannerStatus><AdfState>{tray}</AdfState></ScannerStatus>"))
+                } else {
+                    deleted.store(true, Ordering::Release);
+                    empty("204 No Content")
+                }
+            },
+            Duration::from_secs(2),
+        );
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let cancelled = || released.load(Ordering::Acquire) && checks.fetch_add(1, Ordering::AcqRel) + 1 == cancel_at;
+        let auto = Settings { source: Source::AutoDuplex, ..duplex() };
+        let error = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, cancelled, |_| {}).expect_err("cancelled");
+        server.join().unwrap();
+        assert_eq!(posts.load(Ordering::Acquire), 1, "a glass job followed a cancel");
+        assert_eq!(error.kind(), ErrorKind::Cancelled, "the cancel that stopped the glass job was not said: {error}");
+    }
 }
 
 #[test]
@@ -1470,8 +1476,19 @@ fn finding_which_offered_resolutions_both_sources_take_stops_within_its_budget()
         twain: false,
         escl: None,
     };
-    let caps = Capabilities { model: "Office scanner".into(), profiles: vec![profile(Source::Glass), profile(Source::Duplex)] };
+    let mut caps = Capabilities { model: "Office scanner".into(), profiles: vec![profile(Source::Glass), profile(Source::Duplex)] };
     assert_eq!(caps.common_resolutions_within(Source::Duplex, Colour::Gray, 2), (vec![100], false), "the budget was renewed for each value");
+    let mut other = caps.clone();
+    for p in &mut other.profiles {
+        p.twain = true;
+        p.resolutions = [600, 900].into();
+    }
+    caps.include(&other);
+    for _ in 0..32 {
+        assert_eq!(caps.common_resolutions_within(Source::Duplex, Colour::Gray, 2), (vec![100], false));
+    }
+    caps.profiles.reverse();
+    assert_eq!(caps.common_resolutions_within(Source::Duplex, Colour::Gray, 2), (vec![600], false));
 }
 
 #[test]
@@ -2311,4 +2328,66 @@ fn cancelling_during_release_keeps_the_diagnostic_image_count() {
     server.join().unwrap();
     assert_eq!(error.kind(), ErrorKind::Cancelled);
     assert!(error.message().contains("reported 2 scanned images"), "{error}");
+}
+
+/// A held retry forces the header watchdog to close the feeder connection.
+/// The scripted server checks the DELETE and the following glass ticket in order.
+pub(crate) fn held_feeder_then_glass() -> (Scanner, Capabilities, Settings, impl FnOnce()) {
+    let (scanner,server)=serve(vec![
+        status("ScannerAdfLoaded"),create(),
+        Reply("GET",NEXT,503,"Retry-After: 0\r\n",vec![]),
+        Reply("GET","/eSCL/ScannerStatus",200,"",b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>".to_vec()),
+        Reply("GET",NEXT,200,"hold headers",vec![]),
+        Reply("GET","/eSCL/ScannerStatus",200,"",b"<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState><ImagesCompleted>0</ImagesCompleted></JobInfo></ScannerStatus>".to_vec()),
+        Reply("DELETE",JOB,204,"",vec![]),
+        Reply("POST","/eSCL/ScanJobs",201,"Location: /eSCL/ScanJobs/one\r\nX-Test-Glass: 1\r\n",vec![]),
+        Reply("GET",NEXT,200,"",b"%PDF-glass".to_vec()),
+        Reply("GET",NEXT,404,"",vec![]),
+        Reply("GET","/eSCL/ScannerStatus",200,"",b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec()),
+        Reply("DELETE",JOB,204,"",vec![]),
+    ]);
+    (scanner, Capabilities::parse(&shared_caps()).unwrap(), Settings { source: Source::AutoDuplex, ..duplex() }, move || {
+        server.join().unwrap();
+    })
+}
+
+#[test]
+fn inspection_failure_survives_cancellation_cleanup() {
+    static CANCEL: AtomicBool = AtomicBool::new(false);
+    static DELETED: AtomicBool = AtomicBool::new(false);
+    let pages = std::sync::atomic::AtomicUsize::new(0);
+    let (scanner, server) = answering_concurrently(
+        move |line| {
+            if line.starts_with("POST") {
+                return b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+            }
+            if line.starts_with("DELETE") {
+                DELETED.store(true, Ordering::Release);
+                return b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_vec();
+            }
+            if line.contains("NextDocument") {
+                let n = pages.fetch_add(1, Ordering::AcqRel);
+                return format!("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-{n}").into_bytes();
+            }
+            b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n<ScannerStatus/>".to_vec()
+        },
+        Duration::from_secs(2),
+    );
+    let scanner = scanner.with_pdf_inspector(|pdf| {
+        if pdf == b"%PDF-0" {
+            return Ok((pdf, 1));
+        }
+        CANCEL.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !DELETED.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(DELETED.load(Ordering::Acquire));
+        Err("Inspection failed.".into())
+    });
+    let scan = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || CANCEL.load(Ordering::Acquire), |_| {}).unwrap();
+    server.join().unwrap();
+    assert_eq!(scan.documents, [b"%PDF-0"]);
+    let warning = scan.warning.unwrap();
+    assert!(warning.contains("Inspection failed.") && warning.contains("cancelled"), "{warning}");
 }
