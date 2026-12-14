@@ -583,6 +583,22 @@ fn character_invalid_entry_reports_fractional_bounds_even_in_whole_display_units
 
 #[trial]
 fn character_rejected_submit_keeps_the_dialog_open_but_valid_enter_and_escape_keep_their_roles() {
+    character_submit_dialog_diagnostic(false, false);
+}
+
+/// Diagnostic control: apply actual size events back to the host values before its next frame.
+#[trial]
+fn character_submit_diagnostic_with_host_size_round_trip() {
+    character_submit_dialog_diagnostic(true, false);
+}
+
+/// Diagnostic control: the same real dialog with valid-only input, no prior refusal.
+#[trial]
+fn character_submit_diagnostic_valid_only() {
+    character_submit_dialog_diagnostic(false, true);
+}
+
+fn character_submit_dialog_diagnostic(round_trip: bool, valid_only: bool) {
     use craft_host::{AppInfo, Host};
     use craft_text::ui::character::CharacterChange;
     use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
@@ -596,24 +612,48 @@ fn character_rejected_submit_keeps_the_dialog_open_but_valid_enter_and_escape_ke
     };
 
     for (text, end) in [("12.345", "enter"), ("12,5", "enter"), ("12.345", "blur"), ("12.345", "escape")] {
+        if valid_only && text != "12,5" {
+            continue;
+        }
         let open = Rc::new(Cell::new(true));
         let picks = Rc::new(RefCell::new(Vec::new()));
         let reports = Rc::new(RefCell::new(Vec::new()));
         let edits = Rc::new(RefCell::new(Vec::new()));
         let (shown, answers, alerts, changes) = (open.clone(), picks.clone(), reports.clone(), edits.clone());
         let mut other = String::new();
+        let stored_size = Cell::new(30.0);
+        let trace = std::env::var_os("CRAFT_CHARACTER_SUBMIT_TRACE").is_some();
         let mut fixture = Fixture::new(move |ui| {
             let mut now = shown.get();
             let out = Dialog::new("Type settings")
                 .opened(Bind::bound(&mut now))
                 .buttons([FooterButton::new("Apply", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
                 .show(ui, |ui, _| {
-                    let values = CharacterValues { size: Some(30.0), ..Default::default() };
+                    let values = CharacterValues { size: Some(stored_size.get()), ..Default::default() };
                     let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+                    if trace {
+                        eprintln!(
+                            "character-submit input={:?} host_size={} edits={:?} invalid={:?}",
+                            ui.ctx().input(|i| i.events.clone()),
+                            stored_size.get(),
+                            out.edits,
+                            out.size_invalid_entry
+                        );
+                    }
+                    if round_trip {
+                        for event in &out.edits {
+                            if let Some(CharacterChange::Size(value)) = event.landed() {
+                                stored_size.set(*value);
+                            }
+                        }
+                    }
                     alerts.borrow_mut().extend(out.size_invalid_entry);
                     changes.borrow_mut().extend(out.edits);
                     craft_ui::text::TextField::new("Another field", Bind::bound(&mut other)).show(ui);
                 });
+            if trace {
+                eprintln!("character-submit dialog open_before={} open_after={now} picked={:?}", shown.get(), out.picked);
+            }
             if let Some(pick) = out.picked {
                 answers.borrow_mut().push(pick);
             }
