@@ -1356,6 +1356,7 @@ impl<'a> BezierOverlay<'a> {
                 hit,
                 mods,
                 space.precise(),
+                cx.resolved.enabled && !cx.resolved.read_only,
                 self.selection,
             ) {
                 cx.cursor(cursor, CursorPriority::Part);

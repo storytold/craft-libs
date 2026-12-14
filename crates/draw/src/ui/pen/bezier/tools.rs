@@ -150,14 +150,17 @@ pub(super) fn hover_cursor(
     hit: BezierHit,
     mods: Mods,
     precise: bool,
+    editable: bool,
     selection: &PathSelection,
 ) -> Option<Cursor> {
     // Pen + Alt also edits with Convert, but retains the Pen tool's own cursor policy.
     if source == Some(PathTool::ConvertPoint) && (tool == BezierTool::Convert || (tool == BezierTool::Direct && mods.cmd)) {
-        let shown_point = match hit {
-            BezierHit::Anchor { path, knot } | BezierHit::Handle { path, knot, .. } => selection.shows(path, knot.subpath),
-            _ => false,
-        };
+        // Match Cx::set's resolved refusal: a locked/read-only or disabled target cannot convert.
+        let shown_point = editable
+            && match hit {
+                BezierHit::Anchor { path, knot } | BezierHit::Handle { path, knot, .. } => selection.shows(path, knot.subpath),
+                _ => false,
+            };
         let cursor = crate::ui::pen::anchor_tool::convert_point_cursor(mods, precise, shown_point);
         return Some(Cursor::Painted(cursor));
     }
