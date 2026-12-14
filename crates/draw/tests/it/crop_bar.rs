@@ -54,9 +54,28 @@ fn strict_size_fields_report_the_committing_field_and_its_own_unit_range() {
     };
 
     host.borrow_mut().recovered = None;
-    type_into(&mut fixture, "Height", "2,5");
-    let host = host.borrow();
-    let event = host.recovered.as_ref().expect("the height recovery event");
+    let height = fixture.by_label("Height").expect("the height field");
+    let height_name = fixture.tree().name_of(height.node).map(str::to_owned);
+    let height_role = fixture.tree().role_of(height.node);
+    let height_before = fixture.tree().value_of(height.node).map(str::to_owned);
+    fixture.click(&height).settle();
+    let height_focus_after_click = fixture.tree().focused_key();
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("2,5");
+    let height_draft = fixture.tree().value_of(height.node).map(str::to_owned);
+    let height_focus_after_text = fixture.tree().focused_key();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let (height_event, width_setting, height_setting) = {
+        let host = host.borrow();
+        (host.recovered.clone(), host.settings.size.width, host.settings.size.height)
+    };
+    let event = height_event.unwrap_or_else(|| {
+        panic!(
+            "Height commit did not reach the host: target={:?}, name={height_name:?}, role={height_role:?}, before={height_before:?}, draft={height_draft:?}, focus_after_click={height_focus_after_click:?}, focus_after_text={height_focus_after_text:?}, focus_node={:?}, width_setting={width_setting:?}, height_setting={height_setting:?}, recovered=None",
+            height.node,
+            fixture.tree().focused_key(),
+        )
+    });
     assert_eq!(event.field, CropBarField::SizeHeight);
     assert_eq!(event.alert.typed, 2.0);
     assert_eq!(event.alert.kept, 2.0);

@@ -62,12 +62,16 @@ fn strict_decimal_input_keeps_the_leading_number_and_reports_the_commit() {
     let field = fixture.by_label("Width").expect("the number field remains available");
     fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("150,5").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(100.0), "the recoverable value still follows the field's range");
-    let alerts = reported.borrow();
-    assert_eq!(alerts.len(), 2, "the second recovered entry has its own event");
-    assert_eq!((alerts[1].typed, alerts[1].kept), (150.0, 100.0));
-    let ordinary = ordinary_range.borrow();
-    assert_eq!(ordinary.len(), 1, "the existing range event is preserved separately");
-    assert_eq!((ordinary[0].typed, ordinary[0].kept), (150.0, 100.0));
+    {
+        let alerts = reported.borrow();
+        assert_eq!(alerts.len(), 2, "the second recovered entry has its own event");
+        assert_eq!((alerts[1].typed, alerts[1].kept), (150.0, 100.0));
+    }
+    {
+        let ordinary = ordinary_range.borrow();
+        assert_eq!(ordinary.len(), 1, "the existing range event is preserved separately");
+        assert_eq!((ordinary[0].typed, ordinary[0].kept), (150.0, 100.0));
+    }
 
     let field = fixture.by_label("Width").expect("the number field remains available");
     let other = fixture.by_label("Other").expect("the focus-loss target");
