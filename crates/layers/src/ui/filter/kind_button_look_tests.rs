@@ -92,7 +92,15 @@ fn filter_slots_touch_and_release_outside_cancels_for_kind_and_smart_objects() {
             FilterBy::Kind,
             vec![PIXEL, "Filter for adjustment layers", "Filter for type layers", "Filter for shape layers", "Filter for smart objects"],
         ),
-        (FilterBy::SmartObject, vec![LINKED, "Filter for linked smart objects that are missing", "Filter for embedded smart objects"]),
+        (
+            FilterBy::SmartObject,
+            vec![
+                LINKED,
+                "Filter for linked smart objects that are out of date",
+                "Filter for linked smart objects that are missing",
+                "Filter for embedded smart objects",
+            ],
+        ),
     ] {
         let (mut fixture, filter) = rig(Mode::Dark, by);
         let slots: Vec<_> = names.iter().map(|name| fixture.by_label(name).expect("filter slot").rect).collect();
