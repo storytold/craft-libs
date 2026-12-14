@@ -1,5 +1,6 @@
 //! The List view: a tree `Table` whose first column holds the bins.
 
+use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -8,7 +9,7 @@ use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, GesturePha
 use craft_i18n::Collator;
 use craft_theme::variant::Tone;
 use craft_ui::contract::{
-    CollectionEvent, ColumnSort, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, OpenChange, Props as _, Rename, ReorderMove, ReorderRule,
+    Bind, CollectionEvent, ColumnSort, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, OpenChange, Props as _, Rename, ReorderMove, ReorderRule,
     SelectMode, ShowCollection as _, request_rename,
 };
 use craft_ui::display::Badge;
@@ -17,6 +18,7 @@ use craft_ui::primitives::IconSpec;
 use craft_ui::primitives::textures::TextureKey;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::table::Table;
+use craft_ui::text::TextField;
 use craft_ui::tile_grid::{BadgeKind, TileStatus, TileWords};
 use egui::Ui;
 
@@ -163,6 +165,7 @@ where
     let table = if list_thumb_zoom { table.thumb_zoom(state.settings.zoom as f32) } else { table };
     let table = if let Some(key) = reveal { table.reveal(key) } else { table };
     let table = if let Some(key) = super::key(prefix, "list") { table.automation_key(key) } else { table };
+    let edits = RefCell::new(Vec::new());
     let out = table.show_items(ui, &rows, &mut |key, icx| {
         let row = &rows.0[icx.at];
         let item = item_of(model, key);
@@ -170,8 +173,28 @@ where
         if row.group {
             line = line.group(icx.row.open);
         }
+        let row_key = prefix.zip(item_key).and_then(|(prefix, item_key)| super::key(Some(prefix), &item_key(key)));
         for column in &value_columns {
-            line = line.cell(column.clone(), model.cell(key, column)).cell_muted(column.clone());
+            let value = model.cell(key, column);
+            if let Some(label) = model.cell_editor(key, column) {
+                let (edits, key, column) = (&edits, key.clone(), column.clone());
+                let mut editor = TextField::new(label, Bind::given(value));
+                if let (Some(row), Some(name)) = (&row_key, column.as_str()) {
+                    editor = editor.automation_key(format!("{row}.cell.{name}"));
+                }
+                line = line.cell_field(column.clone(), editor, move |out| {
+                    for event in out.events {
+                        if let EditEvent::Commit { before: Mixed::Same(before), after: text, .. }
+                        | EditEvent::Set { before: Mixed::Same(before), after: text, .. } = event
+                            && before != text
+                        {
+                            edits.borrow_mut().push(BinEvent::EditCell { key: key.clone(), column: column.clone(), before, text });
+                        }
+                    }
+                });
+                continue;
+            }
+            line = line.cell(column.clone(), value).cell_muted(column.clone());
             if let Some(color) = model.cell_swatch(key, column) {
                 line = line.cell_swatch(column.clone(), color);
             }
@@ -179,7 +202,6 @@ where
         if let Some(color) = item.label_color {
             line = line.label_chip(color, item.label_name.clone().unwrap_or_default());
         }
-        let row_key = prefix.zip(item_key).and_then(|(prefix, item_key)| super::key(Some(prefix), &item_key(key)));
         if let Some(row_key) = &row_key {
             line = line.automation_key(row_key.clone());
         }
@@ -230,7 +252,7 @@ where
         line
     });
 
-    let mut events: Vec<BinEvent<K>> = Vec::new();
+    let mut events = edits.into_inner();
     if let Some(drag) = craft_ui::runtime::drag::active::<ListDrag<K>>(ui.ctx()).filter(|drag| drag.list == id) {
         events.push(BinEvent::Drag((*drag).clone()));
     }

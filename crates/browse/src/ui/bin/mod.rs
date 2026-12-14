@@ -146,6 +146,11 @@ pub trait BinModel<K> {
     fn item(&self, key: &K, item: &mut BinItem);
     /// The text of `key`'s List-view `column` (any column but the name).
     fn cell(&self, key: &K, column: &ColumnKey) -> String;
+    /// An accessible label for a text editor in this List cell, including the item and column.
+    /// Return None for ordinary display cells. The initial text comes from [Self::cell].
+    fn cell_editor(&self, _key: &K, _column: &ColumnKey) -> Option<Label> {
+        None
+    }
     /// The colour mark of `key`'s List-view `column`, beside its text; none by default.
     fn cell_swatch(&self, key: &K, column: &ColumnKey) -> Option<Srgba> {
         let _ = (key, column);
@@ -296,6 +301,18 @@ pub enum BinEvent<K> {
     /// A List-view bin opened or closed. With Alt the bin reports one change per bin under the shown
     /// bin, each with `all` false, so [`BinState::apply`] needs no model.
     Open(OpenChange<K>),
+    /// A List cell edit committed. The host decides how to apply the text, including empty text.
+    #[non_exhaustive]
+    EditCell {
+        /// The edited item.
+        key: K,
+        /// The edited column.
+        column: ColumnKey,
+        /// The text when editing began.
+        before: String,
+        /// The committed value.
+        text: String,
+    },
     /// A rename committed with non-empty text other than the name; one undo step.
     #[non_exhaustive]
     Rename {

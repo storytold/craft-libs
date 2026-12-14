@@ -41,6 +41,14 @@ impl BinModel<u32> for Project {
         String::new()
     }
 
+    fn cell_editor(&self, key: &u32, column: &ColumnKey) -> Option<craft_ui::runtime::env::Label> {
+        match (*key, column.as_str()) {
+            (10, Some("scene")) => Some("Scene for Beach.mov".into()),
+            (10, Some("take")) => Some("Take for Beach.mov".into()),
+            _ => None,
+        }
+    }
+
     fn is_bin(&self, key: &u32) -> bool {
         *key < 10
     }
@@ -736,4 +744,42 @@ fn a_sort_value_orders_the_column_by_its_number() {
     let sort = ColumnSort::new(ColumnKey::new("size"), true);
     let sorted = craft_browse::ui::bin::sorted_entries(&Sizes, Some(&sort), &collator, entries);
     assert_eq!(sorted, vec![BinEntry::Item(13), BinEntry::Item(12), BinEntry::Item(10), BinEntry::Item(11)], "descending turns the order");
+}
+
+/// A host can opt an individual item into editing without turning the bin or its other columns into fields.
+#[trial]
+fn list_cell_commits_one_edit_and_escape_cancels() {
+    let seen: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::default();
+    let events = seen.clone();
+    let mut state = BinState::<u32> { shown: Some(1), ..Default::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![
+            ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::fill(1.0)),
+            ColumnSpec::new(ColumnKey::new("scene"), "Scene", ColumnWidth::Fixed(150.0)),
+            ColumnSpec::new(ColumnKey::new("take"), "Take", ColumnWidth::Fixed(100.0)),
+        ];
+        events.borrow_mut().extend(MediaBin::new("Project", Bind::bound(&mut state), &Project).columns(columns).show(ui).events);
+    });
+    fixture.room(vec2(600.0, 400.0)).settle();
+    let field = fixture.by_label("Scene for Beach.mov").expect("editable scene");
+    fixture.click(&field).type_text("discard").key(Key::Escape, Modifiers::NONE).settle();
+    assert!(seen.borrow().is_empty(), "cancel leaves the row alone: {:?}", seen.borrow());
+    let field = fixture.by_label("Scene for Beach.mov").unwrap();
+    fixture.click(&field).type_text("42A").settle();
+    let scene = fixture.focused_stop().expect("Scene focused");
+    // ListRow fields are a roving group. Tab commits and leaves the group.
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_ne!(fixture.focused_stop(), Some(scene));
+    assert!(matches!(seen.borrow().as_slice(), [BinEvent::EditCell { text, .. }] if text == "42A"));
+    let take = fixture.by_label("Take for Beach.mov").expect("editable take");
+    fixture.click(&take).settle();
+    fixture.type_text("3").key(Key::Enter, Modifiers::NONE).settle();
+    let events = seen.borrow();
+    assert_eq!(events.len(), 2, "only committed edits: {events:?}");
+    for (event, (name, value)) in events.iter().zip([("scene", "42A"), ("take", "3")]) {
+        let BinEvent::EditCell { key: 10, column, before, text, .. } = event else { panic!("unexpected event {event:?}") };
+        assert_eq!(column.as_str(), Some(name));
+        assert!(before.is_empty());
+        assert_eq!(text, value);
+    }
 }
