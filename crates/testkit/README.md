@@ -276,7 +276,9 @@ order:
 
 On Windows, for a name that holds `_` and no `-`, the first two are read in the other order.
 Windows environment names ignore case, so in a package with `CLI_tool` and `cli-tool`, `NEXTEST_BIN_EXE_cli_tool` for `cli-tool` replaces
-`NEXTEST_BIN_EXE_CLI_tool`. For such a name, the exact nextest variable counts only when its file is the binary's own (`<name>.exe`).
+`NEXTEST_BIN_EXE_CLI_tool`. If the exact nextest variable names the colliding alias, the lookup
+tries the requested `<name>.exe` beside that alias. This also works when the nextest archive was
+unpacked elsewhere and the build machine's path is unavailable.
 
 The variables with the exact name come first, so a package with both `cli-tool` and `cli_tool`
 finds each binary under its own name when one of them is set. When only
