@@ -495,6 +495,73 @@ fn a_language_only_the_standard_style_states_survives_a_rewrite() {
     assert_eq!(lang.as_deref(), Some("nb-NO"), "{}", crate::text::tests::entry(&saved, "styles.xml"));
 }
 
+#[test]
+fn named_odf_styles_keep_complex_bold_separate_from_western_bold() {
+    // Synthetic ODF 1.3 fixture for the independent Western and complex-script weights.
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles>
+            <style:style style:name="RegularParagraph" style:family="paragraph">
+                <style:text-properties fo:font-weight="normal" style:font-weight-complex="normal"/>
+            </style:style>
+            <style:style style:name="ComplexParagraph" style:family="paragraph" style:parent-style-name="RegularParagraph">
+                <style:text-properties style:font-weight-complex="bold"/>
+            </style:style>
+            <style:style style:name="WesternParagraph" style:family="paragraph">
+                <style:text-properties fo:font-weight="bold" style:font-weight-complex="normal"/>
+            </style:style>
+            <style:style style:name="BothParagraph" style:family="paragraph" style:parent-style-name="WesternParagraph">
+                <style:text-properties style:font-weight-complex="bold"/>
+            </style:style>
+            <style:style style:name="ResetParagraph" style:family="paragraph" style:parent-style-name="BothParagraph">
+                <style:text-properties style:font-weight-complex="normal"/>
+            </style:style>
+            <style:style style:name="ComplexText" style:family="text">
+                <style:text-properties style:font-weight-complex="bold"/>
+            </style:style>
+            <style:style style:name="ResetText" style:family="text" style:parent-style-name="ComplexText">
+                <style:text-properties style:font-weight-complex="normal"/>
+            </style:style>
+        </office:styles></office:document-styles>"#
+    );
+    let line = "Maple 日本語 مرحبا";
+    let cases = [
+        ("ComplexParagraph", None, false, true),
+        ("RegularParagraph", Some("ComplexText"), false, true),
+        ("BothParagraph", None, true, true),
+        ("ResetParagraph", None, true, false),
+        ("BothParagraph", Some("ResetText"), true, false),
+        ("WesternParagraph", None, true, false),
+        ("RegularParagraph", None, false, false),
+    ];
+    let body: String = cases
+        .iter()
+        .map(|(para, span, ..)| match span {
+            Some(span) => format!(r#"<text:p text:style-name="{para}"><text:span text:style-name="{span}">{line}</text:span></text:p>"#),
+            None => format!(r#"<text:p text:style-name="{para}">{line}</text:p>"#),
+        })
+        .collect();
+    let content =
+        format!(r#"<office:document-content {NS_T}><office:body><office:text>{body}</office:text></office:body></office:document-content>"#);
+    let check = |doc: &Document| {
+        assert_eq!(doc.body.len(), cases.len());
+        for (block, (para, span, bold, bold_cs)) in doc.body.iter().zip(cases) {
+            let p = block.as_para().unwrap();
+            assert_eq!(&p.text, line);
+            let para_style = p.props.style.as_deref().unwrap();
+            assert_eq!(doc.styles.get(para_style).unwrap().name, para);
+            let run = p.props_of_char(0);
+            let span_name = run.style.as_deref().map(|id| doc.styles.get(id).unwrap().name.as_str());
+            assert_eq!(span_name, span);
+            let resolved = doc.styles.resolve_char(Some(para_style), run);
+            assert_eq!((resolved.bold, resolved.bold_cs), (bold, bold_cs), "{para}, {span:?}");
+        }
+    };
+    let doc = import(&package(&content, Some(&styles))).unwrap();
+    check(&doc);
+    let saved = crate::text::tests::export_model(&doc).unwrap();
+    check(&import(&saved).unwrap());
+}
+
 /// A language with a script keeps it, read and written: the document's, a style's for each kind
 /// of text, and a run's.
 #[test]
