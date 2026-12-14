@@ -1033,6 +1033,7 @@ impl<'a> Canvas<'a> {
             .with_keys(keys)
             .with_rotation_reset(self.settled.is_some_and(|settled| settled.rotation_reset))
             .with_document_bounds(self.document_bounds())
+            .with_covered(self.document.map(|target| target.covered).unwrap_or_default())
             .with_rulers(self.rulers.map(|rulers| CanvasRulers::new(rulers.x, rulers.y, self.ruler_zero)))
             .with_pasteboard(self.pasteboard)
             .with_background(background)

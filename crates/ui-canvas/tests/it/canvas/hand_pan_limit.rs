@@ -9,7 +9,9 @@ use std::rc::Rc;
 
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{Axis, CanvasView};
-use craft_ui::canvas::{Canvas, CanvasScrollbars, CanvasTool, HandTool, Momentary, NavigationOptions, NoTool, ToolHost, tool_pass};
+use craft_ui::canvas::{
+    Canvas, CanvasScrollbars, CanvasTool, CoveredEdges, HandTool, Momentary, NavigationOptions, NoTool, ToolHost, ViewTarget, tool_pass,
+};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -111,15 +113,27 @@ struct Rig {
 
 impl Rig {
     fn new<T: CanvasTool + 'static>(tool: T, navigation: NavigationOptions, momentary: Option<Momentary>, document: Size, zoom: f64) -> Self {
+        Self::with_target(tool, navigation, momentary, ViewTarget::new(document), zoom)
+    }
+
+    /// [`new`](Self::new) for the document `target` describes, such as one whose view the canvas's chrome covers.
+    fn with_target<T: CanvasTool + 'static>(
+        tool: T,
+        navigation: NavigationOptions,
+        momentary: Option<Momentary>,
+        target: ViewTarget,
+        zoom: f64,
+    ) -> Self {
         let tool = Rc::new(RefCell::new(tool));
         let set = Rc::new(RefCell::new(momentary));
+        let document = target.bounds().size();
         let start = CanvasView::new(VIEW, Point::new(document.width / 2.0, document.height / 2.0), zoom);
         let view = Rc::new(Cell::new(start));
         let (shown_tool, shown_set, shown_view) = (Rc::clone(&tool), Rc::clone(&set), Rc::clone(&view));
         let mut fixture = Fixture::new(move |ui| {
             let current = shown_view.get();
             let mut reply = None;
-            let shown = Canvas::new("Document").document(document).navigation(navigation).view(current).show_at(ui, VIEW, |ui, body| {
+            let shown = Canvas::new("Document").document(target).navigation(navigation).view(current).show_at(ui, VIEW, |ui, body| {
                 if let Some(pass) = tool_pass(&body.env) {
                     let mut held = shown_set.borrow_mut();
                     let mut host = ToolHost::new();
@@ -265,6 +279,40 @@ fn the_limit_clamps_one_axis_and_leaves_the_other_free() {
             "the {axis:?} stands at its limit while the other pans: {before:?} -> {after:?}"
         );
         assert!((coord(after, axis) - at_limit).abs() < SHOWN, "and the {axis:?} stays at its limit: {after:?}");
+    }
+}
+
+/// A document window's scroll bars cover the view's right and bottom edges: the Hand drag keeps its 100 points of the
+/// image in the part of the view they leave, as the middle-button drag does, not under the bars.
+#[trial]
+fn a_hand_drag_keeps_the_100_points_clear_of_the_covered_edges() {
+    const BAR: f32 = 16.0;
+    let target = ViewTarget::new(DOCUMENT).covered(CoveredEdges::new(0.0, 0.0, BAR, BAR));
+    for axis in [Axis::X, Axis::Y] {
+        for middle_button in [false, true] {
+            let mut rig = Rig::with_target(HandTool::new(overscroll()), overscroll(), None, target, 1.0);
+            // Toward the start the image runs off the view's top-left, so the strip left in view is at the covered
+            // bottom-right.
+            let (from, to) = gesture(axis, true, full_drag(axis));
+            for _ in 0..5 {
+                if middle_button {
+                    rig.middle_drag(from, to, 7);
+                } else {
+                    rig.drag(from, to, 7);
+                }
+            }
+            let view = rig.view();
+            let (centre_on_screen, centre) =
+                if axis == Axis::X { (f64::from(view.rect.center().x), view.center.x) } else { (f64::from(view.rect.center().y), view.center.y) };
+            // Where the image's start edge stands on screen, and where the bar's inner edge does.
+            let image_start = centre_on_screen - centre * view.zoom;
+            let uncovered_end = view_side(axis) - f64::from(BAR);
+            let in_view = uncovered_end - image_start;
+            assert!(
+                (in_view - LEFT_IN_VIEW).abs() < SHOWN,
+                "{axis:?}, middle button {middle_button}: {LEFT_IN_VIEW} points of the image stay clear of the bar,                  {in_view} did: {view:?}"
+            );
+        }
     }
 }
 
