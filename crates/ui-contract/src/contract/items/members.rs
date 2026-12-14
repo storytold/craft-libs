@@ -14,8 +14,8 @@ use egui::{Context, Id, Rect, Ui, ViewportId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-/// A member with its id, whether it is enabled, its sense and what its run prepared.
-type Prepared<K, I> = (Member<K, ()>, Id, bool, Sense, run::MemberPrep<I>);
+/// A member with its id, whether it is enabled, its sense, its item's automation key and what its run prepared.
+type Prepared<K, I> = (Member<K, ()>, Id, bool, Sense, Option<std::sync::Arc<str>>, run::MemberPrep<I>);
 
 /// A visible item of a members collection, built by the row loop and shown once every member has joined the arena.
 pub(super) struct Member<K, I> {
@@ -58,14 +58,16 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
                 let member_id = item_id(ctx, id, &key);
                 let on = enabled && item.common_mut(Internal::new()).enabled.unwrap_or(true);
                 let item_sense = item.sense();
+                // Read before the run takes the item: the member node carries it.
+                let automation_key = item.common(Internal::new()).automation_key.clone();
                 let prep = run::member_prepare(ui, env, member_id, row, hover.find(|hit| hit.owner == member_id).is_some(), item);
                 let member = Member { at, key, item: (), row, clip, flags, position, renaming, openers, shown };
-                (member, member_id, on, item_sense, prep)
+                (member, member_id, on, item_sense, automation_key, prep)
             })
             .collect();
         let specs: Vec<MemberSpec<'_>> = prepared
             .iter()
-            .map(|(member, member_id, on, _, prep)| MemberSpec {
+            .map(|(member, member_id, on, _, _, prep)| MemberSpec {
                 id: *member_id,
                 rect: member.row,
                 sense: prep.sense,
@@ -76,7 +78,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
         let sensed = sensing::sense_members(ui, ArenaId::new(id), &specs);
         drop(specs);
         let clip = ui.clip_rect();
-        for ((member, member_id, on, item_sense, prep), sensed) in prepared.drain(..).zip(sensed) {
+        for ((member, member_id, on, item_sense, automation_key, prep), sensed) in prepared.drain(..).zip(sensed) {
             let Member { at, key, row, clip: row_clip, flags, position, renaming, openers, shown, .. } = member;
             let node = run::MemberNode {
                 owner: id,
@@ -87,6 +89,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
                 enabled: on,
                 item_sense,
                 reported,
+                automation_key,
             };
             ui.set_clip_rect(row_clip);
             let run::MemberShown { output, tip } = run::member_show(ui, env, (member_id, row), prep, sensed, &node);
@@ -98,6 +101,8 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
                 shown.openers = self.item_openers(ui, ctx, id, enabled, openers);
             }
             let label = output.label_rect().unwrap_or(row);
+            self.press_label(&key, output.name_rect());
+            self.keep_name(comp, &key, output.name_rect());
             self.report_item_output(ctx, id, &key, output);
             if renaming {
                 self.rename_row(comp, ui, (ctx, id, rtl), (at, &key), label);
@@ -153,6 +158,78 @@ pub(super) fn with_item_hashes<K: Clone + Eq + std::hash::Hash + Send + Sync + '
     })
 }
 
+/// Reads saved heights by known key on an unchanged indexed source. When the key catalogue is
+/// new or the source changes, rediscover any measurements the scroll area kept for other keys.
+pub(super) fn indexed_item_heights<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(
+    ctx: &Context,
+    id: Id,
+    source: &dyn craft_behavior::ItemSource<K>,
+    revision: u64,
+    height: impl Fn(u64) -> Option<f32>,
+) -> Vec<(usize, f32)> {
+    let stored = crate::runtime::memory::sub(id, "item_key_slots");
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    let pass_nr = crate::runtime::egui::pass::pass_nr(ctx, viewport);
+    crate::runtime::memory::with_shown::<KeySlots<K>, _>(ctx, id, stored, |slots| {
+        slots.count_pass((viewport, pass_nr));
+        let passes = slots.passes;
+        let mut heights = Vec::new();
+        if slots.height_revision != Some(revision) {
+            let mut recovered = std::mem::take(&mut slots.recovered_heights);
+            recovered.clear();
+            for at in 0..source.len() {
+                let key = source.key(at);
+                let hash = key_hash(&key);
+                if let Some((first, seen)) = slots.first.get_mut(&hash)
+                    && *first == key
+                {
+                    *seen = passes;
+                }
+                if let Some(height) = height(slotted(hash, slots.place(hash, &key))) {
+                    heights.push((at, height));
+                    if !slots.assigned(hash, &key) {
+                        recovered.push((hash, key));
+                    }
+                }
+            }
+            slots.height_revision = Some(revision);
+            slots.recovered_heights = recovered;
+            return heights;
+        }
+        for (&hash, (key, seen)) in &mut slots.first {
+            if let Some(at) = source.index_of(key) {
+                *seen = passes;
+                if let Some(height) = height(slotted(hash, 0)) {
+                    heights.push((at, height));
+                }
+            }
+        }
+        for (&hash, keys) in &slots.shared {
+            for (slot, key) in keys.iter().enumerate() {
+                if let Some(at) = source.index_of(key)
+                    && let Some(height) = height(slotted(hash, slot))
+                {
+                    heights.push((at, height));
+                }
+            }
+        }
+        // A scroll area's measurements can outlive the shown key slots. Keep those keys
+        // separate so reading their heights does not assign or keep a collision slot.
+        let mut recovered = std::mem::take(&mut slots.recovered_heights);
+        recovered.retain(|(hash, key)| {
+            let Some(at) = source.index_of(key) else { return false };
+            if slots.assigned(*hash, key) {
+                return false;
+            }
+            let Some(height) = height(slotted(*hash, slots.place(*hash, key))) else { return false };
+            heights.push((at, height));
+            true
+        });
+        slots.recovered_heights = recovered;
+        heights
+    })
+}
+
 /// [`item_hash`] without recording `key`: the place `key` would take among the keys of its hash, read from the
 /// collection's held keys without copying them. A key the collection did not ask for in its recent passes reads the
 /// place it would take if asked for next.
@@ -193,15 +270,21 @@ struct KeySlots<K> {
     passes: u64,
     first: HashMap<u64, (K, u64)>,
     shared: HashMap<u64, Vec<K>>,
+    height_revision: Option<u64>,
+    recovered_heights: Vec<(u64, K)>,
 }
 
 impl<K> Default for KeySlots<K> {
     fn default() -> Self {
-        Self { pass: None, passes: 0, first: HashMap::new(), shared: HashMap::new() }
+        Self { pass: None, passes: 0, first: HashMap::new(), shared: HashMap::new(), height_revision: None, recovered_heights: Vec::new() }
     }
 }
 
 impl<K: Clone + Eq> KeySlots<K> {
+    fn assigned(&self, hash: u64, key: &K) -> bool {
+        self.first.get(&hash).is_some_and(|(first, _)| first == key) || self.shared.get(&hash).is_some_and(|keys| keys.contains(key))
+    }
+
     /// Counts a new pass when `pass` differs from the last one, and forgets the first keys that the last
     /// [`FIRST_KEY_PASSES`] passes did not ask for.
     fn count_pass(&mut self, pass: (ViewportId, u64)) {

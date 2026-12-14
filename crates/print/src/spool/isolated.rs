@@ -14,6 +14,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::submission::{Failure, NativeStatus, Outcome, Receipt};
+
 #[cfg(windows)]
 const FLAG: &str = "--craft-print-helper";
 const PREFIX: &str = "CRAFT_PRINT:";
@@ -45,6 +47,8 @@ pub(crate) struct Request {
     options: Vec<(String, String)>,
     /// The printer the driver's settings were chosen for, and their DEVMODE as hex.
     driver_settings: Option<(String, String)>,
+    /// [`crate::WindowsRoute::GdiRaster`] rather than the XPS route.
+    gdi_raster: bool,
 }
 
 impl Request {
@@ -65,6 +69,7 @@ impl Request {
             title: job.title.clone(),
             options: job.options.clone(),
             driver_settings: job.driver_settings.as_ref().map(|settings| (settings.printer().to_owned(), settings.dev_mode().to_hex())),
+            gdi_raster: job.windows_route == crate::WindowsRoute::GdiRaster,
         }
     }
 
@@ -89,6 +94,7 @@ impl Request {
             title: self.title,
             options: self.options,
             driver_settings,
+            windows_route: if self.gdi_raster { crate::WindowsRoute::GdiRaster } else { crate::WindowsRoute::Xps },
         })
     }
 }
@@ -98,7 +104,9 @@ enum Event {
     Ready,
     Cancelled,
     Sending,
-    Done(Result<String, String>),
+    Observed(Receipt),
+    Sheets(usize, usize),
+    Done(Outcome),
 }
 
 enum State {
@@ -124,6 +132,16 @@ impl Submission {
     /// Recover the lifecycle state after poisoning without invoking another driver call.
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn sending(&self) {
+        let mut state = self.state();
+        let previous = std::mem::replace(&mut *state, State::Finished);
+        *state = match previous {
+            State::Running(input) | State::Sending(input) => State::Sending(input),
+            other => other,
+        };
+        self.0.1.notify_all();
     }
 
     /// Only an acknowledgement of the child's token can cancel a running helper. A timeout
@@ -158,50 +176,77 @@ impl Submission {
 
     /// Submit through this executable's private helper mode and await its final receipt.
     #[cfg(windows)]
-    pub(crate) fn submit(&self, pdf: &[u8], job: &crate::Job) -> Result<String, String> {
-        self.submit_with(pdf, job, |directory| {
+    pub(crate) fn submit(&self, pdf: &[u8], job: &crate::Job, progress: Option<super::SheetObserver>) -> Outcome {
+        let report_sheets = progress.is_some();
+        self.submit_tracking(pdf, job, progress, |directory| {
             let mut command = Command::new(std::env::current_exe()?);
             command.arg(FLAG).arg(directory);
+            if report_sheets {
+                command.arg("--sheet-progress");
+            }
             Ok(command)
         })
     }
 
-    /// Publish a terminal state on every result, waking a cancellation caller awaiting an ack.
-    /// `command` makes the helper process for the private input folder.
+    #[cfg(test)]
     pub(crate) fn submit_with(
         &self,
         pdf: &[u8],
         job: &crate::Job,
         command: impl FnOnce(&Path) -> std::io::Result<Command>,
     ) -> Result<String, String> {
-        let result = self.run(pdf, job, command);
+        self.submit_tracking(pdf, job, None, command).map(|receipt| receipt.message).map_err(|error| error.to_string())
+    }
+
+    /// Publish a terminal state on every result, waking a cancellation caller awaiting an ack.
+    pub(crate) fn submit_tracking(
+        &self,
+        pdf: &[u8],
+        job: &crate::Job,
+        progress: Option<super::SheetObserver>,
+        command: impl FnOnce(&Path) -> std::io::Result<Command>,
+    ) -> Outcome {
+        let result = self.run(pdf, job, progress, command);
         let mut state = self.state();
         if !matches!(*state, State::Cancelled) {
             *state = State::Finished;
         }
         self.0.1.notify_all();
-        if matches!(*state, State::Cancelled) { Err(CANCELLED.into()) } else { result }
+        if matches!(*state, State::Cancelled) { Err(Failure::not_submitted(CANCELLED)) } else { result }
     }
 
     /// Own the private inputs and child until receipt, acknowledged cancellation or failure.
-    fn run(&self, pdf: &[u8], job: &crate::Job, command: impl FnOnce(&Path) -> std::io::Result<Command>) -> Result<String, String> {
+    fn run(
+        &self,
+        pdf: &[u8],
+        job: &crate::Job,
+        mut progress: Option<super::SheetObserver>,
+        command: impl FnOnce(&Path) -> std::io::Result<Command>,
+    ) -> Outcome {
         if matches!(*self.state(), State::Cancelled) {
-            return Err(CANCELLED.into());
+            return Err(Failure::not_submitted(CANCELLED));
         }
         if pdf.len() as u64 > MAX_PDF {
-            return Err("the print PDF exceeds the 512 MiB helper limit".into());
+            return Err(Failure::not_submitted("the print PDF exceeds the 512 MiB helper limit"));
         }
-        let request = serde_json::to_vec(&Request::from_job(job)).map_err(error)?;
+        let request = serde_json::to_vec(&Request::from_job(job)).map_err(before_start)?;
         if request.len() as u64 > MAX_REQUEST {
-            return Err("the print settings exceed the helper message limit".into());
+            return Err(Failure::not_submitted("the print settings exceed the helper message limit"));
         }
-        let directory = tempfile::tempdir().map_err(error)?;
-        std::fs::write(directory.path().join("job.json"), request).map_err(error)?;
-        std::fs::write(directory.path().join("input.pdf"), pdf).map_err(error)?;
-        let child =
-            command(directory.path()).map_err(error)?.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(error)?;
+        let directory = tempfile::tempdir().map_err(before_start)?;
+        std::fs::write(directory.path().join("job.json"), request).map_err(before_start)?;
+        std::fs::write(directory.path().join("input.pdf"), pdf).map_err(before_start)?;
+        let child = command(directory.path())
+            .map_err(before_start)?
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(before_start)?;
         let child = Arc::new(Mutex::new(child));
-        let outcome = (|| {
+        let mut granted = false;
+        let mut observed: Option<Receipt> = None;
+        let outcome: Result<Option<Outcome>, String> = (|| {
             let (input, output) = {
                 let mut process = child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 (process.stdin.take().ok_or("print helper has no input pipe")?, process.stdout.take().ok_or("print helper has no output pipe")?)
@@ -229,6 +274,8 @@ impl Submission {
                 }
                 *state = State::Running(input);
                 if let State::Running(input) = &mut *state {
+                    // A broken pipe here does not prove that the grant went unread.
+                    granted = true;
                     input.write_all(b"start\n").and_then(|_| input.flush()).map_err(error)?;
                 }
             }
@@ -239,38 +286,82 @@ impl Submission {
                     Event::Cancelled => {
                         *self.state() = State::Cancelled;
                         self.0.1.notify_all();
-                        return Err(CANCELLED.into());
+                        return Ok(Some(Err(Failure::not_submitted(CANCELLED))));
                     }
-                    Event::Sending => {
-                        let mut state = self.state();
-                        let previous = std::mem::replace(&mut *state, State::Finished);
-                        *state = match previous {
-                            State::Running(input) | State::Sending(input) => State::Sending(input),
-                            other => other,
-                        };
-                        self.0.1.notify_all();
+                    Event::Sending => self.sending(),
+                    Event::Observed(receipt) => {
+                        if receipt.job_id.is_some() {
+                            match &mut observed {
+                                Some(previous) if previous.job_id == receipt.job_id => previous.status = receipt.status.or(previous.status),
+                                None => observed = Some(receipt),
+                                _ => {}
+                            }
+                            self.sending();
+                        }
                     }
-                    Event::Done(result) => return result,
+                    Event::Sheets(sent, total) => {
+                        if let Some(report) = &mut progress {
+                            report(sent, total);
+                        }
+                    }
+                    Event::Done(result) => return Ok(Some(result)),
                 }
             }
-            Err("the print helper stopped without a receipt".into())
+            Ok(None)
         })();
-        // A cancelled child has acknowledged that it cannot send. Other outcomes are terminal
-        // receipts or a broken protocol/pipe; reap the process and its private input files.
+        // After a protocol error there may still be a live child. Ordinary EOF means the helper
+        // already closed stdout; waiting preserves an access-violation or other native exit code.
         if outcome.is_err() {
             let _ = child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).kill();
         }
-        let status = child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).wait().map_err(error)?;
-        if outcome.is_ok() && !status.success() {
-            return Err("the print helper failed after its receipt".into());
+        let status = child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).wait();
+        let exit = status.as_ref().ok().and_then(|status| NativeStatus::from_exit(*status));
+        let result = match outcome {
+            Ok(Some(Ok(receipt))) if status.is_ok_and(|status| status.success()) => Ok(receipt),
+            Ok(Some(Ok(receipt))) => {
+                Err(Failure::OutcomeUnknown { message: "the print helper failed after its receipt".into(), status: exit, receipt: Some(receipt) })
+            }
+            Ok(Some(Err(failure))) => Err(failure),
+            outcome => {
+                let message = outcome.err().unwrap_or_else(|| "the print helper stopped without a receipt".into());
+                Err(if granted { Failure::unknown(message) } else { Failure::not_submitted(message) }.with_status(exit))
+            }
+        };
+        retain_observation(result, observed)
+    }
+}
+
+/// A helper can lose its final reply after forwarding a native job ID. That earlier evidence
+/// survives the transport failure and also fills an absent ID in a normal reply.
+fn retain_observation(outcome: Outcome, observed: Option<Receipt>) -> Outcome {
+    let Some(observed) = observed else { return outcome };
+    let add_id = |mut receipt: Receipt| {
+        if receipt.job_id.is_none() {
+            receipt.job_id.clone_from(&observed.job_id);
         }
-        outcome
+        receipt.status = receipt.status.or(observed.status);
+        receipt
+    };
+    match outcome {
+        Ok(receipt) => Ok(add_id(receipt)),
+        Err(Failure::NotSubmitted { message, status }) => Err(Failure::OutcomeUnknown { message, status, receipt: Some(observed) }),
+        Err(Failure::OutcomeUnknown { message, status, receipt }) => {
+            let receipt = match receipt {
+                Some(receipt) => add_id(receipt),
+                None => observed,
+            };
+            Err(Failure::OutcomeUnknown { message, status, receipt: Some(receipt) })
+        }
     }
 }
 
 /// Keep helper transport failures distinct from a printer's own error message.
 fn error(error: impl std::fmt::Display) -> String {
     format!("print helper: {error}")
+}
+
+fn before_start(cause: impl std::fmt::Display) -> Failure {
+    Failure::not_submitted(error(cause))
 }
 
 /// Read at most one byte beyond the cap so oversized files fail without unbounded allocation.
@@ -298,6 +389,12 @@ fn emit(event: &Event) -> Result<(), String> {
     writeln!(output).and_then(|_| output.flush()).map_err(error)
 }
 
+/// Send a sheet count over the same locked protocol stream as the job receipt.
+#[cfg(any(windows, test))]
+pub(crate) fn report_sheets(sent: usize, total: usize) {
+    let _ = emit(&Event::Sheets(sent, total));
+}
+
 /// Remove both plaintext inputs even when one fails; already-removed inputs count as success.
 pub(crate) fn remove_inputs(directory: &Path) -> Result<(), String> {
     let mut first_error = None;
@@ -317,12 +414,12 @@ pub(crate) fn remove_inputs(directory: &Path) -> Result<(), String> {
 pub(crate) fn helper(
     directory: &Path,
     cancel_request: impl Fn(&crate::Cancel) -> bool + Send + 'static,
-    submit: impl FnOnce(&[u8], &crate::Job, &crate::Cancel) -> Result<String, String>,
-) -> Result<(), String> {
+    submit: impl FnOnce(&[u8], &crate::Job, &crate::Cancel, fn(Receipt)) -> Outcome,
+) -> Result<(), Failure> {
     let mut input = BufReader::new(std::io::stdin());
-    emit(&Event::Ready)?;
-    if line(&mut input)?.as_deref() != Some("start") {
-        return Err("print helper requires a start acknowledgement".into());
+    emit(&Event::Ready).map_err(Failure::not_submitted)?;
+    if line(&mut input).map_err(Failure::not_submitted)?.as_deref() != Some("start") {
+        return Err(Failure::not_submitted("print helper requires a start acknowledgement"));
     }
     let cancel = crate::Cancel::new();
     let listener = cancel.clone();
@@ -349,13 +446,16 @@ pub(crate) fn helper(
                 std::process::exit(0);
             }
         })
-        .map_err(error)?;
-    let request: Request =
-        serde_json::from_slice(&bounded(std::fs::File::open(directory.join("job.json")).map_err(error)?, MAX_REQUEST)?).map_err(error)?;
-    let pdf = bounded(std::fs::File::open(directory.join("input.pdf")).map_err(error)?, MAX_PDF)?;
-    remove_inputs(directory)?;
-    let result = submit(&pdf, &request.job()?, &cancel);
-    emit(&Event::Done(result))
+        .map_err(before_start)?;
+    let request = std::fs::File::open(directory.join("job.json")).map_err(before_start)?;
+    let request: Request = serde_json::from_slice(&bounded(request, MAX_REQUEST).map_err(Failure::not_submitted)?).map_err(before_start)?;
+    let pdf = std::fs::File::open(directory.join("input.pdf")).map_err(before_start)?;
+    let pdf = bounded(pdf, MAX_PDF).map_err(Failure::not_submitted)?;
+    remove_inputs(directory).map_err(Failure::not_submitted)?;
+    let result = submit(&pdf, &request.job().map_err(Failure::not_submitted)?, &cancel, |receipt| {
+        let _ = emit(&Event::Observed(receipt));
+    });
+    emit(&Event::Done(result)).map_err(Failure::unknown)
 }
 
 /// Runs the print helper when the process was started with `--craft-print-helper`: the app's
@@ -368,8 +468,12 @@ pub fn helper_main() -> Option<i32> {
     if args.next().as_deref() != Some(std::ffi::OsStr::new(FLAG)) {
         return None;
     }
-    let result = args.next().ok_or_else(|| "print helper directory missing".to_owned()).and_then(|dir| {
-        helper(Path::new(&dir), crate::Cancel::cancel, |pdf, job, cancel| crate::submit_cancellable(pdf, job, &mut |_, _| {}, cancel).map_err(error))
+    let result = args.next().ok_or_else(|| Failure::not_submitted("print helper directory missing")).and_then(|dir| {
+        let progress = args.next().as_deref() == Some(std::ffi::OsStr::new("--sheet-progress"));
+        helper(Path::new(&dir), crate::Cancel::cancel, |pdf, job, cancel, observe| {
+            let mut report: fn(usize, usize) = if progress { report_sheets } else { |_, _| {} };
+            crate::windows::submit_observing(pdf, job, None, &mut report, cancel, observe)
+        })
     });
     if let Err(message) = &result {
         let _ = emit(&Event::Done(Err(message.clone())));

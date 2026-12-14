@@ -319,11 +319,9 @@ fn process_start(pid: u32) -> Option<u64> {
     }
 }
 
-/// `a == b`, taking the same time wherever they differ.
-pub fn tokens_match(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
+/// `a == b`, taking the same time wherever they differ. The comparison lives in
+/// [`craft_control_protocol`], so this crate and servers built on that crate check tokens alike.
+pub use craft_control_protocol::tokens_match;
 
 /// [`App::write_token_file`], with `create` making the new file with its contents, readable only
 /// by the user.
@@ -383,7 +381,7 @@ fn create_new_file(path: &Path, contents: &[u8]) -> Result<()> {
     f.sync_all()
 }
 
-/// How long creating the token file may take on Windows (#6145). It runs `whoami` and PowerShell;
+/// How long creating the token file may take on Windows (#6145). It runs PowerShell;
 /// on some computers a new process is left suspended (security software holding it), and waiting
 /// on it without a limit froze the app.
 #[cfg(windows)]
@@ -391,7 +389,7 @@ const CREATE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Windows: create `path` with the current user as owner and an access list of that user and
 /// SYSTEM only, given to Windows in the call that creates the file, with `contents` written
-/// through that handle (`craft_platform::owner_only::create_private_file`), then named `path`.
+/// through that handle, then named `path`.
 /// Another account never gets a moment in which the file has its folder's access list and could be
 /// opened. `custom_folder`: the file is in the folder the app's `CONTROL_DIR` names;
 /// [`create_within`] says what it changes when the create takes longer than [`CREATE_LIMIT`], and
@@ -401,8 +399,7 @@ fn create_for_user(path: &Path, contents: &[u8], custom_folder: bool, replace: b
     use craft_platform::owner_only;
     /// How many creates that were not waited for are still running.
     static STUCK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let private = |p: &Path, c: &[u8]| owner_only::current_user_sid().and_then(|me| owner_only::create_private_file(p, &me, c));
-    create_within(path, contents, custom_folder, replace, CREATE_LIMIT, &STUCK, private).0
+    create_within(path, contents, custom_folder, replace, CREATE_LIMIT, &STUCK, owner_only::create_private_file_for_current_user).0
 }
 
 /// What a create that wasn't waited for gives: in a folder the app's `CONTROL_DIR` names
@@ -653,14 +650,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn tokens_compare_whole() {
-        assert!(tokens_match("abc123", "abc123"));
-        assert!(!tokens_match("abc123", "abc124"));
-        assert!(!tokens_match("abc123", "abc12"));
-        assert!(!tokens_match("", "a"));
-    }
-
     /// The preference starts the listener by default, off it doesn't, and a port given on the
     /// command line or in the environment wins over it either way.
     #[test]
@@ -735,7 +724,7 @@ mod tests {
     #[test]
     fn a_token_file_from_an_exited_process_is_stale() {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "auth::tests::tokens_compare_whole"])
+            .args(["--exact", "auth::tests::the_preference_decides_unless_a_port_is_given"])
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();

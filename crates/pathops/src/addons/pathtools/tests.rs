@@ -206,8 +206,19 @@ fn the_length_a_drag_asks_for() {
     assert!(near(extend_length_to(&sp, false, pt(130.0, 10.0), ExtendMode::Straight).unwrap(), 30.0, 1e-6));
     assert!(near(extend_length_to(&sp, false, pt(40.0, 5.0), ExtendMode::Straight).unwrap(), -60.0, 1e-6));
     assert!(near(extend_length_to(&sp, true, pt(-25.0, 3.0), ExtendMode::Straight).unwrap(), 25.0, 1e-6));
-    // Never the whole path.
+    // Never the whole path: a drag past the other end shortens to the least that is left.
     assert!(extend_length_to(&sp, false, pt(-50.0, 0.0), ExtendMode::Straight).unwrap() > -100.0);
+    let bent = line(&[(0.0, 0.0), (100.0, 0.0), (100.0, 10.0)], false);
+    for (path, at_start, to, mode) in [
+        (&sp, false, pt(-50.0, 0.0), ExtendMode::Straight),
+        (&sp, true, pt(150.0, 0.0), ExtendMode::Bezier),
+        (&bent, false, pt(-50.0, 0.0), ExtendMode::Straight),
+        (&quarter(), true, pt(0.0, 150.0), ExtendMode::Arc),
+    ] {
+        let len = extend_length_to(path, at_start, to, mode).unwrap();
+        let left = extend_open(path, at_start, len, mode).expect("extend_open takes the length a drag asks for");
+        assert!(length(&left) < 1.0, "{}", length(&left));
+    }
     let arc = extend_length_to(&quarter(), false, pt(-100.0, 0.0), ExtendMode::Arc).unwrap();
     assert!(near(arc, std::f64::consts::FRAC_PI_2 * 100.0, 3.0), "{arc}");
     assert!(extend_length_to(&sp, false, pt(f64::NAN, 0.0), ExtendMode::Straight).is_none());
@@ -294,6 +305,25 @@ fn insert_at_keeps_the_shape_and_names_the_new_anchors() {
     let tri = line(&[(0.0, 0.0), (100.0, 0.0), (0.0, 100.0)], true);
     let (out, marks) = insert_at(&tri, &[(2, 0.5)]);
     assert_eq!((out.anchors.len(), out.anchors[3].p, marks), (4, pt(0.0, 50.0), BTreeSet::from([3])));
+}
+
+#[test]
+fn angles_follow_the_page_direction_and_wrap_at_the_left_axis() {
+    for y in [0.0, -0.0] {
+        assert_eq!(angle_of(Vec2::new(-1.0, y)), 180.0);
+        assert_eq!(angle_of(Vec2::new(1.0, y)).to_bits(), 0.0_f64.to_bits());
+    }
+
+    let directions = [(0.0, -1.0, 90.0), (0.0, 1.0, -90.0), (1.0, -1.0, 45.0), (-1.0, -1.0, 135.0), (-1.0, 1.0, -135.0), (1.0, 1.0, -45.0)];
+    for (x, y, expected) in directions {
+        let angle = angle_of(Vec2::new(x, y));
+        assert!(near(angle, expected, 1e-9), "({x}, {y}): {angle}");
+    }
+
+    let clockwise = angle_of(Vec2::new(-1.0, 1e-8));
+    let counterclockwise = angle_of(Vec2::new(-1.0, -1e-8));
+    assert!(clockwise > -180.0 && clockwise < -179.999_999, "{clockwise}");
+    assert!(counterclockwise > 179.999_999 && counterclockwise < 180.0, "{counterclockwise}");
 }
 
 #[test]

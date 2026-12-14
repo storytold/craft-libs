@@ -179,7 +179,7 @@ pub enum WebAntiAlias {
 /// The Download select's speeds in Kbps, one list for every app; 56.6 is the opening speed.
 pub const WEB_SPEEDS: [f64; 8] = [28.8, 56.6, 128.0, 256.0, 512.0, 1024.0, 2048.0, 8192.0];
 
-/// One table edit on the selected colours: the host applies it to its table model.
+/// A color table action: the host applies edits or handles file requests.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ColorTableEdit {
@@ -201,6 +201,10 @@ pub enum ColorTableEdit {
     Sort(TableOrder),
     /// Restores the generated table.
     Restore,
+    /// Save Color Table…: the host asks for a path and writes the shown table to a color table file.
+    Save,
+    /// Load Color Table…: the host asks for a color table file and makes its colors the table.
+    Load,
 }
 
 /// The order a colour table sorts in.
@@ -224,7 +228,8 @@ pub enum TableOrder {
 pub struct ColorTableEvent {
     /// The edit.
     pub edit: ColorTableEdit,
-    /// The selected colours, by colour, so the host skips those the shown table no longer has.
+    /// The selected colors, so the host skips those the shown table no longer has.
+    /// Empty for [`ColorTableEdit::Save`] and [`ColorTableEdit::Load`], which apply to the whole table.
     pub colors: Vec<[u8; 3]>,
 }
 
@@ -364,6 +369,13 @@ pub struct SaveForWebOptions {
     pub dither_amount: u8,
     /// Keeps transparency where the format allows it; otherwise the matte fills it.
     pub transparency: bool,
+    /// How an indexed format with transparency treats partly transparent pixels: `None` makes those under half
+    /// opacity transparent; the others make some of them transparent in a dither.
+    #[serde(default = "transparency_dither_default")]
+    pub transparency_dither: Dither,
+    /// 0 to 100: the strength of the `Diffusion` transparency dither.
+    #[serde(default = "transparency_dither_amount_default")]
+    pub transparency_dither_amount: u8,
     /// Writes an interlaced file (GIF, PNG).
     pub interlaced: bool,
     /// 0 to 100.
@@ -414,6 +426,16 @@ pub struct SaveForWebOptions {
 
 fn constrain_default() -> bool {
     true
+}
+
+/// The serde default of [`SaveForWebOptions::transparency_dither`]: none.
+fn transparency_dither_default() -> Dither {
+    Dither::None
+}
+
+/// The serde default of [`SaveForWebOptions::transparency_dither_amount`]: 100.
+fn transparency_dither_amount_default() -> u8 {
+    100
 }
 
 /// The serde default of [`SaveForWebOptions::html`]: on.
@@ -473,7 +495,8 @@ impl WebSlice {
 }
 
 impl Default for SaveForWebOptions {
-    /// The opening values: JPEG quality 60, Selective 128 colours, Diffusion 88 %, transparency, white matte,
+    /// The opening values: JPEG quality 60, Selective 128 colours, Diffusion 88 %, transparency without a transparency
+    /// dither (amount 100 %), white matte,
     /// Optimized, Convert to sRGB, Copyright, 100 %.
     fn default() -> Self {
         Self {
@@ -484,6 +507,8 @@ impl Default for SaveForWebOptions {
             dither: Dither::Diffusion,
             dither_amount: 88,
             transparency: true,
+            transparency_dither: transparency_dither_default(),
+            transparency_dither_amount: transparency_dither_amount_default(),
             interlaced: false,
             web_snap: 0,
             progressive: false,

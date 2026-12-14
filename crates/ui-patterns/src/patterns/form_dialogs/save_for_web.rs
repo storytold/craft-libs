@@ -11,10 +11,10 @@ use crate::patterns::presets::PresetState;
 use crate::runtime::requests::{HostAnswer, PathFilter, PathRequest};
 use crate::sections::{DialogRole, FooterButton};
 
-use crate::contract::{Bind, Held, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Gap, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _};
 
 use crate::display::Text;
-use crate::layout_components::{Row, Stack};
+use crate::layout_components::{Grid, Stack};
 use crate::style::TypeRole;
 
 use crate::runtime::env::{Env, Label};
@@ -23,7 +23,7 @@ use crate::runtime::memory::{Remember as _, SaveKey};
 
 use crate::runtime::motion::Animate;
 use crate::runtime::overlay::CloseReason;
-use craft_behavior::{PixelSize, Selection};
+use craft_behavior::{ColumnWidth, PixelSize, Selection};
 use craft_keymap::{Chord, Key, Mods};
 
 use craft_theme::{Rgba, variant::Tone};
@@ -98,6 +98,15 @@ const MAX_PERCENT: f64 = 1000.0;
 /// The zoom range of the panes, as fractions of the picture's size.
 const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.0001..=32.0;
 
+/// The size the dialog opens at until the user resizes it, in points; a view with fewer panes keeps it.
+const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 760.0);
+
+/// The least size the user can resize the dialog to, in points: two panes beside the settings column.
+const LEAST_SIZE: egui::Vec2 = egui::vec2(720.0, 520.0);
+
+/// Give the image comparison most of the room while honoring the export controls' minimum widths.
+const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(3.0), ColumnWidth::fill(2.0)];
+
 craft_ui::words! {
     /// The words of Save for Web, beside the common OK and Cancel.
     pub struct SaveForWebWords {
@@ -131,6 +140,9 @@ craft_ui::words! {
         noise: "saveForWeb.noise" = "Noise";
         amount: "saveForWeb.amount" = "Amount";
         transparency: "saveForWeb.transparency" = "Transparency";
+        transparency_dither: "saveForWeb.transparencyDither" = "Transparency Dither";
+        no_transparency_dither: "saveForWeb.noTransparencyDither" = "No Transparency Dither";
+        transparency_amount: "saveForWeb.transparencyAmount" = "Transparency Amount";
         interlaced: "saveForWeb.interlaced" = "Interlaced";
         web_snap: "saveForWeb.webSnap" = "Web Snap";
         lossy: "saveForWeb.lossy" = "Lossy";
@@ -591,6 +603,9 @@ pub struct SaveForWebDialog<'a> {
     /// Shows "Optimize to File Size…" under the Preset row.
     #[prop(flag)]
     optimize: bool,
+    /// Shows Save Color Table… and Load Color Table… in the table menu; each files a [`ColorTableEvent`].
+    #[prop(flag)]
+    table_files: bool,
     /// Whether the zoom row has Preview in Browser.
     #[prop]
     browser_preview: BrowserPreview,
@@ -633,6 +648,7 @@ impl<'a> SaveForWebDialog<'a> {
             color_tables: &COLOR_TABLES,
             marks: None,
             optimize: false,
+            table_files: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
             optimize_answer: None,
@@ -664,6 +680,7 @@ impl<'a> SaveForWebDialog<'a> {
             color_tables,
             marks,
             optimize,
+            table_files,
             browser_preview,
             optimize_start,
             optimize_answer,
@@ -686,10 +703,13 @@ impl<'a> SaveForWebDialog<'a> {
             .ok_label(ok_label.unwrap_or_else(|| words.save.clone()))
             .ok_enabled(!saving)
             .extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true)])
+            // The previews and the settings each scroll on their own, so the body does not.
+            .collection_body(true)
             .outer_gesture(true)
             .answers(answers)
             .on_reset(|cx| cx.memory::<Live>().reset())
-            .accept_stays_open(true);
+            .accept_stays_open(true)
+            .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE)));
         if let Some(open) = open {
             form = form.opened(open);
         }
@@ -768,8 +788,8 @@ impl<'a> SaveForWebDialog<'a> {
 
             let mut slice_click = None;
             let failed = failed_of(&pictures, live.selected);
-            Row::new().show(ui, |ui, _| {
-                Stack::new().fill().id_salt("preview").show(ui, |ui, _| {
+            Grid::new(&COLUMNS).fill().gap(Gap::Section).show(ui, |ui, _| {
+                Stack::new().fill().gap(Gap::Stack).id_salt("preview").show(ui, |ui, _| {
                     let reads = panes::Panes {
                         words: &words,
                         units: &units,
@@ -789,7 +809,7 @@ impl<'a> SaveForWebDialog<'a> {
                         Text::new(warning.clone()).role(TypeRole::Caption).tone(Tone::Warn).show(ui);
                     }
                 });
-                Stack::new().id_salt("settings").show(ui, |ui, _| {
+                Stack::new().fill().scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
                     let kit = options::Kit {
                         words: &words,
                         sizing: &sizing,
@@ -802,6 +822,7 @@ impl<'a> SaveForWebDialog<'a> {
                         color_tables,
                         document: &document,
                         optimize,
+                        table_files,
                         has_slices: !slices.is_empty(),
                     };
                     options::show(ui, &kit, options, &mut live, &mut asked)

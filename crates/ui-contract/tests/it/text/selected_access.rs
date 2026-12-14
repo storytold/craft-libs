@@ -11,6 +11,7 @@ use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
+use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::accesskit::{self, ActionRequest, NodeId, TreeId};
@@ -26,6 +27,7 @@ const LINE: &str = "fn main";
 struct FieldCodec {
     reject_bang: bool,
     numeric: bool,
+    suffix: Option<&'static str>,
 }
 
 impl Codec for FieldCodec {
@@ -44,7 +46,12 @@ impl Codec for FieldCodec {
     }
 
     fn filter(&self, c: char) -> bool {
-        !self.reject_bang || c != '!'
+        if self.suffix.is_some() { c.is_ascii_digit() } else { !self.reject_bang || c != '!' }
+    }
+
+    fn filter_draft(&self, text: &str) -> String {
+        let suffix = self.suffix.filter(|&suffix| text.ends_with(suffix)).unwrap_or("");
+        text[..text.len() - suffix.len()].chars().filter(|&c| self.filter(c)).chain(suffix.chars()).collect()
     }
 
     fn applies_as_typed(&self, text: &str) -> bool {
@@ -233,7 +240,16 @@ fn field(options: TextOptions, read_only: bool) -> (Fixture, Rc<RefCell<String>>
 }
 
 fn inspected_field(options: TextOptions, read_only: bool, reject_bang: bool) -> (Fixture, Rc<RefCell<String>>, Id, Rc<RefCell<String>>) {
-    let value = Rc::new(RefCell::new(String::from("Before")));
+    field_with_codec(options, read_only, "Before", FieldCodec { reject_bang, ..FieldCodec::default() })
+}
+
+fn field_with_codec(
+    options: TextOptions,
+    read_only: bool,
+    initial: &str,
+    codec: FieldCodec,
+) -> (Fixture, Rc<RefCell<String>>, Id, Rc<RefCell<String>>) {
+    let value = Rc::new(RefCell::new(initial.to_owned()));
     let id = Rc::new(Cell::new(Id::NULL));
     let debug = Rc::new(RefCell::new(String::new()));
     let observed = debug.clone();
@@ -244,7 +260,7 @@ fn inspected_field(options: TextOptions, read_only: bool, reject_bang: bool) -> 
             common: Common::new(),
             value: Bind::bound(&mut *text),
             options: options.clone(),
-            codec: FieldCodec { reject_bang, ..FieldCodec::default() },
+            codec: codec.clone(),
             debug: Some(observed.clone()),
         }
         .label("Name")
@@ -532,6 +548,33 @@ fn a_rejected_replacement_keeps_the_mapping_of_an_earlier_committed_insertion() 
     fixture.frame(events).settle();
     assert_eq!(&*values[0].borrow(), "11911", "the original second 1 stays after the committed insertion when the invalid edit is rolled back");
     assert_eq!(&*values[1].borrow(), "5678");
+}
+
+#[trial]
+fn a_replacement_commits_before_later_invalid_keyboard_input() {
+    let value = Rc::new(RefCell::new(String::from("1234")));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (held, seen) = (value.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = Field {
+            common: Common::new(),
+            value: Bind::bound(&mut *held.borrow_mut()),
+            options: TextOptions::default(),
+            codec: FieldCodec { numeric: true, ..FieldCodec::default() },
+            debug: None,
+        }
+        .label("Number")
+        .show(ui);
+        seen.set(out.response.id);
+    });
+    fixture.settle();
+    let id = id.get();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 0, 4)).settle();
+    let mut events = request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("99"));
+    events.push(Event::Text("x".into()));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "99", "the later invalid draft leaves the preceding valid replacement committed");
 }
 
 #[trial]
@@ -1809,10 +1852,217 @@ fn a_selection_of_shown_text_while_composing_selects_the_same_characters() {
     let events = select(&fixture, id, 1, 1);
     fixture.frame(events).settle();
     fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "ka".into(), active_range_chars: None })]).settle();
+    let events = select(&fixture, id, 3, 1);
+    fixture.frame(events).settle();
+    let selected = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+    assert_eq!(selected, Some((3, 1)), "the reversed selection retains both endpoints inside the preedit");
     let events = select(&fixture, id, 4, 5);
     fixture.frame(events).settle();
+    let selected = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+    assert_eq!(selected, Some((4, 5)), "the selection is reported in the shown text including the preedit");
     fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y"))).settle();
     assert_eq!(&*value.borrow(), "BeYore", "the replacement drops the composing text and replaces the shown \"f\"");
+}
+
+#[trial]
+fn a_double_click_select_all_reports_the_final_composing_selection() {
+    for (enabled, can_rerun) in [(false, true), (true, true), (false, false), (true, false)] {
+        let (mut fixture, value, id) = field(TextOptions { double_click_selects_all: enabled, ..TextOptions::default() }, false);
+        *value.borrow_mut() = "one two".to_owned();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(select(&fixture, id, 0, 0)).settle();
+        fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "ka ".into(), active_range_chars: None })]).settle();
+        let run = node(&fixture, first_run(&fixture, id)).expect("the composing text run");
+        let bounds = run.bounds().expect("text bounds");
+        let x = run.character_positions().expect("character positions")[4] + run.character_widths().expect("character widths")[4] * 0.25;
+        let pos = egui::pos2(bounds.x0 as f32 + x, ((bounds.y0 + bounds.y1) * 0.5) as f32);
+        fixture.click_at(pos);
+        fixture.frame(vec![pointer::press(pos)]);
+        if !can_rerun {
+            fixture.ctx().options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+        }
+        let shapes = fixture.frame_shapes_with(vec![pointer::release(pos)]);
+        let selected = |fixture: &Fixture| fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+        let expected = if enabled { (0, 10) } else { (3, 6) };
+        assert_eq!(selected(&fixture), Some(expected), "the release pass reports the final selection with reruns {can_rerun}");
+        let painted = if can_rerun || !enabled { shapes } else { fixture.frame_shapes() };
+        assert_painted_selection(&painted, "ka one two", expected);
+        fixture.settle();
+        assert_eq!(selected(&fixture), Some(expected), "the selection survives another pass");
+    }
+}
+
+#[trial]
+fn a_focus_click_selects_all_the_displayed_composing_text() {
+    for can_rerun in [true, false] {
+        let (mut fixture, value, id) = field(TextOptions { select_on_focus: true, ..TextOptions::default() }, false);
+        *value.borrow_mut() = "one two".to_owned();
+        fixture.settle();
+        let run = node(&fixture, first_run(&fixture, id)).expect("the text run");
+        let bounds = run.bounds().expect("text bounds");
+        let pos = egui::pos2((bounds.x0 + 4.0) as f32, ((bounds.y0 + bounds.y1) * 0.5) as f32);
+        fixture.frame(vec![pointer::press(pos)]);
+        if !can_rerun {
+            fixture.ctx().options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+        }
+        let preedit = Event::Ime(egui::ImeEvent::Preedit { text: "ka ".into(), active_range_chars: None });
+        let shapes = fixture.frame_shapes_with(vec![preedit, pointer::release(pos)]);
+        let selected = |fixture: &Fixture| fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+        assert_eq!(selected(&fixture), Some((0, 10)), "the focus click includes the composing text with reruns {can_rerun}");
+        let painted = if can_rerun { shapes } else { fixture.frame_shapes() };
+        let run = node(&fixture, first_run(&fixture, id)).expect("the composing text run");
+        assert_painted_selection(&painted, run.value().expect("the displayed text"), (0, 10));
+        fixture.settle();
+        assert_eq!(selected(&fixture), Some((0, 10)), "the selection survives another pass");
+    }
+}
+
+fn assert_painted_selection(shapes: &[egui::Shape], text: &str, (start, end): (usize, usize)) {
+    let galley = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(shape) if shape.galley.text() == text => Some(&shape.galley),
+            _ => None,
+        })
+        .expect("the field painted its displayed text in this frame");
+    let row = &galley.rows[0];
+    // The highlight fills the row height. Glyphs use the font atlas, and the preedit underline is below the top edge.
+    let painted = row
+        .row
+        .visuals
+        .mesh
+        .vertices
+        .iter()
+        .filter(|vertex| vertex.uv == egui::epaint::WHITE_UV && vertex.pos.y.abs() < 0.01)
+        .fold(egui::Rangef::NOTHING, |span, vertex| span.union(egui::Rangef::point(vertex.pos.x + row.pos.x)));
+    let x = |index: usize| galley.pos_from_cursor(egui::text::CCursor::new(index)).min.x;
+    assert!((painted.min - x(start)).abs() < 0.01 && (painted.max - x(end)).abs() < 0.01, "painted {painted:?} for selection {start}..{end}");
+}
+
+#[trial]
+fn a_preedit_update_keeps_the_selection_boundary_after_the_marked_text() {
+    for (updated, shown, end) in [("ZW", "aZWbc", 3), ("Z", "aZbc", 2), ("é界語", "aé界語bc", 4)] {
+        for (anchor, focus, expected) in [
+            (3, 4, (end, end + 1)),
+            (4, 3, (end + 1, end)),
+            (3, 3, (end, end)),
+            (0, 3, (0, end)),
+            (3, 0, (end, 0)),
+            (0, 1, (0, 1)),
+            (2, 4, (1, end + 1)),
+            (1, 3, (1, 1)),
+            (3, 1, (1, 1)),
+            (2, 2, (1, 1)),
+        ] {
+            let (mut fixture, value, id) = field(TextOptions::default(), false);
+            *value.borrow_mut() = "abc".to_owned();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            fixture.frame(select(&fixture, id, 1, 1)).settle();
+            fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "XY".into(), active_range_chars: None })]).settle();
+            fixture.frame(select(&fixture, id, anchor, focus)).settle();
+
+            let shapes = fixture.frame_shapes_with(vec![Event::Ime(egui::ImeEvent::Preedit { text: updated.into(), active_range_chars: None })]);
+            let selected = |fixture: &Fixture| fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+            assert_eq!(node(&fixture, first_run(&fixture, id)).expect("the updated composing run").value(), Some(shown));
+            assert_eq!(selected(&fixture), Some(expected), "update {updated:?}, selection {anchor}..{focus}");
+            if expected.0 != expected.1 {
+                assert_painted_selection(&shapes, shown, (expected.0.min(expected.1), expected.0.max(expected.1)));
+            }
+            fixture.settle();
+            assert_eq!(selected(&fixture), Some(expected), "the selection survives another pass");
+        }
+    }
+}
+
+#[trial]
+fn a_changed_composition_does_not_restore_stale_selection_after_deleting() {
+    for (updates, shown, expected) in
+        [(&["XY"][..], "XYbc", (0, 2)), (&["Z"][..], "Zbc", (0, 0)), (&["ZW"][..], "ZWbc", (0, 0)), (&["", "XY"][..], "XYbc", (0, 0))]
+    {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        *value.borrow_mut() = "abc".to_owned();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(select(&fixture, id, 1, 1)).settle();
+        fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "XY".into(), active_range_chars: None })]).settle();
+        fixture.frame(select(&fixture, id, 1, 3)).settle();
+        let mut events: Vec<_> =
+            updates.iter().map(|&text| Event::Ime(egui::ImeEvent::Preedit { text: text.into(), active_range_chars: None })).collect();
+        events.push(Event::Ime(egui::ImeEvent::DeleteSurrounding { before_chars: 1, after_chars: 0 }));
+        fixture.frame(events).settle();
+        assert_eq!(node(&fixture, first_run(&fixture, id)).expect("the updated composing run").value(), Some(shown));
+        assert_eq!(
+            fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus)),
+            Some(expected),
+            "only unchanged composing text retains its selection after {updates:?}"
+        );
+    }
+}
+
+#[trial]
+fn a_surrounding_delete_preserves_the_saved_composing_selection() {
+    // Each deletion and endpoint shape needs a fresh field and several passes to verify both the edit and restoration.
+    for (before, after, split) in [(0, 0, false), (1, 0, false), (0, 1, false), (1, 1, false), (9, 9, false), (1, 1, true)] {
+        for (anchor, focus) in [(1, 3), (3, 1), (0, 5), (5, 0), (2, 2)] {
+            let (mut fixture, value, id) = field(TextOptions::default(), false);
+            *value.borrow_mut() = "abc".to_owned();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            fixture.frame(select(&fixture, id, 1, 1)).settle();
+            fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "XY".into(), active_range_chars: None })]).settle();
+            fixture.frame(select(&fixture, id, anchor, focus)).settle();
+            let deletes = if split {
+                vec![
+                    Event::Ime(egui::ImeEvent::DeleteSurrounding { before_chars: before, after_chars: 0 }),
+                    Event::Ime(egui::ImeEvent::DeleteSurrounding { before_chars: 0, after_chars: after }),
+                ]
+            } else {
+                vec![Event::Ime(egui::ImeEvent::DeleteSurrounding { before_chars: before, after_chars: after })]
+            };
+            fixture.frame(deletes);
+            let shift = |at: usize| {
+                let at = at.saturating_sub(before.min(1));
+                at.min(5 - before.min(1) - after.min(2))
+            };
+            let expected = Some((shift(anchor), shift(focus)));
+            let selected = |fixture: &Fixture| fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+            assert_eq!(selected(&fixture), expected, "delete {before}/{after}, selection {anchor}/{focus}");
+            fixture.settle();
+            assert_eq!(selected(&fixture), expected, "the rebased selection survives another pass");
+        }
+    }
+}
+
+#[trial]
+fn a_multi_click_drag_keeps_its_granularity_while_composing() {
+    for (clicks, pressed, dragged) in [(2, (3, 6), (3, 10)), (3, (0, 10), (0, 10))] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        *value.borrow_mut() = "one two".to_owned();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let events = select(&fixture, id, 0, 0);
+        fixture.frame(events).settle();
+        fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "ka ".into(), active_range_chars: None })]).settle();
+
+        let run_id = first_run(&fixture, id);
+        let run = node(&fixture, run_id).expect("the composing text run");
+        assert_eq!(run.value(), Some("ka one two"));
+        let bounds = run.bounds().expect("the text run has bounds");
+        let positions = run.character_positions().expect("character positions");
+        let widths = run.character_widths().expect("character widths");
+        let inside = |index: usize| {
+            let x = positions.get(index).expect("character position") + widths.get(index).expect("character width") * 0.25;
+            egui::pos2(bounds.x0 as f32 + x, ((bounds.y0 + bounds.y1) * 0.5) as f32)
+        };
+        let (start, end) = (inside(4), inside(8));
+        let selection = |fixture: &Fixture| fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+
+        for _ in 1..clicks {
+            fixture.click_at(start);
+        }
+        fixture.frame(vec![pointer::press(start)]);
+        assert_eq!(selection(&fixture), Some(pressed), "the last press starts the {clicks}-click selection");
+        fixture.frame(vec![pointer::moved(end)]);
+        assert_eq!(selection(&fixture), Some(dragged), "dragging into the middle of the next word keeps the {clicks}-click granularity");
+        fixture.release_at(end);
+    }
 }
 
 #[trial]
@@ -2046,6 +2296,20 @@ fn a_selection_after_a_committed_repeated_character_keeps_its_characters() {
 }
 
 #[trial]
+fn an_ime_insertion_maps_a_selection_held_after_a_key() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 1, 1)).settle();
+    let mut events = vec![Event::Ime(egui::ImeEvent::Commit("e".into())), key_press(egui::Key::ArrowLeft, egui::Modifiers::NONE)];
+    events.extend(select(&fixture, id, 1, 2));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+    fixture.frame(events);
+    assert_eq!(&*value.borrow(), "Beefore", "the selection and replacement wait for the later pass");
+    fixture.settle();
+    assert_eq!(&*value.borrow(), "BeYfore", "the held selection follows the original character past the inserted one");
+}
+
+#[trial]
 fn a_scroll_request_before_a_tab_does_not_hold_the_tab() {
     let values = [Rc::new(RefCell::new(String::from("Before"))), Rc::new(RefCell::new(String::from("Other")))];
     let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
@@ -2221,6 +2485,36 @@ fn an_ime_commit_applies_before_a_replacement_moves_focus_to_another_field() {
 }
 
 #[trial]
+fn an_ime_commit_after_a_replacement_moves_with_the_focus() {
+    let values = [Rc::new(RefCell::new(String::from("Before"))), Rc::new(RefCell::new(String::new()))];
+    let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+    let (held, seen) = (values.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
+            let out = Field {
+                common: Common::new(),
+                value: Bind::bound(&mut *value.borrow_mut()),
+                options: TextOptions::default(),
+                codec: FieldCodec::default(),
+                debug: None,
+            }
+            .label(label)
+            .show(ui);
+            id.set(out.response.id);
+        }
+    });
+    fixture.settle();
+    let (first, second) = (ids[0].get(), ids[1].get());
+    fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+    let mut events = request(second.accesskit_id(), AccessAction::ReplaceSelectedText, text("XY"));
+    events.push(Event::Ime(egui::ImeEvent::Commit("ka".into())));
+    fixture.frame(events).settle();
+    assert_eq!(fixture.tree().focused_key().raw(), second.accesskit_id().0, "the replacement focuses the second field");
+    assert_eq!(&*values[0].borrow(), "Before", "the following commit leaves the first field alone");
+    assert_eq!(&*values[1].borrow(), "XYka", "the following commit reaches the newly focused field");
+}
+
+#[trial]
 fn a_child_field_keeps_its_ime_commit_before_a_replacement_moves_focus() {
     for action in [AccessAction::ReplaceSelectedText, AccessAction::SetValue] {
         let windows = craft_ui_test_kit::windows::Windows::new();
@@ -2352,4 +2646,51 @@ fn editor_access_requests_keep_their_places_among_keys_and_text() {
         ],
         "each access request follows the keys and text that precede it"
     );
+}
+
+#[trial]
+fn a_clipboard_paste_at_the_character_limit_preserves_unselected_text() {
+    let options = TextOptions { limit: Some(7), ..TextOptions::default() };
+    for ((anchor, focus), pasted, expected) in [((1, 3), "XYZW", "BXYZore"), ((3, 1), "éβ文Z", "Béβ文ore"), ((1, 1), "XY", "BXefore")] {
+        let (mut fixture, value, id) = field(options.clone(), false);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        fixture.frame(select(&fixture, id, anchor, focus)).settle();
+        fixture.frame(vec![Event::Paste(pasted.into())]).settle();
+        assert_eq!(&*value.borrow(), expected, "paste over {anchor}..{focus} keeps the unselected text");
+    }
+}
+
+#[trial]
+fn a_limited_clipboard_paste_keeps_valid_text_after_a_rejected_character() {
+    let options = TextOptions { limit: Some(7), ..TextOptions::default() };
+    let (mut fixture, value, id, _) = inspected_field(options, false, true);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 6, 6)).settle();
+    fixture.frame(vec![Event::Paste("!é".into())]).settle();
+    assert_eq!(&*value.borrow(), "Beforeé", "the rejected character uses none of the room for the paste");
+}
+
+#[trial]
+fn a_limited_clipboard_paste_uses_room_freed_by_rejected_draft_text() {
+    let options = TextOptions { limit: Some(3), ..TextOptions::default() };
+    let (mut fixture, value, id, _) = inspected_field(options, false, true);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 6, 6)).settle();
+    let mut events = request(id.accesskit_id(), AccessAction::SetValue, text("!Be"));
+    events.push(Event::Paste("X".into()));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "BeX", "the rejected draft character uses none of the room for the paste");
+}
+
+#[trial]
+fn a_limited_clipboard_paste_keeps_a_suffix_retained_by_the_draft_filter() {
+    let options = TextOptions { limit: Some(5), ..TextOptions::default() };
+    let codec = FieldCodec { suffix: Some(" m2"), ..FieldCodec::default() };
+    let (mut fixture, value, id, _) = field_with_codec(options, false, "1 m2", codec);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(select(&fixture, id, 1, 1)).settle();
+    fixture.frame(vec![Event::Paste("3456".into())]).settle();
+    assert_eq!(&*value.borrow(), "13 m2");
+    let selection = fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+    assert_eq!(selection, Some((2, 2)), "the caret stays between the inserted digit and the suffix");
 }

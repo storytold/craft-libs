@@ -52,8 +52,9 @@ use craft_theme::InterfaceFont;
 use egui::{FontData, FontDefinitions, FontFamily, FontProvider};
 
 pub(super) use chain::{EM_SQUARE_SCRIPTS, covers, is_cjk};
+pub(crate) use fit::descent;
 pub(in crate::fonts) use install::record_facts;
-pub(crate) use install::{StackFacts, stack_facts};
+pub(crate) use install::{StackFacts, installed_covers, stack_facts};
 
 use super::FontRef;
 use super::coverage::script_sample;
@@ -68,7 +69,7 @@ use super::system::ui_face;
 /// proportional family.
 pub const SEMIBOLD: &str = "semibold";
 
-/// The family [`crate::style`] draws the `TabTitle` type role with (document tab titles in the semibold look), led by the
+/// The family [`crate::style`] draws the `TabTitle` type role with (condensed document tab titles in the semibold look), led by the
 /// craft face with the `tab` role. Without it, that role draws as the semibold roles do.
 pub const TAB_TITLE: &str = "tab-title";
 

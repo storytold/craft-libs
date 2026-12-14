@@ -2,7 +2,7 @@
 
 use super::{Elide, Shade, Text};
 use crate::contract::{Props as _, Show as _, ShowContainer as _};
-use crate::layout_components::{Grid, Row};
+use crate::layout_components::{Grid, Row, Stack};
 use crate::primitives::Span;
 use crate::style::TypeRole;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
@@ -141,6 +141,16 @@ fn text_contents(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
                 Text::new(name).role(TypeRole::Label).tone(tone).id_salt(name).show(ui);
             }
             Text::new("Disabled").role(TypeRole::Label).enabled(false).id_salt("disabled").show(ui);
+        })
+        .into()
+}
+
+#[story(Text, covers = [], drive = Drive::Never)]
+fn text_grow_to(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .fill()
+        .show(ui, |ui, body| {
+            Text::styled(vec![Span::new("01:24:36").tabular()]).numeric(5076.0).grow_to(TypeRole::Display).show_at(ui, body.rect);
         })
         .into()
 }

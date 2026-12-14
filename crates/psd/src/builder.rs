@@ -92,7 +92,9 @@ impl PixelData {
         }
     }
 
-    fn composite_plane(&self, c: usize, n: usize) -> Vec<u8> {
+    /// `keep_hidden`: a fully transparent pixel keeps its color (an alpha plane is stored with
+    /// it); otherwise it is white.
+    fn composite_plane(&self, c: usize, n: usize, keep_hidden: bool) -> Vec<u8> {
         // Photoshop stores transparent composites against white; layer channels stay straight.
         // The matte works on the stored samples: white is the maximum, which in CMYK (stored
         // inverted) is no ink, so the inks are drawn on white paper at their coverage.
@@ -108,7 +110,7 @@ impl PixelData {
                 .map(|p| {
                     let s = if invert { 255 - p[c] } else { p[c] };
                     let (color, alpha) = (u32::from(s), u32::from(p[spp - 1]));
-                    if alpha == 0 { s } else { ((color * alpha + 127) / 255 + 255 - alpha) as u8 }
+                    if alpha == 0 && keep_hidden { s } else { ((color * alpha + 127) / 255 + 255 - alpha) as u8 }
                 })
                 .collect(),
             Self::Rgba16(v) | Self::GrayA16(v) | Self::Cmyka16(v) => v
@@ -117,11 +119,11 @@ impl PixelData {
                 .flat_map(|p| {
                     let s = if invert { 65535 - p[c] } else { p[c] };
                     let (color, alpha) = (u32::from(s), u32::from(p[spp - 1]));
-                    let value = if alpha == 0 { s } else { ((color * alpha + 32767) / 65535 + 65535 - alpha) as u16 };
+                    let value = if alpha == 0 && keep_hidden { s } else { ((color * alpha + 32767) / 65535 + 65535 - alpha) as u16 };
                     value.to_be_bytes()
                 })
                 .collect(),
-            Self::Solid(p) => p.composite_plane(c, 1).repeat(n),
+            Self::Solid(p) => p.composite_plane(c, 1, keep_hidden).repeat(n),
         }
     }
 }
@@ -341,7 +343,8 @@ impl PsdBuilder {
     /// Supplies the merged composite (straight samples, same format as layers, full canvas).
     /// A transparent composite is stored against white, quantized at the document depth, as
     /// Photoshop stores it: RGB and gray over white, CMYK inks at their coverage on white paper.
-    /// [`PsdFile::composite_rgba8`] and [`PsdFile::composite_f32`] remove the matte again.
+    /// [`PsdFile::composite_rgba8`] and [`PsdFile::composite_f32`] remove the matte again. A file
+    /// without layers stores no alpha plane: its composite is the colors on white.
     pub fn composite(&mut self, pixels: PixelData) -> &mut Self {
         self.composite = Some(pixels);
         self
@@ -607,10 +610,13 @@ impl PsdBuilder {
                     return Err(PsdError::invalid("a solid fill is for layers, not the composite"));
                 }
                 self.check_pixels(p, n)?;
-                let with_alpha = !p.alpha_is_opaque(n);
+                let matted = !p.alpha_is_opaque(n);
+                // Without layers a reader takes an alpha plane for an extra channel: the colors,
+                // on white, are stored alone.
+                let with_alpha = matted && !layers.is_empty();
                 let mut planes = Vec::new();
                 for c in 0..cc + usize::from(with_alpha) {
-                    planes.extend(if with_alpha { p.composite_plane(c, n) } else { p.plane(c, n) });
+                    planes.extend(if matted { p.composite_plane(c, n, with_alpha) } else { p.plane(c, n) });
                 }
                 (true, planes, with_alpha)
             }
