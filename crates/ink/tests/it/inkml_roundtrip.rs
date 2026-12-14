@@ -268,6 +268,35 @@ fn a_declared_device_pressure_range_is_imported_and_saved() {
 }
 
 #[test]
+fn an_unpressured_stroke_with_a_nondefault_pressure_maximum_is_refused() {
+    let mut stroke = Stroke::new(vec![point(0.0, 0.0)], Brush::default(), Color::BLACK);
+    stroke.pressure_max = 256;
+    assert!(!stroke.is_valid());
+    assert!(matches!(craft_ink::inkml::write(&ink(vec![stroke]), &Limits::default()), Err(craft_ink::InkmlError::InvalidStroke { index: 0, .. })));
+}
+
+#[test]
+fn strokes_with_different_pressure_ranges_keep_their_contexts() {
+    let stroked = |pressure_max: u16, pressure: u16| {
+        let mut stroke = Stroke::new(vec![point(0.0, 0.0).with_pressure(pressure)].into_iter().collect(), Brush::default(), Color::BLACK);
+        stroke.pressure_max = pressure_max;
+        stroke
+    };
+    let original = ink(vec![stroked(256, 43), stroked(1024, 900), stroked(256, 200)]);
+    let text = craft_ink::inkml::write(&original, &Limits::default()).expect("writes");
+    assert!(text.contains(r#"<inkml:channel name="F" type="integer" min="0" max="256" units="dev"/>"#), "{text}");
+    assert!(text.contains(r#"<inkml:channel name="F" type="integer" min="0" max="1024" units="dev"/>"#), "{text}");
+    assert!(text.contains(r##"<inkml:trace contextRef="#ctx1" brushRef="#br0">"##), "{text}");
+    assert!(text.contains(r##"<inkml:trace contextRef="#ctx2" brushRef="#br1">"##), "{text}");
+    assert!(text.contains(r##"<inkml:trace contextRef="#ctx1" brushRef="#br2">"##), "{text}");
+    let back = craft_ink::inkml::read(text.as_bytes(), &Limits::default()).expect("reads");
+    for (want, got) in original.strokes.iter().zip(&back.strokes) {
+        assert_eq!(got.pressure_max, want.pressure_max);
+        assert_eq!(got.points[0].pressure, want.points[0].pressure);
+    }
+}
+
+#[test]
 fn the_difference_encoding_decodes_compact_values_stars_and_inherited_prefixes() {
     let part = |trace: &str| {
         format!(

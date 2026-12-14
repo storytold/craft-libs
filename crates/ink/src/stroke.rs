@@ -404,6 +404,9 @@ impl Stroke {
         if self.points.iter().any(|p| p.pressure.is_some() != has_pressure) {
             return Some("pressure is recorded for only some points");
         }
+        if !has_pressure && self.pressure_max != MAX_PRESSURE {
+            return Some("a stroke without pressure has a non-default pressure maximum");
+        }
         if !self.brush.is_valid() {
             return Some("the brush is not one the format stores");
         }

@@ -381,6 +381,7 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
     let mut barbs: Vec<(f32, [f32; 2])> = Vec::new();
     let mut paths: Vec<Vec<[f32; 2]>> = Vec::new();
     let (mut out, mut gap) = (false, f32::INFINITY);
+    let mut between: Vec<[f32; 2]> = Vec::new();
     // The point that closes an excursion is where the barb's return leg ends; keep it with the
     // path so the outgoing leg and the return can be fitted separately.
     // A sparse return can overshoot the tip by a point or two; count that as the return too, or
@@ -403,8 +404,12 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
                 path.push(*q);
             }
         } else {
-            if out && let Some(path) = paths.last_mut() {
-                path.push(*q);
+            if out {
+                if let Some(path) = paths.last_mut() {
+                    path.push(*q);
+                }
+            } else if barbs.len() == 1 {
+                between.push(*q);
             }
             out = false;
             if barbs.len() == 1 {
@@ -413,6 +418,25 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
         }
     }
     let &[(l1, b1), (l2, b2)] = barbs.as_slice() else { return None };
+    // The near-tip path between the barbs returns to the tip without a large reversal or detour.
+    // A detour that crosses from ahead of the tip to behind it spans more than the return zone,
+    // and a single long step is a reversal even when it stays inside it.
+    if between.len() >= 2 {
+        let allow = 1.5 * return_near;
+        if between.windows(2).any(|pair| dist(pair[0], pair[1]) > (0.35 * l1.min(l2)).max(allow)) {
+            return None;
+        }
+        let dir = [(tip[0] - tail[0]) / shaft, (tip[1] - tail[1]) / shaft];
+        let (mut lo, mut hi) = (0.0f32, 0.0f32);
+        for q in &between {
+            let along = (q[0] - tip[0]) * dir[0] + (q[1] - tip[1]) * dir[1];
+            lo = lo.min(along);
+            hi = hi.max(along);
+        }
+        if hi - lo > allow {
+            return None;
+        }
+    }
     // A barb is two straight legs: out from the tip to its farthest point, then back toward the
     // tip. Fitting the whole excursion against the outgoing segment would reject a straight
     // return that passes the tip by a point or two, so fit each leg against its own segment.
@@ -480,9 +504,10 @@ fn polygon_distance(c: &[[f32; 2]], p: [f32; 2]) -> f32 {
 /// How far the points stray from the ellipse inscribed in the `w` × `h` box at (`x0`, `y0`): the
 /// RMS of each point's normalised radius minus one (0 on the ellipse), over the points and the
 /// midpoints of the segments between them, so a sparse straight-sided figure cannot pass as an
-/// ellipse on its corners alone. Also whether any sample strays more than a quarter of the radius
-/// from the ellipse: a spur of one or several samples that the RMS can average away in a densely
-/// sampled outline. Ordinary hand wobble stays well below that bound.
+/// ellipse on its corners alone. Also whether any sample or closest approach on a segment strays
+/// more than a quarter of the radius from the ellipse: a spur of one or several samples that the
+/// RMS can average away in a densely sampled outline. Ordinary hand wobble stays well below that
+/// bound.
 fn ellipse_fit(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> (f32, bool) {
     let (rx, ry) = (w / 2.0, h / 2.0);
     if rx <= 0.0 || ry <= 0.0 || p.is_empty() {
@@ -498,9 +523,18 @@ fn ellipse_fit(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> (f32, bool) 
     }
     let mut count = p.len();
     for pair in p.windows(2) {
-        let d = deviation([(pair[0][0] + pair[1][0]) / 2.0, (pair[0][1] + pair[1][1]) / 2.0]);
-        sum += d * d;
-        far |= d > 0.25;
+        let midpoint_deviation = deviation([(pair[0][0] + pair[1][0]) / 2.0, (pair[0][1] + pair[1][1]) / 2.0]);
+        sum += midpoint_deviation * midpoint_deviation;
+        far |= midpoint_deviation > 0.25;
+        // A straight segment is linear in normalised coordinates, so its closest approach to the
+        // centre can fall between the midpoint and an endpoint.
+        let a = [(pair[0][0] - cx) / rx, (pair[0][1] - cy) / ry];
+        let b = [(pair[1][0] - cx) / rx, (pair[1][1] - cy) / ry];
+        let delta = [b[0] - a[0], b[1] - a[1]];
+        let len2 = delta[0] * delta[0] + delta[1] * delta[1];
+        let t = if len2 > 0.0 { (-(a[0] * delta[0] + a[1] * delta[1]) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        let min_radius = (a[0] + t * delta[0]).hypot(a[1] + t * delta[1]);
+        far |= (min_radius - 1.0).abs() > 0.25;
         count += 1;
     }
     ((sum / count as f32).sqrt(), far)
@@ -814,7 +848,8 @@ fn perimeter_traversal(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> bool
     let (cx, cy) = (x0 + rx, y0 + ry);
     let angle = |q: &[f32; 2]| ((q[1] - cy) / ry).atan2((q[0] - cx) / rx);
     let mut previous = angle(&p[0]);
-    let (mut forward, mut backward) = (0.0f32, 0.0f32);
+    let (mut position, mut max_position, mut min_position) = (0.0f32, 0.0f32, 0.0f32);
+    let (mut max_backward, mut max_forward) = (0.0f32, 0.0f32);
     for q in &p[1..] {
         let next = angle(q);
         let mut delta = next - previous;
@@ -823,20 +858,22 @@ fn perimeter_traversal(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> bool
         } else if delta < -std::f32::consts::PI {
             delta += std::f32::consts::TAU;
         }
-        if delta >= 0.0 {
-            forward += delta;
-        } else {
-            backward -= delta;
-        }
+        position += delta;
+        max_position = max_position.max(position);
+        min_position = min_position.min(position);
+        max_backward = max_backward.max(max_position - position);
+        max_forward = max_forward.max(position - min_position);
         previous = next;
     }
     // One direction must make the lap; the other must stay within small pen reversals, so a full
     // lap followed by a large retraced arc is rejected even though its net turn is a full lap.
-    let progress = forward - backward;
+    // Measure the largest angular drawdown rather than summing every tiny correction, and cap
+    // progress at one lap plus a small overlap at closure.
+    let progress = position;
     let lap = 0.95 * std::f32::consts::TAU;
     let wobble = 0.1 * std::f32::consts::TAU;
     let max_lap = std::f32::consts::TAU + 0.1 * std::f32::consts::TAU;
-    (progress >= lap && progress <= max_lap && backward <= wobble) || (-progress >= lap && -progress <= max_lap && forward <= wobble)
+    (progress >= lap && progress <= max_lap && max_backward <= wobble) || (-progress >= lap && -progress <= max_lap && max_forward <= wobble)
 }
 
 /// How far the path turns at `b` coming from `a` and going on to `c`, degrees (0 = straight on).
@@ -1372,6 +1409,20 @@ mod tests {
         crossed.extend(clean.clone());
         assert!(!matches!(recognise(&crossed), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&crossed));
         assert!(matches!(recognise(&clean), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&clean));
+        // A circle with a half-degree correction after every degree still makes one lap; the
+        // tiny reversals must not accumulate past the wobble allowance.
+        let circle = |deg: f32| {
+            let a = deg.to_radians();
+            [50.0 + 50.0 * a.cos(), 50.0 + 50.0 * a.sin()]
+        };
+        let mut corrected = vec![circle(0.0)];
+        for deg in 1..=360 {
+            corrected.push(circle(deg as f32));
+            if deg < 360 {
+                corrected.push(circle(deg as f32 - 0.5));
+            }
+        }
+        assert!(matches!(recognise(&corrected), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&corrected));
     }
 
     #[test]
@@ -1930,6 +1981,23 @@ mod tests {
     }
 
     #[test]
+    fn an_ellipse_segment_cutting_deep_inside_is_not_an_ellipse() {
+        // A sparse segment can pass between two acceptable endpoints and midpoints while cutting
+        // more than a quarter radius inside the ellipse.
+        let sample = |r: f32, deg: f32| {
+            let a = deg.to_radians();
+            [50.0 + 50.0 * r * a.cos(), 2.0 + 2.0 * r * a.sin()]
+        };
+        let mut stroke = vec![sample(1.0, 0.0), sample(0.76, -25.0), sample(1.2, 55.0)];
+        let mut deg = 56.0f32;
+        while deg <= 360.0 {
+            stroke.push(sample(1.0, deg));
+            deg += 0.125;
+        }
+        assert!(!matches!(recognise(&stroke), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&stroke));
+    }
+
+    #[test]
     fn a_spur_off_an_ellipse_is_not_an_ellipse() {
         let ellipse = |n: usize| -> Vec<[f32; 2]> {
             (0..n).map(|i| i as f32 / n as f32 * std::f32::consts::TAU).map(|a| [50.0 + 50.0 * a.cos(), 2.0 + 2.0 * a.sin()]).collect()
@@ -1982,6 +2050,9 @@ mod tests {
         // The same head ending at the second barb is still an arrow.
         let arrow = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [100.0, 0.0], [80.0, 20.0]];
         assert!(matches!(recognise(&arrow), Some(InkShape::Arrow { .. })), "{:?}", recognise(&arrow));
+        // A large reversal inside the return zone between the barbs is not a return to the tip.
+        let detour = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [100.0, 0.0], [106.0, 0.0], [94.0, 0.0], [100.0, 0.0], [80.0, 20.0]];
+        assert!(!matches!(recognise(&detour), Some(InkShape::Arrow { .. })), "{:?}", recognise(&detour));
     }
 
     #[test]

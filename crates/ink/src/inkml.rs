@@ -238,12 +238,43 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Ink, Error> {
     // extra properties. The clones are charged against the byte budget so a small part that
     // names one large brush a thousand times cannot retain far more than its own size.
     let mut retained = 0usize;
+    // An inherited reference is the same borrowed slice for every child trace; cache by its
+    // address and length so a long shared id is resolved and hashed once rather than per trace.
+    let mut context_cache: HashMap<(usize, usize), &Context> = HashMap::new();
+    let mut brush_cache: HashMap<(usize, usize), &BrushDef> = HashMap::new();
     for trace in traces {
-        let context = definitions.context(trace.context)?;
+        let context = match trace.context {
+            Some(reference) => {
+                let key = (reference.as_ptr() as usize, reference.len());
+                if let Some(context) = context_cache.get(&key) {
+                    *context
+                } else {
+                    let context = definitions.context(Some(reference))?;
+                    context_cache.insert(key, context);
+                    context
+                }
+            }
+            None => definitions.context(None)?,
+        };
         // A trace's own `brushRef` (or its groups') wins over the context's; without either, the
-        // part's first brush stands.
+        // part's first brush stands. Resolve only the reference this trace actually uses, so an
+        // override does not validate an unused inherited reference.
         let brush_ref = trace.brush.or(context.brush.as_deref());
-        let (brush, color, order) = definitions.brush(brush_ref)?;
+        let brush_def = match brush_ref {
+            Some(reference) => {
+                let key = (reference.as_ptr() as usize, reference.len());
+                if let Some(brush) = brush_cache.get(&key) {
+                    *brush
+                } else {
+                    let brush = definitions.brush(Some(reference))?;
+                    brush_cache.insert(key, brush);
+                    brush
+                }
+            }
+            None => definitions.brush(None)?,
+        };
+        let brush = brush_def.brush.clone();
+        let (color, order) = (brush_def.color, brush_def.order);
         retained = retained.saturating_add(brush.extra.iter().map(|(name, value)| name.len().saturating_add(value.len())).sum::<usize>());
         if retained > limits.max_bytes {
             return Err(Error::TooLarge { size: retained, max: limits.max_bytes });
@@ -319,14 +350,19 @@ pub fn write(ink: &Ink, limits: &Limits) -> Result<String, Error> {
         // must not gain a zero-pressure channel it would read back as recorded. Each declared
         // device range gets its own context so imported samples keep their scale on save.
         let mut pressure_ranges: Vec<u16> = Vec::new();
+        let mut pressure_ids: HashMap<u16, usize> = HashMap::new();
         for stroke in &ink.strokes {
-            if stroke.has_pressure() && !pressure_ranges.contains(&stroke.pressure_max) {
+            if stroke.has_pressure() && !pressure_ids.contains_key(&stroke.pressure_max) {
+                let id = pressure_ranges.len() + 1;
+                pressure_ids.insert(stroke.pressure_max, id);
                 pressure_ranges.push(stroke.pressure_max);
             }
         }
         out.push_str(&context_xml("ctx0", None));
+        within_bytes(&out, limits)?;
         for (i, &pressure_max) in pressure_ranges.iter().enumerate() {
             out.push_str(&context_xml(&format!("ctx{}", i + 1), Some(pressure_max)));
+            within_bytes(&out, limits)?;
         }
         for (i, stroke) in ink.strokes.iter().enumerate() {
             out.push_str(&brush_xml(&format!("br{i}"), stroke));
@@ -335,11 +371,7 @@ pub fn write(ink: &Ink, limits: &Limits) -> Result<String, Error> {
         out.push_str("</inkml:definitions>");
         within_bytes(&out, limits)?;
         for (i, stroke) in ink.strokes.iter().enumerate() {
-            let context = if stroke.has_pressure() {
-                pressure_ranges.iter().position(|&max| max == stroke.pressure_max).map_or(0, |index| index + 1)
-            } else {
-                0
-            };
+            let context = if stroke.has_pressure() { pressure_ids.get(&stroke.pressure_max).copied().unwrap_or(0) } else { 0 };
             let trace = encode_trace(stroke);
             out.push_str("<inkml:trace contextRef=\"#ctx");
             let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{context}\" brushRef=\"#br{i}\">"));
@@ -397,6 +429,8 @@ struct Context {
 struct ChannelDef {
     name: String,
     resolution: f64,
+    min: Option<f64>,
+    max: Option<f64>,
 }
 
 /// One brush element and the stroke data its properties carry.
@@ -446,15 +480,14 @@ impl Definitions {
         }
     }
 
-    fn brush(&self, reference: Option<&str>) -> Result<(Brush, Color, u32), Error> {
-        let found = match reference {
+    fn brush(&self, reference: Option<&str>) -> Result<&BrushDef, Error> {
+        match reference {
             Some(reference) => {
                 let id = reference_id(reference)?;
-                self.brush_ids.get(id).and_then(|index| self.brushes.get(*index)).ok_or_else(|| Error::DanglingRef(reference.to_owned()))?
+                self.brush_ids.get(id).and_then(|index| self.brushes.get(*index)).ok_or_else(|| Error::DanglingRef(reference.to_owned()))
             }
-            None => self.brushes.first().ok_or(Error::Missing("inkml:brush"))?,
-        };
-        Ok((found.brush.clone(), found.color, found.order))
+            None => self.brushes.first().ok_or(Error::Missing("inkml:brush")),
+        }
     }
 }
 
@@ -531,6 +564,16 @@ fn read_context(el: &El) -> Result<Context, Error> {
         if channels.len() == MAX_CHANNELS {
             return Err(Error::BadValue { what: "channel count", value: (MAX_CHANNELS + 1).to_string() });
         }
+        let bound = |attribute: &str| -> Result<Option<f64>, Error> {
+            let Some(text) = channel.attr(attribute) else { return Ok(None) };
+            text.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite())
+                .map(Some)
+                .ok_or_else(|| Error::BadValue { what: "channel range", value: format!("{attribute} {text}") })
+        };
+        let (min, max) = (bound("min")?, bound("max")?);
         if name == "F" {
             // Pressure is stored as a device value in 0..=the declared maximum, and that maximum is
             // written back with the samples. A physical unit, a non-zero minimum or an empty range
@@ -540,22 +583,21 @@ fn read_context(el: &El) -> Result<Context, Error> {
             {
                 return Err(Error::BadValue { what: "channel units", value: units.to_owned() });
             }
-            if let Some(min) = channel.attr("min")
-                && min.trim().parse::<f64>().ok() != Some(0.0)
+            if let Some(min) = min
+                && min != 0.0
             {
-                return Err(Error::BadValue { what: "channel range", value: format!("min {min}") });
+                let text = channel.attr("min").unwrap_or_default();
+                return Err(Error::BadValue { what: "channel range", value: format!("min {text}") });
             }
-            if let Some(max) = channel.attr("max") {
-                let parsed = max
-                    .trim()
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|v| v.is_finite() && v.fract() == 0.0 && *v >= 1.0 && *v <= f64::from(u16::MAX))
-                    .ok_or_else(|| Error::BadValue { what: "channel range", value: format!("max {max}") })?;
-                pressure_max = parsed as u16;
+            if let Some(max) = max {
+                if max.fract() != 0.0 || !(1.0..=f64::from(u16::MAX)).contains(&max) {
+                    let text = channel.attr("max").unwrap_or_default();
+                    return Err(Error::BadValue { what: "channel range", value: format!("max {text}") });
+                }
+                pressure_max = max as u16;
             }
         }
-        channels.push(ChannelDef { name: name.to_owned(), resolution: DEFAULT_RESOLUTION });
+        channels.push(ChannelDef { name: name.to_owned(), resolution: DEFAULT_RESOLUTION, min, max });
     }
     if channels.is_empty() {
         return Err(Error::BadValue { what: "channel count", value: channels.len().to_string() });
@@ -589,20 +631,25 @@ fn read_context(el: &El) -> Result<Context, Error> {
     Ok(Context { brush: el.attr("brushRef").map(str::to_owned), channels, x, y, f, pressure_max })
 }
 
-/// A channel's resolution in values per centimetre. `units` names the length the values count:
-/// `1/cm` (the default), `1/mm`, `1/in` or `1/pt`. A device unit is only meaningful for a
-/// channel whose values are not coordinates, so it is accepted there and the resolution is
-/// unused; any other unit is refused rather than assumed to be `1/cm`.
+/// A channel's resolution in values per centimetre. `units` names either inverse lengths the
+/// values count (`1/cm`, the default, `1/mm`, `1/in`, `1/pt`) or the length of one value (`cm`,
+/// `mm`, `in`, `pt`). A device unit is only meaningful for a channel whose values are not
+/// coordinates, so it is accepted there and the resolution is unused; any other unit is refused
+/// rather than assumed to be `1/cm`.
 fn channel_resolution(property: &El, channel: &str) -> Result<f64, Error> {
     let units = property.attr("units").unwrap_or("1/cm");
     if units.trim() == "1/dev" && channel != "X" && channel != "Y" {
         return Ok(DEFAULT_RESOLUTION);
     }
-    let per_cm = match units.trim() {
-        "" | "1/cm" => 1.0,
-        "1/mm" => 10.0,
-        "1/in" => 1.0 / 2.54,
-        "1/pt" => 72.0 / 2.54,
+    let (scale, direct) = match units.trim() {
+        "" | "1/cm" => (1.0, false),
+        "1/mm" => (10.0, false),
+        "1/in" => (1.0 / 2.54, false),
+        "1/pt" => (72.0 / 2.54, false),
+        "cm" => (1.0, true),
+        "mm" => (0.1, true),
+        "in" => (2.54, true),
+        "pt" => (2.54 / 72.0, true),
         other => return Err(Error::BadValue { what: "channel units", value: other.to_owned() }),
     };
     let value = property.attr("value").ok_or(Error::BadValue { what: "channel resolution", value: String::new() })?;
@@ -612,7 +659,11 @@ fn channel_resolution(property: &El, channel: &str) -> Result<f64, Error> {
         .ok()
         .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1e9)
         .ok_or_else(|| Error::BadValue { what: "channel resolution", value: value.to_owned() })?;
-    Ok(number * per_cm)
+    let resolution = if direct { 1.0 / (number * scale) } else { number * scale };
+    if !resolution.is_finite() || resolution <= 0.0 {
+        return Err(Error::BadValue { what: "channel resolution", value: value.to_owned() });
+    }
+    Ok(resolution)
 }
 
 fn read_brush(el: &El) -> Result<BrushDef, Error> {
@@ -878,8 +929,13 @@ fn decode_trace(el: &El, context: &Context, max_points: usize) -> Result<Vec<Str
             return Err(Error::BadValue { what: "trace point", value: point.trim().to_owned() });
         }
         let coordinate = |index: usize| -> Result<f64, Error> {
-            let value = values.get(index).copied().unwrap_or(0) as f64;
-            let resolution = context.channels.get(index).map_or(DEFAULT_RESOLUTION, |c| c.resolution);
+            let value = values.get(index).copied().unwrap_or(0);
+            let channel = context.channels.get(index);
+            let value = value as f64;
+            if channel.is_some_and(|channel| channel.min.is_some_and(|min| value < min) || channel.max.is_some_and(|max| value > max)) {
+                return Err(Error::BadValue { what: "trace coordinate", value: point.trim().to_owned() });
+            }
+            let resolution = channel.map_or(DEFAULT_RESOLUTION, |channel| channel.resolution);
             let cm = value / resolution;
             if !cm.is_finite() || cm.abs() > MAX_COORD_CM {
                 return Err(Error::BadValue { what: "trace coordinate", value: point.trim().to_owned() });

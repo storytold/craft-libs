@@ -343,7 +343,8 @@ fn an_explicit_ellipse_tip_is_accepted() {
     // Office defines `ellipse` as the default tip: it must read as a pen, not be refused.
     let part =
         brush_part(r##"<inkml:brushProperty name="tip" value="ellipse"/>"##, r##"<inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace>"##);
-    assert!(read(part.as_bytes(), &Limits::default()).is_ok());
+    let ink = read(part.as_bytes(), &Limits::default()).expect("reads");
+    assert_eq!(ink.strokes[0].brush.tool, craft_ink::Tool::Pen);
 }
 
 #[test]
@@ -484,6 +485,41 @@ fn a_resolution_for_an_undeclared_channel_is_refused() {
     let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="Y" name="resolution" value="100" units="1/cm"/></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!1000 1000</inkml:trace></inkml:ink>"##;
     let ink = read(part.as_bytes(), &Limits::default()).expect("reads");
     assert_eq!((ink.strokes[0].points[0].x, ink.strokes[0].points[0].y), (1.0, 10.0));
+}
+
+#[test]
+fn coordinate_channel_bounds_are_enforced() {
+    let part = |bounds: &str, trace: &str| {
+        format!(
+            r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer" {bounds}/><inkml:channel name="Y" type="integer" min="-10" max="10"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">{trace}</inkml:trace></inkml:ink>"##
+        )
+    };
+    for (bounds, trace, ok) in [
+        (r#"min="0" max="100""#, "!0 0", true),
+        (r#"min="0" max="100""#, "!100 !-10", true),
+        (r#"min="0" max="100""#, "!101 0", false),
+        (r#"min="0" max="100""#, "!-1 0", false),
+        ("", "!101 -10", true),
+    ] {
+        let part = part(bounds, trace);
+        let result = read(part.as_bytes(), &Limits::default());
+        assert_eq!(result.is_ok(), ok, "{bounds} {trace}: {result:?}");
+    }
+}
+
+#[test]
+fn a_resolution_may_be_a_direct_length() {
+    for (units, value, x) in [("cm", "0.01", 10.0), ("mm", "0.1", 10.0), ("in", "0.01", 25.4), ("pt", "0.72", 25.4)] {
+        let part = format!(
+            r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="X" name="resolution" value="{value}" units="{units}"/><inkml:channelProperty channel="Y" name="resolution" value="1000" units="1/cm"/></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!1000 0</inkml:trace></inkml:ink>"##
+        );
+        let ink = read(part.as_bytes(), &Limits::default()).expect("direct length resolution reads");
+        assert!((ink.strokes[0].points[0].x - x).abs() < 1e-9, "{units}: {:?}", ink.strokes[0].points[0]);
+    }
+    // A direct length so small that its inverse overflows is refused rather than stored as zero or
+    // infinity.
+    let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="X" name="resolution" value="1e-320" units="cm"/><inkml:channelProperty channel="Y" name="resolution" value="1000" units="1/cm"/></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!1000 0</inkml:trace></inkml:ink>"##;
+    assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { what: "channel resolution", .. })));
 }
 
 #[test]
