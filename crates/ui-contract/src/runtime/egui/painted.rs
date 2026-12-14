@@ -36,10 +36,12 @@ struct Elided {
     full: String,
 }
 
+/// Equal when the cut runs read the same: the same galley, or an equal one laid out again after the text caches dropped
+/// it, cut from the same full text. The fixture lookup still keys a run by its galley's address (`address`).
 #[cfg(feature = "testing")]
 impl PartialEq for Elided {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.galley, &other.galley) && self.full == other.full
+        (Arc::ptr_eq(&self.galley, &other.galley) || *self.galley == *other.galley) && self.full == other.full
     }
 }
 
@@ -91,4 +93,31 @@ pub(crate) fn note_elided(_: &Context, _: &Arc<Galley>, _: &str) {}
 #[cfg(feature = "testing")]
 pub(crate) fn full_text_of_painted(ctx: &Context, galley: &Arc<Galley>, nth: usize) -> Option<String> {
     pass_state::with::<Elisions, _>(ctx, |log| log.full.get(&address(galley)).and_then(|(_, full)| full.get(nth).cloned()))
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod elision_tests {
+    use super::Elided;
+    use crate::testing::trial;
+    use std::sync::Arc;
+
+    /// A cut run laid out again into a new galley after the caches dropped the first one journals as the same note.
+    #[trial]
+    fn a_relaid_galley_with_the_same_contents_is_the_same_cut_run() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::fonts::deflated_default_definitions());
+        let mut laid = None;
+        let mut output = ctx.run_pass(Default::default(), |ctx| {
+            laid =
+                Some(ctx.fonts_mut(|fonts| fonts.layout_no_wrap("Tra\u{2026}".to_owned(), egui::FontId::proportional(12.0), egui::Color32::WHITE)));
+        });
+        output.textures_delta.clear();
+        assert!(laid.is_some(), "the pass lays out the run");
+        let Some(galley) = laid else { return };
+        let relaid = Arc::new((*galley).clone());
+        assert!(!Arc::ptr_eq(&galley, &relaid));
+        let first = Elided { galley, full: "Transform".to_owned() };
+        assert_eq!(first, Elided { galley: relaid.clone(), full: "Transform".to_owned() });
+        assert_ne!(first, Elided { galley: relaid, full: "Transparency".to_owned() });
+    }
 }
