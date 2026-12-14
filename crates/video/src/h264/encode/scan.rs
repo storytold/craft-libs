@@ -323,4 +323,42 @@ mod tests {
             }
         }
     }
+
+    /// A scan may be read while its last frame is an IDR frame whose content only the next frame gives: reading the
+    /// weights changes nothing, and after that frame they are, and the plan is, those of a scan that was never read. With
+    /// an entry for each frame, and with entries of two frames that the IDR frame opens or completes.
+    #[test]
+    fn a_scan_read_at_a_pending_idr_goes_on_as_if_it_had_not_been_read() {
+        let mut cfg = EncoderConfig::new(32, 32, 25, 1);
+        cfg.keyint = 4;
+        cfg.scenecut = false;
+        // planned at two frames a second, so that the spread over a second leaves each frame a budget of its own
+        let plan = |scan: &FrameScan| {
+            let (weights, span) = scan.weights();
+            let plan = ScanPlan::new(&weights, span, scan.len(), 2.0, None).unwrap_or_else(|| panic!("no plan at {} frames", scan.len()));
+            (weights, span, (0..=4).map(|k| plan.before((scan.len() - k) as f64)).collect::<Vec<f64>>())
+        };
+        for before in [0, MAX_ENTRIES, MAX_ENTRIES + 1] {
+            let scan = |read: bool| {
+                let mut scan = FrameScan::new(&cfg).unwrap_or_else(|e| panic!("{e}"));
+                for _ in 0..before {
+                    scan.record(1_000.0);
+                }
+                scan.frames = before as u64;
+                // an IDR frame, three P frames, the IDR frame read at and the frame after it
+                for t in 0..6usize {
+                    let y: Vec<u8> = (0..32 * 32).map(|i| ((i % 32) * 7 + (i / 32) * 5 + (i * 31 + t * 17) % 11) as u8).collect();
+                    scan.push_luma(Luma::Eight(&y), 32).unwrap_or_else(|e| panic!("{e}"));
+                    if read && t == 4 {
+                        assert!(scan.pending.is_some(), "{before} frames before: the IDR frame waits for the next one");
+                        assert!(plan(&scan) == plan(&scan), "{before} frames before: read twice");
+                    }
+                }
+                plan(&scan)
+            };
+            let (read, whole) = (scan(true), scan(false));
+            assert_eq!((read.1, read.2), (whole.1, whole.2), "{before} frames before: the budgets planned for the last frames");
+            assert!(read.0 == whole.0, "{before} frames before: the weights");
+        }
+    }
 }
