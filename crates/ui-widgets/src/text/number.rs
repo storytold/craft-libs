@@ -692,7 +692,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// Only the side label scrubs, as in an options bar: a drag on the field's body is the text's (it focuses the
     /// field and selects), with or without the focus, and the pointer over the body is the text cursor. A drag on the
-    /// label scrubs as with [`scrub_by_label`](Self::scrub_by_label).
+    /// label scrubs as with [`scrub_by_label`](Self::scrub_by_label). Its scrub drops the fraction a fine (Alt) drag
+    /// leaves instead of rounding it up, as [`truncate_scrubbed`](Self::truncate_scrubbed) does (photocraft#19750).
     #[must_use]
     pub fn label_scrub_only(mut self) -> Self {
         self.label_scrub_only = true;
@@ -1481,7 +1482,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let shown_rule = rule.clone();
         let clamp_display = self.clamp_display;
         let exact = self.round_trip_f32;
-        let truncate = self.truncate_scrubbed;
+        // An options bar's field (`label_scrub_only`) drops the fraction too.
+        let truncate = self.truncate_scrubbed || self.label_scrub_only;
         let range = self.range.clone();
         let fallback = if exact { in_f32_range(0.0, range.as_ref())? } else { 0.0 };
         // The cut goes toward where the scrub started, so a fine drag away from the start in either direction, from a
