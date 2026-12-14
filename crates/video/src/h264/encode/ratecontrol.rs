@@ -293,9 +293,11 @@ pub struct RateControl {
     pub pass1: Vec<FrameStat>,
     last_q: f64,
     /// Virtual history for 1-pass ABR: (frame count, complexity of one virtual frame), fixed at the first frame
-    /// the rate model started with, and how many frames were coded before that one (see `start_over`).
+    /// the rate model started with, and that frame's place in coding order (see `start_over`).
     prior: Option<(f64, f64)>,
     model_from: u64,
+    /// Frames planned by `frame_qp`: ahead of `frames` while the B-frames of a mini-GOP, planned together, are coded.
+    planned: u64,
     /// 1-pass ABR: the rate-model terms (`coef · cplx^QCOMP / type_factor`) of the recently coded P and B frames,
     /// averaged per type, and how many frames of each type have been coded (indexed like `coef`; I unused).
     type_s: [f64; 4],
@@ -358,6 +360,7 @@ impl RateControl {
             last_q: 0.0,
             prior: None,
             model_from: 0,
+            planned: 0,
             type_s: [0.0; 4],
             type_n: [0; 4],
             b_per_p,
@@ -461,14 +464,15 @@ impl RateControl {
     /// history as the first one did. After an opening that is all but empty (black, a plain card) they say nothing
     /// about the picture that follows: their sizes are headers and skipped macroblocks, so the model took that
     /// picture, often a whole IDR, for nearly free as well, and planned several seconds' bits for it. The bits
-    /// spent so far, and those left unspent, still count in the overflow correction.
+    /// spent so far, and those left unspent, still count in the overflow correction, as do those of the B-frames
+    /// planned before that picture and not yet coded.
     fn start_over(&mut self) {
         self.coef = INITIAL_COEF;
         self.coef_n = [0; 4];
         self.type_n = [0; 4];
         self.sum_s = 0.0;
         self.prior = None;
-        self.model_from = self.frames;
+        self.model_from = self.planned;
     }
 
     /// Choose the frame QP (fractional) for frame `index` (coding order) of `t` with lookahead complexities `intra` and
@@ -483,6 +487,7 @@ impl RateControl {
         if self.prior.is_some_and(|(_, c0)| cplx > START_OVER_RATIO * c0) {
             self.start_over();
         }
+        self.planned += 1;
         let qp = match &self.kind {
             RcKind::Qp(q) => {
                 let q = *q as f64;
@@ -511,7 +516,7 @@ impl RateControl {
                 let fps = self.fps;
                 let (pn0, c0) = *self.prior.get_or_insert_with(|| (fps.max(1.0), if t == SliceType::I { 0.5 * cplx } else { cplx }));
                 let per_frame = self.inter_term(c0);
-                let coded = (self.frames - self.model_from) as f64;
+                let coded = self.frames.saturating_sub(self.model_from) as f64;
                 let fade = (1.0 - coded / pn0).max(0.0);
                 let (pn, ps) = (pn0 * fade, pn0 * fade * per_frame);
                 let s = self.sum_s + s_here + ps;
@@ -602,18 +607,11 @@ impl RateControl {
         qp
     }
 
-    /// Update after coding a frame with actual `bits`; `boost` as in [`Self::frame_qp`].
-    pub fn update(&mut self, t: SliceType, bref: bool, qp: f64, cplx: f64, bits: u64, boost: f64) {
+    /// Re-estimate the rate model from a coded frame; the arguments are those of [`Self::update`].
+    fn learn(&mut self, t: SliceType, bref: bool, qp: f64, cplx: f64, bits: u64, boost: f64) {
         let boost = if boost.is_finite() && boost > 0.0 { boost } else { 1.0 };
         let ti = model_idx(t, bref);
         let cplx = cplx.max(1.0);
-        if t != SliceType::B {
-            self.ref_peq = [self.ref_peq[1], qp - self.tf.offset(t)];
-            self.refs_n = self.refs_n.saturating_add(1);
-            self.bref_peq = None;
-        } else if bref {
-            self.bref_peq = Some(qp - self.tf.offset(t));
-        }
         // 1-pass ABR: what the model expected a frame of this type to cost before this one was measured
         let c0 = self.prior.map_or(cplx, |p| p.1);
         let guess = self.type_term(ti, c0);
@@ -639,7 +637,6 @@ impl RateControl {
             // what this frame took beyond one frame's budget, in budgets
             let over = bits as f64 / (f64::from(kbps) * 1000.0 / self.fps) - 1.0;
             if t == SliceType::I {
-                self.gop_inter = 0.0;
                 self.gop_i = (s_frame, over);
                 self.p_excess = 0.0;
                 self.i_excess = self.excess_of_i(c0);
@@ -652,7 +649,6 @@ impl RateControl {
                 }
                 self.type_s[ti] += (s_frame - self.type_s[ti]) * 0.2f64.max(1.0 / (f64::from(n) + 2.0));
                 self.type_n[ti] = n.saturating_add(1);
-                self.gop_inter += 1.0;
                 if t == SliceType::P {
                     let inter = self.inter_term(c0);
                     let model = if inter > 0.0 { self.type_s[1] / inter - 1.0 } else { 0.0 };
@@ -664,6 +660,22 @@ impl RateControl {
                 }
             }
         }
+    }
+
+    /// Update after coding a frame with actual `bits`; `boost` as in [`Self::frame_qp`].
+    pub fn update(&mut self, t: SliceType, bref: bool, qp: f64, cplx: f64, bits: u64, boost: f64) {
+        if t != SliceType::B {
+            self.ref_peq = [self.ref_peq[1], qp - self.tf.offset(t)];
+            self.refs_n = self.refs_n.saturating_add(1);
+            self.bref_peq = None;
+        } else if bref {
+            self.bref_peq = Some(qp - self.tf.offset(t));
+        }
+        // not from a frame planned before the one the model started over with
+        if self.frames >= self.model_from {
+            self.learn(t, bref, qp, cplx, bits, boost);
+        }
+        self.gop_inter = if t == SliceType::I { 0.0 } else { self.gop_inter + 1.0 };
         self.total_bits += bits as f64;
         if let RcKind::TwoPass(tp) = &mut self.kind
             && let Some((i, _)) = tp.inflight.pop_front()
@@ -833,6 +845,30 @@ mod tests {
         }
         let lead = code(I, 400_000.0, 100.0 * budget);
         assert!(lead > 12.0 && lead <= 24.0, "{lead:.1} budgets forgiven, 24 frames to pay them back");
+    }
+
+    #[test]
+    fn a_b_frame_planned_before_the_restart_does_not_teach_the_new_model() {
+        use SliceType::{B, I, P};
+        // Display order: black I, black B, detailed B, and a P that repeats the detailed picture, so that its own
+        // complexity is low. Both B-frames are planned before either is coded, and the second starts the model over.
+        let (black, detailed) = (7_000.0, 100_000.0);
+        let mut rc = RateControl::new(RcKind::Abr { kbps: 1_000 }, 24.0, Some(1_000), Some(4_000), 250, 2, TypeFactors::new(false));
+        for (t, bits) in [(I, 500), (P, 60_000)] {
+            let qp = rc.frame_qp(t, false, black, black, 0, 1.0);
+            rc.update(t, false, qp, black, bits, 1.0);
+        }
+        let vbv_fill = rc.vbv_fill;
+        let qps = [black, detailed].map(|cplx| rc.frame_qp(B, false, cplx, cplx, 0, 1.0));
+        assert_eq!(rc.coef, INITIAL_COEF, "the detailed B-frame starts the model over");
+        rc.update(B, false, qps[0], black, 200, 1.0);
+        assert_eq!((rc.coef, rc.coef_n, rc.type_n, rc.sum_s), (INITIAL_COEF, [0; 4], [0; 4], 0.0), "the black one teaches it nothing");
+        rc.update(B, false, qps[1], detailed, 30_000, 1.0);
+        assert_eq!((rc.coef_n, rc.type_n), ([0, 0, 1, 0], [0, 0, 1, 0]));
+        assert!((rc.coef[2] * detailed / qp2qscale(qps[1]) - 30_000.0).abs() < 1e-6, "the detailed one is its first measurement: {}", rc.coef[2]);
+        // the bits of both still count
+        assert_eq!((rc.frames, rc.total_bits), (4, 90_700.0));
+        assert!((rc.vbv_fill - (vbv_fill - 30_200.0 + 2.0 * 1_000_000.0 / 24.0)).abs() < 1e-6);
     }
 
     #[test]
