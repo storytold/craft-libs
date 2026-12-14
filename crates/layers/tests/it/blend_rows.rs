@@ -46,6 +46,32 @@ fn opacity_and_fill_remain_visible_in_a_narrow_dock() {
     }
 }
 
+/// The blend select's and Opacity's rects in a dock `width` wide at `density` and `text`.
+fn rects_in(width: f32, density: craft_theme::Size, text: craft_theme::TextSize) -> (Rect, Rect) {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut properties = LayerProperties::new("normal");
+    properties.editable = true;
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(width);
+        let _ = BlendRows::new(Some(&properties), &modes).show(ui);
+    });
+    fixture.density(density).text_size(text).settle();
+    let select = fixture.by_role(Role::COMBO_BOX).first().expect("the blend select").rect;
+    let opacity = fixture.by_label("Opacity").expect("Opacity spin button").rect;
+    (select, opacity)
+}
+
+#[trial]
+fn opacity_stands_beside_the_blend_select_where_both_fit() {
+    use craft_theme::{Size, TextSize};
+    // The blend select gives way to the lock strip, so the grid stacks only when the lock strip and the percentage
+    // column do not fit beside each other, not when the select asks for a whole field.
+    for (width, density, text) in [(300.0, Size::Compact, TextSize::Small), (400.0, Size::Comfortable, TextSize::Medium)] {
+        let (select, opacity) = rects_in(width, density, text);
+        assert!(opacity.left() >= select.right(), "{width} pt dock: Opacity {opacity:?} stands beside the blend select {select:?}");
+    }
+}
+
 #[trial]
 fn a_field_keeps_its_side_label_while_its_tooltip_shows() {
     let modes = FakeLayers::sample().blend_modes(false, "normal");

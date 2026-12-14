@@ -10,7 +10,7 @@ use craft_ui::contract::{Bind, Entry, Gap, NoValue, Outcome, Props as _, Show as
 use craft_ui::form::Field;
 use craft_ui::layout::ColumnGroup;
 use craft_ui::layout_components::{Grid, Row};
-use craft_ui::pickers::Select;
+use craft_ui::pickers::{Select, SelectLook};
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::text::NumberField;
@@ -168,12 +168,15 @@ impl<'a> BlendRows<'a> {
         let mut events = Vec::new();
         let (mut opacity, mut fill) = (None, None);
         // Keep the percentages in one column when there is room. A narrow dock stacks the cells
-        // at their measured minimum widths, so neither label nor editor is pushed past its edge.
+        // at their measured minimum widths, so neither label nor editor is pushed past its edge. The
+        // blend select is fitted, with no field-length floor, so the first column's least is the
+        // lock strip and the grid stacks only where that and the percentage column do not fit.
         const COLUMNS: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::Content];
         let block = Grid::new(COLUMNS).fill_width().gap(Gap::Item).enabled(enabled).show(ui, |ui, _| {
             let blend_name = words.blend_mode.clone();
             let picked = Select::new(blend_name.clone(), Bind::given(props.blend_key.clone()), blend_modes)
                 .preview()
+                .look(SelectLook::Fitted)
                 .sizing(Sizing::FillWidth)
                 .enabled(editable)
                 .tooltip(TooltipSpec::new(blend_name).disabled_text(unavailable.clone()))
