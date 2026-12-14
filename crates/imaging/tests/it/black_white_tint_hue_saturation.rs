@@ -188,6 +188,7 @@ fn cancelling_hue_or_saturation_drag_restores_the_achromatic_hue_and_rgb() {
         type_into(&mut fixture, "Hue", "240");
         let before = host.borrow().value;
         host.borrow_mut().phases.clear();
+        host.borrow_mut().events.clear();
         let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| name(fixture.tree(), target.node) == Some(label)).unwrap();
         let by = vec2(slider.rect.width() * 0.15, 0.0);
         fixture.drag_hold_at(slider.center(), by).settle();
@@ -199,8 +200,55 @@ fn cancelling_hue_or_saturation_drag_restores_the_achromatic_hue_and_rgb() {
         assert_eq!(phases.first(), Some(&GesturePhase::Begin));
         assert_eq!(phases.last(), Some(&GesturePhase::Cancel));
         assert!(!phases.contains(&GesturePhase::Commit), "the old gesture actor owns Escape rollback");
+        let held = host.borrow();
+        let cancels: Vec<_> = held
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                EditEvent::Cancel { reason, before, .. } => Some((*reason, before)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cancels.len(), 1, "Escape alone ends the real pointer gesture exactly once: {:?}", held.events);
+        assert_eq!(cancels[0].0, CancelReason::Escape);
+        assert!(cancels[0].1.is_some(), "an unchanged host retains its rollback snapshot");
+        drop(held);
         type_into(&mut fixture, "Saturation", "100");
         blue_with_original_brightness_and_alpha(host.borrow().value);
+    }
+}
+
+#[trial]
+fn escape_alone_cancels_a_focused_tint_wheel_run_once_with_rollback() {
+    for label in ["Hue", "Saturation"] {
+        let (mut fixture, host) = editor(gray_tint());
+        type_into(&mut fixture, "Hue", "240");
+        let before = host.borrow().value;
+        let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| name(fixture.tree(), target.node) == Some(label)).unwrap();
+        fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &slider).settle();
+        assert_eq!(fixture.tree().focused_key(), slider.node);
+        host.borrow_mut().events.clear();
+        fixture.frame(vec![craft_ui::testing::pointer::moved(slider.center())]);
+        fixture.frame(vec![craft_ui::testing::pointer::wheel_lines(1.0)]);
+        assert!(host.borrow().events.iter().any(|event| matches!(event, EditEvent::Begin { .. })));
+        assert!(!host.borrow().events.iter().any(|event| matches!(event, EditEvent::Commit { .. })));
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        fixture.advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(host.borrow().value, before);
+        assert_eq!(shown(&fixture, "Hue"), 240.0);
+        let held = host.borrow();
+        let cancels: Vec<_> = held
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                EditEvent::Cancel { reason, before, .. } => Some((*reason, before)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cancels.len(), 1, "the focused wheel actor ends exactly once: {:?}", held.events);
+        assert_eq!(cancels[0].0, CancelReason::Escape);
+        assert!(cancels[0].1.is_some());
+        assert!(!held.events.iter().any(|event| matches!(event, EditEvent::Commit { .. })));
     }
 }
 
@@ -321,8 +369,7 @@ fn a_host_replacement_and_escape_in_the_same_pass_keeps_the_whole_tint_value() {
                 host.borrow_mut().events.clear();
                 fixture.drag_hold_at(slider.center(), by).settle();
             } else {
-                // A focused wheel run has no captured pointer press. Its Escape
-                // intent reaches edit_intents before Slider::follow_target.
+                // Exercise a real focused wheel run as well as a captured pointer press.
                 fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &slider).settle();
                 assert_eq!(fixture.tree().focused_key(), slider.node, "the actual {label} slider owns keyboard focus");
                 host.borrow_mut().events.clear();
@@ -361,10 +408,15 @@ fn a_host_replacement_and_escape_in_the_same_pass_keeps_the_whole_tint_value() {
                 })
                 .collect();
             assert_eq!(cancels.len(), 1, "the original actor cancels exactly once: {:?}", held.events);
-            // Captured-press Escape goes to the pointer router, not component
-            // intents, so target replacement legitimately wins as HostChanged.
-            let reason = if pointer_drag { CancelReason::HostChanged } else { CancelReason::Escape };
-            assert_eq!(cancels[0].0, reason, "the real router path (pointer: {pointer_drag}) must be exercised");
+            // edit_intents handles any routed Escape/press cancellation before Slider::follow_target.
+            // Otherwise follow_target ends this same gesture for HostChanged. The simultaneous
+            // inputs do not promise which route wins; the single terminal outcome is identical.
+            // The separate Escape-only and replacement-before-Escape trials assert each reason exactly.
+            assert!(
+                matches!(cancels[0].0, CancelReason::Escape | CancelReason::HostChanged),
+                "unexpected cancellation (pointer: {pointer_drag}): {:?}",
+                held.events
+            );
             assert!(cancels[0].1.is_none(), "a replaced target owns no stale composite restore value");
             assert!(!held.events.iter().any(|event| matches!(event, EditEvent::Commit { .. })));
         }
