@@ -489,7 +489,9 @@ fn angle_start_keyboard_focus_marks_the_center_without_picking_a_ring_stop() {
 
 #[trial]
 fn angle_endpoint_selection_and_color_request_agree_with_duplicate_locations() {
-    for (reverse, locations, index) in [(false, [0.0, 1.0, 1.0], 2), (true, [0.0, 0.0, 1.0], 0)] {
+    for (reverse, locations, index) in
+        [(false, [0.0, 1.0, 1.0], 2), (true, [0.0, 0.0, 1.0], 0), (false, [0.2, 0.8, 0.8], 2), (true, [0.2, 0.2, 0.8], 0)]
+    {
         let mut s = angle_shown_with(circle_style(), &locations, reverse);
         let end = s.fixture.by_label("End point").unwrap();
         s.fixture.click(&end).settle();
@@ -498,6 +500,51 @@ fn angle_endpoint_selection_and_color_request_agree_with_duplicate_locations() {
         assert_eq!(&*s.requested.borrow(), &[index]);
         assert_eq!(s.value.borrow().stops.color.len(), 3);
         assert_eq!(s.commits.get(), 0);
+    }
+}
+
+#[trial]
+fn angle_endpoint_press_and_double_press_target_interior_terminal_stops() {
+    for reverse in [false, true] {
+        let mut s = angle_shown_with(circle_style(), &[0.2, 0.5, 0.8], reverse);
+        let before = s.value.borrow().clone();
+        *s.selected.borrow_mut() = Some(StopRef::Color(1));
+        let end = s.fixture.by_label("End point").unwrap();
+        let index = if reverse { 0 } else { 2 };
+        s.fixture.click(&end).settle();
+        assert_eq!(*s.selected.borrow(), Some(StopRef::Color(index)), "press selects the stop the endpoint actually edits");
+        assert!(s.requested.borrow().is_empty(), "one press only selects");
+        s.fixture.press(&end).settle();
+        assert_eq!(*s.selected.borrow(), Some(StopRef::Color(index)));
+        assert_eq!(&*s.requested.borrow(), &[index], "the second press requests that same stop colour");
+        s.fixture.release(&end).settle();
+        assert_eq!(*s.value.borrow(), before, "requesting colour does not edit the gradient");
+        assert_eq!(s.commits.get(), 0);
+    }
+}
+
+#[trial]
+fn angle_endpoint_keyboard_selection_matches_color_request_and_empty_stops_are_safe() {
+    for reverse in [false, true] {
+        for locations in [&[0.2, 0.5, 0.8][..], &[][..]] {
+            let mut s = angle_shown_with(circle_style(), locations, reverse);
+            let before = s.value.borrow().clone();
+            let end = s.fixture.by_label("End point").unwrap();
+            s.fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).key(Key::End, Modifiers::NONE).settle();
+            assert_eq!(s.fixture.tree().focused_key(), end.node, "the keyboard reaches the actual endpoint");
+            let expected = if locations.is_empty() { None } else { Some(if reverse { 0 } else { locations.len() - 1 }) };
+            assert_eq!(*s.selected.borrow(), expected.map(StopRef::Color));
+            s.fixture.key(Key::Enter, Modifiers::NONE).key(Key::Space, Modifiers::NONE).settle();
+            let requests = expected.map_or_else(Vec::new, |index| vec![index, index]);
+            assert_eq!(*s.requested.borrow(), requests);
+            if expected.is_none() {
+                s.fixture.click(&end).settle().press(&end).settle().release(&end).settle();
+                assert_eq!(*s.selected.borrow(), None);
+                assert!(s.requested.borrow().is_empty());
+            }
+            assert_eq!(*s.value.borrow(), before);
+            assert_eq!(s.commits.get(), 0);
+        }
     }
 }
 

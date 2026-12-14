@@ -214,21 +214,35 @@ impl<'a> GradientOverlay<'a> {
         }
     }
 
-    /// The colour a part asks for: a colour stop's, or the one at an end handle (stop 0 or the last, swapped under
-    /// `reverse`).
-    fn color_request(&self, value: &LineGradient, part: LinePart) -> Option<StopColor> {
+    /// The stop an endpoint edits, independent of whether its location reaches the endpoint.
+    fn color_index(&self, value: &LineGradient, part: LinePart) -> Option<usize> {
         let len = value.stops.color.len();
-        let index = match part {
-            LinePart::Stop(i) => i,
+        match part {
+            LinePart::Stop(i) => Some(i),
             LinePart::Start | LinePart::End if len > 0 => {
                 if (part == LinePart::Start) != self.reverse {
-                    0
+                    Some(0)
                 } else {
-                    len - 1
+                    len.checked_sub(1)
                 }
             }
-            _ => return None,
-        };
+            _ => None,
+        }
+    }
+
+    /// Angle's outer endpoint selects the same terminal stop its colour request edits.
+    /// The centre and non-Angle endpoints retain their existing independent focus behavior.
+    fn part_selection(&self, value: &LineGradient, part: LinePart) -> Option<StopRef> {
+        if self.style == GradientStyle::Angle && part == LinePart::End {
+            self.color_index(value, part).map(StopRef::Color)
+        } else {
+            parts::selection_of(part)
+        }
+    }
+
+    /// The colour a part asks for: a stop's, or the terminal index of an endpoint, swapped under `reverse`.
+    fn color_request(&self, value: &LineGradient, part: LinePart) -> Option<StopColor> {
+        let index = self.color_index(value, part)?;
         let stop = value.stops.color.get(index)?;
         let request = craft_ui::runtime::requests::ColorRequest::new("gradient.stop", stop.color);
         Some(StopColor::new(index, stop.tag, request))

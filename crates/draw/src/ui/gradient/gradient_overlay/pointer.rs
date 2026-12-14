@@ -9,7 +9,7 @@ use craft_ui::canvas::{CanvasSpace, Snap, context_click};
 use craft_ui::contract::{Cx, Edit as _, Focus as _, Pointer as _, Remember as _};
 use egui::Pos2;
 
-use super::parts::{keyboard_order, part_ref, selection_of};
+use super::parts::{keyboard_order, part_ref};
 use super::{ANGLE_END_OFFSET, GradientOverlay, GradientStyle};
 use crate::ui::gradient::gradient_line::{MIN_MIDPOINT_GAP, midpoint_location, project};
 use crate::ui::gradient::{GradientLine, LineGradient, LinePart};
@@ -69,18 +69,7 @@ impl GradientOverlay<'_> {
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary && !mods.cmd => {
                     *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods));
-                    let selected = selection_of(part).or_else(|| {
-                        (self.style == GradientStyle::Angle && part == LinePart::End)
-                            .then(|| {
-                                if self.reverse {
-                                    value.stops.color.iter().position(|stop| stop.location == 0.0)
-                                } else {
-                                    value.stops.color.iter().rposition(|stop| stop.location == 1.0)
-                                }
-                            })
-                            .flatten()
-                            .map(StopRef::Color)
-                    });
+                    let selected = self.part_selection(value, part);
                     if let Some(selected) = selected {
                         self.select(cx, Some(selected));
                     }
@@ -134,7 +123,7 @@ impl GradientOverlay<'_> {
             }
             if context_click(&press).is_some() {
                 self.report.context = Some(part);
-                if let Some(selected) = selection_of(part) {
+                if let Some(selected) = self.part_selection(value, part) {
                     self.select(cx, Some(selected));
                 }
             }
