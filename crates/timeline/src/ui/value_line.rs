@@ -1,6 +1,7 @@
 //! [`ValueLine`]: a 0 to 1 position line over a clip or a track, with keys, run by the [`ClipLane`](super::ClipLane)
 //! that hosts it. A host-driven helper with the `parts`, `update` and `paint` shape of the lane's, not a component.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use craft_behavior::{
@@ -18,7 +19,7 @@ use super::keyframes::{KeyframeInterpolation, keyframe_icon};
 use super::view::TimeAxis;
 use crate::model::{ClipId, TrackId, ValueKey, ValueLineInfo};
 use crate::time::Tick;
-use crate::timecode::format_time;
+use crate::timecode::append_time;
 
 /// What a drag of a value line or its keys reports.
 #[derive(Clone, Debug, PartialEq)]
@@ -203,6 +204,57 @@ fn key_index(owner: LineOwner, n: usize) -> u64 {
     owner_index(owner).wrapping_mul(KEYS_PER_LINE).wrapping_add(n as u64)
 }
 
+/// Thin only the painted curve of a tiny clip. The hit test, edits and key glyphs
+/// keep every sample. The band spans the lane, so measure the path itself.
+/// A monotone run within a quarter physical pixel can become a straight segment:
+/// each height still occurs within that same horizontal interval. Keep reversals.
+fn thin_clip_path(points: &mut Vec<Pos2>, pixels_per_point: f32) {
+    if points.len() < 16 || (points[points.len() - 1].x - points[0].x) * pixels_per_point > 8.0 {
+        return;
+    }
+    let mut kept = 2;
+    for read in 2..points.len() {
+        let (a, b, c) = (points[kept - 2], points[kept - 1], points[read]);
+        let monotone = (a.y <= b.y && b.y <= c.y) || (a.y >= b.y && b.y >= c.y);
+        if monotone && a.x <= b.x && b.x <= c.x && (c.x - a.x) * pixels_per_point <= 0.25 {
+            kept -= 1;
+        }
+        points[kept] = c;
+        kept += 1;
+    }
+    points.truncate(kept);
+}
+
+#[cfg(test)]
+#[craft_ui::testing::trial]
+fn tiny_volume_paths_keep_endpoints_and_turns() {
+    let curve: Vec<_> = (0..=96)
+        .map(|n| {
+            let y = if n <= 32 {
+                n
+            } else if n <= 64 {
+                64 - n
+            } else {
+                n - 64
+            };
+            pos2(n as f32 / 32.0, y as f32)
+        })
+        .collect();
+    let mut tiny = curve.clone();
+    thin_clip_path(&mut tiny, 1.0);
+    assert_eq!(tiny.len(), 13);
+    for n in [0, 32, 64, 96] {
+        assert!(tiny.contains(&curve[n]));
+    }
+    let mut zoomed = curve.clone();
+    thin_clip_path(&mut zoomed, 3.0);
+    assert_eq!(zoomed, curve);
+    let mut alternating: Vec<_> = (0..32).map(|n| pos2(1.0, (n % 2) as f32)).collect();
+    let original = alternating.clone();
+    thin_clip_path(&mut alternating, 1.0);
+    assert_eq!(alternating, original);
+}
+
 /// One value line: a click with `adding` adds a frame-snapped key, a line drag moves the level, a key drag moves it in
 /// time and value, Delete removes the focused key and Escape cancels.
 ///
@@ -231,10 +283,15 @@ impl<'a> ValueLine<'a> {
     }
 
     /// The keys in time order.
-    fn sorted(&self) -> Vec<ValueKey> {
+    fn sorted(&self) -> Cow<'a, [ValueKey]> {
+        // Hosts usually supply keys in order. Parts, update, accessibility and
+        // paint can all borrow them. The fallback keeps equal times stable.
+        if self.info.keys.is_sorted_by_key(|key| key.at) {
+            return Cow::Borrowed(self.info.keys);
+        }
         let mut keys = self.info.keys.to_vec();
         keys.sort_by_key(|key| key.at);
-        keys
+        Cow::Owned(keys)
     }
 
     /// Whether the band is tall enough to show and edit the line.
@@ -267,18 +324,34 @@ impl<'a> ValueLine<'a> {
         Some(a.1 + (b.1 - a.1) * share)
     }
 
+    /// Access needs only the presence of the same single point or clipped
+    /// segment that screen_points would emit, not its sampled geometry.
+    fn has_screen_points(&self, axis: &TimeAxis) -> bool {
+        let (left, right) = (self.band.left(), self.band.right());
+        match self.info.points {
+            [] => false,
+            [(t, _)] => (left..=right).contains(&axis.x_of(*t, left)),
+            points => points.windows(2).any(|pair| !(axis.x_of(pair[1].0, left) < left || axis.x_of(pair[0].0, left) > right)),
+        }
+    }
+
     /// The line's points on screen, cut to the band's width.
     fn screen_points(&self, axis: &TimeAxis) -> Vec<Pos2> {
         let (left, right) = (self.band.left(), self.band.right());
-        let placed: Vec<Pos2> = self.info.points.iter().map(|&(t, position)| pos2(axis.x_of(t, left), self.y_of(position))).collect();
-        let mut out: Vec<Pos2> = Vec::new();
+        let mut placed = self.info.points.iter().map(|&(t, position)| pos2(axis.x_of(t, left), self.y_of(position)));
+        let mut out = Vec::with_capacity(placed.len());
+        let Some(mut previous) = placed.next() else { return out };
+        if placed.len() == 0 && (left..=right).contains(&previous.x) {
+            out.push(previous);
+        }
         let cut = |a: Pos2, b: Pos2, x: f32| {
             let across = b.x - a.x;
             let share = if across.abs() > f32::EPSILON { (x - a.x) / across } else { 0.0 };
             pos2(x, a.y + (b.y - a.y) * share)
         };
-        for pair in placed.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
+        for b in placed {
+            let a = previous;
+            previous = b;
             if b.x < left || a.x > right {
                 continue;
             }
@@ -288,9 +361,6 @@ impl<'a> ValueLine<'a> {
                 out.push(from);
             }
             out.push(to);
-        }
-        if placed.len() == 1 && (left..=right).contains(&placed[0].x) {
-            out.push(placed[0]);
         }
         out
     }
@@ -379,7 +449,7 @@ impl<'a> ValueLine<'a> {
         if !self.shown(look) {
             return;
         }
-        if !self.screen_points(axis).is_empty() {
+        if self.has_screen_points(axis) {
             let node = access.node(self.line_part(), Role::SLIDER);
             node.name = Name::Text(self.name().to_owned());
             let mut values = self.info.points.iter().map(|(_, value)| *value);
@@ -393,7 +463,11 @@ impl<'a> ValueLine<'a> {
                 continue;
             }
             let node = access.node(self.key_part(n), Role::BUTTON);
-            node.name = Name::Text(format!("{} {}", self.name(), format_time(key.at, &axis.format)));
+            let mut name = String::with_capacity(self.name().len() + 13);
+            name.push_str(self.name());
+            name.push(' ');
+            append_time(&mut name, key.at, &axis.format);
+            node.name = Name::Text(name);
             node.full_key(part_key(self.info.key, &format!("kf.{n}")));
         }
     }
@@ -405,7 +479,7 @@ impl<'a> ValueLine<'a> {
             return events;
         }
         let keys = self.sorted();
-        let label: Arc<str> = Arc::from(self.name());
+        let label = || Arc::<str>::from(self.name());
         for (n, key) in keys.iter().enumerate().take(KEYS_PER_LINE as usize) {
             let part = self.key_part(n);
             if let Some((at, by_pointer)) = context_menu(cx, part) {
@@ -416,7 +490,7 @@ impl<'a> ValueLine<'a> {
                 let backward = cx.intents().take_exact(&Intent::delete(false, Granularity::Unit));
                 if forward || backward {
                     let before = ValueLineEdit::AddKey { at: key.at, position: key.position };
-                    events.edit = Some(EditEvent::set(Mixed::Same(before), ValueLineEdit::DeleteKey { at: key.at }, label.clone(), None));
+                    events.edit = Some(EditEvent::set(Mixed::Same(before), ValueLineEdit::DeleteKey { at: key.at }, label(), None));
                 }
             }
             let Some(press) = cx.part_if_declared(part).map(|result| result.press) else { continue };
@@ -427,7 +501,7 @@ impl<'a> ValueLine<'a> {
                 let (lo, hi) = self.key_limits(&keys, n, axis.frame());
                 let grab = Grab::Key { n, from: key.at, offset: start.origin - self.key_center(axis, key), lo, hi };
                 let rest = ValueLineEdit::MoveKey { from: key.at, to: key.at, position: key.position };
-                events.edit = Some(self.begin(cx, grab, rest, label.clone()));
+                events.edit = Some(self.begin(cx, grab, rest, label()));
             } else if let Some(edit) = self.follow(cx, press.phase, axis, |grab| matches!(grab, Grab::Key { n: held, .. } if held == n)) {
                 events.edit = Some(edit);
             }
@@ -438,8 +512,7 @@ impl<'a> ValueLine<'a> {
         {
             let at = axis.format.rate.snap_nearest(axis.tick_at(start.origin.x, self.band.left()));
             let position = self.position_of(start.origin.y);
-            events.edit =
-                Some(EditEvent::set(Mixed::Same(ValueLineEdit::DeleteKey { at }), ValueLineEdit::AddKey { at, position }, label.clone(), None));
+            events.edit = Some(EditEvent::set(Mixed::Same(ValueLineEdit::DeleteKey { at }), ValueLineEdit::AddKey { at, position }, label(), None));
         }
         if let Some(press) = cx.part_if_declared(self.line_part()).map(|result| result.press)
             && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
@@ -450,14 +523,14 @@ impl<'a> ValueLine<'a> {
                     let position = self.position_at(t).unwrap_or_else(|| self.position_of(start.origin.y));
                     let between = self.between(&keys, t);
                     let grab = Grab::Level { between, position, y: start.origin.y };
-                    events.edit = Some(self.begin(cx, grab, ValueLineEdit::Level { between, position }, label.clone()));
+                    events.edit = Some(self.begin(cx, grab, ValueLineEdit::Level { between, position }, label()));
                 }
                 PressPhase::Release { start, click: true, .. } if !adding => events.passed = Some((press.mods, start.origin)),
                 PressPhase::Release { start, click: true, .. } if adding => {
                     let at = axis.format.rate.snap_nearest(axis.tick_at(start.origin.x, self.band.left()));
                     let position = self.position_at(at).unwrap_or_else(|| self.position_of(start.origin.y));
                     let before = ValueLineEdit::DeleteKey { at };
-                    events.edit = Some(EditEvent::set(Mixed::Same(before), ValueLineEdit::AddKey { at, position }, label, None));
+                    events.edit = Some(EditEvent::set(Mixed::Same(before), ValueLineEdit::AddKey { at, position }, label(), None));
                 }
                 phase => {
                     if let Some(edit) = self.follow(cx, phase, axis, |grab| matches!(grab, Grab::Level { .. })) {
@@ -552,7 +625,10 @@ impl<'a> ValueLine<'a> {
         let draw = ui.draw();
         let track = matches!(self.owner, LineOwner::Track(_));
         let (line, key_look) = if track { (look.track, &look.track_key) } else { (look.line, &look.key) };
-        let points = self.screen_points(axis);
+        let mut points = self.screen_points(axis);
+        if !track && points.len() >= 16 {
+            thin_clip_path(&mut points, cx.response.ctx.pixels_per_point());
+        }
         if points.len() >= 2 {
             let path = PaintShape::Path(points);
             draw.stroke(&path, StrokeWidth::Medium, look.shadow);
@@ -575,6 +651,43 @@ impl<'a> ValueLine<'a> {
             }
             let color = cx.resolve_part(self.key_part(n), key_look);
             draw.icon(rect, &keyframe_icon(KeyframeInterpolation::Linear).color(color));
+        }
+    }
+}
+
+#[cfg(test)]
+#[craft_ui::testing::trial]
+fn time_ordered_keys_are_borrowed_and_ties_keep_their_order() {
+    let a = ValueKey::new(Tick(0), 0.1);
+    let b = ValueKey::new(Tick(2), 0.2);
+    let c = ValueKey::new(Tick(2), 0.3);
+    let ordered = [a, b, c];
+    let mixed = [b, a, c];
+    let owner = LineOwner::Clip(ClipId(1));
+    let line = ValueLine::new(owner, ValueLineInfo::new(&[], &ordered, "line"), Rect::NOTHING);
+    assert!(matches!(line.sorted(), Cow::Borrowed(_)));
+    let line = ValueLine::new(owner, ValueLineInfo::new(&[], &mixed, "line"), Rect::NOTHING);
+    assert_eq!(&*line.sorted(), &ordered);
+}
+
+#[cfg(test)]
+#[craft_ui::testing::trial]
+fn line_access_matches_the_clipped_hit_path() {
+    use crate::time::{FrameRate, TICKS_PER_SECOND, TimeView};
+    use crate::timecode::TimeFormat;
+    let axis = TimeAxis::new(TimeView::new(Tick::ZERO, 10.0), TimeFormat::timecode(FrameRate::FPS_24), Tick(10 * TICKS_PER_SECOND));
+    let band = Rect::from_min_max(pos2(20.0, 0.0), pos2(40.0, 20.0));
+    let point = |second: i64, value| (Tick(second * TICKS_PER_SECOND), value);
+    let samples = [point(-1, 0.0), point(1, 0.5), point(3, 1.0)];
+    for start in 0..=samples.len() {
+        for end in start..=samples.len() {
+            let info = ValueLineInfo::new(&samples[start..end], &[], "line");
+            let line = ValueLine::new(LineOwner::Clip(ClipId(1)), info, band);
+            let path = line.screen_points(&axis);
+            assert_eq!(line.has_screen_points(&axis), !path.is_empty());
+            if end - start == 3 {
+                assert_eq!(path, [pos2(20.0, 15.0), pos2(30.0, 10.0), pos2(40.0, 5.0)]);
+            }
         }
     }
 }

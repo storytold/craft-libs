@@ -37,7 +37,7 @@ use egui::{Pos2, Response, Ui};
 
 use super::{AreaMode, ColorWarning};
 pub(crate) use channel::channel_name;
-pub use channel::{ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, TrackRamp};
+pub use channel::{ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, InkDecimals, TrackRamp};
 pub(crate) use full::TWO_COLUMNS;
 pub use system_panel::{PanelSession, SystemPanel};
 pub use value::ColorConstraint;
@@ -690,13 +690,11 @@ impl<'a> Run<'_, 'a> {
         // A host that stores the colour alone gives back neither the model values (the hue of a grey) nor, through its
         // own units, the exact colour the picker emitted; showing that instead would read to the children as the host
         // changing the value under their gesture and cancel it. While the host holds what the picker emitted, the
-        // picker shows its own copy. A host that gives the model values back keeps them itself, so the copy is dropped:
-        // a model-less colour it holds later is its own change.
-        let emitted = if held.is_some_and(|held| held.model.is_some()) { None } else { memo.emitted };
-        let held = held.map(|held| match emitted {
-            Some(mine) if held.model.is_none() && same_color(&rules, mine.color, held.color) => mine,
-            _ => held,
-        });
+        // picker shows its own copy. Drop the copy once the host supplies its own model, a different colour,
+        // or a mixed value, so returning to a previously emitted colour cannot restore stale model values.
+        let echoed = held.filter(|held| held.model.is_none());
+        let emitted = memo.emitted.filter(|mine| echoed.is_some_and(|held| same_color(&rules, mine.color, held.color)));
+        let held = emitted.or(held);
         let first = if first_show { held } else { memo.first };
         {
             let memo = body.memory::<Memo>();

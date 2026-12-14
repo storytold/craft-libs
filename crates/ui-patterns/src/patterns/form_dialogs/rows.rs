@@ -1099,6 +1099,9 @@ impl<'p> Pass<'p> {
         let mut show = |ui: &mut Ui| {
             let mut slider =
                 SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout).after_slider(after);
+            if let Some(places) = option.truncated_range_display {
+                slider = slider.truncate_display(places);
+            }
             if let Some(key) = &line.automation_key {
                 slider = slider.automation_key(key.clone());
             }
@@ -1186,6 +1189,9 @@ impl<'p> Pass<'p> {
                 .popup_slider(range.clone())
                 .snap_popup_slider(set_step.is_some())
                 .scrub_by_label();
+                if let Some(places) = line.param.option().truncated_range_display {
+                    field = field.truncate_display(places);
+                }
                 if let Some(key) = &line.automation_key {
                     field = field.automation_key(key.clone());
                 }

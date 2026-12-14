@@ -368,7 +368,8 @@ fn a_leaf_at_a_degenerate_rect_neither_panics_nor_changes_its_value() {
 /// The wheel over a value control in a scrolling panel (a slider, a number field, a select) scrolls the panel while the
 /// control has no focus; it steps the control once the control has focus, or without focus inside a `WheelScope::Free`
 /// scope (an adjustment dialog). An outer `WheelScope::Gated` scope (a card in the Overview) wins over a
-/// free one inside it. A trackpad steps the control only while it has focus, in a free scope too.
+/// free one inside it. A trackpad steps the control only while it has focus, in a free scope too. Inside a
+/// `WheelScope::Scroll` scope (a develop workspace's settings) neither steps it, focused or not: the panel scrolls.
 #[trial]
 fn the_wheel_steps_a_value_control_when_focused_or_freed_and_otherwise_scrolls_the_panel() {
     use craft_ui::contract::{ContainerProps, Entry, Scroll, ShowContainer as _};
@@ -453,6 +454,10 @@ fn the_wheel_steps_a_value_control_when_focused_or_freed_and_otherwise_scrolls_t
         assert!(value == 0.0 && panel > 0.0, "{control:?} in a free scope: a trackpad scrolls the panel unfocused ({value}, {panel})");
         let (value, panel) = turned(control, &[WheelScope::Free], true, pointer::trackpad);
         assert!(value != 0.0 && panel == 0.0, "{control:?} focused: a trackpad steps it ({value}, {panel})");
+        for turn in [pointer::wheel, pointer::trackpad] {
+            let (value, panel) = turned(control, &[WheelScope::Scroll], true, turn);
+            assert!(value == 0.0 && panel > 0.0, "{control:?} focused in a scroll scope: the panel scrolls and the value stays ({value}, {panel})");
+        }
     }
 }
 
@@ -712,6 +717,96 @@ fn a_focused_number_field_with_a_stepper_steps_once_per_wheel_notch() {
             assert_eq!(recovered, f64::from(notches), "bar {bar}: an initial NaN can recover and continue stepping");
         }
     }
+}
+
+/// A focused number field outside a bar adds part notches across a gesture's shares and counts point scroll in its
+/// notch of 40 points, with a stepper and without one: two notches of points in one frame step twice, forty quarter
+/// lines step ten notches, and one quarter line steps nothing. In a bar part notches still step nothing.
+#[trial]
+fn a_focused_number_field_adds_part_notches_and_counts_points_by_its_notch() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::in_region;
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    fn line(lines: f32) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, lines),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }
+    }
+
+    /// The field's value after the wheel events `frames_of_events`, one inner list per frame, from 50, the field
+    /// focused, in a bar scope or not, stepping by 1 through the ladder or without a stepper.
+    fn after(bar: bool, ladder: bool, frames_of_events: &[Vec<egui::Event>]) -> f64 {
+        let value = RefCell::new(50.0);
+        let field = Cell::new(None);
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 40.0)), |ui| {
+                let body = |ui: &mut Ui| {
+                    let mut number = Some(*value.borrow());
+                    let weight = NumberField::new("Weight", Bind::bound(&mut number)).range(0.0..=100.0).step(1.0);
+                    let weight = if ladder { weight.stepper(half_stop_ladder) } else { weight };
+                    let response = weight.show(ui).edit.response;
+                    *value.borrow_mut() = number.unwrap_or(50.0);
+                    field.set(Some((response.id, response.rect)));
+                };
+                if bar { with_env(ui, |set| set.wheel = Some(WheelScope::Bar), body) } else { body(ui) }
+            });
+        };
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        let (id, rect) = field.get().expect("the field showed");
+        request(&frames.ctx, FocusTarget::Id(id));
+        frames.idle(2, &mut show);
+        frames.advance(1.0);
+        frames.frame(vec![pointer::moved(rect.center())], &mut show);
+        for events in frames_of_events {
+            frames.frame(events.clone(), &mut show);
+        }
+        frames.advance(1.0);
+        frames.idle(2, &mut show);
+        value.take()
+    }
+    for ladder in [false, true] {
+        let points = after(false, ladder, &(0..5).map(|_| vec![pointer::wheel(40.0), pointer::wheel(40.0)]).collect::<Vec<_>>());
+        assert_eq!(points, 60.0, "stepper {ladder}: ten notches of points, two a frame, step ten");
+        let quarters = after(false, ladder, &(0..40).map(|_| vec![line(0.25)]).collect::<Vec<_>>());
+        assert_eq!(quarters, 60.0, "stepper {ladder}: forty quarter lines step ten notches");
+        assert_eq!(after(false, ladder, &[vec![line(0.25)]]), 50.0, "stepper {ladder}: one quarter line steps nothing");
+        let bar = after(true, ladder, &(0..40).map(|_| vec![line(0.25)]).collect::<Vec<_>>());
+        assert_eq!(bar, 50.0, "stepper {ladder}: in a bar, quarter lines step nothing");
+    }
+}
+
+/// A focused slider adds part notches across a gesture's shares: eight quarter lines step as far as two whole lines,
+/// and one quarter line steps nothing.
+#[trial]
+fn a_focused_slider_adds_part_notches() {
+    fn after(frames_of_events: &[Vec<egui::Event>]) -> f64 {
+        let value = Rc::new(RefCell::new(START));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            Slider::new(Bind::bound(&mut *shown.borrow_mut()), 0.0..=100.0).label("Opacity").show_at(ui, FIELD);
+        });
+        fixture.motion(MotionMode::Off).settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.frame(vec![pointer::moved(FIELD.center())]);
+        for events in frames_of_events {
+            fixture.frame(events.clone());
+        }
+        fixture.settle();
+        value.take()
+    }
+    let two = after(&[vec![pointer::wheel_lines(1.0)], vec![pointer::wheel_lines(1.0)]]);
+    assert!(two > START, "two lines step the focused slider: {two}");
+    let quarters = after(&(0..8).map(|_| vec![pointer::wheel_lines(0.25)]).collect::<Vec<_>>());
+    assert_eq!(quarters, two, "eight quarter lines step as far as two lines");
+    assert_eq!(after(&[vec![pointer::wheel_lines(0.25)]]), START, "one quarter line steps nothing");
 }
 
 /// A checked NaN landing ends the current wheel walk even when the callback could recover it.
@@ -1146,6 +1241,29 @@ fn a_wheel_gesture_that_leaves_a_free_control_does_not_step_it_on_coming_back() 
     frames.frame(vec![pointer::wheel(40.0)], &mut show);
     frames.idle(2, &mut show);
     assert_eq!(*pick.borrow(), stepped, "coming back over the select in the same gesture does not step it again");
+}
+
+/// Escape during a wheel run over a focused slider puts the value back; the notches left in that wheel gesture change
+/// nothing, and the next gesture steps the slider again.
+#[trial]
+fn escape_during_a_wheel_run_puts_the_sliders_value_back() {
+    use craft_behavior::GESTURE_GAP;
+    let slide = Rc::new(Slide::new(START));
+    let showing = slide.clone();
+    let mut fixture = Fixture::new(move |ui| showing.show(ui));
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.frame(vec![pointer::moved(FIELD.center())]);
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    assert_ne!(slide.value(), START, "the notch moved the value");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(slide.value(), START, "Escape puts the value back");
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(slide.value(), START, "the rest of the gesture changes nothing");
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_ne!(slide.value(), START, "the next gesture steps the slider");
 }
 
 /// A wheel notch down over a free select steps to the next entry, a notch up to the previous one, as over a combo box
