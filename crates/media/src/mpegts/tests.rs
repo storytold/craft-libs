@@ -1163,6 +1163,43 @@ fn a_pid_that_a_pmt_update_leaves_out_no_longer_selects_the_program() {
     assert_eq!(open(&mux.out).unwrap().program, Some(1));
 }
 
+/// The clock of a program whose PMT changes its PCR_PID before its audio begins goes on from PID to PID, with the
+/// PCRs of each while it is the one in use, as in a file whose PAT lists only that program.
+#[test]
+fn the_clock_of_a_later_program_goes_on_across_a_change_of_its_pcr_pid() {
+    let near = (1i64 << 33) - 1000;
+    // the PMT of program 1, with data only, comes before step `at`
+    let record = |programs: &[(u16, u16)], at: usize| {
+        let mut mux = TsMux::new(false);
+        mux.section(0, &pat_section(0, 0, programs));
+        for step in 0..10 {
+            if step == at {
+                mux.section(0x100, &pmt_section_for(1, 0, true, 0x1FFF, &[(0x06, 0x102)]));
+            }
+            let mut pmt = |version, pcr_pid| mux.section(0x200, &pmt_section_for(2, version, true, pcr_pid, &[(0x03, 0x201)]));
+            match step {
+                0 => pmt(0, 0x203),
+                1 => mux.pcr(0x203, near),
+                2 => mux.pcr(0x204, 77_000), // not yet in use
+                3 => pmt(1, 0x204),
+                4 => mux.pcr(0x203, near + 500), // no longer in use
+                5 => mux.pcr(0x204, 500),
+                6 => pmt(2, 0x205),
+                7 => mux.pcr(0x205, 900),
+                8 => mux.put(&[Put::Audio(2, 1)]),
+                _ => mux.pcr(0x205, 1300),
+            }
+        }
+        open(&mux.out).unwrap()
+    };
+    let want = record(&[(2, 0x200)], 0).pcr_range;
+    assert_eq!(want, Some((near * 300, ((1 << 33) + 1300) * 300)));
+    for at in 0..10 {
+        let f = record(&[(1, 0x100), (2, 0x200)], at);
+        assert_eq!((f.program, f.pcr_range), (Some(2), want), "the PMT of program 1 comes before step {at}");
+    }
+}
+
 /// Programs past the limit on what is kept are forgotten, and their PIDs with them: a program listed
 /// after one of those, with its audio on the same PID, is still found.
 #[test]

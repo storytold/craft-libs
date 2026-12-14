@@ -692,6 +692,10 @@ const MAX_PROGRAMS: usize = 1 << 16;
 /// order are forgotten. A program alone can have as many streams as there are PIDs.
 const MAX_STREAMS: usize = 1 << 13;
 
+/// Programs whose clock is followed across a change of their PCR_PID before they start, more than one PAT section
+/// lists (253): each PCR is compared with all of them.
+const MAX_MOVED: usize = 1 << 8;
+
 /// The programs of the PATs, and which one to demux: the first, in the PATs' order, with a PMT and
 /// packets of a video or audio stream it lists. The programs listed before it need not be in the
 /// file: a recorder that keeps one program of a multiplex often keeps the multiplex's PAT.
@@ -721,6 +725,9 @@ struct Programs {
     /// The PCRs so far of each PID that carries any, for the programs that are yet to start (a
     /// fixed-size min/max, so at most one per 13-bit PID).
     clocks: HashMap<u16, ClockRange>,
+    /// The place, PCR_PID and clock of each program yet to start whose PMT changed its PCR_PID: its PCRs are those
+    /// of each PID while it was the one in use, which `clocks` does not tell.
+    moved: Vec<(usize, u16, ClockRange)>,
     /// The first PID seen carrying a PCR: the clock of a file without a PMT.
     first_pcr_pid: Option<u16>,
 }
@@ -739,6 +746,9 @@ impl Programs {
         if self.taken != Some(0) {
             self.first_pcr_pid.get_or_insert(pid);
             self.clocks.entry(pid).or_default().push(pcr);
+            for (_, _, clock) in self.moved.iter_mut().filter(|m| m.1 == pid) {
+                clock.push(pcr);
+            }
         }
         for p in self.indexed().filter(|p| p.pcr_pid == pid) {
             p.clock.push(pcr);
@@ -821,7 +831,7 @@ impl Programs {
             *self.bad_crc.entry(place).or_default() += 1;
             return;
         }
-        let before = self.known.get(&place).map_or(0, Program::weight);
+        let (before, old_pcr_pid) = self.known.get(&place).map_or((0, None), |p| (p.weight(), Some(p.pcr_pid)));
         if let Some(p) = self.known.get_mut(&place) {
             if p.version == pmt_version(sec) {
                 // a repeat of the PMT already used: no need to check it again
@@ -839,6 +849,13 @@ impl Programs {
         self.weight += p.weight() - before;
         if self.taken.is_none_or(|t| place < t) {
             self.waiting.add(&p.av, place);
+            if let Some(m) = self.moved.iter_mut().find(|m| m.0 == place) {
+                m.1 = p.pcr_pid;
+            } else if let Some(old) = old_pcr_pid.filter(|&old| old != p.pcr_pid)
+                && self.moved.len() < MAX_MOVED
+            {
+                self.moved.push((place, p.pcr_pid, self.clocks.get(&old).copied().unwrap_or_default()));
+            }
         }
         while self.weight > MAX_STREAMS {
             // neither the first program nor the one taken
@@ -847,6 +864,7 @@ impl Programs {
             self.weight -= p.weight();
             // a program listed after it may have the same PIDs and still fit
             self.waiting.remove(&p.av, last);
+            self.moved.retain(|m| m.0 != last);
         }
     }
 
@@ -857,12 +875,14 @@ impl Programs {
         // `None`: forgotten (`MAX_STREAMS`)
         let Some(p) = self.known.get_mut(&place) else { return };
         if !indexed {
-            p.start(self.clocks.get(&p.pcr_pid).copied().unwrap_or_default());
+            let moved = self.moved.iter().find(|m| m.0 == place).map(|m| m.2);
+            p.start(moved.or_else(|| self.clocks.get(&p.pcr_pid).copied()).unwrap_or_default());
         }
         self.taken = Some(place);
         self.known.retain(|&k, _| k <= place);
         self.weight = self.known.values().map(Program::weight).sum();
         self.waiting.keep_before(place);
+        self.moved.retain(|m| m.0 < place);
     }
 
     /// A scrambled packet on `pid`: its payload is noise to the splitter, only the continuity
