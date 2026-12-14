@@ -8,7 +8,7 @@ use craft_ui::contract::{
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::contract::take_reveal;
-use craft_ui::testing::focus::{AccessActionKind, access_request, key_release};
+use craft_ui::testing::focus::{AccessActionKind, access_request, is_focused, key_release};
 use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, MemoRun, input, is_measuring, last_frame_memo_runs, last_pass_memo_runs, pointer, trial};
 use craft_ui_test_kit::body::Slab;
@@ -424,6 +424,40 @@ fn resetting_a_scroll_body_cancels_all_pending_rect_reveals_for_only_that_owner(
     assert!(scroll_step(&frames.ctx, id, view, &[unit], true), "a new request can follow the reset");
     frames.idle(3, &mut bodies);
     assert!(scroll_position(&frames.ctx, id).y > 0.0, "resetting cancels existing requests without blocking later ones");
+}
+
+#[trial]
+fn resetting_a_scroll_body_cancels_the_pending_focus_reveal() {
+    let mut frames = Frames::new();
+    let owner = Id::unique("reset focused child's owner");
+    let near = Id::unique("visible control");
+    let far = Id::unique("offscreen control");
+    let armed = Cell::new(false);
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        if armed.replace(false) {
+            reset_scroll(ui.ctx(), owner);
+        }
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0)), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(owner).show(ui, |ui, _| {
+                Probe::new(&seen).id(near).show(ui);
+                Block::new(vec2(100.0, 600.0)).show(ui);
+                Probe::new(&seen).id(far).show(ui);
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    request(&frames.ctx, FocusTarget::Id(far));
+    armed.set(true);
+    frames.idle(3, &mut show);
+    assert!(is_focused(&frames.ctx, far), "the reset preserves the focus change");
+    assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "the pending focus reveal cannot undo the reset");
+
+    request(&frames.ctx, FocusTarget::Id(near));
+    frames.idle(2, &mut show);
+    request(&frames.ctx, FocusTarget::Id(far));
+    frames.idle(3, &mut show);
+    assert!(scroll_position(&frames.ctx, owner).y > 0.0, "a later focus change can reveal the offscreen control");
 }
 
 #[trial]

@@ -168,7 +168,7 @@ fn with_reset_owners<R>(ctx: &Context, pass: PassFacts, f: impl FnOnce(&mut Rese
     PerViewport::<Stamped<ResetOwners>>::with_pass(ctx, pass.viewport, pass.pass_nr, |owners, _| owners.0.clear(), f)
 }
 
-fn reset_in_pass(ctx: &Context, owner: Id) -> bool {
+pub(super) fn reset_in_pass(ctx: &Context, owner: Id) -> bool {
     with_reset_owners(ctx, frame::facts(ctx), |owners| owners.0.contains(&owner))
 }
 
