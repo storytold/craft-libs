@@ -797,6 +797,7 @@ pub struct PassFacts {
 /// The facts of the innermost running pass of `ctx` on this thread, `None` outside every pass of it. The begin hook
 /// reads them; steps read them, none writes them.
 #[doc(hidden)]
+#[inline]
 pub fn running(ctx: &Context) -> Option<PassFacts> {
     pass_state::running(ctx)
 }
@@ -806,7 +807,13 @@ pub fn running(ctx: &Context) -> Option<PassFacts> {
 pub(crate) fn facts(ctx: &Context) -> PassFacts {
     running(ctx).unwrap_or_else(|| {
         let viewport = ctx.viewport_id();
-        PassFacts { viewport, pass_nr: pass::pass_nr(ctx, viewport), frame_nr: pass::frame_nr(ctx, viewport), now: clock(ctx), elapsed: 0.0 }
+        PassFacts {
+            viewport,
+            pass_nr: ctx.cumulative_pass_nr_for(viewport),
+            frame_nr: ctx.cumulative_frame_nr_for(viewport),
+            now: last_clock(ctx, viewport),
+            elapsed: 0.0,
+        }
     })
 }
 
@@ -831,8 +838,12 @@ pub fn stepped_clock(ctx: &Context, step: f64) -> f64 {
 pub fn clock(ctx: &Context) -> f64 {
     match running(ctx) {
         Some(facts) => facts.now,
-        None => PerViewport::<ViewportRecord>::with(ctx, pass::current_viewport(ctx), |record| record.now.unwrap_or(0.0)),
+        None => last_clock(ctx, ctx.viewport_id()),
     }
+}
+
+fn last_clock(ctx: &Context, viewport: ViewportId) -> f64 {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.now.unwrap_or(0.0))
 }
 
 /// Records that the runtime cancelled the captured press of the running viewport; the next begin hook ends
