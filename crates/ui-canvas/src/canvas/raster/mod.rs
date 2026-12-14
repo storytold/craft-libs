@@ -1036,29 +1036,50 @@ fn repeat_detail_axis(span: f64, period: u32) -> bool {
 /// Detail footprints for a periodic source region. Normal zooms map exact source texels to each
 /// visible copy; far zooms repeat full-period stripes instead of allocating unbounded quads.
 fn wrapped_detail_footprints(texture: CachedTexture, plan: DetailPlan, size: PixelSize, area: Rect64) -> Vec<Footprint> {
-    let axis = |lo: f64, hi: f64, start: i32, end: i32, period: u32, texels: u32| {
+    let axis = |lo: f64, hi: f64, start: i32, end: i32, period: u32, texels: u32, clamp: bool| {
         let period64 = f64::from(period);
         if repeat_detail_axis(hi - lo, period) {
             debug_assert!(start == 0 && end == period as i32);
             let first = (lo / period64).floor();
             return vec![(lo, hi, lo / period64 - first, hi / period64 - first)];
         }
-        let uv = f64::from(end - start) / (f64::from(texels) * f64::from(plan.factor));
         if !lo.is_finite() || !hi.is_finite() || hi <= lo || period == 0 {
             return Vec::new();
         }
+        let factor = f64::from(plan.factor);
+        let texels = f64::from(texels);
+        let uv = f64::from(end - start) / (texels * factor);
         let first = (lo / period64).floor();
         let count = ((hi / period64).ceil() - first).clamp(0.0, f64::from(MOST_COPIES)) as u32;
-        (0..count)
-            .filter_map(|at| {
-                let offset = (first + f64::from(at)) * period64;
-                let (a, b) = (f64::from(start) + offset, f64::from(end) + offset);
-                (a < hi && b > lo).then_some((a, b, 0.0, uv))
-            })
-            .collect()
+        let mut spans = Vec::new();
+        for at in 0..count {
+            let offset = (first + f64::from(at)) * period64;
+            let (a, b) = (f64::from(start) + offset, f64::from(end) + offset);
+            if a >= hi || b <= lo {
+                continue;
+            }
+            if clamp {
+                // The sampler repeats both axes. Hold the edge texel's centre over its outer half so
+                // the cropped edge cannot sample the opposite edge, while the interior keeps its scale.
+                let half_texel = 0.5 / texels;
+                let first_center = (a + 0.5 * factor).min(b);
+                let last_center = (a + (texels - 0.5) * factor).min(b);
+                let last_uv = uv.clamp(half_texel, 1.0 - half_texel);
+                spans.extend(
+                    [(a, first_center, half_texel, half_texel), (first_center, last_center, half_texel, last_uv), (last_center, b, last_uv, last_uv)]
+                        .into_iter()
+                        .filter(|(start, end, ..)| start < end),
+                );
+            } else {
+                spans.push((a, b, 0.0, uv));
+            }
+        }
+        spans
     };
-    let x = axis(area.x0, area.x1, plan.region.x0, plan.region.x1, size.width, texture.size.width);
-    let y = axis(area.y0, area.y1, plan.region.y0, plan.region.y1, size.height, texture.size.height);
+    let bounds = PixelRect::of_size(size);
+    let (full_x, full_y) = (plan.region.width() == bounds.width(), plan.region.height() == bounds.height());
+    let x = axis(area.x0, area.x1, plan.region.x0, plan.region.x1, size.width, texture.size.width, full_y && !full_x);
+    let y = axis(area.y0, area.y1, plan.region.y0, plan.region.y1, size.height, texture.size.height, full_x && !full_y);
     let foot = |(x0, x1, u0, u1): (f64, f64, f64, f64), (y0, y1, v0, v1): (f64, f64, f64, f64)| Footprint {
         rect: Rect64::new(x0, y0, x1, y1),
         uv: Rect64::new(u0, v0, u1, v1),

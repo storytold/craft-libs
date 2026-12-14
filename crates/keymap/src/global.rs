@@ -144,6 +144,14 @@ struct Queue {
 }
 
 impl Queue {
+    /// A failed X11 batch can have grabbed some keys before rollback. Events from those
+    /// registrations belong to the abandoned grab, even if the same id is registered on retry.
+    fn discard_rolled_back(&mut self, hotkeys: &[HotKey], entries: &[Entry]) {
+        let abandoned: Vec<_> =
+            hotkeys.iter().map(HotKey::id).filter(|&id| !entries.iter().any(|entry| !entry.retired && entry.hotkey.id() == id)).collect();
+        self.events.retain(|event| !abandoned.contains(&event.id));
+    }
+
     fn discard_rejected(&mut self, id: u32, entries: &[Entry]) {
         if !entries.iter().any(|entry| !entry.retired && entry.hotkey.id() == id) {
             self.events.retain(|event| event.id != id || event.state != HotKeyState::Pressed);
@@ -443,6 +451,7 @@ impl GlobalHotkeys {
             if BATCH {
                 // Which chord failed is not reported, so the batch is undone and registered one by one.
                 let _ = self.manager.unregister_all(&hotkeys);
+                shared().queue.lock().unwrap_or_else(PoisonError::into_inner).discard_rolled_back(&hotkeys, &self.entries);
             }
             for &i in at {
                 let result = &mut new[i];
@@ -1531,6 +1540,24 @@ mod tests {
 
     fn event(entry: &Entry, state: HotKeyState) -> GlobalHotKeyEvent {
         GlobalHotKeyEvent { id: entry.hotkey.id(), state }
+    }
+
+    #[test]
+    fn aborted_batch_events_do_not_reach_a_successful_retry() {
+        let retried = entry("Ctrl+F9", "record.toggle");
+        let kept = entry("Ctrl+Shift+M", "mic.mute");
+        let mut queue = Queue::default();
+        push_bounded(&mut queue, event(&retried, HotKeyState::Pressed));
+        push_bounded(&mut queue, event(&retried, HotKeyState::Released));
+        push_bounded(&mut queue, event(&kept, HotKeyState::Pressed));
+
+        queue.discard_rolled_back(&[retried.hotkey, kept.hotkey], std::slice::from_ref(&kept));
+        push_bounded(&mut queue, event(&retried, HotKeyState::Pressed));
+        let mut entries = [retried, kept];
+        let mut delivered = Vec::new();
+        drain(&mut entries, &mut Vec::new(), queue, &mut delivered);
+        let commands = delivered.iter().map(|e| (e.command.key(), e.state)).collect::<Vec<_>>();
+        assert_eq!(commands, [("mic.mute".to_owned(), KeyState::Pressed), ("record.toggle".to_owned(), KeyState::Pressed)]);
     }
 
     #[test]
