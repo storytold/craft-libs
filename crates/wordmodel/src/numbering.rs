@@ -499,12 +499,16 @@ fn render_label(numbering: &Numbering, num: u32, def: &Level, vals: &[u32; 9], s
             let k = (d as usize).saturating_sub(1).min(8);
             let val = vals.get(k).copied().unwrap_or(0);
             let counted = started.get(k).is_some_and(|f| f.started);
-            // A level that hasn't counted yet shows its abstract list's start, as `next_label`
-            // counts it.
+            // A level that hasn't counted yet shows the number `next_label` would count there: the
+            // start it restarts at when a paragraph above restarted it, else its abstract list's
+            // start.
             let val = if counted {
                 val
             } else {
-                numbering.abstract_of(num).and_then(|abs| abs.levels.get(k)).or_else(|| level_def(k)).map_or(1, |l| l.start)
+                started
+                    .get(k)
+                    .and_then(|f| f.first)
+                    .unwrap_or_else(|| numbering.abstract_of(num).and_then(|abs| abs.levels.get(k)).or_else(|| level_def(k)).map_or(1, |l| l.start))
             };
             // Legal numbering (w:isLgl) shows every level in Arabic digits, whatever its own
             // format (二 of a Chinese outline becomes 2 in "2.1"); a "none" level stays empty.
