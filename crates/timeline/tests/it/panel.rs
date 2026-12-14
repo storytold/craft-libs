@@ -1875,23 +1875,24 @@ fn a_smooth_drag_lands_on_the_target_it_shows() {
         });
         let from = panel.at(V1, seconds) + Vec2::new(inset, 0.0);
         let by = Vec2::new(panel.at(V1, target.seconds()).x - panel.at(V1, 6.0).x + past * points, 0.0);
+        let delta = |edit: &ClipEdit| match edit {
+            ClipEdit::Move { delta, .. } | ClipEdit::Trim { delta, .. } | ClipEdit::Roll { delta, .. } => Some(*delta),
+            _ => None,
+        };
+        // What the drag shows while the button is still held: its last update before any release.
         panel.fixture.drag_hold_at(from, by);
+        let events = panel.clip_events();
+        let held = events.iter().rev().find(|event| matches!(event, EditEvent::Update { .. }));
+        let shown = held.and_then(|event| event.value().and_then(delta));
+        assert_eq!(panel.commits(), 0, "premise: the {tool:?} drag from {seconds} s is still held");
+        assert_eq!(shown, Some(target - secs(6.0)), "the held {tool:?} drag from {seconds} s shows the target");
+        // Where the release lands, apart from anything it proposes as it ends.
         panel.fixture.release_at(from + by);
-        // The delta of each edit: the last one shown, then the one the release left.
-        let (mut shown, mut left) = (None, None);
-        for event in panel.clip_events() {
-            let delta = |edit: &ClipEdit| match edit {
-                ClipEdit::Move { delta, .. } | ClipEdit::Trim { delta, .. } | ClipEdit::Roll { delta, .. } => Some(*delta),
-                _ => None,
-            };
-            match event {
-                EditEvent::Update { .. } => shown = event.value().and_then(delta),
-                EditEvent::Commit { ref after, .. } => left = delta(after),
-                _ => {}
-            }
-        }
-        assert_eq!(shown, Some(target - secs(6.0)), "premise: the {tool:?} drag from {seconds} s shows the target");
-        assert_eq!(left, shown, "the {tool:?} drag from {seconds} s lands on it");
+        let left = panel.clip_events().iter().find_map(|event| match event {
+            EditEvent::Commit { after, .. } => delta(after),
+            _ => None,
+        });
+        assert_eq!(left, Some(target - secs(6.0)), "the {tool:?} drag from {seconds} s lands on the target it showed");
     }
 }
 
