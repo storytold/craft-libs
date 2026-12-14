@@ -364,17 +364,19 @@ fn yes() -> bool {
     true
 }
 
-/// The saved form of an n-ary operator's `grow`: `null` (unsaid), `true`, and `"off"` for an
+/// The saved form of an n-ary operator's `grow`: `false` (unsaid), `true`, and `"off"` for an
 /// explicit off. Before `grow` kept an explicit off apart from unsaid, every operator without
-/// `m:grow` was saved as `false`, so a bare `false` in old data means unsaid and reads as `None`;
-/// an explicit off is written as `"off"` to stay apart from it.
+/// `m:grow` was saved as `false`, so a bare `false` means unsaid and reads as `None`; an explicit
+/// off is written as `"off"` to stay apart from it. Unsaid is written as `false` rather than
+/// `null` so that builds that read `grow` as a plain boolean still load the data. `null` is still
+/// read as unsaid.
 mod nary_grow {
     use serde::de::{self, Visitor};
     use serde::{Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(grow: &Option<bool>, s: S) -> Result<S::Ok, S::Error> {
         match grow {
-            None => s.serialize_none(),
+            None => s.serialize_bool(false),
             Some(true) => s.serialize_bool(true),
             Some(false) => s.serialize_str("off"),
         }

@@ -234,4 +234,11 @@ fn old_saved_grow_false_exports_without_m_grow() {
     let back: Math = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
     assert_eq!(back, off, "an explicit off survives the JSON form");
     assert!(writes_grow(&back));
+    let unsaid = Math {
+        nodes: vec![MNode::Nary { chr: '∑', lim_loc: None, grow: None, sub_hide: false, sup_hide: false, sub: vec![], sup: vec![], e: vec![] }],
+        ..Default::default()
+    };
+    let saved = serde_json::to_string(&unsaid).unwrap();
+    assert!(saved.contains(r#""grow":false"#), "unsaid is written as a plain boolean: {saved}");
+    assert_eq!(serde_json::from_str::<Math>(&saved).unwrap(), unsaid);
 }
