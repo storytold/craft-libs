@@ -625,3 +625,137 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         improves.then_some(intra)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::h264::encode::nal::{NAL_SLICE, SliceHeader, SliceType};
+    use crate::h264::encode::picture::{Frame, build_hpel};
+    use crate::h264::encode::pixel::Depth;
+    use crate::h264::encode::slice::{Band, FrameEnc, implicit_weights};
+    use crate::h264::encode::{Core, EncoderConfig, Preset};
+
+    /// Luma, Cb and Cr of a flat picture or block.
+    type Colour = [u8; 3];
+
+    /// A reference picture of one colour at order count `poc`.
+    fn flat(poc: i32, colour: Colour) -> RefPic<u8> {
+        let mut frame = Frame::new(16, 16);
+        for (plane, v) in [&mut frame.y, &mut frame.u, &mut frame.v].into_iter().zip(colour) {
+            plane.data.fill(v);
+        }
+        let hpel = build_hpel(&frame.y, Depth::new(8), None);
+        RefPic { frame, hpel, mbs: vec![MbInfo::default()], poc, id: 0, parity: None, pair: 0, frame_num: 0, bref: false }
+    }
+
+    /// The colour of each 8x8 quadrant of a macroblock, or `None` for one that is not flat.
+    fn quadrants(y: &[u8; 256], u: &[u8; 64], v: &[u8; 64]) -> [[Option<u8>; 3]; 4] {
+        std::array::from_fn(|q| {
+            let (x, yy, w, h) = Part::P8x8.rect(q);
+            let flat = |p: &[u8], stride: usize, x: usize, y: usize, w: usize, h: usize| {
+                let first = p[y * stride + x];
+                (y..y + h).all(|r| p[r * stride + x..r * stride + x + w].iter().all(|&s| s == first)).then_some(first)
+            };
+            [flat(y, 16, x, yy, w, h), flat(u, 8, x / 2, yy / 2, w / 2, h / 2), flat(v, 8, x / 2, yy / 2, w / 2, h / 2)]
+        })
+    }
+
+    /// With implicit weights, each 8x8 quadrant of a B macroblock is weighted by the distances of its own two references,
+    /// in luma and chroma alike, whatever references the quadrants beside it have: both the direct prediction and a B_8x8
+    /// macroblock's. The weights are worked out by hand from equations 8-201, 8-202, 8-197, 8-198, 8-282 and 8-283.
+    #[test]
+    fn each_quadrant_is_weighted_by_the_distances_of_its_own_references() {
+        let poc = 2;
+        let l0 = [flat(0, [40, 90, 200]), flat(-6, [100, 30, 140])];
+        let l1 = [flat(8, [200, 170, 60]), flat(4, [160, 220, 20])];
+        // the reference index of each list in each quadrant, and the two lists' weights: the nearer reference of the two
+        // in list 0, both as near, the nearer in list 1, and that one much nearer
+        let refs = [[0i8, 0, 1, 1], [0, 1, 0, 1]];
+        let weights = [(48, 16), (32, 32), (28, 36), (13, 51)];
+        let want: [Colour; 4] = std::array::from_fn(|q| {
+            let (a, b) = (&l0[refs[0][q] as usize].frame, &l1[refs[1][q] as usize].frame);
+            let (a, b) = ([a.y.data[0], a.u.data[0], a.v.data[0]], [b.y.data[0], b.u.data[0], b.v.data[0]]);
+            std::array::from_fn(|c| ((i32::from(a[c]) * weights[q].0 + i32::from(b[c]) * weights[q].1 + 32) >> 6) as u8)
+        });
+        let flat_of = |c: [Colour; 4]| c.map(|q| q.map(Some));
+
+        let mut cfg = EncoderConfig::new(16, 16, 25, 1);
+        cfg.preset = Preset::Quality;
+        let core = Core::<u8>::new_with_extra_motion_search_starts(cfg, true).unwrap();
+        let mut params = core.params.clone();
+        params.rd_t8 = false; // no comparison by the bits of a slice being written: there is none
+        let src = Frame::new(16, 16);
+        let (l0, l1): (Vec<_>, Vec<_>) = (l0.iter().collect(), l1.iter().collect());
+        let bipred = implicit_weights(&l0, &l1, poc);
+        let frame = FrameEnc {
+            p: &params,
+            qt: &core.qt,
+            cost_tab: &core.cost_tab,
+            st: SliceType::B,
+            src: &src,
+            l0,
+            l1,
+            parity: None,
+            qp: 26,
+            aq: &[0],
+            hdr: SliceHeader {
+                first_mb: 0,
+                slice_type: SliceType::B,
+                nal_ref_idc: 0,
+                idr: false,
+                idr_pic_id: 0,
+                frame_num: 2,
+                log2_max_frame_num: 4,
+                poc_lsb: poc as u32,
+                log2_max_poc_lsb: 4,
+                l0_modification: Vec::new(),
+                unref: Vec::new(),
+                cabac: true,
+                slice_qp: 26,
+                pic_init_qp: 26,
+                disable_deblocking: 0,
+                alpha_offset_div2: 0,
+                beta_offset_div2: 0,
+                interlaced: false,
+                field: None,
+                num_ref: [2, 2],
+            },
+            nal_ref_idc: 0,
+            nal_type: NAL_SLICE,
+            cabac_table: &core.cabac_pb,
+            lam: &core.lam,
+            bipred,
+        };
+        let mut mbs = [MbInfo::default()];
+        let band = Band { y: &mut [], u: &mut [], v: &mut [], ys: 0, cs: 0 };
+        let slice = SliceEnc::new(&frame, band, &mut mbs, 0, 1, 0);
+
+        let still = [[Mv::ZERO; 4]; 2];
+        let pred = slice.direct_pred(0, 0, &refs, &still).unwrap();
+        assert_eq!(quadrants(&pred.0, &pred.1, &pred.2), flat_of(want), "direct");
+
+        // A B_8x8 macroblock of that picture: the first quadrant bi-predicted from the first reference of each list, beside
+        // three direct ones (the direct prediction of the first is of list 0 only, so that it is not direct too).
+        let mut beside = refs;
+        beside[1][0] = -1;
+        let pred = slice.direct_pred(0, 0, &beside, &still).unwrap();
+        let mut mb = Src { y: [0; 256], u: [0; 64], v: [0; 64] };
+        for (q, colour) in want.iter().enumerate() {
+            let (x, y, w, h) = Part::P8x8.rect(q);
+            for r in 0..h {
+                mb.y[(y + r) * 16 + x..][..w].fill(colour[0]);
+            }
+            for r in 0..h / 2 {
+                mb.u[(y / 2 + r) * 8 + x / 2..][..w / 2].fill(colour[1]);
+                mb.v[(y / 2 + r) * 8 + x / 2..][..w / 2].fill(colour[2]);
+            }
+        }
+        let av = slice.avail(0, 0);
+        let edges = slice.edges(0, 0, av);
+        let m = MbCtx { mx: 0, my: 0, qp: 26, av, e: &edges, src: &mb };
+        let direct = Direct { pred: &pred, refs: beside, mvs: still };
+        let c = slice.b_8x8(&m, frame.lam.sad[26], [(Mv::ZERO, 0); 2], Some(&direct), None).unwrap();
+        assert_eq!((c.code.bdir, c.code.cbp), ([2, 3, 3, 3], 0), "B_8x8: one quadrant of both lists and three direct ones, without a residual");
+        assert_eq!(quadrants(&c.ry, &c.ru, &c.rv), flat_of(want), "B_8x8");
+    }
+}
