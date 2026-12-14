@@ -156,6 +156,9 @@ pub enum ClipEdit {
         /// The command key was held on the last drag frame: the drop inserts the clips, pushing what follows later,
         /// instead of overwriting what lies under them.
         insert: bool,
+        /// The clip the drag was pressed on, one of `clips`; none for a Track Select drag, which grabs no one clip.
+        /// `track_delta` counts the tracks of its kind, so an app can keep a moved clip of the other kind on its track.
+        grabbed: Option<ClipId>,
     },
     /// An edge moved by `delta` with `kind` ([`TrimKind::Trim`], `Ripple`, `Stretch` or `Remix`).
     /// `linked`: linked partners trim along (false when Alt was held as the drag started).

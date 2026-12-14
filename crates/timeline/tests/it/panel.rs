@@ -1292,6 +1292,29 @@ fn a_move_with_the_command_key_inserts() {
     assert_eq!(inserts(&panel), Some(true), "a drag with the command key inserts");
 }
 
+/// A move of a selection reports the clip the drag was pressed on, whichever of the selected clips that is.
+#[trial]
+fn a_move_reports_the_clip_it_was_pressed_on() {
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0)), (ClipId(2), A1, span(2.0, 6.0))];
+        sequence.selection = vec![ClipId(1), ClipId(2)];
+    });
+    let grabbed = |panel: &Panel| {
+        panel.clip_events().into_iter().rev().find_map(|event| match event {
+            EditEvent::Commit { after: ClipEdit::Move { grabbed, .. }, .. } => Some(grabbed),
+            _ => None,
+        })
+    };
+    let by = Vec2::new(MOVE_TRAVEL, 0.0);
+    for (track, clip) in [(V1, ClipId(1)), (A1, ClipId(2))] {
+        panel.clear();
+        panel.fixture.drag_at(panel.at(track, 4.0), by);
+        assert_eq!(panel.committed_move(), Some(vec![ClipId(1), ClipId(2)]), "the drag moves the whole selection");
+        assert_eq!(grabbed(&panel), Some(Some(clip)), "the drag reports the clip it was pressed on");
+    }
+}
+
 /// Track Select Forward picks, at the press, the clips from the press on across the tracks, skipping locked tracks,
 /// and that set moves with the drag; Shift limits it to the pressed track. The set is the press's: a release or an
 /// Escape forgets it, so the next press picks its own.
