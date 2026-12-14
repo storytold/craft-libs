@@ -2767,3 +2767,40 @@ fn a_hosted_popup_range_forwards_dialog_step_keys() {
         assert_eq!(number(), Some(if opted_in { 61.0 } else { 70.0 }));
     }
 }
+
+/// Raw Page presses must not finalize snap-typed text before the opted-in field ignores the move.
+#[trial]
+fn dialog_step_pages_leave_the_hosted_snap_typed_draft_pending() {
+    for opted_in in [false, true] {
+        let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 51.0, SliderScale::Linear)).step(1.0).decimals(0).popup_slider();
+        let opacity = if opted_in { opacity.dialog_step_keys() } else { opacity };
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "pending-dialog-steps", DialogFields::new(), move |fields| {
+            ParamDialog::new("pending-dialog-steps", "Layer", vec![opacity.clone()])
+                .values(Bind::bound(fields))
+                .shaped(|dialog| dialog.close_on_enter(false))
+        }));
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the hosted snap-typed field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("63.4").settle();
+        let number = || host.borrow().get_by_id::<HostedParamDialog>(id).expect("the form remains open").fields().number("opacity");
+        assert_eq!(number(), Some(51.0), "the initial draft is pending");
+        fixture.key(Key::PageUp, Modifiers::NONE).settle();
+        assert_eq!(number(), Some(if opted_in { 51.0 } else { 60.0 }));
+        if opted_in {
+            assert!(fixture.texts().iter().any(|text| text.text == "63.4"), "Page Up keeps the actual pending draft");
+        }
+        fixture.key(Key::PageDown, Modifiers::NONE).settle();
+        assert_eq!(number(), Some(if opted_in { 51.0 } else { 50.0 }));
+        if opted_in {
+            assert!(fixture.texts().iter().any(|text| text.text == "63.4"), "Page Down keeps the actual pending draft");
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+            assert_eq!(number(), Some(64.0), "the intended arrow commits the rounded draft then steps");
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("63.4").key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(number(), Some(63.0), "Enter still commits the snap-typed draft");
+        }
+    }
+}
