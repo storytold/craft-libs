@@ -226,7 +226,10 @@ fn bright_area(f: &mut Fixture, color: Color32, image: Rect) -> Rect {
     f.frame_shapes()
         .iter()
         .find_map(|shape| match shape {
-            Shape::Rect(rect) if rect.fill == color && rect.rect.contains(image.center()) => Some(rect.rect),
+            // The preview well can share the paper color. Its extent is not the cropped texture's.
+            Shape::Rect(rect) if rect.fill == color && rect.rect.contains(image.center()) && (rect.rect.size() - image.size()).length() < 0.05 => {
+                Some(rect.rect)
+            }
             _ => None,
         })
         .expect("the selected area retains the requested paper color")
