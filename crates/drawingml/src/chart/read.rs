@@ -737,11 +737,12 @@ mod tests {
         let mut chart = Chart { kind: ChartType::Bar, ..Default::default() };
         chart.series.push(crate::chart::Series { values: vec![Some(1.0); MAX_CACHE_POINTS + 1], ..Default::default() });
         let written = crate::chart::write::chart_xml(&chart).0;
+        let points = |xml: &[u8]| String::from_utf8_lossy(xml).matches("<c:pt ").count();
+        assert!(points(&written) > MAX_CACHE_POINTS, "the writer does not cut a chart the reader would cut");
         let mut back = read_chart_xml(&written).unwrap();
-        assert!(!back.verbatim, "a chart we wrote is modelled whole, so edits apply");
+        assert!(back.verbatim, "the reader cut the cache, so the chart is kept as read");
         back.title = Some("Edited".into());
         let edited = crate::chart::write::chart_xml(&back).0;
-        let points = |xml: &[u8]| String::from_utf8_lossy(xml).matches("<c:pt ").count();
         assert_eq!(points(&edited), points(&written), "the edited save writes every point the first save wrote");
     }
 
