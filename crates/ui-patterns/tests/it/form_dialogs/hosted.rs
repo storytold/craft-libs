@@ -13,6 +13,7 @@ use craft_ui::patterns::form_dialogs::{
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::measure;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
 use serde_json::{Value, json};
@@ -487,6 +488,8 @@ fn export_as_writes_one_file_per_scale_all_row_and_only_from_its_button() {
         "+ adds the next sizes"
     );
     let third = fixture.by_label("Remove size 3").expect("the third row's remove button");
+    fixture.access(AccessActionKind::ScrollIntoView, &third).settle();
+    let third = fixture.by_label("Remove size 3").expect("the third row's remove button after scrolling");
     let visible_third = fixture.platform_tree().bounds_of(third.node).expect("the third row is in the platform tree");
     assert!(visible_third.width() > 0.0 && visible_third.height() > 0.0, "the third row is visible in the explicit test window: {visible_third:?}");
     fixture.click(&third).idle(4);
