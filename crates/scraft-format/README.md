@@ -27,6 +27,14 @@ since losing them on an older build's save is harmless.
 The application still maps sessions to UI state, engine state, media paths and audio pools. The
 session schema and its format-specific parsing, writing, sanitization and validation live here.
 
+## Transcripts
+
+`Session::transcripts` keeps recognised words, one `Transcript` per audio source. Words and the
+transcribed spans are timed in the source's samples, not on the timeline, so clip edits leave them
+in place. Reading drops a transcript whose source is gone, cuts spans and words to the source and
+drops words outside every span. The field keeps the lower format version: an older reader loses
+it on save, and the words can be recognised again.
+
 ## Range-backed source audio
 
 `SourcePool` holds each source either resident (`PoolAudio::Resident`) or as `PoolAudio::Paged`.

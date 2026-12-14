@@ -18,6 +18,7 @@ mod session;
 pub use paged_audio::{AUDIO_CACHE_PAGES, AUDIO_PAGE_FRAMES, MonoReader, PagedAudio, PoolAudio};
 mod source;
 mod track;
+mod transcript;
 
 pub use craft_midi as soundcraft_midi;
 pub use craft_time::soundcraft as soundcraft_time;
@@ -37,6 +38,7 @@ pub use session::{
 };
 pub use source::{FileFormat, MediaIdentity, Source, SourceAudio, SourcePool, SourceReference, VideoSource};
 pub use track::{Playlist, TRACK_COLORS, Track, TrackHeight, TrackKind};
+pub use transcript::{Transcript, TranscriptSpan, TranscriptWord};
 
 pub use soundcraft_time as time;
 
