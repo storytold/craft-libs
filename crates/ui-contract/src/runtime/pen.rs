@@ -69,8 +69,9 @@ impl PenSource {
         self.lock().barrel = down;
     }
 
-    /// Reads one locked batch, consuming it only for physical pointer events. Pure legacy injected input keeps its
-    /// numeric view without taking readings or verified origin from the physical pass they describe. A pen
+    /// Reads one locked batch. Physical pointer events take readings and origin; a synthetic window repair
+    /// retires only its numeric contact. Pure legacy injected input keeps its numeric view without taking
+    /// readings or verified origin from the physical pass they describe. A pen
     /// reports pressure 0 while it hovers and as it lifts (X11, macOS), which is no contact: a batch that also holds a
     /// contact reading drops its pressure-0 readings, so a stroke's last moves keep the pressure the pen left with and
     /// a tap its own (#1798).
