@@ -403,6 +403,7 @@ impl Host for ViewportHost {
             resizable: full_window || (self.overlay.resize.edges != ResizeEdges::NONE && !self.overlay.resize.by_caller),
             moved_by_app: self.overlay.moved_by_app,
             app_modal: self.overlay.rank.is_modal(),
+            owner_fallback_without_monitors: self.overlay.owner_fallback_without_monitors,
         };
         let dismissed = &mut self.dismissed;
         windows::show_viewport(&ctx, &open, |ui| {

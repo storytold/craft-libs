@@ -128,6 +128,10 @@ pub struct PreferencesWindow<'a> {
     /// Draws the window as a dialog layer even where OS windows exist.
     #[prop(flag)]
     embedded: bool,
+    /// If monitor observations are unavailable, opens a first-run window over its owner instead of trusting an
+    /// unverifiable saved position. The default retains the saved position.
+    #[prop(flag)]
+    owner_fallback_without_monitors: bool,
     /// Keeps the window's place and size across runs under `key`.
     #[prop]
     remember: Option<SaveKey>,
@@ -252,6 +256,7 @@ impl<'a> PreferencesWindow<'a> {
             state,
             title: None,
             embedded: false,
+            owner_fallback_without_monitors: false,
             remember: None,
             mode: PreferencesMode::Staged,
             layout: PreferencesLayout::Paged,
@@ -265,8 +270,20 @@ impl<'a> PreferencesWindow<'a> {
 
     /// Shows the window for this pass over `host`. The output's `closed` tells the host to stop showing it.
     pub fn show<H: PreferencesDraft + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesOutput {
-        let PreferencesWindow { state, title, embedded, remember, mode, layout, size: asked, escape_keeps_typing, help, automation_key, page_steps } =
-            self;
+        let PreferencesWindow {
+            state,
+            title,
+            embedded,
+            owner_fallback_without_monitors,
+            remember,
+            mode,
+            layout,
+            size: asked,
+            escape_keeps_typing,
+            help,
+            automation_key,
+            page_steps,
+        } = self;
         // Cards scroll from page to page, and a classic window has its own Prev and Next.
         let page_steps = page_steps && !matches!(layout, PreferencesLayout::Cards | PreferencesLayout::Classic);
         let env = Env::of(ui);
@@ -328,7 +345,7 @@ impl<'a> PreferencesWindow<'a> {
         let mut dialog = Dialog::new(title.clone())
             .collection_body()
             .resizable(true)
-            .overlay(|overlay| overlay.size(size).min_size(least))
+            .overlay(|overlay| overlay.size(size).min_size(least).owner_fallback_without_monitors(owner_fallback_without_monitors && !embedded))
             .close_on_enter(can_ok)
             .escape_keeps_typing(escape_keeps_typing)
             .on_pick(|button, cx| match button.part() {

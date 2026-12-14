@@ -468,6 +468,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         resizable: false,
         moved_by_app: false,
         app_modal: false,
+        owner_fallback_without_monitors: false,
     };
     let pointed = cursor::for_lift(ctx);
     show_viewport(ctx, &mount, |ui| {

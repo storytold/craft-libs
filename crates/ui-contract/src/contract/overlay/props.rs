@@ -213,6 +213,10 @@ pub struct Overlay {
     /// title row, whose move docks the window). The window is opened knowing it, so its hit test never hands the band
     /// to the system. A layer is always moved by the app.
     pub moved_by_app: bool,
+    /// On a first open with no monitor observations, discard a saved position and let the dialog use its owner-relative
+    /// fallback. Saved size and window state are retained. Off by default because an unobserved monitor does not prove
+    /// that a saved position is stale.
+    pub owner_fallback_without_monitors: bool,
     /// A request of the pass for a movable layer: its move band takes over the primary press that is held, with the
     /// pointer at this point inside the layer, so the layer follows a press that began elsewhere (a group torn off a
     /// tool rail's flyout). With no press held it does nothing.
@@ -283,6 +287,7 @@ impl Overlay {
             pad: POPUP_PAD,
             moves_window: false,
             moved_by_app: false,
+            owner_fallback_without_monitors: false,
             continue_move: None,
             role: LayerRole::default(),
             passive_input: false,
@@ -668,6 +673,13 @@ impl Overlay {
     /// The app moves the OS window from the move band ([`Overlay::moved_by_app`]).
     pub fn moved_by_app(mut self) -> Overlay {
         self.moved_by_app = true;
+        self
+    }
+
+    /// Uses the dialog's owner-relative position when a first-open saved position cannot be checked because no
+    /// monitors were observed. Off by default; opt in only when the caller prefers owner placement in that case.
+    pub fn owner_fallback_without_monitors(mut self, on: bool) -> Overlay {
+        self.owner_fallback_without_monitors = on;
         self
     }
 
