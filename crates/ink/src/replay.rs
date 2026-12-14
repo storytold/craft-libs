@@ -243,8 +243,10 @@ impl Replay {
             let (a, b) = (pair[0], pair[1]);
             let length = (b.x - a.x).hypot(b.y - a.y);
             // `path_length` skips this overflowing segment when measuring the schedule, so the
-            // traversal skips it too instead of stalling on a non-finite head.
+            // traversal skips its length too rather than stalling on a non-finite head, but the
+            // endpoint is still part of the revealed path prefix.
             if !length.is_finite() {
+                out.push(b);
                 continue;
             }
             let segment = length * scale;
@@ -385,6 +387,8 @@ mod tests {
         let visible = replay.visible(0, &strokes[0].points);
         assert!(visible.iter().all(|p| p.x.is_finite() && p.y.is_finite()), "{visible:?}");
         let head = visible.last().expect("a visible head");
+        assert_eq!(visible.len(), 3, "{visible:?}");
+        assert_eq!(visible[1], strokes[0].points[1], "the skipped segment's endpoint is still revealed");
         assert!((head.y - 0.5).abs() < 1e-6, "{head:?}");
     }
 

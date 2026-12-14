@@ -527,12 +527,12 @@ fn read_context(el: &El) -> Result<Context, Error> {
                 return Err(Error::BadValue { what: "channel units", value: units.to_owned() });
             }
             if let Some(min) = channel.attr("min")
-                && min.trim() != "0"
+                && min.trim().parse::<f64>().ok() != Some(0.0)
             {
                 return Err(Error::BadValue { what: "channel range", value: format!("min {min}") });
             }
             if let Some(max) = channel.attr("max")
-                && max.trim().parse::<u16>().ok() != Some(MAX_PRESSURE)
+                && max.trim().parse::<f64>().ok() != Some(f64::from(MAX_PRESSURE))
             {
                 return Err(Error::BadValue { what: "channel range", value: format!("max {max}") });
             }

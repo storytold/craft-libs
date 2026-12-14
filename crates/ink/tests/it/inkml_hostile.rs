@@ -395,7 +395,7 @@ fn a_pressure_channel_must_use_the_device_range() {
         assert!(matches!(error, Err(InkmlError::BadValue { .. })), "{attrs}: {error:?}");
     }
     // The writer's own channel and a channel that declares no unit or range still read.
-    for attrs in [r#"units="dev" min="0" max="32767""#, ""] {
+    for attrs in [r#"units="dev" min="0" max="32767""#, r#"units="dev" min="00" max="032767""#, ""] {
         let part = pressure_part(attrs, "!0 0 !43");
         let ink = read(part.as_bytes(), &Limits::default()).expect("reads");
         assert_eq!(ink.strokes[0].points[0].pressure, Some(43));

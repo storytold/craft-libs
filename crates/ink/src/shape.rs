@@ -156,8 +156,17 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     if polygonal {
         if corners.len() == 4 && upright(&corners) {
             let [x, y, w, h] = bbox(&corners);
-            let (x, y, w, h) = snap_square(x, y, w, h);
-            return Some(InkShape::Rectangle { x, y, w, h });
+            let thin = w.min(h) <= 0.1 * w.hypot(h);
+            // A thin upright quadrilateral must pass the outline segment and lap checks too: a
+            // displaced midpoint or a long retrace hides inside the polygon fit even though every
+            // sample is near a side.
+            let tol = (0.25 * w.min(h)).max(1.5);
+            let ring = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+            let clean_outline = p.windows(2).all(|pair| segment_within_box(pair[0], pair[1], [x, y, w, h], tol)) && perimeter_covered(&p, &ring, tol);
+            if !thin || clean_outline {
+                let (x, y, w, h) = snap_square(x, y, w, h);
+                return Some(InkShape::Rectangle { x, y, w, h });
+            }
         }
         if corners.len() <= MAX_CORNERS {
             return Some(InkShape::Polygon(corners));
@@ -233,7 +242,7 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
         if group_first.is_none() {
             group_first = Some((i, d));
         }
-        if group_max.is_none_or(|max| d >= max.1) {
+        if group_max.is_none_or(|max| d > max.1) {
             group_max = Some((i, d));
         }
         previous = d;
@@ -411,6 +420,7 @@ fn ellipse_fit(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> (f32, bool) 
     for pair in p.windows(2) {
         let d = deviation([(pair[0][0] + pair[1][0]) / 2.0, (pair[0][1] + pair[1][1]) / 2.0]);
         sum += d * d;
+        far |= d > 0.25;
         count += 1;
     }
     ((sum / count as f32).sqrt(), far)
@@ -545,10 +555,12 @@ fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
     let (a, b) = p.split_at(far.min(p.len()));
     let mut ring = simplify_closed(a, b, start, eps);
     // A shape thinner than the coarse tolerance loses its short-side corners before the polygon
-    // test can see them. Halve the tolerance until at least three corners survive (with a
-    // sub-point floor): a rotated thin rectangle's right angles are then preserved, while noise
-    // corners are removed again by the merge below.
-    while ring.len() < 3 && eps > 0.01 {
+    // test can see them, and a stroke that starts mid-side can keep a triangle that drops sharp
+    // turns on its outline. Halve the tolerance while fewer than three corners survive or a
+    // three-corner candidate has dropped a sharp turn (with a sub-point floor): a rotated thin
+    // rectangle's right angles are then preserved, while noise corners are removed by the merge.
+    let span = eps.max(4.0);
+    while eps > 0.01 && (ring.len() < 3 || (ring.len() == 3 && dropped_sharp_turn(p, &ring, span, 0.5 * eps))) {
         eps *= 0.5;
         ring = simplify_closed(a, b, start, eps);
     }
@@ -584,6 +596,37 @@ fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
         }
     }
     ring
+}
+
+/// How sharply the path turns at `p[i]`, measured between the samples about `span` of arc away on
+/// either side (clamped at the path ends): a single noisy step does not register as a corner.
+fn sharp_turn(p: &[[f32; 2]], i: usize, span: f32) -> f32 {
+    if i == 0 || i + 1 >= p.len() {
+        return 0.0;
+    }
+    let mut before = i;
+    let mut walked = 0.0;
+    while before > 0 && walked < span {
+        walked += dist(p[before], p[before - 1]);
+        before -= 1;
+    }
+    let mut after = i;
+    let mut walked = 0.0;
+    while after + 1 < p.len() && walked < span {
+        walked += dist(p[after], p[after + 1]);
+        after += 1;
+    }
+    if before == i || after == i {
+        return 0.0;
+    }
+    turning(p[before], p[i], p[after])
+}
+
+/// Whether the original stroke has a sharp turn that the simplified `ring` dropped by more than
+/// `offset`: a rectangle corner can sit within the RDP tolerance of a triangle's chord while still
+/// being a right angle the shape needs.
+fn dropped_sharp_turn(p: &[[f32; 2]], ring: &[[f32; 2]], span: f32, offset: f32) -> bool {
+    (1..p.len().saturating_sub(1)).any(|i| sharp_turn(p, i, span) > 50.0 && polygon_distance(ring, p[i]) > offset)
 }
 
 /// The two halves of a closed path simplified with RDP and rejoined into one ring.
@@ -791,7 +834,7 @@ fn perimeter_covered(p: &[[f32; 2]], ring: &[[f32; 2]; 4], tol: f32) -> bool {
         return false;
     }
     let mut previous = perimeter_position(p[0], ring).0;
-    let mut progress = 0.0f32;
+    let (mut forward, mut backward) = (0.0f32, 0.0f32);
     for q in &p[1..] {
         let s = perimeter_position(*q, ring).0;
         let mut delta = s - previous;
@@ -800,10 +843,18 @@ fn perimeter_covered(p: &[[f32; 2]], ring: &[[f32; 2]; 4], tol: f32) -> bool {
         } else if delta < -0.5 * perimeter {
             delta += perimeter;
         }
-        progress += delta;
+        if delta >= 0.0 {
+            forward += delta;
+        } else {
+            backward -= delta;
+        }
         previous = s;
     }
-    progress.abs() >= perimeter - tol.min(0.25 * min_side)
+    // One direction must make a lap; the other must stay within small pen reversals. A large
+    // retrace that later completes the lap still adds a large backward displacement.
+    let gap_allow = tol.min(0.25 * min_side);
+    let reversal_allow = (0.05 * perimeter).max(4.0 * tol).min(0.15 * perimeter);
+    (forward >= perimeter - gap_allow && backward <= reversal_allow) || (backward >= perimeter - gap_allow && forward <= reversal_allow)
 }
 
 /// A quadrilateral whose sides run (nearly) across and down the page, alternately.
@@ -938,6 +989,15 @@ mod tests {
     }
 
     #[test]
+    fn an_equal_reach_return_keeps_the_first_tip() {
+        // A shaft reversal and the first barb both dip under 0.4 points of reach, so all peaks
+        // group together; the equal-reach return must not replace the true tip.
+        let arrow = [[0.0, 0.0], [18.0, 0.0], [17.9, 0.0], [20.0, 0.0], [19.7, -1.0], [20.0, 0.0], [19.7, 1.0]];
+        let Some(InkShape::Arrow { b, .. }) = recognise(&arrow) else { panic!("{:?}", recognise(&arrow)) };
+        assert_eq!(b, [20.0, 0.0]);
+    }
+
+    #[test]
     fn a_short_wide_angle_barb_keeps_the_tip_in_the_search() {
         // Barbs at 5.2 % of a 20 pt shaft and 73 degrees: they leave the shaft by about a point
         // while barely coming back toward the tail.
@@ -1013,6 +1073,10 @@ mod tests {
         let thinner = [[0.0, 0.0], [100.0, 100.0], [98.0, 102.0], [-2.0, 2.0], [0.0, 0.0]];
         let Some(InkShape::Polygon(c)) = recognise(&thinner) else { panic!("{:?}", recognise(&thinner)) };
         assert_eq!(c.len(), 4, "{c:?}");
+        // Starting mid-side must not leave a triangle that drops the two long-side corners.
+        let mid = [[60.0, 60.0], [100.0, 100.0], [96.0, 104.0], [-4.0, 4.0], [0.0, 0.0], [60.0, 60.0]];
+        let Some(InkShape::Polygon(c)) = recognise(&mid) else { panic!("{:?}", recognise(&mid)) };
+        assert_eq!(c.len(), 4, "{c:?}");
     }
 
     #[test]
@@ -1052,6 +1116,18 @@ mod tests {
         let mut retraced: Vec<[f32; 2]> = (0..=68).map(|i| ellipse(i as f32 * 5.0)).collect();
         retraced.extend(retraced.clone().into_iter().rev());
         assert!(!matches!(recognise(&retraced), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&retraced));
+        // Two diameters through the centre: the samples sit on the ellipse and the crossings
+        // cancel in the angular sum, but the segment midpoints cross the interior.
+        let clean: Vec<[f32; 2]> = (0..2048)
+            .map(|i| {
+                let a = i as f32 / 2048.0 * std::f32::consts::TAU;
+                [50.0 + 50.0 * a.cos(), 2.0 + 2.0 * a.sin()]
+            })
+            .collect();
+        let mut crossed = vec![[100.0, 2.0], [0.0, 2.0], [100.0, 2.0]];
+        crossed.extend(clean.clone());
+        assert!(!matches!(recognise(&crossed), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&crossed));
+        assert!(matches!(recognise(&clean), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&clean));
     }
 
     #[test]
@@ -1458,6 +1534,13 @@ mod tests {
         // stroke does not make one lap around the perimeter.
         let scattered = [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [100.0, 4.0], [100.0, 0.0], [0.0, 0.0], [0.0, 4.0], [0.0, 0.0]];
         assert!(!matches!(recognise(&scattered), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&scattered));
+        // A displaced midpoint within the side tolerance hides segments that cut across the box;
+        // neither the thin fast path nor the upright polygon fallback may call it a rectangle.
+        let crossing = [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [50.0, 1.5], [0.0, 4.0], [0.0, 0.0]];
+        assert!(!matches!(recognise(&crossing), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&crossing));
+        // A 60-point reversal cancels itself in net progress, but not in backward displacement.
+        let reversing = [[0.0, 0.0], [80.0, 0.0], [20.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0]];
+        assert!(!matches!(recognise(&reversing), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&reversing));
     }
 
     #[test]

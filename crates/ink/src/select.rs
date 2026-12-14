@@ -84,9 +84,10 @@ impl Lasso {
             let dy = y - near[1];
             let span = far[1] - near[1];
             let ratio = dy / span;
-            // When the offset is so small that the ratio underflows to zero, multiply before
-            // dividing so the offset survives the crossing.
-            let along = if ratio == 0.0 && dy != 0.0 { ((far[0] - near[0]) * dy) / span } else { (far[0] - near[0]) * ratio };
+            // When the offset is so small that the ratio becomes subnormal (including zero),
+            // multiply before dividing so the offset survives the crossing.
+            let along =
+                if (ratio == 0.0 || ratio.is_subnormal()) && dy != 0.0 { ((far[0] - near[0]) * dy) / span } else { (far[0] - near[0]) * ratio };
             if (a[1] > y) != (b[1] > y) && x < near[0] + along {
                 inside = !inside;
             }
@@ -188,6 +189,9 @@ mod tests {
         for polygon in [giant, reversed] {
             let lasso = Lasso::new(&polygon).expect("a triangle");
             assert!(lasso.contains([0.0, f64::from_bits(1)]), "{polygon:?}");
+            // A nonzero subnormal ratio must also use scaled arithmetic: x > y puts this point
+            // outside the right edge x = y.
+            assert!(!lasso.contains([f64::from_bits(17_000_000), f64::from_bits(15_000_000)]), "{polygon:?}");
         }
     }
 
