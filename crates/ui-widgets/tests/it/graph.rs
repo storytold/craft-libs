@@ -1,17 +1,19 @@
 //! `NodeGraph` and `Node` as a user drives them: wire drags from outputs and inputs (reverse wires, detaching a fed
 //! input, refused drops, loose ends in document units), wire selection beside the node selection, node moves and their
-//! cancel, Dots that move from their body and wire from just outside it, and the port names, tooltip and footer
-//! description a node's kind gives.
+//! cancel, Dots that move from their body and wire from just outside it, the port names, tooltip and footer
+//! description a node's kind gives, and the wires' looks and routes.
 
 use craft_behavior::{CanvasTransform, EditEvent, IconId, Selection, keyed};
+use craft_theme::{ColorToken, ColorTokens, Rgba};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _, SpaceAction};
 use craft_ui::graph::{
     Node, NodeEvent, NodeFooter, NodeGraph, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, Wire,
-    WireEvent,
+    WireEvent, WireLook, WireRoute,
 };
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandScope};
+use craft_ui::runtime::env::Env;
 use craft_ui::runtime::frame::take_output;
 use craft_ui::style::{DataColor, StyleCx};
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -147,6 +149,8 @@ struct Rig {
     wire_events: Rc<RefCell<Vec<WireEvent>>>,
     nodes: Rc<RefCell<Selection<NodeId>>>,
     wired: Rc<RefCell<Selection<u64>>>,
+    /// The theme's colours the graph was last shown in.
+    colors: Rc<RefCell<Option<ColorTokens>>>,
 }
 
 /// How a rig's graph is shown.
@@ -164,6 +168,10 @@ struct Setup {
     on_pull: Option<Kind>,
     /// The graph keeps its wire selection in its own memory (`Bind::kept`) instead of the rig's.
     kept_wires: bool,
+    /// The route the graph is given, if any (`NodeGraph::wire_route`).
+    route: Option<WireRoute>,
+    /// The nodes shown dimmed (`Node::dimmed`).
+    dimmed: Vec<u32>,
 }
 
 impl Setup {
@@ -180,6 +188,8 @@ impl Setup {
             bounds: NodeTextBounds::default(),
             on_pull: None,
             kept_wires: false,
+            route: None,
+            dimmed: Vec::new(),
         }
     }
 }
@@ -189,10 +199,12 @@ fn rig(setup: Setup) -> Rig {
     let wire_events = Rc::new(RefCell::new(Vec::new()));
     let nodes = Rc::new(RefCell::new(Selection::default()));
     let wired = Rc::new(RefCell::new(Selection::default()));
-    let (events_in, wires_in, nodes_in, wired_in) = (events.clone(), wire_events.clone(), nodes.clone(), wired.clone());
-    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, bounds, on_pull, kept_wires } = setup;
+    let colors = Rc::new(RefCell::new(None));
+    let (events_in, wires_in, nodes_in, wired_in, colors_in) = (events.clone(), wire_events.clone(), nodes.clone(), wired.clone(), colors.clone());
+    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, bounds, on_pull, kept_wires, route, dimmed } = setup;
     let mut rects: Vec<Rect> = places.iter().zip(&sizes).map(|(place, size)| Rect::from_min_size(*place, *size)).collect();
     let mut fixture = Fixture::new(move |ui| {
+        *colors_in.borrow_mut() = Some(Env::of(ui).tokens.tokens().color);
         let pulled = {
             let shown: Vec<&dyn NodeKind> = kinds.iter().map(|kind| kind as &dyn NodeKind).collect();
             let ids: Vec<NodeId> = (0..rects.len() as u32).map(NodeId::new).collect();
@@ -205,7 +217,11 @@ fn rig(setup: Setup) -> Rig {
                 .port_labels(labels)
                 .text_bounds(bounds)
                 .zoom(CanvasTransform::new(zoom, pan));
-            let out = graph.show_items(ui, &source, &mut |id, _| Node::new(*id, shown[id.0 as usize]));
+            let graph = match route {
+                Some(route) => graph.wire_route(route),
+                None => graph,
+            };
+            let out = graph.show_items(ui, &source, &mut |id, _| Node::new(*id, shown[id.0 as usize]).dimmed(dimmed.contains(&id.0)));
             events_in.borrow_mut().extend(out.collection.events);
             let pulled = out.wires.iter().find_map(|event| match event {
                 WireEvent::Pulled { at, .. } => Some(*at),
@@ -221,7 +237,7 @@ fn rig(setup: Setup) -> Rig {
         }
     });
     fixture.room(Vec2::new(400.0, 300.0)).settle();
-    Rig { fixture, events, wire_events, nodes, wired }
+    Rig { fixture, events, wire_events, nodes, wired, colors }
 }
 
 impl Rig {
@@ -940,4 +956,173 @@ fn a_high_port_instance_detaches_the_wire_at_its_last_input_after_a_move() {
     fixture.frame(vec![pointer::moved(to)]);
     fixture.frame(vec![pointer::release(to)]).settle();
     assert_eq!(detached.get(), Some(77));
+}
+
+/// A stroke's ink and the segments of its line: what a wire paints.
+type Stroke = ([Pos2; 2], egui::Color32);
+
+/// The straight segments of the open lines a new frame paints, each with its ink.
+fn strokes(rig: &mut Rig) -> Vec<Stroke> {
+    let mut out = Vec::new();
+    for shape in rig.fixture.frame_shapes() {
+        match shape {
+            egui::Shape::LineSegment { points, stroke } => out.push((points, stroke.color)),
+            egui::Shape::Path(path) if !path.closed => {
+                if let egui::epaint::ColorMode::Solid(ink) = path.stroke.color {
+                    out.extend(path.points.windows(2).map(|pair| ([pair[0], pair[1]], ink)));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The band along the level wire from `from` to `to`, clear of the port handles at its ends.
+fn band_between(from: Pos2, to: Pos2) -> Rect {
+    Rect::from_two_pos(from + Vec2::new(16.0, -3.0), to + Vec2::new(-16.0, 3.0))
+}
+
+/// The runs along x of the segments a new frame paints across `band`, each with its ink.
+fn strokes_across(rig: &mut Rig, band: Rect) -> Vec<((f32, f32), egui::Color32)> {
+    strokes(rig)
+        .into_iter()
+        .map(|([a, b], ink)| (Rect::from_two_pos(a, b), ink))
+        .filter(|(bounds, _)| bounds.intersects(band))
+        .map(|(bounds, ink)| ((bounds.min.x, bounds.max.x), ink))
+        .collect()
+}
+
+/// The first x across `band` that none of `runs` reaches, if there is one.
+fn gap_in(runs: &[((f32, f32), egui::Color32)], band: Rect) -> Option<f32> {
+    let steps = (band.width() * 4.0) as usize;
+    (0..=steps).map(|step| band.min.x + step as f32 / 4.0).find(|x| !runs.iter().any(|((low, high), _)| (*low..=*high).contains(x)))
+}
+
+/// Whether a line a new frame paints passes within a point of `at`.
+fn painted_through(rig: &mut Rig, at: Pos2) -> bool {
+    strokes(rig).iter().any(|([a, b], _)| {
+        let along = *b - *a;
+        let t = if along.length_sq() > 0.0 { ((at - *a).dot(along) / along.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+        at.distance(*a + along * t) <= 1.0
+    })
+}
+
+/// A wire given no look in a graph given no route paints as a wire given the default look on a curve does: unbroken
+/// between its nodes. A wire that touches a selected node still takes another ink.
+#[trial]
+fn a_wire_in_the_default_look_and_route_paints_as_before() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(240.0, 40.0)];
+    let plain = vec![Wire::new(1, port(0, 1), port(1, 0))];
+    let given = vec![Wire::new(1, port(0, 1), port(1, 0)).look(WireLook::new())];
+    let mut graph = rig(Setup { wires: plain, ..Setup::cards(kinds.clone(), places.clone()) });
+    let mut explicit = rig(Setup { wires: given, route: Some(WireRoute::Curve), ..Setup::cards(kinds, places) });
+    let band = band_between(graph.at("A out"), graph.at("B in"));
+
+    let runs = strokes_across(&mut graph, band);
+    assert!(!runs.is_empty() && gap_in(&runs, band).is_none(), "the wire runs unbroken: {runs:?}");
+    assert_eq!(runs, strokes_across(&mut explicit, band), "no look and no route are the default look on a curve");
+
+    graph.click(graph.at("A"), Modifiers::NONE);
+    let hot = strokes_across(&mut graph, band);
+    assert!(!hot.is_empty() && hot.iter().all(|(_, ink)| *ink != runs[0].1), "a wire touching a selected node changes its ink: {hot:?}");
+}
+
+/// An orthogonal wire is painted along its vertical run and takes a click there, away from the straight line between
+/// its ends, and is neither painted nor clicked on that line. A curve between the same ports misses the point on the
+/// vertical run.
+#[trial]
+fn an_orthogonal_wire_takes_clicks_on_its_vertical_run_and_not_on_the_straight_line() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+    // B lies far right of and below A, so the vertical run is long and stands well away from the curve and the diagonal.
+    let places = vec![Pos2::new(20.0, 20.0), Pos2::new(280.0, 220.0)];
+    let wires = vec![Wire::new(1, port(0, 1), port(1, 0))];
+    for route in [WireRoute::Orthogonal, WireRoute::Curve] {
+        let orthogonal = route == WireRoute::Orthogonal;
+        let mut rig = rig(Setup { wires: wires.clone(), route: Some(route), ..Setup::cards(kinds.clone(), places.clone()) });
+        let (out, into) = (rig.at("A out"), rig.at("B in"));
+        let on_vertical = Pos2::new((out.x + into.x) / 2.0, out.y + 30.0);
+        let on_straight = out.lerp(into, 0.25);
+
+        assert_eq!(painted_through(&mut rig, on_vertical), orthogonal, "{route:?}: the wire is painted on the vertical run's point");
+        rig.click(on_vertical, Modifiers::NONE);
+        assert_eq!(rig.wires_selected(), if orthogonal { vec![1] } else { vec![] }, "{route:?}: a click on the vertical run's point");
+        if orthogonal {
+            assert!(!painted_through(&mut rig, on_straight), "the wire is not painted on the straight line between its ends");
+            rig.click(on_straight, Modifiers::NONE);
+            assert!(rig.wires_selected().is_empty(), "a click on the straight line between the ends misses the wire");
+        }
+    }
+}
+
+/// A dimmed wire paints in a tone of lower contrast with the canvas than a wire in the default look, and takes a click;
+/// a dimmed node stays in the accessibility tree and takes a click. A wire with an ink of its own keeps that ink when it
+/// touches a selected node.
+#[trial]
+fn a_dimmed_wire_paints_quieter_and_dimmed_wires_and_nodes_stay_interactive() {
+    let kinds = vec![
+        Kind::new("A", ["A in", "A out"]),
+        Kind::new("B", ["B in", "B out"]),
+        Kind::new("C", ["C in", "C out"]),
+        Kind::new("D", ["D in", "D out"]),
+        Kind::new("E", ["E in", "E out"]),
+        Kind::new("F", ["F in", "F out"]),
+    ];
+    let places = vec![
+        Pos2::new(40.0, 20.0),
+        Pos2::new(240.0, 20.0),
+        Pos2::new(40.0, 120.0),
+        Pos2::new(240.0, 120.0),
+        Pos2::new(40.0, 220.0),
+        Pos2::new(240.0, 220.0),
+    ];
+    let wires = vec![
+        Wire::new(1, port(0, 1), port(1, 0)),
+        Wire::new(2, port(2, 1), port(3, 0)).look(WireLook::new().dimmed(true)),
+        Wire::new(3, port(4, 1), port(5, 0)).look(WireLook::new().ink(ColorToken::TextNormal)),
+    ];
+    let mut rig = rig(Setup { wires, dimmed: vec![3], ..Setup::cards(kinds, places) });
+    let colors = (*rig.colors.borrow()).expect("the graph was shown");
+    let canvas = colors.surface.canvas;
+    let contrast = |ink: egui::Color32| craft_theme::contrast_ratio(craft_theme::over(Rgba::from(ink), canvas), canvas);
+    let ink_across = |rig: &mut Rig, from: &str, to: &str| {
+        let band = band_between(rig.at(from), rig.at(to));
+        strokes_across(rig, band).first().map(|(_, ink)| *ink).unwrap_or_else(|| panic!("the wire from {from} is painted"))
+    };
+
+    let (plain, dimmed) = (ink_across(&mut rig, "A out", "B in"), ink_across(&mut rig, "C out", "D in"));
+    assert!(contrast(dimmed) < contrast(plain), "the dimmed wire {dimmed:?} stands out less from the canvas than {plain:?}");
+
+    rig.click(rig.at("E"), Modifiers::NONE);
+    let inked = ink_across(&mut rig, "E out", "F in");
+    assert_eq!(Rgba::from(inked), colors.get(ColorToken::TextNormal), "the wire's own ink wins over the selected node's");
+
+    rig.click(rig.at("D"), Modifiers::NONE);
+    assert_eq!(rig.nodes.borrow().items, [NodeId::new(3)], "the dimmed node is in the tree and takes a click");
+    rig.click(rig.at("C out").lerp(rig.at("D in"), 0.5), Modifiers::NONE);
+    assert_eq!(rig.wires_selected(), [2], "the dimmed wire takes a click");
+}
+
+/// A dashed wire leaves gaps along its path where a solid wire runs unbroken, and a click in a gap still takes it.
+#[trial]
+fn a_dashed_wire_leaves_gaps_along_its_path_and_takes_clicks_in_them() {
+    let kinds = vec![
+        Kind::new("A", ["A in", "A out"]),
+        Kind::new("B", ["B in", "B out"]),
+        Kind::new("C", ["C in", "C out"]),
+        Kind::new("D", ["D in", "D out"]),
+    ];
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(240.0, 40.0), Pos2::new(40.0, 180.0), Pos2::new(240.0, 180.0)];
+    let wires = vec![Wire::new(1, port(0, 1), port(1, 0)), Wire::new(2, port(2, 1), port(3, 0)).look(WireLook::new().dashed(true))];
+    let mut rig = rig(Setup { wires, ..Setup::cards(kinds, places) });
+    let (solid_band, dashed_band) = (band_between(rig.at("A out"), rig.at("B in")), band_between(rig.at("C out"), rig.at("D in")));
+
+    let solid = strokes_across(&mut rig, solid_band);
+    assert!(!solid.is_empty() && gap_in(&solid, solid_band).is_none(), "the solid wire runs unbroken: {solid:?}");
+    let dashed = strokes_across(&mut rig, dashed_band);
+    let gap = gap_in(&dashed, dashed_band).filter(|_| !dashed.is_empty()).expect("the dashed wire is painted with gaps");
+
+    rig.click(Pos2::new(gap, dashed_band.center().y), Modifiers::NONE);
+    assert_eq!(rig.wires_selected(), [2], "a click in a gap takes the dashed wire");
 }

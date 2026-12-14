@@ -10,7 +10,7 @@ use crate::style::{
     ComponentStyle, Corners, DataColor, Flags, HandleLook, RuleKind, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TypeRole,
 };
 use craft_behavior::{CursorIcon, HitLevel, HitPriority, HitShape, Insets, Metrics, PartKey, PointerButton, PressPhase, PressState, Sense};
-use craft_theme::Rgba;
+use craft_theme::{Opacity, Rgba};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use std::any::Any;
 use std::sync::Arc;
@@ -50,6 +50,9 @@ pub struct NodeStyle {
     strike: StrokeWidth,
     /// The sizes of the title's and the footer's roles, which `NodeTextBounds` keeps on screen.
     text_sizes: (f32, f32),
+    /// The veil over a dimmed node: the canvas under the theme's scrim, half opaque, so every colour of the node moves
+    /// halfway toward a dark neutral and shows desaturated and darkened.
+    dimmed: StyleColor,
 }
 
 /// The output of a node: its response and what its kind reported.
@@ -95,6 +98,10 @@ pub struct Node<'r, E: 'static = ()> {
     /// A strike in the bad status colour, top-left to bottom-right; the node stays interactive.
     #[prop]
     bypassed: bool,
+    /// The node is painted in a desaturated, darkened tone under a veil, so the nodes the app highlights stand out; it
+    /// stays interactive and in the accessibility tree as it is.
+    #[prop]
+    dimmed: bool,
     /// The kind's shape is a Dot: its surface is the circle `paint` draws, not the card's.
     #[style_key]
     dot: bool,
@@ -122,6 +129,7 @@ impl<'r, E: 'static> Node<'r, E> {
             event: None,
             failed: false,
             bypassed: false,
+            dimmed: false,
             dot: kind.shape() == NodeShape::Dot,
             fed: None,
             port_labels: PortLabels::default(),
@@ -235,6 +243,30 @@ impl<E: 'static> DropTarget<WireDrag> for PortsTarget<'_, E> {
 }
 
 impl<E: 'static> Node<'_, E> {
+    /// Lays a dimmed node's veil over all it painted: its card or its circle, and the half of each port's handle that
+    /// stands out past the node's edge, so no part of the node lies under the veil twice. A node that is not dimmed
+    /// gets none.
+    fn paint_veil(&self, draw: &Draw<'_>, rect: Rect, style: &NodeStyle) {
+        if !self.dimmed {
+            return;
+        }
+        let body = if self.dot { PaintShape::Circle(rect.center(), rect.width() / 2.0) } else { PaintShape::Rect(rect, style.surface.radius) };
+        draw.fill(&body, style.dimmed);
+        // A handle's edge strokes outside its circle.
+        let reach = style.handle.side / 2.0 + draw.width(StrokeWidth::Thin);
+        for port in 0..self.kind.port_count() {
+            let mut outside = Rect::EVERYTHING;
+            match self.kind.port_side(port) {
+                PortSide::Left => outside.max.x = rect.left(),
+                PortSide::Right => outside.min.x = rect.right(),
+                PortSide::Top => outside.max.y = rect.top(),
+                PortSide::Bottom => outside.min.y = rect.bottom(),
+            }
+            let handle = PaintShape::Circle(port_center(self.kind, rect, port), reach);
+            draw.clipped(outside, |draw| draw.fill(&handle, style.dimmed));
+        }
+    }
+
     /// Paints the name of each port beside it, inward, on a popup plate in the caption role.
     fn paint_port_labels(&self, draw: &Draw<'_>, rect: Rect, style: &NodeStyle) {
         paint_port_names(self.kind, draw, rect, (style.label_gap, style.label_pad), false);
@@ -313,6 +345,7 @@ impl<E: 'static> Component for Node<'_, E> {
             failed: cx.color(color.status.bad.solid),
             strike: StrokeWidth::Medium,
             text_sizes: (cx.tokens.typography.get(TypeRole::Label).size, cx.tokens.typography.get(TypeRole::Caption).size),
+            dimmed: cx.color(craft_theme::over(color.surface.scrim, color.surface.canvas).faded(1.0 - Opacity::DISABLED)),
         }
     }
 
@@ -532,11 +565,14 @@ impl<E: 'static> Component for Node<'_, E> {
             }
         }
         if self.dot {
+            self.paint_veil(&ui.draw(), rect, style);
             return;
         }
         if let Some(edit) = self.kind.controls(ui, below) {
             self.event = Some(NodeEvent::Edit(edit));
         }
+        // The veil lies over the inline controls too; it takes no presses, so they stay interactive under it.
+        self.paint_veil(&ui.draw(), rect, style);
     }
 
     /// The ports are buttons named by the kind; the footer's caption is the node's description.
