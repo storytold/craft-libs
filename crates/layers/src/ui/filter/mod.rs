@@ -561,7 +561,7 @@ impl LayerFilter {
     /// Effect: `effect` is one of its [`effect_kinds`](LayerInfo::effect_kinds). Mode:
     /// `info.blend_key == mode`. Attribute: [`LayerAttribute::shows`]. Color: its label is
     /// `color`. Smart Object: its [`smart`](LayerInfo::smart) source is toggled on (Library, Out of Date
-    /// and Missing list none here). Artboard and Group read the tree, so this lists every layer for them; use
+    /// and Missing list none here). Selected, Artboard and Group read the tree, so this lists every layer for them; use
     /// [`LayerFilter::lists`]. Objects: one of the ticked `objects` and one of the ticked `states` (each
     /// group takes every row while nothing is ticked in it) and the name, all AND-ed.
     pub fn shows(&self, info: &LayerInfo) -> bool {
