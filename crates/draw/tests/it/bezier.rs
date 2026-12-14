@@ -3291,3 +3291,49 @@ fn convert_hidden_anchor_move_keeps_space_and_empty_drag_or_modified_click() {
     h.release_at(at + vec2(60.0, 25.0));
     assert!(matches!(h.last_change(), Some(PathEdit::Convert { out: Some(_), .. })));
 }
+
+/// The square and unrelated open subpath start hidden; Space must not borrow a rejected move's reveal.
+#[trial]
+fn space_before_hidden_anchor_press_keeps_the_existing_subpath_reveal_policy() {
+    for space in [true, false] {
+        let mut h = two_paths();
+        h.update(|st| {
+            st.tool = BezierTool::Convert;
+            st.hidden_anchor_move = true;
+            st.selection = sel(2, &[]).shown(Some(Vec::new()));
+        });
+        let before = h.state.borrow().paths.clone();
+        if space {
+            h.fixture.frame(vec![egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: Some(egui::Key::Space),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        let at = h.screen(p(140.0, 200.0));
+        h.press_at(at);
+        {
+            let st = h.state.borrow();
+            let expected = if space { sel(2, &[(0, 1)]).shown(Some(vec![0])) } else { sel(2, &[(0, 1)]) };
+            assert_eq!(st.selection, expected, "Space={space}: the Down report only reveals eligible subpaths");
+        }
+        h.move_to(at + vec2(60.0, 25.0));
+        h.release_at(at + vec2(60.0, 25.0));
+        let st = h.state.borrow();
+        assert_eq!(st.paths[0], before[0], "the other path is unchanged");
+        assert_eq!(st.paths[1].subpaths[1], before[1].subpaths[1], "the unrelated open subpath is unchanged");
+        if space {
+            assert_eq!(st.paths[1].subpaths[0].knots[1].anchor, p(140.0, 200.0));
+            assert_eq!(st.selection.shown, Some(vec![0]), "the unrelated open subpath remains hidden");
+            assert!(!st.changes.iter().any(|edit| matches!(edit, PathEdit::MoveAnchors { .. })), "Space retains the existing Convert route");
+            assert!(matches!(st.changes.last(), Some(PathEdit::Convert { .. })));
+        } else {
+            assert_eq!(st.paths[1].subpaths[0].knots[1].anchor, p(200.0, 225.0));
+            assert_eq!(st.selection, sel(2, &[(0, 1)]), "the eligible plain move still reveals every subpath");
+            assert!(matches!(st.changes.last(), Some(PathEdit::MoveAnchors { .. })));
+            assert_eq!(st.seen.iter().filter(|event| **event == Seen::Commit).count(), 1);
+        }
+    }
+}

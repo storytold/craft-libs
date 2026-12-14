@@ -877,14 +877,14 @@ impl<'a> BezierOverlay<'a> {
 
     /// What a press on `item` that hit `hit` takes: [`press_target`](Self::press_target), or nothing for a press on an
     /// anchor past the Convert reach ([`anchor_reach_px`](Self::anchor_reach_px)).
-    fn item_press_target(&mut self, item: &Item, hit: BezierHit, start: PressStart, mods: Mods, paths: &[EditPath]) -> Target {
+    fn item_press_target(&mut self, item: &Item, hit: BezierHit, start: PressStart, mods: Mods, paths: &[EditPath], space: bool) -> Target {
         let beyond = match self.anchor_reach_px {
             Some(px) if self.tool == BezierTool::Convert && item.kind == Kind::Anchor => {
                 item.at.distance(start.origin) > px / self.pixels_per_point.max(0.01)
             }
             _ => false,
         };
-        if beyond { Target::Nothing } else { self.press_target(hit, start, mods, paths) }
+        if beyond { Target::Nothing } else { self.press_target(hit, start, mods, paths, space) }
     }
 
     /// Whether the press on `item` is the tool's.
@@ -944,13 +944,13 @@ impl<'a> BezierOverlay<'a> {
     /// The target a press drags: for the tools that act on the press ([`BezierTool::clicks`]) an insert into a
     /// segment they add to, a segment Delete Anchor drags, an anchor or handle Add Anchor edits, or the ⌥ pick of a
     /// subpath, else nothing; for the others [`target`](Self::target).
-    fn press_target(&mut self, hit: BezierHit, start: PressStart, mods: Mods, paths: &[EditPath]) -> Target {
+    fn press_target(&mut self, hit: BezierHit, start: PressStart, mods: Mods, paths: &[EditPath], space: bool) -> Target {
         if !self.tool.clicks() {
-            return self.target(hit, start, mods, paths);
+            return self.target(hit, start, mods, paths, space);
         }
         match hit {
             // Add Anchor with ⌥ takes the whole subpath as Direct's ⌥ does (PhotoCraft #12709).
-            BezierHit::Segment { .. } if self.tool.takes_subpath(mods) => self.target(hit, start, mods, paths),
+            BezierHit::Segment { .. } if self.tool.takes_subpath(mods) => self.target(hit, start, mods, paths, space),
             // Add Anchor's drag pulls out the new anchor's handles (PhotoCraft #12707); Auto Add/Delete's, and Delete
             // Anchor's with ⌥, moves it.
             BezierHit::Segment { path, segment, t } if self.tool == BezierTool::AddAnchor && self.tool.adds(mods) => {
@@ -961,18 +961,18 @@ impl<'a> BezierOverlay<'a> {
                 Target::Insert { path, segment, t, from: Self::segment_point(paths, path, segment, t) }
             }
             // Delete Anchor drags a segment as Direct does; only a press on an anchor is its click.
-            BezierHit::Segment { .. } if self.tool == BezierTool::DeleteAnchor => self.target(hit, start, mods, paths),
+            BezierHit::Segment { .. } if self.tool == BezierTool::DeleteAnchor => self.target(hit, start, mods, paths, space),
             // Add Anchor selects and edits the anchors and handles a path has, as Direct does (PhotoCraft #12708); ⌥
             // on an anchor does nothing (PhotoCraft #12709).
-            BezierHit::Handle { .. } if self.tool == BezierTool::AddAnchor => self.target(hit, start, mods, paths),
-            BezierHit::Anchor { .. } if self.tool == BezierTool::AddAnchor && !mods.alt => self.target(hit, start, mods, paths),
+            BezierHit::Handle { .. } if self.tool == BezierTool::AddAnchor => self.target(hit, start, mods, paths, space),
+            BezierHit::Anchor { .. } if self.tool == BezierTool::AddAnchor && !mods.alt => self.target(hit, start, mods, paths, space),
             BezierHit::Anchor { path, knot } if self.tool.picks_subpath(mods) => Target::Pick { path, knot },
             _ => Target::Nothing,
         }
     }
 
     /// The target a press `start` on `hit` with `mods` drags, and the selection it makes.
-    fn target(&mut self, hit: BezierHit, start: PressStart, mods: Mods, paths: &[EditPath]) -> Target {
+    fn target(&mut self, hit: BezierHit, start: PressStart, mods: Mods, paths: &[EditPath], space: bool) -> Target {
         let knot_at = |path: u64, knot: KnotRef| Self::path(paths, path).and_then(|p| p.knot(knot));
         if self.tool == BezierTool::Direct && mods.cmd && !mods.ctrl && !mods.alt && !mods.shift {
             let target = match hit {
@@ -1026,7 +1026,8 @@ impl<'a> BezierOverlay<'a> {
             }
             (BezierTool::Convert, BezierHit::Anchor { path, knot }) => {
                 let closed = Self::path(paths, path).and_then(|p| p.subpaths.get(knot.subpath)).is_some_and(|s| s.closed);
-                let moving = self.hidden_anchor_move && mods == Mods::default() && closed && !self.selection.shows(path, knot.subpath);
+                // Space rejects this move before its all-subpath reveal is reported.
+                let moving = self.hidden_anchor_move && !space && mods == Mods::default() && closed && !self.selection.shows(path, knot.subpath);
                 let selection = self.selecting(path, vec![knot], None);
                 self.report.select = Some(if moving { selection.shown(None) } else { selection });
                 // ⌥ held at a press on a corner anchor: the drag pulls out one handle and the other
@@ -1322,10 +1323,7 @@ impl<'a> BezierOverlay<'a> {
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                     let hit = item.hit(paths, view, start.origin);
-                    let mut target = self.item_press_target(item, hit, start, press.mods, paths);
-                    if space_held && let Target::Convert { move_from, .. } = &mut target {
-                        *move_from = None;
-                    }
+                    let target = self.item_press_target(item, hit, start, press.mods, paths, space_held);
                     if target == Target::Nothing && self.tool.clicks() {
                         // Delete Anchor and Auto Add/Delete act on an anchor at the press.
                         tools::anchor_click(self.tool, hit, press.mods, self.selection, &mut self.report);
@@ -1388,12 +1386,12 @@ impl<'a> BezierOverlay<'a> {
 
     /// One pass of a press dragged to `pos`; `first` on the pass the drag begins.
     fn drag(&mut self, cx: &mut Cx<'_, Self>, at: Pointing<'_>, item: Option<&Item>, paths: &[EditPath], first: bool) {
-        let Pointing { view, start, pos, mods, .. } = at;
+        let Pointing { view, start, pos, mods, space, .. } = at;
         let kept = cx.press_slot::<Held>().take().filter(|held| held.origin == start.origin);
         let mut held = match (kept, item) {
             (Some(held), _) => held,
             (None, Some(item)) => {
-                let target = self.item_press_target(item, item.hit(paths, view, start.origin), start, mods, paths);
+                let target = self.item_press_target(item, item.hit(paths, view, start.origin), start, mods, paths, space);
                 Held { origin: start.origin, target, start: paths.to_vec(), began: false, tool: self.tool }
             }
             (None, None) => Held {
