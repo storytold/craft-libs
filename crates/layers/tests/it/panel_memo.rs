@@ -1,18 +1,88 @@
 //! `LayersPanel` in a host's memoized view: what the panel derives from its tracked tree, and when.
 
-use craft_layers::ui::filter::{FilterBy, LayerFilter};
+use craft_layers::ui::filter::{FilterBy, FilterKind, LayerFilter};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{LayersEvent, LayersPanel};
+use craft_layers::ui::rows::LayerPropertyEdit;
+use craft_layers::ui::tree::{LayerPart, LayerSelection, LockKind};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Tracked};
-use craft_ui::testing::{Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, pointer, trial};
+use craft_ui::testing::{Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, last_pass_memo_runs, pointer, trial};
 use egui::{Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The panel's room: wide enough for a row's parts, tall enough for the sample tree and the footer.
 const PANEL: Vec2 = Vec2::new(420.0, 560.0);
 
 type Shared<T> = Rc<RefCell<T>>;
+
+#[trial]
+fn the_header_and_lock_buttons_can_be_disabled_without_disabling_layer_rows() {
+    let mut layers = FakeLayers::sample();
+    layers.layers[0].info.blend_key = "multiply".into();
+    let tree = Tracked::new(layers);
+    let availability = Rc::new(Cell::new((true, true, true)));
+    let filter = Rc::new(RefCell::new(LayerFilter::default()));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (enabled, criteria, seen) = (Rc::clone(&availability), Rc::clone(&filter), Rc::clone(&events));
+    let mut fixture = Fixture::new(move |ui| {
+        let (blend, filter, locks) = enabled.get();
+        let panel = LayersPanel::new(&tree)
+            .filter(Bind::bound(&mut *criteria.borrow_mut()))
+            .blend_controls_enabled(blend)
+            .filter_controls_enabled(filter)
+            .lock_buttons_enabled(locks)
+            .show(ui);
+        seen.borrow_mut().extend(panel.events);
+    });
+    fixture.room(PANEL).settle();
+
+    let disabled = |fixture: &Fixture, label| fixture.tree().is_disabled_key(fixture.by_label(label).unwrap().node);
+    let lock = "Lock transparent pixels";
+    let pixel = "Filter for pixel layers";
+    for label in [lock, pixel, "Blend Mode", "Opacity", "Fill"] {
+        assert!(!disabled(&fixture, label), "{label} starts enabled");
+    }
+    availability.set((true, true, false));
+    fixture.settle();
+    assert!(disabled(&fixture, lock));
+    assert!(!disabled(&fixture, pixel));
+    assert!(!disabled(&fixture, "Fill"));
+    let lock_button = fixture.by_label(lock).unwrap();
+    fixture.click_at(lock_button.center()).settle();
+    assert!(!events.borrow().iter().any(|event| matches!(event, LayersEvent::Properties(_))));
+
+    availability.set((false, false, true));
+    fixture.settle();
+    for label in [lock, pixel, "Blend Mode", "Opacity", "Fill"] {
+        assert!(disabled(&fixture, label), "{label} is disabled with its value visible");
+    }
+    assert!(fixture.texts().iter().any(|run| run.text == "Multiply"), "the stored mode remains visible when disabled");
+    let pixel_button = fixture.by_label(pixel).unwrap();
+    fixture.click_at(pixel_button.center()).settle();
+    assert!(filter.borrow().kinds.is_empty());
+    assert!(!disabled(&fixture, "Title"), "the body remains interactive");
+    let row = fixture.by_label("Title").unwrap();
+    fixture.click(&row).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, LayersEvent::Select(_))));
+
+    availability.set((true, false, true));
+    fixture.settle();
+    let lock_button = fixture.by_label(lock).unwrap();
+    fixture.click(&lock_button).settle();
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, LayersEvent::Properties(LayerPropertyEdit::Lock { kind: LockKind::Transparency, on: true, .. })))
+    );
+    assert!(disabled(&fixture, pixel));
+    availability.set((true, true, true));
+    fixture.settle();
+    let pixel_button = fixture.by_label(pixel).unwrap();
+    fixture.click(&pixel_button).settle();
+    assert!(filter.borrow().kinds.contains(&FilterKind::Pixel));
+}
 
 /// What a host's view of the panel reads: the tracked tree, the filter the app stores, and an outbox for the events.
 #[derive(MemoProps)]
@@ -73,6 +143,11 @@ impl Rig {
         (count(MemoRun::Ran), count(MemoRun::Replayed))
     }
 
+    /// The real runs in the last pass of the memoized views whose type name holds `name`.
+    fn real_runs(&self, name: &str) -> u32 {
+        last_pass_memo_runs(self.fixture.ctx()).iter().filter(|(ty, _, run)| ty.contains(name) && *run == MemoRun::Ran).count() as u32
+    }
+
     /// One frame with no input, after the edit of the trial.
     fn frame(&mut self) -> &mut Self {
         self.fixture.frame(Vec::new());
@@ -102,6 +177,77 @@ fn one_layer_edit_builds_once() {
     rig.frame();
     assert_eq!(rig.builds(), 0, "the next pass builds nothing");
     assert_eq!(rig.host_runs(), (0, 1), "and replays");
+}
+
+/// A tree that reports an order revision keeps its display order through a selection change: the view runs for the new
+/// selection and builds no rows.
+#[trial]
+fn a_selection_change_keeps_the_display_order_of_a_tree_with_an_order_revision() {
+    let mut tree = FakeLayers::fifty();
+    tree.order = Some(1);
+    let mut rig = rig(tree);
+    let title = rig.tree.borrow().layers.iter().find(|layer| layer.info.name == "Title").map(|layer| layer.id).expect("Title is in the tree");
+    rig.tree.borrow_mut().selection = LayerSelection::new(vec![title], Some(title), LayerPart::Pixels);
+    rig.frame();
+    assert_eq!(rig.host_runs().0, 1, "the selection runs the view");
+    assert_eq!(rig.builds(), 0, "and keeps the display order");
+}
+
+/// A change of the order revision builds the display order once, and the rows follow the new structure.
+#[trial]
+fn an_order_revision_change_builds_once() {
+    let mut tree = FakeLayers::fifty();
+    tree.order = Some(1);
+    let mut rig = rig(tree);
+    assert!(rig.fixture.by_label("Title").is_some(), "the open Header group shows Title");
+    {
+        let mut tree = rig.tree.borrow_mut();
+        let header = tree.layers.iter_mut().find(|layer| layer.info.name == "Header").expect("Header is in the tree");
+        header.open = false;
+        tree.order = Some(2);
+    }
+    rig.frame();
+    assert_eq!(rig.builds(), 1, "the new order revision builds the display order once");
+    rig.fixture.idle(2);
+    assert!(rig.fixture.by_label("Title").is_none(), "the closed Header group hides Title");
+}
+
+/// Another tree in the panel builds its own display order, even when it reports the same order revision.
+#[trial]
+fn another_tree_with_the_same_order_revision_builds_its_own_rows() {
+    let mut tree = FakeLayers::fifty();
+    tree.order = Some(1);
+    let mut rig = rig(tree);
+    assert!(rig.fixture.by_label("Tagline").is_some(), "the first tree shows Tagline");
+    let mut other = FakeLayers::sample();
+    other.order = Some(1);
+    *rig.tree.borrow_mut() = Tracked::new(other);
+    rig.frame();
+    assert_eq!(rig.builds(), 1, "the other tree builds its display order once");
+    rig.fixture.idle(2);
+    assert!(rig.fixture.by_label("Levels 1").is_some(), "the other tree's rows show");
+    assert!(rig.fixture.by_label("Tagline").is_none(), "and the first tree's rows are gone");
+}
+
+/// While the filter is active the display order follows the tracked revision too: a selection change builds it again,
+/// as the filter reads what the rows show.
+#[trial]
+fn an_active_filter_builds_on_every_tracked_edit_of_a_tree_with_an_order_revision() {
+    let mut tree = FakeLayers::fifty();
+    tree.order = Some(1);
+    let mut rig = rig(tree);
+    {
+        let mut filter = rig.filter.borrow_mut();
+        filter.by = FilterBy::Name;
+        filter.name = String::from("mark");
+    }
+    rig.frame();
+    rig.frame();
+    assert_eq!(rig.builds(), 0, "the filtered order is kept while nothing changes");
+    let title = rig.tree.borrow().layers.iter().find(|layer| layer.info.name == "Title").map(|layer| layer.id).expect("Title is in the tree");
+    rig.tree.borrow_mut().selection = LayerSelection::new(vec![title], Some(title), LayerPart::Pixels);
+    rig.frame();
+    assert_eq!(rig.builds(), 1, "an edit under the filter builds the display order once");
 }
 
 /// A filter change builds the display order once.
@@ -184,7 +330,9 @@ fn a_pointer_over_the_rows_replays_the_blend_rows() {
     }
 }
 
-/// A new blend mode on the active layer runs the blend rows, so they never show a stale value.
+/// A new blend mode on the active layer runs the blend rows, so they never show a stale value. The edit is a new
+/// version of the panel's view, so the header measures its content afresh in the frame's one pass: the blend rows run
+/// in that measuring run and once more in the real run.
 #[trial]
 fn the_active_layers_blend_mode_runs_the_blend_rows() {
     let mut rig = rig(FakeLayers::fifty());
@@ -195,7 +343,9 @@ fn the_active_layers_blend_mode_runs_the_blend_rows() {
         layer.info.blend_key = String::from("multiply");
     }
     rig.frame();
-    assert_eq!(rig.view_runs("BlendProps").0, 1, "the edit runs the blend rows");
+    assert_eq!(rig.fixture.passes(), 1, "the edit runs one pass");
+    assert_eq!(rig.real_runs("BlendProps"), 1, "the edit runs the blend rows in the real run");
+    assert!(rig.view_runs("BlendProps").0 <= 2, "and at most once more, in the header's measuring run");
     rig.frame();
     assert_eq!(rig.host_runs(), (0, 1), "and the panel replays after it");
 }

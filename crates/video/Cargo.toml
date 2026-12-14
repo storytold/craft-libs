@@ -52,7 +52,7 @@ ffv1 = ["dep:craft-media"]
 # Uncompressed packed pictures (UYVY, YUYV, YVYU, v210, r210, R10k): unpacking and packing.
 rawvideo = []
 # Hap (Vidvox): decoder and encoder, with Snappy and chunked second stages.
-hap = []
+hap = ["dep:craft-snappy"]
 # Motion JPEG: a frame-level decoder and encoder over `craft-jpeg`.
 mjpeg = ["dep:craft-jpeg"]
 # Apple ProRes (SMPTE RDD 36): decoder and encoder.
@@ -82,6 +82,9 @@ theora-decode = ["craft-media/bitstream"]
 theora-encode = ["craft-media/bitstream"]
 # Tiled AV1 fallback for frames that exceed the clean-room encoder's single-tile limits.
 av1-large-encode = ["av1-encode", "dep:rav1e"]
+# DV (IEC 61834-2, SMPTE ST 314): decoder of the 25 Mb/s and DVCPRO50 pictures; `dv` turns it on too.
+dv = ["dv-decode"]
+dv-decode = []
 # Sierra VMD video (8-bit paletted): decoder; `vmd` turns it on too.
 vmd = ["vmd-decode"]
 vmd-decode = []
@@ -92,6 +95,7 @@ threads = ["dep:rayon", "rav1e?/threading"]
 miniz_oxide = { workspace = true, optional = true }
 craft-media = { workspace = true, optional = true }
 craft-jpeg = { workspace = true, optional = true }
+craft-snappy = { workspace = true, optional = true }
 thiserror = { workspace = true }
 rayon = { workspace = true, optional = true }
 

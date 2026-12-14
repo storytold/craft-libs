@@ -2,9 +2,12 @@
 //! window's answers and the hex codec.
 
 pub(crate) mod classic;
+pub(crate) mod help;
 pub(crate) mod live;
 pub(crate) mod model;
+pub(crate) mod nested;
 pub(crate) mod page;
 pub(crate) mod path_setting;
 pub(crate) mod size;
 pub(crate) mod steps;
+pub(crate) mod tooltip;

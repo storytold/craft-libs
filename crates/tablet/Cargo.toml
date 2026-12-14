@@ -1,0 +1,74 @@
+[package]
+name = "craft-tablet"
+description = "Pen tablet input that windowing layers drop: an AppKit event monitor on macOS, Windows Ink pointer hooks and WinTab on Windows, an XInput2 raw-event reader on X11 and Xwayland (pure Rust, no libxcb) and a Wayland tablet v2 reader on the window's own connection, with the mappings for pressure, tilt, barrel rotation, airbrush wheel and eraser end."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The window handed to `spawn_wayland_pen`.
+raw-window-handle = "0.6"
+# The egui adapter (`egui`): the frame's input it adds the pen to, and its log of readers that did not start.
+egui = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
+
+# The readers run on their own platform only; the mappings in `pen`, `xi`, `wayland`, `appkit` and `windows_ink` build
+# everywhere.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", default-features = false, features = ["xinput"] }
+craft-wayland = { workspace = true, optional = true }
+
+# The local event monitor that reads each `NSEvent`'s tablet fields (`macos`).
+[target.'cfg(target_os = "macos")'.dependencies]
+craft-appkit = { workspace = true }
+
+# The pointer message hooks and `GetPointerPenInfo` (`windows_ink`). WinTab 1.4 (`wintab`): `wintab` safely wraps the
+# vendor's wintab32.dll, loaded at run time; `windows` is the version `wintab` uses. `wintab-sys` is the FFI layer
+# `wintab` pulls in, pinned so a lockfile refresh cannot move it on its own. Both come from a single-owner crates.io
+# account; each published crate records its ciart/wintab commit in `.cargo_vcs_info.json` (wintab 0.1.1:
+# 43f6f5e330b27ce2f6a5fd7a40e08bc2e84df4c0, wintab-sys 0.1.0: 93a5e1535346db0921502c7d5eb11898451960a0). Compare the
+# published source with ciart/wintab at those commits before any bump.
+[target.'cfg(windows)'.dependencies]
+craft-win32 = { workspace = true }
+# The WinTab reader's log of a context that did not open; here, not behind `wintab`, so the feature adds no unused
+# dependency off Windows.
+log = { workspace = true }
+wintab = { version = "=0.1.1", optional = true }
+wintab-sys = { version = "=0.1.0", optional = true }
+windows = { version = "0.62", features = ["Win32_Foundation"], optional = true }
+
+# The browser's pointer events (`web`, feature `web`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "0.2", optional = true }
+web-sys = { version = "0.3", features = ["EventTarget", "HtmlCanvasElement", "PointerEvent"], optional = true }
+
+# Tests build real tablet `NSEvent`s from Quartz events and send them through the monitor on the main thread.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSGraphicsContext", "NSResponder", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSGeometry"] }
+
+[features]
+# The native Wayland reader (`spawn_wayland_pen`). It links libwayland-client, so a build without it needs no Wayland
+# development files.
+wayland = ["dep:craft-wayland"]
+# One pen for an egui app on every platform (`egui::Tablet`): starts the reader that fits its window and adds the pen
+# to each frame's input.
+egui = ["dep:egui", "dep:log"]
+# The WinTab reader (`wintab`), for tablets whose driver has Windows Ink turned off.
+wintab = ["dep:wintab", "dep:wintab-sys", "dep:windows"]
+# The browser pen reader (`web::install`, wasm32 only): a pen's pressure from the page's pointer events.
+web = ["dep:wasm-bindgen", "dep:web-sys"]
+
+# The integration tests (the macOS monitor end to end) must run on the main thread, which a libtest harness never gives a
+# test.
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

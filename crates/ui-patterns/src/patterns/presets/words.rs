@@ -42,6 +42,10 @@ craft_ui::words! {
         name_invalid: "namedPresetRow.nameInvalid" = "This name can't be used.";
         more: "namedPresetRow.more" = "Manage presets";
         save_as_new: "namedPresetRow.saveAsNew" = "Save as New Preset…";
+        /// The commit button of the name prompt on its own line, for a new preset.
+        save: "namedPresetRow.save" = "Save";
+        /// The placeholder of the name prompt on its own line, which shows no label beside the field.
+        preset_name: "namedPresetRow.presetName" = "Preset name";
 
         manager_kind: "presetManager.kind" = "Preset Type";
         manager_empty: "presetManager.empty" = "No presets of this type.";

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, EditEvents, Metrics, Mixed, Proposal, Sense};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, Metrics, Mixed, Proposal, Sense};
 use craft_cms::lutfile::{LutError, LutFile};
 use craft_host::{PickId, PickRequest, Picked};
 use craft_ui::contract::{
@@ -329,8 +329,17 @@ impl Component for LutPicker<'_> {
         let mut adopted = EditEvents::new();
         for event in &out.events {
             match event.value() {
-                Some(Row::Load) => self.load_asked |= matches!(event, EditEvent::Commit { .. }),
+                Some(Row::Load) => {
+                    self.load_asked |= matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. });
+                    // Load keeps the value: the preview that began before it ends with the value it began with.
+                    if let EditEvent::Commit { id, before, .. } = event {
+                        adopted.push(EditEvent::cancel(*id, CancelReason::Unchanged, Some(before.clone())));
+                    }
+                }
                 Some(Row::Choice(_)) => adopted.push(event.clone()),
+                // The gesture of a preview, with the Escape that closes the list and puts the value back: a cancel
+                // ends only a gesture that began in this component.
+                None if matches!(event, EditEvent::Begin { .. } | EditEvent::Cancel { .. }) => adopted.push(event.clone()),
                 None => {}
             }
         }

@@ -74,6 +74,17 @@ impl VerticalMetrics {
     }
 }
 
+/// Descent of the leading face of `font`, in points, as used by its text row.
+pub(crate) fn descent(ctx: &egui::Context, font: &egui::FontId) -> Option<f32> {
+    ctx.fonts(|fonts| {
+        let definitions = fonts.definitions();
+        let names = definitions.families.get(&font.family)?;
+        let data = names.iter().find_map(|name| definitions.font_data.get(name))?;
+        let metrics = VerticalMetrics::of(data)?;
+        Some(metrics.descent * data.tweak.scale * font.size)
+    })
+}
+
 /// How far the outlines of `text`'s characters in `data` reach above and below the baseline, in
 /// ems, from their control points.
 fn ink_extent(data: &FontData, text: &str) -> (f32, f32) {

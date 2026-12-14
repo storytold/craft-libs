@@ -1,15 +1,24 @@
-//! `Swatch`: the focus ring of a shaped well follows its outline, and a swatch with a drag payload drags it.
+//! `Swatch`: the focus ring of a shaped well follows its outline, a swatch with a drag payload drags it, a secondary
+//! click or Shift+F10 reports its context request, a mixed well shows the mark it is given, and a ring well's band ends
+//! at the outline round its open middle.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use craft_theme::Srgba;
-use craft_ui::choice::{RadioGroup, Swatch, SwatchShape};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_behavior::Mixed;
+use craft_theme::{Contrast, ControlSize, Mode, Srgba};
+use craft_ui::choice::{RadioGroup, RingWell, Swatch, SwatchShape, paint_ring, paint_ring_edges};
+use craft_ui::contract::{Bind, Component as _, Meta as _, Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Row;
+use craft_ui::primitives::{MixedMark, StrokeWidth};
 use craft_ui::runtime::drag;
-use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Shape, vec2};
+use craft_ui::runtime::env::Direction;
+use craft_ui::style::{Flags, Ink, State, StateMix, StateSet, UiTokens, Variant};
+use craft_ui::testing::style::{paint_frame, tokens, with_cx};
+use craft_ui::testing::{Fixture, Frames, pointer, trial};
+use egui::emath::GuiRounding as _;
+use egui::epaint::{ClippedShape, Primitive};
+use egui::{Key, Modifiers, Rect, Shape, vec2};
 
 /// A swatch given a payload with `drag` starts a drag session carrying it once the pointer passes the slop, and a
 /// click on it still reports `clicked`; a swatch given `None` starts no drag.
@@ -45,9 +54,127 @@ fn a_swatch_with_a_payload_drags_it_and_keeps_its_click() {
     assert!(clicked.get(), "a click on the swatch with a payload still reports clicked");
 }
 
+/// What the two swatches of `context_fixture` reported since the last `take`: each one's `context` and `clicked`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Reports {
+    first_context: bool,
+    first_clicked: bool,
+    second_context: bool,
+}
+
+/// Two swatches side by side, "First" and "Second", whose reports gather in the returned cell.
+fn context_fixture() -> (Fixture, Rc<Cell<Reports>>) {
+    let reports = Rc::new(Cell::new(Reports::default()));
+    let seen = reports.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().show(ui, |ui, _| {
+            let first = Swatch::new("First", Srgba::rgb(0.2, 0.4, 0.8)).show(ui);
+            let second = Swatch::new("Second", Srgba::rgb(0.8, 0.4, 0.2)).show(ui);
+            let mut now = seen.get();
+            now.first_context |= first.context;
+            now.first_clicked |= first.clicked;
+            now.second_context |= second.context;
+            seen.set(now);
+        });
+    });
+    fixture.room(vec2(300.0, 100.0));
+    fixture.settle();
+    reports.set(Reports::default());
+    (fixture, reports)
+}
+
+/// A secondary click on a swatch reports `context` on that swatch alone and is not a click; a primary click reports
+/// `clicked` and no `context`.
+#[trial]
+fn a_secondary_click_on_a_swatch_reports_its_context_request() {
+    let (mut fixture, reports) = context_fixture();
+    let at = fixture.by_label("First").expect("the first swatch").rect.center();
+
+    fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    assert_eq!(
+        reports.take(),
+        Reports { first_context: true, first_clicked: false, second_context: false },
+        "a secondary click asks the first swatch for its menu and activates nothing"
+    );
+
+    fixture.click_at(at);
+    fixture.settle();
+    assert_eq!(
+        reports.take(),
+        Reports { first_context: false, first_clicked: true, second_context: false },
+        "a primary click activates the swatch and asks for no menu"
+    );
+}
+
+/// A secondary click on a disabled swatch reports no `context`, as a disabled control opens no context menu.
+#[trial]
+fn a_secondary_click_on_a_disabled_swatch_reports_no_context_request() {
+    let context = Rc::new(Cell::new(false));
+    let seen = context.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let output = Swatch::new("Off", Srgba::rgb(0.2, 0.4, 0.8)).enabled(false).show(ui);
+        seen.set(seen.get() | output.context);
+    });
+    fixture.room(vec2(300.0, 100.0));
+    fixture.settle();
+    context.set(false);
+    let at = fixture.by_label("Off").expect("the disabled swatch").rect.center();
+
+    fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    assert!(!context.get(), "a secondary click on a disabled swatch asks for no menu");
+}
+
+/// Shift+F10 on the focused swatch reports `context` on it, not on the swatch beside it.
+#[trial]
+fn shift_f10_on_a_focused_swatch_reports_its_context_request() {
+    let (mut fixture, reports) = context_fixture();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    reports.set(Reports::default());
+
+    fixture.key(Key::F10, Modifiers::SHIFT).settle();
+    assert_eq!(
+        reports.take(),
+        Reports { first_context: true, first_clicked: false, second_context: false },
+        "Shift+F10 asks the focused first swatch for its menu"
+    );
+}
+
 /// Every shape of the frame, groups opened.
 fn flat(shapes: Vec<Shape>) -> Vec<Shape> {
     shapes.into_iter().flat_map(|shape| if let Shape::Vec(inner) = shape { flat(inner) } else { vec![shape] }).collect()
+}
+
+/// The question marks the frame draws with their centers inside `well`.
+fn question_marks(shapes: &[Shape], well: egui::Rect) -> usize {
+    shapes
+        .iter()
+        .filter(|shape| {
+            matches!(shape, Shape::Text(text) if text.galley.text() == "?"
+                && well.contains(egui::Rect::from_min_size(text.pos, text.galley.size()).center()))
+        })
+        .count()
+}
+
+/// A mixed swatch shows the dash unless `mixed_mark` asks for the question mark, which it draws inside its well; a
+/// swatch with a color of its own shows no mark whichever mark it is given.
+#[trial]
+fn a_mixed_swatch_shows_the_mark_it_is_given() {
+    let mut fixture = Fixture::new(|ui| {
+        Row::new().show(ui, |ui, _| {
+            Swatch::new("Dash", Mixed::<Srgba>::Mixed).show(ui);
+            Swatch::new("Question", Mixed::<Srgba>::Mixed).mixed_mark(MixedMark::Question).show(ui);
+            Swatch::new("Solid", Srgba::rgb(0.2, 0.4, 0.8)).mixed_mark(MixedMark::Question).show(ui);
+        });
+    });
+    fixture.room(vec2(300.0, 100.0));
+    fixture.settle();
+    let shapes = flat(fixture.frame_shapes());
+    let well = |label: &str| fixture.by_label(label).expect(label).rect;
+    assert_eq!(question_marks(&shapes, well("Question")), 1, "the question mark is inside the mixed well that asks for it");
+    assert_eq!(question_marks(&shapes, well("Dash")), 0, "a mixed well keeps the dash by default");
+    assert_eq!(question_marks(&shapes, well("Solid")), 0, "a well with a colour shows no mark");
 }
 
 /// A focused round member swatch draws its ring as a circle round its well, a square one round its rect: the component's
@@ -75,5 +202,385 @@ fn a_focused_round_swatch_has_a_round_ring() {
             })
             .count();
         assert_eq!(rings > 0, round, "{shape:?}: a circle ring round the focused well");
+    }
+}
+
+/// A dot is a small round well in a cell narrower than a round well's, and the ring of the picked dot stands round the
+/// cell, clear of its dot, where a well's ring lies on the well's outline.
+#[trial]
+fn a_picked_dot_wears_its_ring_clear_of_the_dot() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = RadioGroup::new("Channel", Bind::given(0u8)).show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                Swatch::new("Dot", Srgba::rgb(0.9, 0.3, 0.3)).dot().member(0u8).show(ui);
+                Swatch::new("Well", Srgba::rgb(0.2, 0.4, 0.8)).shape(SwatchShape::Round).member(1u8).show(ui);
+            });
+        });
+    });
+    fixture.room(vec2(300.0, 100.0));
+    fixture.settle();
+    let dot = fixture.by_label("Dot").expect("the dot").rect;
+    let well = fixture.by_label("Well").expect("the well").rect;
+    assert!(dot.width() < well.width(), "a dot's cell is smaller than a round well: {dot:?} against {well:?}");
+    let centred = |rect: egui::Rect| rect.center().distance(dot.center()) < 0.5;
+    let shapes = flat(fixture.frame_shapes());
+    let filled = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r) if centred(r.rect) && r.fill.a() > 0 => Some(r.rect.width()),
+            _ => None,
+        })
+        .fold(f32::INFINITY, f32::min);
+    let ring = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r) if centred(r.rect) && r.stroke.width > 0.0 => Some(r.rect.width() - r.stroke.width),
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    assert!(filled.is_finite(), "the dot is filled");
+    assert!(ring > filled + 1.0, "the ring's inner edge ({ring}) stands clear of the dot ({filled})");
+}
+
+/// The pixels `shapes` paint on a display of `pixels_per_point`, `side` pixels square, as premultiplied colors over a
+/// clear ground, each sampled near its center as a GPU samples a triangle.
+fn pixels(ctx: &egui::Context, shapes: Vec<Shape>, pixels_per_point: f32, side: usize) -> Vec<[f32; 4]> {
+    let mut image = vec![[0.0; 4]; side * side];
+    let clipped = shapes.into_iter().map(|shape| ClippedShape {
+        clip_rect: Rect::EVERYTHING,
+        shape,
+        transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
+    });
+    for primitive in ctx.tessellate(clipped.collect(), pixels_per_point) {
+        let Primitive::Mesh(mesh) = primitive.primitive else { panic!("a ring paints no callback") };
+        for triangle in mesh.indices.as_chunks::<3>().0 {
+            let corner = |k: usize| mesh.vertices[triangle[k] as usize];
+            let [a, b, c] = [0, 1, 2].map(|k| corner(k).pos.to_vec2() * pixels_per_point);
+            let cross = |u: egui::Vec2, v: egui::Vec2| u.x * v.y - u.y * v.x;
+            let area = cross(b - a, c - a);
+            if area == 0.0 {
+                continue;
+            }
+            let (low, high) = (a.min(b).min(c), a.max(b).max(c));
+            let span = |low: f32, high: f32| (low.max(0.0) as usize)..(high.max(0.0).ceil() as usize).min(side);
+            for y in span(low.y, high.y) {
+                for x in span(low.x, high.x) {
+                    // A little off the center, so a sample never lies on an edge two triangles share.
+                    let at = vec2(x as f32 + 0.5013, y as f32 + 0.5007);
+                    let shares = [cross(c - b, at - b) / area, cross(a - c, at - c) / area, cross(b - a, at - a) / area];
+                    if shares.iter().any(|&share| share < 0.0) {
+                        continue;
+                    }
+                    let channel = |n: usize| (0..3).map(|k| shares[k] * f32::from(corner(k).color.to_array()[n]) / 255.0).sum::<f32>();
+                    let over = [0, 1, 2, 3].map(channel);
+                    let under = &mut image[y * side + x];
+                    *under = [0, 1, 2, 3].map(|n| over[n] + under[n] * (1.0 - over[3]));
+                }
+            }
+        }
+    }
+    image
+}
+
+/// A ring well of any size, at any display scale and between any pixels, has a band that stops at the outline round
+/// its open middle: nothing is painted inside that outline, and the painted frame round the middle is equally thick on
+/// all four sides.
+#[trial]
+fn a_ring_well_paints_nothing_inside_its_open_middle() {
+    let tokens = tokens(Mode::Dark, Contrast::Standard);
+    let band = Srgba::rgb(0.2, 0.9, 0.2);
+    for pixels_per_point in [1.0, 1.25, 1.5, 2.0] {
+        let mut frames = Frames::new();
+        frames.pixels_per_point(pixels_per_point);
+        let ctx = frames.ctx.clone();
+        let style = with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Sm, |cx| Swatch::<()>::style(cx, Swatch::new("", band).style_key()));
+        let state = StateSet::new(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, 0.0));
+        let squares = (12..=32).map(|side| vec2(side as f32, side as f32));
+        for size in squares.chain([vec2(21.0, 14.0)]) {
+            for offset in [vec2(0.0, 0.0), vec2(0.5, 0.5), vec2(0.3, 0.7)] {
+                let well = Rect::from_min_size(egui::Pos2::ZERO + vec2(4.0, 4.0) + offset, size);
+                let radius = UiTokens::corner(tokens.shape.radius.sm);
+                let case = format!("a {size:?} well at {offset:?}, scale {pixels_per_point}");
+                let side = ((size.max_elem() + 9.0) * pixels_per_point).ceil() as usize;
+                let mut image = |solid: bool| {
+                    let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+                        let pixel = draw.width(StrokeWidth::Hairline);
+                        assert!((pixel * pixels_per_point - 1.0).abs() < 1e-3, "{case}: the display scale is in force");
+                        if solid {
+                            paint_ring(draw, well, band, &style, &state, radius);
+                        } else {
+                            paint_ring_edges(draw, well, Some(band), &style, &state, radius);
+                        }
+                    });
+                    pixels(&ctx, shapes, pixels_per_point, side)
+                };
+                let (ring, outlines) = (image(true), image(false));
+                let center = (well.center().to_vec2() * pixels_per_point).floor();
+                // An antialiased corner leaves a trace too faint to see in the pixel it touches.
+                let clear = |image: &[[f32; 4]], x: usize, y: usize| image[y * side + x][3] < 0.02;
+                // From the middle to each side: the pixels of the open middle, then those of the painted frame.
+                let walk = |image: &[[f32; 4]], step: (isize, isize)| {
+                    let at = |n: usize| ((center.x as isize + step.0 * n as isize) as usize, (center.y as isize + step.1 * n as isize) as usize);
+                    let open = (0..).take_while(|&n| clear(image, at(n).0, at(n).1)).count();
+                    let frame = (open..).take_while(|&n| !clear(image, at(n).0, at(n).1)).count();
+                    (open, frame)
+                };
+                let sides = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+                let shown = sides.map(|step| walk(&ring, step));
+                let outlined = sides.map(|step| walk(&outlines, step).0);
+                assert!(shown.iter().all(|&(open, _)| open > 0), "{case}: the middle is open: {shown:?}");
+                assert_eq!(shown.map(|(open, _)| open), outlined, "{case}: the band reaches past the outline round the middle");
+                assert!(shown.iter().all(|&(_, frame)| frame == shown[0].1), "{case}: the frame is not as thick on each side: {shown:?}");
+                let [left, right, up, down] = shown.map(|(open, _)| open);
+                let (x, y) = (center.x as usize, center.y as usize);
+                let painted = ((y + 1 - up)..(y + down)).flat_map(|y| ((x + 1 - left)..(x + right)).map(move |x| (x, y)));
+                let painted: Vec<_> = painted.filter(|&(x, y)| !clear(&ring, x, y)).map(|(x, y)| (x, y, ring[y * side + x])).collect();
+                assert!(painted.is_empty(), "{case}: painted pixels in the open middle: {painted:?}");
+            }
+        }
+    }
+}
+
+/// The band reaches the tighter northwest corner and stays inside the rounder northeast corner. The outermost and
+/// innermost outlines preserve the difference between those corners.
+#[trial]
+fn a_ring_wells_band_follows_a_corner_rounder_than_the_others() {
+    let tokens = tokens(Mode::Dark, Contrast::Standard);
+    let band = Srgba::rgb(0.2, 0.9, 0.2);
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let style = with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Sm, |cx| Swatch::<()>::style(cx, Swatch::new("", band).style_key()));
+    let state = StateSet::new(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, 0.0));
+    let well = Rect::from_min_size(egui::pos2(4.0, 4.0), vec2(32.0, 32.0));
+    let radius = egui::CornerRadius { nw: 2, ne: 15, sw: 2, se: 2 };
+    let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+        paint_ring(draw, well, band, &style, &state, radius);
+    });
+    let mut outlines: Vec<_> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r) if r.stroke.width > 0.0 && r.stroke.color.a() > 0 && r.stroke.color != egui::Color32::from(band) => Some(r),
+            _ => None,
+        })
+        .collect();
+    outlines.sort_by(|a, b| a.rect.width().total_cmp(&b.rect.width()));
+    let outermost = outlines.last().expect("the well has an outer outline");
+    let innermost = outlines.first().expect("the hole has an inner outline");
+    assert!(outermost.rect.width() > innermost.rect.width(), "the well and hole have separate outlines");
+    for outline in [outermost, innermost] {
+        assert!(outline.corner_radius.ne > outline.corner_radius.nw, "the outline keeps the rounder north-east corner: {outline:?}");
+    }
+    // The band alone: the strokes of its own color.
+    let bands: Vec<Shape> =
+        shapes.into_iter().filter(|shape| matches!(shape, Shape::Rect(r) if r.stroke.color == egui::Color32::from(band))).collect();
+    let side = 40;
+    let image = pixels(&ctx, bands, 1.0, side);
+    let center = egui::pos2(well.right() - 15.0, well.top() + 15.0);
+    let outside = (0..side * side).filter(|&n| {
+        let at = egui::pos2((n % side) as f32 + 0.5, (n / side) as f32 + 0.5);
+        at.x > center.x && at.y < center.y && at.distance(center) > 16.5 && image[n][3] > 0.02
+    });
+    assert_eq!(outside.count(), 0, "the band paints outside the well's round corner");
+    assert!(image.iter().any(|pixel| pixel[3] > 0.9), "the band is drawn");
+    let sample = |at: egui::Pos2| image[at.y.floor() as usize * side + at.x.floor() as usize];
+    let straight = sample(well.center_top() + vec2(0.0, 2.0));
+    for inset in [1.0, 2.0, 3.0] {
+        let corner = sample(well.min + vec2(inset, inset));
+        assert!(
+            corner.iter().zip(straight).all(|(&actual, expected)| (actual - expected).abs() < 0.05),
+            "the band just inside the northwest outline has the same color as its straight side: {corner:?} versus {straight:?}"
+        );
+    }
+}
+
+/// The lines round the open middle of a very small well stay inside its band: they cover neither the middle nor the
+/// line round the well.
+#[trial]
+fn a_small_ring_wells_inner_lines_stay_inside_its_band() {
+    let tokens = tokens(Mode::Dark, Contrast::Standard);
+    let band = Srgba::rgb(0.2, 0.9, 0.2);
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let style = with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Sm, |cx| Swatch::<()>::style(cx, Swatch::new("", band).style_key()));
+    let state = StateSet::new(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, 0.0));
+    for side in [3.0, 6.0, 9.0] {
+        let mut ring = None;
+        let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            let well = Rect::from_min_size(egui::pos2(4.0, 4.0), vec2(side, side));
+            ring = Some(RingWell::new(draw, well));
+            paint_ring_edges(draw, well, Some(band), &style, &state, egui::CornerRadius::ZERO);
+        });
+        let ring = ring.expect("the frame painted");
+        let hole = ring.hole.expect("the well has an open middle");
+        let mut lines: Vec<(Rect, Rect)> = shapes
+            .into_iter()
+            .map(|shape| {
+                let Shape::Rect(line) = shape else { panic!("an outline is a rect: {shape:?}") };
+                (line.rect, line.rect.shrink(line.stroke.width))
+            })
+            .collect();
+        lines.sort_by(|a, b| b.0.width().total_cmp(&a.0.width()));
+        for pair in lines.windows(2) {
+            assert!(pair[0].1.expand(0.01).contains_rect(pair[1].0), "a {side} point well: one line covers another: {lines:?}");
+        }
+        let innermost = lines.last().expect("the well is outlined").1;
+        assert!(innermost.expand(0.01).contains_rect(hole), "a {side} point well: {innermost:?} cuts into the middle {hole:?}");
+    }
+}
+
+/// The band of a translucent color is nowhere more opaque than the color, whatever the corner's radius beside the
+/// band's thickness: no part of it is painted twice.
+#[trial]
+fn a_translucent_ring_wells_band_is_painted_once() {
+    let tokens = tokens(Mode::Dark, Contrast::Standard);
+    let band = Srgba { a: 0.5, ..Srgba::rgb(0.2, 0.9, 0.2) };
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let style = with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Sm, |cx| Swatch::<()>::style(cx, Swatch::new("", band).style_key()));
+    let state = StateSet::new(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, 0.0));
+    // The band of this well is 6 pixels thick.
+    let well = Rect::from_min_size(egui::pos2(4.0, 4.0), vec2(20.0, 20.0));
+    let radii = [0, 2, 5, 6, 8, 10].map(egui::CornerRadius::same);
+    for radius in radii.into_iter().chain([egui::CornerRadius { nw: 1, ne: 2, sw: 3, se: 4 }]) {
+        let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            paint_ring(draw, well, band, &style, &state, radius);
+        });
+        let bands: Vec<Shape> =
+            shapes.into_iter().filter(|shape| matches!(shape, Shape::Rect(r) if r.stroke.color == egui::Color32::from(band))).collect();
+        let most = pixels(&ctx, bands, 1.0, 28).iter().map(|pixel| pixel[3]).fold(0.0, f32::max);
+        assert!((most - 0.5).abs() < 0.05, "corners of {radius:?}: the most opaque pixel of a half-opaque band is {most}");
+    }
+}
+
+/// Moving a well at a fractional display scale preserves its band thickness, including for fractional pixel widths.
+/// A well with whole pixel dimensions also preserves its opening size.
+#[trial]
+fn a_ring_wells_band_depends_on_its_size_not_its_position() {
+    let tokens = tokens(Mode::Dark, Contrast::Standard);
+    let mut frames = Frames::new();
+    frames.pixels_per_point(1.25);
+    paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+        let [first, moved] = [0.0, 27.0].map(|offset| {
+            let well = Rect::from_min_size(egui::pos2(offset / 1.25, offset / 1.25), vec2(15.0, 15.0) / 1.25);
+            RingWell::new(draw, well)
+        });
+        assert_eq!(first.band, moved.band, "moving the well preserves its band thickness");
+        let first_hole = first.hole.expect("the first well has an open middle");
+        let moved_hole = moved.hole.expect("the moved well has an open middle");
+        assert!((first_hole.size() - moved_hole.size()).abs().max_elem() < 1e-3, "moving the well preserves its opening size");
+
+        let [first, moved] = [0.0, 0.6].map(|offset| {
+            let well = Rect::from_min_size(egui::pos2(offset / 1.25, offset / 1.25), vec2(14.6, 20.0) / 1.25);
+            RingWell::new(draw, well)
+        });
+        assert_eq!(first.band, moved.band, "moving a well with a fractional pixel width preserves its band thickness");
+    });
+}
+
+/// A well too small for an open middle reports no hole and paints its band color with no negative-size rects.
+#[trial]
+fn a_ring_well_of_two_pixels_has_no_open_middle() {
+    let tokens = tokens(Mode::Dark, Contrast::Standard);
+    let band = Srgba::rgb(0.2, 0.9, 0.2);
+    let mut frames = Frames::new();
+    let style = with_cx(&frames.ctx, &tokens, Variant::SECONDARY, ControlSize::Sm, |cx| Swatch::<()>::style(cx, Swatch::new("", band).style_key()));
+    let state = StateSet::new(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, 0.0));
+    let mut rings = Vec::new();
+    paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+        rings = [1.0, 2.0, 3.0].map(|side| RingWell::new(draw, Rect::from_min_size(egui::Pos2::ZERO, vec2(side, side)))).to_vec();
+    });
+    assert!(rings[0].hole.is_none() && rings[1].hole.is_none(), "one or two pixels hold only the band: {rings:?}");
+    let hole = rings[2].hole.expect("three pixels hold a band and a middle");
+    assert!(rings[2].well.contains_rect(hole) && hole.left() - rings[2].well.left() == rings[2].band, "{rings:?}");
+    assert!(rings.iter().all(|ring| ring.band >= 1.0), "the band is at least a pixel: {rings:?}");
+    for ring in &rings[..2] {
+        let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            paint_ring(draw, ring.well, band, &style, &state, egui::CornerRadius::ZERO);
+        });
+        let rects: Vec<_> = flat(shapes)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) => Some(rect),
+                _ => None,
+            })
+            .collect();
+        assert!(rects.iter().all(|rect| rect.rect.width() >= 0.0 && rect.rect.height() >= 0.0), "{ring:?}: no painted rect has a negative size");
+        assert!(
+            rects.iter().any(|rect| {
+                rect.fill == egui::Color32::from(band) || (rect.stroke.width > 0.0 && rect.stroke.color == egui::Color32::from(band))
+            }),
+            "{ring:?}: the band color is painted"
+        );
+    }
+}
+
+/// The outline of a ring swatch ends at the edges of the swatch's cell on every side, at a scale where the line is not
+/// a whole number of pixels wide.
+#[trial]
+fn a_ring_swatch_fills_its_cell_evenly() {
+    let mut fixture = Fixture::new(|ui| {
+        Swatch::new("Ring", Srgba::rgb(0.2, 0.4, 0.8)).stroke().show(ui);
+    });
+    fixture.pixels_per_point(1.5).room(vec2(100.0, 100.0)).settle();
+    let cell = fixture.by_label("Ring").expect("the swatch").rect;
+    let outline = flat(fixture.frame_shapes())
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r) if r.stroke.width > 0.0 && r.stroke.color.a() > 0 => Some(r.rect),
+            _ => None,
+        })
+        .reduce(Rect::union)
+        .expect("the ring's outlines");
+    let snapped = cell.round_to_pixels(1.5);
+    assert!((outline.min - snapped.min).length() < 0.01 && (outline.max - snapped.max).length() < 0.01, "{outline:?} fills {snapped:?}");
+}
+
+/// At low display scales, rounding a corner can leave it nonzero after a stroke. The band still reaches its inner
+/// edge on every side, with no paint in the hole and no extra opacity from overlapping strokes.
+#[trial]
+fn a_ring_wells_band_is_complete_below_one_pixel_per_point() {
+    let tokens = tokens(Mode::Dark, Contrast::Standard);
+    let band = Srgba { a: 0.5, ..Srgba::rgb(0.2, 0.9, 0.2) };
+    let state = StateSet::new(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, 0.0));
+    for scale in [0.5, 0.8, 1.0, 1.25, 2.0] {
+        let mut frames = Frames::new();
+        frames.pixels_per_point(scale);
+        let ctx = frames.ctx.clone();
+        let style = with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Sm, |cx| Swatch::<()>::style(cx, Swatch::new("", band).style_key()));
+        let radii = [egui::CornerRadius::ZERO, egui::CornerRadius::same(3), egui::CornerRadius { nw: 3, ne: 6, sw: 9, se: 12 }];
+        for radius in radii {
+            let mut ring = None;
+            let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+                let well = Rect::from_min_size(egui::pos2(8.0, 8.0), vec2(64.0, 64.0));
+                ring = Some(RingWell::new(draw, well));
+                paint_ring(draw, well, band, &style, &state, radius);
+            });
+            let ring = ring.expect("the frame painted");
+            let bands = shapes.into_iter().filter(|shape| matches!(shape, Shape::Rect(r) if r.stroke.color == egui::Color32::from(band))).collect();
+            let side = (80.0 * scale).ceil() as usize;
+            let image = pixels(&ctx, bands, scale, side);
+            let hole = ring.hole.expect("the large well has a hole");
+            let center = (ring.well.center().to_vec2() * scale).floor();
+            let [left, top, right, bottom] =
+                [ring.well.left(), ring.well.top(), ring.well.right(), ring.well.bottom()].map(|v| (v * scale).round() as usize);
+            let thickness = (ring.band * scale).round() as usize;
+            for inset in 1..thickness {
+                let samples = [
+                    (left + inset, center.y as usize),
+                    (right - 1 - inset, center.y as usize),
+                    (center.x as usize, top + inset),
+                    (center.x as usize, bottom - 1 - inset),
+                ];
+                for (x, y) in samples {
+                    let alpha = image[y * side + x][3];
+                    assert!(
+                        (alpha - 0.5).abs() < 0.05,
+                        "scale {scale}, corners {radius:?}, inset {inset}: the full band is painted once, alpha {alpha}"
+                    );
+                }
+            }
+            let at = (hole.center().to_vec2() * scale).floor();
+            assert!(image[at.y as usize * side + at.x as usize][3] < 0.02, "scale {scale}, corners {radius:?}: the middle stays clear");
+        }
     }
 }
