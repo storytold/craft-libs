@@ -37,10 +37,12 @@ pub(super) enum ListAction {
     Check(EffectId, bool),
     /// An absent effect is added when checked and removed again if its sweep is cancelled.
     CheckAbsent(EffectKind, bool),
-    /// A click on an absent effect's row, or `+`: [`LayerStyleDraft::add_instance`].
+    /// A click on an absent effect's row, or `+`: [`LayerStyleDraft::try_add_instance`].
     Add(EffectKind),
-    /// The selected Stroke row’s plus button or key command.
+    /// The selected Stroke or Inner Shadow row’s plus button or key command: [`LayerStyleDraft::copy_instance`].
     Copy(EffectId),
+    /// The selected Drop Shadow row's plus button or key command: [`LayerStyleDraft::add_copy`].
+    AddCopy(EffectId),
     /// `−`: [`LayerStyleDraft::remove_instance`].
     Remove(EffectId),
     /// The bar's up or down arrow: [`LayerStyleDraft::move_instance`] moves the instance among those of its kind.
@@ -139,7 +141,8 @@ fn instance_name(draft: &LayerStyleDraft, words: &LayerStyleWords, units: &Units
 ///
 /// Each effect row has a check box in a toggle column, and its name is muted while the effect is off. A kind that
 /// allows several has a `+` trailing part and, while it has more than one instance, a `−` before it; both keep the
-/// selection, and `+` and `−` on the lead row do the same through [`LayerStyleCommand`]. The list is one Tab stop; ↑, ↓,
+/// selection, and `+` and `−` on the lead row do the same through [`LayerStyleCommand`]. At the kind's
+/// [`EffectSpec::max_instances`] its `+` and its fx menu entry are greyed and the `+` key adds nothing. The list is one Tab stop; ↑, ↓,
 /// Home and End move the lead and show the page of a page row, Enter shows the page of any row and Space flips the
 /// lead's check box. A kind with several instances numbers them ([`LayerStyleWords::instance_name`]), so no two rows,
 /// check boxes or buttons share a name.
@@ -163,6 +166,8 @@ pub(super) fn effect_list(
             rows.push(EffectRow::Absent(spec.kind));
         }
     }
+    // At its spec's `max_instances` a kind's `+` is greyed and the `+` key adds nothing.
+    let can_add = |kind: EffectKind| specs.iter().find(|spec| spec.kind == kind).is_none_or(|spec| draft.can_add(spec));
     let kind_of = |row: &EffectRow| match row {
         EffectRow::Instance(id) => draft.style.effect(*id).map(|instance| instance.kind),
         EffectRow::Absent(kind) => Some(*kind),
@@ -207,7 +212,8 @@ pub(super) fn effect_list(
                         row = row.trailing_part(REMOVE, TrailingFace::Icon(IconSpec::svg(IconId::new("minus"))), remove);
                     }
                     let add = Label::from(words.add_instance.fill(&[("effect", name.as_str())]));
-                    row = row.trailing_part(ADD, TrailingFace::Icon(IconSpec::svg(IconId::new("plus"))), add);
+                    row =
+                        row.trailing_part(ADD, TrailingFace::Icon(IconSpec::svg(IconId::new("plus"))), add).part_enabled(ADD, can_add(instance.kind));
                 }
                 row
             }
@@ -249,7 +255,12 @@ pub(super) fn effect_list(
     };
     let picked = match bar.responses.get(BAR_FX) {
         Some(response) => {
-            let entries: Vec<Entry<EffectKind>> = specs.iter().map(|spec| Entry::new(spec.kind, words.effect(spec.kind).clone())).collect();
+            // A kind that allows several is greyed at its limit, where its pick could only be refused. A kind that
+            // takes one stays live: its pick turns the layer's own effect on.
+            let entries: Vec<Entry<EffectKind>> = specs
+                .iter()
+                .map(|spec| Entry::new(spec.kind, words.effect(spec.kind).clone()).enabled(!spec.kind.allows_several() || can_add(spec.kind)))
+                .collect();
             Menu::new(words.add_layer_style.clone()).opened_by(response, Trigger::Press).pick(ui, &entries).picked
         }
         None => None,
@@ -265,7 +276,10 @@ pub(super) fn effect_list(
     let add = |row: &EffectRow| {
         let kind = kind_of(row)?;
         match row {
-            EffectRow::Instance(id) if kind == EffectKind::Stroke && draft.page == LayerStylePage::Effect(*id) => Some(ListAction::Copy(*id)),
+            EffectRow::Instance(id) if matches!(kind, EffectKind::Stroke | EffectKind::InnerShadow) && draft.page == LayerStylePage::Effect(*id) => {
+                Some(ListAction::Copy(*id))
+            }
+            EffectRow::Instance(id) if kind == EffectKind::DropShadow && draft.page == LayerStylePage::Effect(*id) => Some(ListAction::AddCopy(*id)),
             _ => Some(ListAction::Add(kind)),
         }
     };
@@ -307,7 +321,7 @@ pub(super) fn effect_list(
         }
         let kind = lead.as_ref().and_then(kind_of).filter(|kind| kind.allows_several());
         let action = match (command, &lead) {
-            (LayerStyleCommand::AddInstance, Some(row)) if kind.is_some() => add(row),
+            (LayerStyleCommand::AddInstance, Some(row)) if kind.is_some_and(can_add) => add(row),
             (LayerStyleCommand::RemoveInstance, Some(EffectRow::Instance(id))) => {
                 kind.filter(|kind| draft.style.instances(*kind).count() > 1).map(|_| ListAction::Remove(*id))
             }

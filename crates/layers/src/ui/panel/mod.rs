@@ -27,6 +27,8 @@ pub use row::LAYER_THUMB_CHECKER;
 
 use std::cell::{Cell, RefCell};
 
+use craft_behavior::Mixed;
+
 use craft_ui::contract::{
     Bind, CommandSet as _, Commands as _, Entry, MemoProps, MemoView, NoValue, Outbox, Outcome, Show, ShowContainer as _, Tracked,
 };
@@ -197,6 +199,10 @@ pub struct LayersPanel<'a, T: LayerTree> {
     visibility_key: Option<craft_keymap::Chord>,
     blend_rows: bool,
     filter_bar: bool,
+    blend_controls_enabled: bool,
+    filter_controls_enabled: bool,
+    lock_buttons_enabled: bool,
+    external_filter_search_focused: bool,
     filter_enabled: bool,
     filter_types: Vec<FilterBy>,
     no_matches_message: Option<Label>,
@@ -210,6 +216,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
     footer: Option<FooterFn<'a>>,
     deletable: bool,
+    focus_rows_on_press: bool,
 }
 
 /// How a layer row is drawn.
@@ -278,6 +285,10 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key: None,
             blend_rows: true,
             filter_bar: true,
+            blend_controls_enabled: true,
+            filter_controls_enabled: true,
+            lock_buttons_enabled: true,
+            external_filter_search_focused: false,
             filter_enabled: true,
             filter_types: FilterBy::ALL.to_vec(),
             no_matches_message: None,
@@ -291,6 +302,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             drops: None,
             footer: None,
             deletable: false,
+            focus_rows_on_press: true,
         }
     }
 
@@ -331,6 +343,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Whether a pointer press in the rows takes keyboard focus (default on). Off leaves focus
+    /// where it is while pointer presses still select layers. Keyboard and accessibility focus
+    /// can still enter the rows and use their navigation keys.
+    pub fn focus_rows_on_press(mut self, on: bool) -> Self {
+        self.focus_rows_on_press = on;
+        self
+    }
+
     /// The app's key that flips the eyes of the selected layers as one gesture while the rows have focus (PhotoCraft's
     /// Cmd+, for Hide Layers), shown in the eye's tooltip.
     pub fn visibility_key(mut self, key: craft_keymap::Chord) -> Self {
@@ -344,10 +364,36 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Enables edits in the blend rows (default on), keeping their values visible.
+    pub fn blend_controls_enabled(mut self, enabled: bool) -> Self {
+        self.blend_controls_enabled = enabled;
+        self
+    }
+
+    /// Enables edits in the filter bar (default on), keeping the current criteria visible and applied.
+    pub fn filter_controls_enabled(mut self, enabled: bool) -> Self {
+        self.filter_controls_enabled = enabled;
+        self
+    }
+
+    /// Enables the header's lock buttons independently of its other controls (default on).
+    pub fn lock_buttons_enabled(mut self, enabled: bool) -> Self {
+        self.lock_buttons_enabled = enabled;
+        self
+    }
+
     /// Allows the filter bar (default on; it shows while Show Filters is on). An app that filters
     /// `children()` itself turns it off.
     pub fn filter_bar(mut self, filter_bar: bool) -> Self {
         self.filter_bar = filter_bar;
+        self
+    }
+
+    /// Reports search focus when the host draws its own filter bar.
+    /// Used by the empty-results announcement only when the panel's filter bar is off.
+    /// Report false when the external search is hidden or unfocused.
+    pub fn external_filter_search_focused(mut self, focused: bool) -> Self {
+        self.external_filter_search_focused = focused;
         self
     }
 
@@ -449,6 +495,10 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key,
             blend_rows,
             filter_bar,
+            blend_controls_enabled,
+            filter_controls_enabled,
+            lock_buttons_enabled,
+            external_filter_search_focused,
             filter_enabled,
             filter_types,
             no_matches_message,
@@ -462,6 +512,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             drops,
             footer: mut host_footer,
             deletable,
+            focus_rows_on_press,
         } = self;
         let tree: &T = tracked;
         let env = Env::of(ui);
@@ -488,27 +539,26 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
             deletable,
+            focus_rows_on_press,
             drops: drops.as_deref(),
         };
         let events = RefCell::new(Vec::new());
         let current = RefCell::new(LayerFilter::default());
-        let filter_focused = Cell::new(false);
+        let filter_focused = Cell::new(!filter_bar && external_filter_search_focused);
         let unlock_label = words.unlock_layer.clone();
 
         let mut shown = Stack::new()
             .fill()
             .command_scope(LayersPanelKeys::SCOPE)
             .header(|ui, stack| {
-                let held = |filter: &mut Option<Bind<'_, LayerFilter>>, stack: &mut craft_ui::contract::BodyCx<'_>| -> LayerFilter {
-                    match filter.as_mut() {
-                        Some(bind) => bind.reborrow().read(stack).and_then(|value| value.same().cloned()).unwrap_or_default(),
-                        None => stack.memory::<Session<T::Id>>().filter.clone(),
-                    }
+                let held = |filter: &mut Option<Bind<'_, LayerFilter>>, stack: &mut craft_ui::contract::BodyCx<'_>| match filter.as_mut() {
+                    Some(bind) => bind.reborrow().read(stack).unwrap_or(Mixed::Mixed),
+                    None => Mixed::Same(stack.memory::<Session<T::Id>>().filter.clone()),
                 };
                 let before = held(&mut filter, stack);
                 let mut edited = false;
                 if filter_bar && settings.show_filters && !filter_types.is_empty() {
-                    let modes = tree.blend_modes(false, &before.mode);
+                    let modes = tree.blend_modes(false, before.same().map_or("normal", |filter| &filter.mode));
                     if !filter_enabled {
                         // A greyed bar shows the filter and writes nothing back: no edit, no Find Layers switch and
                         // no fallback to an offered type (the rows below still list by that fallback).
@@ -516,10 +566,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                             ui,
                             |set| set.enabled = Some(false),
                             |ui| {
-                                let _ = LayerFilterBar::new(Bind::given(before.clone()))
-                                    .filter_types(filter_types.as_slice())
-                                    .blend_modes(&modes)
-                                    .show(ui);
+                                let _ = LayerFilterBar::new(Bind::given(before)).filter_types(filter_types.as_slice()).blend_modes(&modes).show(ui);
                             },
                         );
                     } else {
@@ -529,6 +576,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                                     .filter_types(filter_types.as_slice())
                                     .blend_modes(&modes)
                                     .focus_name(find_name)
+                                    .enabled(filter_controls_enabled)
                                     .show(ui);
                                 filter_focused.set(out.search_focused);
                                 edited = out.edit.is_some();
@@ -540,6 +588,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                                     .filter_types(filter_types.as_slice())
                                     .blend_modes(&modes)
                                     .focus_name(find_name)
+                                    .enabled(filter_controls_enabled)
                                     .show(ui);
                                 filter_focused.set(out.search_focused);
                                 edited = out.changed;
@@ -547,7 +596,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                         }
                     }
                 }
-                let mut listed = held(&mut filter, stack);
+                let mut listed = held(&mut filter, stack).same().cloned().unwrap_or_default();
                 if !filter_types.is_empty() {
                     listed.by = listed.by.among(&filter_types);
                 }
@@ -567,8 +616,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                             .as_ref()
                             .is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active) && tree.info(active).background);
                     let mut edits = Vec::new();
-                    let props =
-                        BlendProps { properties: properties.as_ref(), modes: &modes, background_percent_hover_only, edits: Outbox::new(&mut edits) };
+                    let props = BlendProps {
+                        properties: properties.as_ref(),
+                        modes: &modes,
+                        background_percent_hover_only,
+                        enabled: blend_controls_enabled,
+                        lock_buttons_enabled,
+                        edits: Outbox::new(&mut edits),
+                    };
                     let _ = MemoView::new("layers-blend-rows", props, show_blend_rows).show(ui);
                     events.borrow_mut().extend(edits.into_iter().map(LayersEvent::Properties));
                 }
@@ -624,11 +679,16 @@ struct BlendProps<'a> {
     properties: Option<&'a LayerProperties>,
     modes: &'a [Entry<String>],
     background_percent_hover_only: bool,
+    enabled: bool,
+    lock_buttons_enabled: bool,
     edits: Outbox<'a, LayerPropertyEdit>,
 }
 
 fn show_blend_rows(props: &mut BlendProps<'_>, ui: &mut Ui) {
-    let rows = BlendRows::new(props.properties, props.modes).background_percent_hover_only(props.background_percent_hover_only);
+    let rows = BlendRows::new(props.properties, props.modes)
+        .background_percent_hover_only(props.background_percent_hover_only)
+        .enabled(props.enabled)
+        .lock_buttons_enabled(props.lock_buttons_enabled);
     for edit in rows.show(ui).events {
         props.edits.send(edit);
     }

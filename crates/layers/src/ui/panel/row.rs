@@ -230,7 +230,7 @@ fn badge_box(painter: &ContentPainterCx<'_>, rect: Rect) -> (Rect, Color32) {
     (area, painter.ink_on(SurfaceKind::Well))
 }
 
-/// The app's badge on a layer thumbnail: a window glyph for a smart object, or for a shape layer a path with an
+/// The app's badge on a layer thumbnail: the theme's Smart Object glyph, or for a shape layer a path with an
 /// anchor point on each corner, painted so the anchors stay solid squares at this size.
 fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadge) {
     let (area, ink) = badge_box(painter, rect);
@@ -240,7 +240,8 @@ fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadg
         ThumbBadge::SmartObject => {
             let side = painter.style_cx().tokens.size.icon.glyph_sm.min(badge);
             let glyph = Rect::from_center_size(area.center(), vec2(side, side));
-            painter.icon(glyph, &IconSpec::svg(IconId::new("app_window")).ink(SurfaceKind::Well.ink()));
+            let icon = super::super::filter::smart_object_icon(painter.mode());
+            painter.icon(glyph, &IconSpec::svg(IconId::new(icon)).ink(SurfaceKind::Well.ink()));
         }
         ThumbBadge::Shape => {
             let path = area.shrink(badge * CROSS_INSET_SHARE * 2.0);
@@ -364,12 +365,14 @@ fn with_extra<'r>(row: ListRow<'r>, aspect: Option<ThumbAspect>, paint: impl FnO
 }
 
 /// The row's lock indicator, the outermost trailing item. Lock All shows a filled lock, a partial lock set (the
-/// Background's) an outlined one (photocraft#20351); an inherited lock alone shows a dimmed one.
+/// Background's) an outlined one (photocraft#20351), both in the row's full ink (photocraft#12662); an inherited lock
+/// alone shows a dimmed one.
 fn lock_indicator<'r>(row: ListRow<'r>, words: &LayersPanelWords, info: &LayerInfo) -> ListRow<'r> {
     if info.locks.any() {
         let name = named(&words.unlock, &info.name);
         let icon = IconId::new(if info.locks.all { "lock_filled" } else { "lock" });
-        row.trailing_part(TrailingPart::new(LOCK_PART), TrailingFace::Icon(IconSpec::svg(icon)), name)
+        let part = TrailingPart::new(LOCK_PART);
+        row.trailing_part(part, TrailingFace::Icon(IconSpec::svg(icon)), name).part_on(part, true)
     } else if info.inherited_lock {
         // An inherited lock is decoration: unlocking belongs to the parent, so this adds no action or focus stop.
         row.trailing_field(Icon::new(IconSpec::svg(IconId::new("lock"))).enabled(false), |_| {})
@@ -389,7 +392,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     // A spine is a blend's guide line, not a layer of its own: it has no eye or lock and starts no drag.
     let spine = info.kind == LayerKind::Spine;
 
-    let mut row = ListRow::new(info.name.clone()).layer(true);
+    // A name too long for the row keeps its start and its end, cut in the middle.
+    let mut row = ListRow::new(info.name.clone()).layer(true).elide_middle(true);
     if !spine {
         row = with_toggles(cx, &info, row, bar);
     }

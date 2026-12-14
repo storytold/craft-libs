@@ -18,6 +18,19 @@ fn set_offset(draft: &mut LayerStyleDraft, n: u32, offset: [f64; 2]) {
 // Per effect, the field keys in order with their kinds and ranges match the table in
 // `EffectSpec::photoshop`'s doc (Outer Glow: Technique before Spread, Range after Contour).
 
+// photocraft#14944, #14917: both glow pages draw Noise right under Opacity, ahead of the Color
+// and Technique rows, so a host shows the reference order without reordering the spec.
+#[trial]
+fn the_glow_pages_put_noise_right_under_opacity() {
+    for kind in [EffectKind::OuterGlow, EffectKind::InnerGlow] {
+        let rows: Vec<String> = EffectSpec::photoshop(kind).fields.iter().map(|f| f.key.to_string()).collect();
+        let at = |key: &str| rows.iter().position(|k| k == key);
+        let (opacity, noise) = (at("opacity"), at("noise"));
+        assert!(opacity.is_some() && noise == opacity.map(|o| o + 1), "{}: Noise follows Opacity in {rows:?}", kind.key());
+        assert!(noise < at("color") && noise < at("technique"), "{}: Noise comes before Color and Technique in {rows:?}", kind.key());
+    }
+}
+
 // The ten tables' defaults equal PhotoCraft's engine `effect_defaults` (Drop Shadow Multiply,
 // black, 75, 120°, global light, 5, 0, 5; Satin Multiply, 50, 19°, 11, 14, anti-aliased, inverted).
 
@@ -266,6 +279,75 @@ fn a_gradient_offset_drag_starts_from_the_shown_offset_and_rebases_on_another_in
 
 // A `StyleValue::Other` key no field shows survives `set_param`, `toggle` and
 // `StyleParams::over` unchanged.
+
+fn drop_shadows(draft: &LayerStyleDraft) -> usize {
+    draft.style.instances(EffectKind::DropShadow).count()
+}
+
+/// A draft with `n` Drop Shadows, numbered `fx1`..
+fn drop_shadow_draft(n: u32) -> LayerStyleDraft {
+    LayerStyleDraft::new(style_with(&(1..=n).map(|id| (id, EffectKind::DropShadow)).collect::<Vec<_>>()))
+}
+
+// photocraft#14891: eleven adds from one Drop Shadow stop at the spec's limit; an add at the limit returns `None` and
+// leaves the selection alone, and Layer › Layer Style › Drop Shadow (`open_on`) adds none either.
+#[trial]
+fn adding_stops_at_the_specs_limit() {
+    let spec = EffectSpec::photoshop(EffectKind::DropShadow);
+    let max = spec.max_instances.expect("Drop Shadow has a limit");
+    let mut draft = drop_shadow_draft(1);
+    for _ in 0..=max {
+        draft.try_add_instance(&spec);
+    }
+    assert_eq!(drop_shadows(&draft), max);
+    assert!(!draft.can_add(&spec));
+    let page = draft.page;
+    assert_eq!(draft.try_add_instance(&spec), None);
+    assert_eq!(draft.page, page, "a refused add keeps the page");
+    draft.open_on(EffectKind::DropShadow);
+    assert_eq!(drop_shadows(&draft), max);
+}
+
+// Removing one at the limit lets one more in, and only one.
+#[trial]
+fn removing_one_at_the_limit_lets_one_more_in() {
+    let spec = EffectSpec::photoshop(EffectKind::DropShadow);
+    let max = spec.max_instances.expect("Drop Shadow has a limit");
+    let mut draft = drop_shadow_draft(max as u32);
+    draft.remove_instance(EffectId(1));
+    assert!(draft.can_add(&spec));
+    assert!(draft.try_add_instance(&spec).is_some());
+    assert_eq!(draft.try_add_instance(&spec), None);
+    assert_eq!(drop_shadows(&draft), max);
+}
+
+// A style over the limit (from a file) keeps every instance; only adding stops.
+#[trial]
+fn a_style_over_the_limit_keeps_every_instance() {
+    let spec = EffectSpec::photoshop(EffectKind::DropShadow);
+    let max = spec.max_instances.expect("Drop Shadow has a limit");
+    let mut draft = drop_shadow_draft(max as u32 + 2);
+    assert_eq!(draft.try_add_instance(&spec), None);
+    draft.open_on(EffectKind::DropShadow);
+    assert_eq!(drop_shadows(&draft), max + 2);
+}
+
+// The limit is the spec's: the other kinds that allow several take more than ten, and a spec without a limit adds a
+// Drop Shadow past ten.
+#[trial]
+fn kinds_without_a_limit_keep_adding() {
+    let mut draft = drop_shadow_draft(10);
+    for kind in [EffectKind::Stroke, EffectKind::InnerShadow, EffectKind::ColorOverlay, EffectKind::GradientOverlay] {
+        let spec = EffectSpec::photoshop(kind);
+        for _ in 0..12 {
+            assert!(draft.try_add_instance(&spec).is_some(), "{kind:?} is not limited");
+        }
+        assert_eq!(draft.style.instances(kind).count(), 12);
+    }
+    let unlimited = EffectSpec { max_instances: None, ..EffectSpec::photoshop(EffectKind::DropShadow) };
+    assert!(draft.try_add_instance(&unlimited).is_some());
+    assert_eq!(drop_shadows(&draft), 11);
+}
 
 /// Drop Shadows with a `size` of their own, so a move that rewrote an effect's values shows up. An odd id starts turned
 /// off, so a move that also touched a check shows up.

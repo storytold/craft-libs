@@ -53,7 +53,7 @@ impl ListRow<'_> {
                         item.show(ui, field_key(at), Rect::from_center_size(slot.center(), Vec2::new(slot.width(), height)));
                     }
                 }
-                TrailingItem::Part { part, face, enabled, revealed, .. } => {
+                TrailingItem::Part { part, face, enabled, revealed, on, .. } => {
                     let key = part.part();
                     if !Self::part_shown(cx, key, *revealed, selected, self.menu_open) {
                         continue;
@@ -65,8 +65,10 @@ impl ListRow<'_> {
                             icon.color.get_or_insert(cx.resolve(&cx.style.trailing_icon.color));
                             ui.draw().icon(shape, &icon);
                         }
+                        // A part that shows a state that holds rests in the control's ink, a rail action in the faint one.
                         TrailingFace::Icon(icon) => {
-                            ui.face(key, IconButton::new(icon.clone()).focusable(false).enabled(*enabled).glyphs(GlyphRole::PanelRail))
+                            let role = if *on { GlyphRole::Control } else { GlyphRole::PanelRail };
+                            ui.face(key, IconButton::new(icon.clone()).focusable(false).enabled(*enabled).glyphs(role))
                         }
                         TrailingFace::Disclosure { open } => ui.face(key, Disclosure::new(Bind::given(*open)).node(false).enabled(*enabled)),
                         TrailingFace::Strong(text) => {
@@ -104,7 +106,8 @@ impl ListRow<'_> {
                         let r = PaintShape::Rect(Rect::from_center_size(cell.center(), Vec2::splat(icon)), CornerRadius::ZERO);
                         let draw = ui.draw();
                         draw.fill(&r, cx.style.toggle_box_fill);
-                        draw.stroke(&r, StrokeWidth::Thin, cx.style.toggle_box);
+                        let ink = if self.toggle_closed(toggle) { glyph_ink(cx, part, false) } else { cx.style.toggle_box };
+                        draw.stroke(&r, StrokeWidth::Thin, ink);
                     }
                     let shown = match toggle.state {
                         ToggleState::On | ToggleState::Mixed => Some(on),
@@ -271,7 +274,8 @@ impl ListRow<'_> {
                     draw.doc(Rect::from_min_size(Pos2::new(label.left(), top + (sizes.label_line - height) / 2.0), Vec2::new(width, height)), &text);
                 }
                 _ => {
-                    let run = self.label_run(cx.resolved.label).role(look.role).color(ink).elide();
+                    let cut = if self.elide_middle { Wrap::ElideMiddle } else { Wrap::Elide };
+                    let run = self.label_run(cx.resolved.label).role(look.role).color(ink).wrap(cut);
                     let room = Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(width, sizes.label_line));
                     let after = self.detail_after_label();
                     if self.underline == LabelUnderline::Dashed || after.is_some() {

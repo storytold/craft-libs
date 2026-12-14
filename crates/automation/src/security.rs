@@ -381,8 +381,7 @@ fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         use craft_platform::owner_only;
-        owner_only::current_user_sid()
-            .and_then(|me| owner_only::create_private_file(path, &me, format!("{token}\n").as_bytes()))
+        owner_only::create_private_file_for_current_user(path, format!("{token}\n").as_bytes())
             .map_err(|e| std::io::Error::new(e.kind(), format!("{}: cannot create the control token file for its owner only: {e}", path.display())))
     }
     #[cfg(not(windows))]

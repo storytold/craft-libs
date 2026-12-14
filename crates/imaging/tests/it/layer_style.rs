@@ -31,7 +31,7 @@ struct Host {
 }
 
 fn spec(kind: EffectKind) -> EffectSpec {
-    EffectSpec { kind, label: Cow::Borrowed(""), fields: Vec::new(), defaults: StyleParams::default() }
+    EffectSpec { kind, label: Cow::Borrowed(""), fields: Vec::new(), defaults: StyleParams::default(), max_instances: None }
 }
 
 fn instance(id: u32, kind: EffectKind, on: bool) -> EffectInstance {
@@ -118,7 +118,7 @@ fn size_spec(kind: EffectKind) -> EffectSpec {
     let field = EffectField { key: "size".into(), label: "Size".into(), kind: FieldKind::Slider { min: 0.0, max: 250.0, unit: FieldUnit::Pixels } };
     let mut defaults = StyleParams::default();
     defaults.set("size", StyleValue::Number(5.0));
-    EffectSpec { kind, label: Cow::Borrowed(""), fields: vec![field], defaults }
+    EffectSpec { kind, label: Cow::Borrowed(""), fields: vec![field], defaults, max_instances: None }
 }
 
 /// Typing in Size and then clicking another effect's row commits the typing: the page the click leaves is drawn in the
@@ -187,6 +187,36 @@ fn page_rig(kind: EffectKind, params: Option<StyleParams>) -> (Fixture, Rc<RefCe
     rig_of(host(draft, vec![spec]))
 }
 
+/// The Outer Glow page titles its rows in the reference application's three groups (storytold/photocraft#14944): each
+/// heading opens a named group holding its own controls and none of another group's, top to bottom.
+#[trial]
+fn outer_glow_shows_its_rows_in_titled_groups() {
+    let (fixture, _host) = page_rig(EffectKind::OuterGlow, None);
+    let tree = fixture.tree();
+    let within = |child: &Target, group: &Target| {
+        std::iter::successors(tree.parent_of_key(child.node), |node| tree.parent_of_key(*node)).any(|node| node == group.node)
+    };
+    let groups = [
+        ("Structure", vec![(Role::COMBO_BOX, "Blend Mode"), (Role::SLIDER, "Opacity"), (Role::SLIDER, "Noise"), (Role::COLOR_WELL, "Color")]),
+        ("Elements", vec![(Role::COMBO_BOX, "Technique"), (Role::SLIDER, "Spread"), (Role::SLIDER, "Size")]),
+        ("Quality", vec![(Role::SLIDER, "Range")]),
+    ];
+    let mut above = f32::NEG_INFINITY;
+    for (title, _) in &groups {
+        let group = one(&fixture, Role::GROUP, title);
+        let heading = one(&fixture, Role::HEADING, title);
+        assert!(within(&heading, &group), "the {title} heading titles its group");
+        assert!(heading.rect.top() > above, "{title} comes below the group before it");
+        above = heading.rect.top();
+        for (other, other_rows) in &groups {
+            for &(role, label) in other_rows {
+                let inside = within(&one(&fixture, role, label), &group);
+                assert_eq!(inside, other == title, "{label} is {}in the {title} group", if other == title { "" } else { "not " });
+            }
+        }
+    }
+}
+
 /// Bevel & Emboss offers the five styles in the reference application's menu order, and a stored Stroke Emboss shows
 /// by name rather than as a blank.
 #[trial]
@@ -228,6 +258,51 @@ fn page_shows_defaults_under_the_values_and_writes_only_edits() {
     let written = edit.value().and_then(|style| style.effect(EffectId(1))).map(|e| e.params.clone()).unwrap_or_default();
     assert!(written.number("distance") > defaults.number("distance"), "the arrow key steps the distance up from its default");
     assert_eq!(written.number("opacity"), None, "only the edited key is written");
+}
+
+/// The number of Drop Shadows in the host's draft.
+fn drop_shadows(host: &Rc<RefCell<Host>>) -> usize {
+    host.borrow().draft.style.instances(EffectKind::DropShadow).count()
+}
+
+/// photocraft#14891: eleven clicks on the first Drop Shadow's `+` stop at the spec's ten; at ten every Drop Shadow's
+/// `+` is greyed (no button left to press) and the `+` key adds none either. Removing one lets `+` add again.
+#[trial]
+fn the_plus_stops_at_ten_drop_shadows() {
+    let draft = LayerStyleDraft::new(LayerStyle { effects: vec![instance(1, EffectKind::DropShadow, true)], ..LayerStyle::default() });
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(EffectKind::DropShadow)]));
+    let plus = one(&fixture, Role::BUTTON, "Add another Drop Shadow");
+    for _ in 0..11 {
+        fixture.click_at(plus.center());
+        fixture.idle(2);
+    }
+    assert_eq!(drop_shadows(&host), 10, "eleven clicks on + give ten Drop Shadows");
+    let adders: Vec<_> =
+        fixture.by_role(Role::BUTTON).into_iter().filter(|b| name(fixture.tree(), b.node).is_some_and(|n| n.starts_with("Add another"))).collect();
+    assert!(adders.iter().all(|b| !is_interactive(fixture.tree(), b.node)), "no + is pressable at ten");
+
+    let row = one(&fixture, Role::LIST_ITEM, "Drop Shadow 1");
+    fixture.click(&row);
+    fixture.idle(2);
+    fixture.type_key(Key::Plus, "+");
+    fixture.idle(2);
+    assert_eq!(drop_shadows(&host), 10, "the + key adds none at ten");
+
+    fixture.click(&one(&fixture, Role::BUTTON, "Add a layer style"));
+    fixture.idle(2);
+    let entry = one(&fixture, Role::MENU_ITEM, "Drop Shadow");
+    assert!(!is_interactive(fixture.tree(), entry.node), "the fx menu's Drop Shadow is greyed at ten");
+    fixture.type_key(Key::Escape, "");
+    fixture.idle(2);
+
+    let minus = one(&fixture, Role::BUTTON, "Remove this Drop Shadow 1");
+    fixture.click(&minus);
+    fixture.idle(2);
+    assert_eq!(drop_shadows(&host), 9);
+    let plus = one(&fixture, Role::BUTTON, "Add another Drop Shadow 1");
+    fixture.click(&plus);
+    fixture.idle(2);
+    assert_eq!(drop_shadows(&host), 10, "at nine + adds one again");
 }
 
 /// A Drop Shadow with its own `size`, so an action that rewrote an effect's values shows up in the tests below.
@@ -451,4 +526,68 @@ fn a_disabled_effect_moves_and_the_page_rule_holds_as_the_effects_of_a_kind_go()
     let host = host.borrow();
     assert!(host.draft.style.effects.is_empty(), "the last effect of the kind goes too");
     assert_eq!(host.draft.page, LayerStylePage::Styles, "and the Styles page takes over when its kind has none left");
+}
+
+/// The value the Angle field shows.
+fn angle_shown(fixture: &Fixture) -> Option<String> {
+    let field =
+        named(fixture, Role::SPIN_BUTTON, "Angle").into_iter().next().or_else(|| named(fixture, Role::TEXT_INPUT, "Angle").into_iter().next())?;
+    fixture.tree().value_of(field.node).map(str::to_owned)
+}
+
+/// photocraft#15895: a new Inner Shadow keeps its own angle apart from the shared light. With Use Global Light on it shows
+/// the shared angle; unticking shows its own factory angle and leaves the shared light where it was; ticking again
+/// shows the shared angle, and unticking once more brings its own angle back.
+#[trial]
+fn a_new_inner_shadow_shows_its_own_angle_once_use_global_light_is_off() {
+    let draft = LayerStyleDraft::new(LayerStyle::default());
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(EffectKind::InnerShadow)]));
+    let light = host.borrow().draft.style.global_light;
+    fixture.click(&one(&fixture, Role::BUTTON, "Add a layer style"));
+    fixture.idle(2);
+    fixture.click(&one(&fixture, Role::MENU_ITEM, "Inner Shadow"));
+    fixture.idle(2);
+    let lit = angle_shown(&fixture);
+    assert!(lit.as_deref().is_some_and(|text| text.contains(&light.to_string())), "the lit angle {lit:?} is the shared light {light}");
+
+    let check = one(&fixture, Role::CHECK_BOX, "Use Global Light");
+    fixture.click(&check);
+    fixture.idle(2);
+    let own = angle_shown(&fixture);
+    assert_ne!(own, lit, "unticking shows the effect's own angle, not the shared one");
+    assert_eq!(host.borrow().draft.style.global_light, light, "and the shared light stays");
+
+    fixture.click(&one(&fixture, Role::CHECK_BOX, "Use Global Light"));
+    fixture.idle(2);
+    assert_eq!(angle_shown(&fixture), lit, "ticking again shows the shared angle");
+    fixture.click(&one(&fixture, Role::CHECK_BOX, "Use Global Light"));
+    fixture.idle(2);
+    assert_eq!(angle_shown(&fixture), own, "and unticking brings the effect's own angle back");
+    assert_eq!(host.borrow().draft.style.global_light, light);
+}
+
+/// photocraft#15895: the Inner Shadow page groups its rows under Structure (Blend Mode to Size) and Quality (Contour and
+/// Noise), as the reference application does.
+#[trial]
+fn the_inner_shadow_page_groups_its_rows_under_structure_and_quality() {
+    let (fixture, _host) = page_rig(EffectKind::InnerShadow, None);
+    let structure = one(&fixture, Role::GROUP, "Structure");
+    let quality = one(&fixture, Role::GROUP, "Quality");
+    assert!(structure.rect.bottom() <= quality.rect.top(), "Structure comes above Quality");
+    let (structure_title, quality_title) = (one(&fixture, Role::HEADING, "Structure"), one(&fixture, Role::HEADING, "Quality"));
+    assert!(structure_title.rect.bottom() <= one(&fixture, Role::COMBO_BOX, "Blend Mode").rect.top(), "the Structure title heads its rows");
+    assert!(
+        one(&fixture, Role::SLIDER, "Size").rect.bottom() <= quality_title.rect.top()
+            && quality_title.rect.bottom() <= one(&fixture, Role::CHECK_BOX, "Anti-aliased").rect.top(),
+        "the Quality title stands between Size and the contour row"
+    );
+    for (role, label) in [(Role::COMBO_BOX, "Blend Mode"), (Role::CHECK_BOX, "Use Global Light"), (Role::SLIDER, "Distance"), (Role::SLIDER, "Size")]
+    {
+        let row = one(&fixture, role, label);
+        assert!(structure.rect.contains_rect(row.rect), "{label} sits in Structure");
+    }
+    for (role, label) in [(Role::CHECK_BOX, "Anti-aliased"), (Role::SLIDER, "Noise")] {
+        let row = one(&fixture, role, label);
+        assert!(quality.rect.contains_rect(row.rect), "{label} sits in Quality");
+    }
 }
