@@ -196,7 +196,8 @@ impl<'a> GradientMapEditor<'a> {
     fn show_dialog(self, ui: &mut Ui) -> GradientMapOutput {
         let words = Env::of(ui).words::<GradientMapWords>();
         let base = self.value.clone();
-        let mut event = None;
+        let mut next = base.clone();
+        let mut changed = false;
         let mut edit_requested = false;
         let mut import = false;
         let shown = Stack::new().label(self.label.clone()).show(ui, |ui, _| {
@@ -213,6 +214,8 @@ impl<'a> GradientMapEditor<'a> {
                         .flat_map(|(group, g)| (0..g.items.len()).map(move |item| GradientRef::Item { group, item }))
                         .find(|key| matches(*key))
                 });
+                let access_value =
+                    current.and_then(|key| item_of(self.presets, key)).map_or_else(|| words.custom.clone(), |item| Label::from(item.name.clone()));
                 let mut picked = None;
                 Row::new().show(ui, |ui, _| {
                     let mut strip = GradientSwatch::new(words.stops.clone(), &base.stops)
@@ -229,6 +232,7 @@ impl<'a> GradientMapEditor<'a> {
                             .field(PickerField::Name)
                             .display_name(Label::Empty)
                             .placeholder(Label::Empty)
+                            .access_value(access_value)
                             .face_sizing(Sizing::Content)
                             .action_rows([words.import_presets.clone()])
                             .keep_open()
@@ -241,23 +245,19 @@ impl<'a> GradientMapEditor<'a> {
                     && let Some(colors) = preset_colors(self.presets, key)
                 {
                     cx.keep::<PickedPreset>().0 = Some(key);
-                    event = Some(EditEvent::set(
-                        Mixed::Same(base.clone()),
-                        GradientMap { stops: GradientStops::new(colors.collect()), ..base.clone() },
-                        words.gradient_map.as_str().into(),
-                        None,
-                    ));
+                    next.stops = GradientStops::new(colors.collect());
+                    changed = true;
                 }
             });
             GroupBox::new(words.options.clone(), None).show(ui, |ui, _| {
-                let mut next = base.clone();
                 let dither = Checkbox::new(Bind::bound(&mut next.dither)).label(words.dither.clone()).access_key('d').show(ui);
                 let reverse = Checkbox::new(Bind::bound(&mut next.reverse)).label(words.reverse.clone()).access_key('r').show(ui);
                 if !dither.events.is_empty() || !reverse.events.is_empty() {
-                    event = Some(EditEvent::set(Mixed::Same(base.clone()), next, words.gradient_map.as_str().into(), None));
+                    changed = true;
                 }
             });
         });
+        let event = changed.then(|| EditEvent::set(Mixed::Same(base), next, words.gradient_map.as_str().into(), None));
         GradientMapOutput { response: shown.output, event, color_requested: None, import, edit_requested }
     }
 }

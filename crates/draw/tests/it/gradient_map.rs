@@ -65,11 +65,22 @@ fn gradient_map_names_the_current_preset_and_shows_how_to_add_a_stop() {
 struct DialogHost {
     value: GradientMap,
     edit_requests: usize,
+    edits: Vec<GradientMap>,
 }
 fn dialog_editor() -> (Fixture, Rc<RefCell<DialogHost>>) {
     let stops = |color| GradientStops::new(vec![ColorStop::new(0.0, color), ColorStop::new(1.0, Srgba::WHITE)]);
-    let presets = [GradientGroup::new("Basics", vec![GradientItem::new("Blue to White", stops(Srgba::rgb(0.0, 0.0, 1.0)))])];
-    let host = Rc::new(RefCell::new(DialogHost { value: GradientMap::new(stops(Srgba::rgb(1.0, 0.0, 0.0)), false, true), edit_requests: 0 }));
+    let presets = [GradientGroup::new(
+        "Basics",
+        vec![
+            GradientItem::new("Blue to White Alias", stops(Srgba::rgb(0.0, 0.0, 1.0))),
+            GradientItem::new("Blue to White", stops(Srgba::rgb(0.0, 0.0, 1.0))),
+        ],
+    )];
+    let host = Rc::new(RefCell::new(DialogHost {
+        value: GradientMap::new(stops(Srgba::rgb(1.0, 0.0, 0.0)), false, true),
+        edit_requests: 0,
+        edits: Vec::new(),
+    }));
     let held = host.clone();
     let mut fixture = Fixture::new(move |ui| {
         let mut host = held.borrow_mut();
@@ -79,6 +90,8 @@ fn dialog_editor() -> (Fixture, Rc<RefCell<DialogHost>>) {
         }
         if let Some(event) = out.event {
             event.apply(&mut host.value);
+            let value = host.value.clone();
+            host.edits.push(value);
         }
     });
     fixture.room(egui::vec2(500.0, 400.0)).settle();
@@ -161,4 +174,65 @@ fn dialog_reverse_changes_only_strip_direction_and_keeps_original_stop_order() {
     assert_eq!(before, (after.1, after.0));
     assert_eq!(host.borrow().value.stops, stops);
     assert!(host.borrow().value.dither);
+}
+
+#[trial]
+fn dialog_arrow_only_face_keeps_custom_and_explicit_preset_accessible_values() {
+    use egui::{Key, Modifiers};
+    let (mut fixture, host) = dialog_editor();
+    let arrow = fixture.by_label("Preset").unwrap();
+    assert_eq!(fixture.tree().value_of(arrow.node), Some("Custom"));
+    assert!(!fixture.texts().iter().any(|run| run.text == "Custom"), "the closed face remains arrow-only");
+    fixture.click(&arrow).settle();
+    let preset = fixture.by_label("Blue to White").unwrap();
+    fixture.click(&preset).settle();
+    // An explicit choice of the second of two equal ramps must keep that preset identity.
+    assert_eq!(fixture.tree().value_of(arrow.node), Some("Blue to White"));
+    assert_eq!(fixture.tree().selected_of(preset.node), Some(true));
+    let alias = fixture.by_label("Blue to White Alias").unwrap();
+    assert_eq!(fixture.tree().selected_of(alias.node), Some(false));
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().value_of(arrow.node), Some("Blue to White"));
+    assert!(!fixture.texts().iter().any(|run| run.text == "Blue to White"), "the selected name is semantic, not painted");
+    assert_eq!(host.borrow().edits.len(), 1);
+}
+
+#[trial]
+fn dialog_same_pass_preset_and_option_clicks_emit_one_combined_edit() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    for options in [vec!["Reverse"], vec!["Dither"], vec!["Reverse", "Dither"]] {
+        let (mut fixture, host) = dialog_editor();
+        let arrow = fixture.by_label("Preset").unwrap();
+        fixture.click(&arrow).settle();
+        let preset = fixture.by_label("Blue to White").unwrap();
+        let mut events = vec![access_request_on(AccessActionKind::Click, &preset)];
+        for option in &options {
+            let target = fixture.by_label(option).unwrap();
+            events.push(access_request_on(AccessActionKind::Click, &target));
+        }
+        fixture.frame(events).settle();
+        let held = host.borrow();
+        assert_eq!(held.edits.len(), 1, "{options:?}: the host receives exactly one combined edit");
+        assert_eq!(held.value.stops.color[0].color, Srgba::rgb(0.0, 0.0, 1.0), "the actual preset stops survive the option click");
+        assert_eq!(held.value.reverse, options.contains(&"Reverse"));
+        assert_eq!(held.value.dither, !options.contains(&"Dither"));
+        assert_eq!(held.edit_requests, 0);
+        assert_eq!(fixture.tree().value_of(arrow.node), Some("Blue to White"), "the explicitly selected preset identity survives");
+        assert_eq!(fixture.tree().selected_of(preset.node), Some(true));
+    }
+}
+
+#[trial]
+fn dialog_same_pass_options_only_edit_preserves_stops() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    let (mut fixture, host) = dialog_editor();
+    let stops = host.borrow().value.stops.clone();
+    let reverse = fixture.by_label("Reverse").unwrap();
+    let dither = fixture.by_label("Dither").unwrap();
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &reverse), access_request_on(AccessActionKind::Click, &dither)]).settle();
+    let held = host.borrow();
+    assert_eq!(held.edits.len(), 1);
+    assert_eq!(held.value.stops, stops);
+    assert!(held.value.reverse);
+    assert!(!held.value.dither);
 }
