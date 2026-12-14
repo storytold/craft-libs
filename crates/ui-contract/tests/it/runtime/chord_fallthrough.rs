@@ -779,6 +779,49 @@ fn a_chord_that_fires_a_command_commits_the_focused_text_draft_first() {
     assert!(draft.uncommitted(), "a chord the field takes itself leaves its draft uncommitted");
 }
 
+/// The app commands holding Ctrl+Z fires, from its press through two repeats and the release to a fresh press, while
+/// the draft field has the focus, after typing `typed` into it, under `shortcuts_repeat` set to `repeats`.
+fn undos_from_a_held_ctrl_z(typed: &str, repeats: bool) -> Vec<String> {
+    let draft = Draft::default();
+    let mut show = |ui: &mut Ui| draft.show(ui);
+    let mut frames = Frames::new();
+    let mut root = RootEnv::new();
+    root.shortcuts_repeat = repeats;
+    frames.root(root);
+    frames.idle(2, &mut show);
+    request(&frames.ctx, FocusTarget::Id(draft.id.get().expect("the field showed")));
+    frames.idle(2, &mut show);
+    if !typed.is_empty() {
+        frames.frame(vec![Event::Text(typed.into())], &mut show);
+        frames.idle(1, &mut show);
+    }
+    take_output(&frames.ctx);
+    let mut fired = Vec::new();
+    for event in [
+        key_press(Key::Z, Modifiers::COMMAND),
+        key_repeat(Key::Z, Modifiers::COMMAND),
+        key_repeat(Key::Z, Modifiers::COMMAND),
+        key_release(Key::Z, Modifiers::COMMAND),
+        key_press(Key::Z, Modifiers::COMMAND),
+    ] {
+        frames.frame(vec![event], &mut show);
+        frames.idle(1, &mut show);
+        fired.extend(take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id));
+    }
+    fired
+}
+
+/// A held Undo in a focused field takes back the field's own steps; once the field has none left, its repeats stop
+/// there instead of undoing the app's document, as other shortcuts' repeats do. A fresh press still reaches the app.
+/// Guards #7098.
+#[trial]
+fn a_held_undo_in_a_field_does_not_repeat_into_the_apps_undo() {
+    let undo = || EditCommands::Undo.id().to_owned();
+    assert_eq!(undos_from_a_held_ctrl_z(DRAFT, false), [undo()], "the press undoes the typing, the repeats nothing, the fresh press the app's");
+    assert_eq!(undos_from_a_held_ctrl_z("", false), [undo(), undo()], "with nothing typed, each press reaches the app once");
+    assert_eq!(undos_from_a_held_ctrl_z("", true), [undo(), undo(), undo(), undo()], "an app that runs shortcuts again on repeats gets each repeat");
+}
+
 /// A close asked in the app's `logic` of a minimized window, which runs no UI pass. A focused field with a draft puts
 /// the close off and restores the window, so a pass commits the draft before the close is asked again; a focused
 /// field with nothing typed lets it close at once.
