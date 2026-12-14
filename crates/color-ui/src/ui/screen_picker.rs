@@ -482,8 +482,10 @@ impl ScreenPick {
             self.start(owner);
             if self.request.is_some() {
                 // The window's rect and the pointer are both in the viewport's points, the window's pixels over its
-                // native scale times the interface zoom.
+                // native scale times the interface zoom. The pointer sits on a whole pixel of the window's grid, and the
+                // product of its points and the scale can land just under it, so round before a capture truncates it.
                 let at = ((window.to_vec2() + at.to_vec2()) * size.pixels_per_point).to_pos2();
+                let at = Pos2::new(at.x.round(), at.y.round());
                 self.release = Some(Release { at, scale: size.pixels_per_point / size.zoom });
             }
         }
