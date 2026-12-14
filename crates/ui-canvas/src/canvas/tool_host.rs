@@ -1624,7 +1624,10 @@ impl<'a, 't: 'a> Run<'a, 't> {
             || self.rect.contains(pos)
             || !frame.buttons.is_empty()
             || !self.ctx.input(|input| input.focused)
-            || overlay::any_open(self.ctx, OpenFilter::Keys)
+            // A popup or a modal, by rank: a floating bar or panel takes keys only for its focus scope, and the pointer
+            // outside the canvas still scrolls the view with one open.
+            || !overlay::open_popups(self.ctx).is_empty()
+            || overlay::any_open(self.ctx, OpenFilter::Modal)
         {
             return;
         }
