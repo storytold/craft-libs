@@ -2400,3 +2400,19 @@ fn a_zoom_follows_a_wheel_that_keeps_turning() {
     panel.fixture.advance(2.0).settle();
     assert!((shown(&panel) - asked).abs() / asked < 1e-3, "it arrives: {asked}, now {}", shown(&panel));
 }
+
+/// A zoom the app sets after the timeline rested eases from the zoom at rest: the time at rest is no part of the ease.
+#[trial]
+fn a_zoom_set_after_a_rest_eases() {
+    let mut panel = panel();
+    let shown = |panel: &Panel| panel.sequence.borrow().axis.expect("the panel ran its body").view.points_per_second;
+    let rest = shown(&panel);
+    panel.sequence.borrow_mut().view.points_per_second *= 2.0;
+    panel.fixture.advance(1.0).frame(Vec::new());
+    assert!((shown(&panel) - rest).abs() / rest < 1e-3, "the ease starts at the zoom at rest: {rest}, now {}", shown(&panel));
+    panel.fixture.advance(1.0 / 60.0).frame(Vec::new());
+    let easing = shown(&panel);
+    assert!(easing > rest * 1.01 && easing < rest * 1.99, "it eases: {rest} to {}, now {easing}", rest * 2.0);
+    panel.fixture.advance(2.0).settle();
+    assert!((shown(&panel) - rest * 2.0).abs() / rest < 1e-3, "it arrives, now {}", shown(&panel));
+}
