@@ -285,6 +285,16 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     // barb, and the earlier tip is then the real one. Shaft-to-barb transition peaks keep reserved
     // slots after the ranked candidates, so a shaft-jitter peak never outranks the real tip. The
     // whole fitting budget stays at 64 candidates.
+    // Repeated return jitter just past the tip produces repeated transition peaks; they belong
+    // to the return the first peak began, so only that first peak is reserved.
+    let mut clustered: Vec<(usize, f32)> = Vec::with_capacity(reserved.len());
+    for peak in reserved {
+        if clustered.last().is_some_and(|last| (peak.1 - last.1).abs() <= dip_allow) {
+            continue;
+        }
+        clustered.push(peak);
+    }
+    let mut reserved = clustered;
     candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
     reserved.sort_by(|a, b| b.1.total_cmp(&a.1));
     reserved.truncate(8);
@@ -1173,6 +1183,14 @@ mod tests {
             let Some(InkShape::Arrow { b, .. }) = recognise(&arrow) else { panic!("{:?}", recognise(&arrow)) };
             assert_eq!(b, [20.0, 0.0]);
         }
+        // Repeated return jitter just past the tip shares its reservation instead of crowding it out.
+        let mut repeated = vec![[0.0, 0.0], [18.0, 0.0], [17.9, 0.0], [20.0, 0.0], [19.7, -1.0]];
+        for _ in 0..9 {
+            repeated.extend([[20.2, 0.0], [19.793, 0.15]]);
+        }
+        repeated.extend([[20.4, 0.0], [19.7, 1.0]]);
+        let Some(InkShape::Arrow { b, .. }) = recognise(&repeated) else { panic!("{:?}", recognise(&repeated)) };
+        assert_eq!(b, [20.0, 0.0]);
     }
 
     #[test]
