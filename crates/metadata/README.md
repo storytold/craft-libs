@@ -86,6 +86,39 @@ steps, 64 XML levels, 200,000 elements and 512 namespace declarations in scope.
 Namespace expansion has a separate 8 MiB budget. No existing reader or merge API
 changes its behavior or limits.
 
+## Editing existing structure arrays
+
+`edit_xmp_struct_array` applies a typed batch to an existing Bag or Seq selected
+by an `XmpAltStep` path. `XmpStructEdit` sets one field, inserts a row before an
+original index, or removes an original row. Every index belongs to the input
+packet: inserting or removing a row does not retarget later operations. Multiple
+inserts at one position retain their order. Repeated field edits, repeated removals,
+edits of a removed row, out-of-range indices and ambiguous target shapes fail
+without returning a partially edited packet.
+
+Field names are namespace URI/local-name pairs built with `XmpName::new`.
+`XmpFieldData` supports text, a sequence of text, an explicit language default,
+or removal of the whole field. `DefaultText(None)` removes only x-default;
+`Remove` deliberately removes the complete field. Clearing an absent field is a
+no-op. Existing language translations, supported qualifiers, unknown fields and
+untouched rows retain their bytes. Changed sequence members preserve their own
+supported qualifiers; removed members are removed in full. New fields and rows
+use validated typed data with local namespace bindings, never caller-supplied
+XML. Creating a missing top-level property still uses the ordinary typed writer
+and merge APIs.
+
+`XmpRead::new` validates and retains one immutable packet's spans. Its
+`default_text` method resolves several independent language-default paths without
+repeating the XML scan. The view borrows its packet, so it cannot become a view of
+a different edited packet. The existing single-read convenience function remains
+available.
+
+Structure batches allow at most 1,024 operations, 128 fields in an inserted row,
+and a 4 MiB aggregate input budget that also charges field/item overhead. All
+existing packet, namespace and nesting bounds apply; the output cannot exceed
+8 MiB. None of these APIs implements a general RDF graph editor or resolves
+external resources and blank-node references.
+
 ## Limits
 
 XMP: 64 levels, 200 000 nodes, 512 namespace declarations in scope, 1 MiB of flattened keys and 8 MiB of opaque names per packet

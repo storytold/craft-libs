@@ -236,7 +236,7 @@ fn set_field(
             }
             XmpFieldData::TextSequence(values) => sequence_patches(packet, nodes, id, values, patches)?,
         }
-    } else if !matches!(&field.data, XmpFieldData::Remove) {
+    } else if !matches!(&field.data, XmpFieldData::Remove | XmpFieldData::DefaultText(None)) {
         added.push_str(&field_xml(field)?);
     }
     Ok(())

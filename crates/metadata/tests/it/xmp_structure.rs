@@ -70,6 +70,19 @@ fn removal_uses_original_ordinals_even_when_an_identical_row_is_inserted_before_
 #[test]
 fn attribute_fields_empty_structures_and_new_sequences_are_edited_without_flattening() {
     let source = packet("<r:li><r:Description a:Title='old' q:keep='yes'/></r:li>");
+    assert_eq!(
+        edit_xmp_struct_array(
+            &source,
+            &path(),
+            XmpArrayKind::Bag,
+            &[
+                XmpStructEdit::SetField { row: 0, field: field("Missing", XmpFieldData::DefaultText(None)) },
+                XmpStructEdit::SetField { row: 0, field: field("AlsoMissing", XmpFieldData::Remove) },
+            ]
+        )
+        .unwrap(),
+        source
+    );
     let output = edit_xmp_struct_array(
         &source,
         &path(),
