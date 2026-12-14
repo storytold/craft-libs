@@ -1300,11 +1300,7 @@ fn after_alt_tab_a_lone_alt_focuses_the_bar_only_where_alt_reaches_it() {
 #[trial]
 fn a_menu_title_keeps_its_full_text_and_width_when_alt_is_held() {
     let mut fixture = Fixture::new(|ui| {
-        let titles = vec![
-            MenuTitle::new("File", |_| {}),
-            MenuTitle::new("Type", |_| {}).mnemonic('Y'),
-            MenuTitle::new("Select", |_| {}),
-        ];
+        let titles = vec![MenuTitle::new("File", |_| {}), MenuTitle::new("Type", |_| {}).mnemonic('Y'), MenuTitle::new("Select", |_| {})];
         MenuBar::new("Main menu", titles).show(ui);
     });
     fixture.os(Os::Linux).settle();
