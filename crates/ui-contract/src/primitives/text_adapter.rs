@@ -889,7 +889,7 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
         && !in_closing_dialog
         && (keep
             || input.options.enter_leaves
-            || (input.escape_leaves && state.preedit.is_none())
+            || (input.escape_leaves && input.enabled && !input.read_only && state.preedit.is_none())
             || crate::runtime::env::Env::of(input.ui).escape_leaves_fields);
     let takes_escape =
         keep_on_escape || if clear { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
