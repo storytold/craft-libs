@@ -2,7 +2,7 @@
 //! shared AAF object reader, data definitions and file-package identity conversion.
 //! No locator is opened. Unsupported audio structures are reported before handing off edits.
 use super::FileReference;
-use super::ids::{cls, pid};
+use super::ids::{cls, def, pid};
 use super::linked_audio::DescriptorKind;
 use super::read::{DataKind, data_kind, package_umid};
 use super::store::{self, Obj};
@@ -109,12 +109,96 @@ fn rate(slot: &Obj) -> Result<Ratio> {
     }
     Ratio::reduced(n.into(), d.into())
 }
-fn urn(id: [u8; 32]) -> String {
+pub(super) fn urn(id: [u8; 32]) -> String {
     let groups = package_umid(id).chunks(4).map(|group| group.iter().map(|b| format!("{b:02x}")).collect::<String>()).collect::<Vec<_>>();
     format!("urn:smpte:umid:{}", groups.join("."))
 }
 fn components(seg: &Obj) -> &[Obj] {
     if seg.class == cls::SEQUENCE { seg.objs(pid::COMPONENTS) } else { std::slice::from_ref(seg) }
+}
+
+fn length(item: &Obj) -> Result<i64> {
+    item.i64(pid::LENGTH).filter(|n| *n >= 0).ok_or_else(|| bad("Invalid component length"))
+}
+fn same_span(parent: &Obj, child: &Obj) -> bool {
+    data_kind(child) == DataKind::Sound && child.i64(pid::LENGTH) == parent.i64(pid::LENGTH)
+}
+
+// Media Composer stores track inserts after the dry sequence. Each insert must
+// reference the preceding signal, never an independent recording.
+fn insert(item: &Obj) -> bool {
+    let [seq] = item.objs(pid::INPUT_SEGMENTS) else { return false };
+    let [scope] = seq.objs(pid::COMPONENTS) else { return false };
+    item.class == cls::OPERATION_GROUP
+        && seq.class == cls::SEQUENCE
+        && same_span(item, seq)
+        && scope.class == cls::SCOPE_REFERENCE
+        && same_span(seq, scope)
+        && scope.u32(pid::RELATIVE_SCOPE) == Some(1)
+        && scope.u32(pid::RELATIVE_SLOT) == Some(1)
+}
+
+#[derive(Default)]
+struct Mix {
+    bypassed: bool,
+    dissolve: bool,
+    muted: bool,
+}
+impl Mix {
+    fn dry<'a>(&mut self, mut item: &'a Obj) -> Result<&'a Obj> {
+        for _ in 0..32 {
+            if item.class != cls::OPERATION_GROUP {
+                return Ok(item);
+            }
+            let op = item.weak_key(pid::OPERATION);
+            let inputs = item.objs(pid::INPUT_SEGMENTS);
+            let dry = match inputs {
+                [one] if op == Some(&def::MONO_AUDIO_GAIN) || op == Some(&def::MONO_AUDIO_PAN) => match components(one) {
+                    [child] if one.class == cls::SEQUENCE && same_span(item, one) => child,
+                    _ => one,
+                },
+                [seq] if (op == Some(&def::MULTIBAND_EQ) || op == Some(&def::AUDIO_SUITE)) && seq.class == cls::SEQUENCE && same_span(item, seq) => {
+                    let [one] = components(seq) else { return Err(bad("Unsupported audio insert sequence")) };
+                    one
+                }
+                [seq, rest @ ..]
+                    if op == Some(&def::TRACK_EFFECTS)
+                        && seq.class == cls::SEQUENCE
+                        && rest.len() <= 32
+                        && rest.iter().all(|x| same_span(item, x) && insert(x)) =>
+                {
+                    seq
+                }
+                _ if op == Some(&def::CHANNEL_COMBINER) => return Ok(item),
+                _ => return Err(bad("Unsupported audio OperationGroup")),
+            };
+            if !same_span(item, dry) {
+                return Err(bad("Invalid audio operation span"));
+            }
+            self.bypassed = true;
+            item = dry;
+        }
+        Err(bad("Too many nested audio operations"))
+    }
+
+    // Return outgoing and incoming trims. The overlap counts once, even
+    // for asymmetric dissolves or fades to/from filler.
+    fn trims(&mut self, transition: &Obj) -> Result<(i64, i64)> {
+        let n = length(transition)?;
+        let cut = transition.i64(pid::CUT_POINT).filter(|c| (0..=n).contains(c)).ok_or_else(|| bad("Invalid dissolve cut point"))?;
+        let group = transition.strong(pid::OPERATION_GROUP).ok_or_else(|| bad("Missing dissolve operation"))?;
+        let op = group.weak_key(pid::OPERATION);
+        // Media Composer uses a distinct audio dissolve definition.
+        if group.class != cls::OPERATION_GROUP
+            || !same_span(transition, group)
+            || !group.objs(pid::INPUT_SEGMENTS).is_empty()
+            || (op != Some(&def::MONO_AUDIO_DISSOLVE) && op != Some(&def::AVID_DISSOLVE))
+        {
+            return Err(bad("Unsupported audio transition"));
+        }
+        self.dissolve = true;
+        Ok((n - cut, cut))
+    }
 }
 struct Files<'a> {
     mobs: HashMap<[u8; 32], &'a Obj>,
@@ -133,7 +217,7 @@ impl<'a> Files<'a> {
         }
         Ok(())
     }
-    fn resolve(&mut self, mut clip: &'a Obj, duration: Ratio) -> Result<(usize, Ratio)> {
+    fn resolve(&mut self, mut clip: &'a Obj, duration: Ratio, mix: &mut Mix) -> Result<(usize, Ratio)> {
         let mut offset = Ratio(0, 1);
         let mut seen = HashSet::new();
         loop {
@@ -192,13 +276,18 @@ impl<'a> Files<'a> {
                 self.within(index, offset, duration)?;
                 return Ok((index, offset));
             }
-            if mob.class != cls::MASTER_MOB {
+            if mob.class != cls::MASTER_MOB && mob.class != cls::COMPOSITION_MOB {
                 return Err(bad("Unsupported referenced mob"));
             }
             let seg = slot.strong(pid::SEGMENT).ok_or_else(|| bad("Missing master segment"))?;
+            let seg = mix.dry(seg)?;
             let [next] = components(seg) else {
                 return Err(bad("Unsupported master sequence"));
             };
+            if data_kind(seg) != DataKind::Sound || !same_span(seg, next) {
+                return Err(bad("Invalid referenced audio span"));
+            }
+            let next = mix.dry(next)?;
             if next.class != cls::SOURCE_CLIP {
                 return Err(bad("Unsupported master segment"));
             }
@@ -225,8 +314,12 @@ fn primary_clock<'a>(slots: impl Iterator<Item = &'a Obj>) -> Result<Option<&'a 
 }
 
 /// Read one composition, selected by SMPTE UMID URN when the AAF contains multiple choices.
+///
+/// This is a dry edit list. Surface the returned warnings to the user: effects can be
+/// bypassed, stereo pairs split into mono tracks and dissolves reduced to hard cuts.
 pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
-    let (root, essence) = store::read_turnover(bytes).map_err(bad)?;
+    let (mut root, essence) = store::read_turnover(bytes).map_err(bad)?;
+    super::classes::resolve(&mut root);
     let content = root.strong(pid::ROOT_HEADER).and_then(|h| h.strong(pid::CONTENT)).ok_or_else(|| bad("Missing content storage"))?;
     let mut mobs = HashMap::new();
     let mut choices = Vec::new();
@@ -277,38 +370,108 @@ pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
             .string(pid::SLOT_NAME)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("Audio {}", slot.u32(pid::PHYSICAL_TRACK_NUMBER).unwrap_or(slot_id)));
-        let mut track = AudioTrack { name, cuts: Vec::new(), duration: Ratio(0, 1) };
-        let mut cursor = 0i64;
+        let track = name.clone();
+        let at = |e: Error| match e {
+            Error::Parse { format, message } => Error::Parse { format, message: format!("{message} in {track}") },
+            other => other,
+        };
+        let mut mix = Mix::default();
+        let seg = mix.dry(seg).map_err(&at)?;
         let items = components(seg);
+        let mut lanes: [Vec<Cut>; 2] = Default::default();
+        let mut width = None;
+        let mut cursor = 0i64;
+        let mut head = 0;
         component_count = component_count.checked_add(items.len()).filter(|n| *n <= 100_000).ok_or_else(|| bad("Too many audio components"))?;
-        for item in items {
-            let length = item.i64(pid::LENGTH).filter(|n| *n >= 0).ok_or_else(|| bad("Invalid component length"))?;
-            let end = cursor.checked_add(length).ok_or_else(|| bad("Timeline length overflow"))?;
-            if item.class == cls::SOURCE_CLIP && item.mob_id(pid::SOURCE_ID) == Some([0; 32]) {
-                // A clip that references no source plays as silence, like filler.
-                out.warnings.push(format!("Read a SourceClip with no source in {} as silence", track.name));
-            } else if item.class == cls::SOURCE_CLIP {
-                let (source, offset) = files.resolve(item, er.units(length)?)?;
-                let name = item.mob_id(pid::SOURCE_ID).and_then(|id| files.mobs.get(&id)).and_then(|m| m.string(pid::MOB_NAME)).unwrap_or_default();
-                track.cuts.push(Cut { name, source, offset, start: er.units(cursor)?, end: er.units(end)? });
-            } else if item.class != cls::FILLER {
-                let kind = match item.class {
-                    cls::TRANSITION => "Transition",
-                    cls::SELECTOR => "Selector",
-                    cls::OPERATION_GROUP => "OperationGroup",
-                    cls::NESTED_SCOPE => "NestedScope",
-                    cls::SCOPE_REFERENCE => "ScopeReference",
-                    _ => "unrecognized audio component",
-                };
-                return Err(bad(format!("Unsupported component in {}: {kind}", track.name)));
+        let mut iter = items.iter().peekable();
+        while let Some(raw) = iter.next() {
+            if data_kind(raw) != DataKind::Sound || raw.class == cls::TRANSITION {
+                return Err(at(bad("Invalid audio sequence component")));
             }
+            let (tail, next_head) = if let Some(t) = iter.next_if(|t| t.class == cls::TRANSITION) {
+                if iter.peek().is_none() || data_kind(t) != DataKind::Sound {
+                    return Err(at(bad("Invalid audio transition placement")));
+                }
+                mix.trims(t).map_err(&at)?
+            } else {
+                (0, 0)
+            };
+            let original = length(raw).map_err(&at)?;
+            let span = original
+                .checked_sub(head)
+                .and_then(|n| n.checked_sub(tail))
+                .filter(|n| *n >= 0)
+                .ok_or_else(|| at(bad("Dissolves exceed component")))?;
+            let end = cursor.checked_add(span).ok_or_else(|| at(bad("Timeline length overflow")))?;
+            let item = mix.dry(raw).map_err(&at)?;
+            let clips = match item.class {
+                cls::FILLER => &[][..],
+                cls::SELECTOR if item.strong(pid::SELECTED).is_some_and(|s| s.class == cls::FILLER && same_span(item, s)) => {
+                    mix.muted = true;
+                    &[]
+                }
+                cls::SOURCE_CLIP => std::slice::from_ref(item),
+                cls::OPERATION_GROUP => {
+                    let pair = item.objs(pid::INPUT_SEGMENTS);
+                    if pair.len() != 2 || !pair.iter().all(|s| s.class == cls::SOURCE_CLIP && same_span(item, s)) {
+                        return Err(at(bad("Unsupported channel combination")));
+                    }
+                    pair
+                }
+                other => {
+                    let kind = match other {
+                        cls::SEQUENCE => "Sequence",
+                        cls::NESTED_SCOPE => "NestedScope",
+                        cls::SCOPE_REFERENCE => "ScopeReference",
+                        cls::SELECTOR => "Selector",
+                        cls::TIMECODE => "Timecode",
+                        _ => "unrecognized component",
+                    };
+                    return Err(at(bad(format!("Unsupported audio {kind}"))));
+                }
+            };
+            // A clip declared with no length is empty, so it adds no cut. A clip that dissolves
+            // consume entirely is an error.
+            let clips = if original == 0 { &[][..] } else { clips };
+            if !clips.is_empty() && (span == 0 || *width.get_or_insert(clips.len()) != clips.len()) {
+                return Err(at(bad("Empty cut or inconsistent channel count")));
+            }
+            for (lane, clip) in lanes.iter_mut().zip(clips) {
+                if clip.mob_id(pid::SOURCE_ID) == Some([0; 32]) {
+                    out.warnings.push(format!("Read a SourceClip with no source in {name} as silence"));
+                    continue;
+                }
+                let (source, offset) = files.resolve(clip, er.units(original)?, &mut mix).map_err(&at)?;
+                let offset = offset.plus(er.units(head)?)?;
+                if clips.len() == 2 && files.sources[source].channels != Some(1) {
+                    return Err(at(bad("Expected mono channel input")));
+                }
+                let name = clip.mob_id(pid::SOURCE_ID).and_then(|id| files.mobs.get(&id)).and_then(|m| m.string(pid::MOB_NAME)).unwrap_or_default();
+                lane.push(Cut { name, source, offset, start: er.units(cursor)?, end: er.units(end)? });
+            }
+            head = next_head;
             cursor = end;
         }
         if seg.class == cls::SEQUENCE && seg.i64(pid::LENGTH) != Some(cursor) {
             return Err(bad("Sequence declared length differs from components"));
         }
-        track.duration = er.units(cursor)?;
-        out.tracks.push(track);
+        if mix.bypassed {
+            out.warnings.push(format!("{name}: bypassed audio processing (gain, pan or plug-ins)"))
+        }
+        if mix.muted {
+            out.warnings.push(format!("{name}: kept selected silence, omitted inactive alternatives"))
+        }
+        if mix.dissolve {
+            out.warnings.push(format!("{name}: replaced dissolves with hard cuts at their cut points"))
+        }
+        let width = width.unwrap_or(1);
+        if width == 2 {
+            out.warnings.push(format!("{name}: split channel pair into ordered mono tracks"))
+        }
+        for (i, cuts) in lanes.into_iter().take(width).enumerate() {
+            let name = if width == 2 { format!("{name} [{}]", i + 1) } else { name.clone() };
+            out.tracks.push(AudioTrack { name, cuts, duration: er.units(cursor)? });
+        }
     }
     out.sources = files.sources;
     Ok(out)

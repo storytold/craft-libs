@@ -305,6 +305,33 @@ fn a_wheel_that_zooms_carries_its_lines_and_the_gesture_gathers_them() {
 }
 
 #[trial]
+fn the_system_dialog_blocks_fractional_ctrl_wheel_zoom_until_it_closes() {
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+
+    let view = Id::unique("external_dialog_canvas");
+    let at = Pos2::new(200.0, 150.0);
+    let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    let fine_wheel = || wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, 0.4), TouchPhase::Move, ctrl);
+    let mut frames = Frames::new();
+    let mut step = |external, events| {
+        set_input(&frames.ctx, FrameInput::new(RootEnv::default().ctrl_wheel_pinch(true)).external_modal(external));
+        let mut share = None;
+        frames.frame_without_input(events, |ui| {
+            let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+            register(ui.ctx(), WheelTaker::new(view, room).vertical(true).zoom(true));
+            share = take_share(ui.ctx(), view);
+        });
+        share
+    };
+    step(false, vec![pointer::moved(at)]);
+    step(false, vec![]);
+    let blocked = step(true, vec![fine_wheel()]);
+    assert!(blocked.is_none_or(|wheel| wheel.zoom_lines == Vec2::ZERO && wheel.zoom == 1.0), "the dialog owns the wheel: {blocked:?}");
+    let resumed = step(false, vec![fine_wheel()]);
+    assert!(resumed.is_some_and(|wheel| wheel.zoom_lines.y > 0.0 && wheel.zoom > 1.0), "canvas zoom resumes: {resumed:?}");
+}
+
+#[trial]
 fn a_wheel_gesture_ends_for_a_value_control_in_any_wheel_scope_and_not_for_a_scroll_region_or_the_canvas() {
     let panel = Id::unique("gesture_panel");
     let slider = Id::unique("gesture_slider");
@@ -1302,10 +1329,11 @@ fn the_end_share_of_a_pressed_wheel_gesture_is_marked_by_a_wheel_a_modal_held_be
 }
 
 /// What the view under the pointer took over one step: the summed scroll, the product of the zooms and the number of
-/// shares.
+/// shares, with the lines the line shares carry.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Took {
     scroll: Vec2,
+    lines: Vec2,
     zoom: f32,
     shares: usize,
 }
@@ -1329,6 +1357,7 @@ fn speed_step(
     let shares = std::mem::take(&mut *seen.borrow_mut());
     Took {
         scroll: shares.iter().fold(Vec2::ZERO, |sum, share| sum + share.scroll),
+        lines: shares.iter().fold(Vec2::ZERO, |sum, share| sum + share.lines),
         zoom: shares.iter().map(|share| share.zoom).product(),
         shares: shares.len(),
     }
@@ -1390,6 +1419,10 @@ fn the_users_wheel_speed_scales_each_delta_once_and_leaves_zoom_alone() {
         assert!(
             line.scroll.y != 0.0 && close(fast_line.scroll, line.scroll * speed.line),
             "{os:?}: a notch scrolls `line` times as far: {fast_line:?} against {line:?}"
+        );
+        assert!(
+            line.lines.y == -1.0 && fast_line.lines == line.lines,
+            "{os:?}: a notch carries the device's one line at any speed: {fast_line:?} against {line:?}"
         );
         assert!(
             point.scroll.y != 0.0 && close(fast_point.scroll, point.scroll * speed.point),

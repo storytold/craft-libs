@@ -261,9 +261,9 @@ fn oracle(o: &Decoded<'_>) -> Value {
     }
 }
 #[test]
-#[ignore = "set FILMCRAFT_AVB_SEMANTIC_ORACLE to a private black-box property export"]
+#[ignore = "set CRAFT_AVB_SEMANTIC_ORACLE to a private black-box property export"]
 fn semantic_corpus_matches_every_supported_property() {
-    let files: Value = serde_json::from_slice(&std::fs::read(std::env::var("FILMCRAFT_AVB_SEMANTIC_ORACLE").unwrap()).unwrap()).unwrap();
+    let files: Value = serde_json::from_slice(&std::fs::read(std::env::var("CRAFT_AVB_SEMANTIC_ORACLE").unwrap()).unwrap()).unwrap();
     let mut count = 0;
     for file in files.as_array().unwrap() {
         let bytes = std::fs::read(file["path"].as_str().unwrap()).unwrap();
@@ -347,9 +347,9 @@ fn semantic_mutations_are_bounded_and_unknown_data_is_explicit() {
 }
 
 #[test]
-#[ignore = "set FILMCRAFT_AVB_LOCATION_ORACLE to private black-box exports"]
+#[ignore = "set CRAFT_AVB_LOCATION_ORACLE to private black-box exports"]
 fn location_corpus_matches_every_supported_property() {
-    let files: Value = serde_json::from_slice(&std::fs::read(std::env::var("FILMCRAFT_AVB_LOCATION_ORACLE").unwrap()).unwrap()).unwrap();
+    let files: Value = serde_json::from_slice(&std::fs::read(std::env::var("CRAFT_AVB_LOCATION_ORACLE").unwrap()).unwrap()).unwrap();
     let mut count = 0;
     for file in files.as_array().unwrap() {
         let bytes = std::fs::read(file["path"].as_str().unwrap()).unwrap();

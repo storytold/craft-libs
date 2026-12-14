@@ -45,7 +45,9 @@ mod values;
 pub use crate::bind_tracked;
 pub use crate::layout::{BodyLayout, RowAlign};
 pub use crate::primitives::FacesCx;
-pub use crate::runtime::access::{Access, FieldLabel, GridPlace, Name, Numeric, Politeness, PopupKind, Role, SetPosition, SubNode, announce};
+pub use crate::runtime::access::{
+    Access, FieldLabel, GridPlace, Name, Numeric, Politeness, PopupKind, Role, RunDirection, SetPosition, SubNode, announce,
+};
 pub use crate::runtime::commands::{CommandSet, Commands};
 pub use crate::runtime::keys::MenuKey;
 pub use crate::runtime::memory::{Remember, Savable, SaveKey, Slot};
@@ -64,7 +66,7 @@ pub use body::scroll::{scroll_extent, scroll_position};
 pub use body::{STRIP_BACK, STRIP_FORWARD};
 pub use body::{WindowKeys, pad_of};
 pub use collection::{
-    ActivateOn, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
+    ActivateOn, BarZoom, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
     ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragScope, DragSelection, DropAt, DropKind, DropPayload, DropPlace,
     EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ListDrag, OpenChange, PendingDrop, Rename, ReorderMove,
     ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
@@ -75,8 +77,8 @@ pub use container::InBar;
 pub use container::InMenu;
 pub use container::{
     BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, FooterPlace, FooterRegion, Gap, HeaderEdge, HeaderParts,
-    HeaderRegion, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges, PaneEdge, QuietHeader,
-    Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope, WrapWidth,
+    HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges, PaneEdge,
+    QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope, WrapWidth,
 };
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
@@ -114,7 +116,7 @@ pub use memo::{MemoKey, MemoProps, Stateless};
 pub use memo_view::{MemoView, Outbox};
 pub use overlay::{Overlay, OverlayUi, Overlays, Popup, PopupHandle, SizeLimits, Trigger};
 pub use pages::Pages;
-pub use paint_ui::PaintUi;
+pub use paint_ui::{ColumnLead, PaintUi};
 pub use props::{Common, Live, Props, Resolved, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 
 impl Common {
@@ -144,7 +146,7 @@ use run::ShowAt;
 use std::hash::Hash;
 use std::ops::Deref;
 
-pub use crate::runtime::drag::{DragPreview, DropMark, DropTarget, DropZone, OsFile, OsFiles, WindowDropTarget};
+pub use crate::runtime::drag::{DragPreview, DropMark, DropTarget, DropZone, NameBeside, OsFile, OsFiles, WindowDropTarget};
 pub(crate) use body::MOVE_BAND;
 pub use craft_behavior::ColumnKey;
 pub use craft_behavior::DropOperation;
@@ -488,6 +490,13 @@ pub trait Component: Meta + Sized {
         self.common(Internal::new()).sizing_fill_axis()
     }
 
+    /// The most height a leaf that fills its body's height takes, in points: the room over it stays empty after the
+    /// leaf's last sibling (a color ramp that grows with its panel up to a band's height). A leaf that measures taller
+    /// keeps its measure. No limit by default.
+    fn fill_most(&self, _style: &Self::Style) -> Option<f32> {
+        None
+    }
+
     /// Whether the component's height follows the width it is given (a well held at an aspect): one that fills the
     /// width is measured again at the width its body gave it, so its height is its content's at that width.
     fn height_follows_width(&self) -> bool {
@@ -679,12 +688,6 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// Plain data: selection mode, reorder, rename, columns.
     fn items(&self) -> &CollectionProps;
 
-    /// Whether keyboard focus shows a ring on the lead row, or on a populated rows viewport with no visible lead.
-    /// Lists and tables use this with independent item runs and an untransformed viewport.
-    fn shows_row_focus(&self) -> bool {
-        false
-    }
-
     /// The selection binding; `None` keeps it in session memory.
     fn selection(&mut self) -> Option<BindMut<'_, Self::Selection>> {
         None
@@ -849,8 +852,24 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     }
 
     /// Whether the collection's own dragged items may land before `insert` (a position of the display order, `over` is
-    /// the item the pointer is on, none over an empty collection). A refused spot shows no drop mark.
+    /// the item the pointer is on, none over an empty collection). For a stacking key, `over` is the root row when a
+    /// top-level gap is redirected to its first slot, otherwise `None`. A refused spot shows no drop mark.
     fn accepts(&self, _drag: &ListDrag<Self::Key>, _over: Option<&Self::Key>, _insert: usize) -> bool {
+        true
+    }
+
+    /// Whether the collection takes the move a drop of its own dragged items, or a stacking key, would report: the items,
+    /// the position they land at, the group row that holds them and whether they copy. Asked after
+    /// [`accepts`](Self::accepts), which knows neither the group nor the copy. A refused move shows no drop mark.
+    fn accepts_move(&self, _mv: &ReorderMove<Self::Key>) -> bool {
+        true
+    }
+
+    /// Whether the dragged items may lie at the top level of a tree whose reorder rule lands `into_groups`. Where they may
+    /// not, a drop over a root row lands inside it only if it allows a center drop; otherwise there is no spot
+    /// ([`reorder::tree_gap_below_top`]). A stacking key that would take them to the top level takes them into the root
+    /// row there ([`reorder::key_gap_below_top`]). A `siblings_only` rule does not ask for its drops.
+    fn top_level_takes(&self, _drag: &ListDrag<Self::Key>) -> bool {
         true
     }
 

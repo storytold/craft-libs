@@ -260,6 +260,10 @@ impl Host for LayerHost {
         if let Some(pos) = placement.pos {
             overlay.place = Place::Float(FloatPlace::at(Pos2::from(pos)));
         }
+        // The opening height holds a layer sized from its content; one the user or the caller sized keeps that size.
+        if placement.size.is_some() {
+            overlay.opening_height = None;
+        }
         let sized = placement.size.map(Vec2::from);
         let at = placement.pos.zip(sized).map(|(pos, size)| ShowAt::Rect(Rect::from_min_size(Pos2::from(pos), size)));
         // Without an opener, an anchor given as a rect or point is in the parent's layer, and `Response` is the
@@ -398,6 +402,7 @@ impl Host for ViewportHost {
             // window its caller sizes takes no resize from the OS: the app runs its grips.
             resizable: full_window || (self.overlay.resize.edges != ResizeEdges::NONE && !self.overlay.resize.by_caller),
             moved_by_app: self.overlay.moved_by_app,
+            app_modal: self.overlay.rank.is_modal(),
         };
         let dismissed = &mut self.dismissed;
         windows::show_viewport(&ctx, &open, |ui| {

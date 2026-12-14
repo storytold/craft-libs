@@ -38,6 +38,9 @@ pub struct FrameInput {
     /// window of its own is one of them. `None` (the default) when the app shows no such modal; set every frame from
     /// the app's own state.
     pub app_modal: Option<ViewportId>,
+    /// A modal dialog the system shows outside the app, such as a native file picker. Its input stays outside all
+    /// app viewports. The window behind it still paints its controls as it normally does.
+    pub external_modal: bool,
     /// Whether the window system's input reaches the OS windows the runtime hosts.
     pub window_input: WindowInput,
 }
@@ -60,7 +63,15 @@ pub enum WindowInput {
 impl FrameInput {
     /// A frame with `root` and no host.
     pub fn new(root: RootEnv) -> Self {
-        FrameInput { root, commands: CommandInput::new(), host: None, latched: Mods::NONE, app_modal: None, window_input: WindowInput::Live }
+        FrameInput {
+            root,
+            commands: CommandInput::new(),
+            host: None,
+            latched: Mods::NONE,
+            app_modal: None,
+            external_modal: false,
+            window_input: WindowInput::Live,
+        }
     }
 
     /// Sets whether the window system's input reaches the hosted windows.
@@ -84,6 +95,12 @@ impl FrameInput {
     /// Sets the window in which the app's own egui code shows a modal ([`FrameInput::app_modal`](Self::app_modal)).
     pub fn app_modal(mut self, viewport: Option<ViewportId>) -> Self {
         self.app_modal = viewport;
+        self
+    }
+
+    /// Reports whether a native dialog outside the app is holding input this frame.
+    pub fn external_modal(mut self, open: bool) -> Self {
+        self.external_modal = open;
         self
     }
 
@@ -531,10 +548,23 @@ pub(crate) fn root_input(ctx: &Context) -> RootInput {
         .unwrap_or_else(|| RootInput::of(&RootEnv::default()))
 }
 
+/// The command repeat override for the viewport receiving this pass's shortcuts.
+pub(crate) fn shortcut_repeat_ids(ctx: &Context, viewport: ViewportId) -> Option<Arc<[String]>> {
+    pass_state::with::<FrameState, _>(ctx, |state| {
+        let (target, ids) = state.input.as_ref()?.commands.shortcut_repeats.as_ref()?;
+        (*target == viewport).then(|| Arc::clone(ids))
+    })
+}
+
 /// The window in which the app's own egui code shows a modal this frame (`FrameInput::app_modal`), and the root frame
 /// that modal first showed in.
 pub(crate) fn app_modal(ctx: &Context) -> Option<(ViewportId, u64)> {
     pass_state::with::<FrameState, _>(ctx, |state| state.app_modal)
+}
+
+/// Whether a native dialog outside the app is holding input.
+pub(crate) fn external_modal_open(ctx: &Context) -> bool {
+    pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().is_some_and(|input| input.external_modal))
 }
 
 /// The policy the running frame's `FrameInput` gave; `Live` outside a frame. A layer that reads window input of its
@@ -642,6 +672,13 @@ pub fn note_outer_edit(ctx: &Context, edit: OuterEdit) {
 /// Adds text to the next `FrameOutput`'s announcements.
 pub(crate) fn announce(ctx: &Context, text: String) {
     pass_state::with::<FrameState, _>(ctx, |state| state.output.announcements.push(text));
+}
+
+/// Notes that something in the running pass is still waiting on background work, so any enclosing `MemoView`
+/// reruns on the next pass without requesting a repaint itself.
+#[doc(hidden)]
+pub fn note_unsettled(ctx: &Context) {
+    crate::runtime::replay::note_unsettled(ctx);
 }
 
 /// Asks for another pass of the viewport the running pass belongs to. Asked in a memoized view's run, that view runs in
@@ -758,6 +795,7 @@ pub struct PassFacts {
 /// The facts of the innermost running pass of `ctx` on this thread, `None` outside every pass of it. The begin hook
 /// reads them; steps read them, none writes them.
 #[doc(hidden)]
+#[inline]
 pub fn running(ctx: &Context) -> Option<PassFacts> {
     pass_state::running(ctx)
 }
@@ -767,7 +805,13 @@ pub fn running(ctx: &Context) -> Option<PassFacts> {
 pub(crate) fn facts(ctx: &Context) -> PassFacts {
     running(ctx).unwrap_or_else(|| {
         let viewport = ctx.viewport_id();
-        PassFacts { viewport, pass_nr: pass::pass_nr(ctx, viewport), frame_nr: pass::frame_nr(ctx, viewport), now: clock(ctx), elapsed: 0.0 }
+        PassFacts {
+            viewport,
+            pass_nr: ctx.cumulative_pass_nr_for(viewport),
+            frame_nr: ctx.cumulative_frame_nr_for(viewport),
+            now: last_clock(ctx, viewport),
+            elapsed: 0.0,
+        }
     })
 }
 
@@ -792,8 +836,12 @@ pub fn stepped_clock(ctx: &Context, step: f64) -> f64 {
 pub fn clock(ctx: &Context) -> f64 {
     match running(ctx) {
         Some(facts) => facts.now,
-        None => PerViewport::<ViewportRecord>::with(ctx, pass::current_viewport(ctx), |record| record.now.unwrap_or(0.0)),
+        None => last_clock(ctx, ctx.viewport_id()),
     }
+}
+
+fn last_clock(ctx: &Context, viewport: ViewportId) -> f64 {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.now.unwrap_or(0.0))
 }
 
 /// Records that the runtime cancelled the captured press of the running viewport; the next begin hook ends
@@ -853,13 +901,14 @@ fn effective_mode(ctx: &Context) -> Mode {
 
 /// The input hook: egui runs it before it pushes the viewport, so every step reads only `RawInput` and
 /// records keyed by `input.viewport_id`.
-pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
+pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted): (windows::LiftedButtons, bool)) {
     let viewport = input.viewport_id;
     // H0a: the next injected step joins the input and passes the stages below like real input.
     let injected = crate::runtime::egui::injected::input_hook(ctx, input);
     // H0c: the legacy pinch fold, the text cap and the Control-click mapping, on injected and real input alike, before
     // the one-press rule sees a mapped press and before the IME and key stages read the text.
     raw_input::prepare(ctx, input);
+    windows::finish_lifted_input(ctx, input, lifted, admitted);
     // H0b: the OS colour scheme egui's integration reports reaches the system reader.
     crate::runtime::env::system::input_hook(ctx, &input.events);
     // H0d: match egui's font coverage transfer function to the pass's resolved theme mode before egui runs
@@ -870,13 +919,27 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     // From H0 to H3 the events go with the input time each arrived at (`Arrived`): held events keep theirs, and the key
     // stage gives each shortcut its own. egui's events are what these stages leave.
     let mut events = Arrived::take(ctx, input);
+    let external_modal = external_modal_open(ctx);
+    if external_modal {
+        pointer::cancel_press_in(ctx, viewport, craft_behavior::PressCancel::Host);
+        input.hovered_files.clear();
+        input.dropped_files.clear();
+        events.retain(|event| raw_input::kept_under_external_modal(&event.event));
+    }
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
-    let held_back = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| raw_input::hold_back_presses(&mut events, frame, &mut record.held));
+    let held_back = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
+        if external_modal {
+            record.held.keep_under_external_modal();
+        }
+        raw_input::hold_back_presses(&mut events, frame, &mut record.held)
+    });
     // H4's touch contact is followed here when a modal layer in another viewport drops the touch events.
     if overlay::modal_elsewhere(ctx, viewport) {
         windows::follow_contact_under_modal(ctx, viewport, &events);
     }
+    let waiting = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.holds());
+    let quiet = !waiting && !events.iter().any(|arrived| raw_input::moves_keys(&arrived.event));
     // H3: the key stage strips what the runtime owns; egui decides on a repaint from the events left. The events sent
     // to the focus are counted first, before the IME and key stages take theirs.
     keys::count_sent(ctx, viewport, &events);
@@ -886,6 +949,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     if let Some(split) = split {
         ime::defer_after(ctx, viewport, split, taken, &mut later);
     }
+    // H3a: a held key whose release the window never received is released at the start of the next frame's events.
+    let lost = windows::lost_key_releases(ctx, viewport, quiet && later.is_empty());
+    let let_go = !lost.is_empty();
+    later.extend(lost);
     if !later.is_empty() {
         PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_ahead(later));
     }
@@ -894,7 +961,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     let absorbed = overlay::absorb_presses(ctx, input);
     // H4: release after an OS resize.
     let released = windows::input_hook(ctx, input);
-    if injected || held_back || stripped || absorbed || released {
+    if injected || held_back || stripped || let_go || absorbed || released {
         raw_input::request_repaint_of(ctx, viewport);
     }
 }
@@ -997,6 +1064,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     if let Some(paint_frame_layers) = painter {
         paint_frame_layers(&ctx);
     }
+    windows::keep_lifted_ghost(&ctx);
     // The layers are ordered for the pass now, a dialog that first showed in it included.
     crate::runtime::egui::access::hide_behind_modal(&ctx, &written);
     focus::end(&ctx);

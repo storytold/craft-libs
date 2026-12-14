@@ -338,7 +338,7 @@ pub enum CapNames {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DialogFit {
-    /// From its content, up to the share of the window every dialog is capped at.
+    /// From its content, up to the share of the window's height every dialog is capped at.
     #[default]
     Content,
     /// Across the whole window but the screen inset every layer keeps from its edges, so the keyboard and the table
@@ -367,7 +367,7 @@ pub struct Options {
     /// The window title [`ShortcutsDialog::show`] draws and the summary's heading, already translated.
     /// `None`: the dialog's own "Keyboard Shortcuts".
     pub title: Option<String>,
-    /// `None`: an editable dialog opens at the room the window gives it, and a read-only one at a moderate fixed size.
+    /// `None`: an editable dialog opens as [`fit`](Self::fit) says, and a read-only one at a moderate fixed size.
     /// Otherwise the dialog opens at this size, in points, until the user resizes it; a size that is not finite is
     /// ignored.
     pub size: Option<egui::Vec2>,
