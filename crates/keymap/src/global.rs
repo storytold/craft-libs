@@ -701,7 +701,8 @@ impl KeyMap {
     /// AZERTY): the hotkey adds Shift, and the chord is refused when it holds Shift itself. Other
     /// keys must be at level 1. Other groups must not type a different key a chord names at the
     /// level selected by the registered modifiers. Letters are compared without case. Digits match
-    /// either level in the other group.
+    /// either level in the other group. A missing shifted keysym repeats the group's first keysym,
+    /// uppercased for ASCII Latin letters, before the groups are compared.
     fn grab(&self, hotkey: HotKey, chord: Chord) -> Result<(HotKey, u64), GlobalError> {
         let keysym = x11_keysym(hotkey.key).ok_or(GlobalError::Unbindable(chord))?;
         let (keycode, keysyms) = self.first_key(keysym).ok_or(GlobalError::Unbindable(chord))?;
@@ -726,16 +727,22 @@ impl KeyMap {
             return Err(GlobalError::Unbindable(chord));
         };
         let selected = usize::from(grabbed.mods.contains(Modifiers::SHIFT));
-        if keysyms.iter().take(4).enumerate().any(|(i, &k)| {
-            i / 2 != group
-                && i % 2 == selected
+        let at_level = |group: usize| {
+            let k = keysyms.get(group * 2 + selected).copied().unwrap_or(0);
+            // Core mappings use NoSymbol (0) for an implicit shifted symbol. Resolve it in
+            // both groups so a symbol is compared with what the registered grab selects.
+            if selected == 1 && k == 0 { latin_uppercase(keysyms.get(group * 2).copied().unwrap_or(0)) } else { k }
+        };
+        if keysyms.chunks(2).take(2).enumerate().any(|(other, pair)| {
+            let k = at_level(other);
+            other != group
                 && names_a_key(k)
                 && if chord.key.is_letter() {
                     latin_uppercase(k) != latin_uppercase(keysym)
                 } else if chord.key.is_digit() {
-                    !keysyms.iter().skip(i / 2 * 2).take(2).any(|&k| k == keysym)
+                    !pair.contains(&keysym)
                 } else {
-                    keysyms.get(group * 2 + selected) != Some(&k)
+                    at_level(group) != k
                 }
         }) {
             return Err(GlobalError::Unbindable(chord));
@@ -2073,6 +2080,50 @@ mod tests {
         let map = key_map(&[(59, [0x3b, 0x2e, 0x3b, 0x2c, 0, 0])]);
         assert!(slot(&map, "Ctrl+;").is_ok(), "both groups give semicolon without Shift");
         assert_eq!(slot(&map, "Ctrl+Shift+;"), Err(GlobalError::Unbindable(chord("Ctrl+Shift+;"))));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn x11_resolves_missing_shifted_letters_before_comparing_groups() {
+        for other in [0x61, 0x41] {
+            let map = key_map(&[(24, [0x71, 0x51, other, 0, 0, 0])]);
+            assert_eq!(slot(&map, "Ctrl+Shift+Q"), Err(GlobalError::Unbindable(chord("Ctrl+Shift+Q"))));
+        }
+        let explicit = key_map(&[(24, [0x71, 0x51, 0x61, 0x51, 0, 0])]);
+        assert!(slot(&explicit, "Ctrl+Shift+Q").is_ok());
+        assert_eq!(slot(&explicit, "Ctrl+Q"), Err(GlobalError::Unbindable(chord("Ctrl+Q"))));
+        let same = key_map(&[(24, [0x71, 0x51, 0x71, 0, 0, 0])]);
+        assert!(slot(&same, "Ctrl+Shift+Q").is_ok());
+        let empty = key_map(&[(24, [0x71, 0x51, 0, 0, 0, 0])]);
+        assert!(slot(&empty, "Ctrl+Shift+Q").is_ok());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn x11_resolves_missing_shifted_symbols_in_both_groups() {
+        let same = key_map(&[(59, [0x3b, 0, 0x3b, 0x3b, 0, 0])]);
+        assert!(slot(&same, "Ctrl+Shift+;").is_ok());
+        let same = key_map(&[(59, [0x3b, 0x3b, 0x3b, 0, 0, 0])]);
+        assert!(slot(&same, "Ctrl+Shift+;").is_ok());
+        let different = key_map(&[(59, [0x3b, 0x2e, 0x2c, 0, 0, 0])]);
+        for text in ["Ctrl+Shift+;", "Ctrl+."] {
+            assert_eq!(slot(&different, text), Err(GlobalError::Unbindable(chord(text))));
+        }
+        let same = key_map(&[(59, [0x3b, 0x2e, 0x2e, 0, 0, 0])]);
+        assert!(slot(&same, "Ctrl+.").is_ok());
+        let empty = key_map(&[(59, [0x3b, 0, 0, 0, 0, 0])]);
+        assert!(slot(&empty, "Ctrl+Shift+;").is_ok());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn x11_resolves_missing_shifted_digits_before_comparing_groups() {
+        let same = key_map(&[(15, [0x2d, 0x36, 0x36, 0, 0, 0])]);
+        assert!(slot(&same, "Ctrl+Shift+6").is_ok());
+        let different = key_map(&[(15, [0x2d, 0x36, 0x37, 0, 0, 0])]);
+        assert_eq!(slot(&different, "Ctrl+Shift+6"), Err(GlobalError::Unbindable(chord("Ctrl+Shift+6"))));
+        let empty = key_map(&[(15, [0x2d, 0x36, 0, 0, 0, 0])]);
+        assert!(slot(&empty, "Ctrl+Shift+6").is_ok());
     }
 
     #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
