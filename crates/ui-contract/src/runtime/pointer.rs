@@ -1969,7 +1969,8 @@ pub(crate) fn text_click(
         if state.pass == Some(pass_nr) {
             return (state.click, false);
         }
-        if cancel.is_some() {
+        // A cancelled capture can still owe delivery of a release that already completed.
+        if cancel.is_some() && !state.machine.release_held() {
             *state = TextClick { pass: Some(pass_nr), ..TextClick::default() };
             return (None, false);
         }
@@ -1983,9 +1984,9 @@ pub(crate) fn text_click(
         }
         let held_click = state.held_click;
         let reported_release = release.filter(|_| !state.selected);
-        let step = state
-            .machine
-            .step(input, |_, button| (takes && button == PointerButton::Primary).then(|| PressPick::new(widget, Sense::CLICK | Sense::DRAG)));
+        let step = state.machine.step(input, |_, button| {
+            (cancel.is_none() && takes && button == PointerButton::Primary).then(|| PressPick::new(widget, Sense::CLICK | Sense::DRAG))
+        });
         let new_press = state.machine.start() != start;
         if new_press {
             state.initial_selection = selection;
