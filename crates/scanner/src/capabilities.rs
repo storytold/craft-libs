@@ -146,6 +146,31 @@ pub(crate) struct DpiRange {
 /// The most pairs of long ranges (one per source) an automatic scan's offer looks at, and the most of those whose
 /// spans meet that it intersects. A scanner advertises a few ranges; a hostile list of thousands would otherwise cost
 /// the square of its length. Past either, [`Capabilities::resolutions_complete`] says the offer may be missing values.
+/// The most profiles a capability reply may expand to (one per source, profile and colour mode). Real scanners
+/// advertise a few dozen; the cap keeps a reply from costing more than its size suggests.
+const MOST_PROFILES: usize = 4096;
+/// The eSCL source blocks, each with the source its profiles are for.
+const SOURCE_BLOCKS: [(&str, Source); 3] =
+    [("PlatenInputCaps", Source::Glass), ("AdfSimplexInputCaps", Source::Feeder), ("AdfDuplexInputCaps", Source::Duplex)];
+
+/// The setting profiles each source block holds, keyed by the block: a profile belongs to its nearest enclosing block
+/// only, so a block nested in another is not walked again for the outer one. One pass over the document.
+fn profiles_by_block<'a, 'i>(root: roxmltree::Node<'a, 'i>) -> HashMap<roxmltree::NodeId, Vec<roxmltree::Node<'a, 'i>>> {
+    let mut owned: HashMap<roxmltree::NodeId, Vec<roxmltree::Node<'a, 'i>>> = HashMap::new();
+    let mut stack = vec![(root, None)];
+    while let Some((node, block)) = stack.pop() {
+        let block = if SOURCE_BLOCKS.iter().any(|(name, _)| scan_node(node, name)) { Some(node.id()) } else { block };
+        if let Some(block) = block
+            && scan_node(node, "SettingProfile")
+        {
+            owned.entry(block).or_default().push(node);
+        }
+        // Children go on in reverse, so they come off in document order.
+        stack.extend(node.children().rev().map(|child| (child, block)));
+    }
+    owned
+}
+
 const MAX_RANGE_PAIRS_SEEN: usize = 1 << 16;
 const MAX_RANGE_PAIRS_MET: usize = 4096;
 /// The most advertised values and ranges looked through to find which offered values both sources of an automatic
@@ -179,6 +204,20 @@ impl Profile {
         }
         let (w, h) = settings.paper.dimensions(self.max);
         ((self.min.0..=self.max.0).contains(&w) && (self.min.1..=self.max.1).contains(&h)).then_some((w, h))
+    }
+}
+
+/// Whether two profiles reach the scanner the same way: through the same eSCL service (one reply, before its service is
+/// named), or both through a native driver.
+fn same_route(a: &Profile, b: &Profile) -> bool {
+    match (&a.escl, &b.escl) {
+        (None, None) => true,
+        (Some(a), Some(b)) => match (&a.service, &b.service) {
+            (Some(one), Some(other)) => one == other,
+            (None, None) => Arc::ptr_eq(a, b),
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -391,7 +430,8 @@ impl Capabilities {
             .collect();
         let mut parsed = HashMap::new();
         let mut profiles = Vec::new();
-        for (name, mode) in [("PlatenInputCaps", Source::Glass), ("AdfSimplexInputCaps", Source::Feeder), ("AdfDuplexInputCaps", Source::Duplex)] {
+        let owned = profiles_by_block(root);
+        for (name, mode) in SOURCE_BLOCKS {
             for source in root.descendants().filter(|n| scan_node(*n, name)) {
                 let (Some(width), Some(height)) = (number(source, "MaxWidth"), number(source, "MaxHeight")) else { continue };
                 let min = (number(source, "MinWidth").unwrap_or(1), number(source, "MinHeight").unwrap_or(1));
@@ -399,7 +439,7 @@ impl Capabilities {
                     continue;
                 }
                 let mut seen = HashSet::new();
-                for profile in source.descendants().filter(|n| scan_node(*n, "SettingProfile")) {
+                for &profile in owned.get(&source.id()).into_iter().flatten() {
                     let profile = if let Some(id) = profile.attribute("ref") {
                         let Some(target) = named.get(id) else { continue };
                         *target
@@ -426,6 +466,9 @@ impl Capabilities {
                             })
                             .collect()
                     });
+                    if profiles.len() + settings.len() > MOST_PROFILES {
+                        return Err(ScanError::new(ErrorKind::Limit, "The scanner's capabilities list more scan profiles than can be read."));
+                    }
                     for (colour, dpi, ranges) in settings.iter() {
                         profiles.push(Profile {
                             mode,
@@ -449,10 +492,15 @@ impl Capabilities {
         Ok(Self { model: text(root, "MakeAndModel").unwrap_or("Network scanner").to_owned(), profiles })
     }
 
-    /// Whether an automatic source is offered: the scanner has a glass and the automatic source's feeder source
-    /// ([`Source::Feeder`] for [`Source::Auto`], [`Source::Duplex`] for [`Source::AutoDuplex`]).
+    /// Whether an automatic source is offered: one route has a glass and the automatic source's feeder source
+    /// ([`Source::Feeder`] for [`Source::Auto`], [`Source::Duplex`] for [`Source::AutoDuplex`]); see [`same_route`].
     fn automatic(&self, source: Source) -> bool {
-        source.feeder_part().is_some_and(|feeder| [Source::Glass, feeder].iter().all(|s| self.profiles.iter().any(|p| p.mode == *s)))
+        source.feeder_part().is_some_and(|feeder| {
+            self.profiles
+                .iter()
+                .filter(|glass| glass.mode == Source::Glass)
+                .any(|glass| self.profiles.iter().any(|p| p.mode == feeder && same_route(glass, p)))
+        })
     }
 
     pub fn sources(&self) -> Vec<Source> {
@@ -611,9 +659,13 @@ impl Capabilities {
     }
 
     fn region(&self, s: Settings) -> Option<(u32, u32)> {
+        // An automatic scan goes to one route, which must take the settings on its glass and on its feeder.
         if let Some(part) = s.source.feeder_part() {
-            self.region(s.with_source(Source::Glass))?;
-            return self.region(s.with_source(part));
+            return self
+                .profiles
+                .iter()
+                .filter(|glass| glass.region(s.with_source(Source::Glass)).is_some())
+                .find_map(|glass| self.profiles.iter().filter(|p| same_route(glass, p)).find_map(|p| p.region(s.with_source(part))));
         }
         self.profiles.iter().find_map(|p| p.region(s))
     }

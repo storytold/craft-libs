@@ -8,8 +8,8 @@ use nix::ifaddrs::getifaddrs;
 use nix::net::if_::{InterfaceFlags, if_nametoindex};
 use nix::sys::socket::{AddressFamily, ControlMessageOwned, MsgFlags, SockFlag, SockType, SockaddrIn, bind, recvmsg, setsockopt, socket, sockopt};
 
-use super::Sent;
 use super::onlink::{GROUP, Subnet, accepted};
+use super::{Posted, Sent, record};
 
 /// Room for the packet-information control messages, aligned for `cmsghdr`.
 #[repr(C, align(16))]
@@ -86,18 +86,24 @@ pub(in crate::discovery) fn subnets_by_link() -> Vec<Subnet> {
     subnets().unwrap_or_default()
 }
 
-/// The IPv4 subnets of each multicast interface, by interface index.
+/// The IPv4 subnets of each interface that is up, by interface index.
 fn subnets() -> io::Result<Vec<Subnet>> {
-    let mut out = Vec::new();
-    for adapter in getifaddrs()? {
-        let ipv4 = |a: Option<nix::sys::socket::SockaddrStorage>| a.and_then(|a| a.as_sockaddr_in().map(SockaddrIn::ip));
-        if let (Some(address), Some(mask)) = (ipv4(adapter.address), ipv4(adapter.netmask))
-            && let Ok(link) = if_nametoindex(adapter.interface_name.as_str())
-        {
-            out.push(Subnet { link, address, prefix: u8::try_from(u32::from(mask).leading_ones()).unwrap_or(32) });
-        }
+    let ipv4 = |a: Option<nix::sys::socket::SockaddrStorage>| a.and_then(|a| a.as_sockaddr_in().map(SockaddrIn::ip));
+    Ok(getifaddrs()?
+        .filter_map(|adapter| {
+            subnet_of(adapter.flags, ipv4(adapter.address), ipv4(adapter.netmask), || if_nametoindex(adapter.interface_name.as_str()).ok())
+        })
+        .collect())
+}
+
+/// The subnet of one interface address, on its link (`link`). An interface that is down routes nothing, though it may
+/// keep its address, so it has none; one that is up has its subnet whether or not it can send multicast.
+fn subnet_of(flags: InterfaceFlags, address: Option<Ipv4Addr>, mask: Option<Ipv4Addr>, link: impl FnOnce() -> Option<u32>) -> Option<Subnet> {
+    if !flags.contains(InterfaceFlags::IFF_UP) {
+        return None;
     }
-    Ok(out)
+    let (address, mask) = (address?, mask?);
+    Some(Subnet { link: link()?, address, prefix: u8::try_from(u32::from(mask).leading_ones()).unwrap_or(32) })
 }
 
 /// The interfaces a browse queries on: those where the shared listener joined the mDNS group, and those where the
@@ -150,7 +156,7 @@ pub(in crate::discovery) fn exchange(
     let unicast =
         (shared_on_mdns && !joined.unicast.is_empty()).then(|| listener_on(0).and_then(|s| s.set_nonblocking(true).map(|()| s)).ok()).flatten();
     let send = || {
-        let mut sent = Sent::new();
+        let mut sent = Posted::new();
         let ways = joined.shared.iter().map(|ip| (&socket, ip)).chain(joined.unicast.iter().filter_map(|ip| {
             let from = if shared_on_mdns { unicast.as_ref()? } else { &socket };
             Some((from, ip))
@@ -168,7 +174,8 @@ pub(in crate::discovery) fn exchange(
     };
     let subnets = subnets().map_err(|e| e.to_string())?;
     routes(subnets.clone());
-    let mut sent = send();
+    let mut sent = Sent::new();
+    record(&mut sent, send(), true);
     if sent.is_empty() {
         return Err("No active multicast interface could browse for scanners.".into());
     }
@@ -179,7 +186,7 @@ pub(in crate::discovery) fn exchange(
     let mut control = Control([0; 128]);
     while !cancelled() && Instant::now() < deadline {
         if !repeated && start.elapsed() >= Duration::from_secs(1) {
-            sent.extend(send());
+            record(&mut sent, send(), false);
             repeated = true;
         }
         match packet(&socket, &mut bytes, &mut control.0, MDNS_PORT) {
@@ -232,6 +239,16 @@ mod tests {
     }
 
     #[test]
+    fn an_interface_that_is_down_has_no_subnet_though_it_keeps_its_address() {
+        let (address, mask) = (Some(Ipv4Addr::new(192, 168, 1, 30)), Some(Ipv4Addr::new(255, 255, 255, 0)));
+        let down = InterfaceFlags::IFF_MULTICAST;
+        assert_eq!(subnet_of(down, address, mask, || Some(3)), None, "a down interface took part in the route snapshot");
+        // Up without multicast still routes traffic.
+        let up = subnet_of(InterfaceFlags::IFF_UP, address, mask, || Some(3));
+        assert_eq!(up, Some(Subnet { link: 3, address: Ipv4Addr::new(192, 168, 1, 30), prefix: 24 }));
+    }
+
+    #[test]
     fn an_interface_that_cannot_join_the_group_is_still_queried_for_unicast_replies() {
         let (home, lab) = (Ipv4Addr::new(192, 168, 1, 20), Ipv4Addr::new(10, 0, 0, 5));
         let found = routes([home, lab, home], |ip| *ip == home);
@@ -248,14 +265,17 @@ mod tests {
         // Ports the system picks, so a local mDNS responder holding 5353 cannot fail the test.
         let receiver = listener_on(0).unwrap();
         let port = receiver.local_addr().unwrap().port();
-        // A responder on another loopback address, and a stranger on a third whose datagram arrives first.
-        let from = |last: u8| {
-            let sender = UdpSocket::bind((Ipv4Addr::new(127, 0, 0, last), 0)).unwrap();
+        // A responder on another loopback address, and a stranger whose datagram arrives first. Both are bound to the
+        // same address without reuse while both are open, so the system gives them different ports, and only the port
+        // tells them apart.
+        let from = || {
+            let sender = UdpSocket::bind((Ipv4Addr::new(127, 0, 0, 2), 0)).unwrap();
             let sender_port = sender.local_addr().unwrap().port();
             (sender, sender_port)
         };
-        let (responder, responder_port) = from(2);
-        let (stranger, _) = from(3);
+        let (responder, responder_port) = from();
+        let (stranger, stranger_port) = from();
+        assert_ne!(stranger_port, responder_port);
         stranger.send_to(&[0x84; 12], (Ipv4Addr::LOCALHOST, port)).unwrap();
         responder.send_to(&[0x84; 12], (Ipv4Addr::LOCALHOST, port)).unwrap();
         let (mut bytes, mut control) = ([0; 64], Control([0; 128]));

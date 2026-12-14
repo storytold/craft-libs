@@ -1,8 +1,40 @@
 #[cfg(windows)]
 mod winrt;
 
-/// Each question an exchange sent: the link it went out on, and its place among the questions.
-pub(super) type Sent = std::collections::BTreeSet<(u32, usize)>;
+/// Each question an exchange sent: the link it went out on and its place among the questions, with whether it had
+/// the exchange's whole response window (it went out in the first send, not only in the repeat a second later).
+pub(super) type Sent = std::collections::BTreeMap<(u32, usize), bool>;
+
+/// The questions one send got out: the link and the place of each.
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "netbsd",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+pub(super) type Posted = std::collections::BTreeSet<(u32, usize)>;
+
+/// Add one send's questions (`posted`) to `sent`. `full` says it was the exchange's first send, whose questions had its
+/// whole response window; a question sent first in the repeat keeps a shorter one.
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "netbsd",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+pub(super) fn record(sent: &mut Sent, posted: Posted, full: bool) {
+    for question in posted {
+        sent.entry(question).or_insert(full);
+    }
+}
 
 /// Whether this system's transport can tell each reply's receiving link and destination, which the on-link check of
 /// RFC 6762 §11 needs. Where it cannot, discovery is not offered.

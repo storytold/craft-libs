@@ -13,9 +13,10 @@ use windows::Networking::Sockets::{DatagramSocket, DatagramSocketMessageReceived
 use windows::Networking::{HostName, HostNameType};
 use windows::Storage::Streams::DataWriter;
 use windows::core::{GUID, HSTRING, Ref};
+use windows_future::AsyncStatus;
 
-use super::Sent;
 use super::onlink::{self, Subnet};
+use super::{Posted, Sent, record};
 
 /// The interface type of a loopback adapter (IANA ifType 24, softwareLoopback).
 const LOOPBACK: u32 = 24;
@@ -23,6 +24,8 @@ const LOOPBACK: u32 = 24;
 const LARGEST: usize = 9000;
 /// The most datagrams waiting for discovery to read them.
 const QUEUED: usize = 256;
+/// How long one exchange lasts, from before its sockets are opened: replies are read until then.
+const EXCHANGE: Duration = Duration::from_millis(1700);
 
 /// One datagram as a socket received it.
 #[derive(Debug)]
@@ -56,31 +59,57 @@ pub(in super::super) fn exchange(
     routes: impl FnOnce(Vec<Subnet>),
     receive: impl FnMut(u32, &[u8]),
 ) -> Result<Sent, String> {
+    // The exchange's clock starts before its sockets are opened, so a bind or a send that does not finish is bounded too.
+    let start = Instant::now();
+    let over = || cancelled() || start.elapsed() >= EXCHANGE;
     // Bounded, so a flood of datagrams cannot grow memory while the browse runs to its deadline: past the bound, the
     // sockets drop what arrives until discovery catches up.
     let (sender, replies) = mpsc::sync_channel(QUEUED);
-    let (links, subnets) = open(&sender).map_err(|e| format!("Windows could not browse network devices: {}", e.message()))?;
+    let (links, subnets) = open(&sender, &over).map_err(|e| format!("Windows could not browse network devices: {}", e.message()))?;
     drop(sender);
     routes(subnets.clone());
+    // A cancel during setup ends the exchange as one during the replies does: with nothing sent, and no error.
+    if cancelled() {
+        return Ok(Sent::new());
+    }
     if links.is_empty() {
         return Err("No active multicast interface.".into());
     }
     let send = || {
-        let mut sent = Sent::new();
+        let mut sent = Posted::new();
         for link in &links {
             for (place, question) in questions.iter().enumerate() {
-                if post(link, question).is_ok() {
+                if post(link, question, &over).is_ok() {
                     sent.insert((link.number, place));
                 }
             }
         }
         sent
     };
-    collect(&replies, send, &subnets, cancelled, receive)
+    collect(&replies, send, &subnets, start, cancelled, receive)
+}
+
+/// Wait for a pending socket operation, polling its `status`, and give its `results` once it ends. If `over` says the
+/// browse ended first (cancelled, or past its deadline), the operation is cancelled (`cancel`) and the wait ends at
+/// once, however long the operation would have taken.
+fn settle<T>(
+    status: impl Fn() -> windows::core::Result<AsyncStatus>,
+    over: &impl Fn() -> bool,
+    cancel: impl FnOnce(),
+    results: impl FnOnce() -> windows::core::Result<T>,
+) -> windows::core::Result<T> {
+    while status()? == AsyncStatus::Started {
+        if over() {
+            cancel();
+            return Err(windows::core::Error::new(windows::Win32::Foundation::E_ABORT, "The browse ended before the network operation finished."));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    results()
 }
 
 /// Sends one question; a socket on a port of its own asks for a unicast reply (the QU bit of the last question).
-fn post(link: &Link, question: &[u8]) -> windows::core::Result<()> {
+fn post(link: &Link, question: &[u8], over: &impl Fn() -> bool) -> windows::core::Result<()> {
     let mut packet = question.to_vec();
     if link.unicast
         && let Some(at) = packet.len().checked_sub(2)
@@ -88,19 +117,30 @@ fn post(link: &Link, question: &[u8]) -> windows::core::Result<()> {
         packet[at] |= 0x80;
     }
     link.writer.WriteBytes(&packet)?;
-    link.writer.StoreAsync()?.join()?;
+    let store = link.writer.StoreAsync()?;
+    settle(
+        || store.Status(),
+        over,
+        || {
+            let _ = store.Cancel();
+        },
+        || store.GetResults(),
+    )?;
     Ok(())
 }
 
 /// One socket per active adapter with an IPv4 address, numbered by [`number_round`], and the subnets of each.
-fn open(sender: &mpsc::SyncSender<Datagram>) -> windows::core::Result<(Vec<Link>, Vec<Subnet>)> {
+fn open(sender: &mpsc::SyncSender<Datagram>, over: &impl Fn() -> bool) -> windows::core::Result<(Vec<Link>, Vec<Subnet>)> {
     let group = HostName::CreateHostName(&HSTRING::from(onlink::GROUP.to_string()))?;
     let (adapters, subnets) = numbered()?;
     let mut links = Vec::new();
     for (number, adapter) in &adapters {
         // An adapter left unnumbered, or whose socket cannot be opened, such as one that went down, is left out.
+        if over() {
+            break;
+        }
         if let Some(number) = *number
-            && let Ok(link) = bind(adapter, number, &group, sender)
+            && let Ok(link) = bind(adapter, number, &group, sender, over)
         {
             links.push(link);
         }
@@ -200,6 +240,7 @@ fn bind(
     link: u32,
     group: &HostName,
     sender: &mpsc::SyncSender<Datagram>,
+    over: &impl Fn() -> bool,
 ) -> windows::core::Result<Link> {
     let listen = |shared: bool| -> windows::core::Result<DatagramSocket> {
         let socket = DatagramSocket::new()?;
@@ -220,7 +261,19 @@ fn bind(
             Ok(())
         }))?;
         let service = if shared { "5353" } else { "" };
-        socket.BindServiceNameAndAdapterAsync(&HSTRING::from(service), adapter)?.join()?;
+        let binding = socket.BindServiceNameAndAdapterAsync(&HSTRING::from(service), adapter)?;
+        // A bind the browse outlives is cancelled, and its socket closed as it is dropped.
+        if let Err(error) = settle(
+            || binding.Status(),
+            over,
+            || {
+                let _ = binding.Cancel();
+            },
+            || binding.GetResults(),
+        ) {
+            let _ = socket.Close();
+            return Err(error);
+        }
         Ok(socket)
     };
     let (socket, unicast) = shared_or_unicast(
@@ -230,28 +283,42 @@ fn bind(
             let _ = socket.Close();
         },
     )?;
-    let stream = socket.GetOutputStreamAsync(group, &HSTRING::from("5353"))?.join()?;
+    let opening = socket.GetOutputStreamAsync(group, &HSTRING::from("5353"))?;
+    let stream = match settle(
+        || opening.Status(),
+        over,
+        || {
+            let _ = opening.Cancel();
+        },
+        || opening.GetResults(),
+    ) {
+        Ok(stream) => stream,
+        Err(error) => {
+            let _ = socket.Close();
+            return Err(error);
+        }
+    };
     let writer = DataWriter::CreateDataWriter(&stream)?;
     Ok(Link { socket, writer, number: link, unicast })
 }
 
 /// Sends the questions now and again a second later, and hands on the replies discovery may read: mDNS responses
-/// from port 5353 that come from the link they arrived on, for 1.7 seconds however many arrive. `receive` also gets
+/// from port 5353 that come from the link they arrived on, until 1.7 seconds after `start` however many arrive. `receive` also gets
 /// an empty datagram every 120 ms, so discovery can act on time passing while the network is quiet. `send` says
 /// what each send got out; the questions sent in either are the exchange's answer.
 fn collect(
     replies: &Receiver<Datagram>,
-    mut send: impl FnMut() -> Sent,
+    mut send: impl FnMut() -> Posted,
     subnets: &[Subnet],
+    start: Instant,
     cancelled: &impl Fn() -> bool,
     mut receive: impl FnMut(u32, &[u8]),
 ) -> Result<Sent, String> {
-    let start = Instant::now();
     let mut sent = Sent::new();
     let (mut next_send, mut next_beat) = (Duration::ZERO, Duration::ZERO);
-    while !cancelled() && start.elapsed() < Duration::from_millis(1700) {
+    while !cancelled() && start.elapsed() < EXCHANGE {
         if start.elapsed() >= next_send && next_send < Duration::from_millis(1500) {
-            sent.extend(send());
+            record(&mut sent, send(), next_send.is_zero());
             next_send += Duration::from_secs(1);
         }
         match replies.recv_timeout(Duration::from_millis(40)) {
@@ -320,7 +387,7 @@ mod tests {
         }
         drop(sender);
         let mut received = Vec::<u8>::new();
-        collect(&replies, || Sent::from([(1, 0)]), &[home], &|| false, |_, packet| received.extend(packet.first())).unwrap();
+        collect(&replies, || Posted::from([(1, 0)]), &[home], Instant::now(), &|| false, |_, packet| received.extend(packet.first())).unwrap();
         // The group reply and the on-link unicast reply; not the routed one, one from another link's subnet, one
         // from another port, or a question.
         assert_eq!(received, [1, 2]);
@@ -336,7 +403,7 @@ mod tests {
         sender.send(reply(1, [224, 0, 0, 251], [192, 168, 1, 78], 9)).unwrap();
         drop(sender);
         let mut received = Vec::<u8>::new();
-        collect(&replies, || Sent::from([(1, 0)]), &[home], &|| false, |_, packet| received.extend(packet.first())).unwrap();
+        collect(&replies, || Posted::from([(1, 0)]), &[home], Instant::now(), &|| false, |_, packet| received.extend(packet.first())).unwrap();
         assert_eq!(received.last(), Some(&9), "the scanner's reply after 300 others still reaches discovery");
     }
 
@@ -349,9 +416,10 @@ mod tests {
             &replies,
             || {
                 sends.set(sends.get() + 1);
-                Sent::from([(1, 0)])
+                Posted::from([(1, 0)])
             },
             &[],
+            Instant::now(),
             &|| false,
             |_, _| beats.set(beats.get() + 1),
         )
@@ -365,10 +433,10 @@ mod tests {
             asked.get() > 3
         };
         let beats = Cell::new(0);
-        collect(&replies, || Sent::from([(1, 0)]), &[], &cancelled, |_, _| beats.set(beats.get() + 1)).unwrap();
+        collect(&replies, || Posted::from([(1, 0)]), &[], Instant::now(), &cancelled, |_, _| beats.set(beats.get() + 1)).unwrap();
         assert_eq!(asked.get(), 4, "the browse stops on the first time cancel says yes");
         assert!(beats.get() < 15, "cancel ends the browse before its full time");
-        assert!(collect(&replies, Sent::new, &[], &|| false, |_, _| {}).is_err(), "no question left this computer");
+        assert!(collect(&replies, Posted::new, &[], Instant::now(), &|| false, |_, _| {}).is_err(), "no question left this computer");
     }
 
     #[test]
@@ -381,18 +449,49 @@ mod tests {
         let send = || {
             sends.set(sends.get() + 1);
             if sends.get() == 1 {
-                return Sent::from([(1, 0)]);
+                return Posted::from([(1, 0)]);
             }
             if let Some(sender) = sender.take() {
                 sender.send(reply(1, [224, 0, 0, 251], [192, 168, 1, 77], 7)).unwrap();
             }
-            Sent::new()
+            Posted::new()
         };
         let mut heard = Vec::<u8>::new();
-        let result = collect(&replies, send, &[home], &|| false, |_, packet| heard.extend(packet.first()));
-        assert_eq!(result.ok(), Some(Sent::from([(1, 0)])), "a failed repeat ended the browse or hid the first send");
+        let result = collect(&replies, send, &[home], Instant::now(), &|| false, |_, packet| heard.extend(packet.first()));
+        assert_eq!(result.ok(), Some(Sent::from([((1, 0), true)])), "a failed repeat ended the browse or hid the first send");
         assert_eq!(sends.get(), 2, "the questions were not repeated");
         assert_eq!(heard, [7], "the reply that came after the failed repeat was dropped");
+    }
+
+    #[test]
+    fn a_question_first_sent_in_the_repeat_is_not_said_to_have_had_the_whole_window() {
+        let (_sender, replies) = mpsc::channel::<Datagram>();
+        let sends = Cell::new(0);
+        // The first send fails; the repeat, a second in, gets the question out.
+        let send = || {
+            sends.set(sends.get() + 1);
+            if sends.get() == 1 { Posted::new() } else { Posted::from([(1, 0)]) }
+        };
+        let sent = collect(&replies, send, &[], Instant::now(), &|| false, |_, _| {}).expect("the repeat got the question out");
+        assert_eq!(sent, Sent::from([((1, 0), false)]), "a question sent only in the repeat was said to have had the whole window");
+    }
+
+    #[test]
+    fn a_socket_operation_still_pending_when_the_browse_ends_is_cancelled_and_not_waited_for() {
+        // A bind or send that would finish only after 50 more polls.
+        let polls = Cell::new(0);
+        let status = || {
+            polls.set(polls.get() + 1);
+            Ok(if polls.get() > 50 { AsyncStatus::Completed } else { AsyncStatus::Started })
+        };
+        let cancelled = Cell::new(false);
+        let result = settle(status, &|| true, || cancelled.set(true), || Ok(()));
+        assert!(result.is_err(), "the browse waited for an operation it had outlived");
+        assert!(cancelled.get(), "the pending operation was left running");
+        assert!(polls.get() < 50, "the wait went on after the browse ended");
+        // While the browse runs, the operation is waited for and its result given.
+        polls.set(0);
+        assert_eq!(settle(status, &|| false, || unreachable!(), || Ok(7)).ok(), Some(7));
     }
 
     #[test]

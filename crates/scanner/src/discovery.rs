@@ -370,14 +370,15 @@ impl Catalog {
                 identities.entry((*link, service.instance.to_ascii_lowercase(), host)).or_default().insert(uuid);
             }
         }
-        // The scanner services by link, name and host. A name is shared across service types by distinct devices, so a
-        // scanner claims a printer's device only on the same host; one known by its name (PTR) before its host (SRV)
-        // claims it until its host is known, so the printer's guessed scan path does not stand in for it meanwhile.
-        let scanners: BTreeSet<(u32, String, Option<String>)> = self
+        // The scanner services by link, name, host and UUID. A name is shared across service types by distinct devices, so
+        // a scanner claims a printer's device only on the same host, and not when their UUIDs name different devices;
+        // one known by its name (PTR) before its host (SRV) claims it until its host is known, so the printer's guessed
+        // scan path does not stand in for it meanwhile.
+        let scanners: BTreeSet<(u32, String, Option<String>, Option<String>)> = self
             .services
             .iter()
             .filter(|(_, s)| !s.instance.is_empty() && !matches!(s.kind.as_str(), "_ipp._tcp.local" | "_ipps._tcp.local"))
-            .map(|((link, _), s)| (*link, s.instance.to_ascii_lowercase(), s.target.as_ref().map(|(host, _)| host.to_ascii_lowercase())))
+            .map(|((link, _), s)| (*link, s.instance.to_ascii_lowercase(), s.target.as_ref().map(|(host, _)| host.to_ascii_lowercase()), s.uuid()))
             .collect();
         for ((link, _), service) in &self.services {
             let Some((host, port)) = &service.target else { continue };
@@ -419,7 +420,12 @@ impl Catalog {
                 for name in names {
                     if let Ok(mut url) = Url::parse(&format!("{scheme}://{name}:{port}/")) {
                         url.set_path(resource);
-                        addresses.push(url.to_string());
+                        // Only an address the scanner client takes is offered: a long host name and path can fit DNS
+                        // yet not the client's address limits, while a shorter numeric address still may.
+                        let address = url.to_string();
+                        if crate::Scanner::parse_address(&address).is_ok() {
+                            addresses.push(address);
+                        }
                     }
                 }
             }
@@ -445,8 +451,10 @@ impl Catalog {
             }
             device.printer |= printer;
             if printer {
-                endpoints.has_scanner |=
-                    scanners.contains(&(*link, name.clone(), None)) || scanners.contains(&(*link, name, Some(host.to_ascii_lowercase())));
+                let (host, own) = (host.to_ascii_lowercase(), service.uuid());
+                endpoints.has_scanner |= scanners.iter().any(|(on, scanner, at, id)| {
+                    on == link && *scanner == name && at.as_ref().is_none_or(|at| *at == host) && (id.is_none() || own.is_none() || *id == own)
+                });
                 endpoints.print_hint.push(addresses);
             } else {
                 endpoints.has_scanner = true;
@@ -619,12 +627,12 @@ const ROUND_QUESTIONS: usize = 64;
 /// The follow-up questions for the next round, out of those still `needed`: all of them when they fit in a round;
 /// otherwise those never sent come before retries, so hosts that never answer cannot take every slot round after
 /// round. `asked` collects what has been sent.
-fn next_round(needed: Vec<(String, u16)>, asked: &mut BTreeSet<(String, u16)>) -> Vec<(String, u16)> {
-    let round: Vec<_> = if needed.len() <= ROUND_QUESTIONS {
+fn next_round(needed: Vec<(String, u16)>, asked: &mut BTreeSet<(String, u16)>, room: usize) -> Vec<(String, u16)> {
+    let round: Vec<_> = if needed.len() <= room {
         needed
     } else {
         let (fresh, again): (Vec<_>, Vec<_>) = needed.into_iter().partition(|q| !asked.contains(q));
-        fresh.into_iter().chain(again).take(ROUND_QUESTIONS).collect()
+        fresh.into_iter().chain(again).take(room).collect()
     };
     asked.extend(round.iter().cloned());
     round
@@ -639,6 +647,9 @@ fn browse_with(
     mut changed: impl FnMut(Vec<Device>),
     mut exchange: impl FnMut(&[Vec<u8>], &mut dyn FnMut(Vec<Subnet>), &mut dyn FnMut(u32, &[u8])) -> Result<transport::Sent, String>,
 ) -> Result<(), String> {
+    // The links known when the services were first asked for; a link that joins later is asked for them once.
+    let mut seen_links: BTreeSet<u32> = routes.iter().map(|subnet| subnet.link).collect();
+    let mut first = true;
     let mut catalog = Catalog { routes, ..Catalog::default() };
     let mut last = Vec::new();
     let mut questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect::<Vec<_>>();
@@ -688,6 +699,11 @@ fn browse_with(
         if let Some(subnets) = snapshot.into_inner() {
             catalog.routes = subnets;
         }
+        // Links that joined after the first exchange have not been asked which services they have. Each is asked
+        // once, in the next round, beside the questions still pending.
+        let joined = catalog.routes.iter().map(|subnet| subnet.link).filter(|link| seen_links.insert(*link)).count();
+        let later = !std::mem::replace(&mut first, false);
+        let ask_services = later && joined > 0;
         let sent = match exchanged {
             Ok(sent) => sent,
             Err(error) => {
@@ -696,12 +712,19 @@ fn browse_with(
             }
         };
         // A TXT question counts as asked only on the links it went out on.
-        let queried: Vec<(u32, String)> =
-            sent.iter().filter_map(|(link, place)| txt_asked.iter().find(|(at, _)| at == place).map(|(_, name)| (*link, name.clone()))).collect();
+        let queried: Vec<(u32, String)> = sent
+            .iter()
+            .filter(|(_, whole_window)| **whole_window)
+            .filter_map(|((link, place), _)| txt_asked.iter().find(|(at, _)| at == place).map(|(_, name)| (*link, name.clone())))
+            .collect();
         catalog.txt_queried(&queried);
         // Records can lapse while no packet arrives: expire them before deciding what is still missing.
         catalog.expire(Instant::now());
-        questions = next_round(catalog.missing(), &mut asked);
+        let services = if ask_services { SERVICES.len() } else { 0 };
+        questions = next_round(catalog.missing(), &mut asked, ROUND_QUESTIONS - services);
+        if ask_services {
+            questions.splice(0..0, SERVICES.into_iter().map(|s| (s.to_owned(), PTR)));
+        }
     }
     if !cancelled() {
         catalog.finish_browse(Instant::now(), result.is_ok());

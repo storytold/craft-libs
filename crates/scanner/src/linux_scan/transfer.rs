@@ -1,9 +1,9 @@
-use super::process::{Driver, chunk, command, launch_error, nonblocking};
+use super::options::{self, Options};
+use super::process::{Driver, QUERY_TIMEOUT, busy, chunk, command, nonblocking, query_command};
 use crate::{Deskew, ErrorKind, ScanError, ScanEvent, Source, guard};
 use rustix::process::Signal;
 use std::fs;
 use std::io::{self, Read};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -15,17 +15,29 @@ const JOB_BYTES: u64 = 512 * 1024 * 1024;
 /// feeder before it is killed. A killed scanimage can leave the scanner's job open, so this is generous.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
+/// What a job's driver sets itself rather than through this crate's settings, so it may change between preparing the
+/// job and scanning: the resolution options it keeps (`dpi`), and its straightening switch (`deskew`), with whether
+/// the job wanted its pages straightened (`straighten`).
+#[derive(Clone, Debug, Default)]
+pub(super) struct Hardware {
+    pub(super) dpi: Vec<&'static str>,
+    pub(super) deskew: Option<String>,
+    pub(super) straighten: bool,
+}
+
 pub struct SaneJob {
     pub(super) args: Vec<String>,
-    /// For [`Source::Auto`]: the glass job's arguments and what its driver said of deskew, run and reported when the
-    /// feeder has no documents.
-    pub(super) glass: Option<(Vec<String>, Deskew)>,
+    /// For [`Source::Auto`]: the glass job's arguments, what its driver said of deskew, and what it sets itself, run
+    /// and reported when the feeder has no documents.
+    pub(super) glass: Option<(Vec<String>, Deskew, Hardware)>,
     pub(super) feeder: bool,
     /// The source asked for; an automatic one keeps the glass's arguments in `glass`.
     pub(super) source: Source,
     /// Whether the driver was asked to straighten the feeder's pages.
     pub(super) deskew: Deskew,
     pub(super) dpi: u32,
+    /// What the driver sets itself, read again once the pages are in: see [`confirmed`].
+    pub(super) hardware: Hardware,
     pub(super) device: String,
 }
 
@@ -93,9 +105,8 @@ impl Log {
             if line.to_ascii_lowercase().contains("out of documents") {
                 self.empty = true;
             } else if !line.contains("rounded value of") {
-                // Another program took the scanner after it was prepared: scanimage could not open it, and exits
-                // with 1, its code for any failure, so only its message (in the C locale it runs in) says why.
-                self.busy = line.starts_with("scanimage: open of device") && line.ends_with(": Device busy");
+                // Another program took the scanner after it was prepared: scanimage could not open it.
+                self.busy = busy(line);
                 self.diagnostic = Some(line.to_string());
             }
         }
@@ -247,15 +258,18 @@ impl SaneJob {
         // Until a driver starts, the lease ends as unused: a scan cancelled before any attempt reached the scanner
         // starts no rest. Once one starts, the feeder's included, it ends as a job does.
         let mut lease = guard::lease(&self.device)?.before_sending();
-        let SaneJob { args, glass, feeder, source, deskew, dpi, device } = self;
+        let SaneJob { args, glass, feeder, source, deskew, dpi, hardware, device } = self;
         // scanimage says the feeder has no documents only once asked to scan it.
         let result = crate::capabilities::feeder_then_glass(source, |chosen| {
-            let (args, feeder, deskew) = match (&glass, chosen) {
-                (Some((glass, straightened)), Source::Glass) => (glass.clone(), false, *straightened),
-                _ => (args.clone(), feeder, deskew),
+            let (args, feeder, deskew, hardware) = match (&glass, chosen) {
+                (Some((glass, straightened, kept)), Source::Glass) => (glass.clone(), false, *straightened, kept.clone()),
+                _ => (args.clone(), feeder, deskew, hardware.clone()),
             };
-            let attempt = SaneJob { args, glass: None, feeder, source: chosen, deskew, dpi, device: device.clone() };
-            attempt.run_started(command(), &cancelled, &report, &mut || lease.sent())
+            let mut listing = args.clone();
+            listing.extend(["--all-options".into(), "--format=png".into()]);
+            let attempt = SaneJob { args, glass: None, feeder, source: chosen, deskew, dpi, hardware: hardware.clone(), device: device.clone() };
+            let scan = attempt.run_started(command(), &cancelled, &report, &mut || lease.sent())?;
+            Ok(confirmed(scan, &hardware, dpi, || query_command(command().args(&listing), &cancelled, QUERY_TIMEOUT)))
         });
         lease.ended(result.as_ref().is_ok_and(|scan| scan.warning.is_none()));
         result
@@ -281,18 +295,15 @@ impl SaneJob {
         }
         let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir().map_err(|e| e.to_string())?;
         let limit = if self.feeder { PAGE_LIMIT } else { 1 };
-        let child = cmd
-            .process_group(0)
-            .current_dir(folder.path())
-            .args(&self.args)
-            .args(["--format=png", "--progress", "--batch=page-%06d.png"])
-            .arg(format!("--batch-count={limit}"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(launch_error)?;
         // From here on, any early end of `run`, a callback's panic included, stops and reaps the driver.
-        let mut driver = Driver::new(child);
+        let mut driver = Driver::spawn(
+            cmd.current_dir(folder.path())
+                .args(&self.args)
+                .args(["--format=png", "--progress", "--batch=page-%06d.png"])
+                .arg(format!("--batch-count={limit}"))
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+        )?;
         started();
         report(ScanEvent::Scanning);
         let mut pipe = driver.child.stderr.take().ok_or("Could not read scan progress.")?;
@@ -400,9 +411,13 @@ impl SaneJob {
         let secured = log.completed.max(counted);
         let last = if !recover_spool && (result.warning.is_some() || !success) { secured.min(limit) } else { limit };
         collect(folder.path(), last, secured, &cancelled, &mut result, &mut kind);
+        if result.files.len() == PAGE_LIMIT {
+            result.warn("The scan reached the page limit.".into());
+        }
         // The pipe reached its end after the driver exited. Only a clean success, with nothing stopped, cancelled or
-        // warned of by the time its pages are collected, leaves the group alone: otherwise a helper may have closed its
-        // pipes and run on, so the driver's drop kills the group before it reaps the leader, the pages kept.
+        // warned of by the time its pages are collected, the page limit included, leaves the group alone: otherwise a
+        // helper may have closed its pipes and run on, so the driver's drop kills the group before it reaps the
+        // leader, the pages kept.
         if success && kind.is_none() && result.warning.is_none() {
             driver.drained();
         }
@@ -412,11 +427,70 @@ impl SaneJob {
                 .unwrap_or_else(|| if empty { "The document feeder is empty.".into() } else { "The Linux scanner driver returned no pages.".into() });
             return Err(ScanError::new(kind.unwrap_or(if empty { ErrorKind::FeederEmpty } else { ErrorKind::Other }), message));
         }
-        if result.files.len() == PAGE_LIMIT {
-            result.warn("The scan reached the page limit.".into());
-        }
         Ok(result)
     }
+}
+
+/// The resolution a PNG page says it has (its `pHYs` chunk, in pixels per metre), in dots per inch on each axis.
+fn png_dpi(png: &[u8]) -> Option<(f64, f64)> {
+    let mut rest = png.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
+    while rest.len() >= 12 {
+        let length = u32::from_be_bytes(rest[..4].try_into().ok()?) as usize;
+        let kind = &rest[4..8];
+        let data = rest.get(8..8 + length)?;
+        match kind {
+            b"pHYs" if data.len() == 9 && data[8] == 1 => {
+                let axis = |at: usize| data.get(at..at + 4).and_then(|b| b.try_into().ok()).map(|b| f64::from(u32::from_be_bytes(b)) * 0.0254);
+                return axis(0).zip(axis(4));
+            }
+            // The density comes before the image data, if at all.
+            b"pHYs" | b"IDAT" | b"IEND" => return None,
+            _ => rest = rest.get(8 + length + 4..)?,
+        }
+    }
+    None
+}
+
+/// What a scan reports of the settings its driver keeps itself (`hardware`), which may have changed since the job was
+/// prepared. The resolution is the one its pages carry; else the one the driver lists once they are in (`read`);
+/// else unknown (0), with a warning. One other than the chosen `asked` is reported and said. The straightening is the
+/// one the driver lists then; a listing that cannot be read leaves what preparation found, with a warning.
+fn confirmed(mut scan: SaneScan, hardware: &Hardware, asked: u32, read: impl FnOnce() -> Result<String, ScanError>) -> SaneScan {
+    let density = if hardware.dpi.is_empty() { None } else { scan.files.first().and_then(|(_, page)| png_dpi(page)) };
+    let wanted = (!hardware.dpi.is_empty() && density.is_none()) || hardware.deskew.is_some();
+    let listing = if wanted { read().ok() } else { None };
+    if !hardware.dpi.is_empty() {
+        let values: Option<Vec<f64>> = match density {
+            Some((x, y)) => Some(vec![x, y]),
+            None => listing.as_deref().and_then(|listing| hardware.dpi.iter().map(|key| options::effective_dpi(listing, key)).collect()),
+        };
+        let one = values.filter(|v| !v.is_empty() && v.iter().all(|d| (d - v[0]).abs() <= 0.5)).map(|v| v[0]);
+        match one {
+            Some(got) if (got - f64::from(asked)).abs() <= options::printed_error(got).max(0.5) => scan.dpi = f64::from(asked),
+            Some(got) => {
+                scan.dpi = got.round();
+                scan.warn(format!("The scanner's own resolution setting gave {} dpi, not the chosen {asked} dpi.", got.round()));
+            }
+            None => {
+                scan.dpi = 0.0;
+                scan.warn("The Linux scanner driver could not confirm the resolution the pages were scanned at.".into());
+            }
+        }
+    }
+    if let Some(key) = &hardware.deskew {
+        match listing.as_deref().and_then(|listing| Options(listing).current(key)).map(|v| v.eq_ignore_ascii_case("yes")) {
+            Some(on) => {
+                scan.deskew = match (hardware.straighten, on) {
+                    (false, true) => Deskew::StillOn,
+                    (false, false) => Deskew::NotAsked,
+                    (true, true) => Deskew::Accepted,
+                    (true, false) => Deskew::Unavailable,
+                }
+            }
+            None => scan.warn("The Linux scanner driver could not confirm whether it straightened the pages.".into()),
+        }
+    }
+    scan
 }
 
 #[cfg(test)]
@@ -437,6 +511,7 @@ mod tests {
             source: Source::Glass,
             deskew: Deskew::NotAsked,
             dpi: 300,
+            hardware: Hardware::default(),
             device: format!("sane-test-{}", line!()),
         };
         let mut cmd = std::process::Command::new("/bin/sh");
@@ -471,6 +546,7 @@ mod tests {
             source: Source::Glass,
             deskew: Deskew::NotAsked,
             dpi: 300,
+            hardware: Hardware::default(),
             device: format!("sane-test-{}", line!()),
         };
         let marks = tempfile::tempdir().unwrap();
@@ -502,8 +578,16 @@ mod tests {
     #[test]
     fn a_device_whose_job_failed_is_not_sent_another_at_once() {
         let device = format!("sane-test-{}", line!());
-        let failing =
-            SaneJob { args: vec![], glass: None, feeder: false, source: Source::Glass, deskew: Deskew::NotAsked, dpi: 300, device: device.clone() };
+        let failing = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: device.clone(),
+        };
         let mut cmd = std::process::Command::new("/bin/sh");
         cmd.args(["-c", "echo 'scanimage: sane_start: Device busy' >&2; exit 1"]);
         let first = failing.acquire_with(once(cmd), || false, |_| {});
@@ -519,7 +603,16 @@ mod tests {
         let control = marker.path().join("control");
         assert!(marking(&control).status().unwrap().success() && control.exists(), "the marker command does not work here");
         let started = marker.path().join("started");
-        let second = SaneJob { args: vec![], glass: None, feeder: false, source: Source::Glass, deskew: Deskew::NotAsked, dpi: 300, device };
+        let second = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device,
+        };
         let refused = second.acquire_with(once(marking(&started)), || false, |_| {}).err().expect("the second job is refused");
         assert_eq!(refused.kind(), ErrorKind::Resting, "{refused}");
         assert!(!started.exists(), "the second job reached the driver");
@@ -537,6 +630,7 @@ mod tests {
                 source: Source::Feeder,
                 deskew: Deskew::Unavailable,
                 dpi: 300,
+                hardware: Hardware::default(),
                 device: format!("sane-test-{}-{status}", line!()),
             };
             let mut cmd = std::process::Command::new("/bin/sh");
@@ -561,6 +655,7 @@ mod tests {
                 source: Source::Glass,
                 deskew: Deskew::NotAsked,
                 dpi: 300,
+                hardware: Hardware::default(),
                 device: format!("sane-test-{}-{kind:?}", line!()),
             };
             let Err(error) = job.acquire_with(once(cmd), || false, |_| {}) else { panic!("{message}: a scan was returned") };
@@ -571,8 +666,16 @@ mod tests {
     #[test]
     fn a_scan_cancelled_before_its_driver_starts_leaves_the_device_free() {
         let device = format!("sane-test-{}", line!());
-        let job =
-            SaneJob { args: vec![], glass: None, feeder: false, source: Source::Glass, deskew: Deskew::NotAsked, dpi: 300, device: device.clone() };
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: device.clone(),
+        };
         // Not cancelled when the scan is asked for; cancelled by the time its one attempt would start the driver.
         let asked = std::cell::Cell::new(0);
         let cancelled = || {
@@ -605,6 +708,7 @@ mod tests {
             source: Source::Glass,
             deskew: Deskew::NotAsked,
             dpi: 300,
+            hardware: Hardware::default(),
             device: format!("sane-test-{}", line!()),
         };
         // `run` reports `Scanning` as soon as it has started the driver.
@@ -636,11 +740,12 @@ mod tests {
             );
             let job = SaneJob {
                 args: vec!["--source=ADF".into()],
-                glass: Some((vec!["--source=Flatbed".into()], Deskew::StillOn)),
+                glass: Some((vec!["--source=Flatbed".into()], Deskew::StillOn, Hardware::default())),
                 feeder: true,
                 source: asked,
                 deskew: Deskew::Unavailable,
                 dpi: 300,
+                hardware: Hardware::default(),
                 device: format!("sane-test-{}-{feeder_status}", line!()),
             };
             let command = || {
@@ -679,11 +784,12 @@ mod tests {
             echo 'Scanned page 1. (scanner status = 0)' >&2"#;
         let job = SaneJob {
             args: vec!["--source=ADF".into()],
-            glass: Some((vec!["--source=Flatbed".into()], Deskew::StillOn)),
+            glass: Some((vec!["--source=Flatbed".into()], Deskew::StillOn, Hardware::default())),
             feeder: true,
             source: Source::Auto,
             deskew: Deskew::Unavailable,
             dpi: 300,
+            hardware: Hardware::default(),
             device: format!("sane-test-{}", line!()),
         };
         let command = || {
@@ -717,6 +823,7 @@ mod tests {
             source: Source::Feeder,
             deskew: Deskew::Unavailable,
             dpi: 300,
+            hardware: Hardware::default(),
             device: format!("sane-test-{}", line!()),
         };
         let scan = job
@@ -748,6 +855,7 @@ mod tests {
             source: Source::Feeder,
             deskew: Deskew::Unavailable,
             dpi: 300,
+            hardware: Hardware::default(),
             device: format!("sane-test-{}", line!()),
         };
         let Err(error) = job.run(cmd, || false, |_| {}) else { panic!("a scan with no pages was returned") };
@@ -776,6 +884,7 @@ mod tests {
             source: Source::Feeder,
             deskew: Deskew::Unavailable,
             dpi: 300,
+            hardware: Hardware::default(),
             device: format!("sane-test-{}", line!()),
         };
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -808,6 +917,87 @@ mod tests {
         assert!(!still, "helper {pid} still runs after its driver's job unwound");
     }
 
+    /// A scan of one page whose PNG says `density` pixels per metre on both axes, or nothing of its density.
+    fn scanned(density: Option<u32>) -> SaneScan {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        if let Some(ppm) = density {
+            png.extend(9u32.to_be_bytes());
+            png.extend(b"pHYs");
+            png.extend(ppm.to_be_bytes());
+            png.extend(ppm.to_be_bytes());
+            png.extend([1, 0, 0, 0, 0]);
+        }
+        png.extend(0u32.to_be_bytes());
+        png.extend(b"IEND\xaeB\x60\x82");
+        SaneScan { files: vec![("page-000001.png".into(), png)], dpi: 300.0, warning: None, deskew: Deskew::NotAsked, source: Source::Glass }
+    }
+
+    #[test]
+    fn a_resolution_the_device_changed_before_the_scan_is_reported_as_scanned() {
+        let hardware = Hardware { dpi: vec!["--resolution"], ..Hardware::default() };
+        let unread = || Err::<String, _>(ScanError::from("the driver could not be asked"));
+        // The pages say 600 dpi (23622 pixels per metre): that is what is reported, and said.
+        let scan = confirmed(scanned(Some(23622)), &hardware, 300, unread);
+        assert!((scan.dpi - 600.0).abs() < 1.0, "the prepared resolution was reported for pages scanned at 600 dpi: {}", scan.dpi);
+        assert!(scan.warning.is_some_and(|w| w.contains("600 dpi")));
+        // Pages that do not say: the driver's listing once they are in decides.
+        let listed = || Ok("--resolution 100|300|600dpi [600] [hardware]\n".to_owned());
+        assert!((confirmed(scanned(None), &hardware, 300, listed).dpi - 600.0).abs() < 1.0);
+        // Neither says: the resolution is unknown, and that is said.
+        let unknown = confirmed(scanned(None), &hardware, 300, unread);
+        assert!(unknown.dpi == 0.0 && unknown.warning.is_some(), "an unconfirmed resolution was reported: {}", unknown.dpi);
+        // Unchanged: as chosen, and nothing said.
+        let same = confirmed(scanned(Some(11811)), &hardware, 300, unread);
+        assert!(same.dpi == 300.0 && same.warning.is_none(), "{} {:?}", same.dpi, same.warning);
+    }
+
+    #[test]
+    fn straightening_the_device_turned_on_before_the_scan_is_reported() {
+        let hardware = Hardware { deskew: Some("--swdeskew".into()), straighten: false, ..Hardware::default() };
+        let listed = |value: &'static str| move || Ok(format!("--swdeskew[=(yes|no)] [{value}] [hardware]\n"));
+        // Read `no` when the job was prepared; the switch is on by the scan.
+        assert_eq!(confirmed(scanned(None), &hardware, 300, listed("yes")).deskew, Deskew::StillOn, "a stale straightening status was reported");
+        assert_eq!(confirmed(scanned(None), &hardware, 300, listed("no")).deskew, Deskew::NotAsked);
+        let unread = confirmed(scanned(None), &hardware, 300, || Err(ScanError::from("the driver could not be asked")));
+        assert!(unread.warning.is_some(), "an unconfirmed straightening status went unsaid");
+    }
+
+    #[test]
+    fn a_scan_that_reaches_the_page_limit_stops_a_helper_that_closed_its_pipes() {
+        let marks = tempfile::tempdir().unwrap();
+        let helper_pid = marks.path().join("helper.pid");
+        let mut cmd = std::process::Command::new("/bin/sh");
+        // The driver delivers the most pages a scan keeps, starts a helper in its group with its pipes closed, and exits
+        // cleanly.
+        cmd.env("HELPER_PID", &helper_pid).args([
+            "-c",
+            r#"
+            i=1
+            while [ $i -le 512 ]; do
+                printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > "$(printf 'page-%06d.png' $i)"
+                echo "Scanned page $i. (scanner status = 0)" >&2
+                i=$((i + 1))
+            done
+            sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$HELPER_PID.part" && mv "$HELPER_PID.part" "$HELPER_PID"
+            exit 0
+        "#,
+        ]);
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let scan = job.run(cmd, || false, |_| {}).expect("the pages are kept");
+        assert!(scan.warning.is_some_and(|w| w.contains("page limit")), "the page limit went unsaid");
+        let pid = fs::read_to_string(&helper_pid).expect("the helper started").trim().to_owned();
+        assert!(!super::super::process::tests::still_runs(&pid), "helper {pid} still runs after a scan that reached the page limit");
+    }
+
     #[test]
     fn a_failed_scan_stops_a_helper_that_closed_its_pipes() {
         let marks = tempfile::tempdir().unwrap();
@@ -823,6 +1013,7 @@ mod tests {
             source: Source::Feeder,
             deskew: Deskew::Unavailable,
             dpi: 300,
+            hardware: Hardware::default(),
             device: format!("sane-test-{}", line!()),
         };
         assert!(job.run(cmd, || false, |_| {}).is_err(), "a failed scan with no pages was returned");
@@ -857,6 +1048,7 @@ mod tests {
             source: Source::Feeder,
             deskew: Deskew::Unavailable,
             dpi: 300,
+            hardware: Hardware::default(),
             device: format!("sane-test-{}", line!()),
         };
         let scan = job
@@ -967,6 +1159,7 @@ mod tests {
             source: Source::Feeder,
             deskew: Deskew::Unavailable,
             dpi: 300,
+            hardware: Hardware::default(),
             device: format!("sane-test-{}", line!()),
         };
         let scan = job
@@ -1010,6 +1203,7 @@ mod tests {
             source: Source::Feeder,
             deskew: Deskew::Unavailable,
             dpi: 300,
+            hardware: Hardware::default(),
             device: format!("sane-test-{}", line!()),
         };
         let scan = job.acquire_with(once(cmd), || false, |event| events.lock().unwrap().push(event)).unwrap();

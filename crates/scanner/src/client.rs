@@ -35,6 +35,44 @@ impl Edge {
         let edge = *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         cap_at(timeout, edge, Instant::now())
     }
+
+    /// As [`Self::cap`], for a connection: see [`cap_connect_at`].
+    fn cap_connect(&self, timeout: NextTimeout) -> Result<NextTimeout, ureq::Error> {
+        let edge = *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        cap_connect_at(timeout, edge, Instant::now())
+    }
+}
+
+/// The kind of a request that got no reply: a scanner that cannot be found, or that refuses, drops or never answers the
+/// connection, is offline. Any other failure keeps the generic kind; the message keeps the transport's detail.
+fn reach_kind(error: &ureq::Error) -> ErrorKind {
+    use std::io::ErrorKind as Io;
+    match error {
+        ureq::Error::ConnectionFailed | ureq::Error::HostNotFound | ureq::Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve) => {
+            ErrorKind::Offline
+        }
+        ureq::Error::Io(e)
+            if matches!(
+                e.kind(),
+                Io::ConnectionRefused | Io::ConnectionReset | Io::ConnectionAborted | Io::NotConnected | Io::HostUnreachable | Io::NetworkUnreachable
+            ) =>
+        {
+            ErrorKind::Offline
+        }
+        _ => ErrorKind::Other,
+    }
+}
+
+/// The least time ureq's TCP connector waits for a connection, whatever budget it is given.
+const LEAST_CONNECT: Duration = Duration::from_millis(10);
+
+/// A connection's budget, cut to what is left before the edge. With less than [`LEAST_CONNECT`] left none is started,
+/// as ureq would wait that long anyway and eat into the time kept for the window's final status read.
+fn cap_connect_at(timeout: NextTimeout, edge: Option<Instant>, now: Instant) -> Result<NextTimeout, ureq::Error> {
+    if edge.is_some_and(|edge| edge.saturating_duration_since(now) < LEAST_CONNECT) {
+        return Err(ureq::Error::Timeout(timeout.reason));
+    }
+    cap_at(timeout, edge, now)
 }
 
 fn cap_at(mut timeout: NextTimeout, edge: Option<Instant>, now: Instant) -> Result<NextTimeout, ureq::Error> {
@@ -61,7 +99,7 @@ impl Connector<()> for EdgeConnector {
     type Out = Box<dyn Transport>;
 
     fn connect(&self, details: &ConnectionDetails, chained: Option<()>) -> Result<Option<Self::Out>, ureq::Error> {
-        let timeout = self.edge.cap(details.timeout)?;
+        let timeout = self.edge.cap_connect(details.timeout)?;
         let details = ConnectionDetails {
             uri: details.uri,
             addrs: details.addrs.clone(),
@@ -292,7 +330,7 @@ impl Scanner {
             .timeout_global(Some(timeout))
             .build()
             .call()
-            .map_err(|e| format!("Cannot reach the scanner: {e}"))?;
+            .map_err(|e| ScanError::new(reach_kind(&e), format!("Cannot reach the scanner: {e}")))?;
         if response.status() != 200 {
             return Err(format!("The scanner returned HTTP {} for {path}.", response.status()).into());
         }
@@ -412,7 +450,12 @@ impl Scanner {
             if cancelled() {
                 return Err(ScanError::cancelled());
             }
-            let (settings, unsure) = if automatic { self.automatic_source(settings)? } else { (settings, None) };
+            let source = if automatic { self.automatic_source(settings) } else { Ok((settings, None)) };
+            // A cancel heard while the tray was read wins over what the read found, a fault included.
+            if cancelled() {
+                return Err(ScanError::cancelled());
+            }
+            let (settings, unsure) = source?;
             let ticket = caps.ticket_for(settings, self.base.as_str())?;
             if cancelled() {
                 return Err(ScanError::cancelled());
@@ -507,7 +550,7 @@ impl Scanner {
             // The most images the background status reads said this job scanned: evidence the job found paper, which
             // the transfer's own status reads may never see.
             let polled_images = std::sync::atomic::AtomicU32::new(0);
-            let (result, cleanup) = std::thread::scope(|scope| {
+            let (result, cleanup, interrupted) = std::thread::scope(|scope| {
                 let (finished, stop) = mpsc::channel::<()>();
                 let (current, stopped) = (&job, &cancelled);
                 let interrupt = transfer.agent.clone();
@@ -532,6 +575,9 @@ impl Scanner {
                     while matches!(status_stop.recv_timeout(Duration::from_millis(850)), Err(RecvTimeoutError::Timeout)) && !stopped() {
                         if let Ok(xml) = self.xml_with_timeout("ScannerStatus", Duration::from_millis(1200)) {
                             let state = read_status(&xml, Some(current), feeder);
+                            // The count is kept before a fault is acted on, so the fault does not hide what was scanned;
+                            // it is reported only once the fault, if any, has stopped the job.
+                            let raised = state.images.filter(|n| *n > polled.fetch_max(*n, std::sync::atomic::Ordering::AcqRel));
                             if let Some(message) = state.problem {
                                 if !active.swap(false, std::sync::atomic::Ordering::AcqRel) {
                                     break;
@@ -540,8 +586,7 @@ impl Scanner {
                                 status_interrupt.shutdown();
                                 return Some((message, release()));
                             }
-                            if let Some(n) = state.images
-                                && n > polled.fetch_max(n, std::sync::atomic::Ordering::AcqRel)
+                            if let Some(n) = raised
                                 && let Some(report) = image_count
                             {
                                 report(n);
@@ -562,13 +607,26 @@ impl Scanner {
                 let fault = status_worker.join().ok().flatten();
                 // A monitor that failed released nothing, so the job is released below as if it had not stopped it.
                 let cleanup = monitor.join().unwrap_or(None);
+                // The monitor cut the transfer short for a cancel: its error is the cancel's doing.
+                let interrupted = cleanup.is_some();
                 match fault {
-                    Some((message, released)) => (Err(message), Some(released)),
-                    None => (result, cleanup),
+                    Some((message, released)) => (Err(message), Some(released), interrupted),
+                    None => (result, cleanup, interrupted),
                 }
             });
             let polled = polled_images.into_inner();
-            let result = if cancelled() { Err(ScanError::cancelled()) } else { result };
+            // A cancel heard before the release counts. A failure of the transfer's own is kept, with the cancel said
+            // after it; one the monitor caused by stopping the transfer is the cancel alone.
+            let result = if !cancelled() {
+                result
+            } else {
+                match result {
+                    Err(error) if error.kind() != ErrorKind::Cancelled && !interrupted => {
+                        Err(ScanError::new(ErrorKind::Cancelled, crate::error::joined(error.message(), ScanError::cancelled().message())))
+                    }
+                    _ => Err(ScanError::cancelled()),
+                }
+            };
             // Every status read is in: what the transfer and the background reads heard is checked against what arrived,
             // however the transfer ended. A shortfall is kept with its error, a cancel included.
             let result = transfer.counted(result, polled, &mut output);
@@ -759,8 +817,9 @@ impl Scanner {
             if let Some(end) = retry_until
                 && Instant::now() >= edge(end)
             {
-                let finished = self.final_check(job, feeder, end, (verified_pages, output.documents.len()), scanned.get())?;
-                output.heard.finished = finished;
+                let verdict = self.final_check(job, feeder, end, (verified_pages, output.documents.len()), &scanned);
+                output.heard.scanned = scanned.get();
+                output.heard.finished = verdict?;
                 return Ok(());
             }
             let timeout = retry_until.map_or(limits.headers, |end| edge(end).saturating_duration_since(Instant::now()));
@@ -878,17 +937,20 @@ impl Scanner {
                         return Err("The scanner closed the connection before delivering a complete PDF.".into());
                     }
                     received_bytes += pdf.len() as u64;
+                    let mut pages = 0;
                     if let Some(inspect) = self.inspect_pdf {
-                        let (checked, pages) = inspect(pdf)?;
+                        let (checked, counted) = inspect(pdf)?;
                         pdf = checked;
-                        verified_pages = verified_pages.saturating_add(pages);
-                        output.heard.pages = verified_pages;
+                        pages = counted;
                     }
                     if pdf.len() as u64 > limits.job_bytes - stored_bytes {
                         return Err(ScanError::new(ErrorKind::Limit, "The inspected PDF exceeds the remaining job size limit."));
                     }
                     stored_bytes += pdf.len() as u64;
                     output.documents.push(pdf);
+                    // A PDF's pages count once it is kept.
+                    verified_pages = verified_pages.saturating_add(pages);
+                    output.heard.pages = verified_pages;
                     progress(ScanEvent::Received(output.documents.len()));
                     let ready = Instant::now() + limits.inter_document;
                     while Instant::now() < ready {
@@ -935,7 +997,8 @@ impl Scanner {
                                 }
                             }
                         }
-                        output.heard.finished = state.images.filter(|_| state.completed);
+                        // Only a count that was checked against what arrived can account for an earlier one.
+                        output.heard.finished = state.images.filter(|_| state.completed && self.countable(verified_pages));
                         return Ok(());
                     }
                     // A finished job that counted images but sent none lost them: the tray being empty now does not
@@ -989,7 +1052,15 @@ impl Scanner {
                     }
                     None => continue,
                 },
-                status => return Err(answered(status, self.explain(status, Some(job), feeder), output.documents.len())),
+                status => {
+                    let state = self.xml("ScannerStatus").ok().map(|xml| self::read_status(&xml, Some(job), feeder));
+                    // The explaining read's count is kept, as any status read's is.
+                    if let Some(n) = state.as_ref().and_then(|state| state.images) {
+                        scanned.set(scanned.get().max(n));
+                        output.heard.scanned = scanned.get();
+                    }
+                    return Err(answered(status, explained(status, state), output.documents.len()));
+                }
             }
         }
     }
@@ -1005,8 +1076,16 @@ impl Scanner {
     /// The retry window's last status read, made in the time the window kept for it. A finished job counts
     /// only when the scanner confirms every received page (`received`: verified pages and documents), as after any
     /// timed-out request. A job that ended with the feeder empty, having sent nothing and, by any status read
-    /// (`scanned`), scanned nothing, found no paper: an empty feeder, as on the ordinary path ([`explained`]).
-    fn final_check(&self, job: &JobLocation, feeder: bool, end: Instant, received: (usize, usize), scanned: u32) -> Result<Option<u32>, ScanError> {
+    /// (`scanned`), scanned nothing, found no paper: an empty feeder, as on the ordinary path ([`explained`]). A count
+    /// this read gives in time is added to `scanned`, whatever the verdict.
+    fn final_check(
+        &self,
+        job: &JobLocation,
+        feeder: bool,
+        end: Instant,
+        received: (usize, usize),
+        scanned: &std::cell::Cell<u32>,
+    ) -> Result<Option<u32>, ScanError> {
         // The transfer agent may have been shut down to end a request at the window's edge.
         let fresh = Self {
             base: self.base.clone(),
@@ -1025,17 +1104,21 @@ impl Scanner {
         &self,
         end: Instant,
         received: (usize, usize),
-        scanned: u32,
+        scanned: &std::cell::Cell<u32>,
         read: impl FnOnce(Duration) -> Option<State>,
         now: impl Fn() -> Instant,
     ) -> Result<Option<u32>, ScanError> {
         let (verified_pages, documents) = received;
         let budget = end.saturating_duration_since(now());
         let state = if budget.is_zero() { State::default() } else { in_time(read(budget).unwrap_or_default(), end, now()) };
+        // A count from a read that came in time is evidence whatever the verdict; a late one says nothing.
+        if let Some(n) = state.images {
+            scanned.set(scanned.get().max(n));
+        }
         if let Some(error) = state.problem {
             return Err(error);
         }
-        if documents == 0 && scanned == 0 && state.empty && !state.processing && !state.images.is_some_and(|n| n > 0) {
+        if documents == 0 && scanned.get() == 0 && state.empty && !state.processing && !state.images.is_some_and(|n| n > 0) {
             return Err(ScanError::new(ErrorKind::FeederEmpty, "The document feeder is empty."));
         }
         if state.completed && documents > 0 {
@@ -1053,6 +1136,19 @@ impl Scanner {
     /// while the job ran (the transfer's own, and `polled` from the background reads): see [`Self::earlier_count`].
     /// A shortfall is said with the transfer's error, before a cancel and after any other error.
     fn counted(&self, result: Result<(), ScanError>, polled: u32, output: &mut Acquisition) -> Result<(), ScanError> {
+        // A cancel that leaves no document still says what the scanner counted; a scan that ended any other way with
+        // none is left to the empty-feeder and no-document handling.
+        let earlier = output.heard.scanned.max(polled);
+        if output.documents.is_empty() {
+            return match result {
+                Err(error) if error.kind() == ErrorKind::Cancelled && earlier > 0 => {
+                    let plural = if earlier == 1 { "" } else { "s" };
+                    let counted = format!("The scanner reported {earlier} scanned image{plural}, but sent no document.");
+                    Err(ScanError::new(ErrorKind::Cancelled, crate::error::joined(&counted, error.message())))
+                }
+                result => result,
+            };
+        }
         match (result, self.earlier_count(output.heard, polled, output)) {
             (result, Ok(())) => result,
             (Ok(()), short) => short,
@@ -1428,6 +1524,17 @@ mod transfer_tests {
         // Once the request returns, the edge closes and later requests keep their own budgets.
         drop(EdgeOpen(&edge));
         assert!(resolver.resolve(&uri, &Config::default(), three).is_ok());
+    }
+
+    #[test]
+    fn no_connection_starts_with_less_left_than_ureqs_least_connect_wait() {
+        use ureq::unversioned::transport::time::Duration as Budget;
+        let now = Instant::now();
+        let three = NextTimeout { after: Budget::Exact(Duration::from_secs(3)), reason: ureq::Timeout::Connect, per_read: None, per_write: None };
+        // ureq would wait its least connect time however little is left, past the edge into the final read's time.
+        assert!(cap_connect_at(three, Some(now + Duration::from_millis(3)), now).is_err(), "a connection started too near the edge");
+        assert!(cap_connect_at(three, Some(now + Duration::from_millis(50)), now).is_ok());
+        assert!(cap_connect_at(three, None, now).is_ok());
     }
 
     #[test]
@@ -2181,13 +2288,86 @@ mod transfer_tests {
                 clock.set(ready);
                 Some(State { empty: true, ..State::default() })
             };
-            scanner.final_verdict(end, (0, 0), 0, read, || clock.get())
+            scanner.final_verdict(end, (0, 0), &std::cell::Cell::new(0), read, || clock.get())
         };
         let in_time = verdict(end - Duration::from_millis(1));
         assert!(in_time.as_ref().is_err_and(|e| e.kind() == ErrorKind::FeederEmpty), "a status ready in time was not used: {in_time:?}");
         // Begun before the end, ready at it: an empty tray it reports could still lead to the glass.
         let at_end = verdict(end);
         assert!(at_end.as_ref().is_err_and(|e| e.kind() != ErrorKind::FeederEmpty), "a status ready at the window's end was used: {at_end:?}");
+    }
+
+    #[test]
+    fn the_final_status_reads_count_is_kept_though_it_confirms_nothing() {
+        let scanner = Scanner::new("127.0.0.1:9").unwrap();
+        let end = Instant::now() + Duration::from_secs(1);
+        // One PDF arrived; the final read says the job is still scanning and has scanned three images.
+        let verdict = |ready: Instant| {
+            let clock = std::cell::Cell::new(end - Duration::from_millis(500));
+            let scanned = std::cell::Cell::new(0);
+            let read = |_| {
+                clock.set(ready);
+                Some(State { processing: true, images: Some(3), ..State::default() })
+            };
+            (scanner.final_verdict(end, (0, 1), &scanned, read, || clock.get()), scanned.get())
+        };
+        let (result, scanned) = verdict(end - Duration::from_millis(1));
+        assert!(result.is_err(), "an unfinished job was confirmed: {result:?}");
+        assert_eq!(scanned, 3, "the count of a read in time was dropped");
+        // A read ready only at the end says nothing, its count included.
+        assert_eq!(verdict(end).1, 0, "the count of a late read was kept");
+    }
+
+    #[test]
+    fn a_pdf_dropped_after_inspection_adds_no_pages() {
+        // Two images counted in the background; the first PDF is kept, and the second grows past the job's size limit
+        // once inspected, so it is dropped. Only the kept PDF's page can account for the count.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let options = ScannerOptions { image_count: ImageCount::Pages, ..ScannerOptions::default() };
+        let scan = Scanner::with_options(&listener.local_addr().unwrap().to_string(), &options)
+            .unwrap()
+            .with_pdf_inspector(|doc| if doc.starts_with(b"%PDF-B") { Ok((vec![b'%'; 200], 1)) } else { Ok((doc, 1)) });
+        let job = scan.job_location("one").unwrap();
+        let worker = std::thread::spawn(move || {
+            for body in ["%PDF-A", "%PDF-B"] {
+                let mut s = accept_request(&listener, body);
+                let mut reader = BufReader::new(&s);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                }
+                s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n{body}").as_bytes()).unwrap();
+            }
+        });
+        let mut output = Acquisition::default();
+        let limits = TransferLimits { headers: Duration::from_secs(1), job_bytes: 100, ..TransferLimits::default() };
+        let result = scan.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, limits);
+        worker.join().unwrap();
+        assert_eq!(output.documents, [b"%PDF-A"]);
+        let result = scan.counted(result, 2, &mut output);
+        let message = result.as_ref().err().map(ScanError::message).unwrap_or_default();
+        assert!(message.contains("contain 1 pages"), "the dropped PDF's page was counted: {result:?}");
+    }
+
+    #[test]
+    fn a_finished_count_nothing_checked_does_not_account_for_itself() {
+        // No inspector and the unit unknown: one image counted while the job ran, then the finished job counts three
+        // after one PDF. Nothing checked that count, so it is the possible shortfall.
+        let (unsure, output) = heard_then_finished(1, 1, "gone", Some(3), ImageCount::Unknown, None);
+        let warning = output.warning.unwrap_or_default();
+        assert!(unsure.is_ok() && warning.contains("could not be confirmed"), "the uncertainty went unsaid: {unsure:?}, {warning}");
+    }
+
+    #[test]
+    fn the_count_read_to_explain_a_failed_request_is_kept() {
+        // Nothing counted while the job ran; one PDF arrives, the next request fails, and the status read to explain it
+        // counts three documents: the failure and the possible shortfall are both said.
+        let (failed, _) = heard_then_finished(0, 1, "fail", Some(3), ImageCount::Documents, None);
+        let message = failed.as_ref().err().map(ScanError::message).unwrap_or_default();
+        assert!(message.contains("HTTP 500") && message.contains("reported 3 scanned documents"), "{failed:?}");
     }
 
     #[test]

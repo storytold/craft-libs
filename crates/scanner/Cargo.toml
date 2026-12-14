@@ -37,6 +37,7 @@ url = "2.5.8"
 windows = { version = "0.62.2", features = [
     "Devices_Enumeration",
     "Devices_Scanners",
+    "Graphics_Printing",
     "Networking",
     "Networking_Connectivity",
     "Networking_Sockets",

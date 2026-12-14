@@ -7,6 +7,7 @@ use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, Settings, Source
 use options::{Mode, Options};
 use std::cell::Cell;
 use std::time::Instant;
+use transfer::Hardware;
 pub use transfer::{SaneJob, SaneScan};
 
 pub fn installed_until(cancelled: impl Fn() -> bool) -> Result<Vec<(String, String)>, ScanError> {
@@ -178,7 +179,7 @@ impl SaneScanner {
             // The driver checks both sources now; the scan runs the glass's only if the feeder has no documents.
             let mut job = self.prepare_with(settings.with_source(feeder), &cancelled, Instant::now, process::query)?;
             let glass = self.prepare_with(settings.with_source(Source::Glass), &cancelled, Instant::now, process::query)?;
-            job.glass = Some((glass.args, glass.deskew));
+            job.glass = Some((glass.args, glass.deskew, glass.hardware));
             job.source = settings.source;
             return Ok(job);
         }
@@ -261,7 +262,14 @@ impl SaneScanner {
                 // A resolution from a range printed inexactly is a candidate: the driver must keep it as asked. One the
                 // device sets itself is read back too: it may have changed since it was listed.
                 for flag in &m.dpi_readback {
-                    let Some(got) = options::effective_dpi(&listing, flag) else { continue };
+                    // A tracked resolution the listing does not give as a number (one listed inactive, say) is not
+                    // confirmed either.
+                    let Some(got) = options::effective_dpi(&listing, flag) else {
+                        return Ok(Err(ScanError::new(
+                            ErrorKind::Unsupported,
+                            "The Linux scanner driver did not say which resolution it would scan at.",
+                        )));
+                    };
                     if (got - f64::from(settings.dpi)).abs() > options::printed_error(got) {
                         return Ok(Err(ScanError::new(
                             ErrorKind::Unsupported,
@@ -338,6 +346,12 @@ impl SaneScanner {
                                 (true, None) => Deskew::Unavailable,
                             },
                             dpi: settings.dpi,
+                            // The options no setting was sent for may change before the scan; it reads them again.
+                            hardware: Hardware {
+                                dpi: m.dpi_readback.iter().copied().filter(|key| !m.dpi_flags.contains(key)).collect(),
+                                deskew: m.deskew.clone().filter(|_| !m.deskew_settable),
+                                straighten: asked,
+                            },
                             device: self.device.clone().unwrap_or_else(|| format!("sane:{}", self.id)),
                         });
                     }
@@ -553,9 +567,10 @@ mod geometry_tests {
     }
 
     fn prepared_with(scanner: &SaneScanner, settings: Settings, refuse: &str) -> SaneJob {
+        // The readback lists the resolution the driver was opened with, as a real one does.
         let validate = |args: &[String], _: &dyn Fn() -> bool| match args.iter().any(|a| !refuse.is_empty() && a.starts_with(refuse)) {
             true => Err(ScanError::new(ErrorKind::Unsupported, "Invalid argument")),
-            false => Ok(String::new()),
+            false => Ok(if args.iter().any(|a| a == "--all-options") { "--resolution 300dpi [300]\n".to_owned() } else { String::new() }),
         };
         scanner.prepare_with(settings, || false, Instant::now, validate).expect("a job")
     }
@@ -568,7 +583,7 @@ mod geometry_tests {
                 let operand = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)?.parse::<f64>().ok());
                 Ok(match args.iter().any(|a| a == "--all-options") {
                     true => format!(
-                        "-x 0..{most}mm (in steps of 20) [{}]\n-y 0..400mm [{}]\n",
+                        "--resolution 300dpi [300]\n-x 0..{most}mm (in steps of 20) [{}]\n-y 0..400mm [{}]\n",
                         operand("-x").map_or(0.0, |x| (x / 20.0).floor() * 20.0),
                         operand("-y").unwrap_or(0.0)
                     ),
@@ -628,9 +643,16 @@ mod geometry_tests {
             };
             scanner.prepare_with(Settings::new(Source::Glass, 300, Colour::Gray, crate::Paper::Full), || false, Instant::now, validate)
         };
-        assert!(prepare("300").is_ok());
+        let job = prepare("300").expect("the device keeps 300 dpi");
+        assert_eq!(job.hardware.dpi, ["--resolution"], "the scan would not read the device's own resolution again");
         let refused = prepare("600").err().expect("a resolution the device changed was kept as 300 dpi");
         assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
+        // Listed without a value (inactive), it is not confirmed either.
+        let validate = |args: &[String], _: &dyn Fn() -> bool| {
+            Ok(if args.iter().any(|a| a == "--all-options") { "--resolution 100|300|600dpi [inactive]\n".to_owned() } else { String::new() })
+        };
+        let unread = scanner.prepare_with(Settings::new(Source::Glass, 300, Colour::Gray, crate::Paper::Full), || false, Instant::now, validate);
+        assert!(unread.is_err_and(|e| e.kind() == ErrorKind::Unsupported), "a resolution the driver did not read back was taken as confirmed");
     }
 
     #[test]
@@ -670,7 +692,11 @@ mod geometry_tests {
                 if args.iter().any(|a| a == "--auto-deskew=no") {
                     return Err(ScanError::new(ErrorKind::Unsupported, "Invalid argument"));
                 }
-                Ok(if args.iter().any(|a| a == "--all-options") { format!("--auto-deskew[=(yes|no)] [{kept}]\n") } else { String::new() })
+                Ok(if args.iter().any(|a| a == "--all-options") {
+                    format!("--resolution 300dpi [300]\n--auto-deskew[=(yes|no)] [{kept}]\n")
+                } else {
+                    String::new()
+                })
             };
             scanner.prepare_with(settings, || false, Instant::now, validate).expect("a job")
         };
@@ -689,7 +715,11 @@ mod geometry_tests {
         let prepare = |kept: &'static str, settings: Settings| {
             let scanner = desk_with("--swdeskew[=(yes|no)] [yes] [read-only]");
             let validate = move |args: &[String], _: &dyn Fn() -> bool| {
-                Ok(if args.iter().any(|a| a == "--all-options") { format!("--swdeskew[=(yes|no)] [{kept}] [read-only]\n") } else { String::new() })
+                Ok(if args.iter().any(|a| a == "--all-options") {
+                    format!("--resolution 300dpi [300]\n--swdeskew[=(yes|no)] [{kept}] [read-only]\n")
+                } else {
+                    String::new()
+                })
             };
             scanner.prepare_with(settings, || false, Instant::now, validate).expect("a job")
         };
@@ -710,7 +740,11 @@ mod geometry_tests {
         let prepare = |kept: &'static str| {
             let scanner = desk_with("--auto-deskew[=(yes|no)] [no]");
             let validate = move |args: &[String], _: &dyn Fn() -> bool| {
-                Ok(if args.iter().any(|a| a == "--all-options") { format!("--auto-deskew[=(yes|no)] [{kept}]\n") } else { String::new() })
+                Ok(if args.iter().any(|a| a == "--all-options") {
+                    format!("--resolution 300dpi [300]\n--auto-deskew[=(yes|no)] [{kept}]\n")
+                } else {
+                    String::new()
+                })
             };
             let feeder = Settings::new(Source::Feeder, 300, Colour::Gray, crate::Paper::Full);
             scanner.prepare_with(feeder, || false, Instant::now, validate).expect("a job")

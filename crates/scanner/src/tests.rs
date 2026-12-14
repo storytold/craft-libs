@@ -304,6 +304,59 @@ fn named_profile_keeps_the_referring_duplex_area() {
     }
 }
 
+/// A capability reply of `blocks` glass blocks, each nested in the one before, each holding `per_block` grey PDF profiles.
+fn nested_glass(blocks: usize, per_block: usize) -> String {
+    let profile = "<s:SettingProfile><s:ColorMode>Grayscale8</s:ColorMode><p:DocumentFormat>application/pdf</p:DocumentFormat><s:DiscreteResolution><s:XResolution>300</s:XResolution><s:YResolution>300</s:YResolution></s:DiscreteResolution></s:SettingProfile>";
+    let block = format!(
+        "<s:PlatenInputCaps><s:MaxWidth>2550</s:MaxWidth><s:MaxHeight>4200</s:MaxHeight><s:SettingProfiles>{}</s:SettingProfiles>",
+        profile.repeat(per_block)
+    );
+    format!(
+        r#"<s:ScannerCapabilities xmlns:s="http://schemas.hp.com/imaging/escl/2011/05/03" xmlns:p="http://www.pwg.org/schemas/2010/12/sm"><p:Version>2.62</p:Version>{}{}</s:ScannerCapabilities>"#,
+        block.repeat(blocks),
+        "</s:PlatenInputCaps>".repeat(blocks)
+    )
+}
+
+#[test]
+fn a_profile_in_a_nested_source_block_is_expanded_once() {
+    // Two hundred glass blocks nested in each other, one profile each: an outer block does not take its inner blocks'
+    // profiles again, so the reply expands to no more profiles than it holds.
+    let caps = Capabilities::parse(&nested_glass(200, 1)).unwrap();
+    assert!(caps.profiles.len() <= 200, "nested blocks expanded to {} profiles", caps.profiles.len());
+}
+
+#[test]
+fn a_reply_that_expands_past_the_profile_limit_is_refused() {
+    let error = Capabilities::parse(&nested_glass(1, 4097)).expect_err("more profiles than the limit were read");
+    assert_eq!(error.kind(), ErrorKind::Limit, "{error}");
+}
+
+#[test]
+fn automatic_needs_its_glass_and_its_feeder_on_one_route() {
+    // One service offers only a feeder and another only a glass, both grey at 300 dpi.
+    let service = |name: &str| {
+        let block = format!(
+            "<s:{name}><s:MaxWidth>2550</s:MaxWidth><s:MaxHeight>4200</s:MaxHeight><s:SettingProfiles><s:SettingProfile><s:ColorMode>Grayscale8</s:ColorMode><p:DocumentFormat>application/pdf</p:DocumentFormat><s:DiscreteResolution><s:XResolution>300</s:XResolution><s:YResolution>300</s:YResolution></s:DiscreteResolution></s:SettingProfile></s:SettingProfiles></s:{name}>"
+        );
+        Capabilities::parse(&format!(
+            r#"<s:ScannerCapabilities xmlns:s="http://schemas.hp.com/imaging/escl/2011/05/03" xmlns:p="http://www.pwg.org/schemas/2010/12/sm"><p:Version>2.62</p:Version>{block}</s:ScannerCapabilities>"#
+        ))
+        .unwrap()
+    };
+    let mut merged = service("AdfSimplexInputCaps").served_by("http://192.168.1.20/eSCL/");
+    merged.include(&service("PlatenInputCaps").served_by("http://192.168.1.20:8080/eSCL/"));
+    let settings = |source| Settings { source, dpi: 300, colour: Colour::Gray, paper: Paper::Letter, straighten: true };
+    assert!(merged.supports(settings(Source::Glass)) && merged.supports(settings(Source::Feeder)), "each route still takes its own source");
+    assert!(!merged.supports(settings(Source::Auto)), "neither route can scan automatically");
+    assert!(!merged.sources().contains(&Source::Auto), "automatic was offered though no route has both");
+    // One route with both offers it.
+    let mut both = service("AdfSimplexInputCaps");
+    both.include(&service("PlatenInputCaps"));
+    let both = both.served_by("http://192.168.1.20/eSCL/");
+    assert!(both.supports(settings(Source::Auto)) && both.sources().contains(&Source::Auto));
+}
+
 #[test]
 fn automatic_is_offered_with_a_glass_and_a_feeder_and_only_with_settings_both_take() {
     assert!(!Capabilities::parse(&caps()).unwrap().sources().contains(&Source::Auto), "a two-sided feeder alone is not a choice");
@@ -600,7 +653,7 @@ fn an_image_only_the_background_status_read_saw_keeps_an_empty_tray_from_turning
     let counted = posts.clone();
     let polled = std::sync::Arc::new(Gate::default());
     let (paging, answered) = (AtomicBool::new(false), AtomicBool::new(false));
-    // Paper is loaded when asked. The first page request is held until a status read has heard the job scan an image;
+    // Paper is loaded when asked. The first page request is held until the client has recorded an image a status read heard;
     // the client waits on that request meanwhile, so that read is the background one. The page then fails, and every
     // later status says the tray is empty and leaves the job out, so no read of the client's own carries the count.
     let gate = polled.clone();
@@ -612,7 +665,7 @@ fn an_image_only_the_background_status_read_saw_keeps_an_empty_tray_from_turning
                 b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
             } else if line.contains("NextDocument") {
                 paging.store(true, Ordering::Release);
-                assert!(gate.wait(Duration::from_secs(5)), "the background status read never came");
+                assert!(gate.wait(Duration::from_secs(5)), "the client never recorded the background count");
                 b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
             } else if line.contains("ScannerStatus") {
                 if !paging.load(Ordering::Acquire) {
@@ -621,7 +674,6 @@ fn an_image_only_the_background_status_read_saw_keeps_an_empty_tray_from_turning
                 if answered.swap(true, Ordering::AcqRel) {
                     return reply("<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState></ScannerStatus>");
                 }
-                gate.open();
                 reply(
                     "<ScannerStatus><AdfState>ScannerAdfLoaded</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri>\
                       <JobState>Processing</JobState><ImagesCompleted>1</ImagesCompleted></JobInfo></ScannerStatus>",
@@ -633,7 +685,18 @@ fn an_image_only_the_background_status_read_saw_keeps_an_empty_tray_from_turning
         Duration::from_secs(5),
     );
     let auto = Settings { source: Source::AutoDuplex, ..duplex() };
-    let error = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, || false, |_| {}).expect_err("no document arrived");
+    let error = scanner
+        .acquire_with_progress(
+            &Capabilities::parse(&shared_caps()).unwrap(),
+            auto,
+            || false,
+            |event: ScanEvent| {
+                if let ScanEvent::ImagesScanned(_) = event {
+                    polled.open();
+                }
+            },
+        )
+        .expect_err("no document arrived");
     assert_ne!(error.kind(), ErrorKind::FeederEmpty, "a job that scanned an image found paper: {error}");
     assert!(error.message().contains("1 scanned image"), "{error}");
     server.join().unwrap();
@@ -645,8 +708,8 @@ fn a_pdf_that_arrived_is_not_called_no_document_when_a_later_page_fails() {
     let polled = std::sync::Arc::new(Gate::default());
     let answered = AtomicBool::new(false);
     let pages = std::sync::atomic::AtomicUsize::new(0);
-    // One PDF arrives. The next page request is answered only once the background status read has heard the job scan
-    // an image; it then fails, and the status the client reads for it says the tray is empty and leaves the job out.
+    // One PDF arrives. The next page request is answered only once the client has recorded an image the background status read heard;
+    // it then fails, and the status the client reads for it says the tray is empty and leaves the job out.
     let gate = polled.clone();
     let (scanner, server) = answering_concurrently(
         move |line| {
@@ -658,13 +721,12 @@ fn a_pdf_that_arrived_is_not_called_no_document_when_a_later_page_fails() {
                 if pages.fetch_add(1, Ordering::AcqRel) == 0 {
                     return b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A".to_vec();
                 }
-                assert!(gate.wait(Duration::from_secs(5)), "the background status read never came");
+                assert!(gate.wait(Duration::from_secs(5)), "the client never recorded the background count");
                 empty("500 Internal Server Error")
             } else if line.contains("ScannerStatus") {
                 if answered.swap(true, Ordering::AcqRel) {
                     return reply("<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState></ScannerStatus>");
                 }
-                gate.open();
                 reply(
                     "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState>\
                      <ImagesCompleted>1</ImagesCompleted></JobInfo></ScannerStatus>",
@@ -675,7 +737,18 @@ fn a_pdf_that_arrived_is_not_called_no_document_when_a_later_page_fails() {
         },
         Duration::from_secs(4),
     );
-    let scan = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).expect("the PDF is kept");
+    let scan = scanner
+        .acquire_with_progress(
+            &Capabilities::parse(&caps()).unwrap(),
+            duplex(),
+            || false,
+            |event: ScanEvent| {
+                if let ScanEvent::ImagesScanned(_) = event {
+                    polled.open();
+                }
+            },
+        )
+        .expect("the PDF is kept");
     server.join().unwrap();
     assert_eq!(scan.documents, [b"%PDF-A"]);
     let warning = scan.warning.expect("the failed second document is said");
@@ -687,7 +760,7 @@ fn a_pdf_that_arrived_is_not_called_no_document_when_a_later_page_fails() {
 fn a_larger_count_only_the_background_status_read_heard_is_said_when_fewer_pages_arrive() {
     let polled = std::sync::Arc::new(Gate::default());
     let (paging, answered, pages) = (AtomicBool::new(false), AtomicBool::new(false), std::sync::atomic::AtomicUsize::new(0));
-    // The first page request is held until a status read has heard the job scan two images; the client waits on that
+    // The first page request is held until the client has recorded two images a status read heard; the client waits on that
     // request meanwhile, so that read is the background one. One one-page PDF then arrives, the next request finds no
     // document, and every later status says the job finished without a count.
     let gate = polled.clone();
@@ -703,7 +776,7 @@ fn a_larger_count_only_the_background_status_read_heard_is_said_when_fewer_pages
                     return empty("404 Not Found");
                 }
                 paging.store(true, Ordering::Release);
-                assert!(gate.wait(Duration::from_secs(5)), "the background status read never came");
+                assert!(gate.wait(Duration::from_secs(5)), "the client never recorded the background count");
                 b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A".to_vec()
             } else if line.contains("ScannerStatus") {
                 if !paging.load(Ordering::Acquire) {
@@ -712,7 +785,6 @@ fn a_larger_count_only_the_background_status_read_heard_is_said_when_fewer_pages
                 if answered.swap(true, Ordering::AcqRel) {
                     return job("<JobState>Completed</JobState>");
                 }
-                gate.open();
                 job("<JobState>Processing</JobState><ImagesCompleted>2</ImagesCompleted>")
             } else {
                 empty("204 No Content")
@@ -721,7 +793,18 @@ fn a_larger_count_only_the_background_status_read_heard_is_said_when_fewer_pages
         Duration::from_secs(4),
     );
     let scanner = scanner.with_pdf_inspector(|doc| Ok((doc, 1)));
-    let scan = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).expect("the PDF is kept");
+    let scan = scanner
+        .acquire_with_progress(
+            &Capabilities::parse(&caps()).unwrap(),
+            duplex(),
+            || false,
+            |event: ScanEvent| {
+                if let ScanEvent::ImagesScanned(_) = event {
+                    polled.open();
+                }
+            },
+        )
+        .expect("the PDF is kept");
     server.join().unwrap();
     assert_eq!(scan.documents, [b"%PDF-A"]);
     let warning = scan.warning.expect("a possible shortfall is said");
@@ -749,7 +832,7 @@ fn a_cancel_before_the_release_keeps_the_shortfall_said_with_it() {
                     return empty("404 Not Found");
                 }
                 paging.store(true, Ordering::Release);
-                assert!(gate.wait(Duration::from_secs(5)), "the background status read never came");
+                assert!(gate.wait(Duration::from_secs(5)), "the client never recorded the background count");
                 b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A".to_vec()
             } else if line.contains("ScannerStatus") {
                 if !paging.load(Ordering::Acquire) {
@@ -758,7 +841,6 @@ fn a_cancel_before_the_release_keeps_the_shortfall_said_with_it() {
                 if answered.swap(true, Ordering::AcqRel) {
                     return job("<JobState>Completed</JobState>");
                 }
-                gate.open();
                 job("<JobState>Processing</JobState><ImagesCompleted>2</ImagesCompleted>")
             } else {
                 empty("204 No Content")
@@ -768,11 +850,172 @@ fn a_cancel_before_the_release_keeps_the_shortfall_said_with_it() {
     );
     let scanner = scanner.with_pdf_inspector(|doc| Ok((doc, 1)));
     let cancel = || cancel_now.load(Ordering::Acquire);
-    let scan = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), cancel, |_| {}).expect("the PDF is kept");
+    let scan = scanner
+        .acquire_with_progress(&Capabilities::parse(&caps()).unwrap(), duplex(), cancel, |event: ScanEvent| {
+            if let ScanEvent::ImagesScanned(_) = event {
+                polled.open();
+            }
+        })
+        .expect("the PDF is kept");
     server.join().unwrap();
     assert_eq!(scan.documents, [b"%PDF-A"]);
     let warning = scan.warning.expect("the shortfall and the cancel are said");
     assert!(warning.contains("reported 2 scanned images") && warning.contains("cancelled"), "{warning}");
+}
+
+#[test]
+fn a_scanner_that_refuses_the_connection_is_offline() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    let error = Scanner::new(&address).unwrap().capabilities().expect_err("nothing listens there");
+    assert_eq!(error.kind(), ErrorKind::Offline, "{error}");
+}
+
+/// The text a scan's outcome gives: its error, or, with the pages kept, its warning.
+fn outcome_text(result: &Result<Acquisition, ScanError>) -> String {
+    match result {
+        Err(error) => error.message().to_owned(),
+        Ok(scan) => scan.warning.clone().unwrap_or_default(),
+    }
+}
+
+#[test]
+fn a_count_the_background_read_heard_with_a_jam_is_still_said() {
+    let jammed = std::sync::Arc::new(Gate::default());
+    let (answered, pages) = (AtomicBool::new(false), std::sync::atomic::AtomicUsize::new(0));
+    // One one-page PDF arrives. The next page request is held until a status read reports a jam after three scanned
+    // images; the client waits on that request meanwhile, so that read is the background one. Every later status
+    // reports the jam without a count, so no read of the client's own carries it.
+    let gate = jammed.clone();
+    let (scanner, server) = answering_concurrently(
+        move |line| {
+            let empty = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes();
+            let reply = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
+            if line.starts_with("POST") {
+                b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            } else if line.contains("NextDocument") {
+                if pages.fetch_add(1, Ordering::AcqRel) == 0 {
+                    return b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A".to_vec();
+                }
+                assert!(gate.wait(Duration::from_secs(5)), "the background status read never came");
+                empty("404 Not Found")
+            } else if line.contains("ScannerStatus") {
+                if pages.load(Ordering::Acquire) < 2 {
+                    return reply("<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>");
+                }
+                if answered.swap(true, Ordering::AcqRel) {
+                    return reply("<ScannerStatus><AdfState>ScannerAdfJam</AdfState></ScannerStatus>");
+                }
+                gate.open();
+                reply(
+                    "<ScannerStatus><AdfState>ScannerAdfJam</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri>\
+                     <JobState>Processing</JobState><ImagesCompleted>3</ImagesCompleted></JobInfo></ScannerStatus>",
+                )
+            } else {
+                empty("204 No Content")
+            }
+        },
+        Duration::from_secs(4),
+    );
+    let scanner = scanner.with_pdf_inspector(|doc| Ok((doc, 1)));
+    let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {});
+    server.join().unwrap();
+    let text = outcome_text(&result);
+    assert!(text.contains("reported 3 scanned images"), "the count heard with the jam went unsaid: {result:?}");
+}
+
+#[test]
+fn a_cancel_that_leaves_no_document_keeps_the_count_heard() {
+    let cancel_now = std::sync::Arc::new(AtomicBool::new(false));
+    let cancelling = cancel_now.clone();
+    // The scanner is busy at first, and its status says two images are scanned so far; the caller cancels as that status
+    // is read, before any PDF arrives.
+    let (scanner, server) = answering_concurrently(
+        move |line| {
+            let empty = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes();
+            let reply = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
+            if line.starts_with("POST") {
+                b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            } else if line.contains("NextDocument") {
+                empty("503 Service Unavailable")
+            } else if line.contains("ScannerStatus") {
+                cancelling.store(true, Ordering::Release);
+                reply(
+                    "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState>\
+                     <ImagesCompleted>2</ImagesCompleted></JobInfo></ScannerStatus>",
+                )
+            } else {
+                empty("204 No Content")
+            }
+        },
+        Duration::from_secs(3),
+    );
+    let cancel = || cancel_now.load(Ordering::Acquire);
+    let error = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), cancel, |_| {}).expect_err("nothing arrived");
+    server.join().unwrap();
+    assert_eq!(error.kind(), ErrorKind::Cancelled, "{error}");
+    assert!(error.message().contains("reported 2 scanned images"), "the count heard before the cancel went unsaid: {error}");
+}
+
+#[test]
+fn a_cancel_heard_while_the_tray_is_read_wins_over_its_fault() {
+    let cancel_now = std::sync::Arc::new(AtomicBool::new(false));
+    let cancelling = cancel_now.clone();
+    // An automatic scan reads the tray first; the scanner reports a jam, and the caller cancels as it is read.
+    let (scanner, server) = answering(
+        move |line| {
+            if line.contains("ScannerStatus") {
+                cancelling.store(true, Ordering::Release);
+                let body = "<ScannerStatus><AdfState>ScannerAdfJam</AdfState></ScannerStatus>";
+                return format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
+            }
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+        },
+        Duration::from_secs(2),
+    );
+    let auto = Settings { source: Source::AutoDuplex, ..duplex() };
+    let cancel = || cancel_now.load(Ordering::Acquire);
+    let error = scanner.acquire(&Capabilities::parse(&shared_caps()).unwrap(), auto, cancel, |_| {}).expect_err("the scan was cancelled");
+    server.join().unwrap();
+    assert_eq!(error.kind(), ErrorKind::Cancelled, "the tray's fault hid the cancel: {error}");
+}
+
+#[test]
+fn a_transfer_failure_is_kept_with_a_cancel_heard_after_it() {
+    let cancel_now = std::sync::Arc::new(AtomicBool::new(false));
+    let (cancelling, pages, failed) = (cancel_now.clone(), std::sync::atomic::AtomicUsize::new(0), AtomicBool::new(false));
+    // One PDF arrives and the next page request fails. The caller cancels as the status that explains the failure is
+    // read; its cancel check answers only on the caller's thread, so no background check cuts the transfer short.
+    let (scanner, server) = answering_concurrently(
+        move |line| {
+            let empty = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes();
+            let reply = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
+            if line.starts_with("POST") {
+                b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            } else if line.contains("NextDocument") {
+                if pages.fetch_add(1, Ordering::AcqRel) == 0 {
+                    return b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A".to_vec();
+                }
+                failed.store(true, Ordering::Release);
+                empty("500 Internal Server Error")
+            } else if line.contains("ScannerStatus") {
+                if failed.load(Ordering::Acquire) {
+                    cancelling.store(true, Ordering::Release);
+                }
+                reply("<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>")
+            } else {
+                empty("204 No Content")
+            }
+        },
+        Duration::from_secs(3),
+    );
+    let caller = std::thread::current().id();
+    let cancel = || std::thread::current().id() == caller && cancel_now.load(Ordering::Acquire);
+    let scan = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), cancel, |_| {}).expect("the PDF is kept");
+    server.join().unwrap();
+    let warning = scan.warning.unwrap_or_default();
+    assert!(warning.contains("HTTP 500") && warning.contains("cancelled"), "the failure or the cancel went unsaid: {warning}");
 }
 
 #[test]

@@ -36,7 +36,7 @@ struct Caps {
 }
 
 fn unsupported() -> ScanError {
-    ScanError::new(ErrorKind::Unsupported, "The TWAIN driver does not support that setting.")
+    condition(ffi::TWRC_FAILURE, Some(13))
 }
 
 impl Negotiate for Caps {
@@ -347,11 +347,45 @@ fn a_driver_that_turns_straightening_off_for_the_chosen_size_says_so() {
 }
 
 #[test]
+fn a_capability_the_driver_cannot_read_now_is_not_taken_as_absent() {
+    /// A driver that answers every capability call with `code`, the condition of a failed call.
+    struct Answers(u16);
+    impl Negotiate for Answers {
+        fn get(&mut self, _: u16, _: bool) -> Result<Container, ScanError> {
+            Err(condition(ffi::TWRC_FAILURE, Some(self.0)))
+        }
+        fn set(&mut self, _: u16, _: u16, _: u32) -> Result<bool, ScanError> {
+            Err(condition(ffi::TWRC_FAILURE, Some(self.0)))
+        }
+        fn set_area(&mut self, _: f64, _: f64) -> Result<Edges, ScanError> {
+            Err(condition(ffi::TWRC_FAILURE, Some(self.0)))
+        }
+    }
+    let glass = Settings::new(Source::Glass, 200, Colour::Gray, Paper::Letter);
+    // TWCC_CAPSEQERROR and TWCC_CAPBADOPERATION: the driver's window may have turned to the feeder, and it will not say.
+    for code in [14, 15] {
+        assert!(effective_settings(&mut Answers(code), glass).is_err(), "condition {code} named the pages as the glass's");
+        assert!(!one_sided(&mut Answers(code)), "condition {code} confirmed a one-sided scan");
+    }
+    // TWCC_CAPUNSUPPORTED: a flatbed with no feeder setting.
+    assert_eq!(effective_settings(&mut Answers(13), glass).ok().map(|(source, _)| source), Some(Source::Glass));
+    assert!(one_sided(&mut Answers(13)));
+}
+
+#[test]
 fn the_device_stays_taken_until_the_twain_source_has_closed() {
     /// Stands for the session: on closing, it records whether another job could take the device now.
     struct Closing<'a> {
         key: String,
         free_while_closing: &'a std::cell::Cell<Option<bool>>,
+    }
+    impl Close for Closing<'_> {
+        fn close(&mut self) -> Result<(), ScanError> {
+            Ok(())
+        }
+        fn asked_to_enable(&self) -> bool {
+            true
+        }
     }
     impl Drop for Closing<'_> {
         fn drop(&mut self) {
@@ -383,6 +417,9 @@ fn a_source_that_does_not_close_keeps_its_pages_but_makes_the_device_rest() {
         fn close(&mut self) -> Result<(), ScanError> {
             Err("TWRC_FAILURE".into())
         }
+        fn asked_to_enable(&self) -> bool {
+            true
+        }
     }
     let key = format!("twain-test-{}", line!());
     let scan = TwainScan {
@@ -400,6 +437,37 @@ fn a_source_that_does_not_close_keeps_its_pages_but_makes_the_device_rest() {
     assert!(ended.warning.is_some_and(|w| w.contains("close")), "the caller is told the driver did not close");
     let next = guard::lease(&key);
     assert!(next.as_ref().is_err_and(|e| e.kind() == ErrorKind::Resting), "the device rests after a teardown that failed");
+}
+
+#[test]
+fn a_setting_the_driver_refuses_before_the_source_is_enabled_starts_no_rest() {
+    /// Stands for a session that closes as asked, with the Source asked to enable or not, or failing to close.
+    struct Closes {
+        enabled: bool,
+        closes: bool,
+    }
+    impl Close for Closes {
+        fn close(&mut self) -> Result<(), ScanError> {
+            if self.closes { Ok(()) } else { Err("TWRC_FAILURE".into()) }
+        }
+        fn asked_to_enable(&self) -> bool {
+            self.enabled
+        }
+    }
+    let rests = |enabled: bool, closes: bool| {
+        let key = format!("twain-test-{}-{enabled}-{closes}", line!());
+        let held = Held { session: Closes { enabled, closes }, lease: guard::lease(&key).unwrap().before_sending() };
+        let _ = held.finish(Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver refused the setting.")));
+        let next = guard::lease(&key);
+        let resting = next.as_ref().is_err_and(|e| e.kind() == ErrorKind::Resting);
+        if let Ok(lease) = next {
+            lease.finished(true);
+        }
+        resting
+    };
+    assert!(!rests(false, true), "a refusal before any acquisition made the device rest");
+    assert!(rests(true, true), "a failed job the Source was asked to start did not make the device rest");
+    assert!(rests(false, false), "a session that did not close did not make the device rest");
 }
 
 #[test]
@@ -439,7 +507,7 @@ struct Script {
 
 /// [`super::run`] for a driver whose settings need no reading back.
 fn run(d: &mut impl Driver, cancelled: &dyn Fn() -> bool, report: &dyn Fn(ScanEvent)) -> Result<TwainScan, ScanError> {
-    super::run(d, cancelled, report, &mut |_| Ok(()), &std::cell::Cell::new(false))
+    super::run(d, cancelled, report, &mut |_| Ok(()))
 }
 
 impl Driver for Script {
@@ -679,22 +747,30 @@ fn a_setting_the_driver_could_not_read_leaves_the_source_unknown_not_inferred() 
 }
 
 #[test]
-fn no_paper_found_during_a_page_transfer_is_a_feeder_failure_not_an_empty_feeder() {
-    // The Source said a page was ready, then answered the transfer with TWCC_NOMEDIA: the feeder failed mid-feed, so
-    // an automatic scan keeps that error and does not turn to the glass.
-    let mut caps = sheet_feeder();
-    caps.accepts = |cap, value| match cap {
-        ICAP_XRESOLUTION | ICAP_YRESOLUTION => Some(value != fix32(300.0)),
-        _ => Some(true),
+fn an_empty_first_transfer_turns_an_automatic_scan_to_the_glass_only_once_the_source_has_disabled() {
+    // A feeder that cannot sense paper says a page is ready, then answers the first transfer with TWCC_NOMEDIA: no page
+    // arrived, so an automatic scan turns to the glass, but only on a Source that disabled cleanly.
+    let desk = |refuses_disable: bool| {
+        let mut caps = sheet_feeder();
+        // This scanner can turn its feeder off and scan the glass.
+        caps.accepts = |cap, value| match cap {
+            ICAP_XRESOLUTION | ICAP_YRESOLUTION => Some(value != fix32(300.0)),
+            _ => Some(true),
+        };
+        let transfers = vec![Err(ScanError::new(ErrorKind::FeederEmpty, "There is no paper to scan.")), page()];
+        let script = Script { notices: [Notice::Ready, Notice::Ready].into(), transfers: transfers.into(), refuses_disable, ..Script::default() };
+        Desk { caps, script }
     };
-    let transfers = vec![Err(ScanError::new(ErrorKind::FeederEmpty, "There is no paper to scan."))];
-    let script = Script { notices: [Notice::Ready, Notice::Ready].into(), transfers: transfers.into(), ..Script::default() };
-    let mut desk = Desk { caps, script };
     let auto = Settings::new(Source::Auto, 200, Colour::Gray, Paper::Letter);
-    let error = scan_with(&mut desk, auto, &|| false, &|_| {}).err().expect("no glass scan");
+    let mut clean = desk(false);
+    let scan = scan_with(&mut clean, auto, &|| false, &|_| {}).expect("the glass is scanned");
+    assert_eq!(scan.source, Source::Glass, "an empty feeder that sent no page did not turn to the glass");
+    assert_eq!(clean.script.log.iter().filter(|s| **s == "enable").count(), 2, "a feeder scan, then a glass scan");
+    // The same empty transfer, on a Source that will not disable: no glass scan is configured on it.
+    let mut stuck = desk(true);
+    let error = scan_with(&mut stuck, auto, &|| false, &|_| {}).err().expect("no glass scan");
     assert_ne!(error.kind(), ErrorKind::FeederEmpty, "{error}");
-    assert!(error.message().contains("no paper"), "the feeder's own error is kept: {error}");
-    assert_eq!(desk.script.log.iter().filter(|s| **s == "enable").count(), 1, "one scan only");
+    assert_eq!(stuck.script.log.iter().filter(|s| **s == "enable").count(), 1, "a glass scan ran on a Source still enabled");
 }
 
 #[test]
@@ -967,12 +1043,12 @@ fn a_duplex_source_that_keeps_two_sided_scanning_on_is_not_used_for_one_side() {
 
 #[test]
 fn a_grid_point_half_a_dpi_from_a_whole_resolution_offers_it() {
-    // X reaches 304.5 dpi on its grid and Y offers only 304.5: both take the 305 dpi a scan asks for, as `configure`
-    // reads back 304.5 for it.
+    // X reaches 304.5 dpi on its grid and Y offers only 304.5: both take the 304 and 305 dpi a scan may ask for, as
+    // `configure` reads back 304.5 for either.
     let x = Container::Range { min: fix32(301.5), max: fix32(304.5), step: fix32(3.0) };
     let y = Container::One(fix32(304.5));
     assert!(accepts(&x, 305), "the grid point is exactly half a dpi away");
-    assert_eq!(common_dpi(&x, &y), [305]);
+    assert_eq!(common_dpi(&x, &y), [304, 305]);
     // Past the range's end by more than half a dpi, or between grid points, it is not offered.
     assert!(!accepts(&x, 306) && !accepts(&x, 303) && !accepts(&x, 300));
 }
@@ -997,6 +1073,12 @@ fn axes_whose_ranges_overlap_offer_the_resolutions_they_share() {
     // Axes that report the same range offer what that range offers alone.
     let same = Container::Range { min: fix32(100.0), max: fix32(600.0), step: fix32(100.0) };
     assert_eq!(common_dpi(&same, &same), dpi_choices(&same));
+    // Listed values: 320.5 on one axis is within half a dpi of 320, which the other lists, as acquisition reads it.
+    let (x, y) = (Container::List(vec![fix32(320.5)]), Container::List(vec![fix32(320.0)]));
+    assert_eq!(common_dpi(&x, &y), [320], "a usable listed resolution was refused");
+    // More than half a dpi away on either axis is still refused.
+    let (x, y) = (Container::List(vec![fix32(320.6)]), Container::List(vec![fix32(320.0)]));
+    assert!(common_dpi(&x, &y).is_empty(), "{:?}", common_dpi(&x, &y));
 }
 
 #[test]

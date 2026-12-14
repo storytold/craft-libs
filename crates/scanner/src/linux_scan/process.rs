@@ -39,20 +39,49 @@ pub(super) fn chunk(pipe: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<u
 /// operation finished cleanly, its pipes at their end and the driver successful; a failed or stopped one has it
 /// killed too.
 ///
-/// The leader's exit is seen without reaping it, and it is reaped only after the last signal to its group. Until
-/// then its process id, which is the group's, cannot be given to another process, so a signal never reaches a group
-/// that reused the number.
+/// The group is led by an anchor of its own, not by the driver: a shell that ignores the stop signals and waits on a
+/// pipe only this holds. A group's number cannot be given to another process while one of its members lives, and the
+/// anchor lives until the last signal to the group, a kill, ends it, or until this closes its pipe once no signal is
+/// left to send. So a signal never reaches a group that reused the number, even on a host that ignores SIGCHLD, where
+/// the system reaps the driver the moment it exits. The driver's exit is seen without reaping it.
 pub(super) struct Driver {
     pub(super) child: Child,
+    /// The driver's own process id.
+    pid: Pid,
     group: Pid,
+    anchor: Child,
     drained: bool,
+    /// The driver was reaped, here or by the system.
     reaped: bool,
+    /// The anchor was killed or released: the group's number is no longer held, and no signal goes to it.
+    ended: bool,
 }
 
+/// The anchor's script: stop signals leave it running, and it ends at the end of its input.
+const ANCHOR: &str = "trap '' HUP INT QUIT TERM; read -r line";
+
 impl Driver {
-    pub(super) fn new(child: Child) -> Self {
-        let group = Pid::from_child(&child);
-        Self { child, group, drained: false, reaped: false }
+    /// Start `cmd` in a new process group that its anchor leads.
+    pub(super) fn spawn(cmd: &mut Command) -> Result<Self, ScanError> {
+        let mut anchor = Command::new("/bin/sh")
+            .args(["-c", ANCHOR])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Could not start the scan supervisor: {e}"))?;
+        let group = Pid::from_child(&anchor);
+        let child = match cmd.process_group(group.as_raw_nonzero().get()).spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                drop(anchor.stdin.take());
+                let _ = anchor.wait();
+                return Err(launch_error(e));
+            }
+        };
+        let pid = Pid::from_child(&child);
+        Ok(Self { child, pid, group, anchor, drained: false, reaped: false, ended: false })
     }
 
     /// The operation finished cleanly: every output pipe was read to its end and the driver succeeded, with no stop
@@ -61,14 +90,13 @@ impl Driver {
         self.drained = true;
     }
 
-    /// How the leader ended, if it has, leaving it unreaped. A host that ignores SIGCHLD lets the system reap it first:
-    /// its status is lost (ECHILD), and so is the group's number, which another process may now hold. It is then
-    /// taken as reaped, so no signal goes to that number, and the error says the leader has ended.
+    /// How the driver ended, if it has, leaving it unreaped. A host that ignores SIGCHLD lets the system reap it first:
+    /// its status is lost (ECHILD), and the error says it has ended. The anchor still holds the group's number.
     pub(super) fn exited(&mut self) -> io::Result<Option<ExitStatus>> {
         if self.reaped {
             return Ok(None);
         }
-        let seen = waitid(WaitId::Pid(self.group), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT).map_err(|e| {
+        let seen = waitid(WaitId::Pid(self.pid), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT).map_err(|e| {
             if e == rustix::io::Errno::CHILD {
                 self.reaped = true;
             }
@@ -85,19 +113,24 @@ impl Driver {
         }))
     }
 
-    /// Send `signal` to the driver's group; nothing once the leader is reaped.
-    pub(super) fn signal(&self, signal: Signal) {
-        if !self.reaped {
+    /// Send `signal` to the driver's group while its anchor holds the number. A kill ends the anchor too, so it is the
+    /// last signal the group gets.
+    pub(super) fn signal(&mut self, signal: Signal) {
+        if !self.ended {
             let _ = kill_process_group(self.group, signal);
+            self.ended = signal == Signal::KILL;
         }
     }
 
-    /// Reap the leader, after the last signal to its group.
+    /// Reap the driver, then release its anchor and reap it: after this no signal goes to the group.
     pub(super) fn reap(&mut self) {
         if !self.reaped {
             let _ = self.child.wait();
             self.reaped = true;
         }
+        self.ended = true;
+        drop(self.anchor.stdin.take());
+        let _ = self.anchor.wait();
     }
 }
 
@@ -136,7 +169,14 @@ fn outcome(seen: io::Result<Option<ExitStatus>>, data: &[u8], tail: &[u8]) -> Op
     }
     let reason = String::from_utf8_lossy(tail);
     let last = reason.lines().rev().map(str::trim).find(|s| !s.is_empty()).unwrap_or("The driver could not inspect the device.");
-    Some(Err(format!("SANE: {last}").into()))
+    let kind = if busy(last) { ErrorKind::Busy } else { ErrorKind::Other };
+    Some(Err(ScanError::new(kind, format!("SANE: {last}"))))
+}
+
+/// Whether a scanimage diagnostic says another program holds the device: it could not open it because it is busy.
+/// scanimage exits with 1, its code for any failure, so only this message (in the C locale it runs in) says why.
+pub(super) fn busy(line: &str) -> bool {
+    line.starts_with("scanimage: open of device") && line.ends_with(": Device busy")
 }
 
 pub(super) const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -146,14 +186,13 @@ pub(super) fn query(args: &[String], cancelled: &dyn Fn() -> bool) -> Result<Str
     query_command(command().args(args), cancelled, QUERY_TIMEOUT)
 }
 
-fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Duration) -> Result<String, ScanError> {
+pub(super) fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Duration) -> Result<String, ScanError> {
     // Cancellation wins over a launch failure, such as scanimage not being installed.
     if cancelled() {
         return Err(ScanError::new(ErrorKind::Cancelled, "Scanner discovery cancelled."));
     }
-    let child = cmd.process_group(0).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(launch_error)?;
     // From here on, a panic in `cancelled` still stops and reaps the driver as it unwinds.
-    let mut driver = Driver::new(child);
+    let mut driver = Driver::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()))?;
     let pipes = (driver.child.stdout.take(), driver.child.stderr.take());
     let mut ended = false;
     let result = (|| {
@@ -225,12 +264,23 @@ pub(super) mod tests {
         assert_eq!(run("head -c 600000 /dev/zero", false, timeout).unwrap_err().kind(), ErrorKind::Limit);
     }
     #[test]
+    fn a_device_another_program_holds_is_busy_when_inspected_and_other_failures_are_not() {
+        let timeout = Duration::from_secs(4);
+        for (message, kind) in [
+            ("scanimage: open of device test:0 failed: Device busy", ErrorKind::Busy),
+            ("scanimage: open of device test:0 failed: Invalid argument", ErrorKind::Other),
+        ] {
+            let error = run(&format!("echo '{message}' >&2; exit 1"), false, timeout).expect_err(message);
+            assert_eq!(error.kind(), kind, "{message}: {error}");
+        }
+    }
+
+    #[test]
     fn a_driver_seen_to_exit_keeps_its_process_id_until_it_is_reaped() {
         use std::os::unix::process::ExitStatusExt;
         for (script, code, signal) in [("exit 3", Some(3), None), ("kill -9 $$", None, Some(9))] {
-            let child = Command::new("/bin/sh").args(["-c", script]).process_group(0).spawn().unwrap();
-            let entry = std::path::Path::new("/proc").join(child.id().to_string());
-            let mut driver = Driver::new(child);
+            let mut driver = Driver::spawn(Command::new("/bin/sh").args(["-c", script])).unwrap();
+            let entry = std::path::Path::new("/proc").join(driver.child.id().to_string());
             let mut status = None;
             for _ in 0..400 {
                 status = driver.exited().unwrap();
@@ -260,19 +310,22 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_driver_the_system_reaped_first_is_never_signalled_through_its_old_group_number() {
-        // A host that ignores SIGCHLD has the system reap the driver before it is seen to exit; here another wait
-        // reaps it first, as the system would, so its group's number is no longer this driver's.
-        let child = Command::new("/bin/sh").args(["-c", "exit 0"]).process_group(0).spawn().unwrap();
-        let group = Pid::from_child(&child);
-        let mut driver = Driver::new(child);
-        let reaped = waitid(WaitId::Pid(group), WaitIdOptions::EXITED);
+    fn a_driver_the_system_reaped_first_leaves_its_group_number_held_until_the_last_signal() {
+        use rustix::process::test_kill_process_group;
+        // A host that ignores SIGCHLD has the system reap the driver the moment it exits; here another wait reaps it
+        // first, as the system would.
+        let mut driver = Driver::spawn(Command::new("/bin/sh").args(["-c", "exit 0"])).unwrap();
+        let reaped = waitid(WaitId::Pid(driver.pid), WaitIdOptions::EXITED);
         assert!(reaped.is_ok_and(|seen| seen.is_some()), "the stand-in for the system did not reap the driver");
         let seen = driver.exited();
         assert!(seen.as_ref().is_err_and(lost), "{seen:?}");
-        // From here no signal goes to the number, which another process may now hold, and no wait is made.
-        assert!(driver.reaped, "the driver still counts its lost group as its own");
-        assert!(matches!(driver.exited(), Ok(None)));
+        assert!(matches!(driver.exited(), Ok(None)), "a lost driver is waited for again");
+        // The group's number is still this driver's, so a stop sent now reaches no other process.
+        let group = driver.group;
+        assert!(test_kill_process_group(group).is_ok(), "the group's number was let go with the driver");
+        driver.signal(Signal::KILL);
+        driver.reap();
+        assert!(test_kill_process_group(group).is_err(), "the group outlived its last signal");
     }
 
     /// Whether process `pid` still runs: present and not a zombie waiting to be reaped. Waits a bounded time for the

@@ -17,7 +17,7 @@ fn answer(owner: &str, ty: u16, value: &[u8]) -> Vec<u8> {
 }
 /// What an exchange reports when every question went out on `link`.
 fn sent_on(link: u32, questions: &[Vec<u8>]) -> transport::Sent {
-    (0..questions.len()).map(|place| (link, place)).collect()
+    (0..questions.len()).map(|place| ((link, place), true)).collect()
 }
 fn feed(c: &mut Catalog, packet: Vec<u8>) {
     for r in dns::records(&packet).unwrap() {
@@ -359,6 +359,43 @@ fn a_txt_question_counts_as_unanswered_only_on_the_link_it_was_sent_on() {
 }
 
 #[test]
+fn a_txt_question_that_had_only_part_of_its_window_does_not_settle_the_path() {
+    let ty = SERVICES[0];
+    let full = format!("Office.{ty}");
+    let mut srv = vec![0, 0, 0, 0, 0, 80];
+    srv.extend(wire_name("office.local"));
+    // The scanner answers without its TXT. Every later question goes out on its link, but only in the repeat send,
+    // with part of the window (`whole_window` false), or in the first, with all of it.
+    let browse = |whole_window: bool| {
+        let mut rows = Vec::new();
+        let mut round = 0;
+        browse_with(
+            Vec::new(),
+            &|| false,
+            |devices| rows = devices,
+            |questions, _, receive| {
+                if round == 0 {
+                    for message in [answer(ty, PTR, &wire_name(&full)), answer(&full, SRV, &srv), answer("office.local", A, &[192, 168, 1, 3])] {
+                        receive(2, &message);
+                    }
+                }
+                round += 1;
+                Ok(sent_on(2, questions).into_keys().map(|question| (question, round == 1 || whole_window)).collect())
+            },
+        )
+        .unwrap();
+        rows
+    };
+    let short = browse(false);
+    assert!(
+        short.iter().filter(|d| d.name == "Office").all(|d| d.addresses.is_empty()),
+        "a TXT question with part of its window let the scanner be offered with a guessed path: {short:?}"
+    );
+    let whole = browse(true);
+    assert!(whole.iter().any(|d| d.addresses.iter().any(|a| a == "http://192.168.1.3/eSCL")), "{whole:?}");
+}
+
+#[test]
 fn a_link_that_comes_up_between_rounds_is_known_when_its_replies_arrive() {
     let ty = SERVICES[0];
     let full = format!("Office.{ty}");
@@ -366,29 +403,76 @@ fn a_link_that_comes_up_between_rounds_is_known_when_its_replies_arrive() {
     srv.extend(wire_name("office.local"));
     let wifi = Subnet { link: 1, address: Ipv4Addr::new(10, 0, 0, 5), prefix: 24 };
     let ethernet = Subnet { link: 2, address: Ipv4Addr::new(192, 168, 1, 20), prefix: 24 };
-    let mut rows = Vec::new();
+    let mut den_srv = vec![0, 0, 0, 0, 0, 80];
+    den_srv.extend(wire_name("den.local"));
+    let den = format!("Den.{ty}");
+    let rows = std::cell::RefCell::new(Vec::<Device>::new());
     let mut round = 0;
-    // The browse starts with the Wi-Fi link only; Ethernet is up by the time the exchange runs, which hears the
-    // scanner on it.
+    let mut heard_in_time = None;
+    // The first exchange runs with the Wi-Fi link only, and hears a Wi-Fi scanner whose address is still to come, so a
+    // second exchange asks for it. Ethernet is up by then: that exchange's own subnets include it, and it hears the
+    // Ethernet scanner, which must be offered while that exchange still runs.
     browse_with(
         vec![wifi],
         &|| false,
-        |devices| rows = devices,
+        |devices| *rows.borrow_mut() = devices,
         |questions, routes, receive| {
             round += 1;
             if round == 1 {
+                routes(vec![wifi]);
+                for message in [answer(ty, PTR, &wire_name(&den)), answer(&den, TXT, b"\x07rs=eSCL"), answer(&den, SRV, &den_srv)] {
+                    receive(1, &message);
+                }
+            } else if round == 2 {
                 routes(vec![wifi, ethernet]);
                 for message in [answer(ty, PTR, &wire_name(&full)), answer(&full, TXT, b"\x07rs=eSCL"), answer(&full, SRV, &srv)] {
                     receive(2, &message);
                 }
                 receive(2, &answer("office.local", A, &[192, 168, 1, 3]));
+                let office = rows.borrow().iter().find(|d| d.name == "Office").cloned();
+                heard_in_time = Some(office.is_some_and(|d| d.addresses.iter().any(|a| a == "http://192.168.1.3/eSCL")));
             }
-            Ok(sent_on(2, questions))
+            Ok(sent_on(if round == 1 { 1 } else { 2 }, questions))
         },
     )
     .unwrap();
-    let office = rows.iter().find(|d| d.name == "Office").expect("Office is listed");
-    assert!(office.addresses.iter().any(|a| a == "http://192.168.1.3/eSCL"), "the new link's scanner was judged by the old subnets: {office:?}");
+    assert_eq!(heard_in_time, Some(true), "the later exchange judged the new link's scanner by the old subnets: {:?}", rows.borrow());
+}
+
+#[test]
+fn a_link_that_joins_after_the_first_exchange_is_asked_for_its_services() {
+    let ty = SERVICES[0];
+    let wifi = Subnet { link: 1, address: Ipv4Addr::new(10, 0, 0, 5), prefix: 24 };
+    let ethernet = Subnet { link: 2, address: Ipv4Addr::new(192, 168, 1, 20), prefix: 24 };
+    let den = format!("Den.{ty}");
+    let mut den_srv = vec![0, 0, 0, 0, 0, 80];
+    den_srv.extend(wire_name("den.local"));
+    let (services, address) = (dns::question(ty, PTR).unwrap(), dns::question("den.local", A).unwrap());
+    let mut rounds = Vec::new();
+    // The first exchange finds a Wi-Fi scanner whose address is still to come. Ethernet is up by the second.
+    browse_with(
+        vec![wifi],
+        &|| false,
+        |_| {},
+        |questions, routes, receive| {
+            rounds.push((questions.contains(&services), questions.contains(&address)));
+            if rounds.len() == 1 {
+                routes(vec![wifi]);
+                for message in [answer(ty, PTR, &wire_name(&den)), answer(&den, TXT, b"\x07rs=eSCL"), answer(&den, SRV, &den_srv)] {
+                    receive(1, &message);
+                }
+            } else {
+                routes(vec![wifi, ethernet]);
+            }
+            Ok(sent_on(1, questions))
+        },
+    )
+    .unwrap();
+    // The second exchange only learns of Ethernet: the third asks it which services it has, and still asks for Den's
+    // address.
+    assert!(rounds.len() >= 3, "{rounds:?}");
+    assert_eq!(rounds[2], (true, true), "the late link was not asked for its services, or a pending question was dropped: {rounds:?}");
+    assert!(rounds[3..].iter().all(|(asked, _)| !asked), "the late link was asked again: {rounds:?}");
 }
 
 #[test]
@@ -616,6 +700,30 @@ fn a_withdrawn_address_heard_again_counts_against_its_familys_quota() {
 }
 
 #[test]
+fn a_scanner_whose_uuid_names_another_device_does_not_take_the_printers_scan_path() {
+    // A print server advertises a printer that says it scans and a scanner, with one name and host but different UUIDs:
+    // two devices, and the printer keeps its own scan path.
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[2], "Office", "server.local", 631, &["scan=T", "UUID=11111111-1111-1111-1111-111111111111"]);
+    add_service(&mut c, SERVICES[0], "Office", "server.local", 8080, &["UUID=22222222-2222-2222-2222-222222222222"]);
+    feed(&mut c, answer("server.local", A, &[192, 168, 1, 9]));
+    c.settled = true;
+    let devices = c.devices();
+    assert_eq!(devices.len(), 2, "{devices:?}");
+    let printer = devices.iter().find(|d| d.printer).expect("the printer is listed");
+    assert!(printer.addresses.iter().any(|a| a == "http://192.168.1.9/eSCL"), "the printer's scan path was dropped: {printer:?}");
+    // With one UUID, the scanner's endpoint is preferred.
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[2], "Office", "server.local", 631, &["scan=T", "UUID=11111111-1111-1111-1111-111111111111"]);
+    add_service(&mut c, SERVICES[0], "Office", "server.local", 8080, &["UUID=11111111-1111-1111-1111-111111111111"]);
+    feed(&mut c, answer("server.local", A, &[192, 168, 1, 9]));
+    c.settled = true;
+    let devices = c.devices();
+    assert_eq!(devices.len(), 1, "{devices:?}");
+    assert!(devices[0].addresses.iter().all(|a| a.contains(":8080/")), "the printer's guessed path stood in for the scanner: {devices:?}");
+}
+
+#[test]
 fn a_scanner_on_another_host_does_not_take_the_scan_path_of_a_printer_with_its_name() {
     // A printer that says it scans, and a scanner of the same instance name on another host: two devices.
     let mut c = Catalog::default();
@@ -633,11 +741,38 @@ fn a_scanner_on_another_host_does_not_take_the_scan_path_of_a_printer_with_its_n
 }
 
 #[test]
+fn an_address_the_scanner_client_would_refuse_is_not_offered() {
+    // A 249-character host name and a 252-character path fit DNS and TXT, but make a secure URL past the client's limit.
+    let host = format!("{}.{}.{}.{}.local", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(51));
+    assert_eq!(host.len(), 249);
+    let path = format!("rs={}", "p".repeat(252));
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[1], "Long", &host, 8443, &[&path]);
+    let devices = c.devices();
+    let long = devices.iter().find(|d| d.name == "Long").expect("the scanner is listed");
+    assert!(long.addresses.iter().all(|a| crate::Scanner::parse_address(a).is_ok()), "an address the client refuses was offered: {long:?}");
+    assert!(!long.can_scan(), "a scanner with no usable address was offered");
+    // Its numeric address is short enough, and is still offered.
+    feed(&mut c, answer(&host, A, &Ipv4Addr::new(192, 168, 1, 9).octets()));
+    let devices = c.devices();
+    let long = devices.iter().find(|d| d.name == "Long").expect("the scanner is listed");
+    assert!(long.addresses.iter().any(|a| a.starts_with("https://192.168.1.9:8443/")), "{long:?}");
+}
+
+#[test]
 fn a_browse_that_cannot_check_replies_are_on_link_is_refused_as_unsupported() {
     let refused = on_link_checked(false).expect_err("a browse that cannot check its replies ran");
     assert_eq!(refused.kind(), crate::ErrorKind::Unsupported, "{refused}");
-    // The transports this crate has check every reply.
-    assert!(transport::CHECKS_ON_LINK && on_link_checked(transport::CHECKS_ON_LINK).is_ok());
+    if transport::CHECKS_ON_LINK {
+        // The transports this crate has check every reply.
+        assert!(on_link_checked(true).is_ok());
+    } else {
+        // A target without one refuses through the public browse too, before publishing any device.
+        let mut published = false;
+        let refused = browse(|| false, |_| published = true).expect_err("a browse without a transport ran");
+        assert_eq!(refused.kind(), crate::ErrorKind::Unsupported, "{refused}");
+        assert!(!published, "a browse without a transport published devices");
+    }
 }
 
 #[test]

@@ -671,8 +671,9 @@ Breaking (migrate as shown):
   arrived names the scanner's answer in `warning`. A feeder job that counted scanned images but sent none, or that fails
   while still processing, is an error, not an empty feeder, so no glass job follows it; an image only the background
   status read heard counts too, and a scan that kept a PDF before a later page failed is not said to have sent no
-  document. Neither is a job creation the scanner did not confirm, such as a redirect, or a
-  TWAIN page transfer that finds no paper (an explicit TWAIN feeder scan still fails as `FeederEmpty` then). A SANE
+  document. Neither is a job creation the scanner did not confirm, such as a redirect. A TWAIN first transfer that
+  finds no paper turns an automatic scan to the glass once the Source disables cleanly; one that cannot be disabled
+  keeps the feeder error, and no glass scan starts after a feeder page. A SANE
   scan cancelled while its pages are collected is a cancellation, not an empty feeder. An eSCL cancel that arrives
   while a finished job is being released keeps the pages, says so in `warning`, and rests the scanner, also after a
   failed transfer, whose error stays in the message. A retry window's last status read that confirms the feeder
@@ -695,11 +696,18 @@ Breaking (migrate as shown):
   count says that pages may be missing, however the transfer ended, and with a failed transfer's error or a cancel
   rather than in place of it. Only a job reported complete gives that finished count. More PDFs than it counted is no
   shortfall; with the unit unknown, a count that only one reading leaves short, or that is above the documents
-  received when no PDF inspector counted their pages, is a warning.
+  received when no PDF inspector counted their pages, is a warning. A count heard is kept however it was read: with
+  a feeder fault, by a final status read that confirms nothing, to explain a failed request, and when a cancel leaves
+  no PDF. A page counts only once its PDF is kept, and a finished count no inspector checked cannot account for
+  itself. A cancel heard while the tray is read wins over its fault, and a failed transfer's error stays with a
+  cancel heard after it. A scanner that refuses the connection is `Offline`, and a retry starts no connection with
+  less time left than its least connect wait.
 - `Capabilities::resolutions_complete` says whether `resolutions` is the whole offer. An automatic source compares
   every resolution range of the glass with the feeder's, within a bounded amount of work. Past that bound the list
   may be missing values, and this returns `false` instead of the list silently coming back short. A resolution list
-  that many profiles share is looked through once, so repeating a reference to it does not spend that bound.
+  that many profiles share is looked through once, so repeating a reference to it does not spend that bound. A reply
+  whose profiles would pass 4,096 is refused as `Limit`, and a profile in a nested source block is read once.
+  `Source::Auto` needs its glass and its feeder on one route.
 - A TWAIN feeder scan is refused as `Unsupported` when the driver keeps two-sided scanning on for a one-sided scan
   or keeps automatic feeding off. A Source or TWAIN manager that does not close keeps the pages, with a warning,
   and the device rests as after a failed job; `installed` and `TwainScanner::open` return its error. The driver's
@@ -709,7 +717,11 @@ Breaking (migrate as shown):
   is disabled, as the ready notice may have been lost to it. No transfer is asked for once not even the smallest page
   fits what is left of the scan: the pages waiting are discarded and the scan ends with `Limit`.
   `TwainJob::acquire`'s two-minute limit covers waiting for the first page, not a page transfer in progress, which
-  TWAIN gives no way to interrupt.
+  TWAIN gives no way to interrupt; a ready notice heard only once that time is up is not taken, and its page is
+  reset. `installed` reports a TWAIN manager that fails partway through its driver list instead of returning part of
+  it. A capability call the driver cannot answer in its current state is not taken as the capability missing, and a
+  setting refused before the Source is enabled starts no rest. A resolution within half a dpi of an offered value is
+  offered, both neighbours at an exact half.
 - `TwainJob::acquire` runs the scan on a thread of its own, so the calling thread's own window messages stay in its
   queue. It runs `report` and checks `cancelled` on the calling thread as before. `TwainScan::dpi` is the
   resolution the driver reports for the delivered page after sending it, or the one the page's bitmap records. It
@@ -732,19 +744,29 @@ Breaking (migrate as shown):
   against the completed total, so an unfinished file is not taken for one. They are kept even when a page could not
   be read before the stop, whose reason stays in `warning`; a completed file that cannot be read no longer keeps the
   files after it from being read, and still counts when the files the stop completed are chosen. One the driver held
-  through the stop is read after it, in its place. A warning that joins two messages, on Windows or Linux, shows one
-  period between them.
-- A SANE driver that cannot open a device another program took fails as `Busy`. Resolution axes that share a
+  through the stop is read after it, in its place. Recovery keeps no more than the document limit across its passes,
+  a held file that cannot be read does not keep the ones after it from being recovered, and the spool is listed once
+  for each choice, so a file removed meanwhile does not let an unfinished one in. A host callback that unwinds while
+  the job runs stops it and keeps the device reserved until it ends, and a rest after a failed job holds the device
+  whichever name it is asked by. A feeder offers the largest page size it takes, not only the selected one, and a
+  fixed paper selects its page size before the scan area is checked. A warning that joins two messages, on Windows
+  or Linux, shows one period between them.
+- A SANE driver that cannot open a device another program took fails as `Busy`, when scanning or inspecting it.
+  Resolution axes that share a
   grid but none of its offered values still offer resolutions both accept. A read-only deskew option is never sent,
   but is read back, so a driver that keeps straightening on reports `Deskew::StillOn`, and one that reads on when
   straightening was asked reports `Deskew::Accepted`; a deskew switch that may also be left on automatic
   (`auto|yes|no`) is used too. An option the device sets in hardware is never set and offers only its current
-  value; a resolution set so is still read back, so one the device changed since it was listed is refused. A page
+  value; a resolution set so is still read back, so one the device changed since it was listed is refused, and one
+  the driver lists without a number too. After the scan, such a resolution is read again, from the pages' own PNG
+  density or else the driver's listing, and a straightening switch set so too: a change since preparation is what
+  `dpi` and `deskew` report, with a warning that says so. A page
   already in place when a scan is cancelled is kept, and none past the driver's count is read after a cancel. A
   helper a failed or stopped driver started is stopped with it, also when the scan is cancelled while its pages are
-  collected. A driver the system reaped first, as when the host ignores SIGCHLD, is never signalled by its old group
-  number, and its query is an error, as whether it succeeded is lost. A scan cancelled before its driver started
-  leaves the device free, with no rest.
+  collected, or when it reached the page limit. A driver's process group is led by a small process the crate holds
+  until the group's last signal, so a signal never reaches a group that reused its number, even when the host
+  ignores SIGCHLD. A query whose driver the system reaped first is an error, as whether it succeeded is lost. A scan
+  cancelled before its driver started leaves the device free, with no rest.
 - Discovery offers a scanner only once its TXT record was read or asked for without an answer, so no scan path is
   guessed for one never asked. It accepts names of up to 255 bytes before the terminating zero (RFC 6762), keeps a
   reply's other records when one record's target cannot be read, and takes only the first occurrence of a TXT key
@@ -757,7 +779,11 @@ Breaking (migrate as shown):
   own subnets judge its replies, so a link that comes up during a browse is used. A name compressed through earlier
   names is read up to the same 255 bytes. Replies to the unicast queries are read in short passes that stop at a
   cancel or the browse's deadline. On a system whose sockets cannot say which interface a reply arrived on and where
-  it was sent, discovery fails as `Unsupported` instead of trusting private source addresses.
+  it was sent, discovery fails as `Unsupported` instead of trusting private source addresses. A network interface
+  that is down has no subnet, and an address the scan client would refuse is not offered. A link that joins after
+  the first exchange is asked for services, a TXT question sent with only part of its window does not settle the
+  scan path, and a printer's scan path does not go to a scanner whose UUID names another device. On Windows, a
+  socket operation still pending when the browse ends is cancelled, not waited for.
 
 ## v0.1.0 — 2026-10-12
 

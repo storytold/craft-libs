@@ -527,6 +527,8 @@ pub(super) struct Session {
     memory: Option<Memory>,
     source: Option<Identity>,
     enabled: bool,
+    /// The Source has been asked to enable, which may start acquisition: from then the session is a job.
+    asked_to_enable: bool,
     pending: Pending,
     /// The last wait ended without a notice, so the Source may have started a transfer since.
     unsure: bool,
@@ -556,6 +558,7 @@ impl Session {
             memory: None,
             source: None,
             enabled: false,
+            asked_to_enable: false,
             pending: Pending::default(),
             unsure: false,
             dsm_open: false,
@@ -611,36 +614,44 @@ impl Session {
     }
 
     /// The installed Sources' product names and manufacturers.
-    pub(super) fn sources(&mut self) -> Vec<(String, String)> {
+    pub(super) fn sources(&mut self) -> Result<Vec<(String, String)>, ScanError> {
         let mut found = Vec::new();
-        let mut msg = MSG_GETFIRST;
-        while found.len() < 256 {
-            let mut identity = Identity { id: 0, ..self.app };
-            if self.entry(false, DG_CONTROL, DAT_IDENTITY, msg, (&raw mut identity).cast()) != TWRC_SUCCESS {
-                break;
-            }
+        self.each_source(|identity| {
             found.push((text(&identity.product_name), text(&identity.manufacturer)));
-            msg = MSG_GETNEXT;
+            false
+        })?;
+        Ok(found)
+    }
+
+    /// Hand the installed Sources' identities to `stop`, at most 256, until it returns true or the list ends. A call
+    /// that fails before the end of the list is the manager's failure, not its end.
+    fn each_source(&mut self, mut stop: impl FnMut(&Identity) -> bool) -> Result<(), ScanError> {
+        let mut msg = MSG_GETFIRST;
+        for _ in 0..256 {
+            let mut identity = Identity { id: 0, ..self.app };
+            match self.entry(false, DG_CONTROL, DAT_IDENTITY, msg, (&raw mut identity).cast()) {
+                TWRC_SUCCESS if stop(&identity) => break,
+                TWRC_SUCCESS => msg = MSG_GETNEXT,
+                TWRC_ENDOFLIST => break,
+                rc => {
+                    let failure = self.failure(rc, false);
+                    return Err(ScanError::new(failure.kind(), format!("The TWAIN manager could not list the installed drivers: {failure}")));
+                }
+            }
         }
-        found
+        Ok(())
     }
 
     /// Open the Source with this product name (state 4).
     pub(super) fn open_source(&mut self, name: &str) -> Result<(), ScanError> {
-        let mut msg = MSG_GETFIRST;
         let mut found = None;
-        for _ in 0..256 {
-            let mut identity = Identity { id: 0, ..self.app };
-            let rc = self.entry(false, DG_CONTROL, DAT_IDENTITY, msg, (&raw mut identity).cast());
-            if rc == TWRC_ENDOFLIST || rc != TWRC_SUCCESS {
-                break;
+        self.each_source(|identity| {
+            let named = text(&identity.product_name) == name;
+            if named {
+                found = Some(*identity);
             }
-            if text(&identity.product_name) == name {
-                found = Some(identity);
-                break;
-            }
-            msg = MSG_GETNEXT;
-        }
+            named
+        })?;
         let mut identity =
             found.ok_or_else(|| ScanError::new(ErrorKind::NotInstalled, format!("The TWAIN driver \"{name}\" is no longer installed.")))?;
         let rc = self.entry(false, DG_CONTROL, DAT_IDENTITY, MSG_OPENDS, (&raw mut identity).cast());
@@ -712,6 +723,7 @@ impl Session {
 
     /// Enable the Source without its own window (state 5). `Ok(true)` when the Source showed its window anyway.
     pub(super) fn enable(&mut self) -> Result<bool, ScanError> {
+        self.asked_to_enable = true;
         let mut ui = UserInterface { show_ui: 0, modal_ui: 0, parent: self.window.0.0 };
         let rc = self.entry(true, DG_CONTROL, DAT_USERINTERFACE, MSG_ENABLEDS, (&raw mut ui).cast());
         match rc {
@@ -726,7 +738,9 @@ impl Session {
     /// Pump this thread's messages through the Source until it says a page is ready or asks to close.
     pub(super) fn wait(&mut self, deadline: Instant, cancelled: &dyn Fn() -> bool) -> Notice {
         loop {
-            // Every notice of the pass is kept: a close request after a page was ready leaves that page to reset.
+            // Every notice of the pass is kept: a close request after a page was ready leaves that page to reset. A
+            // pass that starts once the time is up records a page it hears is ready, to reset, but does not take it.
+            let late = Instant::now() >= deadline;
             let mut said = Vec::new();
             let pumped = pump(|message| {
                 let mut event = Event { event: (message as *mut MSG).cast(), message: 0 };
@@ -736,6 +750,7 @@ impl Session {
                 taken
             });
             let notice = heard(pumped, &said, &mut self.pending)
+                .filter(|notice| !(late && *notice == Notice::Ready))
                 .or_else(|| cancelled().then_some(Notice::Cancelled))
                 .or_else(|| (Instant::now() >= deadline).then_some(Notice::TimedOut));
             if let Some(notice) = notice {
@@ -844,6 +859,11 @@ impl Session {
 }
 
 impl Session {
+    /// Whether the Source was asked to enable, so acquisition may have started.
+    pub(super) fn asked_to_enable(&self) -> bool {
+        self.asked_to_enable
+    }
+
     /// Walk the session down to state 2 now: disable the Source, close it, close the manager. The first step that
     /// fails is the answer and leaves the rest open; `Drop` then tries again whatever is left, best effort.
     pub(super) fn close(&mut self) -> Result<(), ScanError> {
@@ -1164,6 +1184,8 @@ mod tests {
         transferred: bool,
         /// The notice the Source leaves for the message loop.
         notice: u16,
+        /// What the DSM answers when asked for its first Source, and for each one after it.
+        listing: [u16; 2],
         /// The DAT_PENDINGXFERS and MSG_DISABLEDS messages the application sent, in order.
         sent: Vec<u16>,
     }
@@ -1178,6 +1200,7 @@ mod tests {
             page_per_metre: 0,
             transferred: false,
             notice: MSG_XFERREADY,
+            listing: [TWRC_SUCCESS, TWRC_ENDOFLIST],
             sent: Vec::new(),
         };
     }
@@ -1212,6 +1235,7 @@ mod tests {
             memory: Some(Memory { allocate, free, lock, unlock }),
             source: None,
             enabled: false,
+            asked_to_enable: false,
             pending: Pending::default(),
             unsure: false,
             dsm_open: true,
@@ -1227,12 +1251,13 @@ mod tests {
     unsafe extern "system" fn fake_dsm(_: *mut Identity, _: *mut Identity, _: u32, dat: u16, msg: u16, data: *mut c_void) -> u16 {
         let mut fake = FAKE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match (dat, msg) {
-            (DAT_IDENTITY, MSG_GETFIRST) => {
+            (DAT_IDENTITY, MSG_GETFIRST) if fake.listing[0] == TWRC_SUCCESS => {
                 // SAFETY: the session passes a TW_IDENTITY for this triplet.
                 unsafe { (*data.cast::<Identity>()).product_name = str32("fake") };
                 TWRC_SUCCESS
             }
-            (DAT_IDENTITY, MSG_GETNEXT) => TWRC_ENDOFLIST,
+            (DAT_IDENTITY, MSG_GETFIRST) => fake.listing[0],
+            (DAT_IDENTITY, MSG_GETNEXT) => fake.listing[1],
             (DAT_PARENT, MSG_CLOSEDSM) if fake.refuses_close => TWRC_FAILURE,
             // DAT_CALLBACK2, MSG_REGISTER_CALLBACK.
             (0x0012, 0x0902) => {
@@ -1323,6 +1348,23 @@ mod tests {
     }
 
     #[test]
+    fn a_page_said_ready_only_after_the_time_is_up_is_kept_to_reset_but_not_taken() {
+        let _fake = take_fake(Fake::PLAIN);
+        let (notice, pending) = std::thread::spawn(|| {
+            let mut session = fake_session();
+            session.open_source("fake").expect("the Source opens");
+            assert_eq!(session.enable().ok(), Some(false));
+            // The ready notice waits in the queue; the time was up before the wait read it.
+            let notice = session.wait(Instant::now(), &|| false);
+            (notice, session.pending)
+        })
+        .join()
+        .expect("the scan thread");
+        assert_eq!(notice, Notice::TimedOut, "a page heard after the deadline was taken");
+        assert!(pending.waiting, "the page the Source said was ready is not left to reset");
+    }
+
+    #[test]
     fn a_close_request_with_no_page_recorded_still_ends_and_resets_before_disabling() {
         // The Source's only notice is a close request: its ready notice may have been lost to it, so the Source may be
         // in state 6. It is ended and reset before it is disabled; a Source still in state 5 would refuse both.
@@ -1351,6 +1393,19 @@ mod tests {
             } else {
                 assert_eq!(names.ok(), Some(vec!["fake".to_owned()]));
             }
+        }
+    }
+
+    #[test]
+    fn a_manager_that_fails_partway_through_the_drivers_is_not_taken_to_have_listed_them_all() {
+        // An empty list is still a list; a failure after the first driver, or before it, is the manager's failure.
+        for (listing, whole) in [([TWRC_ENDOFLIST, TWRC_ENDOFLIST], true), ([TWRC_SUCCESS, TWRC_FAILURE], false), ([TWRC_FAILURE; 2], false)] {
+            let _fake = take_fake(Fake { listing, ..Fake::PLAIN });
+            let listed = std::thread::spawn(|| super::super::listed(fake_session())).join().expect("the listing thread");
+            let names = listed.as_ref().map(|sources| sources.len());
+            assert_eq!(listed.is_ok(), whole, "{listing:?} gave {names:?}");
+            let opened = std::thread::spawn(|| fake_session().open_source("absent").map_err(|e| e.kind())).join().expect("the open thread");
+            assert_eq!(opened.err() == Some(ErrorKind::NotInstalled), whole, "{listing:?}: a failed listing said the driver is gone");
         }
     }
 
