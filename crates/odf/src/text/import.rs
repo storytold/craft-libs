@@ -449,6 +449,17 @@ fn number_headings(doc: &mut Document, levels: &[super::styles::ListLevel]) {
     });
 }
 
+/// A body paragraph's `lr-tb` is a left-to-right mode of its own only where its style reads right
+/// to left: elsewhere it says what the style does, and is left unsaid.
+fn keep_ltr_overrides_only(doc: &mut Document) {
+    let styles = doc.styles.clone();
+    each_body_para(&mut doc.body, 0, &mut |p| {
+        if p.props.bidi == Some(false) && !styles.resolve_para(&craft_wordmodel::props::ParaProps { bidi: None, ..p.props.clone() }).bidi {
+            p.props.bidi = None;
+        }
+    });
+}
+
 /// Each paragraph of `blocks`, those in tables too (to 16 levels deep).
 fn each_body_para(blocks: &mut [Arc<craft_wordmodel::Block>], depth: usize, f: &mut dyn FnMut(&mut craft_wordmodel::Paragraph)) {
     for b in blocks {
@@ -1149,6 +1160,7 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
         doc.passthrough.insert(super::package::SETTINGS_PART.into(), std::sync::Arc::new(s));
     }
     add_custom_styles(&mut doc, &named, &named_odt, tabs_from_indent);
+    keep_ltr_overrides_only(&mut doc);
     add_char_styles(&mut doc, &char_styles, &char_defs);
     if let Some(levels) = &outline {
         number_headings(&mut doc, levels);

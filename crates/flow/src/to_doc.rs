@@ -188,8 +188,11 @@ fn para_props(p: &Para, list_num: Option<u32>) -> ParaProps {
     if let Some(c) = p.extra.as_ref().and_then(|x| x.contextual_spacing) {
         out.contextual_spacing = Some(c);
     }
-    if p.extra.as_ref().and_then(|x| x.bidi) == Some(true) {
-        out.bidi = Some(true);
+    match p.extra.as_ref().and_then(|x| x.bidi) {
+        Some(true) => out.bidi = Some(true),
+        // An explicit left-to-right override of a right-to-left style.
+        Some(false) if !p.rtl => out.bidi = Some(false),
+        _ => {}
     }
     if let Some(x) = p.extra.as_ref().filter(|x| x.drop_cap.is_some_and(|l| l > 1)) {
         (out.drop_cap, out.drop_cap_distance) =

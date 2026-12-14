@@ -200,3 +200,19 @@ fn a_heading_styles_writing_mode_reaches_its_headings() {
         assert_eq!(para_turns(&import(&saved).unwrap()), want, "{}", crate::text::tests::styles_of(&saved));
     }
 }
+
+/// A left-to-right paragraph under a right-to-left heading style stays left to right, in the
+/// file and saved from the model.
+#[test]
+fn a_left_to_right_override_of_a_right_to_left_heading_style_is_kept() {
+    let common = r#"<style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph" style:parent-style-name="Standard" style:default-outline-level="1"><style:paragraph-properties style:writing-mode="rl-tb"/></style:style>"#;
+    let auto = r#"<style:style style:name="P1" style:family="paragraph" style:parent-style-name="Heading_20_1"><style:paragraph-properties style:writing-mode="lr-tb"/></style:style>"#;
+    let body =
+        r#"<text:h text:style-name="Heading_20_1" text:outline-level="1">r</text:h><text:h text:style-name="P1" text:outline-level="1">l</text:h>"#;
+    let bidis = |d: &Document| d.body.iter().filter_map(|b| b.as_para()).map(|p| d.styles.resolve_para(&p.props).bidi).collect::<Vec<_>>();
+    let d = with_styles(common, auto, body);
+    assert_eq!(bidis(&d), [true, false]);
+    for saved in [export(&d).unwrap(), export_model(&d).unwrap()] {
+        assert_eq!(bidis(&import(&saved).unwrap()), [true, false], "{}", crate::text::tests::styles_of(&saved));
+    }
+}
