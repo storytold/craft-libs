@@ -2642,6 +2642,81 @@ fn a_dialog_opened_at_interface_zoom_2_is_placed_on_its_owners_monitor() {
     assert!((960.0..1920.0).contains(&corner.x), "the dialog at {corner:?} lies on the second monitor's points 960 to 1920");
 }
 
+/// A dialog saved wholly on a scale-1 monitor reopens centered over its owner on a scale-2 monitor.
+#[trial]
+fn a_saved_dialog_on_a_monitor_with_a_different_scale_reopens_over_its_owner() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::contract::SaveKey;
+    use craft_ui::contract::overlay::OverlayFit;
+
+    const KEY: &str = "craft_ui_tests.dialog";
+    let system = Arc::new(FakeSystem::new());
+    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [1920, 0], [1920, 1080], 2.0);
+    let mut saved = Placement::new([300.0, 200.0], 1.0);
+    saved.position_px = Some([800, 100]);
+    saved.monitor = Some(first.key.clone());
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    store.lock().unwrap().set(KEY, &saved);
+    system.set_monitors(vec![first, second]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).backend(Backend::X11), system).placement(store));
+    let owner = Rect::from_min_size(Pos2::new(1050.0, 100.0), Vec2::new(500.0, 300.0));
+    windows.root_info(ViewportInfo {
+        inner_rect: Some(owner),
+        outer_rect: Some(owner),
+        native_pixels_per_point: Some(2.0),
+        ..ViewportInfo::default()
+    });
+    windows.frame(vec![], vec![], |_| {});
+    let out = windows.frame(vec![], vec![], |ui| {
+        let mount = Mount::viewport_with(Overlay::floating().fit(OverlayFit::Resizable), WindowSpec::dialog());
+        let props = ContainerProps::new().mount(mount).save(SaveKey::new(KEY));
+        Palette { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
+    });
+    let (_, builder) = builder_titled(&out, "dialog");
+    let corner = builder.position.expect("the dialog opens at a position");
+    let size = builder.inner_size.expect("the dialog opens with a size");
+    assert_eq!(Rect::from_min_size(corner, size).center(), owner.center());
+}
+
+/// A dialog opened over an owner that reaches the monitor's taskbar is placed within the monitor's work area. The
+/// scale-1 monitor is 1080 pixels tall with an 80-pixel taskbar at its bottom; the 80-point dialog centered on the
+/// owner would end at 1030 points, below the work area's 1000.
+#[trial]
+fn a_dialog_opened_over_its_owner_stays_above_the_taskbar() {
+    use craft_behavior::{Monitor, MonitorKey};
+    let system = Arc::new(FakeSystem::new());
+    let monitor = Monitor::new(MonitorKey::new("only", [1920, 1080]), [0, 0], [1920, 1080], 1.0).with_work_px([0, 0], [1920, 1000]);
+    system.set_monitors(vec![monitor]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system));
+    let owner = Rect::from_min_size(Pos2::new(0.0, 900.0), Vec2::new(1920.0, 180.0));
+    windows.root_info(ViewportInfo {
+        inner_rect: Some(owner),
+        outer_rect: Some(owner),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    });
+    let show = std::cell::Cell::new(false);
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            if show.get() {
+                let mount = Mount::viewport_with(
+                    Overlay::floating().fit(craft_ui::contract::overlay::OverlayFit::Resizable).size(Vec2::new(100.0, 80.0)),
+                    WindowSpec::dialog(),
+                );
+                Palette { common: Common::new(), props: ContainerProps::new().mount(mount) }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
+            }
+        })
+    };
+    frame();
+    frame();
+    show.set(true);
+    let out = frame();
+    let (_, builder) = builder_titled(&out, "dialog");
+    let Some(corner) = builder.position else { panic!("the dialog was placed") };
+    assert_eq!(corner, Pos2::new(910.0, 920.0), "the dialog keeps its middle across and ends at the work area's bottom");
+}
+
 /// A dialog that first opens in the pass that changes the interface zoom from 1 to 2 is placed on its owner's monitor.
 /// That pass's input lists the owner at pixel 2000 on the second of two scale-1 monitors as 2000 points, measured at
 /// zoom 1, and the dialog is placed in points at zoom 2, where that monitor spans points 960 to 1920.
@@ -2947,7 +3022,9 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
     let windows = Windows::new();
     let host = WindowHost::of(&windows.ctx);
     let field = named_id("child_field");
-    let focus_field = Cell::new(false);
+    let editor = named_id("child_editor");
+    let focus = Cell::new(None);
+    let editor_focused = Cell::new(false);
     let copied = Cell::new((false, false));
     let frame = || {
         copied.set((false, false));
@@ -2958,9 +3035,12 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
                 let ctx = cui.ctx().clone();
                 widget(cui, field);
                 register_stop(&ctx, Stop::new(field, KeyUse::of(Input::Text)));
-                if focus_field.take() {
-                    craft_ui::runtime::focus::request(&ctx, FocusTarget::Id(field));
+                widget(cui, editor);
+                register_stop(&ctx, Stop::new(editor, KeyUse::of(Input::Editor).with_chrome_key(true)));
+                if let Some(id) = focus.take() {
+                    craft_ui::runtime::focus::request(&ctx, FocusTarget::Id(id));
                 }
+                editor_focused.set(craft_ui::runtime::focus::has(&ctx, editor));
                 copied.set((root_copy, intents_of(&ctx, Some(field), false).take(copy.clone())));
             });
         });
@@ -2973,7 +3053,7 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
     }
     assert_eq!(host.key_window(), child(), "the focused child window has the keys");
     assert!(!host.typing(), "nothing is focused in it yet");
-    focus_field.set(true);
+    focus.set(Some(field));
     for _ in 0..3 {
         frame();
     }
@@ -2982,6 +3062,14 @@ fn the_focused_window_has_the_keys_and_its_text_field_types() {
     host.key_equivalent(host.key_window(), KeyEquivalent::Copy);
     frame();
     assert_eq!(copied.get(), (false, true), "the key equivalent reaches the child's field only");
+
+    focus.set(Some(editor));
+    for _ in 0..3 {
+        frame();
+    }
+    assert_eq!(host.key_window(), child(), "the child's editor still has the keys");
+    assert!(editor_focused.get(), "the document editor owns focus");
+    assert!(!host.typing(), "the document editor does not take the text field's shortcut routing");
 
     windows.root_info(focused(true));
     windows.child_info(focused(false));
@@ -4211,8 +4299,10 @@ fn a_root_menu_under_a_palette_shows_above_it() {
 /// An opaque menu keeps its paint in both windows.
 #[trial]
 fn a_translucent_menu_above_a_palette_paints_once_after_its_first_lifted_frame() {
+    // Windows keeps a translucent popup in its owner, so the lifted window is the other systems' behaviour.
+    let shell = ShellInfo::default().os(Os::Linux).backend(Backend::X11).caps(Caps::native(Os::Linux));
     for opacity in [0.5, 1.0] {
-        let bed = MenuUnderPalette::in_windows(on_x11());
+        let bed = MenuUnderPalette::in_windows(Windows::with(InstallSpec::new(shell.clone(), Arc::new(FakeSystem::new()))));
         bed.windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
         bed.opacity.set(opacity);
         bed.palette.set(Rect::from_min_size(Pos2::new(80.0, 0.0) + MenuUnderPalette::ORIGIN, Vec2::splat(300.0)));
@@ -5889,8 +5979,9 @@ fn an_open_submenu_is_raised_after_its_menu_is_restacked() {
 
 #[trial]
 fn a_translucent_menu_does_not_open_an_opaque_lift_on_windows() {
-    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let shell = ShellInfo::default().os(Os::Windows).backend(Backend::X11).caps(Caps::native(Os::Windows));
     let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
     let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
     windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
     let palette = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
@@ -5915,6 +6006,15 @@ fn a_translucent_menu_does_not_open_an_opaque_lift_on_windows() {
         "the translucent popup stays in the window that can paint its background"
     );
     assert!(!open.iter().fold(true, |shown, out| MenuUnderPalette::palette_shown(out, shown)), "the overlapping palette yields to the inline menu");
+    let settled = open.last().expect("the open menu has drawn");
+    let owner_copies = settled
+        .texts
+        .iter()
+        .filter(|(window, _)| *window == ViewportId::ROOT)
+        .flat_map(|(_, texts)| texts)
+        .filter(|text| text.text == "Item" && text.visible_bounds.is_positive())
+        .count();
+    assert_eq!(owner_copies, 1, "the owner shows one visible menu item");
 }
 
 /// A menu and the submenu opened from it in a later frame both show above a palette that they cover. The palette stays

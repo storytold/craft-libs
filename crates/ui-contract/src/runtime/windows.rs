@@ -605,8 +605,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
     if tracked.is_some()
         && let Some(command) = command
     {
-        let mac = base.os == Os::Mac;
-        let modifiers = egui::Modifiers { command, mac_cmd: command && mac, ctrl: command && !mac, ..egui::Modifiers::NONE };
+        let modifiers = craft_keymap::Mods { cmd: command, ..craft_keymap::Mods::NONE }.to_egui(base.os);
         input.events.push(egui::Event::ModifiersChanged(modifiers));
     }
     // Under a modal in another viewport the contact was followed before the key stage, on every event of the input.
