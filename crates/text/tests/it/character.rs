@@ -847,7 +847,7 @@ fn character_rejected_typing_preserves_the_preceding_wheel_edit() {
             let values = CharacterValues { size: Some(held.get()), ..Default::default() };
             let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
             for event in &out.edits {
-                if let Some(CharacterChange::Size(value)) = event.value() {
+                if let Some(CharacterChange::Size(value)) = event.landed() {
                     held.set(*value);
                 }
             }
