@@ -84,6 +84,17 @@ impl Lazy {
         }
     }
 
+    fn grid_run(&self, ctx: &egui::Context, env: &Env, (sizing, real): (bool, bool), view: Option<lazy::View>) -> Option<lazy::GridRun> {
+        let grid = env.grid.filter(|_| self.culls && view.is_some())?;
+        if real {
+            Some(lazy::GridRun::Layout(grid))
+        } else if sizing {
+            crate::layout::body::grid_width_track(ctx, env).map(|track| lazy::GridRun::Width { track, least: env.least })
+        } else {
+            None
+        }
+    }
+
     /// The one runner of a `Lazy` child and a memoized view (`MemoView`), named `name` in the count trials: runs `add`,
     /// replays the kept run of a memoized view keyed `key`, or takes the extent of a child out of view. `env` is the
     /// env installed for `ui`.
@@ -97,14 +108,11 @@ impl Lazy {
         // The child is not part of its body's transcript: in a real run it counts there by its extent, whether it
         // runs or not, so what scrolls into reach does not change the body's content.
         let real = !sizing && !crate::runtime::measure::active(&ctx);
-        // A memoized view whose content filled the axis the body around it shares holds children that fill that body:
-        // each takes its share of the body's room (`Scoped::start_view_room`), which its place holds, so a new share
-        // runs it.
-        let share = env
-            .shares()
-            .filter(|_| memo && real)
-            .and_then(|axis| lazy::fills(&ctx, id, sizing).filter(|(along, _)| *along == axis))
-            .and_then(|(axis, _)| crate::layout::fill_share(&env, axis));
+        // A memoized view whose content filled the axis the body around it shares is one of the children that fill
+        // that body: a real run shows it in its share, its content's weight times the share of one, as the body gives a
+        // child that fills it directly.
+        let pre_fills = env.shares().filter(|_| memo && real).and_then(|axis| lazy::fills(&ctx, id, sizing).filter(|(along, _)| *along == axis));
+        let share = pre_fills.and_then(|(axis, weight)| crate::layout::fill_share(&env, axis).map(|share| (axis, share * weight)));
         // A memoized view is one unit of the shrinking row around it. A row that narrows it gives it at most the width
         // its measuring run settled on, the room its place then holds, so a new width runs it. A view the row does not
         // narrow shows as in no room, in the row's flow region: its room does not follow its own content's width, so a
@@ -123,6 +131,7 @@ impl Lazy {
         let grid_fill = cell.is_some_and(|cell| cell.fill);
         let wrap_line = memo.then(|| crate::layout::view_line(ui, &env, id)).flatten();
         let owner = view.map(|view| view.owner);
+        let grid = self.grid_run(&ctx, &env, (sizing, real), view);
         // A run around this one that is replayed later keeps the child's entry.
         replay::journal(&ctx, || (owner, id), |ctx, &(owner, id)| lazy::keep(ctx, owner, id));
         let mut planned_wrap = None;
@@ -146,9 +155,11 @@ impl Lazy {
                     down_by(ui, bounds, (height - centered.height) / 2.0).intersects(view.rect.intersect(clip))
                 })
             };
-            match lazy::decide(&ctx, id, &view, at, (sizing, settled_top_row), estimate, wrapping_line_visible) {
+            let decision = lazy::decide(&ctx, id, &view, at, (sizing, settled_top_row), estimate, wrapping_line_visible);
+            match grid_probe_decision(&ctx, (id, key), grid, decision) {
                 Decision::Run(planned) => planned_wrap = planned,
                 Decision::Skip(size) => {
+                    ask_pre_fill_share(&ctx, &env, share, pre_fills);
                     let (slot, reported) = skipped_slot(&ctx, id, size, wrap_line.and_then(|line| line.height).filter(|_| real));
                     let took = place_skipped(ui, &env, (id, memo), view_rect(ui, &env, available, slot), (size, reported.y));
                     if real {
@@ -170,22 +181,7 @@ impl Lazy {
                 lazy::remeasure_wrap(&ctx, id);
             }
         };
-        let layout = *ui.layout();
-        let access = crate::runtime::egui::access::builds_nodes(&ctx);
-        let place = Place {
-            room: available,
-            clip: ui.clip_rect(),
-            layer: ui.layer_id(),
-            layout,
-            pixels_per_point: ctx.pixels_per_point(),
-            atlas: ctx.fonts(|fonts| fonts.atlas_generation()),
-            access,
-            access_map: access.then(|| crate::runtime::egui::areas::to_parent(&ctx, ui.layer_id())).flatten(),
-            opacity: ui.opacity(),
-            overlay_exiting: real && memo && crate::runtime::overlay::drawing_exiting(&ctx),
-            env: env.key,
-            flow: flow_around(ui, &env, memo, id, sizing, real.then_some(available.top())).on_wrap_line(wrap_line),
-        };
+        let place = build_place(&ctx, ui, &env, (id, memo, real), available, wrap_line);
         if real && memo {
             crate::runtime::memory::claim_id(&ctx, id, "two memoized views share an id in one pass");
         }
@@ -202,6 +198,7 @@ impl Lazy {
         if let Some(lazy::Replay { size, fills, content_fills, content_facts, handed, rect: ran_at, shift }) = settled
             && audited.is_none()
         {
+            ask_pre_fill_share(&ctx, &env, share, pre_fills);
             // A real replay is where the run's content went, moved with the room.
             // A measuring replay selects its line with the extent it returns, which can differ from the last run's.
             let rect = if real { ran_at } else { view_rect(ui, &env, available, size) };
@@ -233,7 +230,7 @@ impl Lazy {
             crate::layout::open_view_fill(&ctx, id);
             crate::layout::open_view_children(&ctx, id);
         }
-        let mut child = alloc::child(ui, UiBuilder::new().max_rect(available).layout(layout).scope_id(id));
+        let mut child = alloc::child(ui, UiBuilder::new().max_rect(available).layout(place.layout).scope_id(id));
         // Its extent in the body around it comes from its content's measure, so a change inside reaches that body. The
         // content runs in the env of `ui`, as the direct children of the body around it: a plain `Lazy` keeps their
         // line, cells and shrink step, and a memoized view starts its own room on top of it.
@@ -304,7 +301,7 @@ impl Lazy {
             let registered = real.then(|| record.as_ref().map_or_else(|| focus::transcript(&ctx, mark), |record| record.focus.clone()));
             let measured =
                 lazy::Measured { size: rect.size(), key: stored_key, room: available, flow: place.flow, fills, content_fills, content_facts };
-            lazy::shown(&ctx, owner, id, sizing, (measured, handed), registered);
+            lazy::shown(&ctx, owner, id, sizing, (measured, handed), registered, grid);
         }
         if let Some(view) = view
             && real
@@ -324,6 +321,41 @@ impl Lazy {
         // The name is read by the count trials only.
         let _ = name;
         Shown::Ran(out)
+    }
+}
+
+/// Asks the enclosing body for a fill share when a skipped or replayed memoized view fills its shared axis.
+fn ask_pre_fill_share(ctx: &egui::Context, env: &Env, share: Option<(Axis, f32)>, pre_fills: Option<(Axis, f32)>) {
+    if share.is_none()
+        && let Some((axis, weight)) = pre_fills
+    {
+        crate::layout::ask_fill_share(ctx, env, axis, weight);
+    }
+}
+
+/// Captures the placement and rendering environment for a memoized view run.
+fn build_place(
+    ctx: &egui::Context,
+    ui: &Ui,
+    env: &Env,
+    (id, memo, real): (egui::Id, bool, bool),
+    room: Rect,
+    wrap_line: Option<crate::runtime::env::ViewLine>,
+) -> Place {
+    let access = crate::runtime::egui::access::builds_nodes(ctx);
+    Place {
+        room,
+        clip: ui.clip_rect(),
+        layer: ui.layer_id(),
+        layout: *ui.layout(),
+        pixels_per_point: ctx.pixels_per_point(),
+        atlas: ctx.fonts(|fonts| fonts.atlas_generation()),
+        access,
+        access_map: access.then(|| crate::runtime::egui::areas::to_parent(ctx, ui.layer_id())).flatten(),
+        opacity: ui.opacity(),
+        overlay_exiting: real && memo && crate::runtime::overlay::drawing_exiting(ctx),
+        env: env.key,
+        flow: flow_around(ui, env, memo, id, ui.is_sizing_pass(), real.then_some(room.top())).on_wrap_line(wrap_line),
     }
 }
 
@@ -354,6 +386,30 @@ fn replay_kept_run(
         // the extent this call takes, never from rects in it.
         lazy::kept_output(ctx, id)
     }
+}
+
+/// A skipped cell contributes its remembered minimum in an intrinsic Grid track. A least probe refreshes an
+/// obsolete minimum instead of dropping the constraint. Other layouts keep the child's ordinary extent.
+fn grid_probe_decision(ctx: &egui::Context, (id, key): (egui::Id, Key), grid: Option<lazy::GridRun>, decision: Decision) -> Decision {
+    let (Some(lazy::GridRun::Width { track, least }), Decision::Skip(size)) = (grid, decision) else { return decision };
+    let width = match lazy::grid_width(ctx, id, key, track, least) {
+        lazy::GridWidth::Unknown => {
+            if least {
+                0.0
+            } else {
+                size.x
+            }
+        }
+        lazy::GridWidth::Remembered(width) => {
+            if least {
+                width
+            } else {
+                size.x.max(width)
+            }
+        }
+        lazy::GridWidth::Refresh => return Decision::Run(None),
+    };
+    Decision::Skip(Vec2::new(width, size.y))
 }
 
 /// The extent a child out of view takes: `size`, or, in a real run on a wrapping row's line of `line_height`, the
@@ -515,13 +571,14 @@ fn wrapping_width(ui: &Ui, env: &Env) -> Option<f32> {
 fn visibility_rect(ui: &Ui, env: &Env, (id, key): (egui::Id, Key), available: Rect) -> impl Fn(Vec2) -> [Option<Rect>; 3] {
     let memo = matches!(key, Key::Memo(..));
     let (width, row) = if memo { decided_extent(ui, env, id, key, available) } else { (None, None) };
+    let cull_offset = Vec2::new(0.0, crate::layout::body::grid_cull_offset(ui, env));
     let rtl = ui.layout().prefer_right_to_left();
     let line = (memo && in_wrapping_row(ui, env)).then(|| (flow_region(ui, env), ui.min_rect().bottom() + ui.spacing().item_spacing.y));
     // The next line as the row wraps a child there: in a row of finite line width, once its current line has begun.
     let next = line.filter(|_| wrapping_width(ui, env).is_some()).and_then(|_| crate::layout::wrapped_region(ui, env, f32::INFINITY));
     move |size: Vec2| {
         let size = Vec2::new(width.map_or(size.x, |width| width.max(size.x)), size.y);
-        let rect = row_bounds(Rect::from_min_size(at_start(available, rtl, size), size), row);
+        let rect = row_bounds(Rect::from_min_size(at_start(available, rtl, size), size), row).translate(cull_offset);
         let current = |mut rect: Rect| {
             if let Some((_, next_top)) = line {
                 rect.max.y = rect.max.y.max(next_top);
@@ -631,7 +688,7 @@ fn place_unit(
     }
     let took = place_view(ui, env, rect, heights);
     if let (Axis::X, Some(Shrink::Count(row))) = (axis, shrink) {
-        crate::layout::report_shrink(&ctx, row, id, rect.width(), rect.width(), Some((rect.width(), rect.width())), (false, None));
+        crate::layout::report_shrink_floor(&ctx, row, id, rect.width(), rect.width(), None);
     }
     took
 }

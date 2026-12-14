@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### A floating window answers a screenshot request
+
+- Repinned egui at `2bb73d8a200c75634e547460124e6ed1b280547f`, matching
+  `craft::egui_fork::REV`. With the wgpu renderer, a `ViewportCommand::Screenshot` sent to an immediate viewport is
+  answered, also when its window is minimized or covered, and a request that no paint could answer stays queued for the
+  next one (storytold/egui#121). Before, such a request could go unanswered, and a screenshot of a floating panel
+  waited until it timed out. The glow renderer is unchanged, and `ui.screenshot` in craft-automation still reports a
+  minimized window as an error. The winit pin does not change.
+
 ### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
 
 - A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole

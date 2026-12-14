@@ -26,6 +26,7 @@ use crate::runtime::replay::{self, Record};
 use crate::runtime::{Clip, Shift};
 use crate::style::EnvKey;
 use egui::emath::GuiRounding as _;
+use egui::epaint::text::FontCacheRevision;
 use egui::{Context, Id, IdMap, IdSet, Layout, RecordShift, Rect, Vec2};
 use smallvec::SmallVec;
 use std::any::{Any, TypeId};
@@ -193,6 +194,50 @@ pub(crate) enum Decision {
 /// room); the others keep a context that returns after a change of key or room.
 const MEASURES: usize = 4;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GridWidthTrack {
+    pub(crate) grid: Id,
+    pub(crate) column: usize,
+    pub(crate) columns: usize,
+    pub(crate) style: EnvKey,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum GridRun {
+    Width { track: GridWidthTrack, least: bool },
+    Layout(Id),
+}
+
+pub(crate) enum GridWidth {
+    Unknown,
+    Remembered(f32),
+    Refresh,
+}
+
+#[derive(Clone)]
+struct GridMinimum {
+    track: GridWidthTrack,
+    key: Key,
+    fonts: FontCacheRevision,
+    width: f32,
+    refresh: bool,
+}
+
+impl GridMinimum {
+    fn note_narrower(&mut self, run: GridRun, measured: Measured, previous: Option<Measured>) {
+        let same_place = match run {
+            GridRun::Width { track, .. } => track == self.track,
+            GridRun::Layout(grid) => grid == self.track.grid,
+        };
+        let width = measured.size.x + 0.5;
+        if same_place && self.key == measured.key && width < self.width && previous.is_none_or(|before| width < before.size.x) {
+            // A fitted layout can report a smaller width than its content's least. Ask the original track
+            // to measure again without replacing its least with a fitted width.
+            self.refresh = true;
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct Entry {
     /// The scroll area the child is kept under.
@@ -215,6 +260,8 @@ struct Entry {
     /// earlier pass does not hold. Each keeps what its run handed forward (`layout_memory::handing_forward`), which a
     /// replay hands forward again.
     measures: SmallVec<[(Measured, u64, Handed); MEASURES]>,
+    /// The minimum width a flexible Grid measured for this child in its original column.
+    grid_minimum: Option<GridMinimum>,
     /// What the child registered with the focus service in the last real run that showed it. Out of view the
     /// child registers it again in its place, so Tab and F6 reach its stops; it runs while one of them holds focus
     /// or a focus request asks to reveal one.
@@ -577,7 +624,7 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut Store, u64, u64) -> R) -> R {
 /// Runs `f` on the store as `with` does, for a write to the entry of the child `id`: inside a draft
 /// (`layout_memory::draft`) the entry as it was goes to the draft, so a measuring run taken back leaves the entry, its
 /// extents and this pass's decisions included, as it found it. It keeps the sizing measures the draft found
-/// (`Entry::measures`): they are facts of their inputs, not state of the pass.
+/// (`Entry::measures`) and Grid minimum widths: they are facts of their inputs, not state of the pass.
 fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) -> R {
     let drafting = layout_memory::drafting(ctx);
     let (out, before) = with(ctx, |store, pass_nr, frame| {
@@ -593,12 +640,19 @@ fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) ->
                     let now = store.entries.remove(&id);
                     let restored = match (before, now) {
                         (Some(entry), None) => Some(entry),
-                        (Some(entry), Some(now)) => {
-                            Some(Entry { measures: now.measures, measure_wrap_in: now.measure_wrap_in.or(entry.measure_wrap_in), ..entry })
-                        }
-                        (None, Some(now)) if !now.measures.is_empty() => {
-                            Some(Entry { owner: now.owner, touched: now.touched, measures: now.measures, ..Entry::default() })
-                        }
+                        (Some(entry), Some(now)) => Some(Entry {
+                            measures: now.measures,
+                            grid_minimum: now.grid_minimum,
+                            measure_wrap_in: now.measure_wrap_in.or(entry.measure_wrap_in),
+                            ..entry
+                        }),
+                        (None, Some(now)) if !now.measures.is_empty() || now.grid_minimum.is_some() => Some(Entry {
+                            owner: now.owner,
+                            touched: now.touched,
+                            measures: now.measures,
+                            grid_minimum: now.grid_minimum,
+                            ..Entry::default()
+                        }),
                         (None, _) => None,
                     };
                     if let Some(entry) = restored {
@@ -657,6 +711,30 @@ pub(crate) fn decide(
     })
 }
 
+/// The previous minimum keeps an ordinary sweep short enough to ask for a least probe. Keep it as a
+/// hint if the same keyed child moves within its grid. The probe measures it again in the new track.
+pub(crate) fn grid_width(ctx: &Context, id: Id, key: Key, track: GridWidthTrack, least: bool) -> GridWidth {
+    let cached = with(ctx, |store, _, _| store.entries.get(&id)?.grid_minimum.as_ref().filter(|minimum| minimum.track.grid == track.grid).cloned());
+    let Some(minimum) = cached else { return GridWidth::Unknown };
+    if least
+        && (minimum.refresh
+            || minimum.track != track
+            || minimum.key != key
+            || minimum.fonts != ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used()))
+    {
+        if matches!(key, Key::Memo(..)) {
+            with(ctx, |store, _, _| {
+                if let Some(entry) = store.entries.get_mut(&id) {
+                    entry.measures.clear();
+                }
+            });
+        }
+        GridWidth::Refresh
+    } else {
+        GridWidth::Remembered(minimum.width)
+    }
+}
+
 /// The promoted view took a different footprint. Measure it on the wrapping row's replacement pass.
 pub(crate) fn remeasure_wrap(ctx: &Context, id: Id) {
     write(ctx, id, |store, _, frame| {
@@ -669,10 +747,28 @@ pub(crate) fn remeasure_wrap(ctx: &Context, id: Id) {
 /// Records what a run that showed the child `id` found: what it measured in a run of this kind and, from a real run,
 /// what it registered with the focus service, and from a memoized view's sizing run what it handed forward. A sizing
 /// run also publishes its content facts for this pass's real run.
-pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (measured, handed): (Measured, Handed), registered: Option<Transcript>) {
+pub(crate) fn shown(
+    ctx: &Context,
+    owner: Option<Id>,
+    id: Id,
+    sizing: bool,
+    (measured, handed): (Measured, Handed),
+    registered: Option<Transcript>,
+    grid: Option<GridRun>,
+) {
+    let minimum = match grid {
+        Some(GridRun::Width { track, least: true }) => Some(GridMinimum {
+            track,
+            key: measured.key,
+            fonts: ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used()),
+            width: measured.size.x,
+            refresh: false,
+        }),
+        _ => None,
+    };
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(owner, id, frame);
-        entry.sizes[usize::from(!sizing)] = Some(measured);
+        let previous = entry.sizes[usize::from(!sizing)].replace(measured);
         if sizing {
             entry.measure_wrap_in = None;
             entry.measuring_pass = pass_nr;
@@ -680,6 +776,11 @@ pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (mea
             if matches!(measured.key, Key::Memo(..)) {
                 entry.keep_measure(measured, handed, pass_nr);
             }
+        }
+        if let Some(minimum) = minimum {
+            entry.grid_minimum = Some(minimum);
+        } else if let Some((run, minimum)) = grid.zip(entry.grid_minimum.as_mut()) {
+            minimum.note_narrower(run, measured, previous);
         }
         if let Some(registered) = registered {
             entry.focus = Arc::new(registered);

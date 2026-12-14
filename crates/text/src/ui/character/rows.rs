@@ -3,7 +3,7 @@
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use crate::ui::length::{DocUnit, length_field, shown};
+use crate::ui::length::{DocUnit, fraction_decimals, length_field, shown};
 use craft_behavior::{DocKey, EditEvent, EditEvents, IconId, Mixed, NumberCodec, Preview, Value};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::contract::{Bind, Entry, FieldLayout, GlyphLabel, LabelKind, Props, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec};
@@ -126,8 +126,17 @@ impl Lengths<'_> {
     /// Decimal-comma Character size typing uses the locale separator and reports a refused commit.
     pub(crate) fn size_row(&self, ui: &mut Ui, spec: LengthRow<'_>, key: DocKey) -> (EditEvents<Option<f64>>, Option<RangeAlert>) {
         let strict = self.units.reader(None).decimal_separator() == ',';
+        let decimals = fraction_decimals(self.units, self.unit, spec.range.clone());
         let (events, _, invalid) = self.row_keyed_report(ui, spec, Some(key), None, strict);
-        (events, strict.then_some(invalid).flatten())
+        let invalid = strict.then_some(invalid).flatten().map(|mut alert| {
+            // Character size accepts fractions even when this unit normally paints whole numbers.
+            alert.whole = false;
+            if let Some(decimals) = decimals {
+                alert.decimals = 0..=decimals;
+            }
+            alert
+        });
+        (events, invalid)
     }
 
     fn row_keyed_report(

@@ -538,3 +538,139 @@ fn character_invalid_entry_uses_the_decimal_comma_and_preserves_size() {
         }
     }
 }
+
+#[trial]
+fn character_invalid_entry_reports_fractional_bounds_even_in_whole_display_units() {
+    use craft_host::{AppInfo, Host};
+    use craft_text::ui::DocUnit;
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+    for kind in [UnitKind::Pixels, UnitKind::Points, UnitKind::Inches] {
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let alerts = reports.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { size: Some(30.0), ..Default::default() };
+            let out = CharacterControls::new("Character", &values, &[], &[]).unit(DocUnit::new(kind, 72.0)).show(ui);
+            alerts.borrow_mut().extend(out.size_invalid_entry);
+        });
+        let (i18n, problems) = craft_i18n::I18n::from_owned([], &[]);
+        assert!(problems.is_empty());
+        i18n.set_format(craft_i18n::Format::from_tag("de"));
+        let host =
+            Arc::new(Host::builder(AppInfo { id: "character-fractional-alert", name: "Character", version: "0" }).i18n(Arc::new(i18n)).build());
+        fixture.host(host.clone()).room(vec2(420.0, 800.0)).settle();
+        let size = fixture.by_label("Font size").unwrap();
+        fixture.click(&size).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("12.345").key(Key::Enter, Modifiers::NONE).settle();
+        let alerts = reports.borrow();
+        assert_eq!(alerts.len(), 1);
+        let alert = alerts[0].clone();
+        assert!(!alert.whole, "Character size accepts fractional input: {kind:?}");
+        assert_eq!(alert.unit_kind, Some(kind), "the shown unit is retained");
+        drop(alerts);
+        let mut notice = Fixture::new(move |ui| {
+            craft_ui::dialog::Alert::invalid_entry("Size", &alert, &craft_ui::runtime::env::Env::of(ui)).show(ui);
+        });
+        notice.host(host).room(vec2(800.0, 600.0)).settle();
+        let text: String = notice.texts().iter().map(|run| run.text.as_str()).collect();
+        assert!(!text.contains("integer"), "the actual notice must not request an integer: {text}");
+        let low = if kind == UnitKind::Inches { "0,0014" } else { "0,1" };
+        assert!(text.contains(low), "the notice retains a nonzero fractional lower bound: {kind:?}: {text}");
+    }
+}
+
+#[trial]
+fn character_rejected_submit_keeps_the_dialog_open_but_valid_enter_and_escape_keep_their_roles() {
+    use craft_host::{AppInfo, Host};
+    use craft_text::ui::character::CharacterChange;
+    use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+    use craft_ui::dialog::Dialog;
+    use craft_ui::sections::{DialogRole, FooterButton};
+    use egui::{Key, Modifiers};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+        sync::Arc,
+    };
+
+    for (text, end) in [("12.345", "enter"), ("12,5", "enter"), ("12.345", "blur"), ("12.345", "escape")] {
+        let open = Rc::new(Cell::new(true));
+        let picks = Rc::new(RefCell::new(Vec::new()));
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let (shown, answers, alerts, changes) = (open.clone(), picks.clone(), reports.clone(), edits.clone());
+        let mut other = String::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = shown.get();
+            let out = Dialog::new("Type settings")
+                .opened(Bind::bound(&mut now))
+                .buttons([FooterButton::new("Apply", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+                .show(ui, |ui, _| {
+                    let values = CharacterValues { size: Some(30.0), ..Default::default() };
+                    let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+                    alerts.borrow_mut().extend(out.size_invalid_entry);
+                    changes.borrow_mut().extend(out.edits);
+                    craft_ui::text::TextField::new("Another field", Bind::bound(&mut other)).show(ui);
+                });
+            if let Some(pick) = out.picked {
+                answers.borrow_mut().push(pick);
+            }
+            shown.set(now);
+        });
+        let (i18n, problems) = craft_i18n::I18n::from_owned([], &[]);
+        assert!(problems.is_empty());
+        i18n.set_format(craft_i18n::Format::from_tag("de"));
+        let host = Host::builder(AppInfo { id: "character-submit-dialog", name: "Character", version: "0" }).i18n(Arc::new(i18n)).build();
+        fixture.host(Arc::new(host)).room(vec2(700.0, 1400.0)).settle();
+        let size = fixture.by_label("Font size").unwrap();
+        fixture.click(&size).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        for character in text.chars() {
+            fixture.type_text(&character.to_string()).settle();
+        }
+        match end {
+            "enter" => {
+                fixture.key(Key::Enter, Modifiers::NONE).settle();
+            }
+            "escape" => {
+                fixture.key(Key::Escape, Modifiers::NONE).settle();
+            }
+            _ => {
+                let other = fixture.by_label("Another field").unwrap();
+                fixture.click(&other).settle();
+            }
+        }
+        let valid = text == "12,5";
+        assert_eq!(open.get(), !valid && end != "escape", "{text} {end}: only the intended dialog ending closes it");
+        assert_eq!(&*picks.borrow(), if valid { &[0][..] } else { &[][..] }, "{text} {end}: only valid Enter picks Apply");
+        assert_eq!(reports.borrow().len(), usize::from(!valid && end == "enter"), "only the rejected Enter reports an invalid entry");
+        let sizes: Vec<_> = edits
+            .borrow()
+            .iter()
+            .filter_map(|edit| match edit.value() {
+                Some(CharacterChange::Size(value)) => Some(*value),
+                _ => None,
+            })
+            .collect();
+        if valid {
+            assert!(sizes.contains(&12.5), "valid Enter still applies its value");
+        } else {
+            assert!(sizes.is_empty(), "{end}: rejected and cancelled drafts apply no size: {sizes:?}");
+        }
+        if !valid && end == "enter" {
+            let size = fixture.by_label("Font size").unwrap();
+            fixture.click(&size).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("12,5").key(Key::Enter, Modifiers::NONE).settle();
+            assert!(!open.get(), "a later valid Enter still accepts this same dialog");
+            assert_eq!(&*picks.borrow(), &[0]);
+            assert_eq!(reports.borrow().len(), 1, "the earlier refusal is not repeated");
+        } else if end == "blur" {
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert!(!open.get(), "Enter in another field still reaches the default button");
+            assert_eq!(&*picks.borrow(), &[0]);
+            assert!(reports.borrow().is_empty(), "a rejected blur never becomes a refused Submit");
+        }
+    }
+}

@@ -71,6 +71,11 @@ impl HeldInput {
         self.events = events;
     }
 
+    /// The modal holds the interactions a preceding frame deferred, but the app must still see releases.
+    pub(crate) fn keep_under_external_modal(&mut self) {
+        self.events.retain(|event| kept_under_external_modal(&event.event));
+    }
+
     /// Gives the events this frame's input hook held the frame's input time `now`, which the begin hook reads.
     pub(crate) fn stamp(&mut self, now: f64) {
         for arrived in &mut self.events {
@@ -114,6 +119,22 @@ impl HeldInput {
             })
             .collect()
     }
+}
+
+/// A system modal consumes interactions. Position updates and releases keep the old input state from getting stuck.
+pub(crate) fn kept_under_external_modal(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::PointerMoved(_)
+            | Event::PointerGone
+            | Event::PointerButton { pressed: false, .. }
+            | Event::Touch { phase: TouchPhase::End | TouchPhase::Cancel, .. }
+            | Event::Key { pressed: false, .. }
+            | Event::ModifiersChanged(_)
+            | Event::WindowFocused(_)
+            | Event::ImeResetCompleted { .. }
+            | Event::ImeResetRetired { .. }
+    )
 }
 
 /// H0: this pass carries at most one pointer press, as its last pointer event. Events after the first press
@@ -1117,11 +1138,11 @@ pub(crate) fn take_refused(ctx: &Context, keeps: &dyn Fn(char) -> bool) -> bool 
     })
 }
 
-/// The most characters one text, paste or IME event carries into a component.
+/// The most characters one text input or accessibility replacement carries into a component.
 pub const INPUT_TEXT_LIMIT: usize = 1 << 20;
 
-/// Cuts every `Event::Text`, `Event::Paste`, IME commit and preedit at `INPUT_TEXT_LIMIT` characters, at a character
-/// boundary, before any component sees it; a preedit range past the cut is dropped.
+/// Cuts text, paste, IME text and accessibility replacements at a character boundary before components see them.
+/// A preedit range past the cut is dropped.
 pub(crate) fn cap_text(events: &mut [Event]) {
     for event in events {
         match event {
@@ -1133,6 +1154,13 @@ pub(crate) fn cap_text(events: &mut [Event]) {
                     *active_range_chars = None;
                 }
             }
+            Event::AccessKitActionRequest(request) if request.action == egui::accesskit::Action::ReplaceSelectedText => {
+                if let Some(egui::accesskit::ActionData::Value(text)) = &mut request.data
+                    && let Some(at) = text_cap_boundary(text)
+                {
+                    *text = text[..at].into();
+                }
+            }
             _ => {}
         }
     }
@@ -1140,13 +1168,17 @@ pub(crate) fn cap_text(events: &mut [Event]) {
 
 /// Truncates `text` after `INPUT_TEXT_LIMIT` characters; returns whether it was longer.
 fn cut_text(text: &mut String) -> bool {
-    match text.char_indices().nth(INPUT_TEXT_LIMIT) {
-        Some((at, _)) => {
+    match text_cap_boundary(text) {
+        Some(at) => {
             text.truncate(at);
             true
         }
         None => false,
     }
+}
+
+fn text_cap_boundary(text: &str) -> Option<usize> {
+    text.char_indices().nth(INPUT_TEXT_LIMIT).map(|(at, _)| at)
 }
 
 /// How long after a pinch step a whole Ctrl+wheel notch still belongs to the pinch, in seconds: touchpad drivers
@@ -1235,9 +1267,15 @@ pub(crate) struct RawState {
 pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
     // This frame's `RootEnv`, which `set_input` stored before egui ran the input hook.
     let root = crate::runtime::frame::root_input(ctx);
+    let external_modal = crate::runtime::frame::external_modal_open(ctx);
     // Each pass's input folds its own steps: a later pass of the frame, whose input holds no events, reads none.
-    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| state.folded.clear());
-    if root.ctrl_wheel_pinch {
+    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
+        state.folded.clear();
+        if external_modal {
+            state.last_pinch = None;
+        }
+    });
+    if root.ctrl_wheel_pinch && !external_modal {
         fold_legacy_pinch(ctx, input);
     }
     let (pages, keys) = (root.alt_codes, root.alt_code_keys);
