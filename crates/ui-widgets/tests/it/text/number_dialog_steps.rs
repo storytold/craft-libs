@@ -1,5 +1,5 @@
 //! Original synthetic keyboard fixtures for PhotoCraft #19639.
-use craft_ui::contract::{Bind, Props as _, Role, Show as _};
+use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use egui::{Key, Modifiers};
@@ -89,6 +89,9 @@ fn ordinary_fields_and_custom_steppers_keep_their_rules() {
     assert_eq!(value.get(), Some(70.0));
     plain.key(Key::ArrowDown, Modifiers::ALT).settle();
     assert!(!plain.by_role(Role::SLIDER).is_empty(), "the default popup chord stays intact");
+    let slider = *plain.by_role(Role::SLIDER).first().expect("the default popup slider");
+    plain.click(&slider).key(Key::Home, Modifiers::NONE).key(Key::PageUp, Modifiers::NONE).settle();
+    assert!(value.get().is_some_and(|value| value > 0.0), "other popup sliders retain Page stepping");
     let (mut custom, value) = field(51.0, true, true);
     custom.key(Key::ArrowUp, Modifiers::SHIFT).settle();
     assert_eq!(value.get(), Some(58.0), "the custom ladder still owns the step");
