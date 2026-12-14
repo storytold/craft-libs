@@ -148,7 +148,8 @@ impl EffectSpec {
     ///   Center); blend; opacity 0..100 %; overprint Overprint; color. Defaults: 1, inside,
     ///   Normal, 100, false, #000000.
     /// - Color Overlay: blend; color; opacity 0..100 %. Defaults: Normal, #ff0000, 100.
-    /// - Gradient Overlay: blend; opacity; stops Gradient (Gradient); reverse Reverse; style
+    /// - Gradient Overlay (every row under one group heading, photocraft#16710): heading gradient
+    ///   Gradient; blend; opacity; stops Gradient (Gradient); reverse Reverse; style
     ///   Style (linear Linear, radial Radial, angle Angle, reflected Reflected, diamond Diamond);
     ///   angle; scale Scale 10..150 %; method Method (GradientMethod). Defaults: Normal, 100,
     ///   black to white, false, linear, 90, 100, smooth, and `offset` (0, 0), a point with no
@@ -333,6 +334,7 @@ impl EffectSpec {
             EffectKind::GradientOverlay => (
                 "Gradient Overlay",
                 vec![
+                    field("gradient", "Gradient", FieldKind::Heading),
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("opacity", "Opacity", percent()),
                     field("stops", "Gradient", FieldKind::Gradient),
