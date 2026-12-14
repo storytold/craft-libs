@@ -326,6 +326,11 @@ impl<C: Component> Cx<'_, C> {
         }
     }
 
+    /// Takes a declared part's keyboard activation so that the component's own activation handlers do not use it.
+    pub fn take_part_key_activation(&mut self, part: impl Into<PartRef>) -> Option<Activation> {
+        if self.part_activated(part) == Some(FireSource::Key) { self.core.activation.take() } else { None }
+    }
+
     /// The part this pass's context request was made at: the part under the pointer for a secondary click, the
     /// active part for the Menu key or Shift+F10; `None` without a request or when it was made at the component
     /// itself. The request is recorded after `update`, so `finish` reads it.
