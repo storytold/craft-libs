@@ -6,7 +6,7 @@ use craft_host::target::Os;
 use craft_ui::contract::overlay::{Anchor, Place};
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Mount, Overlay, Pointer as _, Props as _, Role,
-    Show as _, ShowContainer as _, Sizing,
+    Show as _, ShowContainer as _, Sizing, reset_scroll,
 };
 use craft_ui::runtime::env::{RootEnv, WheelSpeed};
 use craft_ui::style::StyleCx;
@@ -818,7 +818,7 @@ fn an_app_modal_mark_on_an_end_share_does_not_mark_the_next_gesture() {
 /// the field, which received nothing, does not.
 #[trial]
 fn a_scroll_owner_inside_a_focused_field_marks_the_gesture_in_the_fields_place() {
-    for field_marks in [true, false] {
+    for (field_marks, reset) in [(true, false), (false, false), (false, true)] {
         let text = Id::unique("stand_in_text");
         let field = Cell::new(Id::NULL);
         let field_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
@@ -831,6 +831,10 @@ fn a_scroll_owner_inside_a_focused_field_marks_the_gesture_in_the_fields_place()
             field.set(Probe::new(&seen).size(field_rect.size()).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).show(ui).id);
             register(ui.ctx(), WheelTaker::new(field.get(), field_rect).vertical(true).field(true));
             register(ui.ctx(), WheelTaker::new(text, text_rect).vertical(true).scrolls(true));
+            if reset && marking.replace(false) {
+                reset_scroll(ui.ctx(), text);
+                craft_ui::runtime::wheel::mark_modal(ui.ctx(), text);
+            }
             if take_share(ui.ctx(), field.get()).is_some() {
                 field_shares.set(field_shares.get() + 1);
             }
@@ -848,12 +852,16 @@ fn a_scroll_owner_inside_a_focused_field_marks_the_gesture_in_the_fields_place()
         marking.set(true);
         frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
         marking.set(false);
-        let first = last.take().expect("the text inside the focused field takes the wheel");
-        assert!(!first.modal, "{first:?}");
+        let first = last.take();
+        if reset {
+            assert!(first.is_none(), "the reset removes the first share");
+        } else {
+            assert!(first.is_some_and(|share| !share.modal), "the first share reaches the text before its modal mark: {first:?}");
+        }
         frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
         let next = last.take().expect("the text takes the rest of the gesture");
         assert_eq!(field_shares.get(), 0, "the field receives no share");
-        assert_eq!(next.modal, !field_marks, "field marks {field_marks}: {next:?}");
+        assert_eq!(next.modal, !field_marks && !reset, "field marks {field_marks}, reset {reset}: {next:?}");
     }
 }
 
@@ -1383,13 +1391,7 @@ fn speed_steps(os: Os, speed: WheelSpeed) -> [Took; 4] {
     frames.root(RootEnv::default().wheel_speed(speed));
     frames.idle(2, &mut show);
     frames.frame(vec![pointer::moved(at)], &mut show);
-    // egui reports Ctrl as `ctrl` and `command` off macOS, and Cmd as `mac_cmd` and `command` on it: egui's zoom
-    // modifier either way.
-    let zoom_mods = if os == Os::Mac {
-        Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE }
-    } else {
-        Modifiers { ctrl: true, command: true, ..Modifiers::NONE }
-    };
+    let zoom_mods = craft_keymap::Mods::CMD.to_egui(os);
     let zoom_notch = wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, 1.0), TouchPhase::Move, zoom_mods);
     let root = ViewportId::ROOT;
     let line = speed_step(&mut frames, root, vec![pointer::wheel_lines(-1.0)], &mut show, &rerun, &seen);
