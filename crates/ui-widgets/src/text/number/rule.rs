@@ -135,9 +135,14 @@ pub(super) fn key_scale(mods: MoveMods, fine_shows: bool) -> f64 {
 
 /// Whether `text` is a plain number rather than an expression, a ratio (`a/b`, `a:b`) or a relative input, which apply
 /// on commit only.
-fn is_plain(text: &str) -> bool {
+fn is_plain(text: &str, scientific: bool) -> bool {
     let text = text.trim();
-    !text.starts_with(['+', '*', '/', ':']) && text.chars().skip(1).all(|c| !matches!(c, '+' | '-' | '*' | '/' | ':' | '(' | ')'))
+    !text.starts_with(['+', '*', '/', ':'])
+        && text.char_indices().skip(1).all(|(at, c)| match c {
+            '+' | '-' => scientific && text[..at].strip_suffix(['e', 'E']).is_some_and(|base| !base.contains(char::is_alphabetic)),
+            '*' | '/' | ':' | '(' | ')' => false,
+            _ => true,
+        })
 }
 
 /// The field's codec with what a committed value is held to: the range, the step grid when typed values snap, and
@@ -160,7 +165,7 @@ pub(super) struct Ruled<V> {
     /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
     pub(super) whole_only: bool,
     pub(super) mixed: bool,
-    pub(super) require_number: bool,
+    pub(super) live_whole_input: bool,
     pub(super) positive_only: bool,
     /// A typed number outside the range is not applied as typed; it waits for the commit.
     pub(super) outside_waits: bool,
@@ -187,7 +192,7 @@ impl<V> Clone for Ruled<V> {
             decimals: self.decimals,
             whole_only: self.whole_only,
             mixed: self.mixed,
-            require_number: self.require_number,
+            live_whole_input: self.live_whole_input,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
             names: self.names.clone(),
@@ -292,7 +297,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
         if let Some(name) = self.name_of(text) {
             return Ok((name, ParseNote::default()));
         }
-        if text.trim().is_empty() && (self.mixed || self.require_number || V::blank().is_none()) {
+        if text.trim().is_empty() && (self.mixed || self.live_whole_input || V::blank().is_none()) {
             return Err(NotAValue);
         }
         // A scaled f32's shortest shown text need not divide back to the same stored f32. Keeping the current
@@ -334,7 +339,11 @@ impl<V: NumberValue> Codec for Ruled<V> {
             Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
-        !self.snap && !self.defer_plain && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
+        !self.snap
+            && !self.defer_plain
+            && !self.mixed
+            && is_plain(plain, self.live_whole_input)
+            && matches!(self.inner.parse(text, &None), Ok(Some(_)))
     }
 
     /// A waiting entry stays as typed, so the commit after a Tab or a held press still clamps it and reports the range.

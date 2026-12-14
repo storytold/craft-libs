@@ -819,7 +819,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             decimals,
             whole_only: self.whole_only,
             mixed,
-            require_number: self.live_whole_input,
+            live_whole_input: self.live_whole_input,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
             names,

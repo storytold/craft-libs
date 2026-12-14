@@ -194,7 +194,7 @@ impl Reader {
         let number = chars.strip_suffix(&['%'])?;
         let mut parse = Parse { reader: self, chars: number, at: 0, tag: None, depth: 0 };
         let value = parse.number().ok()?;
-        (parse.at == number.len()).then_some(value / 100.0)
+        (parse.at == number.len() && value.is_finite()).then_some(value / 100.0)
     }
 }
 
@@ -385,6 +385,10 @@ mod tests {
         assert!(reader.read("1e2", None).is_err());
         let reader = reader.scientific_notation().leading_plus_absolute(true);
         assert_eq!(reader.read("1e2", None), Ok(100.0));
+        assert_eq!(reader.share("1e+2%"), Some(1.0));
+        for invalid in ["1e999%", "1e-%", "1e2x%"] {
+            assert_eq!(reader.share(invalid), None, "{invalid}");
+        }
         assert_eq!(reader.read("-5E-1%", None), Ok(-0.5));
         assert_eq!(reader.read("1,25e1", None), Ok(12.5));
         assert_eq!(reader.read("+9", Some(50.0)), Ok(9.0));
