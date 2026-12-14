@@ -86,8 +86,8 @@ impl GradientOverlay<'_> {
             match part {
                 LinePart::Start => start,
                 LinePart::End => self.endpoint_at(start, end),
-                LinePart::Stop(i) => self.marker_at(start, end, value.stops.color[i].location, false),
-                LinePart::Midpoint(i) => self.marker_at(start, end, midpoint_location(&value.stops, i).unwrap_or(0.0), true),
+                LinePart::Stop(i) => self.marker_at(start, end, value.stops.color[i].location, false, style),
+                LinePart::Midpoint(i) => self.marker_at(start, end, midpoint_location(&value.stops, i).unwrap_or(0.0), true, style),
                 LinePart::Line => start,
             }
         };

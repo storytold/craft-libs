@@ -582,3 +582,53 @@ fn angle_outer_handle_keeps_the_existing_tear_off_limit_and_minimum_stop_count()
         assert_eq!(s.commits.get(), 1);
     }
 }
+
+#[trial]
+fn angle_zero_radius_keeps_the_endpoint_painted_and_center_draggable() {
+    let mut s = angle_shown(circle_style(), &[]);
+    let start = s.value.borrow().line.start;
+    s.value.borrow_mut().line.end = start;
+    s.fixture.settle();
+    let c = center(&s);
+    let end = s.fixture.by_label("End point").unwrap();
+    assert!(end.center().distance(c + egui::vec2(50.0, 0.0)) < 0.01);
+    assert!(
+        s.fixture
+            .frame_shapes()
+            .into_iter()
+            .any(|shape| matches!(shape, Shape::Circle(circle) if circle.center.distance(end.center()) < 0.01 && circle.radius > 0.0)),
+        "the hit endpoint has a painted marker"
+    );
+    let start = s.fixture.by_label("Start point").unwrap();
+    s.fixture.drag(&start, egui::vec2(0.0, 30.0)).settle();
+    assert_eq!(s.value.borrow().line.start, Point::new(400.0, 330.0));
+    assert_eq!(s.value.borrow().line.end, Point::new(400.0, 300.0));
+    assert_eq!(s.commits.get(), 1, "the centre press must not be captured by End");
+    s.fixture.advance(1.0).settle();
+    let end = s.fixture.by_label("End point").unwrap();
+    s.fixture.drag(&end, egui::vec2(20.0, 0.0)).settle();
+    assert_eq!(s.value.borrow().line.start, Point::new(400.0, 330.0));
+    assert_ne!(s.value.borrow().line.end, Point::new(400.0, 300.0));
+    assert_eq!(s.commits.get(), 2);
+}
+
+#[trial]
+fn angle_small_circle_midpoint_press_edits_the_midpoint_not_the_center() {
+    for reverse in [false, true] {
+        let mut s = angle_shown_with(circle_style(), &[0.0, 1.0], reverse);
+        s.value.borrow_mut().line.end = Point::new(420.0, 300.0);
+        s.fixture.settle();
+        let before = s.value.borrow().clone();
+        let c = center(&s);
+        let midpoint = s.fixture.by_label("Midpoint 1").unwrap();
+        assert!(midpoint.center().distance(c) > 10.5, "diamond centre is outside the Start hit disk");
+        assert!(midpoint.center().distance(c) <= 20.0, "the inset stays inside the circle");
+        diamond_outline(&mut s.fixture, midpoint.center());
+        s.fixture.drag_at(midpoint.center(), c + egui::vec2(0.0, 20.0) - midpoint.center()).settle();
+        let after = s.value.borrow();
+        assert_eq!(after.line, before.line, "the actual pointer must not drag Start");
+        assert!((after.stops.color[0].midpoint - if reverse { 0.75 } else { 0.25 }).abs() < 0.01);
+        assert_eq!(*s.selected.borrow(), Some(StopRef::Midpoint(StopRow::Color, 0)));
+        assert_eq!(s.commits.get(), 1);
+    }
+}

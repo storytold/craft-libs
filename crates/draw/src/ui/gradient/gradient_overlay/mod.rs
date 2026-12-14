@@ -400,11 +400,12 @@ impl GradientOverlay<'_> {
             return end;
         }
         let ray = end - start;
-        start + ray.normalized() * (ray.length() + ANGLE_END_OFFSET)
+        let direction = if ray.length() > 0.0 { ray.normalized() } else { vec2(1.0, 0.0) };
+        start + direction * (ray.length() + ANGLE_END_OFFSET)
     }
 
     /// A stop follows its angular location clockwise; the final stop shares the outer endpoint.
-    pub(super) fn marker_at(&self, start: Pos2, end: Pos2, location: f32, midpoint: bool) -> Pos2 {
+    pub(super) fn marker_at(&self, start: Pos2, end: Pos2, location: f32, midpoint: bool, style: &GradientOverlayStyle) -> Pos2 {
         if self.style != GradientStyle::Angle {
             return at_screen(start, end, location, self.reverse);
         }
@@ -413,7 +414,10 @@ impl GradientOverlay<'_> {
             return self.endpoint_at(start, end);
         }
         let ray = end - start;
-        let radius = (ray.length() - if midpoint { ANGLE_MIDPOINT_INSET } else { 0.0 }).max(0.0);
+        // Keep the whole diamond outside the higher-priority centre hit disk when space allows.
+        let clearance = Marker::reach(&style.marker, MarkerSize::Large) + style.diamond_radius;
+        let inset = if midpoint { ANGLE_MIDPOINT_INSET.min((ray.length() - clearance).max(0.0)) } else { 0.0 };
+        let radius = (ray.length() - inset).max(0.0);
         let angle = ray.angle() + t * std::f32::consts::TAU;
         start + vec2(angle.cos(), angle.sin()) * radius
     }
@@ -459,7 +463,7 @@ impl GradientOverlay<'_> {
             if self.midpoints {
                 for i in 0..value.stops.color.len() {
                     let Some(t) = midpoint_location(&value.stops, i) else { continue };
-                    let at = self.marker_at(start, end, t, true);
+                    let at = self.marker_at(start, end, t, true, style);
                     let r = style.diamond_radius;
                     let diamond = PaintShape::Polygon(vec![at + vec2(r, 0.0), at + vec2(0.0, r), at - vec2(r, 0.0), at - vec2(0.0, r)]);
                     draw.fill(&diamond, style.line);
@@ -487,7 +491,7 @@ impl GradientOverlay<'_> {
                 if !visible(i) {
                     continue;
                 }
-                let at = self.marker_at(start, end, stop.location, false);
+                let at = self.marker_at(start, end, stop.location, false, style);
                 let color = Color32::from(stop.color);
                 let color = match self.rules.rows {
                     StopRows::Combined => color,
