@@ -264,7 +264,7 @@ impl<'a> ImageSize<'a> {
                 if let Some(noise) = state.active_noise() {
                     let label = Env::of(ui).words::<NoiseWords>().reduce_noise.clone();
                     Field::new(label.clone()).id_salt("reduce-noise").show(ui, |ui, _| {
-                        let shown = SliderField::new(label, Bind::given(f64::from(noise)), 0.0..=100.0)
+                        let shown = SliderField::new(label.clone(), Bind::given(f64::from(noise)), 0.0..=100.0)
                             .step(1.0)
                             .unit("%")
                             .layout(SliderFieldLayout::Inline)
