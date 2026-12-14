@@ -668,7 +668,8 @@ impl Component for PreviewPane<'_> {
                         }
                     }
                     if let Some(PaneOverlay(overlay)) = self.overlay.take() {
-                        overlay(&painter, view, picture);
+                        let painted = CanvasTransform::new(view.scale, picture.center() - cx.rect.center());
+                        overlay(&painter, painted, picture);
                     }
                 }
                 PreviewState::Pending(_) => painter.checker(inside),

@@ -5,7 +5,8 @@ use craft_ui::contract::{Bind, Role, SaveKey};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     ExportAsDialog, ExportAsResult, ExportFormat, ExportMetadata, ExportOptions, ExportOptionsKind, ExportPreview, ExportSize, FormatOptions,
-    FormatOptionsDialog, HostedExportAs, HostedFormatOptions, JpegOptions, OutputPathRow, PreviewState, Resample, ScaleRow, ScaleSize, SizeEstimate,
+    FormatOptionsDialog, HostedExportAs, HostedFormatOptions, JpegOptions, OutputPathRow, PreviewPane, PreviewState, PreviewView, Resample, ScaleRow,
+    ScaleSize, SizeEstimate,
 };
 use craft_ui::runtime::requests::PathRequest;
 use craft_ui::testing::focus::AccessActionKind;
@@ -74,7 +75,8 @@ fn export_as_keeps_its_footer_reachable_with_larger_fonts_in_a_short_viewport() 
                 }
             }
         });
-        fixture.room(Vec2::new(640.0, 480.0)).pixels_per_point(1.65).settle();
+        fixture.window(Vec2::new(640.0, 480.0)).pixels_per_point(1.65).settle();
+        assert_eq!(fixture.ctx().viewport_rect().size(), Vec2::new(640.0, 480.0), "the test uses the exact short window");
         let mut fonts = fixture.ctx().fonts(|fonts| fonts.definitions().clone());
         // PhotoCraft changes the loaded faces independently of display scaling.
         for data in fonts.font_data.values_mut() {
@@ -101,6 +103,100 @@ fn export_as_keeps_its_footer_reachable_with_larger_fonts_in_a_short_viewport() 
         fixture.click(&export).settle();
         assert!(asked.borrow().is_some(), "Export opens the save request at {scale}");
     }
+}
+
+#[trial]
+fn export_as_keeps_its_resized_footer_reachable_when_the_window_shrinks() {
+    let mut options = ExportOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut options)).show(ui);
+    });
+    fixture.window(Vec2::new(1440.0, 1000.0)).settle();
+    let initial = fixture.by_role(Role::DIALOG).first().expect("Export As is open").rect;
+    fixture.drag_at(initial.right_bottom() - Vec2::splat(1.0), Vec2::new(260.0, 180.0)).idle(4);
+    let resized = fixture.by_role(Role::DIALOG).first().expect("the resized dialog").rect;
+    assert!(
+        resized.width() > initial.width() + 100.0 && resized.height() > initial.height() + 100.0,
+        "the dialog remembers a real resize: {initial:?} -> {resized:?}"
+    );
+
+    fixture.window(Vec2::new(640.0, 480.0)).settle();
+    let viewport = fixture.ctx().viewport_rect();
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("Export As remains open").rect;
+    let export = fixture.by_label("Export…").expect("the Export action");
+    assert!(viewport.contains_rect(export.rect), "the footer stays inside the smaller window: {export:?} in {viewport:?}");
+    assert!(dialog.contains_rect(export.rect), "the footer stays inside the resized dialog: {export:?} in {dialog:?}");
+}
+
+#[trial]
+fn actual_pixels_uses_one_device_pixel_at_nine_pixels_per_point() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.window(Vec2::new(1440.0, 1000.0)).pixels_per_point(9.0);
+    let source = PixelSize::new(6000, 400);
+    host.borrow_mut().open(HostedExportAs::new("Poster", source, ExportOptions::default()));
+    fixture.settle();
+    let revision = host.borrow_mut().get_mut::<HostedExportAs>().unwrap().wanted_preview().expect("the initial preview request").revision;
+    fixture.settle();
+    host.borrow_mut().get_mut::<HostedExportAs>().unwrap().set_preview(
+        ExportPreview::new(
+            revision,
+            PreviewState::Ready(egui::load::SizedTexture::new(egui::TextureId::User(2), egui::vec2(source.width as f32, source.height as f32))),
+        )
+        .output_pixels(),
+    );
+    fixture.settle();
+
+    let actual = fixture.by_label("Actual Pixels").expect("the full output has Actual Pixels");
+    fixture.click(&actual).settle();
+    let (image, uv) = fixture
+        .frame_shapes()
+        .into_iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::User(2) => {
+                let uv = egui::Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.uv).collect::<Vec<_>>());
+                Some((mesh.calc_bounds(), uv))
+            }
+            _ => None,
+        })
+        .expect("the output texture is painted");
+    let device_width = image.width() * fixture.ctx().pixels_per_point();
+    let visible_texels = uv.width() * source.width as f32;
+    assert!(
+        (device_width - visible_texels).abs() < 1.0,
+        "nine device pixels per point still show one device pixel per texel: {device_width} vs {visible_texels}"
+    );
+}
+
+#[trial]
+fn pixel_aligned_preview_overlay_receives_the_painted_transform() {
+    use craft_behavior::CanvasTransform;
+    use egui::Rect;
+
+    let overlay = Rc::new(RefCell::new(None::<(CanvasTransform, Rect)>));
+    let received = Rc::clone(&overlay);
+    let texture = egui::load::SizedTexture::new(egui::TextureId::User(3), egui::vec2(900.0, 500.0));
+    let view = PreviewView::new(CanvasTransform::new(0.8, Vec2::new(0.137, -0.219)));
+    let view_for_ui = view.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let slot = Rc::clone(&received);
+        let _ = PreviewPane::new("Preview", texture, &view_for_ui)
+            .pixel_aligned_origin(true)
+            .overlay(move |_, transform, picture| *slot.borrow_mut() = Some((transform, picture)))
+            .show(ui);
+    });
+    fixture.room(Vec2::new(420.0, 300.0)).pixels_per_point(1.65).settle();
+
+    let well = fixture.by_label("Preview").expect("the preview pane").rect;
+    let (painted, picture) = overlay.borrow().as_ref().expect("the overlay ran").clone();
+    let picture_offset = picture.center() - well.center();
+    assert!(
+        (painted.offset - picture_offset).length() < 0.001,
+        "overlay uses the snapped picture origin: {:?} vs {picture_offset:?}",
+        painted.offset
+    );
+    assert_eq!(painted.scale, view.transform.scale, "snapping changes only the painted origin");
 }
 
 #[trial]

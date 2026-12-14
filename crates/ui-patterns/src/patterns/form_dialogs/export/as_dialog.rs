@@ -8,6 +8,7 @@ use super::{
 };
 use crate::buttons::{Button, IconButton};
 use crate::contract::clicked;
+use crate::contract::overlay::SizeLimits;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
 use crate::patterns::form_dialogs::form::{read_bind, write_bind};
 use crate::patterns::presets::{
@@ -325,6 +326,11 @@ impl<'a> ExportAsDialog<'a> {
             events: &events,
         };
 
+        // Keep a remembered resize inside the current window after the host window itself shrinks.
+        let viewport = ui.ctx().viewport_rect();
+        let viewport_size = viewport.size();
+        let min_size = egui::vec2(LEAST_SIZE.x.min(viewport_size.x), LEAST_SIZE.y.min(viewport_size.y));
+
         let reset = ResetFooter::new(ui, None, true);
         let wanted = RefCell::new(None::<PreviewRequest<ExportOptions>>);
         let latest = RefCell::new(None::<ExportOptions>);
@@ -337,7 +343,11 @@ impl<'a> ExportAsDialog<'a> {
             .collection_body(true)
             .outer_gesture(true)
             .answers(answers)
-            .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE)));
+            .shaped(|dialog| {
+                dialog
+                    .resizable(true)
+                    .overlay(|overlay| overlay.size(OPEN_SIZE).size_limits(SizeLimits::new(min_size, viewport_size)).bounds(viewport))
+            });
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
@@ -1076,6 +1086,7 @@ impl Pass<'_> {
             .sizing(Sizing::Fill)
             .show(ui);
         held.view = pane.view.unwrap_or(pane.shown);
+        let was_actual_pixels = held.actual_pixels;
         if ready {
             let exact = held.shown.as_ref().is_some_and(|shown| {
                 if let PreviewState::Ready(texture) = &shown.state {
@@ -1096,13 +1107,20 @@ impl Pass<'_> {
                 // A wheel zoom or a display-scale change leaves the special one-device-pixel view.
                 held.actual_pixels = false;
             }
+            if was_actual_pixels && !held.actual_pixels {
+                let view = held.view.clone();
+                held.view = view.zoom_range(PreviewView::fitting().range).zoomed_to(view.transform.scale);
+            }
             Row::new().show(ui, |ui, _| {
                 if clicked(&Button::new(words.fit_preview.clone()).show(ui)) {
                     held.actual_pixels = false;
                     held.view = PreviewView::fitting();
                 }
                 if exact && clicked(&Button::new(words.actual_pixels.clone()).show(ui)) {
-                    held.view = held.view.zoomed_to(ui.ctx().pixels_per_point().recip());
+                    let scale = ui.ctx().pixels_per_point().recip();
+                    let min = (*held.view.range.start()).min(scale);
+                    let max = (*held.view.range.end()).max(scale);
+                    held.view = held.view.clone().zoom_range(min..=max).zoomed_to(scale);
                     held.actual_pixels = true;
                 }
             });
