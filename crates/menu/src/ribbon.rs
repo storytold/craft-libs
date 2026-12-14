@@ -370,8 +370,8 @@ fn show_row<T: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
         // `add_space` adds the body's gap before and after each pad as well, so the gap goes for the pad's span:
         // the row takes the pad alone, and a look with no pad keeps the framework's own edge.
         let spacing_y = ui.spacing().item_spacing.y;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.add_space(pad);
+        ui.spacing_mut().item_spacing.y = 0.0; // design: allow[style-mutation](the pad is the look's Region value, not a theme style; the spacing is restored after the row)
+        ui.add_space(pad); // design: allow[contract/egui-widget](pad is the look's Region inset, not a theme spacing token)
         // The row moves through the slide container's own offset while a transition runs; at rest (`lead == 0.0`)
         // omitting the transform keeps the body on its parent layer so an enclosing `MemoView` can replay.
         // The first frame with a transform spawns its `Area` fresh, and a new `Area` paints nothing in its first pass, so
@@ -404,8 +404,8 @@ fn show_row<T: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
                 (row.output.id, row.output.rect, row.inner.unwrap_or_default())
             })
             .inner;
-        ui.add_space(pad);
-        ui.spacing_mut().item_spacing.y = spacing_y;
+        ui.add_space(pad); // design: allow[contract/egui-widget](pad is the look's Region inset, not a theme spacing token)
+        ui.spacing_mut().item_spacing.y = spacing_y; // design: allow[style-mutation](restores the spacing saved before the row)
         let row_id = shown.as_ref().map(|(owner, _, _)| *owner);
         if let Some((owner, view, groups)) = shown {
             chevrons(ui, owner, view, &groups, chevron);
