@@ -108,6 +108,20 @@ craft_ui::words! {
         tint: "adjust.tint" = "Tint";
         tint_color: "adjust.tintColor" = "Tint Color";
         default_button: "adjust.default" = "Default";
+        /// The Black & White preset menu's name.
+        preset: "adjust.preset" = "Preset";
+        darker: "adjust.darker" = "Darker";
+        lighter: "adjust.lighter" = "Lighter";
+        deep_shadows: "adjust.deepShadows" = "Deep Shadows";
+        bright_highlights: "adjust.brightHighlights" = "Bright Highlights";
+        even_color_weights: "adjust.evenColorWeights" = "Even Color Weights";
+        red_filter: "adjust.redFilter" = "Red Filter";
+        yellow_filter: "adjust.yellowFilter" = "Yellow Filter";
+        green_filter: "adjust.greenFilter" = "Green Filter";
+        blue_filter: "adjust.blueFilter" = "Blue Filter";
+        strong_red_filter: "adjust.strongRedFilter" = "Strong Red Filter";
+        strong_blue_filter: "adjust.strongBlueFilter" = "Strong Blue Filter";
+        infrared_foliage: "adjust.infraredFoliage" = "Infrared Foliage";
 
         // Photo Filter.
         filter: "adjust.filter" = "Filter";
