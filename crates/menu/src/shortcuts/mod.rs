@@ -229,7 +229,9 @@ pub enum CellEdit {
     /// free one), and the bars offer Accept. Pressing another chord replaces it. Accept, Enter, OK, or moving to
     /// another row or cell commits it, taking it from its holders (or keeping both with [`ConflictMode::Keep`]);
     /// Escape and Undo Changes drop it. Enter and Escape are never recorded into the cell, and a chord the command
-    /// can never take (reserved, or refused by [`Options::accept`]) is refused at once.
+    /// can never take (reserved, or refused by [`Options::accept`]) is refused at once. Use Default on a command with
+    /// one default chord puts that chord into the cell the same way: Accept gives the command its defaults, taking the
+    /// chord from its holders.
     Pending,
 }
 
@@ -349,6 +351,10 @@ pub enum DialogFit {
 /// A rule an app adds for which bindings a command may get; `Err` carries the message shown.
 pub type Accept = Box<dyn Fn(&CommandDef, &Binding) -> Result<(), String> + Send + Sync>;
 
+/// The app's rule for the binding a chord pressed or typed for a command is stored as: the command's catalog entry
+/// and the binding as given.
+pub type StoredKey = Box<dyn Fn(&CommandDef, Binding) -> Binding + Send + Sync>;
+
 /// A rule an app applies after an edit of one command: `keymap` as the edit left it, the command, and the keymap from
 /// before the edit. It runs inside the edit, so Undo takes both back.
 pub type AfterEdit = Box<dyn Fn(&mut Keymap, &CommandRef, &Keymap) + Send + Sync>;
@@ -438,6 +444,10 @@ pub struct Options {
     pub summary: bool,
     /// The app's extra rule for which bindings a command may get.
     pub accept: Option<Accept>,
+    /// `None`: a chord pressed or typed for a command is stored as given. Otherwise the binding it is stored as, read
+    /// before the reserved-chord check, [`accept`](Self::accept) and the conflict check, which all see the stored
+    /// binding (an app whose tools take single letters stores Shift+B as B). A refusal names the stored binding.
+    pub stored_key: Option<StoredKey>,
     /// The app's rule after each edit of one command (a recorded or typed key, Remove, Clear, Use Default): a command
     /// that shares a shortcut with its twin takes the twin's along.
     pub after_edit: Option<AfterEdit>,
@@ -486,6 +496,7 @@ impl Default for Options {
             export_formats: Vec::new(),
             summary: true,
             accept: None,
+            stored_key: None,
             after_edit: None,
             layout: Layout::Table,
             undo: UndoButtons::History,
