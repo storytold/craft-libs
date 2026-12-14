@@ -1647,8 +1647,15 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
         }
         group.push(command(DockCommands::CloseGroup));
     }
-    if config.group_order_items && matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) {
-        group.extend([command(DockCommands::ToggleMinimized), command(DockCommands::StepGroupUp), command(DockCommands::StepGroupDown)]);
+    // A floating window minimizes as a docked group does; only a docked group steps along its column.
+    if config.group_order_items {
+        match scene.layout.place(panel) {
+            Some(PanelPlace::Dock { .. }) => {
+                group.extend([command(DockCommands::ToggleMinimized), command(DockCommands::StepGroupUp), command(DockCommands::StepGroupDown)]);
+            }
+            Some(PanelPlace::Floating { .. }) => group.push(command(DockCommands::ToggleMinimized)),
+            _ => {}
+        }
     }
     group.push(command(DockCommands::FloatGroup));
     if config.close_others_item && panels.show_dock_menu_command(panel, DockCommands::CloseOthers) {
