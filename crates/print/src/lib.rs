@@ -169,7 +169,9 @@ pub enum Scaling {
 }
 
 /// The most copies one job may ask for, as the reference print dialog allows: every backend sends at most this many.
-/// CUPS (its `MaxCopies` default), IPP and the Windows drivers take it.
+/// CUPS (its `MaxCopies` default), IPP and the Windows drivers take it. On Windows, copies that the driver can't print
+/// itself and that can't share one job are sent as a job each; more than 999 of those are refused before anything is
+/// sent.
 pub const MOST_COPIES: u32 = 9999;
 
 /// An explicit colour choice for one job. Leave it unset to keep the queue or driver choice.

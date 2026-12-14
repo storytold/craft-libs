@@ -661,8 +661,7 @@ pub(crate) fn submit_observing(
                 let collation_only = !keep_one_job && count > 1 && offered.collate == Some(false);
                 match ticket::one_job_sides(xml, !collation_only && offered.duplex != Some(false)) {
                     Some(two_sided) => repeat = Some(sheets::Repeat { copies, two_sided, collate: job.collate }),
-                    None if (job.collate || count == 1) && !keep_one_job => jobs = copies,
-                    None => return Err(windows_route::copy_order_refusal(CopyRefusal::Layout, keep_one_job)),
+                    None => jobs = windows_route::copy_jobs(CopyRefusal::Layout, copies, job.collate || count == 1, keep_one_job)?,
                 }
             } else if checked.is_err() {
                 ticket::verify_job_options(xml, job, count, offered)?;
@@ -683,10 +682,10 @@ pub(crate) fn submit_observing(
         if let Some(r) = repeat {
             match read.repeated(&edits, r)? {
                 Ok(repeated) => updated = Some(repeated),
-                Err(cause) if (!r.collate && count > 1) || keep_one_job => {
-                    return Err(windows_route::copy_order_refusal(CopyRefusal::Repeat(cause), keep_one_job));
+                Err(cause) => {
+                    jobs = windows_route::copy_jobs(CopyRefusal::Repeat(cause), r.copies, r.collate || count == 1, keep_one_job)?;
+                    repeat = None;
                 }
-                Err(_) => (repeat, jobs) = (None, r.copies),
             }
         }
         if updated.is_none() && !edits.is_empty() {

@@ -2,7 +2,9 @@
 //! most [`MOST_COPIES`] and the dialog's copies setting takes them.
 
 use super::*;
+use crate::sheets::NotRepeated;
 use crate::submission::{Failure, JobId, Receipt};
+use crate::windows_route::{CopyRefusal, MOST_COPY_JOBS, copy_jobs};
 use craft_ui::testing::trial;
 
 /// Each row: the copies asked for and the copies sent.
@@ -56,11 +58,19 @@ fn the_dialog_copies_take_up_to_9999() {
     }
 }
 
-/// A driver that can't collate takes collated copies as a job each, through the check the Windows copy loop makes
-/// before each one ([`next_copy`]); a copy's own submission (`on_copy`) is the stand-in driver. Answers the jobs it
-/// was given and how the submission ended.
+/// A driver that can't collate takes collated copies of a document that can't hold them all as a job each, through
+/// the decisions the Windows submission makes: whether the copies are arranged ([`ticket::arranges_copies`]), how many
+/// jobs they are ([`copy_jobs`]) and the check before each one ([`next_copy`]). A copy's own submission (`on_copy`) is
+/// the stand-in driver. Answers the jobs it was given and how the submission ended.
 fn non_collating_driver(copies: usize, cancel: &Cancel, mut on_copy: impl FnMut(usize)) -> (Vec<usize>, Result<usize, Failure>) {
     let mut jobs = Vec::new();
+    let job = Job { copies: copies as u32, collate: true, ..Job::default() };
+    let offered = ticket::Offered { collate: Some(false), ..ticket::Offered::default() };
+    if ticket::arranges_copies(&ticket::ticket_xml(&job, false), &job, 4, offered)
+        && let Err(refused) = copy_jobs(CopyRefusal::Repeat(NotRepeated::Annotated), job.copies, job.collate, offered.software_copies)
+    {
+        return (jobs, Err(refused));
+    }
     let mut accepted = None;
     for copy in 0..copies {
         if let Err(failure) = next_copy(copy, copies, cancel, accepted.as_ref()) {
@@ -73,11 +83,11 @@ fn non_collating_driver(copies: usize, cancel: &Cancel, mut on_copy: impl FnMut(
     (jobs, Ok(copies))
 }
 
-/// FredApps on #3736: with 9999 copies a driver that can't collate gets up to 9999 jobs, so they stay countable and
-/// cancellable between jobs.
+/// FredApps on #3736: the copies limit doesn't let one request fill the queue with a job per copy. A driver that can't
+/// collate gets a job per copy up to a lower bound of its own.
 #[trial]
-fn a_non_collating_driver_gets_one_job_per_copy_up_to_the_most_copies() {
-    for copies in [1, 3, MOST_COPIES as usize] {
+fn a_non_collating_driver_gets_one_job_per_copy_up_to_the_most_jobs() {
+    for copies in [1, 3, MOST_COPY_JOBS as usize] {
         let cancel = Cancel::new();
         assert_eq!(cancel.start_sending(), Ok(()));
         let (jobs, result) = non_collating_driver(copies, &cancel, |_| {});
@@ -86,12 +96,29 @@ fn a_non_collating_driver_gets_one_job_per_copy_up_to_the_most_copies() {
     }
 }
 
+/// Past that bound nothing is sent, rather than fewer copies than asked, and the refusal says how many can be printed.
+#[trial]
+fn a_non_collating_driver_gets_no_job_past_the_most_jobs() {
+    for copies in [MOST_COPY_JOBS + 1, MOST_COPIES] {
+        let cancel = Cancel::new();
+        assert_eq!(cancel.start_sending(), Ok(()));
+        let (jobs, result) = non_collating_driver(copies as usize, &cancel, |_| {});
+        assert!(jobs.is_empty(), "{copies} copies send {} jobs", jobs.len());
+        let Err(Failure::NotSubmitted { message, .. }) = result else { panic!("{copies} copies: {result:?}") };
+        assert!(message.contains(&format!("print {MOST_COPY_JOBS} copies or fewer at a time")), "{message}");
+        // Uncollated, the refusal doesn't send the user on to Collate, which would be refused too.
+        let uncollated = copy_jobs(CopyRefusal::Repeat(NotRepeated::TooManyPages), copies, false, false);
+        let Err(Failure::NotSubmitted { message, .. }) = uncollated else { panic!("{copies} uncollated copies: {uncollated:?}") };
+        assert!(!message.contains("Collate") && message.contains("print fewer copies"), "{message}");
+    }
+}
+
 #[trial]
 fn a_cancel_between_copies_sends_no_further_job_and_says_how_many_were_sent() {
     let cancel = Cancel::new();
     assert_eq!(cancel.start_sending(), Ok(()));
     let ui = cancel.clone();
-    let (jobs, result) = non_collating_driver(9999, &cancel, |copy| {
+    let (jobs, result) = non_collating_driver(MOST_COPY_JOBS as usize, &cancel, |copy| {
         if copy == 2 {
             assert!(!ui.cancel(), "the copy under way still completes");
         }
@@ -100,7 +127,7 @@ fn a_cancel_between_copies_sends_no_further_job_and_says_how_many_were_sent() {
     let Err(Failure::OutcomeUnknown { message, receipt: Some(receipt), .. }) = result else {
         panic!("a cancel midway is an error that keeps the queue's receipt: {result:?}")
     };
-    assert_eq!(message, "3 of 9999 copies were sent, each as a job of its own, and the rest were cancelled");
+    assert_eq!(message, format!("3 of {MOST_COPY_JOBS} copies were sent, each as a job of its own, and the rest were cancelled"));
     assert_eq!(receipt.job_id, Some(JobId::Windows(7)), "the queue's acknowledgement of the copies sent");
 }
 

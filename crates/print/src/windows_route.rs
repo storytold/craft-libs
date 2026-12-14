@@ -96,6 +96,29 @@ pub(crate) fn xps_failure(
     }
 }
 
+/// The most jobs one request sends when each copy is a job of its own ([`copy_jobs`]). It is lower
+/// than [`crate::MOST_COPIES`], which a driver or one combined document takes as a single job: here
+/// every copy adds an entry to the print queue.
+pub(crate) const MOST_COPY_JOBS: u32 = 999;
+
+/// The jobs that print `copies` copies that can't share one job for `cause`, on a driver that can't
+/// print them itself: one per copy when the copies are `in_sets` (collated, or of a single page).
+/// Refused, with nothing sent, past [`MOST_COPY_JOBS`], so fewer copies than asked are never
+/// printed quietly, and when only one job keeps the order ([`copy_order_refusal`]): uncollated
+/// pages, or a driver that multiplies copies (`keep_one_job`).
+pub(crate) fn copy_jobs(cause: CopyRefusal, copies: u32, in_sets: bool, keep_one_job: bool) -> Result<u32, Failure> {
+    if !in_sets || keep_one_job {
+        return Err(copy_order_refusal(cause, keep_one_job, copies));
+    }
+    if copies > MOST_COPY_JOBS {
+        return Err(Failure::not_submitted(format!(
+            "the printer's driver can't print these copies itself and they can't be arranged in one job, so each copy would be a job of its \
+             own, and at most {MOST_COPY_JOBS} are sent at a time; print {MOST_COPY_JOBS} copies or fewer at a time. Nothing was sent"
+        )));
+    }
+    Ok(copies)
+}
+
 /// Why a job's copies could not be arranged for a driver that can't print them itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CopyRefusal {
@@ -109,15 +132,16 @@ pub(crate) enum CopyRefusal {
 /// The refusal, before anything is sent, of copies that must share one job and can't: why, and
 /// what the user can change. `keep_one_job` is a driver that multiplies copies, so every copy must
 /// be in one job and ticking Collate doesn't help; otherwise the job is uncollated, and Collate
-/// sends each copy as a job of its own. Printing fewer copies is suggested only where the copy
-/// count is the cause, and one copy at a time where only that helps.
-pub(crate) fn copy_order_refusal(cause: CopyRefusal, keep_one_job: bool) -> Failure {
+/// sends each copy as a job of its own, up to [`MOST_COPY_JOBS`] `copies`. Printing fewer copies is
+/// suggested only where the copy count is the cause, and one copy at a time where only that helps.
+fn copy_order_refusal(cause: CopyRefusal, keep_one_job: bool, copies: u32) -> Failure {
     let driver = if keep_one_job {
         "the printer's driver doesn't reliably order copies, so they must be arranged in one job"
     } else {
         "the printer's driver can't print these copies itself, so uncollated copies must be arranged in one job"
     };
-    let collate = if keep_one_job { "" } else { "tick Collate, " };
+    let collate_helps = !keep_one_job && copies <= MOST_COPY_JOBS;
+    let collate = if collate_helps { "tick Collate, " } else { "" };
     let (why, what) = match cause {
         CopyRefusal::Layout => (
             "this job's two-sided, pages-per-sheet, binding or stapling settings don't allow that".to_owned(),
@@ -125,11 +149,11 @@ pub(crate) fn copy_order_refusal(cause: CopyRefusal, keep_one_job: bool) -> Fail
         ),
         CopyRefusal::Repeat(NotRepeated::TooManyPages) => (
             format!("these copies would take more than {} pages, the most one job takes", grouped(MAX_PAGES)),
-            if keep_one_job { "print fewer copies".to_owned() } else { "tick Collate or print fewer copies".to_owned() },
+            if collate_helps { "tick Collate or print fewer copies".to_owned() } else { "print fewer copies".to_owned() },
         ),
         CopyRefusal::Repeat(NotRepeated::TooLarge) => (
             format!("these copies would take more than {} MB of page data, the most one job takes", MAX_REPEATED >> 20),
-            if keep_one_job { "print fewer copies".to_owned() } else { "tick Collate or print fewer copies".to_owned() },
+            if collate_helps { "tick Collate or print fewer copies".to_owned() } else { "print fewer copies".to_owned() },
         ),
         CopyRefusal::Repeat(NotRepeated::Encrypted) => (
             "an encrypted PDF's pages can't be copied into one job, whatever the number of copies".to_owned(),
@@ -141,7 +165,7 @@ pub(crate) fn copy_order_refusal(cause: CopyRefusal, keep_one_job: bool) -> Fail
         ),
         CopyRefusal::Repeat(NotRepeated::NoCatalog) => (
             "the PDF doesn't name its catalog, so its pages can't be copied into one job".to_owned(),
-            if keep_one_job { "print one copy at a time".to_owned() } else { "tick Collate or print one copy at a time".to_owned() },
+            if collate_helps { "tick Collate or print one copy at a time".to_owned() } else { "print one copy at a time".to_owned() },
         ),
     };
     Failure::not_submitted(format!("{driver}, but {why}; {what}. Nothing was sent"))
@@ -245,7 +269,7 @@ pub(crate) mod tests {
     #[trial]
     fn a_copy_refusal_says_why_and_what_to_change() {
         use NotRepeated::*;
-        let message = |cause, keep_one_job| match copy_order_refusal(cause, keep_one_job) {
+        let message = |cause, keep_one_job| match copy_order_refusal(cause, keep_one_job, 2) {
             Failure::NotSubmitted { message, status: None } => message,
             other => panic!("{cause:?}: {other:?}"),
         };
