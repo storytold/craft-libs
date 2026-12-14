@@ -694,10 +694,15 @@ impl Component for Slider<'_> {
             node.name = crate::runtime::access::Name::Text(cx.resolved.label.to_owned());
             node.automation_key("track");
         }
+        // A keyed thumb is what a script finds by the key, so it reads the slider's value as the slider does.
         if let Some(key) = &self.thumb_key {
+            let text = self.value_text(cx);
             let node = access.node(Self::THUMB, Role::GRAPHICS_OBJECT);
             node.name = crate::runtime::access::Name::Text(cx.resolved.label.to_owned());
             node.full_key(key.clone());
+            if let Some(text) = text {
+                node.value(text);
+            }
         }
     }
 

@@ -303,9 +303,13 @@ fn a_drag_from_the_keyed_fader_node_moves_the_fader() {
     });
     fixture.room(Vec2::new(300.0, 400.0)).settle();
     let node = *fixture.tree().find_key("volume").first().expect("the keyed fader");
+    let before = fixture.tree().value_of(node).map(str::to_owned);
+    assert!(before.is_some(), "the keyed node reads the fader's value");
     let target = fixture.target(node).expect("the keyed fader's bounds");
     fixture.drag(&target, Vec2::new(0.0, 60.0)).settle();
     assert!(*volume.borrow() < 0.0, "a drag down from the keyed node lowers the fader");
+    let node = *fixture.tree().find_key("volume").first().expect("the keyed fader");
+    assert_ne!(fixture.tree().value_of(node).map(str::to_owned), before, "the keyed node reads the lowered value");
 }
 
 /// The pan readout opens for typing with its value selected, by a click or a script's activation, so what is typed
