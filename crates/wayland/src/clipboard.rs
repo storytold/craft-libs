@@ -351,14 +351,17 @@ struct SourceEntry {
     payload: Vec<(String, Arc<[u8]>)>,
     /// The sync after set_selection, or None once a later selection has superseded local reads.
     local_read_sync: Option<u64>,
+    /// The compositor offered exactly these formats back before that sync: it published this source.
+    published: bool,
 }
 
 struct CurrentOffer {
     offer: WlDataOffer,
     mimes: Vec<String>,
     expired: bool,
-    /// The first selection after our own write's sync, offering exactly our source's formats: the
-    /// compositor's echo of our copy. While it is expired (no focus) our source still answers.
+    /// A selection after our write's sync that offers exactly the formats of our source, which the
+    /// compositor published and has not cancelled: its echo of our copy, sent again on each refocus.
+    /// While it is expired (no focus) our source still answers.
     own_echo: bool,
 }
 
@@ -736,7 +739,7 @@ fn write_offer(
             payload.push((mime, Arc::from(bytes)));
         }
     }
-    state.sources.insert(source_id, SourceEntry { source: source.clone(), payload, local_read_sync: Some(state.next_sync_id) });
+    state.sources.insert(source_id, SourceEntry { source: source.clone(), payload, local_read_sync: Some(state.next_sync_id), published: false });
     if let Some(seat) = state.seats.get_mut(&seat_id) {
         seat.published_source = Some(source_id);
     }
@@ -1123,24 +1126,29 @@ impl Dispatch<WlDataDevice, u32> for State {
                     }
                     return;
                 };
+                let mimes = id.as_ref().map(|offer| state.pending_offers.remove(&offer.id()).unwrap_or_default());
                 // The compositor can echo our own selection before the write's sync. After it,
                 // follow the new selection (including a clear) even if cancellation is delayed.
                 // Keep the source alive for send requests and normal seat teardown.
-                let mut ended_source_mimes = None;
-                if let Some(source) = entry.published_source.and_then(|id| state.sources.get_mut(&id))
-                    && source.local_read_sync.is_some_and(|sync| state.last_sync_done >= sync)
-                {
-                    source.local_read_sync = None;
-                    ended_source_mimes = Some(source.payload.iter().map(|(mime, _)| mime.clone()).collect::<Vec<_>>());
+                let mut own_echo = false;
+                if let Some(source) = entry.published_source.and_then(|id| state.sources.get_mut(&id)) {
+                    // Each list holds a type once, so this compares them as sets.
+                    let own_formats = mimes
+                        .as_ref()
+                        .is_some_and(|mimes| source.payload.len() == mimes.len() && source.payload.iter().all(|(mime, _)| mimes.contains(mime)));
+                    if source.local_read_sync.is_some_and(|sync| state.last_sync_done < sync) {
+                        source.published |= own_formats;
+                    } else {
+                        // Format names alone also match another program's copy of the same kind; only a
+                        // source the compositor published, and has not cancelled, can come back as an echo.
+                        source.local_read_sync = None;
+                        own_echo = source.published && own_formats;
+                    }
                 }
                 if let Some(old) = entry.selection.take() {
                     old.offer.destroy();
                 }
-                if let Some(offer) = id {
-                    let mimes = state.pending_offers.remove(&offer.id()).unwrap_or_default();
-                    let own_echo = ended_source_mimes.is_some_and(|own| {
-                        own.len() == mimes.len() && own.iter().all(|mime| mimes.contains(mime)) && mimes.iter().all(|mime| own.contains(mime))
-                    });
+                if let (Some(offer), Some(mimes)) = (id, mimes) {
                     entry.selection = Some(CurrentOffer { offer, mimes, expired: false, own_echo });
                 }
             }
@@ -1254,6 +1262,7 @@ mod tests {
             pub(super) stop_on_get_data_device: Arc<AtomicBool>,
             pub(super) ignore_new_source: bool,
             pub(super) offer_destroyed: Option<Sender<()>>,
+            pub(super) offer_source_on_enter: bool,
         }
 
         pub(super) struct ServerState {
@@ -1595,6 +1604,17 @@ mod tests {
                     if state.shared.send_enter.swap(false, Ordering::SeqCst)
                         && let (Some(kb), Some(surface)) = (state.keyboards.first(), &state.surface)
                     {
+                        // A compositor sends the selection just before the keyboard enter: here, the client's own copy.
+                        if state.shared.offer_source_on_enter
+                            && let (Some((_, mimes)), Some(device)) = (&state.client_source, state.data_devices.first())
+                            && let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(&dh, 1, Vec::new())
+                        {
+                            device.data_offer(&offer);
+                            for mime in mimes {
+                                offer.offer(mime.clone());
+                            }
+                            device.selection(Some(&offer));
+                        }
                         state.serial += 1;
                         kb.enter(state.serial, surface, Vec::new());
                     }
@@ -1814,6 +1834,98 @@ mod tests {
             (Ok(Some(foreign)), Ok(Some(false)), vec![mime.to_owned()], Ok(None)),
             "write attempt: {attempted:?}"
         );
+    }
+
+    // Another program's selection can offer exactly the formats of a copy the compositor ignored, with
+    // other bytes: another Craft window's copy carries the same owner marker. Losing focus must not
+    // bring the ignored copy back.
+    #[test]
+    fn an_unconfirmed_copy_does_not_return_when_focus_leaves_a_selection_with_its_formats() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let (done, destroyed) = mpsc::channel();
+        let shared = server::Shared { ignore_new_source: true, offer_destroyed: Some(done), ..Default::default() };
+        let mime = "text/plain";
+        let marker = "application/x-craft-clipboard-owner";
+        *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) = vec![(mime.to_owned(), b"before".to_vec())];
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let clip = WaylandClipboard::start("test-same-formats", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+
+        let attempted = clip.write(vec![(mime.to_owned(), b"local".to_vec()), (marker.to_owned(), b"token".to_vec())]);
+        *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(vec![(mime.to_owned(), b"external".to_vec()), (marker.to_owned(), b"theirs".to_vec())]);
+        let replaced = destroyed.recv_timeout(COMMAND_WAIT);
+        let focused = clip.read(mime, 1024);
+        shared.send_leave.store(true, Ordering::SeqCst);
+        // The read stops returning the other program's bytes once the client has the leave.
+        let mut unfocused = clip.read(mime, 1024);
+        for _ in 0..100 {
+            if unfocused != focused {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            unfocused = clip.read(mime, 1024);
+        }
+        let token = clip.read(marker, 1024);
+        let owns = clip.owns(marker, b"token");
+        let formats = clip.formats();
+        drop(clip);
+        stop.store(true, Ordering::SeqCst);
+        server_thread.join().unwrap();
+
+        replaced.expect("the client must have processed the other program's selection");
+        assert_eq!(focused, Ok(Some(b"external".to_vec())), "write attempt: {attempted:?}");
+        assert_ne!(unfocused, focused, "expected the read to change after wl_keyboard.leave");
+        assert!(
+            unfocused != Ok(Some(b"local".to_vec())) && token != Ok(Some(b"token".to_vec())) && owns != Ok(Some(true)),
+            "unfocused, the ignored copy answered: {unfocused:?}, marker {token:?}, owns {owns:?}, formats {formats:?}"
+        );
+    }
+
+    // A compositor offers the selection again just before each keyboard enter, so after a focus round
+    // trip the client's own copy comes back as a new offer. While unfocused, the copy stays readable,
+    // as it was before the first round trip.
+    #[test]
+    fn a_published_copy_stays_readable_while_unfocused_after_each_refocus() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let (done, destroyed) = mpsc::channel();
+        let shared = server::Shared { offer_source_on_enter: true, offer_destroyed: Some(done), ..Default::default() };
+        let mime = "text/plain";
+        let marker = "application/x-craft-clipboard-owner";
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let clip = WaylandClipboard::start("test-refocus-echo", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+
+        clip.write(vec![(mime.to_owned(), b"own".to_vec()), (marker.to_owned(), b"token".to_vec())]).unwrap();
+        shared.send_leave.store(true, Ordering::SeqCst);
+        // The enter must follow the leave on the wire.
+        for _ in 0..100 {
+            if !shared.send_leave.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut unfocused = Vec::new();
+        for _ in 0..2 {
+            shared.send_enter.store(true, Ordering::SeqCst);
+            let echoed = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+            shared.send_leave.store(true, Ordering::SeqCst);
+            // While focused, the read goes through the compositor, whose offer here carries no bytes.
+            let mut read = clip.read(mime, 1024);
+            for _ in 0..100 {
+                if read != Ok(Some(Vec::new())) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                read = clip.read(mime, 1024);
+            }
+            unfocused.push((echoed, read, clip.owns(marker, b"token")));
+        }
+        drop(clip);
+        stop.store(true, Ordering::SeqCst);
+        server_thread.join().unwrap();
+
+        assert_eq!(unfocused, vec![(true, Ok(Some(b"own".to_vec())), Ok(Some(true))); 2]);
     }
 
     #[test]
