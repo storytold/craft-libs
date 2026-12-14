@@ -2004,6 +2004,47 @@ fn a_typed_hex_goes_through_the_hosts_constraint_once() {
     }
 }
 
+#[trial]
+fn a_picker_forgets_a_gray_hue_after_the_host_shows_another_color() {
+    use craft_behavior::EditEvent;
+
+    let gray = Srgba::rgb(0.5, 0.5, 0.5);
+    let host = Rc::new(std::cell::Cell::new(gray));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let models: [&dyn ColorModel; 1] = [&HsbModel];
+        let output = ColorPicker::new("Color", Bind::given(PickedColor::rgb(shown.get()))).layout(ColorPickerLayout::Compact).models(models).show(ui);
+        for event in output.events.iter() {
+            if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
+                shown.set(after.color);
+            }
+        }
+    });
+    fixture.room(vec2(600.0, 700.0)).settle();
+    let read_hue = |fixture: &mut Fixture| {
+        let tree = fixture.tree();
+        let hue = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|seen| tree.name_of(seen.node) == Some("Hue")).expect("the Hue field");
+        fixture
+            .texts()
+            .iter()
+            .find_map(|run| hue.rect.contains(run.rect.center()).then(|| run.text.parse::<u32>().ok()).flatten())
+            .expect("the Hue number")
+    };
+    assert_eq!(read_hue(&mut fixture), 0);
+    let tree = fixture.tree();
+    let hue = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|seen| tree.name_of(seen.node) == Some("Hue")).unwrap();
+    fixture.click(&hue).key(egui::Key::A, egui::Modifiers::COMMAND).type_text("210").key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(read_hue(&mut fixture), 210, "a hue edit is retained for the current gray");
+    assert!(host.get().same_rgb8(gray));
+
+    host.set(Srgba::rgb(0.0, 1.0, 0.0));
+    fixture.settle();
+    assert_eq!(read_hue(&mut fixture), 120);
+    host.set(gray);
+    fixture.settle();
+    assert_eq!(read_hue(&mut fixture), 0, "a different selection's gray follows the host without the old hue");
+}
+
 /// Regression: a host that stores the colour in its own units (linear light, as a material editor does) and gives it
 /// back as a plain colour gave the picker neither the hue of a grey nor the exact colour it emitted, so the area read
 /// the host as changing the value under its drag and cancelled it: the drag did not edit live and did not set the
