@@ -450,6 +450,8 @@ pub enum SmartSource {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum SmartKind {
+    /// Linked to an item in a library, not to a file: only the app knows; the generic rule lists none.
+    Library,
     /// Linked to a file.
     Linked,
     /// Linked to a file that changed since the layer last read it: only the app knows
@@ -464,7 +466,7 @@ pub enum SmartKind {
 
 impl SmartKind {
     /// Every kind, in the filter bar's order.
-    pub const ALL: [SmartKind; 4] = [SmartKind::Linked, SmartKind::OutOfDate, SmartKind::Missing, SmartKind::Embedded];
+    pub const ALL: [SmartKind; 5] = [SmartKind::Library, SmartKind::Linked, SmartKind::OutOfDate, SmartKind::Missing, SmartKind::Embedded];
 }
 
 /// The filter's criteria. The app stores it (PhotoCraft: in `UiState`, not saved with the
@@ -553,8 +555,8 @@ impl LayerFilter {
     /// group matches none). Name: `info.name` lowercased contains the trimmed `name` lowercased.
     /// Effect: `effect` is one of its [`effect_kinds`](LayerInfo::effect_kinds). Mode:
     /// `info.blend_key == mode`. Attribute: [`LayerAttribute::shows`]. Color: its label is
-    /// `color`. Smart Object: its [`smart`](LayerInfo::smart) source is toggled on (Out of Date and
-    /// Missing list none here). Artboard and Group read the tree, so this lists every layer for them; use
+    /// `color`. Smart Object: its [`smart`](LayerInfo::smart) source is toggled on (Library, Out of Date
+    /// and Missing list none here). Artboard and Group read the tree, so this lists every layer for them; use
     /// [`LayerFilter::lists`]. Objects: one of the ticked `objects` and one of the ticked `states` (each
     /// group takes every row while nothing is ticked in it) and the name, all AND-ed.
     pub fn shows(&self, info: &LayerInfo) -> bool {
@@ -739,6 +741,7 @@ craft_ui::words! {
         /// The colour select's name.
         filter_color: "layerFilterBar.filterColor" = "Filter color";
         /// The smart object toggles' tooltips and names.
+        smart_library: "layerFilterBar.smartLibrary" = "Filter for smart objects linked in library";
         smart_linked: "layerFilterBar.smartLinked" = "Filter for smart objects linked locally";
         smart_out_of_date: "layerFilterBar.smartOutOfDate" = "Filter for linked smart objects that are out of date";
         smart_missing: "layerFilterBar.smartMissing" = "Filter for linked smart objects that are missing";
@@ -975,6 +978,7 @@ impl<'a> LayerFilterBar<'a> {
                 }
                 FilterBy::SmartObject => {
                     let kinds = [
+                        (SmartKind::Library, "cloud", &words.smart_library),
                         (SmartKind::Linked, "link", &words.smart_linked),
                         (SmartKind::OutOfDate, "warning", &words.smart_out_of_date),
                         (SmartKind::Missing, "unlink", &words.smart_missing),
@@ -1056,6 +1060,7 @@ fn type_label(by: FilterBy, words: &LayerFilterWords) -> &Label {
 
 const fn smart_salt(kind: SmartKind) -> &'static str {
     match kind {
+        SmartKind::Library => "library",
         SmartKind::Linked => "linked",
         SmartKind::OutOfDate => "out_of_date",
         SmartKind::Missing => "missing",
