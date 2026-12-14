@@ -7,8 +7,8 @@ use craft_keymap::editor::{self, DOUBLE_PRESS, EditSession, Recorded, Recorder};
 use craft_keymap::import::{self, ForeignEntry, ForeignSet, ImportOptions, ImportPlan, ImportReport, Start};
 use craft_keymap::profiles::{Builtins, ProfileError, Profiles, set_name};
 use craft_keymap::{
-    AssignError, Assigned, Binding, BindingError, Chord, CommandRef, Holder, Key, Keymap, MAX_BINDINGS, Overrides, ParseError, Platform, Policy,
-    Scope, Trigger,
+    AssignError, Assigned, Binding, BindingError, Chord, CommandKind, CommandRef, Holder, Key, Keymap, MAX_BINDINGS, Overrides, ParseError, Platform,
+    Policy, Scope, Trigger,
 };
 use craft_ui::primitives::ChordText;
 
@@ -764,6 +764,11 @@ impl DialogState {
             Some(scope) => Binding::in_scope(trigger, scope),
             None => Binding::new(trigger),
         };
+        self.hold_pending_binding(env, command, old, binding);
+    }
+
+    /// A default retains its own scope rather than the scope of the shortcut it replaces.
+    fn hold_pending_binding(&mut self, env: &mut Env, command: CommandRef, old: Option<Binding>, binding: Binding) {
         let chord = env.chord_text(&binding.trigger);
         self.message = None;
         self.pending = None;
@@ -1203,14 +1208,50 @@ impl DialogState {
         self.edit_command(env, command, |s, km| s.clear(km, command));
     }
 
-    /// Use Default, ↺.
+    /// The measured single-key command default in a pending editor. Tools, multi-key commands and
+    /// immediate editors retain their existing reset behavior.
+    fn pending_default(env: &Env, command: &CommandRef) -> Option<Binding> {
+        if env.options.cell_edit != CellEdit::Pending
+            || matches!(env.keymap.bindable(command)?.kind, CommandKind::Tool { .. })
+            || env.keymap.bindings(command).len() > 1
+        {
+            return None;
+        }
+        let defaults = env.keymap.default_bindings(command);
+        let [binding] = defaults.as_slice() else { return None };
+        Some(binding.clone())
+    }
+
+    /// Use Default, ↺: the pending editor offers the default through the same conflict and Accept path as a key.
     pub(crate) fn use_default(&mut self, env: &mut Env, command: &CommandRef) {
-        self.edit_command(env, command, |s, km| s.reset(km, command));
+        if let Some(binding) = Self::pending_default(env, command) {
+            if !env.options.editable || !Self::can_use_default(env, command) {
+                return;
+            }
+            let old = env.keymap.bindings(command).first().cloned();
+            self.record(env, Target::Cell { command: command.clone(), old });
+            if !self.message.as_ref().is_some_and(|message| message.refused) {
+                // Committing another pending cell may have taken this command's old key.
+                let old = env.keymap.bindings(command).first().cloned();
+                self.stop_recording();
+                self.field = None;
+                self.hold_pending_binding(env, command.clone(), old, binding);
+                if let Some(recording) = self.recording.as_mut() {
+                    recording.started = false;
+                }
+            }
+        } else {
+            self.edit_command(env, command, |s, km| s.reset(km, command));
+        }
     }
 
     /// Whether Use Default does anything.
     pub(crate) fn can_use_default(env: &Env, command: &CommandRef) -> bool {
-        env.keymap.overrides().get(&command.key()).is_some()
+        if let Some(binding) = Self::pending_default(env, command) {
+            env.keymap.bindings(command) != [binding]
+        } else {
+            env.keymap.overrides().get(&command.key()).is_some()
+        }
     }
 
     /// Reset All…: asks first.
