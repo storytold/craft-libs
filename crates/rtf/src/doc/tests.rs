@@ -1983,6 +1983,35 @@ fn column_break_import() {
 }
 
 #[test]
+fn variable_columns_ignore_invalid_indexes_and_story_local_words() {
+    let rtf = br"{\rtf1\ansi
+\sectd\cols2\colsx600\linebetcol\colno1\colw3000\colsr720\colno46\colw500\colsr500\colno2\colw5640
+{\header \colno1\colw9000\colsr50 Head\par}
+{\footer \colno2\colw8000 Foot\par}
+First\column Second\sect
+\sectd\sbknone\cols2\colsx720 Equal left\column Equal right\par}";
+    let imported = import(rtf).unwrap();
+    let sections = imported.sections();
+    assert_eq!(sections.len(), 2);
+    assert!(sections[0].1.headers.default.is_some() && sections[0].1.footers.default.is_some());
+    let written = export(&imported);
+    assert!(written.contains("\\colno1\\colw3000\\colsr720\\colno2\\colw5640\\colsr0"), "{written}");
+    assert_eq!(written.matches("\\colno").count(), 2);
+
+    for doc in [imported, import(written.as_bytes()).unwrap()] {
+        let sections = doc.sections();
+        assert_eq!(sections.len(), 2);
+        let first = sections[0].1;
+        assert_eq!(first.columns.widths, [(150.0, 36.0), (282.0, 0.0)]);
+        assert_eq!((first.columns.count, first.columns.space, first.columns.separator), (2, 30.0, true));
+        let second = sections[1].1;
+        assert!(second.columns.widths.is_empty());
+        assert_eq!((second.columns.count, second.columns.space, second.columns.separator), (2, 36.0, false));
+        assert_eq!(second.start, craft_wordmodel::section::SectionStart::Continuous);
+    }
+}
+
+#[test]
 fn hyperlink_field_targets() {
     assert_eq!(hyperlink(r#"HYPERLINK "http://example.com" \l "heading""#), Some("http://example.com#heading".into()));
     assert_eq!(hyperlink(r#"HYPERLINK \l "heading""#), Some("#heading".into()));

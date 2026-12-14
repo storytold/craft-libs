@@ -1,4 +1,4 @@
-use super::state::{MARK_CLOSE, MARK_OPEN, MAX_NOTE_BLOCKS};
+use super::state::{MARK_CLOSE, MARK_OPEN, MAX_COLUMN_TWIPS, MAX_NOTE_BLOCKS, MAX_SECTION_COLUMNS};
 use super::styles::{style_fmt, styled};
 use super::{
     Align, Arc, Block, Blocks, Document, FBlock, FTable, Fmt, HashSet, Inline, InlineObject, Kind, Meta, Para, Paragraph, RevMark, Rgb, VAlign, model,
@@ -212,6 +212,19 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
     ));
     if s.columns.count > 1 {
         o.push_str(&format!("\\cols{}\\colsx{}", s.columns.count, tw(s.columns.space)));
+        let columns = &s.columns;
+        let count = columns.count as usize;
+        if count <= MAX_SECTION_COLUMNS
+            && columns.widths.len() == count
+            && columns.widths.iter().all(|&(width, gap)| {
+                let max = i64::from(MAX_COLUMN_TWIPS);
+                (1..=max).contains(&tw(width)) && gap.is_finite() && gap >= 0.0 && tw(gap) <= max
+            })
+        {
+            for (index, &(width, gap)) in columns.widths.iter().enumerate() {
+                o.push_str(&format!("\\colno{}\\colw{}\\colsr{}", index + 1, tw(width), tw(gap)));
+            }
+        }
         if s.columns.separator {
             o.push_str("\\linebetcol");
         }
