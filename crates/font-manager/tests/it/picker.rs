@@ -2360,7 +2360,91 @@ fn a_click_on_a_rows_sample_picks_its_family() {
         .expect("Inter's row shows its sample");
     fx.click_at(sample);
     fx.settle();
-    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), None)], "the click picks the row");
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("Regular".to_owned()))], "the click picks the row and its first style");
+}
+
+/// A family whose styles are added heaviest first, so the first listed style is whatever the list puts at the top,
+/// not the face added first.
+fn two_style_family() -> Arc<Catalog> {
+    let bold = styled_face("Fixture Sans", "Bold", 700);
+    let light = styled_face("Fixture Sans", "Light", 300);
+    catalog_of(&[&bold, &light, epaint_default_fonts::HACK_REGULAR])
+}
+
+/// The style row at the top of Fixture Sans's open styles: the list is opened, the family expanded and read, and the
+/// list closed again, so the family's row is picked with its styles hidden.
+fn first_listed_style(fx: &mut Fixture) -> String {
+    open(fx);
+    let family = fx.by_label("Fixture Sans").expect("the Fixture Sans row");
+    fx.access(AccessActionKind::Expand, &family);
+    fx.settle();
+    let rows: Vec<_> = ["Light", "Bold"].into_iter().filter_map(|style| fx.by_label(style).map(|row| (row.rect.top(), style))).collect();
+    assert_eq!(rows.len(), 2, "the open family lists both styles");
+    let first = rows.iter().min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, style)| (*style).to_owned()).expect("a style row");
+    fx.key(Key::Escape, Modifiers::NONE);
+    fx.settle();
+    assert!(!present(fx, "Light") && !present(fx, "Bold"), "the list closed");
+    first
+}
+
+/// A family row picked from the open list, by a click, by an accessibility click or by Enter with no typed query,
+/// picks the family with its first listed style, the style row at the top of its open styles.
+#[trial]
+fn a_family_row_pick_reports_the_familys_first_listed_style() {
+    for way in ["click", "access", "enter"] {
+        let (mut fx, seen) = rig(two_style_family(), vec![]);
+        let first = first_listed_style(&mut fx);
+        if way == "enter" {
+            seen.borrow_mut().family = "Fixture Sans".to_owned();
+            fx.settle();
+        }
+        open(&mut fx);
+        match way {
+            "click" => {
+                let row = fx.by_label("Fixture Sans").expect("the family row");
+                fx.click(&row);
+            }
+            "access" => {
+                let row = fx.by_label("Fixture Sans").expect("the family row");
+                fx.access(AccessActionKind::Click, &row);
+            }
+            _ => {
+                fx.key(Key::Enter, Modifiers::NONE);
+            }
+        }
+        fx.settle();
+        assert_eq!(seen.borrow().picks, [("Fixture Sans".to_owned(), Some(first.clone()))], "{way} picks the family's first listed style");
+    }
+}
+
+/// Enter or Tab on a typed family name picks the family alone, so the host keeps its style; a family row clicked while
+/// a query narrows the list is still a row pick, with the family's first listed style.
+#[trial]
+fn a_typed_name_picks_no_style_and_a_row_clicked_under_a_query_does() {
+    for key in [Key::Enter, Key::Tab] {
+        let (mut fx, seen) = rig(two_style_family(), vec![]);
+        let field = fx.by_label("Font family").expect("the family field");
+        fx.click(&field);
+        fx.settle();
+        fx.type_text("Fixture Sans");
+        fx.settle();
+        fx.key(key, Modifiers::NONE);
+        fx.settle();
+        assert_eq!(seen.borrow().picks, [("Fixture Sans".to_owned(), None)], "{key:?} on the typed name picks no style");
+    }
+
+    let (mut fx, seen) = rig(two_style_family(), vec![]);
+    let first = first_listed_style(&mut fx);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Fix");
+    fx.settle();
+    assert!(!hack_listed(&fx), "the query narrows the list");
+    let row = fx.by_label("Fixture Sans").expect("the family row");
+    fx.click(&row);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Fixture Sans".to_owned(), Some(first))], "a row clicked under a query picks the first listed style");
 }
 
 /// The open list loads its rows' faces through the host's jobs, never in a pass, and a list opened again over the
