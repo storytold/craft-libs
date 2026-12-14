@@ -403,6 +403,19 @@ fn a_pressure_channel_must_use_the_device_range() {
 }
 
 #[test]
+fn hexadecimal_trace_values_are_read() {
+    // InkML allows `#`-prefixed uppercase hex numbers; the sign applies to the whole value.
+    let ink = read(trace("!#3E8 !0").as_bytes(), &Limits::default()).expect("hex reads");
+    assert!((ink.strokes[0].points[0].x - 1.0).abs() < 1e-12);
+    let ink = read(trace("!-#3E8 !0").as_bytes(), &Limits::default()).expect("signed hex reads");
+    assert!((ink.strokes[0].points[0].x + 1.0).abs() < 1e-12);
+    for bad in ["!#FFFFFFFFFFFFFFFF !0", "!#8000000000000000 !0", "!# !0", "!#G !0"] {
+        let error = read(trace(bad).as_bytes(), &Limits::default());
+        assert!(matches!(error, Err(InkmlError::BadValue { .. })), "{bad}: {error:?}");
+    }
+}
+
+#[test]
 fn out_of_range_pressure_samples_are_refused() {
     let attrs = r#"units="dev" min="0" max="32767""#;
     for (body, ok) in [("!0 0 !0", true), ("!0 0 !32767", true), ("!0 0 !-1", false), ("!0 0 !32768", false)] {

@@ -916,23 +916,38 @@ fn scan_value(s: &str) -> Option<(Option<char>, Option<i64>, &str)> {
         j += 1;
     }
     let digits = j;
-    while j < b.len() && b[j].is_ascii_digit() {
+    let number = if b.get(j) == Some(&b'#') {
+        // InkML 1.0 section 3.2.1 also allows a hexadecimal number: `#` then uppercase hex digits.
         j += 1;
-    }
-    if j == digits {
-        return None;
-    }
-    // Parse the sign with the digits (keeps i64::MIN representable); whitespace between them,
-    // which Excel never writes, needs a tiny copy.
-    let number = if digits == usize::from(negative) {
-        rest.get(..j)?.parse::<i64>().ok()?
-    } else {
-        let mut text = String::with_capacity(j - digits + 1);
-        if negative {
-            text.push('-');
+        let start = j;
+        while j < b.len() && (b[j].is_ascii_digit() || matches!(b[j], b'A'..=b'F')) {
+            j += 1;
         }
-        text.push_str(rest.get(digits..j)?);
-        text.parse::<i64>().ok()?
+        if j == start {
+            return None;
+        }
+        let magnitude = u64::from_str_radix(rest.get(start..j)?, 16).ok()?;
+        let signed = if negative { -i128::from(magnitude) } else { i128::from(magnitude) };
+        i64::try_from(signed).ok()?
+    } else {
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j == digits {
+            return None;
+        }
+        // Parse the sign with the digits (keeps i64::MIN representable); whitespace between them,
+        // which Excel never writes, needs a tiny copy.
+        if digits == usize::from(negative) {
+            rest.get(..j)?.parse::<i64>().ok()?
+        } else {
+            let mut text = String::with_capacity(j - digits + 1);
+            if negative {
+                text.push('-');
+            }
+            text.push_str(rest.get(digits..j)?);
+            text.parse::<i64>().ok()?
+        }
     };
     Some((prefix, Some(number), rest.get(j..)?))
 }

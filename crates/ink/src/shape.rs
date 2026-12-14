@@ -16,8 +16,10 @@
 //! step. A caller maps [`InkShape`] onto its own document's shape kinds. Nothing here reaches the
 //! network or reads a file.
 
-/// The most points the recogniser looks at (same bound as WordCraft's freeform ink): a longer
-/// stroke is not classified at all, rather than from a prefix of its points.
+/// The most retained points the recogniser looks at (same bound as WordCraft's freeform ink): a
+/// longer stroke is not classified at all, rather than from a prefix of its points. Non-finite
+/// samples and consecutive repeats are skipped before this count, though every input sample is
+/// still examined.
 const MAX_POINTS: usize = 4_000;
 
 /// A shape recognised in a stroke, in 96 dpi sheet points (the unit [`recognise`] takes).
@@ -79,7 +81,9 @@ pub const MAX_CORNERS: usize = 8;
 /// 6 points to be a shape. A [`crate::stroke::Stroke`] stores centimetres, so convert its points
 /// with [`crate::stroke::cm_to_px`] before calling and map the result back with
 /// [`crate::stroke::px_to_cm`]. Non-finite points are skipped; a finite point outside ±1e6 makes
-/// the whole stroke unrecognisable rather than being dropped.
+/// the whole stroke unrecognisable rather than being dropped. The 4,000-point bound applies to the
+/// retained points after non-finite samples and consecutive repeats are skipped, not to the length
+/// of `pts`: every input sample is examined, so 4,000 is not a raw-input work bound.
 pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     // Repeat-free points, within the coordinate range. A stroke above the point bound stays ink:
     // classifying the points that fitted would read a prefix that may have closed on itself
@@ -152,21 +156,30 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     // Gate the expensive fit on the simplified corner count: a 4,000-point scribble would otherwise
     // scan millions of segment distances before the eight-corner limit rejects it.
     let fits = corners.len() >= 3 && corners.len() <= MAX_CORNERS && p.iter().all(|q| polygon_distance(&corners, *q) <= 0.08 * diag);
+    // A thin upright quadrilateral must pass the outline segment and lap checks too: a displaced
+    // midpoint or a long retrace hides inside the polygon fit even though every sample is near a
+    // side. Rejecting it as a Rectangle must not return the same box corners as a Polygon.
+    let thin_clean = if corners.len() == 4 && upright(&corners) {
+        let [x, y, w, h] = bbox(&corners);
+        if w.min(h) <= 0.1 * w.hypot(h) {
+            let tol = (0.25 * w.min(h)).max(1.5);
+            let ring = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+            p.windows(2).all(|pair| segment_within_box(pair[0], pair[1], [x, y, w, h], tol)) && perimeter_covered(&p, &ring, tol)
+        } else {
+            true
+        }
+    } else {
+        true
+    };
     let polygonal = fits && is_proper_ring(&corners) && straight_sides(&p, &corners);
     if polygonal {
         if corners.len() == 4 && upright(&corners) {
-            let [x, y, w, h] = bbox(&corners);
-            let thin = w.min(h) <= 0.1 * w.hypot(h);
-            // A thin upright quadrilateral must pass the outline segment and lap checks too: a
-            // displaced midpoint or a long retrace hides inside the polygon fit even though every
-            // sample is near a side.
-            let tol = (0.25 * w.min(h)).max(1.5);
-            let ring = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
-            let clean_outline = p.windows(2).all(|pair| segment_within_box(pair[0], pair[1], [x, y, w, h], tol)) && perimeter_covered(&p, &ring, tol);
-            if !thin || clean_outline {
-                let (x, y, w, h) = snap_square(x, y, w, h);
-                return Some(InkShape::Rectangle { x, y, w, h });
+            if !thin_clean {
+                return None;
             }
+            let [x, y, w, h] = bbox(&corners);
+            let (x, y, w, h) = snap_square(x, y, w, h);
+            return Some(InkShape::Rectangle { x, y, w, h });
         }
         if corners.len() <= MAX_CORNERS {
             return Some(InkShape::Polygon(corners));
@@ -178,7 +191,7 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
         let (x, y, w, h) = snap_square(x0, y0, w, h);
         return Some(InkShape::Ellipse { x, y, w, h });
     }
-    if fits && is_proper_ring(&corners) && corners.len() <= MAX_CORNERS {
+    if fits && is_proper_ring(&corners) && corners.len() <= MAX_CORNERS && thin_clean {
         return Some(InkShape::Polygon(corners));
     }
     // A wobbly round stroke is still an ellipse.
@@ -224,37 +237,26 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     let dip_allow = 0.02 * reach;
     let mut candidates: Vec<(usize, f32)> = Vec::new();
     let mut group_first: Option<(usize, f32)> = None;
-    let mut group_max: Option<(usize, f32)> = None;
+    let mut group_best: [Option<(usize, f32)>; 2] = [None, None];
     let mut previous = f32::INFINITY;
     for &(i, d, min_between) in &peaks {
-        if let Some(first) = group_first
-            && previous - min_between > dip_allow
-        {
-            candidates.push(first);
-            if let Some(max) = group_max
-                && max.0 != first.0
-            {
-                candidates.push(max);
-            }
+        if group_first.is_some() && previous - min_between > dip_allow {
+            add_group_peaks(&mut candidates, group_first, group_best);
             group_first = None;
-            group_max = None;
+            group_best = [None, None];
         }
         if group_first.is_none() {
             group_first = Some((i, d));
         }
-        if group_max.is_none_or(|max| d > max.1) {
-            group_max = Some((i, d));
+        if group_best[0].is_none_or(|best| d > best.1) {
+            group_best[1] = group_best[0];
+            group_best[0] = Some((i, d));
+        } else if group_best[1].is_none_or(|best| d > best.1) {
+            group_best[1] = Some((i, d));
         }
         previous = d;
     }
-    if let Some(first) = group_first {
-        candidates.push(first);
-        if let Some(max) = group_max
-            && max.0 != first.0
-        {
-            candidates.push(max);
-        }
-    }
+    add_group_peaks(&mut candidates, group_first, group_best);
     // Try the farthest peaks first: a farther sample can pass the shaft check yet leave only one
     // barb, and the earlier tip is then the real one.
     candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -272,6 +274,19 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
         }
     }
     None
+}
+
+/// Adds a group's first peak and its two farthest peaks to `candidates` without repeating the
+/// first. Keeping two farthest peaks preserves both a later real tip and the plain tip before a
+/// small return overshoot, even when shaft jitter begins the group.
+fn add_group_peaks(candidates: &mut Vec<(usize, f32)>, first: Option<(usize, f32)>, best: [Option<(usize, f32)>; 2]) {
+    let Some(first) = first else { return };
+    candidates.push(first);
+    for peak in best.into_iter().flatten() {
+        if peak.0 != first.0 {
+            candidates.push(peak);
+        }
+    }
 }
 
 /// Whether `points` keeps moving from `a` toward `b`: every sample's projection on the chord
@@ -598,35 +613,36 @@ fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
     ring
 }
 
-/// How sharply the path turns at `p[i]`, measured between the samples about `span` of arc away on
-/// either side (clamped at the path ends): a single noisy step does not register as a corner.
-fn sharp_turn(p: &[[f32; 2]], i: usize, span: f32) -> f32 {
-    if i == 0 || i + 1 >= p.len() {
-        return 0.0;
-    }
-    let mut before = i;
-    let mut walked = 0.0;
-    while before > 0 && walked < span {
-        walked += dist(p[before], p[before - 1]);
-        before -= 1;
-    }
-    let mut after = i;
-    let mut walked = 0.0;
-    while after + 1 < p.len() && walked < span {
-        walked += dist(p[after], p[after + 1]);
-        after += 1;
-    }
-    if before == i || after == i {
-        return 0.0;
-    }
-    turning(p[before], p[i], p[after])
-}
-
 /// Whether the original stroke has a sharp turn that the simplified `ring` dropped by more than
 /// `offset`: a rectangle corner can sit within the RDP tolerance of a triangle's chord while still
-/// being a right angle the shape needs.
+/// being a right angle the shape needs. The two arc-length windows advance monotonically, so the
+/// scan is linear in the number of samples.
 fn dropped_sharp_turn(p: &[[f32; 2]], ring: &[[f32; 2]], span: f32, offset: f32) -> bool {
-    (1..p.len().saturating_sub(1)).any(|i| sharp_turn(p, i, span) > 50.0 && polygon_distance(ring, p[i]) > offset)
+    let n = p.len();
+    if n < 3 {
+        return false;
+    }
+    let mut arc: Vec<f32> = Vec::with_capacity(n);
+    arc.push(0.0);
+    for pair in p.windows(2) {
+        arc.push(arc.last().copied().unwrap_or(0.0) + dist(pair[0], pair[1]));
+    }
+    let (mut before, mut after) = (0usize, 0usize);
+    for i in 1..n - 1 {
+        while before < i && arc[i] - arc[before + 1] >= span {
+            before += 1;
+        }
+        if after < i {
+            after = i;
+        }
+        while after + 1 < n && arc[after] - arc[i] < span {
+            after += 1;
+        }
+        if turning(p[before], p[i], p[after]) > 50.0 && polygon_distance(ring, p[i]) > offset {
+            return true;
+        }
+    }
+    false
 }
 
 /// The two halves of a closed path simplified with RDP and rejoined into one ring.
@@ -854,7 +870,8 @@ fn perimeter_covered(p: &[[f32; 2]], ring: &[[f32; 2]; 4], tol: f32) -> bool {
     // retrace that later completes the lap still adds a large backward displacement.
     let gap_allow = tol.min(0.25 * min_side);
     let reversal_allow = (0.05 * perimeter).max(4.0 * tol).min(0.15 * perimeter);
-    (forward >= perimeter - gap_allow && backward <= reversal_allow) || (backward >= perimeter - gap_allow && forward <= reversal_allow)
+    let net = forward - backward;
+    (net >= perimeter - gap_allow && backward <= reversal_allow) || (-net >= perimeter - gap_allow && forward <= reversal_allow)
 }
 
 /// A quadrilateral whose sides run (nearly) across and down the page, alternately.
@@ -994,6 +1011,11 @@ mod tests {
         // group together; the equal-reach return must not replace the true tip.
         let arrow = [[0.0, 0.0], [18.0, 0.0], [17.9, 0.0], [20.0, 0.0], [19.7, -1.0], [20.0, 0.0], [19.7, 1.0]];
         let Some(InkShape::Arrow { b, .. }) = recognise(&arrow) else { panic!("{:?}", recognise(&arrow)) };
+        assert_eq!(b, [20.0, 0.0]);
+        // A 0.1-point return overshoot must not hide the plain tip when shaft jitter begins the
+        // group: the tip [20,0] is the second-farthest peak and still qualifies.
+        let overshoot = [[0.0, 0.0], [18.0, 0.0], [17.9, 0.0], [20.0, 0.0], [19.7, -1.0], [20.1, 0.0], [19.7, 1.0]];
+        let Some(InkShape::Arrow { b, .. }) = recognise(&overshoot) else { panic!("{:?}", recognise(&overshoot)) };
         assert_eq!(b, [20.0, 0.0]);
     }
 
@@ -1537,10 +1559,14 @@ mod tests {
         // A displaced midpoint within the side tolerance hides segments that cut across the box;
         // neither the thin fast path nor the upright polygon fallback may call it a rectangle.
         let crossing = [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [50.0, 1.5], [0.0, 4.0], [0.0, 0.0]];
-        assert!(!matches!(recognise(&crossing), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&crossing));
+        assert_eq!(recognise(&crossing), None, "{:?}", recognise(&crossing));
         // A 60-point reversal cancels itself in net progress, but not in backward displacement.
         let reversing = [[0.0, 0.0], [80.0, 0.0], [20.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0]];
         assert!(!matches!(recognise(&reversing), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&reversing));
+        // A reversal at the start plus an eight-point gap on the first side: gross forward travel is
+        // 208, but net progress is only 200, so the outline is incomplete.
+        let gapped = [[8.0, 0.0], [16.0, 0.0], [8.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0]];
+        assert!(!matches!(recognise(&gapped), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&gapped));
     }
 
     #[test]

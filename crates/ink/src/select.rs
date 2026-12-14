@@ -80,14 +80,22 @@ impl Lasso {
             // Evaluate the crossing from the endpoint nearest the point's y: the numerator is then
             // the small difference and the denominator the large one, so neither end of the edge
             // loses the point's offset to rounding.
-            let (near, far) = if (a[1] - y).abs() <= (b[1] - y).abs() { (a, b) } else { (b, a) };
+            // Nearest endpoint, breaking equal-distance ties by the lower-Y endpoint so the choice
+            // does not depend on vertex order.
+            let (da, db) = ((a[1] - y).abs(), (b[1] - y).abs());
+            let (near, far) = if da < db || (da == db && a[1] <= b[1]) { (a, b) } else { (b, a) };
             let dy = y - near[1];
             let span = far[1] - near[1];
-            let ratio = dy / span;
-            // When the offset is so small that the ratio becomes subnormal (including zero),
-            // multiply before dividing so the offset survives the crossing.
-            let along =
-                if (ratio == 0.0 || ratio.is_subnormal()) && dy != 0.0 { ((far[0] - near[0]) * dy) / span } else { (far[0] - near[0]) * ratio };
+            let width = far[0] - near[0];
+            // Scale by whichever quotient is normal so neither a huge width/small span nor a tiny
+            // width/small span loses the offset to underflow or overflow.
+            let ws = width / span;
+            let along = if ws != 0.0 && ws.is_finite() && !ws.is_subnormal() {
+                ws * dy
+            } else {
+                let rs = dy / span;
+                if rs != 0.0 && rs.is_finite() && !rs.is_subnormal() { width * rs } else { (width * dy) / span }
+            };
             if (a[1] > y) != (b[1] > y) && x < near[0] + along {
                 inside = !inside;
             }
@@ -192,6 +200,20 @@ mod tests {
             // A nonzero subnormal ratio must also use scaled arithmetic: x > y puts this point
             // outside the right edge x = y.
             assert!(!lasso.contains([f64::from_bits(17_000_000), f64::from_bits(15_000_000)]), "{polygon:?}");
+        }
+        // Equal endpoint distances choose the lower-Y endpoint in either vertex order.
+        let tie = [[-0.1, 0.0], [0.2, 2.0], [-1.0, 2.0]];
+        let tie_rev = [[-1.0, 2.0], [0.2, 2.0], [-0.1, 0.0]];
+        for polygon in [tie, tie_rev] {
+            let lasso = Lasso::new(&polygon).expect("a triangle");
+            assert!(lasso.contains([0.049999999999999996, 1.0]), "{polygon:?}");
+        }
+        // Tiny widths and offsets: the scaled arithmetic preserves both products and quotients.
+        let tiny = [[0.0, 0.0], [1e-5, 1e-5], [-1e-5, 1e-5]];
+        let tiny_rev = [[-1e-5, 1e-5], [1e-5, 1e-5], [0.0, 0.0]];
+        for polygon in [tiny, tiny_rev] {
+            let lasso = Lasso::new(&polygon).expect("a triangle");
+            assert!(lasso.contains([0.0, f64::from_bits(1)]), "{polygon:?}");
         }
     }
 
