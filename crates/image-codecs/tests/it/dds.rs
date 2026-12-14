@@ -319,7 +319,10 @@ fn refuses_cubemaps_arrays_and_volumes() {
     unsupported(&dx10(4, 4, 71, 4, 0, 1), "2D");
     unsupported(&dx10(4, 4, 98, 3, 0, 1), "98"); // BC7_UNORM
     unsupported(&compressed(4, 4, b"ATI3"), "ATI3");
-    unsupported(&compressed(4, 4, b"DXT2"), "premultiplied");
+    // DXT2 and DXT4 are premultiplied BC2/BC3 and decode with the alpha unmultiplied.
+    let mut dxt2 = compressed(4, 4, b"DXT2");
+    dxt2.extend([0; 16]);
+    assert!(decode_as(Format::Dds, &dxt2).is_ok());
 }
 
 /// A BC4 block of 200 everywhere (eight-value mode, a0 = 200 > a1 = 50, every index 0).
@@ -452,13 +455,13 @@ fn sixteen_bit_textures_open_at_16_bits() {
 }
 
 #[test]
-fn refuses_signed_bc4_and_bc5() {
+fn decodes_signed_bc4_and_bc5_biased_to_unsigned() {
+    // SNORM endpoints are biased by 128 and interpolated as UNORM; endpoints 0, 0 give
+    // mid-gray at every index.
     for mut b in [compressed(4, 4, b"BC4S"), compressed(4, 4, b"BC5S"), dx10(4, 4, 81, 3, 0, 1), dx10(4, 4, 84, 3, 0, 1)] {
         b.extend([0; 16]);
-        match decode_as(Format::Dds, &b) {
-            Err(CodecError::Unsupported { reason, .. }) => assert!(reason.contains("SNORM"), "{reason}"),
-            other => panic!("{other:?}"),
-        }
+        let im = decode_as(Format::Dds, &b).unwrap();
+        assert!(im.data().iter().all(|&v| v == 128 || v == 0));
     }
 }
 
