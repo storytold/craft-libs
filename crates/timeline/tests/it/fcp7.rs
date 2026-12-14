@@ -897,6 +897,16 @@ fn a_source_span_near_the_whole_transition_is_no_change_of_speed() {
     assert_eq!(speeds(take(1, (0, -1), (0, 103), TAKES_FILE)), [1.0, 1.0], "one frame out");
     let ntsc = take(1, (0, -1), (0, 102), TAKES_FILE).replacen("<ntsc>FALSE</ntsc>", "<ntsc>TRUE</ntsc>", 1);
     assert_eq!(speeds(ntsc), [1.0, 1.0], "29.97 in 30");
+    // Ten minutes of 29.97 in 30 is 18 frames out: more than a frame, and still the rate's drift.
+    let long = [
+        take(1, (0, -1), (0, 18_000), TAKES_FILE).replacen("<ntsc>FALSE</ntsc>", "<ntsc>TRUE</ntsc>", 1),
+        dissolve(17_988),
+        take(2, (-1, 18_096), (50, 158), TAKES_REF),
+    ]
+    .concat();
+    let (imp, _) = fcp7_import(&takes_doc(&long), None);
+    let s = imp.project.sequence(only_seq(&imp)).unwrap();
+    assert_eq!(s.video_tracks[0].items.iter().map(|c| c.speed).collect::<Vec<_>>(), [1.0, 1.0], "a long 29.97 clip in 30");
 }
 
 /// filmcraft#1687: a clip edge under a transition is written as -1 (Premiere and Resolve both do),

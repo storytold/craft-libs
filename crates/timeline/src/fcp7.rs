@@ -590,7 +590,7 @@ impl<'a> Imp<'a, '_, '_> {
         let frame_len = seq_rate.tick_of(1).max(rate.tick_of(1));
         let with_handles = (in_shift > 0 || out_shift > 0) && !hold && span != dur && off <= frame_len + Tick(full.0 / 900);
         let shown = if with_handles { full } else { dur };
-        let same = if with_handles { off <= frame_len } else { src_len == dur };
+        let same = with_handles || src_len == dur;
         if !remap.has_remap && !hold && !same && src_len > Tick::ZERO {
             speed = (src_len.0 as f64 / shown.0 as f64 * 10_000.0).round() / 10_000.0;
         }
