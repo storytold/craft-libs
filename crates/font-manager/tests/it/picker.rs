@@ -2236,12 +2236,21 @@ fn assert_library_reopens_at_recents(with_host_row: bool) {
     let rows = clipped_names_below_banner(&mut fx, banner.bottom());
     let hack =
         rows.iter().filter(|(name, _)| name == "Hack").map(|(_, rect)| rect.top()).min_by(f32::total_cmp).expect("the recent font paints again");
-    let inter = rows.iter().find(|(name, _)| name == "Inter").expect("the current font paints in the regular list").1;
-    assert!(hack < inter.top(), "the recent group is above the regular list");
     if with_host_row {
         let host = rows.iter().find(|(name, _)| name == "Load document font").expect("the host row still paints").1;
         assert!(host.top() < hack, "the host row still precedes the recent group");
     }
+
+    // The reset view can end between the recent and regular groups. Scroll one line from the visible recent row to
+    // make the first regular family paint before comparing their on-screen order.
+    let recent = rows.iter().find(|(name, _)| name == "Hack").expect("the recent font paints again").1;
+    fx.frame(vec![moved(recent.center())]);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    fx.settle();
+    let rows = clipped_names_below_banner(&mut fx, banner.bottom());
+    let hack = rows.iter().find(|(name, _)| name == "Hack").expect("the recent font remains visible after one line").1;
+    let inter = rows.iter().find(|(name, _)| name == "Inter").expect("the current font paints in the regular list").1;
+    assert!(hack.top() < inter.top(), "the recent group is above the regular list");
 
     fx.key(Key::Enter, Modifiers::NONE);
     fx.settle();
