@@ -260,7 +260,8 @@ fn show_fit_to(ui: &mut Ui, words: &super::SizingWords, state: &mut ImageSizeVal
     let choice = Field::new(words.fit_to.clone())
         .show(ui, |ui, _| Select::new(words.fit_to.clone(), Bind::given(state.fit_to), &entries).id_salt("fit-to").show(ui))
         .inner
-        .and_then(|output| output.value().copied());
+        // Browsing proposes a row, but Escape must leave every size setting intact.
+        .and_then(|output| output.events.ended().and_then(|event| event.value()).copied());
     if let Some(choice) = choice {
         state.set_fit_to(choice);
     }

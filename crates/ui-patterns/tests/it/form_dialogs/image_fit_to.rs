@@ -2,7 +2,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use craft_behavior::PixelSize;
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{HostedImageSize, ImageSize, ImageSizeValues, Resample};
 use craft_ui::runtime::env::UnitKind;
@@ -101,6 +101,56 @@ fn image_fit_to_keyboard_walks_measured_presets_and_skips_unavailable_rows() {
     let result = host.borrow_mut().take::<HostedImageSize>().and_then(DialogResult::ok).unwrap();
     assert_eq!(result.size, CASES[11].pixels);
     assert_eq!(result.pixels_per_inch, 300.0);
+}
+
+#[trial]
+fn image_fit_to_open_preview_escape_preserves_the_full_hosted_state() {
+    for opening_choice in ["originalSize", "letter"] {
+        let (mut fixture, host) = rig(true);
+        set(&fixture, &host, "fitTo", json!(opening_choice));
+        set(&fixture, &host, "scaleStyles", json!(false));
+        fixture.settle();
+        let before = fields(&host);
+        let result = host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap();
+        let fit = fixture.by_label("Fit To").unwrap();
+        fixture.access(AccessActionKind::Focus, &fit).settle();
+        assert_eq!(fixture.tree().focused_key(), fit.node, "the real selector holds focus before raw keyboard input");
+        fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+        assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "Alt+Down opens the actual selector list");
+        fixture.key(Key::Home, Modifiers::NONE).key(Key::ArrowDown, Modifiers::NONE).settle();
+        let preview = fixture.by_label("960 × 640 px 144 ppi").unwrap();
+        assert_eq!(fixture.tree().selected_of(preview.node), Some(true), "the open selector really previews the first pixel preset");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "Escape dismisses the preview list");
+        assert!(host.borrow().is_open::<HostedImageSize>(), "the parent dialog stays open");
+        assert_eq!(fields(&host), before, "preview cancellation keeps dimensions, resolution, units, method, lock, styles and Fit To choice");
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap(), result);
+    }
+}
+
+#[trial]
+fn image_fit_to_open_commits_and_named_playback_still_apply_the_selected_preset() {
+    for route in ["keyboard", "pointer", "named"] {
+        let (mut fixture, host) = rig(true);
+        if route == "named" {
+            set(&fixture, &host, "fitTo", json!(CASES[0].key));
+            fixture.settle();
+        } else {
+            let fit = fixture.by_label("Fit To").unwrap();
+            fixture.access(AccessActionKind::Focus, &fit).settle();
+            fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+            assert!(!fixture.by_role(Role::LIST_BOX).is_empty());
+            if route == "keyboard" {
+                fixture.key(Key::Home, Modifiers::NONE).key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+            } else {
+                let choice = fixture.by_label("960 × 640 px 144 ppi").unwrap();
+                fixture.click(&choice).settle();
+            }
+            assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "a committed {route} choice closes the list");
+        }
+        assert_case(&fixture, &host, &CASES[0]);
+        assert!(host.borrow().is_open::<HostedImageSize>(), "choosing by {route} does not accept the parent");
+    }
 }
 
 #[trial]
