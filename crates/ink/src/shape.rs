@@ -198,6 +198,10 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     let dmax = p.iter().map(|q| dist(tail, *q)).fold(0.0, f32::max);
     let mut ti = p.iter().position(|q| dist(tail, *q) >= dmax - (0.03 * dmax).max(2.0))?;
     let mut best = dist(tail, *p.get(ti)?);
+    // Every farther sample is a tip candidate, in order. A sparse barb return can overshoot the
+    // tip by a sample or two, which would otherwise become the tip and swallow the first barb;
+    // the shaft check below picks the last candidate whose prefix still fits the shaft.
+    let mut candidates = vec![ti];
     // The head starts where a point behind the tip also leaves the shaft line; a point that only
     // dips back along the line is shaft jitter, and one ahead of the tip keeps extending it. The
     // off-shaft allowance scales with the reach (1 %, at least a fifth of a point) because a short
@@ -206,6 +210,7 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
         let d = dist(tail, *q);
         if d >= best {
             (ti, best) = (i, d);
+            candidates.push(i);
             continue;
         }
         let off = seg_distance(tail, *p.get(ti)?, *q);
@@ -222,11 +227,12 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
             break;
         }
     }
-    let tip = *p.get(ti)?;
-    let shaft = dist(tail, tip);
-    if shaft < MIN_SIZE || p.get(..=ti)?.iter().any(|q| seg_distance(tail, tip, *q) > (0.06 * shaft).max(1.5)) {
-        return None;
-    }
+    let (ti, tip, shaft) = candidates.iter().rev().find_map(|&candidate| {
+        let tip = *p.get(candidate)?;
+        let shaft = dist(tail, tip);
+        let straight = p.get(..=candidate)?.iter().all(|q| seg_distance(tail, tip, *q) <= (0.06 * shaft).max(1.5));
+        (shaft >= MIN_SIZE && straight).then_some((candidate, tip, shaft))
+    })?;
     // The head: the stroke after the tip leaves it twice, once for each barb.
     let head = p.get(ti..)?;
     let reach = head.iter().map(|q| dist(tip, *q)).fold(0.0, f32::max);
@@ -435,9 +441,6 @@ fn snap_square(x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
 /// at the point farthest from the start), then corners that barely turn or crowd a neighbour
 /// merged away.
 fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
-    if p.len() > 2048 {
-        return Vec::new();
-    }
     let eps = 0.05 * diag;
     let Some(&start) = p.first() else { return Vec::new() };
     let far = p.iter().enumerate().fold((0, 0.0), |best, (i, q)| if dist(start, *q) > best.1 { (i, dist(start, *q)) } else { best }).0;
@@ -448,6 +451,12 @@ fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
     ring.pop();
     back.pop();
     ring.extend(back);
+    // A hostile stroke can simplify to thousands of corners while a polygon has at most eight;
+    // the merge below is quadratic, so a ring this large is not a shape. A dense drawn rectangle
+    // simplifies to its four corners well under this bound.
+    if ring.len() > 256 {
+        return Vec::new();
+    }
     // Merge until every corner turns sharply and none sits on top of the next.
     while ring.len() > 3 {
         let n = ring.len();
@@ -753,6 +762,24 @@ mod tests {
             let hand = around(&[[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]], 12);
             assert_eq!(recognise(&hand).map(|s| s.name()), Some("rectangle"), "{w}x{h}: {:?}", recognise(&hand));
         }
+    }
+
+    #[test]
+    fn a_densely_sampled_square_is_still_a_rectangle() {
+        // 600 samples a side stays under the 4,000-point limit; the simplifier must still reduce it
+        // to its four corners rather than a point-count cutoff skipping polygon fitting.
+        let dense = around(&[[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]], 600);
+        assert_eq!(dense.len(), 2401);
+        assert!(matches!(recognise(&dense), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&dense));
+    }
+
+    #[test]
+    fn a_sparse_return_that_overshoots_the_tip_keeps_it() {
+        // The first barb returns to 102 on a 100-point shaft: the farther sample must not become
+        // the tip, or the first barb is swallowed and only one head remains.
+        let arrow = [[0.0, 0.0], [100.0, 0.0], [85.0, -15.0], [102.0, 0.0], [85.0, 15.0]];
+        let Some(InkShape::Arrow { b, .. }) = recognise(&arrow) else { panic!("{:?}", recognise(&arrow)) };
+        assert_eq!(b, [100.0, 0.0]);
     }
 
     #[test]
