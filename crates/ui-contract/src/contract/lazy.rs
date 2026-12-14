@@ -481,7 +481,7 @@ fn place_audit_run<R>(ui: &mut Ui, env: &Env, audited: Audited<'_>, out: R, run:
         }
         count_memo_run(&ctx, name, id, MemoRun::Replayed, true);
     }
-    let _ = (name, record, run, shift);
+    let _ = (name, rect, record, run, shift);
     Shown::Ran(out)
 }
 
