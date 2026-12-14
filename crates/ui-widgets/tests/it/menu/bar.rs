@@ -212,8 +212,8 @@ fn the_output_reports_the_width_every_title_takes_in_any_room() {
 }
 
 /// The pass a pointer move over a menu's rows runs paints the row under the pointer as the active row and no other,
-/// moving down or up, at 1x and at a fractional scale. The two frames egui runs after any frame with input change
-/// nothing, and then the menu asks for none.
+/// entering the window or moving down or up, at 1x and at a fractional scale. The two frames egui runs after any
+/// frame with input change nothing, and then the menu asks for none.
 #[trial]
 fn a_pointer_move_over_menu_rows_lights_the_row_under_it_in_that_frame() {
     use craft_behavior::MotionMode;
@@ -247,6 +247,7 @@ fn a_pointer_move_over_menu_rows_lights_the_row_under_it_in_that_frame() {
         fixture.settle();
         let shown: Vec<(String, egui::Pos2)> =
             names.iter().map(|name| (name.clone(), fixture.by_label(name).expect("the File menu shows every row").center())).collect();
+        fixture.frame(vec![pointer::gone()]);
         let downward = shown.iter();
         let upward = shown.iter().rev().skip(1);
         for (name, center) in downward.chain(upward) {
@@ -261,6 +262,70 @@ fn a_pointer_move_over_menu_rows_lights_the_row_under_it_in_that_frame() {
                 assert_eq!(lit.borrow().get(name), Some(&true), "at {scale}x {name} stays lit with the pointer at rest");
             }
             assert!(!fixture.repaint_requested(), "at {scale}x a pointer at rest on {name} asks for no frame");
+        }
+    }
+}
+
+/// Repeated moves cannot replace keyboard selection, even in the key's frame. Entry at the old position and
+/// genuine movement still take over, while movement onto a disabled row leaves the selection alone.
+#[trial]
+fn repeated_pointer_positions_preserve_the_keyboard_menu_row() {
+    use craft_behavior::MotionMode;
+    use craft_ui::contract::Props as _;
+    use craft_ui::runtime::env::Scale;
+    use craft_ui::testing::pointer;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    for scale in [1.0, 1.5] {
+        for same_frame in [false, true] {
+            let lit = Rc::new(RefCell::new(HashMap::new()));
+            let seen = lit.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let seen = seen.clone();
+                MenuBar::new(
+                    "Main menu",
+                    vec![MenuTitle::new("&File", move |ui| {
+                        for (name, enabled) in [("Alpha", true), ("Bravo", true), ("Disabled", false)] {
+                            let row = MenuItem::new(name).enabled(enabled).show(ui);
+                            seen.borrow_mut().insert(name, (row.active, row.response.id));
+                        }
+                    })],
+                )
+                .show(ui);
+            });
+            fixture.os(Os::Linux);
+            fixture.scale(Scale::new(scale)).motion(MotionMode::Off).settle();
+            let file = fixture.by_label("File").expect("the File title");
+            fixture.click(&file);
+            fixture.settle();
+            let alpha = fixture.by_label("Alpha").expect("Alpha").center();
+            let bravo = fixture.by_label("Bravo").expect("Bravo").center();
+            let disabled = fixture.by_label("Disabled").expect("Disabled").center();
+            let active = || {
+                let rows = lit.borrow();
+                rows.iter().filter(|(_, (on, _))| *on).map(|(name, _)| *name).collect::<Vec<_>>()
+            };
+            fixture.frame(vec![pointer::moved(alpha)]);
+            assert_eq!(active(), ["Alpha"]);
+            let down = egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            let mut events = Vec::new();
+            if same_frame {
+                events.push(down);
+            } else {
+                fixture.frame(vec![down]);
+            }
+            events.push(pointer::moved(alpha));
+            fixture.frame(events);
+            assert_eq!(active(), ["Bravo"], "a repeated position preserves the keyboard row at {scale}x, same frame {same_frame}");
+            assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(lit.borrow()["Bravo"].1), "keyboard focus follows the row");
+            fixture.frame(Vec::new());
+            assert_eq!(active(), ["Bravo"], "idle input preserves the row");
+            fixture.frame(vec![pointer::gone(), pointer::moved(alpha)]);
+            assert_eq!(active(), ["Alpha"], "entry at the old position takes over");
+            fixture.frame(vec![pointer::moved(bravo)]);
+            assert_eq!(active(), ["Bravo"], "a changed position takes over");
+            fixture.frame(vec![pointer::moved(disabled)]);
+            assert_eq!(active(), ["Bravo"], "a disabled row cannot take over");
         }
     }
 }
