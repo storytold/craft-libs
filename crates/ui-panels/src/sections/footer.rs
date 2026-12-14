@@ -989,7 +989,7 @@ impl FooterBar {
                 self.props.layout = self.props.layout.clone().align(RowAlign::Start);
             } else if start == 0 && leading.is_none() {
                 // Actions that `at_start(0)` leaves all in the end group stay at the end edge.
-                self.props.layout = self.props.layout.clone().align(RowAlign::End);
+                self.props.layout = self.props.layout.clone().align(RowAlign::EndEachLine);
             }
         }
         let mut led = None;
@@ -1317,6 +1317,7 @@ fn run_leading<R>(ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>, leading:
 /// the real run, as wide as the line leaves past the group's width last pass: a bar its dialog sizes from its content gives a filling
 /// row no more than its own width, so without it the group and the leading controls would stand together at one edge.
 fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: bool, mut body: impl FnMut(&mut Ui)) {
+    let align = if held_apart { RowAlign::End } else { RowAlign::EndEachLine };
     match end {
         EndGroup::Probe(ran_past, _) => {
             let room = ui.max_rect();
@@ -1336,7 +1337,7 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
             // row, a column down the bar's end; below the leading controls it takes fewer lines.
             let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
             let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
-            Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
+            Row::new().fill_width().align(align).wrap(true).show(ui, |ui, _| {
                 body(ui);
                 let rect = ui.min_rect();
                 let past = rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5;
@@ -1356,7 +1357,7 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
                     let _ = crate::layout::place_in_flow(ui, Vec2::new(apart, 0.0));
                 }
             }
-            let shown = Row::new().fill_width().align(RowAlign::End).wrap(wraps).show(ui, |ui, _| body(ui));
+            let shown = Row::new().fill_width().align(align).wrap(wraps).show(ui, |ui, _| body(ui));
             if held_apart && !ui.is_sizing_pass() {
                 let width = shown.output.rect.width();
                 crate::runtime::memory::with_session(ui.ctx(), width_id, |held: &mut f32| *held = width);
