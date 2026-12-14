@@ -16,6 +16,8 @@ fn leaf(_: &mut u8, ui: &mut Ui) {
 }
 
 fn frame(frames: &mut Frames, parent: usize, access: bool) -> Shown {
+    // Match the hosted replay audit even when the caller's environment does not enable it.
+    craft_ui::testing::audit_replays(&frames.ctx, true);
     let identity = Cell::new(None);
     frames.frame(vec![], |ui| {
         assert_eq!(ui.ctx().with_accesskit_parents(|_| ()).is_some(), access);
@@ -98,7 +100,7 @@ fn stable_access_parent_keeps_replaying_stable_memo_content() {
 }
 
 #[trial]
-fn changed_parent_without_accessibility_keeps_replaying_stable_memo_content() {
+fn changed_parent_without_accessibility_reruns_then_replays_stable_memo_content() {
     let mut frames = Frames::new();
     frames.ctx.disable_accesskit();
     for _ in 0..3 {
@@ -108,6 +110,7 @@ fn changed_parent_without_accessibility_keeps_replaying_stable_memo_content() {
     let changed = frame(&mut frames, 1, false);
     assert_ne!(before.parent, changed.parent);
     assert_eq!(before.scope, changed.scope);
-    assert_eq!(changed.runs, [MemoRun::Replayed]);
+    assert_eq!(changed.runs, [MemoRun::Ran], "widget rects also have an owner without AccessKit");
+    assert_eq!(frame(&mut frames, 1, false).runs, [MemoRun::Replayed], "the new stable parent still replays");
     assert!(frames.tree().update().nodes.is_empty());
 }
