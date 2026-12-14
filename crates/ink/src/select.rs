@@ -80,16 +80,7 @@ impl Lasso {
             if (a[1] > y) == (b[1] > y) {
                 continue;
             }
-            // Nearest endpoint, breaking equal-distance ties by the lower-Y endpoint so vertex
-            // order cannot change the choice. Compare the crossing as `lhs * |span| < width *
-            // |dy|`, an exact product comparison that does not need to represent `width * dy /
-            // span` (which overflows or underflows for half the coordinate range).
-            let (da, db) = ((a[1] - y).abs(), (b[1] - y).abs());
-            let (near, far) = if da < db || (da == db && a[1] <= b[1]) { (a, b) } else { (b, a) };
-            let span = (far[1] - near[1]).abs();
-            let dy = (y - near[1]).abs();
-            let width = far[0] - near[0];
-            if crossing_before(x, near[0], width, dy, span) {
+            if crossing_before(*a, *b, x, y) {
                 inside = !inside;
             }
         }
@@ -174,31 +165,59 @@ impl Dyadic {
     }
 }
 
-/// Exact sum of two dyadics whose magnitudes are within a factor of two, so aligning them stays
-/// well inside 128 bits.
-fn dyadic_add_near(x: Dyadic, y: Dyadic) -> Dyadic {
-    if x.sign == 0 {
-        return y;
+/// Words in the exact big-integer accumulator: the widest possible span between a query-product
+/// and a subnormal polygon product is a little over 3300 bits.
+const WORDS: usize = 54;
+
+/// Adds `value << shift` to an unsigned big integer, propagating carries.
+fn add_shifted(words: &mut [u64; WORDS], value: u128, shift: usize) {
+    fn add_word(words: &mut [u64; WORDS], mut index: usize, mut piece: u64) {
+        while piece != 0 && index < WORDS {
+            let (sum, carry) = words[index].overflowing_add(piece);
+            words[index] = sum;
+            piece = u64::from(carry);
+            index += 1;
+        }
     }
-    if y.sign == 0 {
-        return x;
-    }
-    let emin = x.exp.min(y.exp);
-    let ax = x.mantissa << (x.exp - emin) as u32;
-    let ay = y.mantissa << (y.exp - emin) as u32;
-    let (negative, magnitude) = if x.sign == y.sign {
-        (x.sign < 0, ax.saturating_add(ay))
-    } else if ax >= ay {
-        (x.sign < 0, ax - ay)
+    let index = shift / 64;
+    let bits = shift % 64;
+    let (low, high) = (value as u64, (value >> 64) as u64);
+    if bits == 0 {
+        add_word(words, index, low);
+        add_word(words, index + 1, high);
     } else {
-        (y.sign < 0, ay - ax)
-    };
-    if magnitude == 0 { Dyadic::zero() } else { Dyadic { sign: if negative { -1 } else { 1 }, mantissa: magnitude, exp: emin } }
+        add_word(words, index, low << bits);
+        add_word(words, index + 1, (low >> (64 - bits)) | (high << bits));
+        add_word(words, index + 2, high >> (64 - bits));
+    }
 }
 
-/// Exact sign of a sum of at most three dyadics.
+/// Exact sign of a sum of dyadic terms whose exponents span more than 128 bits: align every term
+/// to the smallest exponent and add the signed magnitudes in a fixed stack big integer.
+fn dyadic_sum_sign_wide(terms: &[Dyadic], min_exp: i32) -> i32 {
+    let mut positive = [0u64; WORDS];
+    let mut negative = [0u64; WORDS];
+    for term in terms {
+        let shift = (term.exp - min_exp) as usize;
+        if term.sign > 0 {
+            add_shifted(&mut positive, term.mantissa, shift);
+        } else if term.sign < 0 {
+            add_shifted(&mut negative, term.mantissa, shift);
+        }
+    }
+    for i in (0..WORDS).rev() {
+        match positive[i].cmp(&negative[i]) {
+            std::cmp::Ordering::Equal => {}
+            std::cmp::Ordering::Greater => return 1,
+            std::cmp::Ordering::Less => return -1,
+        }
+    }
+    0
+}
+
+/// Exact sign of a sum of at most six dyadics.
 fn dyadic_sum_sign(terms: &[Dyadic]) -> i32 {
-    let mut live = [Dyadic::zero(); 3];
+    let mut live = [Dyadic::zero(); 6];
     let mut n = 0;
     for term in terms {
         if term.sign != 0 {
@@ -206,37 +225,57 @@ fn dyadic_sum_sign(terms: &[Dyadic]) -> i32 {
             n += 1;
         }
     }
-    live[..n].sort_by_key(|t| std::cmp::Reverse(t.top()));
     if n == 0 {
         return 0;
     }
+    live[..n].sort_by_key(|t| std::cmp::Reverse(t.top()));
     if n == 1 {
         return live[0].sign;
     }
-    if live[0].top() >= live[1].top() + 2 {
+    // At most five smaller terms sum to less than 8 * 2^top1, so a term four bits above the
+    // runner-up strictly dominates them all.
+    if live[0].top() >= live[1].top() + 4 {
         return live[0].sign;
     }
-    let sum = dyadic_add_near(live[0], live[1]);
-    if n == 2 {
-        return sum.sign;
+    let min_exp = live[..n].iter().map(|t| t.exp).min().unwrap_or(0);
+    let max_exp = live[..n].iter().map(|t| t.exp).max().unwrap_or(0);
+    if max_exp - min_exp <= 16 {
+        let (mut positive, mut negative) = (0u128, 0u128);
+        for term in &live[..n] {
+            let value = term.mantissa << (term.exp - min_exp) as u32;
+            if term.sign > 0 {
+                positive += value;
+            } else {
+                negative += value;
+            }
+        }
+        return if positive > negative {
+            1
+        } else if positive < negative {
+            -1
+        } else {
+            0
+        };
     }
-    if sum.sign == 0 {
-        return live[2].sign;
-    }
-    let (ts, t2) = (sum.top(), live[2].top());
-    if ts >= t2 + 2 {
-        return sum.sign;
-    }
-    if t2 >= ts + 2 {
-        return live[2].sign;
-    }
-    dyadic_add_near(sum, live[2]).sign
+    dyadic_sum_sign_wide(&live[..n], min_exp)
 }
 
-/// Whether the crossing at `x` on an edge from `near` (offset `near_x`, `width` across) at `y`
-/// lies to the right of `x`: `x * span < near_x * span + width * dy`, evaluated exactly.
-fn crossing_before(x: f64, near_x: f64, width: f64, dy: f64, span: f64) -> bool {
-    dyadic_sum_sign(&[Dyadic::product(near_x, span), Dyadic::product(width, dy), Dyadic::product(x, span).negated()]) > 0
+/// Whether the crossing of edge `a`–`b` with the horizontal line `y` lies to the right of `x`.
+///
+/// `(x - lo.x) * (hi.y - lo.y) - (hi.x - lo.x) * (y - lo.y)` decides it. The expression is
+/// expanded into products of the original coordinates and summed exactly, so neither the
+/// differences nor the crossing offset can round the point to the wrong side of the edge.
+fn crossing_before(a: [f64; 2], b: [f64; 2], x: f64, y: f64) -> bool {
+    let (lo, hi) = if a[1] < b[1] { (a, b) } else { (b, a) };
+    let terms = [
+        Dyadic::product(x, hi[1]),
+        Dyadic::product(x, lo[1]).negated(),
+        Dyadic::product(lo[0], hi[1]).negated(),
+        Dyadic::product(hi[0], y).negated(),
+        Dyadic::product(hi[0], lo[1]),
+        Dyadic::product(lo[0], y),
+    ];
+    dyadic_sum_sign(&terms) < 0
 }
 
 #[cfg(test)]
@@ -346,6 +385,16 @@ mod tests {
         for polygon in [narrow, narrow_rev] {
             let lasso = Lasso::new(&polygon).expect("a triangle");
             assert!(lasso.contains([-1e-16, 1.0]), "{polygon:?}");
+        }
+        // The edge differences themselves round here (`width = -10`, `dy = 1`, `span = 2`); the
+        // exact orientation predicate still puts the crossing just left of -5.
+        let off_edge = [[1e-16, -1e-16], [1e-16, 2.0], [-10.0, 2.0]];
+        let off_edge_rev = [[-10.0, 2.0], [1e-16, 2.0], [1e-16, -1e-16]];
+        for polygon in [off_edge, off_edge_rev] {
+            let lasso = Lasso::new(&polygon).expect("a triangle");
+            assert!(lasso.contains([-5.0, 1.0]), "{polygon:?}");
+            assert!(!lasso.contains([-5.1, 1.0]), "{polygon:?}");
+            assert!(lasso.contains([-4.9, 1.0]), "{polygon:?}");
         }
     }
 
