@@ -526,7 +526,9 @@ impl RateControl {
                 // that starts over target never pays the excess back (+10..14% on 2 s of high motion at 1 s).
                 // Never shorter than one frame's budget: at a low frame rate the horizon would be a fraction of a
                 // frame and the correction would overshoot in the other direction every frame.
-                let settled = self.first_pass && self.frames as f64 >= self.fps;
+                // A first pass converges within its first second, also the one after the model started over: held to small
+                // steps from the quantiser of a black opening, it coded the picture after it for seconds at next to none.
+                let settled = self.first_pass && coded >= self.fps;
                 let horizon = if settled { FIRST_PASS_HORIZON } else { 0.25 };
                 let abr_buffer = (bpf * self.fps.max(1.0) * horizon).max(bpf);
                 // Measured against a spread that follows the GOP, not an even one: an I frame takes several frames'

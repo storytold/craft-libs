@@ -91,6 +91,21 @@ fn second_pass_beats_one_pass_given_more_bits() {
     assert!(mean_qp(FrameType::B) > mean_qp(FrameType::P), "B {:.1}, P {:.1}", mean_qp(FrameType::B), mean_qp(FrameType::P));
 }
 
+/// After a second of black, the first pass finds the quantiser of the picture as it does at the start of a clip, so that
+/// it measures what the picture costs near the quantiser the second pass codes it at.
+#[test]
+fn first_pass_finds_the_quantiser_of_a_picture_after_black() {
+    let black = || Yuv { w: W, h: H, y: vec![16; W * H], u: vec![128; W * H / 4], v: vec![128; W * H / 4] };
+    let frames: Vec<Yuv> = (0..96).map(|t| if t < 24 { black() } else { synth(W, H, t - 24) }).collect();
+    let (first, _, stats) = encode(config(Pass::First), &frames);
+    let (two, _, _) = encode(config(Pass::Second(stats.unwrap())), &frames);
+    let mean_qp = |packets: &[Packet]| packets.iter().filter(|p| p.pts >= 48).map(|p| f64::from(p.qp)).sum::<f64>() / 48.0;
+    let (qp1, qp2) = (mean_qp(&first), mean_qp(&two));
+    assert!((qp1 - qp2).abs() < 6.0, "from a second after the black: QP {qp1:.1} in the first pass, {qp2:.1} in the second");
+    let two = kbps(&two);
+    assert!((two / 1500.0 - 1.0).abs() < 0.05, "two passes: {two:.0} kbit/s against 1500");
+}
+
 /// The first pass codes the P frames of a GOP (after its first second) at one quantiser, so that its statistics measure
 /// what each frame's content costs rather than how its quantiser moved against its reference's.
 #[test]
