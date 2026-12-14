@@ -232,7 +232,7 @@ impl<'a> GradientMapEditor<'a> {
                             .field(PickerField::Name)
                             .display_name(Label::Empty)
                             .placeholder(Label::Empty)
-                            .access_value(access_value)
+                            .access_value(access_value.clone())
                             .face_sizing(Sizing::Content)
                             .action_rows([words.import_presets.clone()])
                             .keep_open()
