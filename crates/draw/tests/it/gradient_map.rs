@@ -276,12 +276,19 @@ fn gradient_map_library_actions_require_a_pick_and_reject_removed_or_ambiguous_a
     let picked = fixture.by_label("B").expect("the chosen alias");
     fixture.click(&picked).settle();
     open_presets(&mut fixture);
-    host.borrow_mut().presets[0].items.remove(1);
+    let before = host.borrow().value.clone();
+    let edits = host.borrow().edits;
+    let removed = host.borrow_mut().presets[0].items.remove(1);
     fixture.settle();
     assert_library_actions_disabled(&mut fixture);
     // The explicit invalid selection persists across passes; colour fallback must not silently re-enable actions.
     fixture.settle();
     assert_library_actions_disabled(&mut fixture);
+    host.borrow_mut().presets[0].items.insert(1, removed);
+    fixture.settle();
+    assert_library_actions_disabled(&mut fixture);
+    assert_eq!(host.borrow().value, before);
+    assert_eq!(host.borrow().edits, edits, "missing then reinserted library data does not edit the map or restore authority");
     let replacement = fixture.by_label("C").expect("a deliberate new pick");
     fixture.click(&replacement).settle();
     open_presets(&mut fixture);
@@ -292,10 +299,33 @@ fn gradient_map_library_actions_require_a_pick_and_reject_removed_or_ambiguous_a
     assert!(matches!(host.borrow().actions.as_slice(), [craft_draw::ui::gradient::map::GradientMapPresetAction::Delete(_)]));
 
     assert!(fixture.by_label("Gradient preset options").is_some(), "a library request closes its menu and keeps the underlying picker open");
-    let duplicate = host.borrow().presets[0].items[1].clone();
+    let before = host.borrow().value.clone();
+    let edits = host.borrow().edits;
+    let actions = host.borrow().actions.len();
+    let duplicate = host.borrow().presets[0].items.iter().find(|item| item.name == "C").expect("the selected alias").clone();
     host.borrow_mut().presets[0].items.push(duplicate);
     fixture.settle();
     assert_library_actions_disabled(&mut fixture);
+    host.borrow_mut().presets[0].items.pop();
+    fixture.settle();
+    assert_library_actions_disabled(&mut fixture);
+    assert_eq!(host.borrow().value, before);
+    assert_eq!(host.borrow().edits, edits);
+    assert_eq!(host.borrow().actions.len(), actions, "duplicate removal cannot silently restore library authority");
+    let replacement = fixture.by_label("C").expect("a fresh explicit pick after ambiguity is gone");
+    fixture.click(&replacement).settle();
+    open_presets(&mut fixture);
+    open_preset_menu(&mut fixture);
+    let row = menu_row(&fixture, "Rename Gradient…");
+    assert!(!fixture.tree().is_disabled_key(row.node));
+    fixture.click(&row).settle();
+    let state = host.borrow();
+    let Some(craft_draw::ui::gradient::map::GradientMapPresetAction::Rename(craft_draw::ui::gradient::GradientRef::Item { group, item, .. })) =
+        state.actions.last()
+    else {
+        panic!("a fresh pick authorizes the requested Rename");
+    };
+    assert_eq!(state.presets[*group].items[*item].name, "C");
 }
 
 #[trial]

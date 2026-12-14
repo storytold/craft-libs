@@ -37,16 +37,31 @@ const MIN_STOPS: usize = 2;
 /// Keep the picked item's semantic identity, not its position in a mutable library. The library has no stable IDs:
 /// identical full items are ambiguous, and a removed item must not fall back to a different colour alias.
 #[derive(Clone, Default)]
-struct PickedPreset(Option<GradientItem>);
+enum PickedPreset {
+    #[default]
+    Never,
+    Picked(GradientItem),
+    Invalidated,
+}
 
 impl PickedPreset {
-    fn resolve(&self, presets: &[GradientGroup]) -> Option<GradientRef> {
-        let picked = self.0.as_ref()?;
-        let mut matches = presets.iter().enumerate().flat_map(|(group, items)| {
-            items.items.iter().enumerate().filter_map(move |(item, candidate)| (candidate == picked).then_some(GradientRef::Item { group, item }))
-        });
-        let first = matches.next()?;
-        matches.next().is_none().then_some(first)
+    fn resolve(&mut self, presets: &[GradientGroup]) -> Option<GradientRef> {
+        let resolved = {
+            let Self::Picked(picked) = &*self else { return None };
+            let mut matches = presets.iter().enumerate().flat_map(|(group, items)| {
+                items.items.iter().enumerate().filter_map(move |(item, candidate)| (candidate == picked).then_some(GradientRef::Item { group, item }))
+            });
+            match (matches.next(), matches.next()) {
+                (Some(key), None) => Some(key),
+                _ => None,
+            }
+        };
+        // Losing uniqueness permanently ends this explicit pick. Library changes cannot restore
+        // authority to mutate/export it; only a fresh explicit user pick can do that.
+        if resolved.is_none() {
+            *self = Self::Invalidated;
+        }
+        resolved
     }
 }
 
@@ -289,7 +304,7 @@ impl<'a> GradientMapEditor<'a> {
             };
             let picked_preset = cx.keep::<PickedPreset>();
             let preferred = picked_preset.resolve(self.presets).filter(matches);
-            let explicitly_picked = picked_preset.0.is_some();
+            let explicitly_picked = !matches!(picked_preset, PickedPreset::Never);
             let mut items =
                 self.presets.iter().enumerate().flat_map(|(group, g)| (0..g.items.len()).map(move |item| GradientRef::Item { group, item }));
             // Colour equality can name the displayed ramp, but cannot authorize a library mutation or export.
@@ -322,7 +337,9 @@ impl<'a> GradientMapEditor<'a> {
             if let Some(key) = picked
                 && let Some(colors) = preset_colors(self.presets, key)
             {
-                cx.keep::<PickedPreset>().0 = item_of(self.presets, key).cloned();
+                if let Some(item) = item_of(self.presets, key) {
+                    *cx.keep::<PickedPreset>() = PickedPreset::Picked(item.clone());
+                }
                 event = Some(set(GradientMap { stops: GradientStops::new(colors.collect()), ..base.clone() }));
             }
             if !self.preset_menu && clicked(&Button::new(import_label.clone()).show(ui)) {
