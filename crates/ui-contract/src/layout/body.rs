@@ -76,6 +76,8 @@ pub enum RowAlign {
     Center,
     /// At the end edge.
     End,
+    /// Align each line of wrapping component slots to the end edge in reading order.
+    EndEachLine,
     /// Spread over the row: the first child at the start edge, the last at the end edge, and the room left shared
     /// equally between the children (a footer's leading slot and its buttons). One child sits at the start edge. A row
     /// that wraps spreads its children the same way while they fit one line; once they take more lines, each line
@@ -455,6 +457,10 @@ struct WrapTook {
     top: Option<f32>,
     /// The widths of the children's slots, added up.
     widths: f32,
+    /// Each measured line's extent from the flow's start edge.
+    ends: Option<Vec<f32>>,
+    /// Each planned line's extent, for a real run that aligns lines to the end.
+    planned_ends: Option<Vec<f32>>,
     /// In a real run, each child's line and that line's height in this pass's measuring run, while every child so far
     /// went on the line it went on there: `None` in a measuring run, without one, and once a child did not.
     planned: Option<Vec<(usize, f32)>>,
@@ -462,11 +468,18 @@ struct WrapTook {
 
 /// Starts the children of the wrapping `Row` body `id` afresh; a real run reads the lines this pass's measuring run
 /// found for them.
-fn open_wraps(ctx: &egui::Context, sizing: bool, id: Id) {
+fn open_wraps(ctx: &egui::Context, sizing: bool, id: Id, end_each_line: bool) {
     let count = this_pass(ctx, sizing, sub(id, "wraps")).map_or(0, |count| count.x as usize);
     let planned =
         (count > 0).then(|| (0..count).map(|i| this_pass(ctx, sizing, sub(id, ("wrap", i))).map(|at| (at.x as usize, at.y))).collect()).flatten();
-    pass_state::with::<WrapRows, _>(ctx, |rows| rows.0.insert(id, WrapTook { planned, ..WrapTook::default() }));
+    let planned_ends = if end_each_line && !sizing {
+        this_pass(ctx, false, sub(id, "wrap_end_count"))
+            .and_then(|count| (0..count.x as usize).map(|line| this_pass(ctx, false, sub(id, ("wrap_end", line))).map(|end| end.x)).collect())
+    } else {
+        None
+    };
+    let ends = (end_each_line && sizing).then(Vec::new);
+    pass_state::with::<WrapRows, _>(ctx, |rows| rows.0.insert(id, WrapTook { planned, ends, planned_ends, ..WrapTook::default() }));
 }
 
 /// Ends the children of the wrapping `Row` body `id`, `room` wide; a measuring run records each child's line and the
@@ -490,6 +503,12 @@ fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2, (content, 
     found(ctx, true, sub(id, "wraps"), room, Vec2::new(took.children.len() as f32, 0.0));
     for (i, &(line, _)) in took.children.iter().enumerate() {
         found(ctx, true, sub(id, ("wrap", i)), room, Vec2::new(line as f32, heights.get(line).copied().unwrap_or_default()));
+    }
+    if let Some(ends) = took.ends {
+        found(ctx, true, sub(id, "wrap_end_count"), room, Vec2::new(ends.len() as f32, 0.0));
+        for (line, end) in ends.into_iter().enumerate() {
+            found(ctx, true, sub(id, ("wrap_end", line)), room, Vec2::new(end, 0.0));
+        }
     }
     let first = heights.first().copied().unwrap_or_default();
     let children = took.widths + took.children.len().saturating_sub(1) as f32 * gap;
@@ -574,17 +593,47 @@ pub(crate) fn wrapped_region(ui: &Ui, env: &Env, width: f32) -> Option<Rect> {
     Some(Rect::from_min_max(egui::pos2(max.left(), top), egui::pos2(max.right(), max.bottom().max(top))))
 }
 
-/// Notes the top and the width of the `slot` a child took in `ui`, the block of the wrapping `Row` body that places the
-/// children under `env`.
-fn wrap_took(ui: &Ui, env: &Env, slot: Rect) {
-    if let Some(body) = env.flow_body.filter(|_| ui.layout().main_wrap) {
-        pass_state::with::<WrapRows, _>(ui.ctx(), |rows| {
-            if let Some(took) = rows.0.get_mut(&body) {
-                took.top = Some(slot.top());
-                took.widths += slot.width();
-            }
-        });
-    }
+/// End alignment for a memoized view, which places its contents before taking the slot in the surrounding row.
+pub(crate) fn view_wrap_offset(ui: &Ui, env: &Env, width: f32) -> Vec2 {
+    let Some(body) = env.flow_body.filter(|_| env.grid.is_none() && ui.layout().main_wrap) else { return Vec2::ZERO };
+    let offset = pass_state::with::<WrapRows, _>(ui.ctx(), |rows| {
+        let took = rows.0.get(&body)?;
+        let line = took.next_line(ui.cursor().top(), wraps(ui, width));
+        took.planned.as_ref()?.get(took.children.len()).filter(|(at, _)| *at == line)?;
+        took.planned_ends.as_ref()?.get(line).map(|end| wrap_end_offset(ui, *end))
+    });
+    Vec2::new(offset.unwrap_or_default(), 0.0)
+}
+
+/// Horizontal space between the last measured child and the flow's end edge.
+fn wrap_end_offset(ui: &Ui, end: f32) -> f32 {
+    let width = ui.max_rect().width();
+    let spare = if width.is_finite() { (width - end - ONE_LINE_SLACK).max(0.0) } else { 0.0 };
+    if ui.layout().main_dir() == egui::Direction::RightToLeft { -spare } else { spare }
+}
+
+/// Records a wrapping component's allocated slot and returns any end alignment for its line. The allocation
+/// stays in reading order so focus order and which children fit a line stay the same.
+fn wrap_took(ui: &Ui, env: &Env, slot: Rect) -> f32 {
+    let Some(body) = env.flow_body.filter(|_| ui.layout().main_wrap) else { return 0.0 };
+    pass_state::with::<WrapRows, _>(ui.ctx(), |rows| {
+        let Some(took) = rows.0.get_mut(&body) else { return 0.0 };
+        took.top = Some(slot.top());
+        took.widths += slot.width();
+        let Some(&(line, _)) = took.children.last() else { return 0.0 };
+        let room = ui.max_rect();
+        let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
+        if let Some(ends) = &mut took.ends {
+            ends.resize(ends.len().max(line + 1), 0.0);
+            ends[line] = if rtl { room.right() - slot.left() } else { slot.right() - room.left() };
+        }
+        if took.planned.is_some()
+            && let Some(end) = took.planned_ends.as_ref().and_then(|ends| ends.get(line))
+        {
+            return wrap_end_offset(ui, *end);
+        }
+        0.0
+    })
 }
 
 /// Opens the first-line targets `targets` of a container's measuring sweep (`Scoped::first_line`).
@@ -2142,7 +2191,7 @@ pub(crate) fn place_in_cell(ui: &mut Ui, env: &Env, size: Vec2, child: InFlow) -
     let centers_on_line = one_line(child.first, size.y).is_some();
     let centered = centers_on_line.then_some(crate::runtime::lazy::CenteredChildren { x: egui::Rangef::new(0.0, rect.width()), height: size.y });
     count_view_child(ui, env, rect, above + size.y, (child.fill, centered));
-    wrap_took(ui, env, rect);
+    let end_offset = wrap_took(ui, env, rect);
     let placed = if child.fill && in_cell {
         rect
     } else if child.fill
@@ -2166,6 +2215,7 @@ pub(crate) fn place_in_cell(ui: &mut Ui, env: &Env, size: Vec2, child: InFlow) -
         };
         Rect::from_min_max(egui::pos2(rect.min.x, rect.min.y + above), egui::pos2(rect.max.x, rect.max.y - below))
     };
+    let placed = placed.translate(Vec2::new(end_offset, 0.0));
     if let Some((row, _)) = bracket {
         pass_state::with::<Brackets, _>(ui.ctx(), |brackets| brackets.0.get_mut(&row).map(|took| took.middle = Some(placed)));
     }
@@ -2988,7 +3038,7 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
     let rect = match align {
         RowAlign::Start | RowAlign::SpaceBetween if wrap => wrap_rect(ui, env, rtl),
         RowAlign::Start | RowAlign::SpaceBetween => None,
-        RowAlign::Center | RowAlign::End => {
+        RowAlign::Center | RowAlign::End | RowAlign::EndEachLine => {
             let last = this_pass(&ctx, sizing, id);
             // In a body that scrolls along x the band is the width its view shows, not the scroll region.
             let band = if env.unbounded.0 { shrink_room(ui, env) } else { room.width() };
@@ -3042,7 +3092,7 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
         });
         let installed = Env::install_for(ui, row.clone());
         if lines {
-            open_wraps(&ctx, sizing, id);
+            open_wraps(&ctx, sizing, id, align == RowAlign::EndEachLine);
         }
         if let Some((_, own)) = first_target {
             open_first_lines(&ctx, &[own]);
