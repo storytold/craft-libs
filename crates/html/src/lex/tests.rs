@@ -317,7 +317,7 @@ fn a_real_html_boundary_stops_named_svg_ancestor_matching() {
 
     scopes.close_element("div");
     scopes.close_element("foreignobject");
-    assert!(scopes.in_svg());
+    assert!(scopes.in_foreign());
     assert_eq!(scopes.stack.len(), 1);
     assert_eq!(scopes.html_position("foreignobject"), Some((0, 0)));
 }
@@ -459,4 +459,75 @@ fn rcdata_closer_uses_normal_attribute_value_boundaries() {
         );
         assert_eq!(show(Lexer::with_html_text(&src, drop)), ["<p>", "T:ordinary text", "</p>"]);
     }
+}
+
+#[test]
+fn a_text_element_inside_mathml_keeps_its_markup_until_an_html_breakout() {
+    let lex = |src| show(Lexer::with_html_text(src, Options::default()));
+    // A MathML textarea or title is not RCDATA, and a table leaves MathML.
+    assert_eq!(
+        lex("<math><textarea><table><tr></tr></table></textarea></math>"),
+        ["<math>", "<textarea>", "<table>", "<tr>", "</tr>", "</table>", "</textarea>", "</math>"],
+    );
+    assert_eq!(lex("<math><title><b>x</b></title></math>"), ["<math>", "<title>", "<b>", "T:x", "</b>", "</title>", "</math>"]);
+    // After the breakout the textarea is HTML again.
+    assert_eq!(lex("<math><table><textarea><b>x</b></textarea>"), ["<math>", "<table>", "<textarea>", "T:<b>x</b>", "</textarea>"]);
+    // Text integration points and HTML annotations hold HTML.
+    assert_eq!(
+        lex("<math><mi><textarea><b>x</b></textarea></mi></math>"),
+        ["<math>", "<mi>", "<textarea>", "T:<b>x</b>", "</textarea>", "</mi>", "</math>"]
+    );
+    assert_eq!(
+        lex("<math><annotation-xml encoding=\"text/html\"><title><b>x</b></title></annotation-xml></math>"),
+        ["<math>", "<annotation-xml encoding=text/html>", "<title>", "T:<b>x</b>", "</title>", "</annotation-xml>", "</math>"],
+    );
+    assert_eq!(
+        lex("<math><annotation-xml><title><b>x</b></title></annotation-xml></math><title><b>y</b></title>"),
+        [
+            "<math>",
+            "<annotation-xml>",
+            "<title>",
+            "<b>",
+            "T:x",
+            "</b>",
+            "</title>",
+            "</annotation-xml>",
+            "</math>",
+            "<title>",
+            "T:<b>y</b>",
+            "</title>"
+        ],
+    );
+    // An SVG inside a MathML annotation has SVG integration points.
+    assert_eq!(
+        lex("<math><annotation-xml><svg><foreignObject><textarea><b>x</b></textarea></foreignObject></svg></annotation-xml></math>"),
+        [
+            "<math>",
+            "<annotation-xml>",
+            "<svg>",
+            "<foreignobject>",
+            "<textarea>",
+            "T:<b>x</b>",
+            "</textarea>",
+            "</foreignobject>",
+            "</svg>",
+            "</annotation-xml>",
+            "</math>"
+        ],
+    );
+}
+
+#[test]
+fn a_heading_end_tag_of_another_level_closes_an_open_svg_inside_it() {
+    let lex = |src| show(Lexer::with_html_text(src, Options::default()));
+    assert_eq!(
+        lex("<h1><svg></h2><textarea><table></table></textarea>"),
+        ["<h1>", "<svg>", "</h2>", "<textarea>", "T:<table></table>", "</textarea>"]
+    );
+    // An integration point or table between hides the heading, as it does in browsers.
+    assert_eq!(
+        lex("<h1><svg><foreignObject></h2><textarea><b>x</b></textarea>"),
+        ["<h1>", "<svg>", "<foreignobject>", "</h2>", "<textarea>", "T:<b>x</b>", "</textarea>"],
+    );
+    assert_eq!(lex("<h1><svg><title></h2><textarea></textarea>"), ["<h1>", "<svg>", "<title>", "</h2>", "<textarea>", "</textarea>"],);
 }

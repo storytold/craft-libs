@@ -110,7 +110,12 @@ enum SvgScope {
     ForeignObject,
     Desc,
     Title,
+    Math,
+    MathText,
+    AnnotationXml,
 }
+
+const SCOPE_KINDS: usize = 7;
 
 impl SvgScope {
     fn named(name: &str) -> Option<Self> {
@@ -119,8 +124,16 @@ impl SvgScope {
             "foreignobject" => Some(Self::ForeignObject),
             "desc" => Some(Self::Desc),
             "title" => Some(Self::Title),
+            "math" => Some(Self::Math),
+            "mi" | "mo" | "mn" | "ms" | "mtext" => Some(Self::MathText),
+            "annotation-xml" => Some(Self::AnnotationXml),
             _ => None,
         }
+    }
+
+    /// Elements whose children are HTML, and that bound an end tag's search for a heading.
+    fn is_integration_point(self) -> bool {
+        !matches!(self, Self::Svg | Self::Math)
     }
 }
 
@@ -164,7 +177,7 @@ fn is_void(name: &str) -> bool {
 struct SvgContext {
     stack: Vec<SvgScope>,
     // Indexed heights let a close compare matching HTML and SVG elements without scanning either stack.
-    scope_heights: [Vec<usize>; 4],
+    scope_heights: [Vec<usize>; SCOPE_KINDS],
     // HTML elements with the SVG stack height when they opened, including children of integration points.
     html: Vec<(String, usize)>,
     html_positions: HashMap<String, Vec<usize>>,
@@ -175,8 +188,34 @@ struct SvgContext {
 }
 
 impl SvgContext {
-    fn in_svg(&self) -> bool {
-        self.stack.last() == Some(&SvgScope::Svg)
+    /// Whether the current element is in foreign content: SVG or MathML outside an integration point.
+    fn in_foreign(&self) -> bool {
+        matches!(self.stack.last(), Some(SvgScope::Svg | SvgScope::Math))
+    }
+
+    /// The scope a start tag opens, if any, given the foreign content it appears in.
+    fn scope_for(&self, tag: &Tag<'_>) -> Option<SvgScope> {
+        let scope = SvgScope::named(&tag.name)?;
+        let top = self.stack.last().copied();
+        match scope {
+            SvgScope::Svg => match top {
+                Some(SvgScope::Math) => self.directly_in("annotation-xml").then_some(scope),
+                _ => Some(scope),
+            },
+            SvgScope::Math => (!self.in_foreign()).then_some(scope),
+            SvgScope::ForeignObject | SvgScope::Desc | SvgScope::Title => (top == Some(SvgScope::Svg)).then_some(scope),
+            SvgScope::MathText => (top == Some(SvgScope::Math)).then_some(scope),
+            SvgScope::AnnotationXml => (top == Some(SvgScope::Math)
+                && tag
+                    .attr("encoding")
+                    .is_some_and(|encoding| encoding.eq_ignore_ascii_case("text/html") || encoding.eq_ignore_ascii_case("application/xhtml+xml")))
+            .then_some(scope),
+        }
+    }
+
+    /// Whether the innermost open foreign element, with no HTML element after it, has this name.
+    fn directly_in(&self, name: &str) -> bool {
+        self.foreign.last().is_some_and(|(open, height)| open == name && *height == self.stack.len()) && !self.html_between(self.stack.len())
     }
 
     fn push(&mut self, scope: SvgScope) {
@@ -270,8 +309,8 @@ impl SvgContext {
         true
     }
 
-    fn leave_svg(&mut self) {
-        while self.in_svg() {
+    fn leave_foreign(&mut self) {
+        while self.in_foreign() {
             let _ = self.pop();
         }
     }
@@ -289,6 +328,17 @@ impl SvgContext {
         }
     }
 
+    /// The latest open heading, whatever its level, unless an integration point or an HTML
+    /// scope boundary opened after it hides it from an end tag.
+    fn heading_in_scope(&self) -> Option<(usize, usize)> {
+        const BOUNDARIES: [&str; 9] = ["applet", "caption", "html", "marquee", "object", "table", "td", "template", "th"];
+        let (index, height) =
+            ["h1", "h2", "h3", "h4", "h5", "h6"].iter().filter_map(|name| self.html_position(name)).max_by_key(|(index, _)| *index)?;
+        let hidden_by_scope = self.stack.iter().skip(height).any(|scope| scope.is_integration_point());
+        let hidden_by_html = BOUNDARIES.iter().any(|name| self.html_position(name).is_some_and(|(open, _)| open > index));
+        (!hidden_by_scope && !hidden_by_html).then_some((index, height))
+    }
+
     fn close_element(&mut self, name: &str) {
         let html = self.html_position(name);
         if let Some(scope) = SvgScope::named(name) {
@@ -303,10 +353,16 @@ impl SvgContext {
                 // An older same-name HTML element cannot close through this boundary either.
                 return;
             }
-        } else if self.close_foreign(name) {
+        }
+        if self.close_foreign(name) {
             return;
         }
         if let Some((index, height)) = html {
+            self.close_html(index, height);
+        } else if matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+            && let Some((index, height)) = self.heading_in_scope()
+        {
+            // An end tag of any heading level closes the open heading, and what opened inside it.
             self.close_html(index, height);
         }
     }
@@ -447,7 +503,7 @@ impl<'a, 'o> Lexer<'a, 'o> {
         }
         let name = self.tag_name(self.slice(start, i));
         let mut attrs = Vec::new();
-        let foreign_font = name == "font" && self.svg_scopes.as_ref().is_some_and(SvgContext::in_svg);
+        let foreign_font = name == "font" && self.svg_scopes.as_ref().is_some_and(SvgContext::in_foreign);
         let mut font_breakout = false;
         let (end, self_close) = self
             .scan_attributes(i, |attr, value| {
@@ -493,13 +549,13 @@ impl<'a, 'o> Lexer<'a, 'o> {
 
     fn start_context(&mut self, tag: &Tag<'_>, font_breakout: bool, dropped: bool) -> Option<&'static str> {
         let scopes = self.svg_scopes.as_mut()?;
-        let mut foreign = scopes.in_svg();
+        let mut foreign = scopes.in_foreign();
         if foreign && breaks_out_of_svg(&tag.name, font_breakout) {
-            scopes.leave_svg();
+            scopes.leave_foreign();
             foreign = false;
         }
         if !dropped {
-            let scope = SvgScope::named(&tag.name).filter(|scope| foreign || *scope == SvgScope::Svg);
+            let scope = scopes.scope_for(tag);
             if !foreign && scope.is_none() {
                 scopes.open_html(&tag.name);
             } else if !tag.self_close {
@@ -522,8 +578,8 @@ impl<'a, 'o> Lexer<'a, 'o> {
 
     fn end_context(&mut self, name: &str) {
         let Some(scopes) = self.svg_scopes.as_mut() else { return };
-        if scopes.in_svg() && matches!(name, "br" | "p") {
-            scopes.leave_svg();
+        if scopes.in_foreign() && matches!(name, "br" | "p") {
+            scopes.leave_foreign();
             if name == "p" {
                 scopes.close_paragraph_after_breakout();
             }
