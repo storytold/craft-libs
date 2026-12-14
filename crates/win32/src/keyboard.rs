@@ -10,7 +10,7 @@ pub struct Layouts(Vec<HKL>);
 
 impl Layouts {
     /// The registered input layouts and the calling thread's current layout.
-    /// Returns an error if either layout enumeration call fails.
+    /// Returns an error if enumeration fails or fills the buffer before a complete list can be confirmed.
     pub fn read() -> std::io::Result<Self> {
         snapshot::read(
             |handles| {
