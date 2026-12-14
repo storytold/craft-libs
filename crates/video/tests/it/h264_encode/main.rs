@@ -10,4 +10,5 @@ mod high10_oracle;
 mod pinned_decisions;
 mod semi_planar_oracle;
 mod thread_count;
+mod two_pass_target;
 mod vbr_overshoot;
