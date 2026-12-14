@@ -175,6 +175,8 @@ pub struct PrintSheet {
     pub printable: Option<egui::Rect>,
     /// The marks to draw, around the image box or the pages.
     pub marks: PrintMarks,
+    /// An optional host-supplied paper caption above the preview.
+    paper_caption: Option<Label>,
     /// The readout under the preview.
     pub readout: Label,
     /// How many sheets the document prints on; 1 for a document that fits one.
@@ -216,6 +218,7 @@ impl PrintSheet {
             paper_color: None,
             printable: None,
             marks: PrintMarks::default(),
+            paper_caption: None,
             readout,
             count: 1,
             outlines: Vec::new(),
@@ -224,6 +227,14 @@ impl PrintSheet {
             cuts: Vec::new(),
             notes: Vec::new(),
         }
+    }
+
+    /// Display `caption` above the preview. The host supplies the actual paper dimensions in its chosen units.
+    /// Absent by default; this does not change the sheet's physical paper or image layout.
+    #[must_use]
+    pub fn paper_caption(mut self, caption: impl Into<Label>) -> Self {
+        self.paper_caption = Some(caption.into());
+        self
     }
 
     /// The image box of an `Image` sheet; none for pages or a message.
@@ -849,6 +860,9 @@ fn preview_room(
         }
         return;
     };
+    if let Some(caption) = &sheet.paper_caption {
+        Text::new(caption.clone()).show(ui);
+    }
     let position = sheet.image_box().map_or(Pos2::ZERO, |image| image.min);
     let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position)).show(ui);
     moved.extend(preview.edit.events);
@@ -1265,6 +1279,9 @@ impl<'a> PrintDialog<'a> {
                             }
                             return None;
                         };
+                        if let Some(caption) = &sheet.paper_caption {
+                            Text::new(caption.clone()).show(ui);
+                        }
                         let position = sheet.image_box().map_or(Pos2::ZERO, |image| image.min);
                         let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position))
                             .grayscale(grayscale)
