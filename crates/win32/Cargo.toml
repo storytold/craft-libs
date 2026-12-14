@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "craft-win32"
 description = "The Win32 window-procedure subclassing, window-handle, metafile and display colour-profile calls that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
 version.workspace = true
@@ -6,6 +7,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
 
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "0.0.29", default-features = false, features = ["user", "comctl"] }

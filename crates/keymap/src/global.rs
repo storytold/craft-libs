@@ -315,7 +315,7 @@ impl GlobalHotkeys {
 
     /// Unregisters `chord` and returns the command it ran. A chord that is held down gets its
     /// release from the next [`poll`](GlobalHotkeys::poll). The chord leaves the set also when
-    /// the system reports an error. On X11, when the keyboard mapping cannot be read, its grab
+    /// the system reports an error. When the keyboard mapping cannot be read, its grab
     /// stays until a later change can release it, and the error is returned. An error is also
     /// returned when the current mapping has no supported key that can release its grab.
     pub fn unregister(&mut self, chord: &Chord) -> Result<CommandRef, GlobalError> {
@@ -507,7 +507,7 @@ impl GlobalHotkeys {
     /// no hotkey for stays in `stuck`. global-hotkey looks each key code up again, so when the
     /// mapping has changed by the time it is read again, every grab sent stays in `stuck` too. A
     /// stuck grab whose slot an entry holds is dropped: the system let that entry grab the key, so
-    /// the old grab is gone. Without a mapping (only on X11) nothing is sent and `grabs` go to
+    /// the old grab is gone. Without a mapping nothing is sent and `grabs` go to
     /// `stuck`: global-hotkey would look their key codes up in a mapping that may have changed.
     /// When the mapping changed while the grabs were released, the stuck grabs are tried once more
     /// in the new mapping, and then an entry whose grab a release may have removed is grabbed
@@ -789,7 +789,7 @@ impl KeyMap {
     fn read(_session: &Session) -> Result<KeyMap, GlobalError> {
         Ok(KeyMap(
             #[cfg(windows)]
-            craft_win32::keyboard::Layouts::read(),
+            craft_win32::keyboard::Layouts::read().map_err(|error| GlobalError::Os(error.to_string()))?,
         ))
     }
 
@@ -1797,16 +1797,22 @@ mod tests {
         let us = Some((0xba, 0));
         let german = Some((0xbc, 1));
         assert_eq!(windows_punctuation(requested, original, [us].into_iter()), Ok(original));
+        assert_eq!(windows_punctuation(requested, original, [us, us].into_iter()), Ok(original));
         assert_eq!(
             windows_punctuation(requested, original, [german].into_iter()),
             Ok(HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Comma))
         );
         assert_eq!(windows_punctuation(requested, original, [us, german].into_iter()), Err(GlobalError::Unbindable(requested)));
         assert_eq!(windows_punctuation(requested, original, [None].into_iter()), Err(GlobalError::Unbindable(requested)));
+        assert_eq!(windows_punctuation(requested, original, [].into_iter()), Err(GlobalError::Unbindable(requested)));
+        assert_eq!(windows_punctuation(requested, original, [us, None].into_iter()), Err(GlobalError::Unbindable(requested)));
+        assert_eq!(windows_punctuation(requested, original, [Some((0xff, 0))].into_iter()), Err(GlobalError::Unbindable(requested)));
 
         let alt_gr = chord("Ctrl+[");
         assert_eq!(windows_punctuation(alt_gr, hk("Ctrl+[", Platform::Windows), [Some((b'8', 6))].into_iter()), Err(GlobalError::Unbindable(alt_gr)));
         let extra_shift = chord("Ctrl+Shift+;");
+        let shifted = hk("Ctrl+Shift+;", Platform::Windows);
+        assert_eq!(windows_punctuation(extra_shift, shifted, [us].into_iter()), Ok(shifted));
         assert_eq!(
             windows_punctuation(extra_shift, hk("Ctrl+Shift+;", Platform::Windows), [german].into_iter()),
             Err(GlobalError::Unbindable(extra_shift))

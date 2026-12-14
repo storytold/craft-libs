@@ -2,31 +2,32 @@
 
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL, VkKeyScanExW};
 
+mod snapshot;
+
 /// An opaque snapshot of the Windows input layouts usable for a system-wide shortcut.
 #[derive(PartialEq)]
 pub struct Layouts(Vec<HKL>);
 
 impl Layouts {
     /// The registered input layouts and the calling thread's current layout.
-    pub fn read() -> Self {
-        // SAFETY: a zero capacity asks Windows for the required count and does not write to the pointer.
-        let count = unsafe { GetKeyboardLayoutList(0, std::ptr::null_mut()) };
-        if count <= 0 {
-            return Self(Vec::new());
-        }
-        let mut handles = vec![std::ptr::null_mut(); count as usize];
-        // SAFETY: `handles` has space for `count` writable HKLs.
-        let read = unsafe { GetKeyboardLayoutList(count, handles.as_mut_ptr()) };
-        if read <= 0 {
-            return Self(Vec::new());
-        }
-        handles.truncate(read as usize);
-        // SAFETY: zero selects the calling thread and the returned handle is only passed back to Windows.
-        let current = unsafe { GetKeyboardLayout(0) };
-        if !current.is_null() && !handles.contains(&current) {
-            handles.push(current);
-        }
-        Self(handles)
+    /// Returns an error if either layout enumeration call fails.
+    pub fn read() -> std::io::Result<Self> {
+        snapshot::read(
+            |handles| {
+                let (count, pointer) = match handles {
+                    Some(handles) => (handles.len() as i32, handles.as_mut_ptr()),
+                    None => (0, std::ptr::null_mut()),
+                };
+                // SAFETY: the buffer has `count` writable HKLs; a null buffer with count zero only queries the size.
+                unsafe { GetKeyboardLayoutList(count, pointer) }
+            },
+            || {
+                // SAFETY: zero selects the calling thread and the returned handle is only passed back to Windows.
+                let current = unsafe { GetKeyboardLayout(0) };
+                (!current.is_null()).then_some(current)
+            },
+        )
+        .map(Self)
     }
 
     /// A virtual key and modifier mask for each layout. An unavailable character gives `None`.
