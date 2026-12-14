@@ -189,6 +189,8 @@ impl Marks {
     fn of(grpprl: &[u8]) -> Self {
         let mut m = Marks::default();
         for prl in sprm::iter(grpprl) {
+            #[cfg(test)]
+            SCANNED.with(|n| n.set(n.get() + 1));
             m.apply(prl.op, prl.operand);
         }
         m
@@ -219,6 +221,13 @@ impl Marks {
             _ => {}
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The sprms scanned for revision marks on this thread: the work a trial can bound where wall
+    /// time would depend on the machine's load.
+    pub(crate) static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A `DTTM` ([MS-DOC] §2.9.75) as an ISO 8601 UTC time; empty for 0 or an impossible date.

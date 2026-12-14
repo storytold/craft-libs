@@ -2,7 +2,7 @@
 //! [`pick`](SliceOverlay::pick) each pickable slice is a focusable part in the canvas's arena and the selected user
 //! slice has eight handle parts, so a press on a slice stays with the overlay and one elsewhere reaches the tool.
 
-use super::{Run, SliceEvent, SliceItem, SliceOrigin, SliceRules, SliceToolWords, cancel_reason, handle_point, snapped_move, whole};
+use super::{Run, SliceEvent, SliceItem, SliceOrigin, SliceRules, SliceToolWords, handle_point, snapped_move, whole};
 use crate::geometry::slice::{HANDLES, resized_rect};
 use craft_behavior::geometry::geom::clip_segment;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
@@ -301,7 +301,7 @@ impl<'a> SliceOverlay<'a> {
                 },
                 PressPhase::Cancel { reason, .. } => match held.take() {
                     Some(Held::Move { number, run, .. }) => {
-                        if let Some(event) = run.cancel(cancel_reason(reason)) {
+                        if let Some(event) = run.cancel(reason.into()) {
                             self.events.push(SliceEvent::Move { number, event });
                         }
                     }
@@ -344,7 +344,7 @@ impl<'a> SliceOverlay<'a> {
                     },
                     PressPhase::Cancel { reason, .. } => match held.take() {
                         Some(Held::Resize { number, run, .. }) => {
-                            if let Some(event) = run.cancel(cancel_reason(reason)) {
+                            if let Some(event) = run.cancel(reason.into()) {
                                 self.events.push(SliceEvent::Resize { number, event });
                             }
                         }
@@ -446,7 +446,8 @@ impl Component for SliceOverlay<'_> {
                     .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
                     .priority(level)
                     .cursor(if item.origin == SliceOrigin::User { CursorIcon::Move } else { CursorIcon::Default })
-                    .focusable();
+                    .focusable()
+                    .deletes();
                 if self.selected == Some(item.number) {
                     part.selected().flags(Flags::SELECTED);
                 }

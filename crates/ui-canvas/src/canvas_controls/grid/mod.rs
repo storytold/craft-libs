@@ -2,8 +2,6 @@
 //! the document grid of Preferences > Guides, Grid & Slices. Display only: it senses nothing, so the host's menu item
 //! carries the state. Show it before guides and frames.
 
-#[cfg(feature = "testing")]
-pub(crate) mod pixel_stroke_tests;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
@@ -298,11 +296,13 @@ impl Component for CanvasGrid {
     }
 }
 
-fn device_aligned(view: &CanvasView, scale: f32) -> bool {
+/// Whether `view` maps document pixels straight onto device pixels at `scale`: no rotation or flip.
+pub fn device_aligned(view: &CanvasView, scale: f32) -> bool {
     view.rotation.rem_euclid(360.0) == 0.0 && !view.flip_x && scale.is_finite() && scale > 0.0
 }
 
-fn dash_texture(ctx: &egui::Context) -> TextureId {
+/// The one-device-pixel dash tile the pixel grid's lines repeat, uploaded once per context.
+pub fn dash_texture(ctx: &egui::Context) -> TextureId {
     let options = TextureOptions {
         magnification: TextureFilter::Nearest,
         minification: TextureFilter::Nearest,
@@ -336,7 +336,7 @@ fn device_geometry(extent: Rect, view: &CanvasView, scale: f32) -> Option<(Scree
 }
 
 /// One textured quad per line, even when a line contains thousands of dashes.
-fn pixel_lines(
+pub fn pixel_lines(
     lines: &GridLines,
     major: Color32,
     minor: Color32,
@@ -407,7 +407,8 @@ fn crossing_positions(lines: &GridLines) -> impl Iterator<Item = Point> + '_ {
         .take(MAX_CROSSINGS)
 }
 
-fn pixel_crossings(lines: &GridLines, color: Color32, scale: f32) -> Option<Mesh> {
+/// A one-device-pixel square at each crossing where either line is major, inside the grid's extent.
+pub fn pixel_crossings(lines: &GridLines, color: Color32, scale: f32) -> Option<Mesh> {
     let view = lines.view.as_ref()?;
     let extent = lines.extent?;
     let (bounds, origin, step) = device_geometry(extent, view, scale)?;

@@ -5,7 +5,7 @@ use super::{ArtboardEvent, ArtboardItem, ArtboardRules, ArtboardToolWords, Board
 use crate::geometry::artboard::drawn_rect;
 use crate::geometry::slice::HANDLES;
 use crate::ui::add_beside::AddSide;
-use crate::ui::slice::{Run, cancel_reason, handle_point, snapped_move, whole};
+use crate::ui::slice::{Run, handle_point, snapped_move, whole};
 use craft_behavior::geometry::SnapLine;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::press::MULTI_CLICK_TIME;
@@ -288,11 +288,11 @@ impl<'a> ArtboardOverlay<'a> {
                 PressPhase::Cancel { reason, .. } => {
                     match std::mem::take(&mut held) {
                         Held::Move { indices, copy, run, .. } => {
-                            if let Some(event) = run.cancel(cancel_reason(reason)) {
+                            if let Some(event) = run.cancel(reason.into()) {
                                 self.events.push(ArtboardEvent::Move { indices, event, copy });
                             }
                         }
-                        Held::New { run, .. } => self.events.extend(run.cancel(cancel_reason(reason)).map(ArtboardEvent::Draw)),
+                        Held::New { run, .. } => self.events.extend(run.cancel(reason.into()).map(ArtboardEvent::Draw)),
                         _ => {}
                     }
                     live = false;
@@ -328,7 +328,7 @@ impl<'a> ArtboardOverlay<'a> {
                     }
                     PressPhase::Cancel { reason, .. } => {
                         if let Held::Resize { index, run, .. } = std::mem::take(&mut held) {
-                            self.events.extend(run.cancel(cancel_reason(reason)).map(|event| ArtboardEvent::Resize { index, event }));
+                            self.events.extend(run.cancel(reason.into()).map(|event| ArtboardEvent::Resize { index, event }));
                         }
                         live = false;
                     }
@@ -473,7 +473,8 @@ impl Component for ArtboardOverlay<'_> {
                 .sense(board_sense)
                 .priority(HitPriority::new(HitLevel::Body, 0))
                 .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
-                .focusable();
+                .focusable()
+                .deletes();
             if self.selected.first() == Some(&index) {
                 part.selected().flags(Flags::SELECTED);
             }
@@ -527,7 +528,8 @@ impl Component for ArtboardOverlay<'_> {
                     .sense(Sense::DRAG | Sense::TAKE_FOCUS)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
                     .cursor(resize_cursor(&view, DocVec::new(f64::from(handle[0]), f64::from(handle[1]))))
-                    .focusable();
+                    .focusable()
+                    .deletes();
             }
         }
         if !self.items.is_empty() {

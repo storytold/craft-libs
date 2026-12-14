@@ -195,7 +195,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let rect = self.screen(layout, at.rect, row, at.offset, at.rtl);
             crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
             let place = self.on_screen(rect.left_bottom());
-            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part: None });
+            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part: None, pointer: None });
         }
     }
 
@@ -231,7 +231,22 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         match props.space {
             SpaceAction::Activate => match Self::select_mode(comp) {
                 SelectMode::None => self.events.push(CollectionEvent::Activate(self.source.key(row))),
-                mode => self.pick_by(comp, row, false, mode != SelectMode::Single, PickBy::Keys),
+                SelectMode::Single => {
+                    if !self.source.enabled(row) || (self.source.section_stop(row) && !self.source.selectable_section(row)) {
+                        return;
+                    }
+                    let before = self.selection.clone();
+                    self.pick_by(comp, row, false, false, PickBy::Keys);
+                    if self.selection == before && self.holds(row) {
+                        self.events.push(CollectionEvent::Picked { key: self.source.key(row), mods: craft_keymap::Mods::NONE });
+                    }
+                }
+                _ => {
+                    if !self.source.enabled(row) {
+                        return;
+                    }
+                    self.pick_by(comp, row, false, true, PickBy::Keys);
+                }
             },
             SpaceAction::ActivateLead => {
                 if crate::contract::steps::takes_activation(cx.core.resolved) {

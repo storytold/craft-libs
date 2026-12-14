@@ -52,8 +52,8 @@ pub(crate) struct FrameResult {
     pub ime: Option<ImeSeen>,
     /// The texts the frame put on the clipboard.
     pub copied: Vec<String>,
-    /// The URLs the frame asked the platform to open, each with whether it asked for a new tab.
-    pub opened: Vec<(String, bool)>,
+    /// What the frame asked the host to open (`FrameOutput::opened`).
+    pub opened: Vec<crate::runtime::open::OpenRequest>,
     /// The text runs the frame painted.
     pub texts: Vec<PaintedText>,
     /// The visual bounds of every shape the frame painted, within its clip rect. A shape with no extent (egui reports an empty galley's
@@ -281,7 +281,7 @@ pub(crate) fn run_frame(
     let mut output = drive(|| run_ui(ctx, input, &children, ui));
     Service::<ImeResets>::run(ctx, |resets| resets.output(viewport, &output.platform_output));
     for (name, bytes) in files.read {
-        let file = crate::runtime::drag::OsFile { name, path: None, mime: String::new(), bytes: Some(bytes.into()) };
+        let file = crate::runtime::drag::OsFile { name, path: None, mime: String::new(), bytes: Some(bytes.into()), handle: None };
         super::files::post(ctx, viewport, Some(file));
     }
     let mut flat = Vec::new();
@@ -368,16 +368,16 @@ pub(crate) fn run_frame(
         .iter()
         .filter_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text.clone()) } else { None })
         .collect();
-    let opened = output
-        .platform_output
-        .commands
-        .iter()
-        .filter_map(|command| if let egui::OutputCommand::OpenUrl(open) = command { Some((open.url.clone(), open.new_tab)) } else { None })
-        .collect();
+    // The pass's own open requests, then the egui `OpenUrl` commands no installed link opener took out of the output
+    // (what the integration would open).
+    let mut opened = crate::runtime::frame::take_opened(ctx);
+    opened.extend(output.platform_output.commands.iter().filter_map(|command| match command {
+        egui::OutputCommand::OpenUrl(open) => Some(crate::runtime::open::OpenRequest::url(open.url.clone(), open.new_tab)),
+        _ => None,
+    }));
     let platform_tree = crate::runtime::egui::access::tree_of(&mut output);
     // A context without the runtime keeps no settled update, and its platform update carries the bounds as laid out.
-    let tree = crate::runtime::egui::access::kept_tree(ctx, viewport)
-        .or_else(|| platform_tree.as_ref().map(|tree| crate::runtime::egui::access::AccessTree::new(tree.update().clone())));
+    let tree = crate::runtime::egui::access::kept_tree(ctx, viewport).or_else(|| platform_tree.clone());
     FrameResult {
         closed,
         copied,
@@ -495,13 +495,14 @@ pub(crate) fn reordered_fonts() -> egui::FontDefinitions {
 
 /// Runs one frame like `run_frame` and returns the shapes it painted, nested shapes flattened.
 /// Mirrored text returns its visible underlines as separate line segments immediately after the text, whose underline is `Stroke::NONE`.
-pub(crate) fn run_frame_shapes(ctx: &Context, time: f64, screen: Vec2, ui: impl FnMut(&mut Ui)) -> Vec<Shape> {
+pub(crate) fn run_frame_shapes(ctx: &Context, time: f64, screen: Vec2, native_pixels_per_point: Option<f32>, ui: impl FnMut(&mut Ui)) -> Vec<Shape> {
     let screen = Rect::from_min_size(Pos2::ZERO, screen);
     let children = open_children(ctx, egui::ViewportId::ROOT);
     let mut viewports = egui::ViewportIdMap::default();
-    viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo::default());
+    viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point, ..egui::ViewportInfo::default() });
     for child in &children {
-        viewports.insert(*child, egui::ViewportInfo { parent: Some(egui::ViewportId::ROOT), ..egui::ViewportInfo::default() });
+        let info = egui::ViewportInfo { parent: Some(egui::ViewportId::ROOT), native_pixels_per_point, ..egui::ViewportInfo::default() };
+        viewports.insert(*child, info);
     }
     let input = RawInput { screen_rect: Some(screen), time: Some(time), viewports, ..RawInput::default() };
     let mut output = drive(|| run_ui(ctx, input, &children, ui));
@@ -952,6 +953,8 @@ pub enum AccessActionKind {
     ScrollRight,
     /// AccessKit `ScrollIntoView`.
     ScrollIntoView,
+    /// AccessKit `ShowContextMenu`.
+    ShowContextMenu,
 }
 
 impl AccessActionKind {
@@ -974,6 +977,7 @@ impl AccessActionKind {
             AccessActionKind::ScrollLeft => accesskit::Action::ScrollLeft,
             AccessActionKind::ScrollRight => accesskit::Action::ScrollRight,
             AccessActionKind::ScrollIntoView => accesskit::Action::ScrollIntoView,
+            AccessActionKind::ShowContextMenu => accesskit::Action::ShowContextMenu,
         }
     }
 
@@ -1084,8 +1088,8 @@ pub(crate) fn allocate_blocker(ui: &mut Ui, size: egui::Vec2) {
 }
 
 /// A clickable egui widget placed by hand in `rect`: what a component's own widgets never are.
-pub(crate) fn raw_widget(ui: &mut Ui, rect: egui::Rect) {
-    ui.interact(rect, crate::runtime::egui::memory::unique("raw_widget"), egui::Sense::click());
+pub(crate) fn raw_widget(ui: &mut Ui, rect: egui::Rect) -> egui::Id {
+    ui.interact(rect, crate::runtime::egui::memory::unique("raw_widget"), egui::Sense::click()).id
 }
 
 /// Whether a component's `Response` reports a click, by pointer or by keyboard activation.

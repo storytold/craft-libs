@@ -37,12 +37,18 @@ pub(crate) struct Spec<'a> {
     pub resizable: bool,
     /// Whether the window has a taskbar or Dock entry.
     pub taskbar: bool,
+    /// Whether the window has the Windows tool-window style (no taskbar or Alt-Tab entry); other platforms ignore it.
+    pub tool_window: bool,
+    /// The maximized and fullscreen state to preserve when the OS window is recreated.
+    pub window_state: Option<(bool, bool)>,
     /// Whether the window opens hidden; [`set_visible`] reveals it.
     pub hidden: bool,
     /// Whether the window takes OS focus when it opens.
     pub active: bool,
     /// Whether pointer input passes through the window.
     pub passes_pointer: bool,
+    /// Whether the window is transparent where its content draws nothing.
+    pub transparent: bool,
     /// The app id the OS window carries (dock icon, Wayland compositor rules); empty carries none.
     pub app_id: &'a str,
     /// The X11 window type (`_NET_WM_WINDOW_TYPE`) the window carries; other platforms ignore it.
@@ -52,8 +58,16 @@ pub(crate) struct Spec<'a> {
 /// Opens (or keeps) the OS viewport `id` and runs `body` once for each pass the viewport gets in this call; `None`
 /// when the window could not be opened.
 pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, mut body: impl FnMut(&mut Ui) -> T) -> Option<T> {
-    let mut builder =
-        ViewportBuilder::default().with_title(spec.title).with_resizable(spec.resizable).with_taskbar(spec.taskbar).with_window_level(spec.level);
+    let mut builder = ViewportBuilder::default()
+        .with_title(spec.title)
+        .with_resizable(spec.resizable)
+        .with_taskbar(spec.taskbar)
+        .with_tool_window(spec.tool_window)
+        .with_mouse_passthrough(spec.passes_pointer)
+        .with_window_level(spec.level);
+    if let Some((maximized, fullscreen)) = spec.window_state {
+        builder = builder.with_maximized(maximized).with_fullscreen(fullscreen);
+    }
     if spec.x11_type != X11WindowType::Normal {
         builder = builder.with_window_type(spec.x11_type);
     }
@@ -63,9 +77,9 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     if !spec.active {
         builder = builder.with_active(false);
     }
-    if spec.passes_pointer {
-        builder = builder.with_mouse_passthrough(true);
-    }
+
+    // Always set, so a window that stops being transparent becomes opaque again.
+    builder = builder.with_transparent(spec.transparent);
     if !spec.app_id.is_empty() {
         builder = builder.with_app_id(spec.app_id);
     }
@@ -203,6 +217,13 @@ pub(crate) fn raise_above(ctx: &Context, viewport: ViewportId, level: WindowLeve
     command(ctx, viewport, ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
     command(ctx, viewport, ViewportCommand::WindowLevel(level));
     ctx.request_repaint_of(viewport);
+}
+
+/// Brings `viewport`'s window, one that stands above every ordinary window, in front of the others that do, without
+/// giving it focus: it leaves their level and comes back to it, as a window system ignores a level a window has.
+pub(crate) fn restack(ctx: &Context, viewport: ViewportId) {
+    command(ctx, viewport, ViewportCommand::WindowLevel(WindowLevel::Normal));
+    command(ctx, viewport, ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
 }
 
 /// Cancels an OS close request of the running viewport so the owner can decide.

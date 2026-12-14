@@ -10,9 +10,10 @@ use craft_theme::variant::{Emphasis, Tone, Variant};
 use craft_theme::{AccentSeeds, Rgba};
 use craft_ui::buttons::Link;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft_ui::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft_ui::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, PromptLook, StackDialog, dialog_id};
 use craft_ui::display::{Badge, Picture, PictureSize, Shade, Spinner, Text};
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::list::ThumbSize;
 use craft_ui::notices::Notice;
 use craft_ui::runtime::env::{Env, Label, ThemeScope};
 use craft_ui::runtime::focus::Initial;
@@ -57,7 +58,10 @@ craft_ui::words! {
         later: "updateDialog.later" = "Later";
         whats_new: "updateDialog.whatsNew" = "What's New";
         releases_listed: "updateDialog.releasesListed" = "All releases are listed at";
+        /// The head's second line while a release is offered: the running version, then the new one.
         version_line: template "updateDialog.versionLine" = "v{running} - {version}";
+        /// The head's second line under [`UpdateHeadLook::Thumbnail`].
+        version_line_to: template "updateDialog.versionLineTo" = "v{running} to {version}";
         by_developer: template "updateDialog.byDeveloper" = "by {developer}";
         installing: "updateDialog.installing" = "Installing…";
         check_title: "updateDialog.checkTitle" = "Check for Updates";
@@ -112,6 +116,28 @@ pub fn icon_image(png: &[u8]) -> Option<ColorImage> {
 /// The app's decoded icon, kept for the life of the dialog; `None` inside when it has none or it does not decode.
 type IconCell = OnceLock<Option<ColorImage>>;
 
+/// How the update dialogs set their head: the app's mark and the version line. An app sets it once at its root
+/// (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[non_exhaustive]
+pub enum UpdateHeadLook {
+    /// The mark an inline icon before the name; the version line reads "v1.2 - 1.3".
+    #[default]
+    Icon,
+    /// The mark a medium thumbnail beside the name and version lines; the version line reads "v1.2 to 1.3". FilmCraft's.
+    Thumbnail,
+}
+
+impl UpdateHeadLook {
+    /// The version line's template under the look `env` gives.
+    fn line<'w>(env: &Env, words: &'w UpdateWords) -> &'w craft_ui::runtime::env::WordTemplate {
+        match env.get::<UpdateHeadLook>() {
+            UpdateHeadLook::Icon => &words.version_line,
+            UpdateHeadLook::Thumbnail => &words.version_line_to,
+        }
+    }
+}
+
 /// The app the dialogs are for: the installed host's name and icon, and the updater's app (else the suite entry) for
 /// the icon the host lacks, the developer and the accent, and for the id and name when there is no host.
 struct Subject {
@@ -148,13 +174,21 @@ impl Subject {
         Row::new().show(ui, |ui, _| {
             match image {
                 Some(image) => {
-                    Picture::new("", self.icon_key(), &|| image.clone()).extent(PictureSize::Icon).show(ui);
+                    // Under `UpdateHeadLook::Thumbnail` the app's mark is a medium thumbnail beside the name and version
+                    // lines, as the ArtCraft updater's head set it, not an inline icon of the first.
+                    let extent = match Env::of(ui).get::<UpdateHeadLook>() {
+                        UpdateHeadLook::Icon => PictureSize::Icon,
+                        UpdateHeadLook::Thumbnail => PictureSize::Thumb(ThumbSize::Medium),
+                    };
+                    Picture::new("", self.icon_key(), &|| image.clone()).extent(extent).show(ui);
                 }
                 None => {
                     let initial = self.name.chars().next().map_or_else(|| "A".to_owned(), String::from);
                     Badge::new(initial).variant(Variant::look(Emphasis::Solid, Tone::Accent)).show(ui);
                 }
             }
+            // The name with its developer after it on one line, the versions under them in the monospace face, as the
+            // ArtCraft updater set its head.
             Stack::new().show(ui, |ui, _| {
                 Row::new().show(ui, |ui, _| {
                     Text::new(self.name).role(TypeRole::BodyStrong).show(ui);
@@ -298,7 +332,7 @@ impl UpdatePromptDialog {
         let subject = Subject::of(&env, self.app);
         let version = self.release.version_label();
         let message = words.available_message.fill(&[("app", subject.name), ("version", &version)]);
-        let version_line = words.version_line.fill(&[("running", &self.running_version), ("version", &version)]);
+        let version_line = UpdateHeadLook::line(&env, &words).fill(&[("running", &self.running_version), ("version", &version)]);
         let enabled = !self.installing && !self.saving;
         let mut choices = Vec::new();
         let mut buttons = Vec::new();
@@ -332,6 +366,8 @@ impl UpdatePromptDialog {
             None
         };
         let dialog = Dialog::prompt(words.available_title.clone());
+        // An app whose prompts are message boxes keeps the release sentence to the message line.
+        let dialog = if env.get::<PromptLook>() == PromptLook::Message { dialog.message_line() } else { dialog };
         let dialog = match subject.theme() {
             Some(scope) => dialog.theme(scope),
             None => dialog,
@@ -426,6 +462,9 @@ pub struct UpdateCheckDialog {
     /// The app id and release tag `release_installs` was read for: it reads the installed files, so a pass reads
     /// them again only when either changes.
     installs_read_for: Option<(&'static str, String)>,
+    /// The release tag the updater's worker found and whether this copy can install it itself, once the worker has
+    /// read that; the pass uses it instead of reading the host again.
+    known_install: Option<(String, bool)>,
     installing: bool,
     message: Option<String>,
     /// What a programmatic answer gives; the state's default button's until set.
@@ -451,6 +490,7 @@ impl UpdateCheckDialog {
             detected: None,
             release_installs: true,
             installs_read_for: None,
+            known_install: None,
             installing: false,
             message: None,
             chosen: None,
@@ -498,6 +538,15 @@ impl UpdateCheckDialog {
     /// [`status`](UpdateCheckDialog::set_status).
     pub fn set_available(&mut self, release: Option<Release>) {
         self.available = release;
+    }
+
+    /// The updater's worker found release `tag` and read whether this copy can install it itself; `None` while it has no
+    /// answer. The dialog then does not read the host's CPU or the installed files on a pass.
+    pub(crate) fn set_known_install(&mut self, known: Option<(&str, bool)>) {
+        if self.known_install.as_ref().map(|(tag, installs)| (tag.as_str(), *installs)) != known {
+            self.known_install = known.map(|(tag, installs)| (tag.to_owned(), installs));
+            self.installs_read_for = None;
+        }
     }
 
     /// Yields to the updater's release prompt unless this dialog presents an explicit release.
@@ -556,17 +605,34 @@ impl UpdateCheckDialog {
             && matches!(choice, CheckChoice::Update | CheckChoice::Download | CheckChoice::CheckAgain))
     }
 
-    /// Shows one pass. The choices are the footer buttons' meanings, in the order of the dialog's `picked`.
-    fn present(&mut self, ui: &mut Ui) -> (DialogOutput, Vec<CheckChoice>) {
-        let env = Env::of(ui);
-        let words = self.words.clone().unwrap_or_else(|| env.words::<UpdateWords>());
-        let ok = env.words::<CommonWords>().ok.clone();
-        let subject = Subject::of(&env, self.app);
+    /// A definitive answer for the displayed release. A host that opts in to self-update still needs
+    /// the file check when the worker's combined install-and-file answer is negative.
+    fn known_eligibility(&self) -> Option<bool> {
+        if self.self_updating == Some(false) {
+            return Some(false);
+        }
+        let (tag, installs) = self.known_install.as_ref()?;
+        if self.shown_release()?.tag != *tag || (!*installs && self.self_updating == Some(true)) {
+            return None;
+        }
+        Some(*installs)
+    }
+
+    fn can_update(&mut self, app: Option<&'static App>) -> bool {
+        if let Some(installs) = self.known_eligibility() {
+            return installs;
+        }
+        // Without a release on show the choices do not depend on it, so the host is not read.
+        if self.shown_release().is_none() {
+            self.release_installs = true;
+            self.installs_read_for = None;
+            return false;
+        }
         let self_updating = match self.self_updating {
             Some(given) => given,
-            None => *self.detected.get_or_insert_with(|| subject.app.is_some_and(self_update::is_self_updating)),
+            None => *self.detected.get_or_insert_with(|| app.is_some_and(self_update::is_self_updating)),
         };
-        match (subject.app, self.shown_release()) {
+        match (app, self.shown_release()) {
             (Some(app), Some(release)) => {
                 let key = (app.id, release.tag.clone());
                 if self.installs_read_for.as_ref() != Some(&key) {
@@ -579,7 +645,16 @@ impl UpdateCheckDialog {
                 self.installs_read_for = None;
             }
         }
-        let self_updating = self_updating && self.release_installs;
+        self_updating && self.release_installs
+    }
+
+    /// Shows one pass. The choices are the footer buttons' meanings, in the order of the dialog's `picked`.
+    fn present(&mut self, ui: &mut Ui) -> (DialogOutput, Vec<CheckChoice>) {
+        let env = Env::of(ui);
+        let words = self.words.clone().unwrap_or_else(|| env.words::<UpdateWords>());
+        let ok = env.words::<CommonWords>().ok.clone();
+        let subject = Subject::of(&env, self.app);
+        let self_updating = self.can_update(subject.app);
         let offered = self.offered(self_updating);
         let choices: Vec<CheckChoice> = offered.iter().map(|(choice, _)| *choice).collect();
         let buttons: Vec<FooterButton> = offered
@@ -612,7 +687,7 @@ impl UpdateCheckDialog {
         let shown = dialog.buttons(buttons).initial_focus(initial).close_on_enter(enter).opened(Bind::bound(&mut self.open)).show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
                 if let Some(version) = &version {
-                    let version_line = words.version_line.fill(&[("running", running), ("version", version)]);
+                    let version_line = UpdateHeadLook::line(&Env::of(ui), &words).fill(&[("running", running), ("version", version)]);
                     subject.head(ui, &words, icon, &version_line, true);
                     if !self_updating {
                         Notice::new(Tone::Warn, words.cannot_auto_update.clone()).show(ui);
@@ -691,9 +766,10 @@ impl StackDialog for UpdateCheckDialog {
     }
 
     /// Answers as pressing the chosen button would. A dialog not yet drawn and not told by
-    /// [`with_self_updating`](UpdateCheckDialog::with_self_updating) answers as an install that cannot update itself.
+    /// [`with_self_updating`](UpdateCheckDialog::with_self_updating) uses the worker’s answer if it has one.
     fn confirm(&mut self, _: &Context) -> Option<CheckChoice> {
-        let offered = self.offered(self.self_updating.or(self.detected).unwrap_or(false) && self.release_installs);
+        let installable = self.known_eligibility().unwrap_or(self.self_updating.or(self.detected).unwrap_or(false) && self.release_installs);
+        let offered = self.offered(installable);
         let choice = self.chosen.unwrap_or(offered.first()?.0);
         (offered.iter().any(|(offered, _)| *offered == choice) && self.answerable(choice)).then_some(choice)
     }
