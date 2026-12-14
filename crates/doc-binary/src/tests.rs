@@ -1678,7 +1678,7 @@ fn bookmarks_become_objects() {
     let ccp = text.chars().count() as u32;
     let spec = StructSpec {
         text,
-        extra_pairs: vec![(21, sttbf_bkmk(&["bm1"])), (22, plc(&[0, ccp], &[0, 0, 0, 0])), (23, plc(&[5, ccp], &[0, 0]))],
+        extra_pairs: vec![(21, sttbf_bkmk(&["bm1"])), (22, plc(&[0, ccp], &[0, 0, 0, 0])), (23, plc(&[5, ccp], &[]))],
         ..structured_spec(text, ccp)
     };
     let doc = read(&struct_doc(&spec)).expect("opens");
@@ -1732,7 +1732,7 @@ fn bookmarks_in_headers_and_notes_land_in_their_parts() {
             (3, plc(&[0, 10], &[])),
             (21, sttbf_bkmk(&names)),
             (22, plc(&[starts.as_slice(), &[limit]].concat(), &[0; 16])),
-            (23, plc(&[ends.as_slice(), &[limit]].concat(), &[0; 8])),
+            (23, plc(&[ends.as_slice(), &[limit]].concat(), &[])),
         ],
         ..structured_spec(text, ccp)
     };
@@ -1745,6 +1745,26 @@ fn bookmarks_in_headers_and_notes_land_in_their_parts() {
     assert_eq!(body, set(&["+body", "-body"]), "the main text keeps its own bookmark only");
     assert_eq!(note, set(&["+note", "-note", "+tail", "-tail"]), "the footnote's bookmarks are read, and one ending at its last CP is closed there");
     assert_eq!(header, set(&["+head", "-head"]), "the header's bookmark is read, and no end of the footnote's");
+}
+
+/// `Plcfbkl` holds CPs only, so the end table is read with no data bytes: the last bookmark,
+/// here the header's, is not lost.
+#[test]
+fn a_cp_only_bookmark_end_table_keeps_the_last_bookmark() {
+    // CPs: main text 0..4, header subdocument 4..17.
+    let text = "See\r";
+    let ccp = text.chars().count() as u32;
+    let spec = StructSpec {
+        text,
+        header_stories: vec!["Header text\r\r"],
+        extra_pairs: vec![(21, sttbf_bkmk(&["body", "head"])), (22, plc(&[0, 4, 18], &[0; 8])), (23, plc(&[3, 10, 18], &[]))],
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let header = &doc.parts.get(&doc.last_section.headers.default.expect("odd header part")).expect("header part").blocks;
+    let set = |m: &[&str]| m.iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(bookmark_marks(&doc.body), set(&["+body", "-body"]));
+    assert_eq!(bookmark_marks(header), set(&["+head", "-head"]));
 }
 
 /// A header bookmark that includes the story's last paragraph mark, or runs to the story's last
@@ -1764,7 +1784,7 @@ fn header_bookmark_ending_at_the_guard_keeps_one_paragraph() {
                 (3, plc(&[0, 10], &[])),
                 (21, sttbf_bkmk(&["body", "note", "tail", "head"])),
                 (22, plc(&[starts.as_slice(), &[34]].concat(), &[0; 16])),
-                (23, plc(&[ends.as_slice(), &[34]].concat(), &[0; 8])),
+                (23, plc(&[ends.as_slice(), &[34]].concat(), &[])),
             ],
             ..structured_spec(text, ccp)
         };
@@ -1887,7 +1907,7 @@ fn extras_doc() -> Vec<u8> {
             (3, plc(&[0, 10], &[])),
             (21, sttbf_bkmk(&["bm"])),
             (22, plc(&[0, ccp], &[0, 0, 0, 0])),
-            (23, plc(&[4, ccp], &[0, 0])),
+            (23, plc(&[4, ccp], &[])),
         ],
         data_stream: [picf, png].concat(),
         chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],
