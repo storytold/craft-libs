@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 fn host(values: ImageSizeValues) -> (Rc<RefCell<DialogHost>>, DialogId, Fixture) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
-    let id = host.borrow_mut().open(HostedImageSize::new(values, |values| ImageSize::new(values)));
+    let id = host.borrow_mut().open(HostedImageSize::new(values, ImageSize::new));
     let shown = host.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
     fixture.room(vec2(1400.0, 1000.0)).settle();
@@ -63,7 +63,7 @@ fn existing_image_and_canvas_callers_do_not_acquire_a_noise_field() {
     assert_eq!(fields(&host, id), before);
     assert!(host.borrow_mut().confirm::<HostedImageSize>(fixture.ctx()));
     assert_eq!(host.borrow_mut().take::<HostedImageSize>().and_then(DialogResult::ok).unwrap().noise, None);
-    let canvas = host.borrow_mut().open(HostedCanvasSize::new(CanvasSizeValues::new(PixelSize::new(160, 100)), |values| CanvasSize::new(values)));
+    let canvas = host.borrow_mut().open(HostedCanvasSize::new(CanvasSizeValues::new(PixelSize::new(160, 100)), CanvasSize::new));
     fixture.settle();
     assert!(fields(&host, canvas).get("noise").is_none());
     assert!(fixture.by_label("Reduce Noise").is_none());
@@ -128,4 +128,45 @@ fn noise_zero_default_and_typed_percent_reach_the_real_ok_action() {
         assert_eq!(result.resample, Some(Resample::PreserveDetails));
         assert!(!host.borrow().is_open::<HostedImageSize>());
     }
+}
+
+#[trial]
+fn refused_host_batch_restores_the_whole_form_including_hidden_noise() {
+    for original_method in [Some(Resample::Automatic), None] {
+        let values = ImageSizeValues::new(PixelSize::new(160, 100)).noise_reduction(10);
+        let (host, id, mut fixture) = host(values);
+        host.borrow_mut().set_json_field(fixture.ctx(), id, "resample", json!(original_method)).unwrap();
+        let before = fields(&host, id);
+        assert!(before.get("noise").is_none(), "the opening draft is deliberately absent from JSON");
+        let changes = [
+            ("resample".to_owned(), json!(Resample::PreserveDetails)),
+            ("noise".to_owned(), json!(50)),
+            ("width".to_owned(), json!(320)),
+            ("unknown".to_owned(), json!(true)),
+        ];
+        assert!(host.borrow_mut().set_json_fields(fixture.ctx(), id, &changes).is_err());
+        fixture.settle();
+        assert_eq!(fields(&host, id), before, "all visible sizing and method fields roll back");
+        host.borrow_mut().set_json_field(fixture.ctx(), id, "resample", json!(Resample::PreserveDetails)).unwrap();
+        fixture.settle();
+        assert_eq!(fields(&host, id)["noise"], 10, "the inactive pre-batch draft also rolls back");
+    }
+}
+
+#[trial]
+fn accepted_host_batch_retains_noise_and_inactive_json_stays_omitted() {
+    let values = ImageSizeValues::new(PixelSize::new(160, 100)).noise_reduction(10);
+    let (host, id, mut fixture) = host(values);
+    let changes = [("resample".to_owned(), json!(Resample::PreserveDetails)), ("noise".to_owned(), json!(50))];
+    host.borrow_mut().set_json_fields(fixture.ctx(), id, &changes).unwrap();
+    fixture.settle();
+    assert_eq!(fields(&host, id)["noise"], 50);
+    host.borrow_mut().set_json_field(fixture.ctx(), id, "resample", Value::Null).unwrap();
+    fixture.settle();
+    assert!(fields(&host, id).get("noise").is_none());
+    host.borrow_mut().set_json_field(fixture.ctx(), id, "resample", json!(Resample::PreserveDetails)).unwrap();
+    fixture.settle();
+    assert_eq!(fields(&host, id)["noise"], 50, "the successful draft is retained across Resample off");
+    assert!(host.borrow_mut().confirm::<HostedImageSize>(fixture.ctx()));
+    assert_eq!(host.borrow_mut().take::<HostedImageSize>().and_then(DialogResult::ok).unwrap().noise, Some(50));
 }

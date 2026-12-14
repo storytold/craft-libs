@@ -483,6 +483,19 @@ impl StackDialog for HostedImageSize {
         Ok(())
     }
 
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        // JSON deliberately omits inactive noise. Restoring just the visible fields would
+        // therefore keep a hidden draft changed by an earlier field of a refused batch.
+        let before = self.values.clone();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                self.values = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }
