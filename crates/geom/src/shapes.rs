@@ -438,11 +438,12 @@ pub fn polygon(center: Point, radius: f64, sides: u32, rotation_deg: f64) -> Pat
 /// Regular polygon with `sides` (≥ 3), bezier tangent `rounded` factor and deterministic
 /// `randomized` vertex jitter.
 pub fn polygon_configured(center: Point, radius: f64, sides: u32, rotation_deg: f64, rounded: f64, randomized: f64) -> PathData {
+    let rotation_deg = if rotation_deg.is_finite() { rotation_deg } else { 0.0 };
     if (!rounded.is_finite() || rounded.abs() < 1e-9) && (!randomized.is_finite() || randomized.abs() < 1e-9) {
         return polygon(center, radius, sides.clamp(3, 1000), rotation_deg);
     }
     let n = sides.clamp(3, 1000);
-    let rot = if rotation_deg.is_finite() { rotation_deg.to_radians() } else { 0.0 };
+    let rot = rotation_deg.to_radians();
     let rand_amt = if randomized.is_finite() { randomized.clamp(0.0, 10.0) } else { 0.0 };
     let pts: Vec<Point> = (0..n)
         .map(|i| {
@@ -472,11 +473,12 @@ pub fn star(center: Point, r1: f64, r2: f64, points: u32, rotation_deg: f64) -> 
 /// Star with `points` tips (≥ 2), outer radius `r1`, inner radius `r2`, bezier tangent `rounded`
 /// factor and deterministic `randomized` vertex jitter.
 pub fn star_configured(center: Point, r1: f64, r2: f64, points: u32, rotation_deg: f64, rounded: f64, randomized: f64) -> PathData {
+    let rotation_deg = if rotation_deg.is_finite() { rotation_deg } else { 0.0 };
     if (!rounded.is_finite() || rounded.abs() < 1e-9) && (!randomized.is_finite() || randomized.abs() < 1e-9) {
         return star(center, r1, r2, points.clamp(2, 1000), rotation_deg);
     }
     let n = points.clamp(2, 1000) * 2;
-    let rot = if rotation_deg.is_finite() { rotation_deg.to_radians() } else { 0.0 };
+    let rot = rotation_deg.to_radians();
     let rand_amt = if randomized.is_finite() { randomized.clamp(0.0, 10.0) } else { 0.0 };
     let pts: Vec<Point> = (0..n)
         .map(|i| {
@@ -1710,8 +1712,10 @@ mod tests {
         assert!(rect_slice.is_closed() && rect_slice.subpaths[0].anchors[0].p == r.center());
 
         // Polygon and Star with rounded and randomized, and unconfigured parity
-        assert_eq!(polygon_configured(Point::ZERO, 50.0, 6, 0.0, 0.0, 0.0), polygon(Point::ZERO, 50.0, 6, 0.0));
-        assert_eq!(star_configured(Point::ZERO, 50.0, 25.0, 5, 0.0, 0.0, 0.0), star(Point::ZERO, 50.0, 25.0, 5, 0.0));
+        for rotation in [0.0, 30.0] {
+            assert_eq!(polygon_configured(Point::ZERO, 50.0, 6, rotation, 0.0, 0.0), polygon(Point::ZERO, 50.0, 6, rotation));
+            assert_eq!(star_configured(Point::ZERO, 50.0, 25.0, 5, rotation, 0.0, 0.0), star(Point::ZERO, 50.0, 25.0, 5, rotation));
+        }
         let poly_round = polygon_configured(Point::ZERO, 50.0, 6, 0.0, 0.5, 0.1);
         assert_eq!(poly_round.anchor_count(), 6);
         assert!(poly_round.subpaths[0].anchors.iter().all(|a| a.has_in() && a.has_out()));
@@ -1725,6 +1729,22 @@ mod tests {
         // 3D Box
         let b3d = box3d(r, 30.0, 35.0, 0.0, true, true, true);
         assert!(!b3d.subpaths.is_empty() && b3d.subpaths.iter().all(|s| s.closed && s.anchors.len() == 4));
+    }
+
+    #[test]
+    fn configured_polygon_and_star_treat_non_finite_rotation_as_zero() {
+        for (rounded, randomized) in [(0.0, 0.0), (f64::NAN, f64::INFINITY), (0.5, 0.25)] {
+            let polygon_at = |rotation| polygon_configured(Point::ZERO, 50.0, 6, rotation, rounded, randomized);
+            let star_at = |rotation| star_configured(Point::ZERO, 50.0, 25.0, 5, rotation, rounded, randomized);
+            let zero_polygon = polygon_at(0.0);
+            let zero_star = star_at(0.0);
+            for rotation in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert_eq!(polygon_at(rotation), zero_polygon, "polygon rotation: {rotation}");
+                assert_eq!(star_at(rotation), zero_star, "star rotation: {rotation}");
+            }
+            assert_ne!(polygon_at(30.0), zero_polygon);
+            assert_ne!(star_at(30.0), zero_star);
+        }
     }
 
     /// Rounded with no Randomize still builds the rounded contour, for stars and polygons alike.
