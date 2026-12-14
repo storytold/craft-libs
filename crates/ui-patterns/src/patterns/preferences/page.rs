@@ -382,7 +382,9 @@ fn show_cards<H: PreferencesModel + ?Sized>(
     Stack::new().fill().scroll(Scroll::vertical()).label(words.cards_label.clone()).show(ui, |ui, _| {
         for page in &snap.shown {
             // A contract scroll body ignores `scroll_to_rect`; a reveal marker at the card's top makes it glide there.
-            Lazy::new(("card", page.id.as_str()), 0.0).reveal(jump && page.id == state.selected).show(ui, |_| {});
+            // The marker shows in a child `Ui` of its own, so it takes no room, and no gap, in the cards' flow.
+            let mut marker = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()));
+            Lazy::new(("card", page.id.as_str()), 0.0).reveal(jump && page.id == state.selected).show(&mut marker, |_| {});
             show_card(ui, host, page, snap.searching, words, units, out);
         }
     });

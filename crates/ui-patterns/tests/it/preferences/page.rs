@@ -240,6 +240,9 @@ fn every_page_is_a_card_on_one_scrolling_page() {
     let mut fixture = fixture();
     fixture.room(egui::vec2(700.0, 900.0)).settle();
     assert!(fixture.by_label("General").is_some() && fixture.by_label("Canvas").is_some(), "both cards show at once");
+    let column = fixture.by_label("Settings").expect("the cards column");
+    let first = fixture.by_label("General").expect("the first card");
+    assert_eq!(first.rect.top(), column.rect.top(), "the reveal marker takes no gap above the first card");
 }
 
 /// Two cards of twenty check boxes each, so the second card starts below a short window.
