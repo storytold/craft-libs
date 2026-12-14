@@ -145,6 +145,7 @@ pub(crate) fn text_id(id: Id, key: PartKey) -> Id {
 /// Starts the text widget `widget` afresh: it forgets its undo history and its composition, and the input events
 /// already queued for it are dropped, so nothing typed for an old target reaches a new one.
 pub(crate) fn restart(ctx: &Context, widget: Id) {
+    text_edit::discard_display_cursor(ctx, widget);
     text_edit::clear_history(ctx, widget);
     ime::request_interrupt(ctx, widget);
     // Input was folded before the part ran; discard events already queued for the old target too.
@@ -690,10 +691,10 @@ pub(crate) fn select_displayed(ctx: &Context, state: &mut TextState, widget: Id,
     select(ctx, widget, span.draft_at(anchor), span.draft_at(caret));
 }
 
-fn place_composing_selection(ctx: &Context, widget: Id, span: CompositionSpan, kept: Option<ComposingSelection>) {
-    text_edit::map_selection(ctx, widget, |(caret, anchor)| {
+fn place_composing_selection(ctx: &Context, widget: Id, display: &str, span: CompositionSpan, kept: Option<ComposingSelection>) {
+    text_edit::place_display_selection(ctx, widget, display, |(caret, anchor)| {
         let kept = kept.filter(|kept| kept.span == span && span.draft_at(kept.caret) == caret && span.draft_at(kept.anchor) == anchor);
-        kept.map_or_else(|| (span.display_at(caret), span.display_at(anchor)), |kept| (kept.caret, kept.anchor))
+        kept.map_or_else(|| ((span.display_at(caret), span.display_at(anchor)), false), |kept| ((kept.caret, kept.anchor), true))
     });
 }
 
@@ -855,6 +856,9 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     handle_escape(state, &mut input, &base, widget, focused_before);
     let mut display = base.clone();
     let composition = state.preedit.as_ref().map(|preedit| preedit.span(&base));
+    if composition.is_none() && state.composing_selection.take().is_some() {
+        text_edit::discard_display_cursor(ctx, widget);
+    }
     let preedit = state.preedit.as_ref().map(|p| {
         let at = byte_of(&display, p.at);
         display.insert_str(at, &p.text);
@@ -957,7 +961,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // egui's widget moves the caret to any press, so the selection from before the press is put back.
     let secondary = crate::runtime::pointer::frame_raw(ctx).press.is_some_and(|press| press.button == craft_behavior::PointerButton::Secondary);
     if let Some(span) = composition {
-        place_composing_selection(ctx, widget, span, state.composing_selection);
+        place_composing_selection(ctx, widget, &before_widget, span, state.composing_selection);
     }
     let kept = selection(ctx, widget).filter(|(caret, anchor)| secondary && caret != anchor);
     let shown = text_edit::show(input.ui, &env, edit);
@@ -991,7 +995,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let selection = text_edit::selection(ctx, widget);
     state.composing_selection = match (composition, selection) {
         (Some(span), Some((caret, anchor))) => {
-            text_edit::map_selection(ctx, widget, |(caret, anchor)| (span.draft_at(caret), span.draft_at(anchor)));
+            let unchanged = (before_widget == display).then_some(before_widget);
+            text_edit::project_draft_selection(ctx, widget, unchanged, |(caret, anchor)| (span.draft_at(caret), span.draft_at(anchor)));
             Some(ComposingSelection { span, caret, anchor })
         }
         _ => None,

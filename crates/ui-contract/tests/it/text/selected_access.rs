@@ -11,6 +11,7 @@ use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
+use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::accesskit::{self, ActionRequest, NodeId, TreeId};
@@ -1819,6 +1820,40 @@ fn a_selection_of_shown_text_while_composing_selects_the_same_characters() {
     assert_eq!(selected, Some((4, 5)), "the selection is reported in the shown text including the preedit");
     fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y"))).settle();
     assert_eq!(&*value.borrow(), "BeYore", "the replacement drops the composing text and replaces the shown \"f\"");
+}
+
+#[trial]
+fn a_multi_click_drag_keeps_its_granularity_while_composing() {
+    for (clicks, pressed, dragged) in [(2, (3, 6), (3, 10)), (3, (0, 10), (0, 10))] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        *value.borrow_mut() = "one two".to_owned();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let events = select(&fixture, id, 0, 0);
+        fixture.frame(events).settle();
+        fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "ka ".into(), active_range_chars: None })]).settle();
+
+        let run_id = first_run(&fixture, id);
+        let run = node(&fixture, run_id).expect("the composing text run");
+        assert_eq!(run.value(), Some("ka one two"));
+        let bounds = run.bounds().expect("the text run has bounds");
+        let positions = run.character_positions().expect("character positions");
+        let widths = run.character_widths().expect("character widths");
+        let inside = |index: usize| {
+            let x = positions.get(index).expect("character position") + widths.get(index).expect("character width") * 0.25;
+            egui::pos2(bounds.x0 as f32 + x, ((bounds.y0 + bounds.y1) * 0.5) as f32)
+        };
+        let (start, end) = (inside(4), inside(8));
+        let selection = |fixture: &Fixture| fixture.tree().text_selection(id).map(|((_, anchor), (_, focus))| (anchor, focus));
+
+        for _ in 1..clicks {
+            fixture.click_at(start);
+        }
+        fixture.frame(vec![pointer::press(start)]);
+        assert_eq!(selection(&fixture), Some(pressed), "the last press starts the {clicks}-click selection");
+        fixture.frame(vec![pointer::moved(end)]);
+        assert_eq!(selection(&fixture), Some(dragged), "dragging into the middle of the next word keeps the {clicks}-click granularity");
+        fixture.release_at(end);
+    }
 }
 
 #[trial]
