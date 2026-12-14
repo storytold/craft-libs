@@ -2099,3 +2099,52 @@ fn a_drag_edits_a_host_that_stores_the_colour_in_linear_light() {
         assert_eq!(host.get(), live, "start {start:?}: the release keeps the colour the drag showed");
     }
 }
+
+#[trial]
+fn a_host_echo_signal_preserves_gray_hue_across_rgb8_boundaries() {
+    use craft_behavior::EditEvent;
+    use std::cell::Cell;
+
+    let edit_channel = |fixture: &mut Fixture, channel: &str, text: &str| {
+        let tree = fixture.tree();
+        let field =
+            fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|seen| tree.name_of(seen.node) == Some(channel)).expect("the channel number field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+    };
+    // Four fixtures use two keyboard edits each to check hue retention and its effect on saturation.
+    for (signal, returned, keeps_hue) in
+        [(Some(true), 0.49996, true), (None, 0.49996, false), (Some(false), 0.50004, false), (Some(true), 0.49, false)]
+    {
+        let host = Rc::new(Cell::new(Srgba::rgb(0.50004, 0.50004, 0.50004)));
+        let shown = Rc::clone(&host);
+        let emitted = Rc::new(Cell::new(Srgba::BLACK));
+        let reported = Rc::clone(&emitted);
+        let mut fixture = Fixture::new(move |ui| {
+            let models: [&dyn ColorModel; 1] = [&HsbModel];
+            let mut picker = ColorPicker::new("Color", Bind::given(PickedColor::rgb(shown.get()))).layout(ColorPickerLayout::Compact).models(models);
+            if let Some(signal) = signal {
+                picker = picker.host_echo(signal);
+            }
+            for event in picker.show(ui).events.iter() {
+                if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
+                    reported.set(after.color);
+                    shown.set(Srgba::rgb(returned, returned, returned));
+                }
+            }
+        });
+        fixture.room(vec2(600.0, 700.0)).settle();
+        edit_channel(&mut fixture, "Hue", "210");
+        fixture.settle();
+        let tree = fixture.tree();
+        let hue = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|seen| tree.name_of(seen.node) == Some("Hue")).expect("the Hue field");
+        let number = fixture
+            .texts()
+            .iter()
+            .find_map(|run| hue.rect.contains(run.rect.center()).then(|| run.text.parse::<u32>().ok()).flatten())
+            .expect("the Hue number");
+        assert_eq!(number == 210, keeps_hue, "signal {signal:?}, returned gray {returned}: retained hue {number}");
+        edit_channel(&mut fixture, "Saturation", "50");
+        let color = emitted.get();
+        assert_eq!(color.b > color.r, keeps_hue, "the next saturation edit uses the retained hue only for a valid echo: {color:?}");
+    }
+}
