@@ -181,7 +181,9 @@ impl HookGuard {
 impl Drop for HookGuard {
     fn drop(&mut self) {
         let prev = self.0.take();
-        SUBSTITUTE.with(|s| *s.borrow_mut() = prev);
+        // Dropped after the borrow ends: a hook's captures may parse again from their destructor.
+        let old = SUBSTITUTE.with(|s| s.replace(prev));
+        drop(old);
     }
 }
 

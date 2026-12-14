@@ -668,3 +668,20 @@ fn an_image_this_build_cannot_decode_is_listed_and_drawn_from_the_callers_copy()
     );
     assert_eq!(calls.get(), 1);
 }
+
+#[test]
+fn a_hook_whose_captures_parse_again_when_dropped_is_put_back_without_a_panic() {
+    struct ParsesOnDrop;
+    impl Drop for ParsesOnDrop {
+        fn drop(&mut self) {
+            let _ = crate::parse_with(&[], std::rc::Rc::new(|_: &[u8]| None));
+        }
+    }
+    let held = ParsesOnDrop;
+    let hook = std::rc::Rc::new(move |_: &[u8]| {
+        let _ = &held;
+        None
+    });
+    assert!(crate::parse_with(&[], hook).is_err());
+    assert!(crate::undecodable_images(&[]).is_empty(), "the hook slot is usable again");
+}
