@@ -1302,7 +1302,7 @@ impl Component for TrackRow<'_> {
             // Two areas, never their bounding box: that would cover the switches on the first line and take their clicks.
             for (part, area) in [(HEADER, Some(name)), (HEADER_DETAIL, detail)] {
                 if let Some(area) = area {
-                    cx.part(part, area).sense(Sense::CLICK).pointer_only("the host's track height command").tooltip(expand_hint);
+                    cx.part(part, area).sense(Sense::CLICK).pointer_only("the host's track height command").tooltip(expand_hint.clone());
                 }
             }
         }

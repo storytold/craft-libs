@@ -1588,7 +1588,7 @@ impl<'a> ClipLane<'a> {
                 if result.press.double_pressed() {
                     // A double click on an edge opens its edit point, unless the press grabs the clip there.
                     let picks = key != CLIP && self.tool.picks() && !result.press.mods.shift;
-                    events.open_edit_point = if picks { geometry.edit_point(&result.press) } else { None };
+                    events.open_edit_point = if picks { self.geometry(axis, lane, look).edit_point(&result.press) } else { None };
                     events.open = events.open_edit_point.is_none().then_some(clip);
                 }
             }
