@@ -216,3 +216,22 @@ fn a_left_to_right_override_of_a_right_to_left_heading_style_is_kept() {
         assert_eq!(bidis(&import(&saved).unwrap()), [true, false], "{}", crate::text::tests::styles_of(&saved));
     }
 }
+
+/// A model whose paragraph says only `bidi: Some(false)` under a right-to-left heading style, with
+/// no text direction of its own, is still written left to right.
+#[test]
+fn a_bidi_only_left_to_right_override_of_a_right_to_left_heading_style_is_written() {
+    use craft_wordmodel::{Path, StoryRef};
+    let common = r#"<style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph" style:parent-style-name="Standard" style:default-outline-level="1"><style:paragraph-properties style:writing-mode="rl-tb"/></style:style>"#;
+    let body = r#"<text:h text:style-name="Heading_20_1" text:outline-level="1">r</text:h><text:h text:style-name="Heading_20_1" text:outline-level="1">l</text:h>"#;
+    let mut d = with_styles(common, "", body);
+    for (i, bidi) in [(0, None), (1, Some(false))] {
+        let props = &mut d.para_mut(StoryRef::Body, &Path::top(i)).unwrap().props;
+        props.text_direction = None;
+        props.bidi = bidi;
+    }
+    let bidis = |d: &Document| d.body.iter().filter_map(|b| b.as_para()).map(|p| d.styles.resolve_para(&p.props).bidi).collect::<Vec<_>>();
+    assert_eq!(bidis(&d), [true, false]);
+    let saved = export_model(&d).unwrap();
+    assert_eq!(bidis(&import(&saved).unwrap()), [true, false], "{}", crate::text::tests::styles_of(&saved));
+}

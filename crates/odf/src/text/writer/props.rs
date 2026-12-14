@@ -301,6 +301,7 @@ pub(in crate::text) fn writing_mode_attrs(bidi: Option<bool>, direction: Option<
         Some(TextDirection::Up) => r#" loext:writing-mode="bt-lr""#,
         _ if bidi == Some(true) => r#" style:writing-mode="rl-tb""#,
         Some(TextDirection::Horizontal) => r#" style:writing-mode="lr-tb""#,
+        None if bidi == Some(false) => r#" style:writing-mode="lr-tb""#,
         None => "",
     });
     s
