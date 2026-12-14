@@ -146,18 +146,27 @@ fn no_background_disables_both_controls_and_preserves_transparent_result() {
 fn keyboard_other_proposals_are_cancellable_and_only_commit_requests_the_picker() {
     // Drive the real Select: keyboard lead movement is a proposal, not an activation.
     let (mut fixture, host) = open(true);
+    let dialog = host.borrow().get::<HostedCanvasSize>().unwrap().id();
     let list = fixture.by_role(Role::COMBO_BOX).into_iter().find(|t| fixture.tree().name_of(t.node) == Some(LABEL)).unwrap();
     fixture.click(&list).idle(3);
+    assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "the first End is delivered to the open list");
     fixture.key(egui::Key::End, egui::Modifiers::NONE).idle(3);
+    let list = fixture.by_role(Role::COMBO_BOX).into_iter().find(|t| fixture.tree().name_of(t.node) == Some(LABEL)).unwrap();
+    assert_eq!(fixture.tree().value_of(list.node), Some("Other…"), "End proposes the final entry");
     assert!(host.borrow_mut().take_color_request().is_none(), "previewing Other must not open the picker");
     assert_eq!(extension(&host), json!("background"));
     fixture.key(egui::Key::Escape, egui::Modifiers::NONE).idle(3);
+    assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "Escape closes the proposal list");
+    assert_eq!(host.borrow().get::<HostedCanvasSize>().expect("Escape preserves the outer Canvas Size form").id(), dialog);
     assert!(host.borrow_mut().take_color_request().is_none(), "cancelling the proposal leaves no picker request");
     assert_eq!(extension(&host), json!("background"));
 
     let list = fixture.by_role(Role::COMBO_BOX).into_iter().find(|t| fixture.tree().name_of(t.node) == Some(LABEL)).unwrap();
     fixture.click(&list).idle(3);
+    assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "the second End is delivered to the reopened list");
     fixture.key(egui::Key::End, egui::Modifiers::NONE).idle(3);
+    let list = fixture.by_role(Role::COMBO_BOX).into_iter().find(|t| fixture.tree().name_of(t.node) == Some(LABEL)).unwrap();
+    assert_eq!(fixture.tree().value_of(list.node), Some("Other…"), "the second End proposes Other before Enter");
     assert!(host.borrow_mut().take_color_request().is_none());
     fixture.key(egui::Key::Enter, egui::Modifiers::NONE).idle(3);
     let (id, request) = host.borrow_mut().take_color_request().expect("committing Other requests the picker");
