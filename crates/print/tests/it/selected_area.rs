@@ -365,8 +365,7 @@ fn overhanging_image_keeps_all_four_crop_edges_visible_draggable_and_exact() {
                 0 => expected.min.x += delta.x / (overhang.width() * scale),
                 1 => expected.max.x += delta.x / (overhang.width() * scale),
                 2 => expected.min.y += delta.y / (overhang.height() * scale),
-                3 => expected.max.y += delta.y / (overhang.height() * scale),
-                _ => unreachable!(),
+                _ => expected.max.y += delta.y / (overhang.height() * scale),
             }
             assert!(
                 (crop.get().min - expected.min).length() < 1e-5 && (crop.get().max - expected.max).length() < 1e-5,
