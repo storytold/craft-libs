@@ -717,13 +717,17 @@ impl Board {
     fn pick(&self, ctx: &Context, scope: &str, from: &Vantage) -> Option<Id> {
         let viewport = pass::current_viewport(ctx);
         // Other windows retain their focus chains. Use those only if the originating
-        // window has no focused or last-focused instance for this scope and no held-open canvas matches.
+        // window has no instance of this scope and no held-open canvas matches.
         let local = from.focused.iter().find(|(at, _)| *at == viewport).map_or(&[][..], |(_, chain)| chain.as_slice());
         let others = from.focused.iter().filter(|(at, _)| *at != viewport).flat_map(|(_, chain)| chain.iter());
         let last = self.views.get(&viewport).map_or(&[][..], |view| view.last_focused.as_slice());
+        let live = self.live_instances(ctx, scope);
+        // A focused scoped panel replaces the last-focused chain, so this window's instances rank by themselves too,
+        // the first registered highest.
+        let own = live.iter().rev().filter(|id| self.instances.get(**id).is_some_and(|i| i.viewport == viewport));
         // Lowest rank first: `pick_instance` searches from the end.
-        let ranked: Vec<Id> = others.chain(last).chain(self.held_open.iter()).chain(local).copied().collect();
-        pick_instance(&self.live_instances(ctx, scope), &ranked, &[])
+        let ranked: Vec<Id> = others.chain(own).chain(last).chain(self.held_open.iter()).chain(local).copied().collect();
+        pick_instance(&live, &ranked, &[])
     }
 
     /// The non-app scopes around the focus, innermost first. An instance of a child scope also brings the scopes it
@@ -2665,15 +2669,24 @@ pub(crate) mod tests {
         let left_canvas = Id::unique("left canvas");
         let right_canvas = Id::unique("right canvas");
         let right_panel = Id::unique("right panel");
+        let left_tools = Id::unique("left tools");
+        let right_tools = Id::unique("right tools");
         let canvas = CommandScope::new("test.canvas");
         let panel = CommandScope::new("test.panel");
+        let tools = CommandScope::new("test.tools");
         let mut board = Board::default();
-        for (id, scope, viewport) in [(left_canvas, canvas, left), (right_canvas, canvas, right), (right_panel, panel, right)] {
+        for (id, scope, viewport) in [
+            (left_canvas, canvas, left),
+            (right_canvas, canvas, right),
+            (right_panel, panel, right),
+            (left_tools, tools, left),
+            (right_tools, tools, right),
+        ] {
             board.instances.upsert(Instance { id, scope, viewport, stamp: 0, layer: None });
         }
         let from = Vantage { focused: vec![(left, vec![left_canvas]), (right, vec![right_panel, right_canvas])], ..Default::default() };
 
-        for (viewport, expected) in [(left, left_canvas), (right, right_canvas)] {
+        for (viewport, expected, own_tools) in [(left, left_canvas, left_tools), (right, right_canvas, right_tools)] {
             let viewports = [ViewportId::ROOT, left, right]
                 .into_iter()
                 .map(|id| (id, ViewportInfo { focused: Some(id == viewport), ..Default::default() }))
@@ -2683,10 +2696,15 @@ pub(crate) mod tests {
             board.views.entry(viewport).or_default().last_focused = vec![expected];
             let mut off = from.clone();
             off.focused.iter_mut().filter(|(at, _)| *at == viewport).for_each(|(_, chain)| chain.clear());
+            let mut in_panel = from.clone();
+            in_panel.focused.iter_mut().filter(|(at, _)| *at == viewport).for_each(|(_, chain)| *chain = vec![own_tools]);
             let mut output = ctx.run_ui(input, |_| {
                 assert_eq!(board.pick(&ctx, canvas.name(), &off), Some(expected), "the last-focused canvas beats another window's chain");
                 assert_eq!(board.pick(&ctx, canvas.name(), &from), Some(expected));
                 assert_eq!(board.pick(&ctx, panel.name(), &from), Some(right_panel), "a scope in another viewport remains reachable");
+                // Focus in a scoped panel: its chain has replaced the last-focused one.
+                board.views.entry(viewport).or_default().last_focused = vec![own_tools];
+                assert_eq!(board.pick(&ctx, canvas.name(), &in_panel), Some(expected), "this window's canvas beats another window's chain");
             });
             output.textures_delta.clear();
         }
