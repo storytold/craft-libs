@@ -483,11 +483,6 @@ impl<'a> PreferencesWindow<'a> {
                         });
                     }
                 });
-                if description != last.text && !ui.is_sizing_pass() {
-                    reset_scroll(ui.ctx(), caption_id);
-                    *cx.memory_at::<DescriptionMemory>(DESCRIPTION_PART) = DescriptionMemory { text: description };
-                    request_repaint(ui.ctx());
-                }
                 if let Some(request) = color_request {
                     pick_color = Some(request);
                 }
@@ -501,6 +496,11 @@ impl<'a> PreferencesWindow<'a> {
                 }
                 session.page = page;
                 session.commit(cx);
+                if description != last.text && !ui.is_sizing_pass() && !crate::runtime::frame::will_rerun(ui.ctx()) {
+                    reset_scroll(ui.ctx(), caption_id);
+                    *cx.memory_at::<DescriptionMemory>(DESCRIPTION_PART) = DescriptionMemory { text: description };
+                    request_repaint(ui.ctx());
+                }
             });
 
         let Session { host, page, applied, reset, .. } = session.into_inner();

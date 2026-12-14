@@ -2,7 +2,8 @@
 
 use craft_behavior::ScrollPos;
 use craft_ui::contract::{
-    ContainerProps, Lazy, MemoProps, MemoView, Props as _, Scroll, Show as _, ShowContainer as _, reset_scroll, scroll_position, scroll_step,
+    ContainerProps, Lazy, MemoProps, MemoView, Mount, Overlay, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, reset_scroll,
+    scroll_position, scroll_step,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::testing::contract::take_reveal;
@@ -149,6 +150,33 @@ fn resetting_an_end_anchored_body_stops_following_content() {
         rows.set(80);
         frames.idle(3, &mut show);
         assert_eq!(scroll_position(&frames.ctx, id), ScrollPos::default(), "later growth cannot re-enable following");
+    }
+}
+
+#[trial]
+fn resetting_before_opening_an_end_anchored_layer_starts_it_at_the_top() {
+    for reset in [false, true] {
+        let mut frames = Frames::new();
+        let id = Id::unique(("end-anchored layer", reset));
+        if reset {
+            reset_scroll(&frames.ctx, id);
+        }
+        let bounds = Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0));
+        frames.idle(3, |ui| {
+            let props = ContainerProps::new()
+                .mount(Mount::Layer(Overlay::floating().bounds(bounds)))
+                .sizing(Sizing::Content)
+                .scroll(Scroll::vertical().anchored_end());
+            Slab::new(props).id(id).show(ui, |ui, _| {
+                Block::new(vec2(100.0, 800.0)).show(ui);
+            });
+        });
+        let offset = scroll_position(&frames.ctx, id);
+        if reset {
+            assert_eq!(offset, ScrollPos::default(), "the explicit reset starts the layer at the top");
+        } else {
+            assert!(offset.y > 0.0, "the layer follows the end when there is no reset");
+        }
     }
 }
 

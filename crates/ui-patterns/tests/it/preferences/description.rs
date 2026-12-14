@@ -39,11 +39,22 @@ struct Model {
     show_gone: bool,
     zoom_description: String,
     snap_description: String,
+    discarded_zoom_description: Option<String>,
+    restore_zoom_in_nested: Option<String>,
 }
 
 impl Default for Model {
     fn default() -> Self {
-        Model { snap: false, tablet: false, gone: false, show_gone: true, zoom_description: ZOOM.to_owned(), snap_description: SNAP.to_owned() }
+        Model {
+            snap: false,
+            tablet: false,
+            gone: false,
+            show_gone: true,
+            zoom_description: ZOOM.to_owned(),
+            snap_description: SNAP.to_owned(),
+            discarded_zoom_description: None,
+            restore_zoom_in_nested: None,
+        }
     }
 }
 
@@ -87,6 +98,13 @@ impl PreferencesModel for Model {
     }
 
     fn reset_page(&mut self, _: &str) {}
+
+    fn nested(&mut self, ui: &mut Ui) {
+        if let Some(description) = self.restore_zoom_in_nested.take() {
+            self.zoom_description = description;
+            ui.ctx().request_discard("test a discard requested after the Preferences page");
+        }
+    }
 }
 
 impl PreferencesDraft for Model {
@@ -118,11 +136,19 @@ fn window_at_height(layout: PreferencesLayout, descriptions: bool, tooltips: boo
     let mut state = PreferencesState::default();
     state.selected = "general".to_string();
     let mut fixture = Fixture::new(move |ui| {
+        let mut shown = shown.borrow_mut();
+        let original_description = shown.discarded_zoom_description.take().map(|description| {
+            ui.ctx().request_discard("test a discarded Preferences pass");
+            std::mem::replace(&mut shown.zoom_description, description)
+        });
         let mut window = PreferencesWindow::new(Bind::bound(&mut state)).layout(layout).size(vec2(NARROW, height)).embedded();
         if descriptions {
             window = window.descriptions();
         }
-        let _ = window.show(ui, &mut *shown.borrow_mut());
+        let _ = window.show(ui, &mut *shown);
+        if let Some(description) = original_description {
+            shown.zoom_description = description;
+        }
     });
     fixture.root(RootEnv::default().tooltips(tooltips)).room(vec2(1200.0, 900.0)).settle();
     (fixture, model)
@@ -394,6 +420,40 @@ fn rows_with_the_same_description_share_the_reading_position() {
     let row = control(&fixture, "Zoom with wheel");
     point(&mut fixture, row.rect.center());
     assert!((caption_offset(&fixture, &text) - offset).abs() < 1.0, "unchanged text keeps its reading position across rows");
+}
+
+#[trial]
+fn a_discarded_pass_preserves_the_caption_reading_position() {
+    let (mut fixture, model) = window(true, true);
+    let text = [ZOOM; 16].join(" ");
+    model.borrow_mut().zoom_description.clone_from(&text);
+    let row = control(&fixture, "Zoom with wheel");
+    point(&mut fixture, row.rect.center());
+    scroll_caption(&mut fixture, &text);
+    let offset = caption_offset(&fixture, &text);
+
+    model.borrow_mut().discarded_zoom_description = Some(text.replace("Zooms", "Moves"));
+    fixture.frame(Vec::new()).settle();
+    assert!((caption_offset(&fixture, &text) - offset).abs() < 1.0, "the discarded pass preserves the reading position");
+}
+
+#[trial]
+fn a_discard_requested_by_nested_preferences_preserves_the_caption_reading_position() {
+    let (mut fixture, model) = window(true, true);
+    let text = [ZOOM; 16].join(" ");
+    model.borrow_mut().zoom_description.clone_from(&text);
+    let row = control(&fixture, "Zoom with wheel");
+    point(&mut fixture, row.rect.center());
+    scroll_caption(&mut fixture, &text);
+    let offset = caption_offset(&fixture, &text);
+
+    {
+        let mut model = model.borrow_mut();
+        model.zoom_description = text.replace("Zooms", "Moves");
+        model.restore_zoom_in_nested = Some(text.clone());
+    }
+    fixture.frame(Vec::new()).settle();
+    assert!((caption_offset(&fixture, &text) - offset).abs() < 1.0, "the transient description does not reset the reading position");
 }
 
 /// Updating the selected row's text resets scrolling too, without a hover or focus change.

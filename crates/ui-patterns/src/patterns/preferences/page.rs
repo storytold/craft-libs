@@ -145,11 +145,11 @@ struct LineMemory {
 }
 
 /// Returns the description for the line under the page ([`RowsOut::described`]). The live region announces a row's
-/// description once each time focus enters the row. A measuring run only reads the memory.
+/// description once each time focus enters the row. Measuring and discarded passes only read the memory.
 fn description_line(ui: &Ui, cx: &mut impl Remember, rows: &RowsOut) -> Option<Label> {
     let memory = cx.memory_at::<LineMemory>(LINE_PART).clone();
     let named = rows.described(memory.named.as_deref());
-    if !ui.is_sizing_pass() {
+    if !ui.is_sizing_pass() && !crate::runtime::frame::will_rerun(ui.ctx()) {
         let focused = rows.focused_description();
         if let Some((key, Some(text))) = focused
             && memory.focused.as_ref() != Some(key)
