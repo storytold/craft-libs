@@ -233,7 +233,7 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     let mut before = 0.0;
     let mut trough = f32::INFINITY;
     let mut last_peak: Option<(usize, f32)> = None;
-    let mut reserved: Option<(usize, f32)> = None;
+    let mut reserved: Vec<(usize, f32)> = Vec::new();
     for (i, q) in p.iter().enumerate() {
         let d = dist(tail, *q);
         if d >= before && p.get(i + 1).is_none_or(|after| d > dist(tail, *after)) {
@@ -242,15 +242,17 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
             last_peak = Some((i, d));
         } else {
             trough = trough.min(d);
-            // The first point that leaves the last peak's shaft line and heads back toward the
-            // tail marks the transition into the first barb: the previous peak is a tip candidate
-            // no matter how the return jitters afterwards.
-            if reserved.is_none()
+            // Each point that leaves the last peak's shaft line and heads back toward the tail
+            // marks a transition into a barb: the previous peak is a tip candidate no matter how
+            // the return jitters afterwards. Keep a bounded set of them so one early shaft-jitter
+            // peak cannot use up the only reservation.
+            if reserved.len() < 8
                 && let Some((pi, pd)) = last_peak
+                && reserved.last().is_none_or(|prev| prev.0 != pi)
             {
                 let off = seg_distance(tail, p[pi], *q);
                 if off > 0.03 * pd || ((pd - d) > 0.02 * pd && off > 0.005 * pd) {
-                    reserved = Some((pi, pd));
+                    reserved.push((pi, pd));
                 }
             }
         }
@@ -281,23 +283,25 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     }
     add_group_peaks(&mut candidates, group_first, group_best);
     // Try the farthest peaks first: a farther sample can pass the shaft check yet leave only one
-    // barb, and the earlier tip is then the real one. The shaft-to-barb transition peak keeps a
-    // slot for itself and is appended after the ranked candidates, so a shaft-jitter peak never
-    // outranks the real tip. The whole fitting budget stays at 64 candidates.
+    // barb, and the earlier tip is then the real one. Shaft-to-barb transition peaks keep reserved
+    // slots after the ranked candidates, so a shaft-jitter peak never outranks the real tip. The
+    // whole fitting budget stays at 64 candidates.
     candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let reserved_index = reserved.map(|peak| peak.0);
-    let ranked_cap = 64 - usize::from(reserved_index.is_some());
+    let ranked_cap = 64usize.saturating_sub(reserved.len());
     let mut order: Vec<(usize, f32)> = Vec::with_capacity(64);
     for peak in candidates {
         if order.len() == ranked_cap {
             break;
         }
-        if Some(peak.0) != reserved_index {
+        order.push(peak);
+    }
+    for peak in reserved {
+        if order.len() == 64 {
+            break;
+        }
+        if !order.iter().any(|seen| seen.0 == peak.0) {
             order.push(peak);
         }
-    }
-    if let Some(peak) = reserved {
-        order.push(peak);
     }
     for &(ti, _) in &order {
         let tip = *p.get(ti)?;
@@ -1153,6 +1157,10 @@ mod tests {
         let early_peak = [[0.0, 0.0], [90.0, 0.0], [89.0, 3.0], [100.0, 0.0], [65.0, -35.0], [100.0, 0.0], [65.0, 35.0]];
         let Some(InkShape::Arrow { b, .. }) = recognise(&early_peak) else { panic!("{:?}", recognise(&early_peak)) };
         assert_eq!(b, [100.0, 0.0]);
+        // A shaft-jitter transition may take one reserved slot without excluding the real tip.
+        let off_axis = [[0.0, 0.0], [18.0, 0.0], [17.9, 0.6], [20.0, 0.0], [19.7, -1.0], [20.1, 0.0], [20.05, 0.0], [20.2, 0.0], [19.7, 1.0]];
+        let Some(InkShape::Arrow { b, .. }) = recognise(&off_axis) else { panic!("{:?}", recognise(&off_axis)) };
+        assert_eq!(b, [20.0, 0.0]);
     }
 
     #[test]
@@ -1368,7 +1376,13 @@ mod tests {
         // A short step between two right angles on a longer outline is a crowded corner: one of
         // the pair goes, so the six corners never reach the caller.
         let stepped = around(&[[0.0, 0.0], [100.0, 0.0], [100.0, 60.0], [92.0, 60.0], [92.0, 52.0], [0.0, 52.0]], 12);
-        assert!(!matches!(recognise(&stepped), Some(InkShape::Polygon(c)) if c.len() == 6), "{:?}", recognise(&stepped));
+        let Some(InkShape::Polygon(c)) = recognise(&stepped) else { panic!("{:?}", recognise(&stepped)) };
+        assert_eq!(c.len(), 4, "{c:?}");
+        // The crowded step merges away, leaving the four outer corners.
+        let expected = [[0.0, 0.0], [100.0, 0.0], [100.0, 60.0], [0.0, 52.0]];
+        for (got, want) in c.iter().zip(expected) {
+            assert!(dist(*got, want) < 1.5, "{got:?} vs {want:?}");
+        }
     }
 
     #[test]

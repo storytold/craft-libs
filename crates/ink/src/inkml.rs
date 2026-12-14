@@ -810,7 +810,7 @@ fn decode_trace(el: &El, context: &Context, max_points: usize) -> Result<Vec<Str
                     Some(_) => (None, channel.diff, channel.accel),
                 };
                 let value = value.ok_or_else(|| Error::BadValue { what: "trace value", value: point.trim().to_owned() })?;
-                if value.unsigned_abs() > i32::MAX as u64 {
+                if i32::try_from(value).is_err() {
                     return Err(Error::BadValue { what: "trace value", value: point.trim().to_owned() });
                 }
                 *channel = Channel { value, diff, accel, prefix: channel.prefix };
@@ -831,7 +831,7 @@ fn decode_trace(el: &El, context: &Context, max_points: usize) -> Result<Vec<Str
                 _ => None,
             }
             .ok_or_else(|| Error::BadValue { what: "trace value", value: point.trim().to_owned() })?;
-            if value.unsigned_abs() > i32::MAX as u64 {
+            if i32::try_from(value).is_err() {
                 return Err(Error::BadValue { what: "trace value", value: point.trim().to_owned() });
             }
             let (diff, accel) = match prefix {

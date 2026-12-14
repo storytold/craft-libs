@@ -489,3 +489,21 @@ fn empty_trace_samples_are_rejected_without_collecting_the_trace() {
     let ink = read(part.as_bytes(), &Limits::default()).expect("a trailing comma is allowed");
     assert_eq!(ink.strokes[0].points.len(), 2);
 }
+
+#[test]
+fn the_signed_coordinate_minimum_is_checked_in_centimetres() {
+    let part = |resolution: &str, trace: &str| {
+        format!(
+            r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="X" name="resolution" value="{resolution}"/><inkml:channelProperty channel="Y" name="resolution" value="1000"/></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">{trace}</inkml:trace></inkml:ink>"##
+        )
+    };
+    // At 2000 values/cm, i32::MIN is -1073741.824 cm: inside the model's ±2147483.647 cm range.
+    let ink = read(part("2000", "!-2147483648 !0").as_bytes(), &Limits::default()).expect("reads");
+    assert!((ink.strokes[0].points[0].x + 1073741.824).abs() < 1e-9, "{:?}", ink.strokes[0].points[0]);
+    // At the default 1000 values/cm it is -2147483.648 cm, outside the model's physical range.
+    let error = read(part("1000", "!-2147483648 !0").as_bytes(), &Limits::default());
+    assert!(matches!(error, Err(InkmlError::BadValue { what: "trace coordinate", .. })), "{error:?}");
+    // The adjacent value stays inside at 1000 values/cm.
+    let ink = read(part("1000", "!-2147483647 !0").as_bytes(), &Limits::default()).expect("reads the adjacent minimum");
+    assert!((ink.strokes[0].points[0].x + 2147483.647).abs() < 1e-9, "{:?}", ink.strokes[0].points[0]);
+}
