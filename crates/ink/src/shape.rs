@@ -156,11 +156,12 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     // Gate the expensive fit on the simplified corner count: a 4,000-point scribble would otherwise
     // scan millions of segment distances before the eight-corner limit rejects it.
     let fits = corners.len() >= 3 && corners.len() <= MAX_CORNERS && p.iter().all(|q| polygon_distance(&corners, *q) <= 0.08 * diag);
-    // A thin upright quadrilateral must pass the outline segment and lap checks too: a displaced
+    // A thin rectangular candidate must pass the outline segment and lap checks too: a displaced
     // midpoint or a long retrace hides inside the polygon fit even though every sample is near a
-    // side. Check the fitted quad in its own frame; the axis-aligned box decides whether the
-    // result is the axis-aligned Rectangle or a rotated four-corner Polygon.
-    let (fitted_clean, box_clean) = if corners.len() == 4 && upright(&corners) {
+    // side. Check the fitted quad itself at any orientation; `upright` and the axis-aligned box
+    // decide whether a valid fit can return the axis-aligned Rectangle or stays a Polygon.
+    let thin_rect = corners.len() == 4 && (upright(&corners) || rectangular(&corners));
+    let (fitted_clean, box_clean) = if thin_rect {
         let [x, y, w, h] = bbox(&corners);
         let sides: Vec<f32> = (0..4).map(|i| dist(corners[i], corners[(i + 1) % 4])).collect();
         let min_side = sides.iter().copied().fold(f32::INFINITY, f32::min);
@@ -168,7 +169,8 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
         if w.min(h) <= 0.1 * w.hypot(h) || min_side * 10.0 <= max_side {
             let tol_box = (0.25 * w.min(h)).max(1.5);
             let ring = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
-            let boxed = p.iter().all(|q| polygon_distance(&ring, *q) <= tol_box)
+            let boxed = upright(&corners)
+                && p.iter().all(|q| polygon_distance(&ring, *q) <= tol_box)
                 && p.windows(2).all(|pair| segment_within_box(pair[0], pair[1], [x, y, w, h], tol_box))
                 && perimeter_covered(&p, &ring, tol_box);
             (fitted_quad_clean(&p, &corners, (0.25 * min_side).max(1.5)), boxed)
@@ -180,15 +182,13 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     };
     let polygonal = fits && is_proper_ring(&corners) && straight_sides(&p, &corners);
     if polygonal {
-        if corners.len() == 4 && upright(&corners) {
-            if !fitted_clean {
-                return None;
-            }
-            if box_clean {
-                let [x, y, w, h] = bbox(&corners);
-                let (x, y, w, h) = snap_square(x, y, w, h);
-                return Some(InkShape::Rectangle { x, y, w, h });
-            }
+        if !fitted_clean {
+            return None;
+        }
+        if corners.len() == 4 && upright(&corners) && box_clean {
+            let [x, y, w, h] = bbox(&corners);
+            let (x, y, w, h) = snap_square(x, y, w, h);
+            return Some(InkShape::Rectangle { x, y, w, h });
         }
         if corners.len() <= MAX_CORNERS {
             return Some(InkShape::Polygon(corners));
@@ -232,13 +232,27 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     let mut peaks: Vec<(usize, f32, f32)> = Vec::new();
     let mut before = 0.0;
     let mut trough = f32::INFINITY;
+    let mut last_peak: Option<(usize, f32)> = None;
+    let mut reserved: Option<(usize, f32)> = None;
     for (i, q) in p.iter().enumerate() {
         let d = dist(tail, *q);
         if d >= before && p.get(i + 1).is_none_or(|after| d > dist(tail, *after)) {
             peaks.push((i, d, trough));
             trough = d;
+            last_peak = Some((i, d));
         } else {
             trough = trough.min(d);
+            // The first point that leaves the last peak's shaft line and heads back toward the
+            // tail marks the transition into the first barb: the previous peak is a tip candidate
+            // no matter how the return jitters afterwards.
+            if reserved.is_none()
+                && let Some((pi, pd)) = last_peak
+            {
+                let off = seg_distance(tail, p[pi], *q);
+                if off > 0.03 * pd || ((pd - d) > 0.02 * pd && off > 0.005 * pd) {
+                    reserved = Some((pi, pd));
+                }
+            }
         }
         before = d;
     }
@@ -266,11 +280,23 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
         previous = d;
     }
     add_group_peaks(&mut candidates, group_first, group_best);
-    // Try the farthest peaks first: a farther sample can pass the shaft check yet leave only one
-    // barb, and the earlier tip is then the real one.
+    // Try the reserved shaft-to-barb transition peak first, then the farthest peaks: a farther
+    // sample can pass the shaft check yet leave only one barb, and the earlier tip is then the
+    // real one. The whole fitting budget stays at 64 candidates.
     candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
-    candidates.truncate(64);
-    for &(ti, _) in &candidates {
+    let mut order: Vec<(usize, f32)> = Vec::with_capacity(64);
+    if let Some(peak) = reserved {
+        order.push(peak);
+    }
+    for peak in candidates {
+        if order.len() == 64 {
+            break;
+        }
+        if order.first().is_none_or(|first| first.0 != peak.0) {
+            order.push(peak);
+        }
+    }
+    for &(ti, _) in &order {
         let tip = *p.get(ti)?;
         let shaft = dist(tail, tip);
         let straight = p.get(..=ti)?.iter().all(|q| seg_distance(tail, tip, *q) <= (0.06 * shaft).max(1.5));
@@ -758,7 +784,7 @@ fn perimeter_traversal(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> bool
     let (cx, cy) = (x0 + rx, y0 + ry);
     let angle = |q: &[f32; 2]| ((q[1] - cy) / ry).atan2((q[0] - cx) / rx);
     let mut previous = angle(&p[0]);
-    let mut progress: f32 = 0.0;
+    let (mut forward, mut backward) = (0.0f32, 0.0f32);
     for q in &p[1..] {
         let next = angle(q);
         let mut delta = next - previous;
@@ -767,10 +793,19 @@ fn perimeter_traversal(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> bool
         } else if delta < -std::f32::consts::PI {
             delta += std::f32::consts::TAU;
         }
-        progress += delta;
+        if delta >= 0.0 {
+            forward += delta;
+        } else {
+            backward -= delta;
+        }
         previous = next;
     }
-    progress.abs() >= 0.95 * std::f32::consts::TAU
+    // One direction must make the lap; the other must stay within small pen reversals, so a full
+    // lap followed by a large retraced arc is rejected even though its net turn is a full lap.
+    let progress = forward - backward;
+    let lap = 0.95 * std::f32::consts::TAU;
+    let wobble = 0.1 * std::f32::consts::TAU;
+    (progress >= lap && backward <= wobble) || (-progress >= lap && forward <= wobble)
 }
 
 /// How far the path turns at `b` coming from `a` and going on to `c`, degrees (0 = straight on).
@@ -1107,6 +1142,10 @@ mod tests {
         let overshoot = [[0.0, 0.0], [18.0, 0.0], [17.9, 0.0], [20.0, 0.0], [19.7, -1.0], [20.1, 0.0], [19.7, 1.0]];
         let Some(InkShape::Arrow { b, .. }) = recognise(&overshoot) else { panic!("{:?}", recognise(&overshoot)) };
         assert_eq!(b, [20.0, 0.0]);
+        // A jittered return with two farther peaks still keeps the shaft-to-barb transition peak.
+        let jittered = [[0.0, 0.0], [18.0, 0.0], [17.9, 0.0], [20.0, 0.0], [19.7, -1.0], [20.1, 0.0], [20.05, 0.0], [20.2, 0.0], [19.7, 1.0]];
+        let Some(InkShape::Arrow { b, .. }) = recognise(&jittered) else { panic!("{:?}", recognise(&jittered)) };
+        assert_eq!(b, [20.0, 0.0]);
     }
 
     #[test]
@@ -1236,6 +1275,12 @@ mod tests {
                 [50.0 + 50.0 * a.cos(), 2.0 + 2.0 * a.sin()]
             })
             .collect();
+        // One full lap, then the first 90 degrees traced again and retraced: the extra arc cancels
+        // in net progress, but its reverse travel is large.
+        let mut lapped: Vec<[f32; 2]> = (0..=72).map(|i| ellipse(i as f32 * 5.0)).collect();
+        lapped.extend((1..=18).map(|i| ellipse(i as f32 * 5.0)));
+        lapped.extend((0..18).rev().map(|i| ellipse(i as f32 * 5.0)));
+        assert!(!matches!(recognise(&lapped), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&lapped));
         let mut crossed = vec![[100.0, 2.0], [0.0, 2.0], [100.0, 2.0]];
         crossed.extend(clean.clone());
         assert!(!matches!(recognise(&crossed), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&crossed));
@@ -1694,6 +1739,15 @@ mod tests {
         for outline in [&translated[..], &origin[..]] {
             assert!(matches!(recognise(outline), Some(InkShape::Polygon(_))), "{:?}", recognise(outline));
         }
+        // At 45 degrees the axis-aligned box is nearly square, so the side-ratio gate must still
+        // validate the fitted rectangle: the crossing stays ink and the clean outline stays a Polygon.
+        let a45 = 45f32.to_radians();
+        let rotate45 = |[x, y]: [f32; 2]| [x * a45.cos() - y * a45.sin(), x * a45.sin() + y * a45.cos()];
+        let crossing45: Vec<[f32; 2]> =
+            [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [50.0, 1.5], [0.0, 4.0], [0.0, 0.0]].into_iter().map(rotate45).collect();
+        assert_eq!(recognise(&crossing45), None, "{:?}", recognise(&crossing45));
+        let outline45: Vec<[f32; 2]> = [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0]].into_iter().map(rotate45).collect();
+        assert!(matches!(recognise(&outline45), Some(InkShape::Polygon(_))), "{:?}", recognise(&outline45));
     }
 
     #[test]
