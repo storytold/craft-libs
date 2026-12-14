@@ -467,7 +467,6 @@ impl<'a> Menu<'a> {
         mnemonic: Option<char>,
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
     ) -> MenuItemOutput {
-        let wraps = Env::of(ui).get::<MenuWraps>().0;
         let mut head = MenuItem::submenu(label.clone()).enabled(enabled);
         if let Some(key) = key {
             head = head.automation_key(key);
@@ -476,6 +475,17 @@ impl<'a> Menu<'a> {
             head = head.mnemonic(letter);
         }
         let head = head.show(ui);
+        Self::show_submenu_for(ui, label, head, body)
+    }
+
+    /// Opens a submenu from its drawn head, retaining that row's sizing, bindings and keyboard behavior.
+    pub fn show_submenu_for(
+        ui: &mut Ui,
+        label: impl Into<Label>,
+        head: MenuItemOutput,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
+    ) -> MenuItemOutput {
+        let wraps = Env::of(ui).get::<MenuWraps>().0;
         let mut open = head.submenu_open;
         let show = |ui: &mut Ui| {
             Menu::submenu(label, &head.response)
@@ -557,9 +567,8 @@ impl Component for Menu<'_> {
             level.run(row);
             frame::request_repaint(&cx.core.ctx);
         }
-        // The rows run after this, so the pass that moved the pointer onto a row paints it, and the row it left, as the
-        // level now has them.
-        if crate::runtime::pointer::frame(&cx.core.ctx).delta != egui::Vec2::ZERO {
+        // The rows run after this. Follow entry and changed positions, preserving keyboard selection on repeated moves.
+        if crate::runtime::pointer::position_changed(&cx.core.ctx) {
             let ctx = cx.core.ctx.clone();
             level.follow_pointer(|row| crate::runtime::pointer::hovers(&ctx, row));
         }

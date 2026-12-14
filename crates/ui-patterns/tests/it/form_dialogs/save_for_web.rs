@@ -1136,6 +1136,22 @@ fn the_selected_four_up_pane_has_the_accent_outline() {
     assert!(!accent_outlined(&mut fixture, accent, original), "Original is never outlined");
 }
 
+/// At ordinary desktop widths, the four-up comparison gets a clear majority of the space, with room for insets.
+#[trial]
+fn four_up_gives_the_comparison_most_of_the_dialog_width() {
+    let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(128)));
+    let four_up = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&four_up).idle(4);
+    let panes = pane_rects(&fixture);
+    assert_eq!(panes.len(), 4);
+    let comparison = panes.into_iter().reduce(|a, b| a.union(b)).expect("the four previews");
+    let dialog = dialog_rect(&fixture);
+    let minimum_width = dialog.width() * 0.55;
+    assert!(comparison.width() > minimum_width, "the four-up comparison at {comparison:?} has a clear majority of {dialog:?}");
+    let format = fixture.by_label("Format").expect("the Format control").rect;
+    assert!(format.left() > comparison.right() && format.right() < dialog.right(), "the Format control stays beside the comparison: {format:?}");
+}
+
 /// The last caption line of the Original pane for `IMAGE`.
 const ORIGINAL_CAPTION: &str = "poster.psd  ·  200 × 100 px";
 

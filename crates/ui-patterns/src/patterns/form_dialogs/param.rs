@@ -6,8 +6,9 @@ mod parse;
 
 use super::fields::{DialogFields, FieldValue};
 use crate::contract::Tooltip;
+use crate::list::ThumbAspect;
 use crate::patterns::blend_keys::BlendKeyEntry;
-use crate::primitives::IconSpec;
+use crate::primitives::{ContentPainterCx, IconSpec};
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, ListingRequest, PathKind};
 use crate::text::StepArrows;
@@ -15,7 +16,7 @@ use crate::value_drag::SliderScale;
 use craft_behavior::{CancelReason, EditEvent, EditEvents, GestureId, GesturePhase, IconId, NumberCodec};
 use craft_host::PickRequest;
 use craft_theme::Srgba;
-use egui::{Response, Ui};
+use egui::{Rect, Response, Ui};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -610,6 +611,7 @@ pub(crate) struct RowOptions {
     /// The button after a read-only row's text, as its action id and label ([`Param::action`]).
     action: Option<(String, Label)>,
     range_decimals: Option<u32>,
+    pub(crate) truncated_range_display: Option<usize>,
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
     pub(crate) popup_slider: bool,
@@ -669,6 +671,8 @@ pub(crate) struct RowOptions {
     option_descriptions: Vec<(String, Label)>,
     /// The icon of a choice row's option, by option id ([`Param::option_icon`]).
     option_icons: Vec<(String, IconSpec<'static>)>,
+    /// The painter of a choice row's option pictures and their shape ([`Param::option_pictures`]).
+    option_pictures: Option<OptionPictures>,
     /// The row's select has a search field.
     searchable: bool,
     /// The row's open list shows every option down to the screen's edge (`Select::lists_every_option`).
@@ -902,6 +906,29 @@ impl PartialEq for ChangeHook {
     }
 }
 
+type PaintOption = dyn Fn(&str, &ContentPainterCx, Rect) + Send + Sync;
+
+/// The pictures of a choice row's options ([`Param::option_pictures`]). Equal only to a clone of itself.
+#[derive(Clone)]
+pub(crate) struct OptionPictures {
+    /// The width of each picture as a multiple of its height.
+    pub(crate) aspect: ThumbAspect,
+    /// Paints the picture of the option with the id into the rect.
+    pub(crate) paint: Arc<PaintOption>,
+}
+
+impl fmt::Debug for OptionPictures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OptionPictures").field("aspect", &self.aspect).finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for OptionPictures {
+    fn eq(&self, other: &Self) -> bool {
+        self.aspect == other.aspect && Arc::ptr_eq(&self.paint, &other.paint)
+    }
+}
+
 impl Param {
     /// The stable draft owner of a hosted parameter row.
     pub(crate) fn draft_owner(dialog: egui::Id, key: &str) -> egui::Id {
@@ -1026,10 +1053,23 @@ impl Param {
         self
     }
 
-    /// Shows `icon` before the label of the choice option `id`. The icon does not change the option's stored value.
+    /// Shows `icon` before the label of the choice option `id`. The icon does not change the option's stored value. A row
+    /// with [pictures](Param::option_pictures) shows them instead.
     #[must_use]
     pub fn option_icon(mut self, id: impl Into<String>, icon: impl Into<IconSpec<'static>>) -> Self {
         keyed_value(&mut self.options.get_or_insert_default().option_icons, id.into(), icon.into());
+        self
+    }
+
+    /// Draws a picture before the label of every option of a choice row, in the open list and on the closed field, as
+    /// wide as `aspect` makes it. `paint` gets the option's id and the rect to paint into, and leaves the rect empty for
+    /// an id it has no picture for (the row also asks for a current value the list lacks). It runs in every pass that
+    /// shows the picture, so a costly one is kept in a texture store. The pictures change neither the options' names nor
+    /// the stored value. They take the place of the row's [option icons](Param::option_icon). A second call replaces the
+    /// first.
+    #[must_use]
+    pub fn option_pictures(mut self, aspect: ThumbAspect, paint: impl Fn(&str, &ContentPainterCx, Rect) + Send + Sync + 'static) -> Self {
+        self.options.get_or_insert_default().option_pictures = Some(OptionPictures { aspect, paint: Arc::new(paint) });
         self
     }
 
@@ -1073,8 +1113,11 @@ impl Param {
         self.options.as_deref()?.option_descriptions.iter().find(|(held, _)| held == id).map(|(_, text)| text)
     }
 
+    /// The icon of the option `id` of a choice row ([`option_icon`](Param::option_icon)); a row with
+    /// [pictures](Param::option_pictures) shows them instead.
     pub(crate) fn icon_of_option(&self, id: &str) -> Option<&IconSpec<'static>> {
-        self.options.as_deref()?.option_icons.iter().find(|(held, _)| held == id).map(|(_, icon)| icon)
+        let options = self.options.as_deref().filter(|options| options.option_pictures.is_none())?;
+        options.option_icons.iter().find(|(held, _)| held == id).map(|(_, icon)| icon)
     }
 
     /// Why the option `id` is disabled, while it is ([`disabled_option`](Param::disabled_option)).
@@ -1604,6 +1647,15 @@ impl Param {
         self
     }
 
+    /// Cuts a range row's displayed decimals toward zero, leaving stored defaults, steps and typed-value rules unchanged.
+    #[must_use]
+    pub fn truncated_range_display(mut self, places: usize) -> Self {
+        if matches!(self.kind, ParamKind::Range { .. }) {
+            self.options.get_or_insert_default().truncated_range_display = Some(places.min(12));
+        }
+        self
+    }
+
     /// The step of a [`ParamKind::Range`] row, as `SliderField::step`: the slider and the field move by `step` on arrow
     /// keys, the wheel and a scrub, and drags, clicks on the track and typed values snap to it. It takes the place of
     /// the step [`decimals`](Param::decimals) implies; the stored value is still rounded to those decimals. A step that
@@ -2098,6 +2150,11 @@ impl RowOptions {
     /// Whether a choice row's select has a search field.
     pub(crate) fn searchable(&self) -> bool {
         self.searchable
+    }
+
+    /// The pictures of a choice row's options, if it has them.
+    pub(crate) fn option_pictures(&self) -> Option<&OptionPictures> {
+        self.option_pictures.as_ref()
     }
 
     /// Whether a choice row's open list shows every option.

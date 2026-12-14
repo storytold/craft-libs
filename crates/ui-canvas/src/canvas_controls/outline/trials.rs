@@ -1,16 +1,20 @@
 //! Trials of the mask tint: what the host's `tint_opacity` and `edge_width` do to the tint.
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
-use super::{EDGE_ALPHA, FILL_ALPHA, HoverMask, MaskLook, tint};
+use super::{EDGE_ALPHA, FILL_ALPHA, HoverMask, MaskLook, path_runs, tint};
 use crate::primitives::Serials;
 use crate::testing::trial;
-use craft_behavior::kurbo::Rect;
+use craft_behavior::CanvasView;
+use craft_behavior::kurbo::{BezPath, Point, Rect};
 use egui::{Color32, ColorImage};
 
 /// The alpha a covered edge texel carries, as the image stores it.
 const EDGE_A8: u8 = (EDGE_ALPHA * 255.0).round() as u8;
 /// The alpha a fully covered texel carries at the framework's own fill alpha.
 const FILL_A8: u8 = (FILL_ALPHA * 255.0).round() as u8;
+
+/// The viewport for checking a turned and mirrored outline at a nonzero screen origin.
+const OUTLINE_VIEWPORT_SIZE: egui::Vec2 = egui::Vec2::new(640.0, 400.0);
 
 /// A 6 x 6 mask with a 4 x 4 covered block at (1, 1), one texel per document unit: the block's
 /// ring sits one texel from an uncovered texel, its middle does not.
@@ -87,4 +91,30 @@ fn a_width_under_one_texel_still_gets_that_texel_and_an_empty_mask_nothing() {
     let empty = HoverMask::sampled(&mut Serials::default(), Rect::new(0.0, 0.0, 6.0, 6.0), |_, _| 0.0);
     let image = tint(&empty, ink(), &MaskLook::of(&empty, Some(1.0), Some(30.0)));
     assert!(image.pixels.iter().all(|p| p.a() == 0), "an object with no coverage draws nothing");
+}
+
+#[trial]
+fn outlines_keep_closed_curved_and_interrupted_runs_under_a_turned_view() {
+    let view = CanvasView::new(egui::Rect::from_min_size(egui::pos2(40.0, 55.0), OUTLINE_VIEWPORT_SIZE), Point::new(32.0, 28.0), 2.0)
+        .rotation(90.0)
+        .flip_x(true);
+    let mut path = BezPath::new();
+    path.move_to((8.0, 12.0));
+    path.line_to((16.0, 12.0));
+    path.line_to((16.0, 20.0));
+    path.close_path();
+    path.move_to((22.0, 14.0));
+    path.curve_to((23.0, 5.0), (30.0, 32.0), (31.0, 22.0));
+    path.line_to((f64::NAN, 24.0));
+    path.line_to((34.0, 26.0));
+    path.line_to((40.0, 30.0));
+
+    let at = |x, y| view.to_screen(Point::new(x, y));
+    let runs = path_runs(&view, &path);
+    let [(closed, true), (curve, false), (line, false)] = runs.as_slice() else { panic!("expected a closed run and two open runs") };
+    assert_eq!(closed, &[at(8.0, 12.0), at(16.0, 12.0), at(16.0, 20.0)]);
+    assert!(curve.len() > 2, "the curved run includes its flattened interior");
+    assert_eq!(curve.first(), Some(&at(22.0, 14.0)));
+    assert_eq!(curve.last(), Some(&at(31.0, 22.0)));
+    assert_eq!(line, &[at(34.0, 26.0), at(40.0, 30.0)]);
 }

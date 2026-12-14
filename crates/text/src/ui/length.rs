@@ -15,22 +15,36 @@ pub struct DocUnit {
     pub kind: UnitKind,
     /// The document's resolution, which sizes `Pixels`.
     pub pixels_per_inch: f64,
+    /// The unit a number typed without a unit is in; `None` for `kind` ([`DocUnit::bare_in`]).
+    pub bare: Option<UnitKind>,
 }
 
 impl DocUnit {
     /// `kind` (a length kind or `Pixels`), with the document's resolution for pixels.
     pub const fn new(kind: UnitKind, pixels_per_inch: f64) -> Self {
-        DocUnit { kind, pixels_per_inch }
+        DocUnit { kind, pixels_per_inch, bare: None }
     }
 
     /// Points at 72 pixels per inch: the default of every control.
     pub const fn points() -> Self {
-        DocUnit { kind: UnitKind::Points, pixels_per_inch: UnitKind::POINTS_PER_INCH }
+        DocUnit { kind: UnitKind::Points, pixels_per_inch: UnitKind::POINTS_PER_INCH, bare: None }
     }
 
-    /// The lengths a field over points shows in this unit.
+    /// A number typed without a unit is in `unit` rather than in `kind`, for a preference such as "numbers without
+    /// units are points". Typed units and the shown unit are unchanged.
+    #[must_use]
+    pub const fn bare_in(mut self, unit: UnitKind) -> Self {
+        self.bare = Some(unit);
+        self
+    }
+
+    /// The lengths a field over points shows in this unit, reading a bare number in `bare` when set.
     pub(crate) const fn lengths(self) -> LengthUnits {
-        LengthUnits::new(UnitKind::Points, self.kind, self.pixels_per_inch)
+        let lengths = LengthUnits::new(UnitKind::Points, self.kind, self.pixels_per_inch);
+        match self.bare {
+            Some(unit) => lengths.bare_in(unit),
+            None => lengths,
+        }
     }
 }
 

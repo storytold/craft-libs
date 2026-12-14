@@ -305,6 +305,33 @@ fn a_wheel_that_zooms_carries_its_lines_and_the_gesture_gathers_them() {
 }
 
 #[trial]
+fn the_system_dialog_blocks_fractional_ctrl_wheel_zoom_until_it_closes() {
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+
+    let view = Id::unique("external_dialog_canvas");
+    let at = Pos2::new(200.0, 150.0);
+    let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    let fine_wheel = || wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, 0.4), TouchPhase::Move, ctrl);
+    let mut frames = Frames::new();
+    let mut step = |external, events| {
+        set_input(&frames.ctx, FrameInput::new(RootEnv::default().ctrl_wheel_pinch(true)).external_modal(external));
+        let mut share = None;
+        frames.frame_without_input(events, |ui| {
+            let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+            register(ui.ctx(), WheelTaker::new(view, room).vertical(true).zoom(true));
+            share = take_share(ui.ctx(), view);
+        });
+        share
+    };
+    step(false, vec![pointer::moved(at)]);
+    step(false, vec![]);
+    let blocked = step(true, vec![fine_wheel()]);
+    assert!(blocked.is_none_or(|wheel| wheel.zoom_lines == Vec2::ZERO && wheel.zoom == 1.0), "the dialog owns the wheel: {blocked:?}");
+    let resumed = step(false, vec![fine_wheel()]);
+    assert!(resumed.is_some_and(|wheel| wheel.zoom_lines.y > 0.0 && wheel.zoom > 1.0), "canvas zoom resumes: {resumed:?}");
+}
+
+#[trial]
 fn a_wheel_gesture_ends_for_a_value_control_in_any_wheel_scope_and_not_for_a_scroll_region_or_the_canvas() {
     let panel = Id::unique("gesture_panel");
     let slider = Id::unique("gesture_slider");
@@ -1356,13 +1383,7 @@ fn speed_steps(os: Os, speed: WheelSpeed) -> [Took; 4] {
     frames.root(RootEnv::default().wheel_speed(speed));
     frames.idle(2, &mut show);
     frames.frame(vec![pointer::moved(at)], &mut show);
-    // egui reports Ctrl as `ctrl` and `command` off macOS, and Cmd as `mac_cmd` and `command` on it: egui's zoom
-    // modifier either way.
-    let zoom_mods = if os == Os::Mac {
-        Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE }
-    } else {
-        Modifiers { ctrl: true, command: true, ..Modifiers::NONE }
-    };
+    let zoom_mods = craft_keymap::Mods::CMD.to_egui(os);
     let zoom_notch = wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, 1.0), TouchPhase::Move, zoom_mods);
     let root = ViewportId::ROOT;
     let line = speed_step(&mut frames, root, vec![pointer::wheel_lines(-1.0)], &mut show, &rerun, &seen);

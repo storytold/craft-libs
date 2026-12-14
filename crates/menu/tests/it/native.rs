@@ -174,7 +174,7 @@ fn selected_text(frames: &mut Frames) -> impl FnMut(&mut egui::Ui) + use<> {
 
 /// ⌘ on a Mac keyboard, with ⇧ when `shift`: the modifiers egui reports for a key equivalent.
 fn mac_cmd(shift: bool) -> Modifiers {
-    Modifiers { shift, mac_cmd: true, command: true, ..Modifiers::NONE }
+    Mods { shift, ..Mods::CMD }.to_egui(craft_keymap::Platform::Mac)
 }
 
 fn key(key: Key, pressed: bool, modifiers: Modifiers) -> egui::Event {

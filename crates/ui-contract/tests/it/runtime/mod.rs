@@ -28,6 +28,7 @@ pub(crate) mod part_request;
 pub(crate) mod paste;
 pub(crate) mod pen;
 pub(crate) mod pointer;
+pub(crate) mod pointer_shapes;
 pub(crate) mod popup_registry;
 pub(crate) mod repeats;
 pub(crate) mod theme_app;

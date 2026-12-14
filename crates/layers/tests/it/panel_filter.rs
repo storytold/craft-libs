@@ -634,3 +634,25 @@ fn a_greyed_filter_bar_keeps_the_rows_in_place_and_takes_no_edit() {
     assert_eq!(enabled_filter.name, "zz", "the enabled bar takes the typing");
     assert_eq!(greyed_filter, LayerFilter::default(), "the greyed bar takes no edit, not even Find Layers' switch to Name");
 }
+
+#[trial]
+fn disabling_a_mixed_filter_does_not_add_layers_controls() {
+    use craft_behavior::Mixed;
+
+    let enabled = Rc::new(Cell::new(true));
+    let shown = Rc::clone(&enabled);
+    let tree = Tracked::new(FakeLayers::boards());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut filter = Mixed::Mixed;
+        let _ = LayersPanel::new(&tree).filter(Bind::bound_mixed(&mut filter)).filter_enabled(shown.get()).show(ui);
+        assert_eq!(filter, Mixed::Mixed);
+    });
+    fixture.room(ONE_PANEL).settle();
+    assert!(fixture.by_label("Search layers").is_none(), "a mixed filter has no concrete controls");
+    let top = fixture.by_label("Cover").expect("a visible layer").rect.top();
+
+    enabled.set(false);
+    fixture.settle();
+    assert!(fixture.by_label("Search layers").is_none(), "disabling does not add controls for a mixed filter");
+    assert_eq!(fixture.by_label("Cover").expect("the same layer is visible").rect.top(), top);
+}
