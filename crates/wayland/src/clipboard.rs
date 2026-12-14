@@ -352,7 +352,7 @@ struct SourceEntry {
     /// The sync after set_selection, or None once a later selection has superseded local reads.
     local_read_sync: Option<u64>,
     /// The compositor offered exactly these formats back before that sync: it published this source.
-    /// A later selection that arrives while we have focus replaced it, and clears this.
+    /// Any later selection except a refocus selection with these formats replaced it, and clears this.
     published: bool,
 }
 
@@ -360,9 +360,9 @@ struct CurrentOffer {
     offer: WlDataOffer,
     mimes: Vec<String>,
     expired: bool,
-    /// A selection that arrives on the way into focus after our write's sync and offers exactly the formats
-    /// of our source, which the compositor published and has neither cancelled nor replaced: its echo of
-    /// our copy, sent again on each refocus. While it is expired (no focus) our source still answers.
+    /// The refocus selection after our write's sync, offering exactly the formats of our source, which the
+    /// compositor published and has neither cancelled nor replaced: its echo of our copy, sent again on each
+    /// refocus. While it is expired (no focus) our source still answers.
     own_echo: bool,
 }
 
@@ -378,6 +378,10 @@ struct SeatEntry {
     published_source: Option<u64>,
     selection: Option<CurrentOffer>,
     dnd_offer: Option<WlDataOffer>,
+    /// After a keyboard leave, the first selection is the refocus selection, the current one sent again just before or
+    /// just after the next enter, if it comes before the reply to the sync sent on that enter: that sync's token, or
+    /// `u64::MAX` until the enter.
+    refocus_until: Option<u64>,
 }
 
 impl SeatEntry {
@@ -483,6 +487,7 @@ impl State {
                 published_source: None,
                 selection: None,
                 dnd_offer: None,
+                refocus_until: None,
             },
         );
     }
@@ -1036,6 +1041,7 @@ impl Dispatch<WlSeat, u32> for State {
                 if let Some(sel) = &mut entry.selection {
                     sel.expired = true;
                 }
+                entry.refocus_until = Some(u64::MAX);
                 if kb.version() >= INPUT_RELEASE_SINCE {
                     kb.release();
                 }
@@ -1061,7 +1067,7 @@ impl Dispatch<WlSeat, u32> for State {
 }
 
 impl Dispatch<WlKeyboard, u32> for State {
-    fn event(state: &mut Self, _: &WlKeyboard, event: wl_keyboard::Event, &seat_name: &u32, _: &Connection, _: &QueueHandle<Self>) {
+    fn event(state: &mut Self, _: &WlKeyboard, event: wl_keyboard::Event, &seat_name: &u32, conn: &Connection, qh: &QueueHandle<Self>) {
         let Some(entry) = state.seats.get_mut(&seat_name) else { return };
         match event {
             wl_keyboard::Event::Enter { serial, .. } => {
@@ -1070,6 +1076,12 @@ impl Dispatch<WlKeyboard, u32> for State {
                 if let Some(sel) = &mut entry.selection {
                     sel.expired = false;
                 }
+                // A refocus selection sent with this enter arrives before a sync sent now returns.
+                if entry.refocus_until.is_some() {
+                    entry.refocus_until = Some(state.next_sync_id);
+                    conn.display().sync(qh, SyncToken(state.next_sync_id));
+                    state.next_sync_id += 1;
+                }
                 state.latest_seat = Some(seat_name);
             }
             wl_keyboard::Event::Leave { .. } => {
@@ -1077,6 +1089,7 @@ impl Dispatch<WlKeyboard, u32> for State {
                 if let Some(sel) = &mut entry.selection {
                     sel.expired = true;
                 }
+                entry.refocus_until = Some(u64::MAX);
             }
             wl_keyboard::Event::Key { serial, .. } | wl_keyboard::Event::Modifiers { serial, .. } => {
                 entry.latest_serial = Some(serial);
@@ -1128,6 +1141,7 @@ impl Dispatch<WlDataDevice, u32> for State {
                     return;
                 };
                 let mimes = id.as_ref().map(|offer| state.pending_offers.remove(&offer.id()).unwrap_or_default());
+                let refocus = entry.refocus_until.take().is_some_and(|sync| state.last_sync_done < sync);
                 // The compositor can echo our own selection before the write's sync. After it,
                 // follow the new selection (including a clear) even if cancellation is delayed.
                 // Keep the source alive for send requests and normal seat teardown.
@@ -1141,15 +1155,15 @@ impl Dispatch<WlDataDevice, u32> for State {
                         source.published |= own_formats;
                     } else {
                         source.local_read_sync = None;
-                        // The compositor sends a selection while we have focus only when a new one is set, so it
-                        // replaced ours even if our source's cancellation has not arrived yet. On the way into focus
-                        // it sends the current selection again. Format names alone also match another program's copy
-                        // of the same kind: only a source it published, and has neither cancelled nor replaced since,
-                        // can come back as an echo.
-                        if entry.has_keyboard_focus {
+                        // Only the refocus selection, the current one sent again around an enter, can be our echo.
+                        // Any other selection is a new one, which replaced ours even if our source's cancellation has
+                        // not arrived yet, and so is a refocus selection without our formats. Format names alone also
+                        // match another program's copy of the same kind: only a source the compositor published, and
+                        // has neither cancelled nor replaced since, comes back as an echo.
+                        if !(refocus && own_formats) {
                             source.published = false;
                         }
-                        own_echo = source.published && own_formats;
+                        own_echo = source.published;
                     }
                 }
                 if let Some(old) = entry.selection.take() {
@@ -1256,6 +1270,19 @@ mod tests {
 
         type OfferItems = Vec<(String, Vec<u8>)>;
 
+        /// Whether the server sends the current selection again with a keyboard enter, and on which side of it. A switch to
+        /// the second seat always brings that seat's selection: after its enter, unless this is `Before`.
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub(super) enum SelectionOnEnter {
+            /// No selection with the enter.
+            #[default]
+            None,
+            /// Just before the enter, as the protocol's description of `wl_data_device.selection` reads.
+            Before,
+            /// Right after the enter, as Mutter sends it.
+            After,
+        }
+
         #[derive(Clone, Default)]
         pub(super) struct Shared {
             pub(super) received_from_client: Arc<Mutex<OfferItems>>,
@@ -1269,7 +1296,7 @@ mod tests {
             pub(super) stop_on_get_data_device: Arc<AtomicBool>,
             pub(super) ignore_new_source: bool,
             pub(super) offer_destroyed: Option<Sender<()>>,
-            pub(super) offer_selection_on_enter: bool,
+            pub(super) selection_on_enter: SelectionOnEnter,
             pub(super) withhold_cancel: bool,
         }
 
@@ -1563,6 +1590,37 @@ mod tests {
             }
         }
 
+        /// Sends a selection on a data device: a new offer of these formats, with these bytes behind it.
+        fn offer_selection(
+            client: &Client,
+            dh: &wayland_server::DisplayHandle,
+            device: &ServerDataDevice,
+            mimes: &[String],
+            items: &[(String, Vec<u8>)],
+        ) {
+            if let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(dh, 1, items.to_vec()) {
+                device.data_offer(&offer);
+                for mime in mimes {
+                    offer.offer(mime.clone());
+                }
+                device.selection(Some(&offer));
+            }
+        }
+
+        /// Sends the current selection again, as a compositor does with a keyboard enter: the client's own copy (without
+        /// bytes here), another program's selection with its bytes, or none.
+        fn offer_current_selection(state: &ServerState, client: &Client, dh: &wayland_server::DisplayHandle) {
+            let Some(device) = state.data_devices.first() else { return };
+            match (&state.client_source, &state.external_selection) {
+                (Some((_, mimes)), _) => offer_selection(client, dh, device, mimes, &[]),
+                (None, Some(items)) => {
+                    let mimes: Vec<String> = items.iter().map(|(mime, _)| mime.clone()).collect();
+                    offer_selection(client, dh, device, &mimes, items);
+                }
+                (None, None) => device.selection(None),
+            }
+        }
+
         pub(super) fn start(stream: UnixStream, with_ddm: bool, shared: Shared, stop: Arc<AtomicBool>) -> JoinHandle<()> {
             start_with_config(stream, 5, with_ddm.then_some(3), 1, shared, stop)
         }
@@ -1616,46 +1674,30 @@ mod tests {
                     if state.shared.send_enter.swap(false, Ordering::SeqCst)
                         && let (Some(kb), Some(surface)) = (state.keyboards.first(), &state.surface)
                     {
-                        // A compositor sends the current selection again just before the keyboard enter. The client's
-                        // own copy carries no bytes here; another program's selection keeps its bytes.
-                        if state.shared.offer_selection_on_enter
-                            && let Some(device) = state.data_devices.first()
-                        {
-                            let selection = match (&state.client_source, &state.external_selection) {
-                                (Some((_, mimes)), _) => Some((mimes.clone(), Vec::new())),
-                                (None, Some(items)) => Some((items.iter().map(|(mime, _)| mime.clone()).collect(), items.clone())),
-                                (None, None) => None,
-                            };
-                            match selection {
-                                Some((mimes, items)) => {
-                                    if let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(&dh, 1, items) {
-                                        device.data_offer(&offer);
-                                        for mime in mimes {
-                                            offer.offer(mime);
-                                        }
-                                        device.selection(Some(&offer));
-                                    }
-                                }
-                                None => device.selection(None),
-                            }
+                        if state.shared.selection_on_enter == SelectionOnEnter::Before {
+                            offer_current_selection(&state, &client, &dh);
                         }
                         state.serial += 1;
                         kb.enter(state.serial, surface, Vec::new());
+                        if state.shared.selection_on_enter == SelectionOnEnter::After {
+                            offer_current_selection(&state, &client, &dh);
+                        }
                     }
                     if let Some(items) = state.shared.switch_to_seat2.lock().unwrap_or_else(PoisonError::into_inner).take()
                         && let (Some(kb0), Some(kb1), Some(dev1), Some(surface)) =
                             (state.keyboards.first(), state.keyboards.get(1), state.data_devices.get(1), &state.surface)
                     {
+                        let mimes: Vec<String> = items.iter().map(|(mime, _)| mime.clone()).collect();
+                        let before = state.shared.selection_on_enter == SelectionOnEnter::Before;
                         state.serial += 1;
                         kb0.leave(state.serial, surface);
+                        if before {
+                            offer_selection(&client, &dh, dev1, &mimes, &items);
+                        }
                         state.serial += 1;
                         kb1.enter(state.serial, surface, Vec::new());
-                        if let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(&dh, 1, items.clone()) {
-                            dev1.data_offer(&offer);
-                            for (mime, _) in &items {
-                                offer.offer(mime.clone());
-                            }
-                            dev1.selection(Some(&offer));
+                        if !before {
+                            offer_selection(&client, &dh, dev1, &mimes, &items);
                         }
                     }
                     if let Some(items) = state.shared.push_external.lock().unwrap_or_else(PoisonError::into_inner).take()
@@ -1912,19 +1954,129 @@ mod tests {
         );
     }
 
-    // A compositor offers the selection again just before each keyboard enter, so after a focus round
-    // trip the client's own copy comes back as a new offer. While unfocused, the copy stays readable,
-    // as it was before the first round trip.
+    // A compositor offers the selection again with each keyboard enter, before or after it, so after a focus round
+    // trip the client's own copy comes back as a new offer. While unfocused, the copy stays readable, as it was
+    // before the first round trip.
     #[test]
     fn a_published_copy_stays_readable_while_unfocused_after_each_refocus() {
+        for order in [server::SelectionOnEnter::Before, server::SelectionOnEnter::After] {
+            let (server_end, client_end) = UnixStream::pair().unwrap();
+            let (done, destroyed) = mpsc::channel();
+            let shared = server::Shared { selection_on_enter: order, offer_destroyed: Some(done), ..Default::default() };
+            let mime = "text/plain";
+            let marker = "application/x-craft-clipboard-owner";
+            let stop = Arc::new(AtomicBool::new(false));
+            let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+            let clip = WaylandClipboard::start("test-refocus-echo", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+
+            clip.write(vec![(mime.to_owned(), b"own".to_vec()), (marker.to_owned(), b"token".to_vec())]).unwrap();
+            shared.send_leave.store(true, Ordering::SeqCst);
+            // The enter must follow the leave on the wire.
+            for _ in 0..100 {
+                if !shared.send_leave.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let mut unfocused = Vec::new();
+            for _ in 0..2 {
+                shared.send_enter.store(true, Ordering::SeqCst);
+                let echoed = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+                shared.send_leave.store(true, Ordering::SeqCst);
+                // While focused, the read goes through the compositor, whose offer here carries no bytes.
+                let mut read = clip.read(mime, 1024);
+                for _ in 0..100 {
+                    if read != Ok(Some(Vec::new())) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                    read = clip.read(mime, 1024);
+                }
+                unfocused.push((echoed, read, clip.owns(marker, b"token")));
+            }
+            drop(clip);
+            stop.store(true, Ordering::SeqCst);
+            server_thread.join().unwrap();
+
+            assert_eq!(unfocused, vec![(true, Ok(Some(b"own".to_vec())), Ok(Some(true))); 2], "selection {order:?} the enter");
+        }
+    }
+
+    // Another program can take over from a copy the compositor published, with the same format names and
+    // other bytes, while the window has focus, and the compositor may send our source's cancellation late.
+    // The replaced copy must not answer once focus leaves, nor after the next refocus, before it arrives.
+    #[test]
+    fn a_replaced_copy_does_not_return_before_its_cancellation_arrives() {
+        for order in [server::SelectionOnEnter::Before, server::SelectionOnEnter::After] {
+            let (server_end, client_end) = UnixStream::pair().unwrap();
+            let (done, destroyed) = mpsc::channel();
+            let shared = server::Shared { withhold_cancel: true, selection_on_enter: order, offer_destroyed: Some(done), ..Default::default() };
+            let mime = "text/plain";
+            let marker = "application/x-craft-clipboard-owner";
+            let external = b"external".to_vec();
+            let stop = Arc::new(AtomicBool::new(false));
+            let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+            let clip = WaylandClipboard::start("test-replaced-copy", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+
+            clip.write(vec![(mime.to_owned(), b"own".to_vec()), (marker.to_owned(), b"token".to_vec())]).unwrap();
+            *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(vec![(mime.to_owned(), external.clone()), (marker.to_owned(), b"theirs".to_vec())]);
+            let replaced = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+            let focused = (clip.read(mime, 1024), clip.owns(marker, b"token"));
+            let mut unfocused = Vec::new();
+            for refocus in [false, true] {
+                let mut offered_again = false;
+                if refocus {
+                    // With the enter, the compositor offers the other program's selection again.
+                    shared.send_enter.store(true, Ordering::SeqCst);
+                    offered_again = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+                }
+                shared.send_leave.store(true, Ordering::SeqCst);
+                // The read stops returning the other program's bytes once the client has the leave.
+                let mut read = clip.read(mime, 1024);
+                for _ in 0..100 {
+                    if read != Ok(Some(external.clone())) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                    read = clip.read(mime, 1024);
+                }
+                unfocused.push((refocus, offered_again, read, clip.read(marker, 1024), clip.owns(marker, b"token")));
+            }
+            drop(clip);
+            stop.store(true, Ordering::SeqCst);
+            server_thread.join().unwrap();
+
+            assert!(replaced, "selection {order:?} the enter: the client must have processed the other program's selection");
+            assert_eq!(focused, (Ok(Some(external.clone())), Ok(Some(false))), "selection {order:?} the enter");
+            for (refocus, offered_again, read, token, owns) in &unfocused {
+                assert_eq!(offered_again, refocus, "selection {order:?} the enter: it must have reached the client");
+                assert!(
+                    *read != Ok(Some(external.clone()))
+                        && *read != Ok(Some(b"own".to_vec()))
+                        && *token != Ok(Some(b"token".to_vec()))
+                        && *owns != Ok(Some(true)),
+                    "selection {order:?} the enter: unfocused, the replaced copy answered: {unfocused:?}"
+                );
+            }
+        }
+    }
+
+    // When a refocus brings no selection (the protocol does not promise one when focus moves between surfaces of
+    // one client), a selection that another program sets later, while the window has focus, is a new one, even
+    // with our format names and our source's cancellation still to come.
+    #[test]
+    fn a_selection_set_after_a_refocus_without_one_is_not_our_echo() {
         let (server_end, client_end) = UnixStream::pair().unwrap();
         let (done, destroyed) = mpsc::channel();
-        let shared = server::Shared { offer_selection_on_enter: true, offer_destroyed: Some(done), ..Default::default() };
+        let shared = server::Shared { withhold_cancel: true, offer_destroyed: Some(done), ..Default::default() };
         let mime = "text/plain";
         let marker = "application/x-craft-clipboard-owner";
+        let external = b"external".to_vec();
         let stop = Arc::new(AtomicBool::new(false));
         let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
-        let clip = WaylandClipboard::start("test-refocus-echo", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+        let window = Arc::new(TestWindow::connect(client_end));
+        let clip = WaylandClipboard::start("test-plain-refocus", Arc::clone(&window)).unwrap().unwrap();
 
         clip.write(vec![(mime.to_owned(), b"own".to_vec()), (marker.to_owned(), b"token".to_vec())]).unwrap();
         shared.send_leave.store(true, Ordering::SeqCst);
@@ -1935,85 +2087,45 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let mut unfocused = Vec::new();
-        for _ in 0..2 {
-            shared.send_enter.store(true, Ordering::SeqCst);
-            let echoed = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
-            shared.send_leave.store(true, Ordering::SeqCst);
-            // While focused, the read goes through the compositor, whose offer here carries no bytes.
-            let mut read = clip.read(mime, 1024);
-            for _ in 0..100 {
-                if read != Ok(Some(Vec::new())) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-                read = clip.read(mime, 1024);
+        shared.send_enter.store(true, Ordering::SeqCst);
+        for _ in 0..100 {
+            if !shared.send_enter.load(Ordering::SeqCst) {
+                break;
             }
-            unfocused.push((echoed, read, clip.owns(marker, b"token")));
+            std::thread::sleep(Duration::from_millis(10));
         }
-        drop(clip);
-        stop.store(true, Ordering::SeqCst);
-        server_thread.join().unwrap();
-
-        assert_eq!(unfocused, vec![(true, Ok(Some(b"own".to_vec())), Ok(Some(true))); 2]);
-    }
-
-    // Another program can take over from a copy the compositor published, with the same format names and
-    // other bytes, while the window has focus, and the compositor may send our source's cancellation late.
-    // The replaced copy must not answer once focus leaves, nor after the next refocus, before it arrives.
-    #[test]
-    fn a_replaced_copy_does_not_return_before_its_cancellation_arrives() {
-        let (server_end, client_end) = UnixStream::pair().unwrap();
-        let (done, destroyed) = mpsc::channel();
-        let shared = server::Shared { withhold_cancel: true, offer_selection_on_enter: true, offer_destroyed: Some(done), ..Default::default() };
-        let mime = "text/plain";
-        let marker = "application/x-craft-clipboard-owner";
-        let external = b"external".to_vec();
-        let stop = Arc::new(AtomicBool::new(false));
-        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
-        let clip = WaylandClipboard::start("test-replaced-copy", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
-
-        clip.write(vec![(mime.to_owned(), b"own".to_vec()), (marker.to_owned(), b"token".to_vec())]).unwrap();
+        // The other program's selection must come after everything the client sent on that enter has been
+        // answered: the window's round trip delivers the enter, the clipboard command handles it, and the second
+        // round trip comes back after any request the clipboard sent while handling it.
+        window.roundtrip();
+        let _ = clip.formats();
+        window.roundtrip();
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(vec![(mime.to_owned(), external.clone()), (marker.to_owned(), b"theirs".to_vec())]);
         let replaced = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
-        let focused = (clip.read(mime, 1024), clip.owns(marker, b"token"));
-        let mut unfocused = Vec::new();
-        for refocus in [false, true] {
-            let mut offered_again = false;
-            if refocus {
-                // Before the enter, the compositor offers the other program's selection again.
-                shared.send_enter.store(true, Ordering::SeqCst);
-                offered_again = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+        let focused = clip.read(mime, 1024);
+        shared.send_leave.store(true, Ordering::SeqCst);
+        // The read stops returning the other program's bytes once the client has the leave.
+        let mut read = clip.read(mime, 1024);
+        for _ in 0..100 {
+            if read != Ok(Some(external.clone())) {
+                break;
             }
-            shared.send_leave.store(true, Ordering::SeqCst);
-            // The read stops returning the other program's bytes once the client has the leave.
-            let mut read = clip.read(mime, 1024);
-            for _ in 0..100 {
-                if read != Ok(Some(external.clone())) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-                read = clip.read(mime, 1024);
-            }
-            unfocused.push((refocus, offered_again, read, clip.read(marker, 1024), clip.owns(marker, b"token")));
+            std::thread::sleep(Duration::from_millis(10));
+            read = clip.read(mime, 1024);
         }
+        let token = clip.read(marker, 1024);
+        let owns = clip.owns(marker, b"token");
         drop(clip);
         stop.store(true, Ordering::SeqCst);
         server_thread.join().unwrap();
 
         assert!(replaced, "the client must have processed the other program's selection");
-        assert_eq!(focused, (Ok(Some(external.clone())), Ok(Some(false))));
-        for (refocus, offered_again, read, token, owns) in &unfocused {
-            assert_eq!(offered_again, refocus, "the selection before the enter must have reached the client");
-            assert!(
-                *read != Ok(Some(external.clone()))
-                    && *read != Ok(Some(b"own".to_vec()))
-                    && *token != Ok(Some(b"token".to_vec()))
-                    && *owns != Ok(Some(true)),
-                "unfocused, the replaced copy answered: {unfocused:?}"
-            );
-        }
+        assert_eq!(focused, Ok(Some(external.clone())));
+        assert!(
+            read != Ok(Some(external)) && read != Ok(Some(b"own".to_vec())) && token != Ok(Some(b"token".to_vec())) && owns != Ok(Some(true)),
+            "unfocused, the replaced copy answered: {read:?}, marker {token:?}, owns {owns:?}"
+        );
     }
 
     #[test]
@@ -2154,39 +2266,41 @@ mod tests {
 
     #[test]
     fn per_seat_published_source_does_not_leak_across_seats() {
-        let (server_end, client_end) = UnixStream::pair().unwrap();
-        let shared = server::Shared::default();
-        let stop = Arc::new(AtomicBool::new(false));
-        let server_thread = server::start_with_config(server_end, 5, Some(3), 2, shared.clone(), Arc::clone(&stop));
-        let window = Arc::new(TestWindow::connect(client_end));
+        for order in [server::SelectionOnEnter::Before, server::SelectionOnEnter::After] {
+            let (server_end, client_end) = UnixStream::pair().unwrap();
+            let shared = server::Shared { selection_on_enter: order, ..Default::default() };
+            let stop = Arc::new(AtomicBool::new(false));
+            let server_thread = server::start_with_config(server_end, 5, Some(3), 2, shared.clone(), Arc::clone(&stop));
+            let window = Arc::new(TestWindow::connect(client_end));
 
-        let clip = WaylandClipboard::start("test-seat-source", window).unwrap().unwrap();
-        clip.write(vec![
-            ("text/plain;charset=utf-8".to_owned(), b"seat1-own".to_vec()),
-            ("text/html".to_owned(), b"<b>seat1</b>".to_vec()),
-            ("application/x-craft-clipboard-owner".to_owned(), b"tok1".to_vec()),
-        ])
-        .unwrap();
-        assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(true));
-        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"seat1-own".to_vec()));
+            let clip = WaylandClipboard::start("test-seat-source", window).unwrap().unwrap();
+            clip.write(vec![
+                ("text/plain;charset=utf-8".to_owned(), b"seat1-own".to_vec()),
+                ("text/html".to_owned(), b"<b>seat1</b>".to_vec()),
+                ("application/x-craft-clipboard-owner".to_owned(), b"tok1".to_vec()),
+            ])
+            .unwrap();
+            assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(true), "selection {order:?} the enter");
+            assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"seat1-own".to_vec()), "selection {order:?} the enter");
 
-        *shared.switch_to_seat2.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(vec![("text/plain;charset=utf-8".to_owned(), b"seat2-external".to_vec())]);
-        let mut switched = false;
-        for _ in 0..100 {
-            if clip.formats().unwrap() == ["text/plain;charset=utf-8"] {
-                switched = true;
-                break;
+            *shared.switch_to_seat2.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(vec![("text/plain;charset=utf-8".to_owned(), b"seat2-external".to_vec())]);
+            let mut switched = false;
+            for _ in 0..100 {
+                if clip.formats().unwrap() == ["text/plain;charset=utf-8"] {
+                    switched = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
             }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(switched, "expected active seat switch to expose seat 2's external offer");
-        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"seat2-external".to_vec()));
-        assert_eq!(clip.read("text/html", 1024).unwrap(), None);
-        assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(false));
+            assert!(switched, "selection {order:?} the enter: expected active seat switch to expose seat 2's external offer");
+            assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"seat2-external".to_vec()), "selection {order:?} the enter");
+            assert_eq!(clip.read("text/html", 1024).unwrap(), None, "selection {order:?} the enter");
+            assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(false), "selection {order:?} the enter");
 
-        stop.store(true, Ordering::SeqCst);
-        let _ = server_thread.join();
+            stop.store(true, Ordering::SeqCst);
+            let _ = server_thread.join();
+        }
     }
 
     #[test]
