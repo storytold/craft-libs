@@ -163,13 +163,24 @@ fn light_poly(s: &Scene, m: &ShadowMap, ids: [usize; 3]) -> Vec<LightCorner> {
                 let (ua, ub) = ((p.1[0], q.1[0]), (p.1[1], q.1[1]));
                 let wide_pos = overflows(pa.0, pa.1) || overflows(pb.0, pb.1);
                 let (pz, qz) = (f64::from(p.0[2]), f64::from(q.0[2]));
+                let distance = |z: f64| {
+                    let plane = f64::from(NEAR);
+                    let high = z - plane;
+                    let borrowed = z - high;
+                    (high, (z - (high + borrowed)) + (borrowed - plane))
+                };
                 let lerp = |x: f32, y: f32| {
                     if wide_pos && x.is_finite() && y.is_finite() {
                         let (x, y) = (f64::from(x), f64::from(y));
-                        // Keep the near-plane offset separate from the depth products. Subtracting
-                        // it from either large depth first can lose the offset or round differently
-                        // when the edge direction changes. Reversing the edge flips both signs.
-                        ((x * qz - y * pz + (y - x) * f64::from(NEAR)) / (qz - pz)) as f32
+                        // Weight each value by the other endpoint's distance. Keep the rounding
+                        // remainders of both distances and products for cancellation on wide edges.
+                        // An endpoint on the plane has exactly zero distance. Reversing the edge
+                        // flips both signs, giving the same crossing in either direction.
+                        let ((ph, pl), (qh, ql)) = (distance(pz), distance(qz));
+                        let (a, b) = (x * qh, y * ph);
+                        let products = x.mul_add(qh, -a) - y.mul_add(ph, -b);
+                        let distances = x * ql - y * pl;
+                        ((a - b + (products + distances)) / (qz - pz)) as f32
                     } else if overflows(x, y) {
                         (f64::from(x) + (f64::from(y) - f64::from(x)) * f64::from(k)) as f32
                     } else {
@@ -831,6 +842,18 @@ mod tests {
         assert_eq!(forward, back, "reversing the winding preserves the clipping boundary");
         let expected = f64::from(span) * f64::from(NEAR) / f64::from(depth);
         assert!((f64::from(forward[0]) - expected).abs() <= expected.abs() * 1e-6, "{forward:?} should cross at {expected}");
+    }
+
+    #[test]
+    fn a_wide_edge_on_the_near_plane_keeps_its_endpoint() {
+        let on = [-3e38, 1.0, NEAR];
+        let v = |pos| Vertex { pos, ..Vertex::default() };
+        let s = Scene { vertices: vec![v(on), v([3e38, 3e38, 0.0]), v([3e38, 1.0, 2.0 * NEAR])], ..Scene::default() };
+        for winding in [[0, 1, 2], [1, 0, 2]] {
+            let poly = light_poly(&s, &identity_map(), winding);
+            let endpoint: Vec<_> = poly.iter().map(|(p, _)| *p).filter(|p| p[0] == on[0]).collect();
+            assert_eq!(endpoint, [on, on], "the clipped edge lands on the original endpoint");
+        }
     }
 
     #[test]
