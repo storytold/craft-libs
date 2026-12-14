@@ -3,6 +3,8 @@
 pub(crate) mod crop;
 
 pub(crate) mod display_part;
+
+pub(crate) mod document_origin;
 pub(crate) mod editor;
 
 pub(crate) mod focus_on_show;
@@ -48,6 +50,8 @@ pub(crate) mod rotate_view_cursor;
 pub(crate) mod scrollbars;
 
 pub(crate) mod scroll_limit_keys_wheel;
+
+pub(crate) mod shift_page_step;
 
 pub(crate) mod snap;
 

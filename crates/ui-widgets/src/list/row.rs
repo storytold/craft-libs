@@ -462,6 +462,10 @@ pub struct ListRow<'a> {
     /// The line under the row's label: `Solid` underlines the label span, `Dashed` draws a dashed line under it.
     #[prop]
     pub(super) underline: LabelUnderline,
+    /// A label too long for its row is cut in the middle, keeping its start and its end (a layer name), instead of at
+    /// its end.
+    #[prop]
+    pub(super) elide_middle: bool,
     /// A filled right triangle in the row's trailing top corner, in the label's ink: it marks the list's current row
     /// and mirrors.
     #[prop]
@@ -681,6 +685,12 @@ impl ListRow<'_> {
     pub fn disclosure_part() -> PartRef {
         show::DISCLOSURE.into()
     }
+
+    /// The row part its leading icon is: a host tells a menu asked for on an icon that stands in for a thumbnail
+    /// (`ContextMenuRequest::part`) from one asked for on the row by it.
+    pub fn icon_part() -> PartRef {
+        show::ICON.into()
+    }
 }
 
 impl<'a> ListRow<'a> {
@@ -736,6 +746,7 @@ impl<'a> ListRow<'a> {
             divider_below: true,
             italic: false,
             underline: LabelUnderline::None,
+            elide_middle: false,
             corner_mark: false,
             thumbnails_only: false,
             stripe: None,
@@ -1095,7 +1106,10 @@ impl<'a> ListRow<'a> {
             !self.trailing.iter().any(|held| matches!(&held.item, TrailingItem::Part { part: have, .. } if *have == part)),
             "trailing part {part:?} is already in the row"
         );
-        self.trailing.push(Trailing { item: TrailingItem::Part { part, face, name: name.into(), enabled: true, revealed: false }, optional: false });
+        self.trailing.push(Trailing {
+            item: TrailingItem::Part { part, face, name: name.into(), enabled: true, revealed: false, on: false },
+            optional: false,
+        });
         self
     }
 
@@ -1199,6 +1213,20 @@ impl<'a> ListRow<'a> {
                 && *held == part
             {
                 *value = enabled;
+            }
+        }
+        self
+    }
+
+    /// Sets whether the trailing `part` added earlier shows a state that holds (a layer's lock): its icon rests in the
+    /// row's full ink rather than the faint ink of a rail action, so it does not read as disabled.
+    #[must_use]
+    pub fn part_on(mut self, part: TrailingPart, on: bool) -> Self {
+        for trailing in &mut self.trailing {
+            if let TrailingItem::Part { part: held, on: value, .. } = &mut trailing.item
+                && *held == part
+            {
+                *value = on;
             }
         }
         self

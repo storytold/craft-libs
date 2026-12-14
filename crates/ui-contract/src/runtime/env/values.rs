@@ -201,3 +201,22 @@ pub enum PaneEdge {
     /// The bottom edge.
     Bottom,
 }
+
+/// The screen rect the popups opened in an env are contained in, and the popups opened from those: the menus of a menu
+/// bar stay below the bar. `None`, the root's, lets popups take the whole safe rect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub struct PopupRegion(pub Option<egui::Rect>);
+
+impl PopupRegion {
+    /// Popups contained in `region`; `None` lets them take the whole safe rect.
+    pub fn new(region: Option<egui::Rect>) -> Self {
+        PopupRegion(region)
+    }
+}
+
+impl crate::runtime::env::EnvValue for PopupRegion {
+    fn root() -> Self {
+        PopupRegion(None)
+    }
+}

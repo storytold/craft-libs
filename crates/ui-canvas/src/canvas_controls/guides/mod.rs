@@ -106,6 +106,8 @@ pub struct GuideStyle {
     selected: StyleColor,
     /// The line that follows the pointer while a guide is dragged.
     drag: StyleColor,
+    /// The outline that keeps the drag line visible over artwork and the pasteboard.
+    drag_outline: StyleColor,
     focus: FocusLook,
     /// The width of a guide line.
     width: f32,
@@ -151,8 +153,8 @@ struct HeldGuide;
 /// - A press on a guide selects it, so [`GuidesOutput::select`] reports the key. A press on the canvas background
 ///   (one that reaches the canvas's tool) clears the selection, reported as `Some(None)`. A guide a ruler drag
 ///   creates is not selected.
-/// - While a drag moves or creates a guide, a hairline in the drag colour follows the pointer across the canvas, and
-///   the guides draw as they were when the drag began: a moved guide stays at its old place until the release.
+/// - While a drag moves or creates a guide, a hairline with a contrasting outline follows the pointer across the canvas.
+///   The guides draw as they were when the drag began: a moved guide stays at its old place until the release.
 /// - The units, the zero point and the ruler a guide is placed in come from the canvas
 ///   ([`Canvas::rulers`](crate::canvas::Canvas::rulers)).
 /// - The guide a ruler drag is creating shows and commits through [`ruler_guide`](crate::canvas::ruler_guide): the canvas
@@ -546,6 +548,7 @@ impl Component for Guides<'_> {
             line: cx.color(tokens.color.overlay.guide),
             selected: cx.color(tokens.color.overlay.guide_selected),
             drag: cx.color(tokens.color.overlay.guide_drag),
+            drag_outline: cx.color(craft_theme::ensure_contrast(tokens.color.overlay.handle_fill, tokens.color.overlay.guide_drag, 4.5)),
             focus,
             width: tokens.stroke.thin,
             key_width: tokens.stroke.medium,
@@ -648,7 +651,11 @@ impl Component for Guides<'_> {
         if let Some(live) = live
             && let Some([a, b]) = place::segment(&space.view, live.along, live.position, None, cx.rect)
         {
-            painter.painter.extend(Rule::shapes(&RuleLook { color: style.drag.egui(), width: RuleWidth::Hairline }, a, b, ppp));
+            // One physical pixel of outline on each side of the hairline, at every display scale.
+            let outline = RuleLook { color: style.drag_outline.egui(), width: RuleWidth::Points(3.0 / ppp) };
+            let line = RuleLook { color: style.drag.egui(), width: RuleWidth::Hairline };
+            painter.painter.extend(Rule::shapes(&outline, a, b, ppp));
+            painter.painter.extend(Rule::shapes(&line, a, b, ppp));
         }
     }
 

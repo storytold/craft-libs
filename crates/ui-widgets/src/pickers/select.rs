@@ -6,6 +6,7 @@
 
 use super::dress::{RowDress, SelectPicture};
 use super::face::{SelectFace, toggle_on_key};
+use super::hover_preview;
 use super::rows::EntryRows;
 use super::search;
 use super::words::PickerWords;
@@ -14,7 +15,7 @@ use crate::contract::overlay::{Popup, Trigger};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, CollectionEvent, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, InBar, LeadOnOpen, LeadSource,
     MeasureCx, Numeric, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, PopupHandle, PopupKind, Props as _, Role, Show as _,
-    ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _, step_stop, step_stops,
+    ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _, lead_position, step_stop, step_stops,
 };
 use crate::display::{Divider, Shade, Text};
 use crate::layout_components::Row;
@@ -28,7 +29,8 @@ use crate::style::{ComponentStyle, Ink, StyleCx, SurfaceKind, SurfaceLook, TextL
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps};
 use craft_behavior::overlay::MinWidth;
 use craft_behavior::{
-    CancelReason, GesturePhase, HitLevel, HitPriority, IconId, Metrics, NavMove, PartKey, Selection, Sense, TypeAhead, Value, WheelPhase, wheel_step,
+    CancelReason, GesturePhase, HitLevel, HitPriority, IconId, Metrics, NavMove, PartKey, Preview, Selection, Sense, TypeAhead, Value, WheelPhase,
+    wheel_step,
 };
 use craft_theme::{Flags, Stateful, States};
 use egui::{Rect, Ui, Vec2};
@@ -154,8 +156,8 @@ impl<'a> ListActions<'a> {
 /// has no focus and its list is closed. The field is as wide as its widest entry, placeholder or mixed word, at least a
 /// field length, so it keeps its width whichever is shown. A content-sized select fits that widest face, up to a field
 /// length; a longer one elides. A [`number_cell`](Select::number_cell) select is one number cell wide, as a number
-/// field is. A wheel run is one edit gesture, committed when the wheel gesture ends; over the open list it takes over
-/// the entry the keys previewed.
+/// field is. A wheel run over the closed field is one edit gesture, committed when the wheel gesture ends; over the
+/// open list the wheel previews as the keys do, from the entry they previewed, and a pick commits.
 ///
 /// The face shows the picked entry's [closed label](Entry::closed_label) where it has one; the list, type-ahead and
 /// the accessible value keep the full label. A [`picture`](Select::picture) draws each entry's thumbnail in its row
@@ -215,6 +217,22 @@ pub struct Select<'a, T: Value + 'static> {
     /// closing the list without a pick restores the value.
     #[prop(flag)]
     preview: bool,
+    /// Reports changes to the enabled option under the pointer separately from edits. The preview ends on pointer
+    /// leave, dismissal or activation. On activation, process the preview end before the returned edit. If a select
+    /// disappears while showing a preview, `FrameOutput::ended_previews` names its response id.
+    ///
+    /// Use the returned select to keep the preview output attached. Discarding it triggers `unused_must_use`.
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// use craft_behavior::Preview;
+    /// use craft_ui_widgets::{contract::Bind, pickers::Select};
+    ///
+    /// let mut preview = Preview::Unchanged;
+    /// Select::new("Style", Bind::given(1u8), &[]).hover_preview(&mut preview);
+    /// ```
+    #[prop(must_use)]
+    hover_preview: Option<&'a mut Preview<T>>,
     /// A button in the popup header opens a menu of these rows (a list's own options: sort, view).
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>)")]
     header_menu: Option<HeaderMenu<'a>>,
@@ -239,6 +257,9 @@ pub struct Select<'a, T: Value + 'static> {
     /// The glyph a [`SelectLook::Mark`] face shows after its text, in place of the chevron.
     #[prop]
     mark: Option<IconSpec<'static>>,
+    /// The notches the wheel turned over the open list this pass, as a count and whether forward; the list steps them
+    /// over the entries its search query leaves shown and leads with the entry they reach.
+    wheeled: Option<(usize, bool)>,
 }
 
 impl<'a, T: Value + 'static> Select<'a, T> {
@@ -262,12 +283,14 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             picture_only: false,
             picture_aspect: ThumbAspect::SQUARE,
             preview: false,
+            hover_preview: None,
             header_menu: None,
             list_actions: None,
             number_cell: false,
             no_wheel_when_focused: false,
             look: SelectLook::Field,
             mark: None,
+            wheeled: None,
         }
         .label(label)
     }
@@ -394,6 +417,13 @@ fn step(stops: &[usize], from: Option<usize>, mv: NavMove) -> Option<usize> {
     }
 }
 
+/// The stop the wheel's `notches` (a count and whether forward) reach from the entry at `from`, stepping only over the
+/// stops `shown` keeps; none when that is a stop `shown` drops (the start, hidden, with nowhere to step to).
+fn wheel_target(stops: &[usize], from: Option<usize>, (count, forward): (usize, bool), shown: impl Fn(usize) -> bool) -> Option<usize> {
+    let stops: Vec<usize> = stops.iter().copied().filter(|&at| Some(at) == from || shown(at)).collect();
+    (0..count).fold(from, |to, _| step_stop(&stops, to, forward)).filter(|&at| shown(at))
+}
+
 impl<T: Value + 'static> Component for Select<'_, T> {
     const ROLE: Role = Role::COMBO_BOX;
     const KEYS: crate::runtime::focus::KeyUse = crate::runtime::focus::KeyUse::of(crate::contract::Input::Pointer).with_moves().with_type_ahead();
@@ -488,24 +518,33 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             self.closed_keys(cx, list, &stops);
         }
         // The wheel steps the pick over the field with the list open or closed, one stop a notch, down for a step
-        // forward (as a combo box and a tab strip step); a run over the open list takes over the rows the keys
-        // previewed. The end share of the gesture has no scroll and commits the run. A select that keeps the wheel out
-        // while it has focus takes the notches and drops them; a new gesture's start still commits a run left open.
+        // forward (as a combo box and a tab strip step). Closed, the notches are a run the gesture's end share, which
+        // has no scroll, commits. Open, they only preview, as the keys do, and the list's pick, Tab, Escape or a press
+        // outside ends the gesture; a run left from the closed field is committed first. A select that keeps the wheel
+        // out while it has focus takes the notches and drops them; a new gesture's start still commits a run left open,
+        // as does a start that is only part of a notch.
         let wheel_held = self.no_wheel_when_focused && (cx.is_focused() || list.is_open(cx));
-        if let Some(wheel) = cx.take_wheel() {
-            if matches!(wheel.phase, WheelPhase::End) || (wheel_held && matches!(wheel.phase, WheelPhase::Start)) {
+        if let Some(wheel) = cx.take_value_wheel() {
+            let stepless = wheel.scroll.x == 0.0 && wheel.scroll.y == 0.0;
+            if matches!(wheel.phase, WheelPhase::End) || ((wheel_held || stepless) && matches!(wheel.phase, WheelPhase::Start)) {
                 cx.wheel_run(wheel.phase, None);
             } else if !wheel_held
                 && let StepResult::Set(along) =
                     wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, &wheel, cx.env.direction().is_rtl())
                 && along != 0.0
             {
-                let mut to = self.position(cx.value());
-                for _ in 0..along.abs().round() as usize {
-                    to = step_stop(&stops, to, along < 0.0);
-                }
-                if let Some(value) = to.and_then(|to| self.entries[to].value()) {
-                    cx.wheel_run(wheel.phase, Some(value.clone()));
+                let notches = (along.abs().round() as usize, along < 0.0);
+                if list.is_open(cx) {
+                    if cx.in_wheel_run() {
+                        cx.commit();
+                    }
+                    // The list steps them once it knows which entries its search query leaves shown.
+                    self.wheeled = Some(notches);
+                } else {
+                    let to = wheel_target(&stops, self.position(cx.value()), notches, |_| true);
+                    if let Some(value) = to.and_then(|to| self.entries[to].value()) {
+                        cx.wheel_run(wheel.phase, Some(value.clone()));
+                    }
                 }
             }
         }
@@ -548,6 +587,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let name = cx.label();
         let words = cx.words::<PickerWords>();
         let held = self.position(cx.value());
+        let notches = self.wheeled.take();
+        let stops = step_stops(entries);
         let (searchable, dress, picture) =
             (self.searchable, self.decorate.as_ref(), self.picture.as_ref().map(|picture| (picture, self.picture_aspect)));
         let kept =
@@ -557,6 +598,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let mut header_menu = self.header_menu.as_mut();
         let mut list_actions = self.list_actions.as_mut();
         let mut acted = false;
+        let reports_hover = self.hover_preview.is_some() && cx.resolved.enabled && !cx.resolved.read_only;
+        let mut hovered = None;
         let list = cx.id.with("options");
         let overlay = Overlay::dropdown().list(list);
         // The list as tall as its options within the screen, not the dropdown's share of the window.
@@ -598,12 +641,17 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             // Under command rows as wide as the list's widest row, each option spans the list too, its pick filling
             // the row (a workspace menu's longest command is wider than its names).
             let options = if list_actions.is_some() { options.sizing(Sizing::FillWidth) } else { options };
-            // The reveal is a one-shot request: made on the opening pass only, it does not fight the keys after.
-            let options = match held.filter(|_| Popup::opening(popup, cx)) {
+            // The wheel steps over the entries the search query leaves shown, so each notch reaches a row to lead with.
+            let wheeled = notches.and_then(|notches| {
+                wheel_target(&stops, held, notches, |at| query.trim().is_empty() || kept(at) || matcher.score(labels[at].as_str()).is_some())
+            });
+            // The reveal is a one-shot request: made on the opening pass and on a wheel step only, it does not fight
+            // the keys after; the wheel's entry leads, so Enter picks it, also on the pass that opens the list.
+            let options = match wheeled.or(held.filter(|_| Popup::opening(popup, cx))) {
                 Some(at) => options.reveal(at),
                 None => options,
             };
-            let events = options
+            let shown = options
                 // A kept option matches any query by carrying the query among its texts.
                 .filter(
                     &query,
@@ -617,21 +665,38 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                         (None, Some(owner), Some(key)) => row.automation_key(crate::runtime::access::part_key(owner, key)),
                         _ => row,
                     }
-                })
-                .events;
+                });
+            if reports_hover {
+                hovered = shown.shown.iter().find(|row| row.hovered).map(|row| row.key);
+            }
+            // Where the lead ends the pass, as a row of the unnarrowed list: an entry.
+            let lead = lead_position(ui.ctx(), shown.response.id).filter(|_| query.trim().is_empty());
             if let Some(actions) = list_actions.as_mut() {
                 Divider::horizontal().show(ui);
                 acted = (actions.0)(ui, body);
             }
-            events
+            (shown.events, (lead, wheeled))
         });
+        let (events, state) = events.unzip();
+        // A list that did not show this pass has no query to hide the entry.
+        let (lead, wheeled) = state.unwrap_or_else(|| (None, notches.and_then(|notches| wheel_target(&stops, held, notches, |_| true))));
         if acted {
             popup.close(cx);
+        }
+        // On a pass the wheel stepped, the list's lead moves come both before its reveal (arrows) and after it
+        // (type-ahead), so the preview is the entry the lead ends the pass on, which Enter picks.
+        if let Some(value) = wheeled.and_then(|at| entries.get(at)).and_then(Entry::value).filter(|value| cx.value() != Some(*value)) {
+            cx.propose(value.clone());
+        }
+        if wheeled.is_some()
+            && let Some(value) = lead.and_then(|at| entries.get(at)).and_then(Entry::value).filter(|value| cx.value() != Some(*value))
+        {
+            cx.propose(value.clone());
         }
         let mut picked = None;
         for event in events.into_iter().flatten() {
             match event {
-                CollectionEvent::LeadMoved { key, by, .. } if by == LeadSource::Keys || self.preview => {
+                CollectionEvent::LeadMoved { key, by, .. } if wheeled.is_none() && (by == LeadSource::Keys || self.preview) => {
                     if let Some(value) = entries.get(key).and_then(Entry::value).filter(|value| cx.value() != Some(*value)) {
                         cx.propose(value.clone());
                     }
@@ -639,6 +704,18 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 CollectionEvent::Activate(at) => picked = Some(at),
                 _ => {}
             }
+        }
+        let hover = hovered
+            .filter(|_| picked.is_none() && !acted && ui.closing(popup).is_none() && popup.is_open(cx))
+            .and_then(|at| entries.get(at))
+            .filter(|entry| entry.is_item() && entry.is_enabled())
+            .and_then(Entry::value)
+            .cloned()
+            .and_then(|value| hover_preview::accepted(&mut self.value, value));
+        if let Some(output) = self.hover_preview.as_deref_mut() {
+            *output = hover_preview::follow(cx, hover);
+        } else {
+            hover_preview::remove::<_, T>(cx);
         }
         if let Some(value) = picked.and_then(|at| entries.get(at)).and_then(Entry::value) {
             cx.propose(value.clone());

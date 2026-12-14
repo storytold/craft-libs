@@ -19,7 +19,7 @@ use crate::x_object::{
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
 use hayro_syntax::object::dict::keys::{
-    ACTUAL_TEXT, ANNOTS, AP, AS, C, CA, F, IRT, MCID, N, OC, QUADPOINTS, RECT, RT, SUBTYPE,
+    ACTUAL_TEXT, ANNOTS, AP, AS, C, CA, F, IRT, LANG, MCID, N, OC, QUADPOINTS, RECT, RT, SUBTYPE,
 };
 use hayro_syntax::object::{Array, Dict, Object, Rect, Stream, dict_or_stream};
 use hayro_syntax::page::{ContentReader, Page, Resources, Rotation};
@@ -906,15 +906,24 @@ fn interpret_window<'a>(
 
                 // PdfCraft patch (25): hand the device the sequence's `/ActualText`, from an inline
                 // property list or one named in the resources' `/Properties`.
-                let actual = dict_or_stream(bdc.1)
+                let props = dict_or_stream(bdc.1)
                     .map(|(props, _)| props.clone())
                     .or_else(|| {
                         let name = bdc.1.clone().into_name()?;
                         resources.properties.get::<Dict<'_>>(name)
-                    })
+                    });
+                let actual = props
+                    .as_ref()
                     .and_then(|props| props.get::<hayro_syntax::object::String<'_>>(ACTUAL_TEXT));
                 if let Some(text) = actual {
                     device.actual_text(text.as_bytes());
+                }
+                // Craft patch (language): and its `/Lang`, from the same property list.
+                let lang = props
+                    .as_ref()
+                    .and_then(|props| props.get::<hayro_syntax::object::String<'_>>(LANG));
+                if let Some(lang) = lang {
+                    device.language(lang.as_bytes());
                 }
             }
             TypedInstruction::MarkedContentPointWithProperties(_) => {}

@@ -1,6 +1,6 @@
 //! Step 16's fill of the nodes step 8 created, and of the sub-nodes below them (12.2).
 
-use super::{Access, GridPlace, Name, Numeric, PopupKind, Role, SetPosition, SubNode, scope};
+use super::{Access, GridPlace, Name, Numeric, PopupKind, Role, RunDirection, SetPosition, SubNode, scope};
 use crate::runtime::egui::access::{self as adapter, NodeAction, NodeRole, NodeSpec, Toggle, write_node};
 use crate::runtime::env::Label;
 use crate::runtime::inspect::{self, Finding};
@@ -410,16 +410,22 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     let id = sub_node_id(decl.owner, node.part);
     let Role::Node(role) = node.role else { return };
     if let Some(run) = &node.run {
+        let rect = node.bounds.unwrap_or(decl.rect);
+        let positions = if run.from_left {
+            adapter::from_leading_edge(run.direction == RunDirection::RightToLeft, rect.width(), &run.positions, &run.widths)
+        } else {
+            run.positions.clone()
+        };
         adapter::write_run(
             ctx,
             &adapter::RunNode {
                 id,
                 parent: decl.parent,
-                rect: node.bounds.unwrap_or(decl.rect),
+                rect,
                 clip: decl.clip,
                 text: &run.text,
-                rtl: run.rtl,
-                positions: &run.positions,
+                direction: run.direction,
+                positions: &positions,
                 widths: &run.widths,
             },
         );
@@ -443,8 +449,8 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     spec.author_id = node.key.clone();
     spec.rect = Some(node.bounds.unwrap_or(decl.rect));
     spec.clip = decl.clip;
-    spec.label = name.text.clone();
-    spec.labelled_by = name.labelled_by.clone();
+    spec.label = name.text;
+    spec.labelled_by = name.labelled_by;
     spec.description = node.description.clone();
     spec.numeric = numeric.cloned();
     // The composite's declared value and colour win; else the face painted for the part gives its own.
@@ -480,7 +486,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
         ctx,
         decl.component,
         &RoleRule::new(role)
-            .named(name.text.is_some() || !name.labelled_by.is_empty())
+            .named(spec.label.is_some() || !spec.labelled_by.is_empty())
             .range(numeric.map(|numeric| &numeric.range))
             .positioned(node.position.is_some())
             .leveled(spec.level.is_some())

@@ -59,6 +59,11 @@ impl<'a> ContentPainterCx<'a> {
         StyleCx::of_env(self.painter.ctx(), self.env).surface_ink(self.ink)
     }
 
+    /// The light or dark mode of this painter's scope, including a container's theme override.
+    pub fn mode(&self) -> craft_theme::Mode {
+        self.env.view().mode()
+    }
+
     /// Paints framework content with the scope's tokens, direction and surface ink. The draw inherits this
     /// painter's clipping, fades and disabled data treatment.
     pub fn with_draw<R>(&self, paint: impl FnOnce(&Draw<'_>) -> R) -> R {

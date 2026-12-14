@@ -266,8 +266,30 @@ fn fill_overlay_tints_the_sampling_area_or_the_excluded_area() {
     };
     // Sampling Area: the sampled cells the fill area does not cover; nothing outside the plane.
     assert_eq!(tinted(false), [true, false, false, true, false, false]);
-    // Excluded Area: the cells inside the plane that are not sampled and not filled.
-    assert_eq!(tinted(true), [false, false, true, false, false, false]);
+    // Excluded Area: both the fill cell and the unsampled cell, with the same plane boundary.
+    assert_eq!(tinted(true), [false, true, true, false, false, false]);
+}
+
+#[trial]
+fn fill_overlay_controls_are_disabled_until_the_overlay_is_shown() {
+    let mut settings = FillSettings::default();
+    assert_eq!(settings.color, [133, 208, 68]);
+    settings.color = [12, 34, 56];
+    let mut rig = Rig::new(settings, FillLimits::new(10, 100));
+    let section = rig.fixture.by_label("Sampling Area Overlay").expect("the overlay section");
+    rig.fixture.click(&section).settle();
+
+    for visible in [true, false, true] {
+        let toggle = rig.fixture.by_label("Show Sampling Area").expect("the visibility checkbox");
+        assert!(!rig.fixture.tree().is_disabled_key(toggle.node));
+        assert_eq!(rig.with(|workspace| workspace.settings().show_overlay), visible);
+        for name in ["Opacity", "Color", "Indicates"] {
+            let target = rig.fixture.by_label(name).expect(name);
+            assert_eq!(rig.fixture.tree().is_disabled_key(target.node), !visible, "{name}, visibility {visible}");
+        }
+        assert_eq!(rig.with(|workspace| workspace.settings().color), [12, 34, 56], "a supplied colour survives visibility changes");
+        rig.fixture.click(&toggle).settle();
+    }
 }
 
 const REMEMBERED: SaveKey = SaveKey::new("trial.fill");
@@ -350,6 +372,19 @@ fn expand_and_contract_keys_edit_the_fill_area() {
     assert!(set("expand", serde_json::json!("wide")).is_err(), "text is not an amount");
     let edits = rig.with(|workspace| workspace.session().fill_edits.clone());
     assert_eq!(edits, vec![FillAreaEdit::grow(true, 3.0), FillAreaEdit::grow(false, 2.0)]);
+}
+
+/// The Sampling Brush's two mode buttons are named like the reference application's options bar buttons (Add to
+/// sampling area, Subtract from sampling area; storytold/photocraft#9514), and the second makes the next stroke
+/// subtract.
+#[trial]
+fn sampling_brush_modes_name_the_sampling_area() {
+    let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 100));
+    assert!(rig.fixture.by_label("Add to sampling area").is_some(), "the bar names the add button");
+    let subtract = rig.fixture.by_label("Subtract from sampling area").expect("the bar names the subtract button");
+    rig.fixture.click(&subtract);
+    rig.line(2);
+    assert_eq!(committed(&rig.events()).map(|stroke| stroke.mode), Some(EditMode::Subtract), "the stroke subtracts");
 }
 
 /// Typed opacity clamping reports one alert through the hosted workspace, with the framework's range words.

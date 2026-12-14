@@ -35,7 +35,7 @@ pub use session::{
     AutoName, BitDepthSetting, EditMode, EditState, FEET_FRAMES_START, MAX_COMMENT_CHARS, MAX_NAME_CHARS, SESSION_EXTENSION, Session, SessionError,
     Tool, TrackView, ZoomState, ZoomToggle, truncate_chars,
 };
-pub use source::{FileFormat, Source, SourceAudio, SourcePool, VideoSource};
+pub use source::{FileFormat, MediaIdentity, Source, SourceAudio, SourcePool, SourceReference, VideoSource};
 pub use track::{Playlist, TRACK_COLORS, Track, TrackHeight, TrackKind};
 
 pub use soundcraft_time as time;
@@ -68,7 +68,7 @@ pub fn session_json_len(session: &Session) -> Result<u64, BundleError> {
         }
     }
     let mut count = Count(0);
-    serde_json::to_writer_pretty(&mut count, session).map_err(|error| BundleError::Session(error.to_string()))?;
+    serde_json::to_writer_pretty(&mut count, &*session.as_saved()).map_err(|error| BundleError::Session(error.to_string()))?;
     Ok(count.0)
 }
 
@@ -95,7 +95,7 @@ pub fn write_session_named(session: &Session, name: &str, limit: u64) -> Result<
     }
     let capacity = usize::try_from(limit).unwrap_or(usize::MAX);
     let mut output = Bounded(Vec::with_capacity(capacity.min(1024 * 1024)), limit, false);
-    let serialized = serde_json::to_writer_pretty(&mut output, session);
+    let serialized = serde_json::to_writer_pretty(&mut output, &*session.as_saved());
     if output.2 {
         check_session_size(name, limit.saturating_add(1), limit, true)?;
     }
@@ -116,6 +116,30 @@ mod session_io_tests {
         assert_eq!(session_json_len(&session).unwrap(), len);
         assert_eq!(write_session(&session, len).unwrap(), canonical);
         assert!(write_session(&session, len - 1).is_err());
+    }
+
+    /// The bounded writer and the length check declare the version the content needs, as
+    /// [`to_json`] does, whatever the session's stored [`format_version`] says.
+    #[test]
+    fn bounded_writer_declares_the_version_the_content_needs() {
+        let mut session = Session::default();
+        let source = serde_json::json!({"id": 1, "name": "Boom", "path": "/Volumes/Stage/A001.mxf",
+            "channels": 1, "frames": 240, "sample_rate": 48000, "format": "Wav"});
+        session.sources.push(serde_json::from_value(source).unwrap());
+        let version = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap()["format_version"].as_u64();
+        let written = |session: &Session| {
+            let len = session_json_len(session).unwrap();
+            let text = write_session(session, len).unwrap();
+            assert_eq!(text, session.to_json().unwrap());
+            assert_eq!(u64::try_from(text.len()).unwrap(), len);
+            version(&text)
+        };
+        assert_eq!(written(&session), Some(1), "a plain managed WAV stays v1");
+        session.sources[0].reference.external = true;
+        assert_eq!(written(&session), Some(u64::from(Session::FORMAT_VERSION)), "a linked source is v3 through the bounded writer");
+        session.sources[0].reference.external = false;
+        session.sources[0].format = FileFormat::Mxf;
+        assert_eq!(written(&session), Some(u64::from(Session::FORMAT_VERSION)), "an MXF source is v3 through the bounded writer");
     }
 
     #[test]

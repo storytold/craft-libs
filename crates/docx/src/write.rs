@@ -131,6 +131,8 @@ pub(crate) struct Writer<'d> {
     /// Note part id → file note id, in first-reference order.
     footnotes: Vec<u32>,
     endnotes: Vec<u32>,
+    /// Notes (is footnote, part id) cited at least once by their automatic number.
+    numbered_notes: std::collections::HashSet<(bool, u32)>,
     /// Header/footer part id → (file name, is footer).
     hf: Vec<(u32, String, bool)>,
     /// The headers each slot has so far in body order, with sections' empty slots linked to the
@@ -142,14 +144,16 @@ pub(crate) struct Writer<'d> {
     pending_watermark: Option<String>,
     /// Paragraphs that need a `w14:paraId` (last paragraph of each comment), by address.
     para_ids: HashMap<usize, String>,
+    /// The `w14:paraId` for the paragraph added after a comment that doesn't end in one.
+    trailing_para_id: Option<String>,
     /// A note reference mark to put at the start of the next paragraph.
     pending_mark: Option<&'static str>,
     /// The note being written (is footnote, part id): its reference to itself is the mark above.
     current_note: Option<(bool, u32)>,
     /// Writing a TOC heading: its TOC field is held back so the entries become the field's result.
     toc_hold_end: bool,
-    /// The held TOC field (instruction, locked, props), opened in the first entry as Word does.
-    toc_field: Option<(String, bool, bool, craft_wordmodel::props::CharProps)>,
+    /// The held TOC field and its run props, opened in the first entry as Word does.
+    toc_field: Option<(String, bool, bool, String, craft_wordmodel::props::CharProps)>,
     /// Open the held TOC field at the start of the paragraph being written.
     toc_begin_here: bool,
     /// Close the open TOC field at the end of the paragraph being written.
@@ -168,6 +172,13 @@ pub(crate) struct Writer<'d> {
     /// Linked text boxes: part id → (`wps:txbx`/`wps:linkedTxbx` id, seq; 0 for the box holding
     /// the text).
     txbx_links: HashMap<u32, (u32, u32)>,
+    /// The deletion of the shape whose `wps:wsp` is written next: its text box goes with it, so
+    /// the box's text is written deleted by the same revision. Taken by `wsp`.
+    box_del: Option<u32>,
+    /// The deletion of the group whose members are being written: a member shape's text box
+    /// goes with the group, so `write_group_members` arms `box_del` from it before each member
+    /// shape. Set by `write_group` for the duration of its member writing.
+    group_del: Option<u32>,
 }
 
 const CT_WML: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
@@ -276,6 +287,12 @@ impl Writer<'_> {
         self.para_ids.get(&(p as *const _ as usize)).cloned()
     }
 
+    /// Whether the note being written is cited only with a custom mark, which its text holds as
+    /// plain text.
+    fn custom_marked_note(&self) -> bool {
+        self.current_note.is_some_and(|note| !self.numbered_notes.contains(&note))
+    }
+
     /// Whether `p` holds a reference to the note being written.
     fn holds_own_ref(&self, p: &craft_wordmodel::Paragraph) -> bool {
         let Some((foot, id)) = self.current_note else { return false };
@@ -287,7 +304,8 @@ impl Writer<'_> {
         })
     }
 
-    /// Note stories: the first paragraph starts with the note's own reference mark.
+    /// Note stories: the first paragraph starts with the note's own reference mark, unless the
+    /// note is cited only with a custom mark.
     fn note_blocks(&mut self, w: &mut W, blocks: &Blocks, rels: &mut PartRels, foot: bool, part: u32) {
         self.pending_mark = Some(if foot { "w:footnoteRef" } else { "w:endnoteRef" });
         self.current_note = Some((foot, part));
