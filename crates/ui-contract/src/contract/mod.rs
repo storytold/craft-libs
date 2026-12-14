@@ -132,7 +132,7 @@ pub use sampler::{CanvasGesture, Sampler};
 pub use settle::SettleCx;
 #[doc(hidden)]
 pub use steps::scrub_press_blocked as edit_target_press_blocked;
-pub use text::{EDIT_MENU, drafts_parse, retire_drafts, with_draft_owner};
+pub use text::{EDIT_MENU, drafts_parse, retire_drafts, selection_click_of, with_draft_owner};
 pub use values::{Bind, BindCheck, BindMut, EditResponse, Hover, ItemOutput, NoValue, Outcome, Validity, ValueOf, clicked, pressed, response_of};
 
 use crate::runtime::env::Env;
@@ -563,6 +563,9 @@ pub trait Component: Meta + Sized {
     fn flags(&self) -> Flags {
         Flags::empty()
     }
+
+    /// The selection part whose primary click activates the component after paint.
+    const SELECTION_ACTIVATION: Option<craft_behavior::PartKey> = None;
 
     /// When a bound command fires; the default is a primary click or `Intent::Activate`.
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {

@@ -164,6 +164,11 @@ pub(crate) fn selection_id(id: egui::Id, part: PartRef) -> egui::Id {
     sub(id, ("selection", part.key, part.index))
 }
 
+/// Reads the selection part's primary click from its component's response in the running pass.
+pub fn selection_click_of(response: &egui::Response, part: impl Into<PartRef>) -> Option<crate::runtime::pointer::SelectionClick> {
+    crate::runtime::pointer::reported_text_click(&response.ctx, selection_id(response.id, part.into()))
+}
+
 /// Step 8b for selection parts: the focused one takes this pass's Select All, Copy and Cut.
 pub(crate) fn run_selections(core: &mut super::cx::CxCore<'_>, selections: &[SelectDecl]) {
     let ctx = core.ctx.clone();
@@ -1298,6 +1303,13 @@ fn end_pass(core: &mut CxCore<'_>, part: &TextPart, keys: KeyUse, read_only: boo
 }
 
 impl<C: Component> Cx<'_, C> {
+    /// The primary click reported by `part` in this pass, after `paint` shows it. A single press can click at any
+    /// duration if it stays within slop and does not extend the selection.
+    pub fn selection_click(&self, part: impl Into<PartRef>) -> Option<crate::runtime::pointer::SelectionClick> {
+        let part = part.into();
+        self.core.paint.borrow().selection_clicks.iter().find(|(clicked, _)| *clicked == part).map(|&(_, click)| click)
+    }
+
     /// Changes the text part's draft in the next pass: `Some(text)` puts `text` in as a change of the typing run (one
     /// that begins the run when none is under way), the caret at its end; `None` ends the run with the text from
     /// before it, without the run's Escape reaching the host. A combo box's keys in its open list put the active
