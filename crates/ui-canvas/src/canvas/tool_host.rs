@@ -1550,12 +1550,15 @@ impl<'a, 't: 'a> Run<'a, 't> {
         let Some(active) = self.state.gesture else { return };
         // A tool that takes every move gets each move of the pass, a move to the last move's position included. A pass
         // delivers only the moves it was handed: a rerun pass has none. A held pointer resting in the edge band or past
-        // it keeps one drag per pass, since the view scrolls under it.
-        if self.every_move(start, press) || self.pointer_autoscroll_area(active.stand_in).is_some() {
+        // it keeps one drag per pass, since the view scrolls under it. A tool that scrolls on pointer events does not get
+        // that edge drag, but a stirred pass without a move (a modifier change) still gives it one drag at the pointer,
+        // which does not scroll.
+        if self.every_move(start, press) {
             return;
         }
+        let event_scroll = self.pointer_autoscroll_area(active.stand_in).is_some();
         let stirred = pointer::with_pass_pointer(self.ctx, |pass| pass.stirred);
-        if stirred || self.edge_depth(pos).is_some() {
+        if stirred || (!event_scroll && self.edge_depth(pos).is_some()) {
             self.drag(press_pointer(start, pos, self.time, press, self.kind), false);
         }
     }
