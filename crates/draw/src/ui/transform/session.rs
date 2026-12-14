@@ -170,6 +170,9 @@ struct TransformDraft<W> {
     unwarped: Option<(Rect, BoxState)>,
     state: BoxState,
     skew_v: f64,
+    /// Consecutive same-direction quarter turns, modulo a full turn; restored by session undo.
+    quarter_turns: i8,
+    half_turn_scales: bool,
     warp: Option<W>,
 }
 
@@ -247,6 +250,8 @@ pub struct TransformSession<W = ()> {
     revision: u64,
     /// See [`placement_menu`](Self::placement_menu).
     placement_menu: bool,
+    /// Opt-in command-origin readouts; never stored in a document or transform result.
+    paired_quarter_turn_readout: bool,
 }
 
 impl<W: TransformWarp> TransformSession<W> {
@@ -259,7 +264,7 @@ impl<W: TransformWarp> TransformSession<W> {
     /// A session on `rect` whose box starts at `state`: Content-Aware Move's placed box, a box
     /// reopened after a failed commit.
     pub fn with_state(rect: Rect, state: BoxState) -> Self {
-        let draft = TransformDraft { frame: rect, unwarped: None, state, skew_v: 0.0, warp: None };
+        let draft = TransformDraft { frame: rect, unwarped: None, state, skew_v: 0.0, quarter_turns: 0, half_turn_scales: false, warp: None };
         Self {
             allow: BoxAllow::default(),
             history: EditHistory::new(&draft),
@@ -275,7 +280,20 @@ impl<W: TransformWarp> TransformSession<W> {
             grouped_presets: None,
             revision: 0,
             placement_menu: false,
+            paired_quarter_turn_readout: false,
         }
+    }
+
+    /// Read a half turn produced by two same-direction quarter-turn presets as both scales
+    /// negative at zero degrees. Other command origins keep the normal geometric decomposition.
+    /// The hint follows session undo/redo; document geometry and commit results are unchanged.
+    pub fn paired_quarter_turn_readout(mut self) -> Self {
+        self.paired_quarter_turn_readout = true;
+        self
+    }
+
+    pub(super) fn half_turn_scales(&self) -> bool {
+        self.paired_quarter_turn_readout && self.draft.half_turn_scales
     }
 
     /// The mode the session opens in (Edit › Transform › Rotate opens in Rotate).
@@ -471,15 +489,24 @@ impl<W: TransformWarp> TransformSession<W> {
             self.end_nudges();
         }
         match edit {
-            TransformEdit::Box(event) => self.gesture(event, now, nudge, |draft, state| draft.state = *state),
+            TransformEdit::Box(event) => self.gesture(event, now, nudge, |draft, state| {
+                draft.state = *state;
+                draft.quarter_turns = 0;
+                draft.half_turn_scales = false;
+            }),
             TransformEdit::Fields(event) => self.gesture(event, now, false, |draft, row| {
+                if draft.state != row.state || draft.skew_v != row.skew_v {
+                    draft.quarter_turns = 0;
+                }
                 draft.state = row.state;
                 draft.skew_v = row.skew_v;
+                draft.half_turn_scales = row.half_turn_scales;
             }),
             TransformEdit::Mode(mode) => self.mode = mode,
             TransformEdit::Preset(preset) => {
                 if let Some(state) = self.preset_state(preset) {
                     self.draft.state = state;
+                    self.note_preset_readout(preset);
                 }
             }
             TransformEdit::Interpolation(interpolation) => self.interpolation = interpolation,
@@ -491,6 +518,8 @@ impl<W: TransformWarp> TransformSession<W> {
                 }
             }
             TransformEdit::Warp(warp) => {
+                self.draft.quarter_turns = 0;
+                self.draft.half_turn_scales = false;
                 self.revision += u64::from(self.draft.warp.is_none());
                 if self.draft.warp.is_none()
                     && let Some(frame) = warp.frame()
@@ -502,6 +531,8 @@ impl<W: TransformWarp> TransformSession<W> {
                 self.draft.warp = Some(warp);
             }
             TransformEdit::LeaveWarp => {
+                self.draft.quarter_turns = 0;
+                self.draft.half_turn_scales = false;
                 self.revision += u64::from(self.draft.warp.is_some());
                 if let Some((frame, state)) = self.draft.unwarped.take() {
                     self.draft.frame = frame;
@@ -535,8 +566,39 @@ impl<W: TransformWarp> TransformSession<W> {
             PresetRun::IncludesFlip if same_preset_box(&state, &self.rested.state) => self.rested.state,
             _ => state,
         };
+        if matches!(run, PresetRun::Rotations(0)) {
+            // Back at the resting box: its readout too, so the run leaves no change behind.
+            self.draft.quarter_turns = self.rested.quarter_turns;
+            self.draft.half_turn_scales = self.rested.half_turn_scales;
+        } else {
+            self.note_preset_readout(preset);
+        }
         self.changed = self.draft != self.rested;
         self.revision += 1;
+    }
+
+    /// Tracks a run of same-direction quarter turns for the
+    /// [paired readout](Self::paired_quarter_turn_readout) after `preset` changed the draft's box.
+    fn note_preset_readout(&mut self, preset: TransformPreset) {
+        let direction = match preset {
+            TransformPreset::Rotate90Clockwise => 1,
+            TransformPreset::Rotate90CounterClockwise => -1,
+            _ => 0,
+        };
+        self.draft.quarter_turns = if !self.paired_quarter_turn_readout || direction == 0 {
+            0
+        } else if self.draft.quarter_turns.signum() == direction {
+            (self.draft.quarter_turns + direction) % 4
+        } else {
+            direction
+        };
+        let parts = self.draft.state.parts(self.draft.frame, self.draft.skew_v);
+        self.draft.half_turn_scales = self.paired_quarter_turn_readout
+            && self.draft.quarter_turns.abs() == 2
+            && parts.w > 0.0
+            && parts.h > 0.0
+            // Only the half turn, allowing floating-point noise from the two rotations.
+            && (parts.angle.abs() - 180.0).abs() <= 32.0 * f64::EPSILON * 180.0;
     }
 
     fn preset_state(&self, preset: TransformPreset) -> Option<BoxState> {
