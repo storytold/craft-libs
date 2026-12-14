@@ -20,6 +20,7 @@ struct CropFixture {
     source: Rc<Cell<Option<u64>>>,
     other_picture: Rc<Cell<bool>>,
     crop_proposals: Rc<Cell<usize>>,
+    minimum: Rc<Cell<egui::Vec2>>,
 }
 
 fn rig_with(image: Rect, selected: Rect) -> CropFixture {
@@ -39,6 +40,8 @@ fn rig_with(image: Rect, selected: Rect) -> CropFixture {
     let other_in = other_picture.clone();
     let crop_proposals = Rc::new(Cell::new(0));
     let proposals_in = crop_proposals.clone();
+    let minimum = Rc::new(Cell::new(vec2(1.0 / 600.0, 1.0 / 400.0)));
+    let minimum_in = minimum.clone();
     let mut fixture = Fixture::new(move |ui| {
         let id = TextureCache::texture(ui.ctx(), "crop-clip-fixture", || ColorImage::filled([20, 20], Color32::from_rgb(80, 140, 200)));
         let id = if other_in.get() {
@@ -48,7 +51,7 @@ fn rig_with(image: Rect, selected: Rect) -> CropFixture {
         };
         tex.set(Some(id));
         let mut sheet = PrintSheet::new(vec2(300.0, 400.0), image, egui::load::SizedTexture::new(id, vec2(20.0, 20.0)), "Synthetic".into())
-            .crop(PrintCrop::new(current.get(), vec2(1.0 / 600.0, 1.0 / 400.0)).unwrap());
+            .crop(PrintCrop::new(current.get(), minimum_in.get()).unwrap());
         if let Some(generation) = source_in.get() {
             sheet = sheet.crop_source(generation);
         }
@@ -66,7 +69,7 @@ fn rig_with(image: Rect, selected: Rect) -> CropFixture {
         }
     });
     fixture.room(vec2(1200.0, 900.0)).settle();
-    CropFixture { fixture, crop, moves, texture, view_clip, effective_clip, source, other_picture, crop_proposals }
+    CropFixture { fixture, crop, moves, texture, view_clip, effective_clip, source, other_picture, crop_proposals, minimum }
 }
 
 fn assert_actual_clip(f: &Fixture, requested: Rect, effective: Rect, painted: &[(Rect, Shape)]) {
@@ -252,11 +255,14 @@ fn crop_markers_are_tab_stops_and_keyboard_adjustments_use_the_same_edge_clamp()
     f.key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(f.focused_stop().and_then(|(_, part)| part).map(|part| part.key), Some(super::CROP_EDGES[1]));
     // A near-minimum span exercises the exact same crossing clamp as a pointer drag.
-    let tight = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.2 + 1.0 / 600.0, 0.75));
+    let tight = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.2 + 1.5 / 600.0, 0.75));
     crop.set(tight);
     f.settle();
     f.key(Key::ArrowLeft, Modifiers::NONE).settle();
-    assert!(crop.get().width() > 0.0 && crop.get().width() <= 1.0 / 600.0 + 1e-6);
+    assert!(crop.get().right() < tight.right(), "the right-edge key must actually produce an inward edit");
+    assert!((crop.get().width() - 1.0 / 600.0).abs() < 1e-6);
+    assert_eq!(crop.get().min, tight.min);
+    assert_eq!(crop.get().bottom(), tight.bottom());
     assert_eq!(moves.get(), 0, "keyboard crop editing never moves the whole image");
 }
 
@@ -306,4 +312,121 @@ fn a_raw_down_move_release_batch_acquires_then_commits_the_crop_without_losing_i
     f.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(crop.get(), committed);
     assert_eq!(crop_proposals.get(), count, "a completed batch leaves no rollback snapshot");
+}
+
+#[trial]
+fn a_proxy_drag_keeps_current_orthogonal_edges_but_escape_restores_its_opening_crop() {
+    let image = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
+    let selected = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.75));
+    let CropFixture { fixture: mut f, crop, view_clip, .. } = rig_with(image, selected);
+    let preview = f.by_label("Print preview image").unwrap().rect;
+    let original = f.by_label("Crop left edge").unwrap().center();
+    view_clip.set(Some(Rect::from_min_max(preview.min + preview.size() * vec2(0.4, 0.3), preview.max)));
+    f.settle();
+    let proxy = f.by_label("Crop left edge").unwrap();
+    assert!(proxy.center().distance(original) > 1.0);
+    f.drag_hold_at(proxy.center(), vec2(12.0, 0.0)).settle();
+    let mut changed = crop.get();
+    changed.max.y = 0.65;
+    crop.set(changed);
+    f.frame(vec![egui::Event::PointerMoved(proxy.center() + vec2(24.0, 0.0))]).settle();
+    assert!(crop.get().left() > changed.left());
+    assert_eq!(crop.get().bottom(), changed.bottom(), "the held left proxy must not overwrite the host's bottom edit");
+    assert_eq!(crop.get().right(), changed.right());
+    f.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(crop.get(), selected, "the opening rectangle remains the explicit rollback target");
+}
+
+#[trial]
+fn sub_ulp_crop_minimum_clamps_remain_positive_and_the_same_drag_can_move_outward() {
+    let image = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
+    let selected = Rect::from_min_max(pos2(0.5, 0.5), pos2(0.875, 0.875));
+    let tiny = 2.0_f32.powi(-25);
+    for (edge, label) in CROP_LABELS.into_iter().enumerate() {
+        let CropFixture { fixture: mut f, crop, minimum, .. } = rig_with(image, selected);
+        minimum.set(vec2(tiny, tiny));
+        f.settle();
+        let target = f.by_label(label).unwrap();
+        let inward = match edge {
+            0 => vec2(1000.0, 0.0),
+            1 => vec2(-1000.0, 0.0),
+            2 => vec2(0.0, 1000.0),
+            _ => vec2(0.0, -1000.0),
+        };
+        f.drag_hold_at(target.center(), inward).settle();
+        let tight = crop.get();
+        assert!(tight.is_positive(), "edge {edge}: inward clamp keeps a representable area");
+        let span = if edge < 2 { f64::from(tight.max.x) - f64::from(tight.min.x) } else { f64::from(tight.max.y) - f64::from(tight.min.y) };
+        assert!(span >= f64::from(tiny) && span < f64::from(selected.width()), "edge {edge}: a real inward proposal preserves the minimum");
+        f.frame(vec![egui::Event::PointerMoved(target.center())]).settle();
+        let recovered = crop.get();
+        assert!(
+            if edge < 2 { recovered.width() > tight.width() } else { recovered.height() > tight.height() },
+            "a started drag remains movable outward"
+        );
+        f.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(crop.get(), selected);
+        f.release_at(target.center()).settle();
+        let target = f.by_label(label).unwrap();
+        f.access(craft_ui::testing::focus::AccessActionKind::Focus, &target).settle();
+        let key = match edge {
+            0 => Key::ArrowRight,
+            1 => Key::ArrowLeft,
+            2 => Key::ArrowDown,
+            _ => Key::ArrowUp,
+        };
+        f.key(key, Modifiers::NONE).settle();
+        assert_ne!(crop.get(), selected, "edge {edge}: sub-ULP keyboard steps still edit representably");
+        assert!(crop.get().is_positive());
+    }
+}
+
+#[trial]
+fn crop_numeric_access_actions_report_values_and_share_the_edge_clamp() {
+    use craft_ui::testing::focus::AccessActionKind;
+    let image = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
+    let selected = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.75));
+    let CropFixture { fixture: mut f, crop, moves, .. } = rig_with(image, selected);
+    for (edge, label) in CROP_LABELS.into_iter().enumerate() {
+        let target = f.by_label(label).unwrap();
+        assert_eq!(f.tree().role_of(target.node), Some(craft_ui::contract::Role::SLIDER));
+        let numeric = f.tree().numeric_of(target.node).expect("each crop edge exposes its numeric position and limits");
+        assert!(numeric.value.is_some() && numeric.step.is_some());
+        let before = crop.get();
+        let action = if edge == 0 || edge == 2 { AccessActionKind::Increment } else { AccessActionKind::Decrement };
+        f.access(action, &target).settle();
+        assert_ne!(crop.get(), before, "edge {edge}: an accessibility adjustment must perform a real edit");
+        let target = f.by_label(label).unwrap();
+        f.access(AccessActionKind::SetValue(if edge == 0 || edge == 2 { 2.0 } else { -1.0 }), &target).settle();
+        assert!(crop.get().is_positive(), "access SetValue uses the same crossing clamp");
+        crop.set(selected);
+        f.settle();
+    }
+    assert_eq!(moves.get(), 0);
+}
+
+#[trial]
+fn hosted_crop_queue_preserves_feedback_and_discards_only_replaced_or_unavailable_sources() {
+    use super::HostedPrint;
+    use crate::State;
+    use craft_ui::patterns::form_dialogs::DialogFields;
+    let image = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
+    let selected = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.75));
+    let sheet = |id, generation, crop: Rect| {
+        PrintSheet::new(vec2(300.0, 400.0), image, egui::load::SizedTexture::new(egui::TextureId::User(id), vec2(20.0, 20.0)), "Synthetic".into())
+            .crop(PrintCrop::new(crop, vec2(0.01, 0.01)).unwrap())
+            .crop_source(generation)
+    };
+    let mut hosted = HostedPrint::new(State::default(), DialogFields::new(), Vec::new());
+    hosted.set_sheet(sheet(1, 1, selected));
+    let feedback = Rect::from_min_max(pos2(0.3, 0.25), selected.max);
+    hosted.crops.push(feedback);
+    hosted.set_sheet(sheet(1, 1, feedback));
+    assert_eq!(hosted.take_crops(), vec![feedback], "same-source feedback retains pending output");
+    for replacement in [Some(sheet(2, 1, selected)), Some(sheet(1, 2, selected)), None] {
+        hosted.set_sheet(sheet(1, 1, selected));
+        hosted.crops.push(feedback);
+        hosted.set_sheet(replacement);
+        assert!(hosted.take_crops().is_empty(), "source replacement or crop removal discards old untagged rectangles");
+    }
 }

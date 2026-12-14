@@ -123,14 +123,23 @@ fn crop_clips_texture_uvs_and_dims_paper_outside_the_area() {
         && (rect.rect.max - image.calc_bounds().max).length() < 0.05)),
         "only the cropped image area stays paper-white"
     );
-    let image_box = f.by_label("Image box").unwrap().rect;
-    let scale = image_box.width() / IMAGE.width();
-    let paper = Rect::from_min_size(image_box.min - IMAGE.min.to_vec2() * scale, vec2(300.0, 400.0) * scale);
+    // Derive paper placement from the painted picture and its verified UV rectangle, in the
+    // same coordinate space as the shapes. Access bounds belong to the dialog's transformed
+    // tree and are not the geometry of the raw recorded fill.
+    let full_image_size = image.calc_bounds().size() / uv.size();
+    let image_min = image.calc_bounds().min - full_image_size * uv.min.to_vec2();
+    let scale = full_image_size.x / IMAGE.width();
+    let paper = Rect::from_min_size(image_min - IMAGE.min.to_vec2() * scale, vec2(300.0, 400.0) * scale);
     assert!(
         shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill != Color32::WHITE
             && (rect.rect.min - paper.min).length() < 0.05
             && (rect.rect.max - paper.max).length() < 0.05)),
-        "the dimmed fill must cover the physical paper, not merely the larger preview well"
+        "the dimmed fill must cover physical paper {paper:?}, not the larger preview well; recorded rectangles: {:?}",
+        shapes
+            .iter()
+            .filter_map(|shape| if let Shape::Rect(rect) = shape { Some((rect.rect, rect.fill)) } else { None })
+            .take(24)
+            .collect::<Vec<_>>()
     );
     let triangles = shapes.iter().filter(|s| matches!(s,Shape::Mesh(m) if m.texture_id!=id && m.vertices.len()==3)).count();
     assert!(triangles >= 4, "four triangular markers are painted");

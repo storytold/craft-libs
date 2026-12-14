@@ -5,14 +5,15 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use craft_behavior::{
-    CursorIcon, EditEvent, EditEvents, HitLevel, HitPriority, HitShape, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value,
-    keyed,
+    AccessAction, CursorIcon, EditEvent, EditEvents, HitLevel, HitPriority, HitShape, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase,
+    Sense, Value, keyed,
 };
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, LabelScheme, MeasureCx, Name, NoValue, Outcome,
-    PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Validity, WordSetCx as _, clicked,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, LabelScheme, MeasureCx, Name, NoValue, Numeric,
+    Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Validity, WordSetCx as _,
+    clicked,
 };
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
@@ -693,11 +694,7 @@ struct CropDrag {
 
 impl CropDrag {
     fn proposal(self, crop: PrintCrop, edge: usize, image: Rect, origin: Pos2, pos: Pos2) -> Option<Rect> {
-        if self.displaced {
-            crop_to_pointer(self.initial?, edge, self.image?, self.marker + (pos - origin))
-        } else {
-            crop_to_pointer(crop, edge, image, pos)
-        }
+        if self.displaced { crop_to_pointer(crop, edge, self.image?, self.marker + (pos - origin)) } else { crop_to_pointer(crop, edge, image, pos) }
     }
 }
 
@@ -710,17 +707,62 @@ fn crop_marker_points(at: Pos2, half: f32, edge: usize) -> [Pos2; 3] {
     }
 }
 
+/// A clamp bound must round away from its fixed opposing edge, never collapse onto it.
+fn crop_bound(fixed: f32, minimum: f32, upper: bool) -> f32 {
+    let exact = f64::from(fixed) + if upper { f64::from(minimum) } else { -f64::from(minimum) };
+    let rounded = exact as f32;
+    let outward = if upper && (f64::from(rounded) < exact || rounded <= fixed) {
+        rounded.next_up()
+    } else if !upper && (f64::from(rounded) > exact || rounded >= fixed) {
+        rounded.next_down()
+    } else {
+        rounded
+    };
+    outward.clamp(0.0, 1.0)
+}
+
+fn crop_limits(crop: PrintCrop, edge: usize) -> (f32, f32) {
+    match edge {
+        0 => (0.0, crop_bound(crop.rect.max.x, crop.minimum.x, false)),
+        1 => (crop_bound(crop.rect.min.x, crop.minimum.x, true), 1.0),
+        2 => (0.0, crop_bound(crop.rect.max.y, crop.minimum.y, false)),
+        _ => (crop_bound(crop.rect.min.y, crop.minimum.y, true), 1.0),
+    }
+}
+
+fn crop_point(crop: PrintCrop, edge: usize) -> Pos2 {
+    match edge {
+        0 => crop.rect.left_center(),
+        1 => crop.rect.right_center(),
+        2 => crop.rect.center_top(),
+        _ => crop.rect.center_bottom(),
+    }
+}
+
+fn nudge_crop_point(crop: PrintCrop, edge: usize, amount: f32) -> Pos2 {
+    let mut point = crop_point(crop, edge);
+    if amount != 0.0 {
+        let step = if edge < 2 { crop.minimum.x } else { crop.minimum.y } * amount.abs();
+        if edge < 2 {
+            point.x = crop_bound(point.x, step, amount > 0.0);
+        } else {
+            point.y = crop_bound(point.y, step, amount > 0.0);
+        }
+    }
+    point
+}
+
 fn crop_to_pointer(mut crop: PrintCrop, edge: usize, image: Rect, at: Pos2) -> Option<Rect> {
-    if !at.is_finite() || !image.is_positive() {
+    if !at.is_finite() || !image.is_positive() || edge >= CROP_EDGES.len() {
         return None;
     }
     let at = (at - image.min) / image.size();
+    let (low, high) = crop_limits(crop, edge);
     match edge {
-        0 => crop.rect.min.x = at.x.clamp(0.0, (crop.rect.max.x - crop.minimum.x).max(0.0)),
-        1 => crop.rect.max.x = at.x.clamp((crop.rect.min.x + crop.minimum.x).min(1.0), 1.0),
-        2 => crop.rect.min.y = at.y.clamp(0.0, (crop.rect.max.y - crop.minimum.y).max(0.0)),
-        3 => crop.rect.max.y = at.y.clamp((crop.rect.min.y + crop.minimum.y).min(1.0), 1.0),
-        _ => return None,
+        0 => crop.rect.min.x = at.x.clamp(low, high),
+        1 => crop.rect.max.x = at.x.clamp(low, high),
+        2 => crop.rect.min.y = at.y.clamp(low, high),
+        _ => crop.rect.max.y = at.y.clamp(low, high),
     }
     crop.rect.is_positive().then_some(crop.rect)
 }
@@ -759,6 +801,13 @@ impl Component for PrintPreview<'_> {
     const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_keep(KeepKeys::BlockArrows).with_activate(ActivateKeys::Neither);
     type Style = PrintPreviewStyle;
     type Output = PrintPreviewOutput;
+
+    fn sense(&self) -> Sense {
+        let ordinary = <Self::Shape as craft_ui::contract::ShowShape>::DEFAULT_SENSE;
+        // With a crop the four adjustable parts own the keyboard stops. The otherwise inert
+        // preview-root stop must not precede them; uncropped callers retain their original sense.
+        if self.sheet.crop.is_some() { ordinary.difference(Sense::FOCUS | Sense::TAKE_FOCUS) } else { ordinary }
+    }
 
     fn style(cx: &StyleCx<'_>, _: PrintPreviewStyleKey) -> PrintPreviewStyle {
         let tokens = cx.tokens;
@@ -836,22 +885,51 @@ impl Component for PrintPreview<'_> {
         }
         let Some(place) = self.place(cx.rect) else { return };
         if let (Some(crop), Some(image)) = (self.sheet.crop, self.sheet.image_box()) {
+            // Numeric access actions are explicit part requests. Consume them before navigation
+            // can translate an Increment/Decrement into a generic move of another focus stop.
+            if cx.press_slot::<CropDrag>().is_none() {
+                let unit = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+                let mut current = crop;
+                for (edge, key) in CROP_EDGES.into_iter().enumerate() {
+                    if let Some(value) = cx.intents().take_set_value_at(key).filter(|value| value.is_finite()) {
+                        let mut point = crop_point(current, edge);
+                        if edge < 2 {
+                            point.x = value.clamp(0.0, 1.0) as f32;
+                        } else {
+                            point.y = value.clamp(0.0, 1.0) as f32;
+                        }
+                        if let Some(rect) = crop_to_pointer(current, edge, unit, point) {
+                            current.rect = rect;
+                            self.cropped = Some(rect);
+                        }
+                    }
+                }
+                while let Some(request) = cx.intents().take_access_where(|request| {
+                    matches!(request.action, AccessAction::Increment | AccessAction::Decrement)
+                        && CROP_EDGES.iter().any(|key| request.target == Some((*key).into()))
+                }) {
+                    let Some(edge) = CROP_EDGES.iter().position(|key| request.target == Some((*key).into())) else { continue };
+                    let direction = if request.action == AccessAction::Increment { 1.0 } else { -1.0 };
+                    let point = nudge_crop_point(current, edge, direction);
+                    if let Some(rect) = crop_to_pointer(current, edge, unit, point) {
+                        current.rect = rect;
+                        self.cropped = Some(rect);
+                    }
+                }
+                if self.cropped.is_some() {
+                    return;
+                }
+            }
             if cx.press_slot::<CropDrag>().is_none()
                 && let Some(edge) = cx.active_part().and_then(|part| CROP_EDGES.iter().position(|key| part.key == *key))
                 && let Some((direction, mods)) = cx.intents().take_nudge()
             {
                 let step = if mods.shift { 10.0 } else { 1.0 };
-                let mut point = match edge {
-                    0 => crop.rect.left_center(),
-                    1 => crop.rect.right_center(),
-                    2 => crop.rect.center_top(),
-                    _ => crop.rect.center_bottom(),
-                };
-                if edge < 2 {
-                    point.x += direction.x * crop.minimum.x * step;
-                } else {
-                    point.y += direction.y * crop.minimum.y * step;
+                let amount = if edge < 2 { direction.x } else { direction.y } * step;
+                if amount == 0.0 {
+                    return;
                 }
+                let point = nudge_crop_point(crop, edge, amount);
                 self.cropped = crop_to_pointer(crop, edge, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), point);
                 return;
             }
@@ -968,9 +1046,19 @@ impl Component for PrintPreview<'_> {
         let node = access.node(IMAGE, Role::BUTTON);
         node.name = Name::Text(words.image_box.as_str().to_owned());
         if self.sheet.crop.is_some() {
-            for (key, name) in CROP_EDGES.into_iter().zip([&words.crop_left, &words.crop_right, &words.crop_top, &words.crop_bottom]) {
-                if cx.part_if_declared(key).is_some() {
-                    access.node(key, Role::BUTTON).name = Name::Text(name.as_str().to_owned());
+            for (edge, (key, name)) in
+                CROP_EDGES.into_iter().zip([&words.crop_left, &words.crop_right, &words.crop_top, &words.crop_bottom]).enumerate()
+            {
+                if cx.part_if_declared(key).is_some()
+                    && let Some(crop) = self.sheet.crop
+                {
+                    let node = access.node(key, Role::SLIDER);
+                    node.name = Name::Text(name.as_str().to_owned());
+                    let point = crop_point(crop, edge);
+                    let value = if edge < 2 { point.x } else { point.y };
+                    let step = if edge < 2 { crop.minimum.x } else { crop.minimum.y };
+                    let (low, high) = crop_limits(crop, edge);
+                    node.numeric = Some(Numeric::new(f64::from(value), f64::from(low)..=f64::from(high)).step(f64::from(step)));
                 }
             }
         }
@@ -2098,7 +2186,12 @@ impl HostedPrint {
 
     /// This pass's layout, from the app; `None` shows the dialog without a preview, and the message in its place.
     pub fn set_sheet(&mut self, sheet: impl Into<Option<PrintSheet>>) {
-        self.sheet = sheet.into();
+        let sheet = sheet.into();
+        let identity = |sheet: &Option<PrintSheet>| sheet.as_ref().filter(|sheet| sheet.crop.is_some()).and_then(PrintSheet::crop_identity);
+        if identity(&self.sheet) != identity(&sheet) {
+            self.crops.clear();
+        }
+        self.sheet = sheet;
     }
 
     /// The image box drags since the last call.
