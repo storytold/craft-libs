@@ -251,6 +251,8 @@ struct Resolved<V> {
 #[derive(Clone, Copy)]
 struct RunEnd {
     submitted: bool,
+    /// This field cancelled a rejected Enter; its Submit must not reach an enclosing default button.
+    refused_submit: bool,
     /// The modifiers of the submitting Enter; none unless `submitted`.
     submit_mods: Mods,
     escaped: bool,
@@ -303,6 +305,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         }
         let draft_text = run.draft.clone().unwrap_or_default();
         let (mut submitted, mut escaped, mut rejected, mut submit_rejected) = (false, false, false, false);
+        let mut refused_submit = false;
         let mut committed_note = None;
         let submit_mods = std::mem::take(&mut state.submit_mods);
         let end = match state.end.take() {
@@ -362,6 +365,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     state.access_edits = state.access_start.take();
                     events.push(TextEvent::Cancel(CancelReason::Refused));
                     rejected = true;
+                    refused_submit = end == End::Submit;
                 }
                 (Ended::Rejected, _) => submit_rejected = end == End::Submit,
                 (Ended::Idle, _) => submitted = end == End::Submit,
@@ -393,8 +397,9 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         outcome.invalid = state.invalid;
         outcome.committed = committed_note;
         outcome.rejected = submit_rejected;
+        outcome.refused_submit = refused_submit;
         let submit_mods = if submitted { submit_mods } else { Mods::NONE };
-        Resolved { events, outcome, end: RunEnd { submitted, submit_mods, escaped, rejected, rewritten, refused } }
+        Resolved { events, outcome, end: RunEnd { submitted, refused_submit, submit_mods, escaped, rejected, rewritten, refused } }
     })
 }
 
@@ -1054,6 +1059,10 @@ pub(crate) fn run<C: Component>(
     if part.options.complete.is_some() {
         drive_completions(cx, &mut pass.state);
     }
+    // Typing owns a new edit, not the preceding wheel gesture: rejecting its draft must not undo a successful notch.
+    if pass.state.dirty && cx.in_wheel_run() {
+        cx.commit();
+    }
     let resolved = resolve(&mut pass.state, cx.value(), pass.text.commit_now, pass.keeps_escape);
     // Enter hands the typed value to the app, and the app's Undo takes it back. The typing that led to it leaves the
     // field's own history, so Undo and Redo pressed while the field keeps the focus go on to the app's commands
@@ -1290,7 +1299,7 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
 fn end_pass(core: &mut CxCore<'_>, part: &TextPart, keys: KeyUse, read_only: bool, end: RunEnd) {
     core.submitted |= end.submitted;
     // A read-only multi-line part makes no line break, so its Enter goes on to the default button.
-    if keys.submits && !(read_only && part.options.multiline()) {
+    if end.refused_submit || keys.submits && !(read_only && part.options.multiline()) {
         core.intents.take(craft_behavior::Intent::Submit);
     }
     core.escaped |= end.escaped;

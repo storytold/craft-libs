@@ -473,3 +473,413 @@ fn a_well_named_a_glyph_shows_no_colour_and_still_files_its_request() {
         assert_eq!(asked[0].color.is_some(), glyph.is_none(), "a placeholder well's request carries no colour: {glyph:?}");
     }
 }
+
+/// Real Character size typing: rejected drafts restore the field once without any formatting edit.
+#[trial]
+fn character_invalid_entry_uses_the_decimal_comma_and_preserves_size() {
+    use craft_host::{AppInfo, Host};
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+    for (region, text, expected, invalid) in [
+        ("de", "abc", None, true),
+        ("de", "0.004", None, true),
+        ("de", "12.345", None, true),
+        ("de", "12,5", Some(12.5), false),
+        ("de", "10px", Some(10.0), false),
+        ("de", "1in", Some(72.0), false),
+        ("de", "1cm", Some(72.0 / 2.54), false),
+        ("en", "12.5", Some(12.5), false),
+        ("en", "abc", None, false),
+        ("en", "0", Some(0.1), false),
+        ("en", "2000", Some(1296.0), false),
+        ("de", "0", Some(0.1), false),
+    ] {
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let (sink, alerts) = (edits.clone(), reports.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { size: Some(30.0), ..Default::default() };
+            let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+            sink.borrow_mut().extend(out.edits);
+            alerts.borrow_mut().extend(out.size_invalid_entry);
+        });
+        let (i18n, problems) = craft_i18n::I18n::from_owned([], &[]);
+        assert!(problems.is_empty());
+        i18n.set_format(craft_i18n::Format::from_tag(region));
+        let host = Host::builder(AppInfo { id: "character-invalid-entry", name: "Character", version: "0" }).i18n(Arc::new(i18n)).build();
+        fixture.host(Arc::new(host)).room(vec2(420.0, 800.0)).settle();
+        let size = fixture.by_label("Font size").unwrap();
+        fixture.click(&size).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        for character in text.chars() {
+            fixture.type_text(&character.to_string()).settle();
+        }
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        let sizes: Vec<_> = edits
+            .borrow()
+            .iter()
+            .filter_map(|edit| match edit.value() {
+                Some(CharacterChange::Size(value)) => Some(*value),
+                _ => None,
+            })
+            .collect();
+        if let Some(expected) = expected {
+            assert!(sizes.iter().any(|value| (f64::from(*value) - expected).abs() < 0.01), "{region} {text}: {sizes:?}");
+        } else {
+            assert!(sizes.is_empty(), "{region} {text}: no formatting edit: {sizes:?}");
+        }
+        assert_eq!(reports.borrow().len(), usize::from(invalid), "{region} {text}: one report only");
+        if invalid {
+            assert_eq!(reports.borrow()[0].kept, 30.0);
+            assert_eq!(reports.borrow()[0].range, 0.1..=1296.0);
+            assert!(fixture.texts().iter().any(|run| run.text == "30"), "restored field");
+        }
+    }
+}
+
+#[trial]
+fn character_invalid_entry_reports_fractional_bounds_even_in_whole_display_units() {
+    use craft_host::{AppInfo, Host};
+    use craft_text::ui::DocUnit;
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+    for kind in [UnitKind::Pixels, UnitKind::Points, UnitKind::Inches] {
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let alerts = reports.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { size: Some(30.0), ..Default::default() };
+            let out = CharacterControls::new("Character", &values, &[], &[]).unit(DocUnit::new(kind, 72.0)).show(ui);
+            alerts.borrow_mut().extend(out.size_invalid_entry);
+        });
+        let (i18n, problems) = craft_i18n::I18n::from_owned([], &[]);
+        assert!(problems.is_empty());
+        i18n.set_format(craft_i18n::Format::from_tag("de"));
+        let host =
+            Arc::new(Host::builder(AppInfo { id: "character-fractional-alert", name: "Character", version: "0" }).i18n(Arc::new(i18n)).build());
+        fixture.host(host.clone()).room(vec2(420.0, 800.0)).settle();
+        let size = fixture.by_label("Font size").unwrap();
+        fixture.click(&size).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("12.345").key(Key::Enter, Modifiers::NONE).settle();
+        let alerts = reports.borrow();
+        assert_eq!(alerts.len(), 1);
+        let alert = alerts[0].clone();
+        assert!(!alert.whole, "Character size accepts fractional input: {kind:?}");
+        assert_eq!(alert.unit_kind, Some(kind), "the shown unit is retained");
+        drop(alerts);
+        let mut notice = Fixture::new(move |ui| {
+            craft_ui::dialog::Alert::invalid_entry("Size", &alert, &craft_ui::runtime::env::Env::of(ui)).show(ui);
+        });
+        notice.host(host).room(vec2(800.0, 600.0)).settle();
+        let text: String = notice.texts().iter().map(|run| run.text.as_str()).collect();
+        assert!(!text.contains("integer"), "the actual notice must not request an integer: {text}");
+        let low = if kind == UnitKind::Inches { "0,0014" } else { "0,1" };
+        assert!(text.contains(low), "the notice retains a nonzero fractional lower bound: {kind:?}: {text}");
+    }
+}
+
+#[trial]
+fn character_rejected_submit_keeps_the_dialog_open_but_valid_enter_and_escape_keep_their_roles() {
+    character_submit_dialog_diagnostic(false, false);
+}
+
+/// Diagnostic control: apply actual size events back to the host values before its next frame.
+#[trial]
+fn character_submit_diagnostic_with_host_size_round_trip() {
+    character_submit_dialog_diagnostic(true, false);
+}
+
+/// Diagnostic control: the same real dialog with valid-only input, no prior refusal.
+#[trial]
+fn character_submit_diagnostic_valid_only() {
+    character_submit_dialog_diagnostic(false, true);
+}
+
+type CharacterSubmitSnapshots = std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<(bool, f32, Option<f32>, bool, bool, Option<usize>)>>>;
+
+fn character_submit_fixture(
+    round_trip: bool,
+    shown: std::rc::Rc<std::cell::Cell<bool>>,
+    answers: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
+    alerts: std::rc::Rc<std::cell::RefCell<Vec<craft_ui::text::RangeAlert>>>,
+    changes: std::rc::Rc<std::cell::RefCell<Vec<craft_behavior::EditEvent<craft_text::ui::character::CharacterChange>>>>,
+    observed: CharacterSubmitSnapshots,
+) -> Fixture {
+    use craft_text::ui::character::CharacterChange;
+    use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+    use craft_ui::dialog::Dialog;
+    use craft_ui::sections::{DialogRole, FooterButton};
+    use egui::Key;
+    use std::cell::Cell;
+    let mut other = String::new();
+    let stored_size = Cell::new(30.0);
+    // Keep only the last 16 eventful frames of this fixture; assertions format these only on failure.
+    Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let enter = ui.ctx().input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::Enter, pressed: true, .. })));
+        let host_size = stored_size.get();
+        let mut size_edit = None;
+        let mut invalid = false;
+        let out = Dialog::new("Type settings")
+            .close_on_enter(true)
+            .opened(Bind::bound(&mut now))
+            .buttons([FooterButton::new("Apply", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                let values = CharacterValues { size: Some(stored_size.get()), ..Default::default() };
+                let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+                size_edit = out
+                    .edits
+                    .iter()
+                    .filter_map(|event| match event.landed() {
+                        Some(CharacterChange::Size(value)) => Some(*value),
+                        _ => None,
+                    })
+                    .next_back();
+                invalid = out.size_invalid_entry.is_some();
+                if round_trip {
+                    for event in &out.edits {
+                        if let Some(CharacterChange::Size(value)) = event.landed() {
+                            stored_size.set(*value);
+                        }
+                    }
+                }
+                alerts.borrow_mut().extend(out.size_invalid_entry);
+                changes.borrow_mut().extend(out.edits);
+                craft_ui::text::TextField::new("Another field", Bind::bound(&mut other)).show(ui);
+            });
+        if enter || size_edit.is_some() || invalid || now != shown.get() || out.picked.is_some() {
+            let mut frames = observed.borrow_mut();
+            if frames.len() == 16 {
+                frames.pop_front();
+            }
+            // (Enter present, host size, last size edit, invalid entry, open, picked)
+            frames.push_back((enter, host_size, size_edit, invalid, now, out.picked));
+        }
+        if let Some(pick) = out.picked {
+            answers.borrow_mut().push(pick);
+        }
+        shown.set(now);
+    })
+}
+
+fn character_submit_dialog_diagnostic(round_trip: bool, valid_only: bool) {
+    use craft_host::{AppInfo, Host};
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+    use std::{
+        cell::{Cell, RefCell},
+        collections::VecDeque,
+        rc::Rc,
+        sync::Arc,
+    };
+
+    for (text, end) in [("12.345", "enter"), ("12,5", "enter"), ("12.345", "blur"), ("12.345", "escape")] {
+        if valid_only && text != "12,5" {
+            continue;
+        }
+        let open = Rc::new(Cell::new(true));
+        let picks = Rc::new(RefCell::new(Vec::new()));
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let snapshots = Rc::new(RefCell::new(VecDeque::new()));
+        let mut fixture = character_submit_fixture(round_trip, open.clone(), picks.clone(), reports.clone(), edits.clone(), snapshots.clone());
+        let (i18n, problems) = craft_i18n::I18n::from_owned([], &[]);
+        assert!(problems.is_empty());
+        i18n.set_format(craft_i18n::Format::from_tag("de"));
+        let host = Host::builder(AppInfo { id: "character-submit-dialog", name: "Character", version: "0" }).i18n(Arc::new(i18n)).build();
+        fixture.host(Arc::new(host)).room(vec2(700.0, 1400.0)).settle();
+        let size = fixture.by_label("Font size").unwrap();
+        fixture.click(&size).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        for character in text.chars() {
+            fixture.type_text(&character.to_string()).settle();
+        }
+        match end {
+            "enter" => {
+                fixture.key(Key::Enter, Modifiers::NONE).settle();
+            }
+            "escape" => {
+                fixture.key(Key::Escape, Modifiers::NONE).settle();
+            }
+            _ => {
+                let other = fixture.by_label("Another field").unwrap();
+                fixture.click(&other).settle();
+            }
+        }
+        let valid = text == "12,5";
+        assert_eq!(open.get(), !valid && end != "escape", "{text} {end}: only the intended dialog ending closes it; frames={:?}", snapshots.borrow());
+        assert_eq!(&*picks.borrow(), if valid { &[0][..] } else { &[][..] }, "{text} {end}: only valid Enter picks Apply");
+        assert_eq!(reports.borrow().len(), usize::from(!valid && end == "enter"), "only the rejected Enter reports an invalid entry");
+        let sizes: Vec<_> = edits
+            .borrow()
+            .iter()
+            .filter_map(|edit| match edit.value() {
+                Some(CharacterChange::Size(value)) => Some(*value),
+                _ => None,
+            })
+            .collect();
+        if valid {
+            assert!(sizes.contains(&12.5), "valid Enter still applies its value");
+        } else {
+            assert!(sizes.is_empty(), "{end}: rejected and cancelled drafts apply no size: {sizes:?}");
+        }
+        if !valid && end == "enter" {
+            let focused = fixture.focused_stop();
+            assert!(focused.is_some(), "the rejected field retains focus");
+            fixture.key(Key::A, Modifiers::COMMAND);
+            for character in "12,5".chars() {
+                fixture.type_text(&character.to_string()).settle();
+            }
+            assert_eq!(fixture.focused_stop(), focused, "the correction stays in the same field");
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert!(
+                edits.borrow().iter().any(|event| matches!(event.value(), Some(CharacterChange::Size(value)) if *value == 12.5)),
+                "the corrected draft really commits; frames={:?}",
+                snapshots.borrow()
+            );
+            assert!(!open.get(), "a later valid Enter still accepts this same dialog; frames={:?}", snapshots.borrow());
+            assert_eq!(&*picks.borrow(), &[0]);
+            assert_eq!(reports.borrow().len(), 1, "the earlier refusal is not repeated");
+        } else if end == "blur" {
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert!(!open.get(), "Enter in another field still reaches the default button");
+            assert_eq!(&*picks.borrow(), &[0]);
+            assert!(reports.borrow().is_empty(), "a rejected blur never becomes a refused Submit");
+        }
+    }
+}
+
+/// Compare the ordinary numeric default route with Character's unchanged decimal-point route.
+#[trial]
+fn ordinary_number_field_valid_enter_reaches_the_same_dialog_default() {
+    character_dialog_default_parity(false);
+}
+
+#[trial]
+fn decimal_point_character_valid_enter_reaches_the_same_dialog_default() {
+    character_dialog_default_parity(true);
+}
+
+fn character_dialog_default_parity(character: bool) {
+    use craft_host::{AppInfo, Host};
+    use craft_text::ui::character::CharacterChange;
+    use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+    use craft_ui::dialog::Dialog;
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::sections::{DialogRole, FooterButton};
+    use craft_ui::text::{NumberEnter, NumberField};
+    use egui::{Key, Modifiers};
+    use std::{cell::Cell, rc::Rc, sync::Arc};
+
+    let open = Rc::new(Cell::new(true));
+    let value = Rc::new(Cell::new(30.0_f32));
+    let picked = Rc::new(Cell::new(None));
+    let (shown, held, answer) = (open.clone(), value.clone(), picked.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let out = Dialog::new("Type settings")
+            .close_on_enter(true)
+            .opened(Bind::bound(&mut now))
+            .buttons([FooterButton::new("Apply", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                if character {
+                    let values = CharacterValues { size: Some(held.get()), ..Default::default() };
+                    let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+                    for event in out.edits {
+                        if let Some(CharacterChange::Size(size)) = event.landed() {
+                            held.set(*size);
+                        }
+                    }
+                } else {
+                    let out = NumberField::new("Font size", Bind::given(Some(f64::from(held.get())))).show(ui);
+                    if let Some(size) = out.value().copied().flatten() {
+                        held.set(size as f32);
+                    }
+                }
+            });
+        if out.picked.is_some() {
+            answer.set(out.picked);
+        }
+        shown.set(now);
+    });
+    let mut root = RootEnv::new();
+    root.values.set(NumberEnter::DefaultAction);
+    let (i18n, problems) = craft_i18n::I18n::from_owned([], &[]);
+    assert!(problems.is_empty());
+    i18n.set_format(craft_i18n::Format::from_tag("en"));
+    let host = Host::builder(AppInfo { id: "character-submit-parity", name: "Character", version: "0" }).i18n(Arc::new(i18n)).build();
+    fixture.host(Arc::new(host)).root(root).room(vec2(700.0, 1400.0)).settle();
+    let field = fixture.by_label("Font size").unwrap();
+    fixture.click(&field).settle();
+    let focus = fixture.focused_stop();
+    assert!(focus.is_some(), "the clicked numeric field owns focus");
+    fixture.key(Key::A, Modifiers::COMMAND);
+    for ch in "12.5".chars() {
+        fixture.type_text(&ch.to_string()).settle();
+    }
+    assert_eq!(fixture.focused_stop(), focus, "typing stays in the clicked numeric field");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), 12.5, "character={character}: actual valid size commits");
+    assert_eq!((open.get(), picked.get()), (false, Some(0)), "character={character}: default numeric Enter commits and activates Apply");
+}
+
+/// A refused deferred draft must not undo the successful wheel edit that immediately preceded it.
+#[trial]
+fn character_rejected_typing_preserves_the_preceding_wheel_edit() {
+    use craft_behavior::{EditEvent, GESTURE_GAP};
+    use craft_host::{AppInfo, Host};
+    use craft_text::ui::character::CharacterChange;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use egui::{Key, Modifiers};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+        sync::Arc,
+    };
+
+    for end in [Key::Enter, Key::Escape] {
+        let size = Rc::new(Cell::new(30.0));
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let reports = Rc::new(Cell::new(0));
+        let (held, changes, alerts) = (size.clone(), edits.clone(), reports.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { size: Some(held.get()), ..Default::default() };
+            let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+            for event in &out.edits {
+                if let Some(CharacterChange::Size(value)) = event.landed() {
+                    held.set(*value);
+                }
+            }
+            changes.borrow_mut().extend(out.edits);
+            alerts.set(alerts.get() + usize::from(out.size_invalid_entry.is_some()));
+        });
+        let (i18n, problems) = craft_i18n::I18n::from_owned([], &[]);
+        assert!(problems.is_empty());
+        i18n.set_format(craft_i18n::Format::from_tag("de"));
+        let host = Host::builder(AppInfo { id: "character-wheel-draft", name: "Character", version: "0" }).i18n(Arc::new(i18n)).build();
+        fixture.host(Arc::new(host)).room(vec2(700.0, 1400.0)).settle();
+        let field = fixture.by_label("Font size").unwrap();
+        fixture.click(&field).settle();
+        fixture.frame(vec![moved(field.center())]);
+        edits.borrow_mut().clear();
+        let started = fixture.ctx().input(|input| input.time);
+        fixture.frame(vec![wheel_lines(1.0)]);
+        assert_eq!(size.get(), 31.0, "the actual wheel notch applies before typing");
+        assert!(!edits.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the wheel has not timed out");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("abc").key(end, Modifiers::NONE);
+        assert!(fixture.ctx().input(|input| input.time) - started < GESTURE_GAP, "typing ends before the wheel timeout");
+        assert_eq!(size.get(), 31.0, "{end:?}: refusing the text preserves the successful notch");
+        assert_eq!(
+            edits.borrow().iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(),
+            1,
+            "the wheel commits once before the separate typing run"
+        );
+        assert_eq!(reports.get(), usize::from(end == Key::Enter));
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(size.get(), 31.0, "the later wheel end never restores its old start");
+        assert_eq!(edits.borrow().iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1);
+    }
+}

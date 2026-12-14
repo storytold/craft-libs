@@ -234,6 +234,7 @@ pub struct NumberCodec {
     absolute_plus: bool,
     /// Whole-percent typed keys, plus `+` when the reader explicitly treats it as an absolute sign.
     whole_percent: bool,
+    strict_decimal: bool,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -253,6 +254,7 @@ impl fmt::Debug for NumberCodec {
             .field("plus", &self.plus)
             .field("absolute_plus", &self.absolute_plus)
             .field("whole_percent", &self.whole_percent)
+            .field("strict_decimal", &self.strict_decimal)
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
             .finish()
@@ -285,6 +287,7 @@ impl PartialEq for NumberCodec {
             && self.plus == other.plus
             && self.absolute_plus == other.absolute_plus
             && self.whole_percent == other.whole_percent
+            && self.strict_decimal == other.strict_decimal
             && same_custom
             && same_primary
     }
@@ -346,7 +349,15 @@ impl NumberCodec {
             numeric_only: false,
             absolute_plus: false,
             whole_percent: false,
+            strict_decimal: false,
         }
+    }
+
+    /// Reject the other dot/comma separator instead of treating it as a grouping mark.
+    /// Expressions, units and relative input retain the reader's normal rules. Off by default.
+    pub fn strict_decimal(mut self, on: bool) -> Self {
+        self.strict_decimal = on;
+        self
     }
 
     /// Writes the shortest plain decimal that round trips a finite f32. Parsing rejects values
@@ -455,16 +466,23 @@ impl NumberCodec {
             return Err(NotAValue);
         }
         let ratio = if self.colon_ratio { kept.split_once(['/', ':']) } else { kept.split_once('/') };
+        let read = |operand: &str| {
+            if self.strict_decimal {
+                self.reader.read_tagged_strict(operand, None).map(|(number, _)| number).map_err(|_| NotAValue)
+            } else {
+                self.reader.read(operand, None)
+            }
+        };
         let number = match ratio {
             Some((part, whole)) => {
-                let part = self.reader.read(part, None)?;
-                let whole = self.reader.read(whole, None)?;
+                let part = read(part)?;
+                let whole = read(whole)?;
                 if whole == 0.0 {
                     return Err(NotAValue);
                 }
                 part / whole * 100.0
             }
-            None => self.reader.read(kept, None)?,
+            None => read(kept)?,
         };
         Ok((number, ParseNote { cut, ..ParseNote::default() }))
     }
@@ -524,9 +542,20 @@ impl NumberCodec {
             && !absolute_plus
             && let Some(share_of_start) = self.reader.share(trimmed)
         {
+            if self.strict_decimal {
+                // A share has its own percent syntax; validate its number before the early return can accept grouping.
+                let number = trimmed.strip_suffix('%').ok_or(NotAValue)?;
+                self.reader.read_tagged_strict(number, None).map_err(|_| NotAValue)?;
+            }
             return start.map(|start| (Some(start * share_of_start), ParseNote::default())).ok_or(NotAValue);
         }
-        match self.reader.read_tagged(trimmed, if absolute_plus { None } else { start }) {
+        let start = if absolute_plus { None } else { start };
+        let read = if self.strict_decimal {
+            self.reader.read_tagged_strict(trimmed, start).map_err(|_| NotAValue)
+        } else {
+            self.reader.read_tagged(trimmed, start)
+        };
+        match read {
             Ok((number, tag)) => Ok((Some(number), ParseNote { unit: tag, ..ParseNote::default() })),
             Err(rejected) => self.custom.as_ref().and_then(|parse| parse(trimmed)).map(|number| (Some(number), ParseNote::default())).ok_or(rejected),
         }
@@ -675,6 +704,22 @@ impl Codec for NumberCodec {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn strict_decimal_codec_rejects_group_marks_without_changing_default_reading() {
+        let codec = NumberCodec::new(Reader::new().decimal(',').group('.').unit("cm", 72.0 / 2.54).unit("in", 72.0).unit("px", 1.0), 2);
+        let strict = codec.clone().strict_decimal(true);
+        for text in ["abc", "0.004", "12.345", "12.5"] {
+            assert!(strict.parse(text, &Some(30.0)).is_err(), "{text}");
+        }
+        assert_eq!(codec.parse("12.345", &Some(30.0)), Ok(Some(12345.0)), "ordinary codecs retain grouping");
+        assert_eq!(codec.parse("0.004", &Some(30.0)), Ok(Some(0.004)), "ordinary codecs retain the zero-prefix fallback");
+        for (text, expected) in [("12,5", 12.5), ("10px", 10.0), ("1in", 72.0), ("1cm", 72.0 / 2.54), ("10+5", 15.0), ("+4", 34.0), ("*2", 60.0)] {
+            let actual = strict.parse(text, &Some(30.0)).unwrap().unwrap();
+            assert!((actual - expected).abs() < 1e-9, "{text}: {actual}");
+        }
+        assert_eq!(NumberCodec::default().parse("12.5", &Some(30.0)), Ok(Some(12.5)));
+    }
+
     use super::*;
 
     #[test]
@@ -816,6 +861,43 @@ mod tests {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+
+    #[test]
+    fn strict_decimal_shares_reject_the_other_separator_without_changing_ordinary_shares() {
+        for (decimal, group, wrong, local) in [(',', '.', "12.345%", "12,345%"), ('.', ',', "12,345%", "12.345%")] {
+            let ordinary = NumberCodec::new(Reader::new().decimal(decimal).group(group), 3).share_of_start();
+            let strict = ordinary.clone().strict_decimal(true);
+            assert!(strict.parse(wrong, &Some(10.0)).is_err());
+            assert_eq!(ordinary.parse(wrong, &Some(10.0)), Ok(Some(1234.5)));
+            let actual = strict.parse(local, &Some(10.0)).unwrap().unwrap();
+            assert!((actual - 1.2345).abs() < 1e-12);
+            for spaced in [format!(" \t{local}\n"), local.replace('%', " \t%")] {
+                let actual = strict.parse(&spaced, &Some(10.0)).unwrap().unwrap();
+                assert!((actual - 1.2345).abs() < 1e-12, "share whitespace keeps its meaning: {spaced:?}");
+            }
+            assert_eq!(strict.parse("50%", &Some(10.0)), Ok(Some(5.0)), "shares need no registered percent unit");
+            assert!(strict.parse(local, &None).is_err(), "a share still needs its starting value");
+        }
+    }
+
+    #[test]
+    fn strict_zoom_reads_each_operand_without_changing_ordinary_zoom() {
+        for (decimal, group, wrong, local) in [(',', '.', "12.345", "12,345"), ('.', ',', "12,345", "12.345")] {
+            let ordinary = NumberCodec::new(Reader::new().decimal(decimal).group(group), 3).zoom_typing().colon_ratio();
+            let strict = ordinary.clone().strict_decimal(true);
+            assert!(strict.parse(wrong, &None).is_err());
+            assert_eq!(ordinary.parse(wrong, &None), Ok(Some(12345.0)));
+            assert_eq!(strict.parse(local, &None), Ok(Some(12.345)));
+            for separator in ['/', ':'] {
+                assert!(strict.parse(&format!("{wrong}{separator}2"), &None).is_err());
+                assert!(strict.parse(&format!("2{separator}{wrong}"), &None).is_err());
+                assert_eq!(ordinary.parse(&format!("{wrong}{separator}5"), &None), Ok(Some(246900.0)));
+                assert_eq!(strict.parse(&format!(" 1{decimal}5 {separator} 2 "), &None), Ok(Some(75.0)));
+                assert!(strict.parse(&format!("1{separator}0"), &None).is_err());
+            }
+            assert_eq!(strict.parse(&format!("12{decimal}5{decimal}8"), &None), Ok(Some(12.5)), "zoom still cuts at its second locale separator");
+        }
+    }
 
     /// The `+` a field writes may be typed back with a space after it: "+ 2.50" is the number 2.5, not the relative
     /// "+ 2.50" added to the start value.
