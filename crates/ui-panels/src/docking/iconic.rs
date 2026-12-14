@@ -18,7 +18,7 @@ use crate::menu::GroupItem;
 use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::env::{Env, EnvValue, Label, with_env};
 use crate::runtime::focus::KeyUse;
-use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, StyleColor, StyleCx, SurfaceKind, SurfaceStyle};
+use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, RuleWidth, StyleColor, StyleCx, SurfaceKind, SurfaceStyle};
 use crate::tabs::PanelTabLook;
 use craft_behavior::dock::{Column, DockEdge, Group};
 use craft_behavior::overlay::Side;
@@ -57,6 +57,9 @@ pub struct IconicSizes {
     pub separator: f32,
     /// The column width from which each cell shows its panel's name beside its icon.
     pub labels: f32,
+    /// With [`IconGroupSeparator::Rule`], the stack gap between two groups and the width of the rule in it, which
+    /// [`Self::at_scale`] takes in whole physical pixels of another display.
+    rule: Option<(f32, RuleWidth)>,
 }
 
 /// The column width, in rail widths, from which the cells show their panels' names: 96 points at the Compact size.
@@ -67,11 +70,24 @@ impl IconicSizes {
     pub fn style(cx: &StyleCx<'_>) -> Self {
         let size = &cx.tokens.size;
         let gap = &cx.tokens.space.gap;
-        let (grip, band, separator) = match cx.env::<IconGroupSeparator>() {
-            IconGroupSeparator::Grip => (super::group::grip_strip(cx.tokens), 0.0, gap.tight),
-            IconGroupSeparator::Rule => (0.0, gap.inline, gap.stack + cx.rule(RuleKind::Edge).width.points(cx.frame_ctx().pixels_per_point())),
+        let column = DockSizes::style(cx);
+        let (grip, band, rule) = match cx.env::<IconGroupSeparator>() {
+            IconGroupSeparator::Grip => (super::group::grip_strip(cx.tokens), 0.0, None),
+            IconGroupSeparator::Rule => (0.0, gap.inline, Some((gap.stack, cx.rule(RuleKind::Edge).width))),
         };
-        IconicSizes { column: DockSizes::style(cx), cell: size.rail.button, grip, band, separator, labels: size.rail.width * LABELS_IN_RAIL_WIDTHS }
+        let separator = rule.map_or(gap.tight, |(stack, rule)| stack + rule.points(column.pixels_per_point));
+        IconicSizes { column, cell: size.rail.button, grip, band, separator, labels: size.rail.width * LABELS_IN_RAIL_WIDTHS, rule }
+    }
+
+    /// The sizes for a column on a display of `pixels_per_point`: an OS window lays out at its own monitor's scale,
+    /// where the rule between two icon groups takes its width in whole physical pixels.
+    #[must_use]
+    pub fn at_scale(mut self, pixels_per_point: f32) -> Self {
+        self.column = self.column.at_scale(pixels_per_point);
+        if let Some((stack, rule)) = self.rule {
+            self.separator = stack + rule.points(pixels_per_point);
+        }
+        self
     }
 
     /// The sizes in the root scope's style, for code outside a style pass:

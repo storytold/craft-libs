@@ -10,7 +10,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::Role;
 use craft_ui::contract::{Bind, BodyCx, DropMark, PlainData, Show as _, ShowContainer as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
-use craft_ui::docking::{DockConfig, DockGrid, DockPanels, GroupAt, PanelSpec, PanelSpecs};
+use craft_ui::docking::{DockConfig, DockGrid, DockPanels, GroupAt, IconGroupSeparator, PanelSpec, PanelSpecs};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::popover::DropVeil;
@@ -1302,6 +1302,47 @@ fn a_collapsed_native_palette_on_a_1x_monitor_beside_a_2x_main_window_fits_its_i
     let tree = dock.palette_tree.as_ref().expect("the palette ran a pass");
     if let Err(fit) = fits_exactly(tree, at.size(), Role::BUTTON) {
         panic!("the strip's window fits its icons at its own scale: {fit}");
+    }
+}
+
+/// The role, name and rect of each node of a window's tree, in a fixed order.
+type Laid = Vec<(Option<Role>, Option<String>, Rect)>;
+
+/// The size of the window and the nodes of a native palette collapsed to two icon groups set apart by a rule
+/// (`IconGroupSeparator::Rule`), with the main window on a monitor at `main` and the palette on one at `own`.
+fn ruled_strip(main: f32, own: f32) -> (Vec2, Laid) {
+    let column = Column::new(vec![Group::new(vec![1], 0), Group::new(vec![3], 0)]);
+    let palette = Floating::new(103, column, Rect::from_min_size(Pos2::new(40.0, 40.0), FLOAT_AT.size()));
+    let mut dock = NativeDock::with(Os::Mac, Arc::new(FakeSystem::new()), palette, false);
+    let mut root = RootEnv::new();
+    root.values.set(IconGroupSeparator::Rule);
+    dock.windows.root_env(root);
+    dock.windows.root_info(scaled(true, MAIN_AT, main));
+    let mut at = FLOAT_AT;
+    dock.windows.child_info(scaled(true, at, own));
+    Arc::make_mut(&mut dock.workspace).apply(Action::set_iconic(1, true), false, |_| Permissions::ALL).expect("the column collapses");
+    for _ in 0..4 {
+        let commands = dock.frame(vec![]).1;
+        at = placed_by(&commands, at);
+        dock.windows.child_info(scaled(true, at, own));
+    }
+    let tree = dock.palette_tree.as_ref().expect("the palette ran a pass");
+    let mut shown: Laid = tree
+        .keys()
+        .into_iter()
+        .filter_map(|key| tree.bounds_of(key).map(|rect| (tree.role_of(key), tree.name_of(key).map(str::to_owned), rect)))
+        .collect();
+    shown.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+    (at.size(), shown)
+}
+
+/// A native palette collapsed to icon groups set apart by a rule lays out at its own monitor's scale, whatever the main
+/// window's: on a monitor at 1x beside a main window at 2x, and at 2x beside one at 1x, its window, the rule under its
+/// title row, its icons and the rule between their groups are where they are with both windows at the palette's scale.
+#[trial]
+fn a_collapsed_native_palette_lays_out_at_its_own_monitors_scale_beside_a_main_window_at_another() {
+    for (main, own) in [(2.0, 1.0), (1.0, 2.0)] {
+        assert_eq!(ruled_strip(main, own), ruled_strip(own, own), "the palette at {own}x beside a main window at {main}x");
     }
 }
 

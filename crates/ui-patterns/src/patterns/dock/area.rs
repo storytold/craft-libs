@@ -2129,7 +2129,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let edge = began_edge.unwrap_or_else(|| WindowColumn::nearer_edge(began_rect, scene.bounds, scene.rtl));
             let width = scene.sizes.expanded_width(&window.column, &spec_of);
             let shape = if window.column.iconic {
-                let size = Vec2::new(scene.sizes.width(&window.column, &spec_of), IconicSizes::of(&ctx).icons_height(&window.column));
+                // An OS window's icons lay out at its own display's scale, as its chrome does.
+                let icons = IconicSizes::of(&ctx);
+                let icons = scale.map_or(icons, |scale| icons.at_scale(scale));
+                let size = Vec2::new(scene.sizes.width(&window.column, &spec_of), icons.icons_height(&window.column));
                 WindowColumn::collapsed(edge, size, scene.sizes.iconic_bounds(&window.column, &spec_of))
             } else if let Some(content) = self.stepped_height(ui, body, &window.column, width, true) {
                 WindowColumn::fitted(edge, Vec2::new(width, content))

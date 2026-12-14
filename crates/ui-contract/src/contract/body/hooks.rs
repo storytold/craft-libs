@@ -13,7 +13,7 @@ use super::scroll::{
     strips_of, view_within,
 };
 use super::size::MeasureKey;
-use super::window::{WindowMode, os_window, top_band, window_instance};
+use super::window::{WindowMode, layout_scale, os_window, top_band, window_instance};
 use super::{BodyHooks, BodyView};
 use crate::contract::cx::CxCore;
 use crate::contract::cx::{BodyCx, BodyOwner, RegionShare};
@@ -167,7 +167,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         self.header_gap = header_gap_of(props, &env.tokens);
         let start = layout::flow_start(&ctx, env);
         self.after_rule = start == Some(true);
-        self.rules = RuleBands::of(props, env, crate::runtime::egui::scale::pixels_per_point(&ctx), start);
+        self.rules = RuleBands::of(props, env, layout_scale(props, &ctx, id), start);
         self.least_width = least_of(&env.tokens, props.least_width);
         let quiet = stage.is_peek() || crate::runtime::measure::active(&ctx);
         if !matches!(props.mount, Mount::Inline | Mount::Pane(_))
@@ -1927,7 +1927,7 @@ impl BodyHooks<'_> {
         self.header_gap = header_gap_of(&props, &at.env.tokens);
         let start = layout::flow_start(at.ui.ctx(), at.env);
         self.after_rule = start == Some(true);
-        self.rules = RuleBands::of(&props, at.env, crate::runtime::egui::scale::pixels_per_point(at.ui.ctx()), start);
+        self.rules = RuleBands::of(&props, at.env, layout_scale(&props, at.ui.ctx(), id), start);
         self.least_width = least_of(&at.env.tokens, props.least_width);
         self.room = match at.width {
             Some(width) => Vec2::new(width, props.room_height.unwrap_or(f32::INFINITY)),
