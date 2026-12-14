@@ -104,6 +104,9 @@ pub fn scroll_position(ctx: &Context, owner: Id) -> ScrollPos {
 /// Cached views containing the body run again to show the reset position.
 /// A container with a bound scroll position must reset its binding instead.
 pub fn reset_scroll(ctx: &Context, owner: Id) {
+    if !crate::runtime::measure::effect(ctx, "reset_scroll") {
+        return;
+    }
     let id = crate::runtime::memory::sub(owner, "scroll");
     let mut stage = crate::runtime::memory::MemoryStage::open_after(ctx, id, owner);
     let state = stage.session::<ScrollState>(id);

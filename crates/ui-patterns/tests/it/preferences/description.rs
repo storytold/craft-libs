@@ -370,6 +370,8 @@ fn a_long_description_wraps_inside_the_narrow_window() {
     let zoom = control(&fixture, "Zoom with wheel");
     point(&mut fixture, zoom.rect.center());
     let line = run_of(&fixture, ZOOM).expect("the long description");
+    let caption = control(&fixture, "Setting description");
+    assert!(caption.rect.contains(line.center()), "the named region contains the caption");
     let dialog = fixture.by_role(Role::DIALOG).first().map(|dialog| dialog.rect).expect("the window");
     assert!(dialog.width() <= NARROW + 1.0, "the window opened at the narrow width: {dialog:?}");
     assert!(line.height() > one_line * 1.5, "the long description wraps: {line:?} against a line of {one_line}");

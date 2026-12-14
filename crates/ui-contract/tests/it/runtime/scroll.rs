@@ -1,6 +1,6 @@
 //! Resetting a retained body offset clears pending moves too and leaves other bodies alone.
 
-use craft_behavior::ScrollPos;
+use craft_behavior::{Proposal, ScrollPos};
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Lazy, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Scroll, Show as _,
     ShowContainer as _, Sizing, reset_scroll, scroll_position, scroll_step,
@@ -56,6 +56,32 @@ fn resetting_from_inside_the_owning_body_survives_write_back() {
     assert_eq!(scroll_position(&frames.ctx, id), ScrollPos::default(), "the reset survives later layouts");
     frames.frame(vec![pointer::wheel(-80.0)], &mut show);
     assert!(scroll_position(&frames.ctx, id).y > 0.0, "later input can scroll the body again");
+}
+
+#[trial]
+fn a_measuring_body_cannot_reset_saved_scrolling() {
+    let mut frames = Frames::new();
+    let owner = Id::unique("saved body offset");
+    let probe = Id::unique("body measurement");
+    let measure = Cell::new(false);
+    let measured = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        if measure.get() {
+            Slab::new(ContainerProps::new()).id(probe).measure_in(ui, Proposal::Ideal, |ui, _| {
+                measured.set(true);
+                reset_scroll(ui.ctx(), owner);
+            });
+        }
+        body(ui, owner);
+    };
+    frames.idle(3, &mut show);
+    frames.frame(vec![pointer::moved(Pos2::new(100.0, 100.0)), pointer::wheel(-80.0)], &mut show);
+    let offset = scroll_position(&frames.ctx, owner);
+    assert!(offset.y > 0.0, "the body starts scrolled");
+    measure.set(true);
+    frames.idle(1, &mut show);
+    assert!(measured.get(), "the sizing run invoked the reset");
+    assert_eq!(scroll_position(&frames.ctx, owner), offset, "the sizing run leaves the saved position intact");
 }
 
 #[trial]

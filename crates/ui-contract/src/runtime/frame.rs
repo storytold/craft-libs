@@ -368,7 +368,8 @@ impl<T: Stored> PerViewport<T> {
 
     fn register_prune(ctx: &Context) {
         fn prune<T: Stored>(ctx: &Context, live: &[ViewportId]) {
-            T::records(ctx, |records| records.records.retain(|(viewport, _)| live.contains(viewport)));
+            let closed = T::records(ctx, |records| records.records.extract_if(.., |(viewport, _)| !live.contains(viewport)).collect::<Vec<_>>());
+            drop(closed);
         }
         register_prune(ctx, TypeId::of::<T>(), prune::<T>);
         store::with::<Prunes, _>(ctx, |prunes| {
@@ -1046,8 +1047,8 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     } else if escapes.to_components > 0 {
         raw_input::stop_dragging(&ctx);
     }
-    wheel::begin(&ctx, input.root.pointer_scoped_field_wheel);
     memory::apply_shown_writes(&ctx, viewport, restarted);
+    wheel::begin(&ctx, input.root.pointer_scoped_field_wheel);
     // H7: shortcuts the owner allows, through the gate.
     commands::begin(&ctx);
     access::begin_live_pass(&ctx, restarted);
