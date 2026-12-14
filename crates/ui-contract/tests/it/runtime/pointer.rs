@@ -15,6 +15,67 @@ use std::sync::Arc;
 
 const BACKGROUND: PartKey = PartKey::new("background");
 
+/// A transient true result must run again before idle passes can replay false.
+#[trial]
+fn memoized_pointer_position_changes_clear_before_idle_replay() {
+    fn changed(_: &mut (), ui: &mut Ui) -> bool {
+        ui.allocate_space(Vec2::splat(20.0));
+        craft_ui::runtime::pointer::position_changed(ui.ctx())
+    }
+
+    for rerun in [false, true] {
+        let mut frames = Frames::new();
+        let mut show = |events, discard| {
+            let mut seen = Vec::new();
+            frames.frame(events, |ui| {
+                seen.push(MemoView::new("position changed", (), changed).show(ui).expect("the view is visible"));
+                if discard && seen.len() == 1 {
+                    ui.ctx().request_discard("check memoized position change rerun");
+                }
+            });
+            seen
+        };
+        for at in [Pos2::new(100.0, 100.0), Pos2::new(110.0, 100.0)] {
+            assert_eq!(show(vec![pointer::moved(at)], rerun), if rerun { vec![true, false] } else { vec![true] });
+            assert_eq!(show(vec![], false), [false], "an idle pass cannot replay true");
+            assert_eq!(show(vec![], false), [false]);
+        }
+        // The false result may settle instead of keeping every idle pass live.
+        let runs = last_frame_memo_runs(&frames.ctx);
+        assert!(!runs.is_empty() && runs.iter().all(|(_, _, run)| *run == MemoRun::Replayed), "idle false readers replay: {runs:?}");
+    }
+}
+
+/// Position changes distinguish entry from repeated events and never replay on a rerun.
+#[trial]
+fn pointer_position_changes_ignore_repeated_events_and_reruns() {
+    let mut frames = Frames::new();
+    let at = Pos2::new(100.0, 100.0);
+    let other = at + Vec2::splat(10.0);
+    for (events, changed) in [
+        (vec![pointer::moved(at)], true),
+        (vec![pointer::moved(at)], false),
+        (vec![pointer::moved(at), craft_ui::testing::input::key_press(egui::Key::ArrowDown, egui::Modifiers::NONE)], false),
+        (vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT), pointer::moved(at)], false),
+        (vec![pointer::press(at)], false),
+        (Vec::new(), false),
+        (vec![pointer::moved(other)], true),
+        (vec![pointer::moved(at), pointer::moved(other)], true),
+        (vec![pointer::gone()], false),
+        (vec![pointer::moved(other)], true),
+        (vec![pointer::gone(), pointer::moved(other)], true),
+    ] {
+        let mut seen = Vec::new();
+        frames.frame(events, |ui| {
+            seen.push(craft_ui::runtime::pointer::position_changed(ui.ctx()));
+            if seen.len() == 1 {
+                ui.ctx().request_discard("check position change rerun");
+            }
+        });
+        assert_eq!(seen, [changed, false], "only a first pass with entry or changed position follows the pointer");
+    }
+}
+
 #[trial]
 fn a_context_only_part_receives_a_secondary_click_in_one_frame() {
     let page = rect(100.0, 100.0, 400.0, 300.0);

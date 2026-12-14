@@ -6,7 +6,7 @@ use craft_ui::patterns::form_dialogs::{HostedPdfExport, PdfExportMode, PdfExport
 use craft_ui::patterns::presets::PresetError;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Context, Modifiers, Vec2};
+use egui::{Context, Modifiers, Rect, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -253,6 +253,35 @@ fn the_rows_of_a_section_share_one_label_column() {
         let first = end(captions[0]);
         for name in &captions[1..] {
             assert!((end(name) - first).abs() <= 1.0, "{section}: {name:?} ends at {}, {:?} at {first}", end(name), captions[0]);
+        }
+    }
+}
+
+/// The same dialog frame and footer remain in place while its pages change.
+#[trial]
+fn the_pdf_dialog_keeps_its_size_across_sections() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id = host.borrow_mut().open(dialog());
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    for room in [Vec2::new(1400.0, 1000.0), Vec2::new(960.0, 460.0)] {
+        fixture.window(room).idle(10);
+        let rect = |fixture: &Fixture| {
+            craft_ui::testing::snapshot::layer_rects(fixture.ctx())
+                .into_iter()
+                .max_by(|a, b| a.area().total_cmp(&b.area()))
+                .expect("the dialog is shown")
+        };
+        let initial = rect(&fixture);
+        for section in ["compression", "marks", "output", "advanced", "security", "summary", "general"] {
+            assert_eq!(write_field(&mut host.borrow_mut(), fixture.ctx(), id, "section", json!(section)), Ok(()));
+            fixture.idle(8);
+            assert_eq!(rect(&fixture), initial, "{section} in a {room:?} viewport");
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, room);
+            for label in ["Save PDF", "Cancel"] {
+                let button = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is present"));
+                assert!(screen.contains_rect(button.rect), "{section}: {label} at {:?} is reachable in {room:?}", button.rect);
+            }
         }
     }
 }

@@ -1,4 +1,4 @@
-use super::state::{MARK_CLOSE, MARK_OPEN, MAX_NOTE_BLOCKS};
+use super::state::{MARK_CLOSE, MARK_OPEN, MAX_COLUMN_TWIPS, MAX_NOTE_BLOCKS, MAX_SECTION_COLUMNS};
 use super::styles::{style_fmt, styled};
 use super::{
     Align, Arc, Block, Blocks, Document, FBlock, FTable, Fmt, HashSet, Inline, InlineObject, Kind, Meta, Para, Paragraph, RevMark, Rgb, VAlign, model,
@@ -56,6 +56,8 @@ pub(super) struct Annotation {
 
 pub(super) struct Writer {
     pub(super) marks: Vec<Mark>,
+    /// Whether the body emitted a footnote or an endnote, in that order.
+    pub(super) notes_written: [bool; 2],
     pub(super) t: Tables,
     /// List definitions: per list, the ordered flag per level.
     pub(super) lists: Vec<[bool; 9]>,
@@ -212,6 +214,19 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
     ));
     if s.columns.count > 1 {
         o.push_str(&format!("\\cols{}\\colsx{}", s.columns.count, tw(s.columns.space)));
+        let columns = &s.columns;
+        let count = columns.count as usize;
+        if count <= MAX_SECTION_COLUMNS
+            && columns.widths.len() == count
+            && columns.widths.iter().all(|&(width, gap)| {
+                let max = i64::from(MAX_COLUMN_TWIPS);
+                (1..=max).contains(&tw(width)) && gap.is_finite() && gap >= 0.0 && tw(gap) <= max
+            })
+        {
+            for (index, &(width, gap)) in columns.widths.iter().enumerate() {
+                o.push_str(&format!("\\colno{}\\colw{}\\colsr{}", index + 1, tw(width), tw(gap)));
+            }
+        }
         if s.columns.separator {
             o.push_str("\\linebetcol");
         }
@@ -370,6 +385,7 @@ impl Writer {
         let Some(m) = tok.parse::<usize>().ok().and_then(|i| self.marks.get_mut(i)) else { return };
         match std::mem::replace(m, Mark::Done) {
             Mark::Note { endnote, blocks } => {
+                self.notes_written[usize::from(endnote)] = true;
                 out.push_str("{\\super\\chftn}{\\footnote");
                 if endnote {
                     out.push_str("\\ftnalt");
@@ -907,7 +923,16 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
     let doc = marked.as_ref().unwrap_or(doc);
     let flow = model::from_doc_tracked(doc);
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
-    let mut w = Writer { marks, t: Tables::new(base_font), lists: Vec::new(), authors: None, base: Fmt::default(), sections: Vec::new(), sect_i: 0 };
+    let mut w = Writer {
+        marks,
+        notes_written: [false; 2],
+        t: Tables::new(base_font),
+        lists: Vec::new(),
+        authors: None,
+        base: Fmt::default(),
+        sections: Vec::new(),
+        sect_i: 0,
+    };
     let mut body = String::new();
     // Every section starts with its own `\sectd`; `\sect` breaks only where there are several.
     let secs: Vec<craft_wordmodel::SectionProps> = doc.sections().into_iter().map(|(_, s)| s.clone()).collect();
@@ -979,6 +1004,10 @@ fn export_with(m: &Meta, w: &Writer, body: &str, sec: &craft_wordmodel::SectionP
     out.push_str("}\n");
     let tw = |v: f32| (v * 20.0).round() as i64;
     let landscape = if sec.landscape { "\\landscape" } else { "" };
+    // RTF 1.9.1 document properties: mixed notes require `\fet2` as well as `\ftnalt` in each endnote.
+    if w.notes_written == [true; 2] {
+        out.push_str("\\fet2");
+    }
     out.push_str(&format!(
         "\\paperw{}\\paperh{}\\margl{}\\margr{}\\margt{}\\margb{}{landscape}\\viewkind4\n",
         tw(sec.page_w),

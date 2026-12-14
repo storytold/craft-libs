@@ -642,13 +642,13 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         if tabs.len() > 1 { size.x + size.y } else { size.x }
     }
 
-    /// The room the header keeps for the tabs before the drag band narrows: the shown tab's least room. Under
-    /// [`PanelTabLook::Underline`], whose shown tab is cut with the rest, every tab's whole title, so the band is at
-    /// its least before any title is cut. Beside items after the tabs ([`HeaderPlace::End`]) it stays the least room:
-    /// those items fill the room the tabs leave, so a room that counts both would follow from itself.
+    /// The room the header keeps for the tabs before the drag band narrows. Block and Underline keep every tab's
+    /// whole title, so the band is at its least before any title is cut. Other looks keep the shown tab's least
+    /// room. Items after the tabs ([`HeaderPlace::End`]) fill the space the tabs leave, so those headers also
+    /// use the shown tab's least room to avoid depending on their own leftover width.
     fn tabs_keep(&self, cx: &MeasureCx<'_, Self>) -> f32 {
         let items_follow = self.extra.is_some() && matches!(self.place, HeaderPlace::End { .. });
-        if self.tab_look != PanelTabLook::Underline || items_follow {
+        if !matches!(self.tab_look, PanelTabLook::Block | PanelTabLook::Underline) || items_follow {
             return self.shown_tab_least(cx);
         }
         let panels = self.panels.as_slice();

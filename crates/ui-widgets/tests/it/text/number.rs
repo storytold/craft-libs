@@ -2058,6 +2058,136 @@ fn alt_down_opens_the_presets_enter_picks_without_the_dialog_and_escape_returns(
     assert_eq!(fixture.focused_stop(), focus, "and the field keeps the focus");
 }
 
+/// Preset hover neither changes the field nor reports an edit. Cancellation and activation end it once.
+#[trial]
+fn preset_hover_is_reversible_and_does_not_edit_the_number() {
+    use craft_behavior::Preview;
+    use craft_ui::contract::{Role, Validity};
+    use craft_ui::display::Text;
+    use craft_ui::runtime::env::Message;
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let visible = Rc::new(Cell::new(true));
+    let enabled = Rc::new(Cell::new(true));
+    let read_only = Rc::new(Cell::new(false));
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let value = Rc::new(Cell::new(Some(START)));
+    let owner = Rc::new(Cell::new(None));
+    let (shown, opted_in, locked, log, held, id) =
+        (visible.clone(), enabled.clone(), read_only.clone(), reports.clone(), value.clone(), owner.clone());
+    let small = NumberPick::Number(12.0);
+    let largest = 18.0;
+    let accepted = 16.0;
+    let refused = 15.0;
+    let raw_large = NumberPick::Number(24.0);
+    let presets = [
+        Entry::new(small, "Small preset"),
+        Entry::new(NumberPick::Number(14.0), "Unavailable preset").enabled(false),
+        Entry::new(NumberPick::Number(refused), "Refused preset"),
+        Entry::new(raw_large, "Large preset"),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        if shown.get() {
+            let mut now = held.get();
+            let binding = Bind::bound(&mut now).check_with((largest, accepted, refused), |&(cap, fixed, refused), &value| {
+                if value == Some(cap) {
+                    Validity::Fix(Some(fixed))
+                } else if value == Some(refused) {
+                    Validity::Refuse(Message::new("Refused preset"))
+                } else {
+                    Validity::Ok
+                }
+            });
+            let out = NumberField::new("Size", binding)
+                .range(1.0..=largest)
+                .presets(&presets)
+                .preview_presets(opted_in.get())
+                .read_only(locked.get())
+                .show(ui);
+            held.set(now);
+            id.set(Some(out.response.id));
+            if out.preset_preview != Preview::Unchanged || out.preset.is_some() || !out.edit.events.is_empty() {
+                log.borrow_mut().push((out.preset_preview, out.preset, out.edit.events.len()));
+            }
+        }
+        Text::new("Outside the field").show(ui);
+    });
+    fixture.room(Vec2::new(500.0, 500.0)).settle();
+    let open = |fixture: &mut Fixture| {
+        let chevron = fixture.by_role(Role::BUTTON).first().expect("the presets chevron").center();
+        fixture.click_at(chevron).settle();
+    };
+    let hover = |fixture: &mut Fixture, label| {
+        let row = fixture.by_label(label).expect("the target is visible").center();
+        fixture.frame(vec![Event::PointerMoved(row)]).settle();
+    };
+    let take = || std::mem::take(&mut *reports.borrow_mut());
+    let outside = fixture.ctx().content_rect().center();
+    open(&mut fixture);
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    hover(&mut fixture, "Unavailable preset");
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "a disabled row cannot preview");
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)], "re-entering the row previews it again");
+    hover(&mut fixture, "Refused preset");
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "the binding's check can refuse the hovered value");
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    fixture.frame(vec![Event::PointerMoved(outside)]).settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "leaving the popup ends the preview even before it closes");
+    hover(&mut fixture, "Large preset");
+    let corrected = NumberPick::Number(accepted);
+    assert_eq!(take(), [(Preview::Shows(corrected), None, 0)]);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)]);
+    assert_eq!(value.get(), Some(START));
+
+    open(&mut fixture);
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    fixture.click_at(outside).settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "a dismissal reports no edit");
+
+    open(&mut fixture);
+    hover(&mut fixture, "Large preset");
+    assert_eq!(take(), [(Preview::Shows(corrected), None, 0)]);
+    let row = fixture.by_label("Large preset").expect("the row to commit");
+    fixture.click(&row).settle();
+    assert_eq!(take(), [(Preview::Ended, Some(raw_large), 1)], "the chosen preset commits once");
+    assert_eq!(value.get(), Some(accepted), "activation writes the same value the preview reported");
+    assert!(take_output(fixture.ctx()).ended_previews.is_empty(), "an explicit end disarms the removal watch");
+
+    open(&mut fixture);
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    read_only.set(true);
+    fixture.settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "a read-only field ends its existing preview");
+    read_only.set(false);
+    if fixture.by_label("Small preset").is_none() {
+        open(&mut fixture);
+    }
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    enabled.set(false);
+    fixture.settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "a reused field can turn off hover preview");
+    hover(&mut fixture, "Large preset");
+    assert!(take().is_empty(), "without preview the rows only act on picks");
+    enabled.set(true);
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    visible.set(false);
+    fixture.settle();
+    fixture.advance(1.0);
+    fixture.idle(3);
+    let ended = take_output(fixture.ctx()).ended_previews;
+    assert_eq!(ended.iter().filter(|ended| Some(**ended) == owner.get()).count(), 1, "eviction ends the field's preview once: {ended:?}");
+}
+
 /// A percent field shows one decimal and its sign right after the number ("100.0%"), not the sign apart at the end of
 /// the field.
 #[trial]
