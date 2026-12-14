@@ -102,6 +102,12 @@ fn contrast_neutral_centering_is_opt_in_and_edits_model_values() {
     let slider = contrast_slider(&centered);
     centered.click(&slider).settle();
     assert_eq!(centered_value.borrow().contrast, 0.0, "the track midpoint is neutral in the opt-in editor");
+    let slider = contrast_slider(&centered);
+    centered.drag_at(slider.rect.center(), vec2(-slider.rect.width() * 0.5, 0.0)).settle();
+    assert_eq!(centered_value.borrow().contrast, -50.0, "the left end keeps the modern model minimum");
+    let slider = contrast_slider(&centered);
+    centered.drag_at(slider.rect.left_center(), vec2(slider.rect.width(), 0.0)).settle();
+    assert_eq!(centered_value.borrow().contrast, 100.0, "the right end keeps the modern model maximum");
 
     let (mut default, default_value) = brightness_contrast(BrightnessContrast::default(), false);
     let slider = contrast_slider(&default);

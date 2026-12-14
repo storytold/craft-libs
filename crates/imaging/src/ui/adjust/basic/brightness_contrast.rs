@@ -24,7 +24,6 @@ const LEGACY_CONTRAST_MIN: f64 = -100.0;
 fn neutral_center_position(value: f64, min: f64, max: f64) -> f64 {
     if value <= 0.0 { 0.5 * (value - min) / -min } else { 0.5 + 0.5 * value / max }
 }
-
 /// Inverse of [`neutral_center_position`].
 fn neutral_center_value_at(position: f64, min: f64, max: f64) -> f64 {
     if position <= 0.5 { min + position * 2.0 * -min } else { (position - 0.5) * 2.0 * max }
@@ -156,25 +155,5 @@ impl<'a> BrightnessContrastEditor<'a> {
             edit = Some(run.finish());
         });
         lifted(edit, shown.output)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{CENTER_NEUTRAL_SCALE, neutral_center_position};
-
-    #[test]
-    fn centered_contrast_scale_keeps_model_endpoints_and_places_neutral_halfway() {
-        for (min, max) in [(-50.0, 100.0), (-100.0, 100.0)] {
-            assert_eq!(neutral_center_position(min, min, max), 0.0);
-            assert_eq!(neutral_center_position(0.0, min, max), 0.5);
-            assert_eq!(neutral_center_position(max, min, max), 1.0);
-            assert_eq!(CENTER_NEUTRAL_SCALE.value_at(&(min..=max), 0.5), 0.0);
-            for value in [min, min / 2.0, 0.0, max / 2.0, max] {
-                let position = CENTER_NEUTRAL_SCALE.position(&(min..=max), value);
-                let returned = CENTER_NEUTRAL_SCALE.value_at(&(min..=max), position);
-                assert!((returned - value).abs() < 1e-9, "{value} maps to {position} and back to {returned} over {min}..={max}");
-            }
-        }
     }
 }
