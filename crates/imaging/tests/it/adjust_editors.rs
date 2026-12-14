@@ -276,17 +276,63 @@ fn hue_dialog_reds_thumb_hits_and_drag_use_the_rotated_coordinate() {
 }
 
 #[trial]
-fn hue_dialog_thumb_drag_cancel_restores_exact_fractional_bounds() {
-    let mut start = HueSaturation::default();
-    start.ranges[0].bounds = [-44.125, -14.25, 15.375, 45.5];
-    let (mut fixture, host) = hue_saturation(start);
-    click(&mut fixture, "Reds");
-    assert_eq!(host.borrow().value, start, "idle projection never rounds the stored range");
-    let target = hue_range_thumb(&fixture, "Range end");
-    fixture.drag_hold_at(target.center(), vec2(12.0, 0.0)).settle();
-    assert_ne!(host.borrow().value, start, "the actual pointer drag began");
-    fixture.key(Key::Escape, Modifiers::NONE).release_at(target.center() + vec2(12.0, 0.0)).settle();
-    assert_eq!(host.borrow().value, start, "cancellation restores the original whole adjustment");
+fn hue_dialog_thumb_drag_retains_unedited_fractions_through_release_and_cancel() {
+    for bounds in [[-44.125, -14.25, 15.375, 45.5], [-44.1, -14.2, 15.3, 45.4], [675.875, 705.75, 735.375, 765.5]] {
+        for cancel in [false, true] {
+            let mut start = HueSaturation::default();
+            start.ranges[0].bounds = bounds;
+            let (mut fixture, host) = hue_saturation(start);
+            click(&mut fixture, "Reds");
+            assert_eq!(host.borrow().value, start, "idle projection never rounds the stored range");
+            let target = hue_range_thumb(&fixture, "Range end");
+            fixture.drag_hold_at(target.center(), vec2(12.0, 0.0)).settle();
+            let dragged = host.borrow().value;
+            assert_ne!(dragged.ranges[0].bounds[3], start.ranges[0].bounds[3], "the actual pointer drag began");
+            assert_eq!(&dragged.ranges[0].bounds[..3], &start.ranges[0].bounds[..3], "held drag retains all untouched fractional endpoints");
+            assert_eq!(&dragged.ranges[1..], &start.ranges[1..]);
+            if cancel {
+                fixture.key(Key::Escape, Modifiers::NONE);
+            }
+            fixture.release_at(target.center() + vec2(12.0, 0.0)).settle();
+            let after = host.borrow().value;
+            if cancel {
+                assert_eq!(after, start, "cancellation restores the original whole adjustment");
+            } else {
+                assert_ne!(after.ranges[0].bounds[3], start.ranges[0].bounds[3], "release commits the changed endpoint");
+                assert_eq!(&after.ranges[0].bounds[..3], &start.ranges[0].bounds[..3], "commit also retains untouched fractional endpoints");
+                assert_eq!(&after.ranges[1..], &start.ranges[1..]);
+            }
+        }
+    }
+}
+
+/// The first thumb still follows the row's wrap and span constraints after its edited value is rounded.
+#[trial]
+fn hue_dialog_start_thumb_wrap_keeps_neighbours_and_maximum_span() {
+    use craft_ui::testing::focus::AccessActionKind;
+
+    for (bounds, home) in [([-178.7, -10.5, 10.3, 180.2], true), ([170.1, 200.2, 220.3, 250.4], false)] {
+        let mut start = HueSaturation::default();
+        start.ranges[0].bounds = bounds;
+        let (mut fixture, host) = hue_saturation(start);
+        click(&mut fixture, "Reds");
+        let first = hue_range_thumb(&fixture, "Range start");
+        fixture.access(AccessActionKind::Focus, &first).settle();
+        if home {
+            fixture.key(Key::Home, Modifiers::NONE).settle();
+        } else {
+            for _ in 0..20 {
+                fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+            }
+        }
+        let after = host.borrow().value.ranges[0].bounds;
+        assert_eq!(&after[1..], &bounds[1..], "moving the start never rewrites its neighbours");
+        assert!(after[0] <= after[1] && after[0] >= after[1] - 180.0);
+        assert!(after[3] - after[0] <= 359.0, "rounding cannot exceed the row's maximum span: {after:?}");
+        if !home {
+            assert!(after[0] > 180.0, "the actual first-thumb edit crossed the displayed cyan seam");
+        }
+    }
 }
 
 /// The shared editor obeys its host's existing policy; requesting no opening focus remains an app/host choice.

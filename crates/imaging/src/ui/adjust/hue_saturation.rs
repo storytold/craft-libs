@@ -216,6 +216,46 @@ impl HueSaturation {
         self.ranges[r].bounds = bounds.map(f64::round);
         self
     }
+
+    /// A dialog drag rounds only its edited endpoint. Retain the other stored bounds, including their fractional
+    /// bits and whole-turn origin; malformed ordering still takes the existing canonical normalization.
+    fn with_dialog_thumbs(mut self, r: usize, row: &[Mixed<f64>; 4]) -> Self {
+        let shown = self.thumbs(r);
+        let mut bounds = self.ranges[r].bounds;
+        for (k, (put, was)) in row.iter().zip(shown).enumerate() {
+            let Some(&degrees) = put.same().filter(|&&degrees| degrees != was) else { continue };
+            let canonical = HueRangeValue::canonical_bounds(bounds);
+            if !degrees.is_finite() || !canonical.iter().all(|value| value.is_finite()) {
+                continue;
+            }
+            let moved = HueRangeValue::move_bound(canonical, k, degrees.round());
+            if !moved.iter().all(|value| value.is_finite()) {
+                continue;
+            }
+            let ordered =
+                bounds.iter().all(|value| value.is_finite()) && bounds.windows(2).all(|pair| pair[0] <= pair[1]) && bounds[3] - bounds[0] <= MAX_SPAN;
+            if !ordered {
+                bounds = moved;
+                continue;
+            }
+            let translated = moved[k] - (canonical[0] - bounds[0]);
+            if translated.is_finite() {
+                // Clamp against the original neighbours, so a round trip through the display's whole-turn origin
+                // cannot change their bits or put the edited endpoint a rounding error beyond them.
+                let low = if k == 0 { (bounds[1] - 180.0).max(bounds[3] - MAX_SPAN) } else { bounds[k - 1] };
+                let high = if k == 0 {
+                    bounds[1]
+                } else if k == 3 {
+                    bounds[0] + MAX_SPAN
+                } else {
+                    bounds[k + 1]
+                };
+                bounds[k] = translated.clamp(low, high);
+            }
+        }
+        self.ranges[r].bounds = bounds;
+        self
+    }
 }
 
 /// A fully saturated, full-brightness hue.
@@ -484,7 +524,7 @@ impl<'a> HueSaturationEditor<'a> {
                                 Mixed::Same(degrees) => Mixed::Same((degrees + origin).rem_euclid(TURN)),
                                 Mixed::Mixed => Mixed::Mixed,
                             });
-                            now.with_thumbs(r, &canonical)
+                            now.with_dialog_thumbs(r, &canonical)
                         });
                     } else {
                         run.push(cx, row, move |now: &HueSaturation, row: &[Mixed<f64>; 4]| now.with_thumbs(r, row));
