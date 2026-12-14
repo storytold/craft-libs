@@ -124,6 +124,11 @@ impl Lazy {
             _ => None,
         };
         let available = room_of(ui, &env, (id, memo), cap.map(|cap| cap.width));
+        let wrap_offset = (real && memo)
+            .then(|| lazy::last_extent(&ctx, id))
+            .flatten()
+            .map_or(Vec2::ZERO, |size| crate::layout::body::view_wrap_offset(ui, &env, size.x));
+        let content_room = available.translate(wrap_offset);
         // A memoized view's direct children take the height of the wrapping row's line it goes on, which its place
         // holds, so a line of another height runs it.
         let cell = memo.then(|| crate::layout::view_cell(ui, &env, id)).flatten();
@@ -139,7 +144,7 @@ impl Lazy {
             // A run around this child decides it by the scroll view: it replays only while the view is the same.
             replay::note_input(&ctx, crate::runtime::inputs::Input::Scroll);
             let settled_top_row = real && memo && env.grid_top && crate::layout::next_grid_row(&ctx, &env).is_some();
-            let at = visibility_rect(ui, &env, (id, key), available);
+            let at = visibility_rect(ui, &env, (id, key), content_room);
             let estimate = view.estimate(self.estimate);
             if self.reveal {
                 crate::contract::queue_child_reveal(&ctx, view.owner, id);
@@ -148,7 +153,7 @@ impl Lazy {
             // line it wraps to. The real run knows that line's height after the sizing sweep.
             let wrapping_line_visible = |measured: Option<(f32, lazy::CenteredChildren)>| {
                 real && wrap_line.and_then(|line| line.height).zip(measured).is_some_and(|(height, (width, centered))| {
-                    let rect = view_rect(ui, &env, available, Vec2::new(width, centered.height));
+                    let rect = view_rect(ui, &env, available, Vec2::new(width, centered.height)).translate(wrap_offset);
                     let x = egui::Rangef::new(rect.left() + centered.x.min, rect.left() + centered.x.max);
                     let bounds = Rect::from_x_y_ranges(x, rect.y_range());
                     let clip = Rect::from_x_y_ranges(ui.clip_rect().x_range(), view.rect.y_range());
@@ -165,7 +170,7 @@ impl Lazy {
                     if real {
                         layout_memory::backstop(&ctx, id, reported);
                         lazy::replay(&ctx, id);
-                        let (actual, bounds) = scroll_rects(took, row, grid_fill);
+                        let (actual, bounds) = scroll_rects(took.translate(wrap_offset), row, grid_fill);
                         lazy::place(&ctx, &view, id, actual, bounds);
                     }
                     #[cfg(feature = "testing")]
@@ -181,7 +186,7 @@ impl Lazy {
                 lazy::remeasure_wrap(&ctx, id);
             }
         };
-        let place = build_place(&ctx, ui, &env, (id, memo, real), available, wrap_line);
+        let place = build_place(&ctx, ui, &env, (id, memo, real), content_room, wrap_line);
         if real && memo {
             crate::runtime::memory::claim_id(&ctx, id, "two memoized views share an id in one pass");
         }
@@ -206,8 +211,15 @@ impl Lazy {
             forward_fills(&ctx, &env, id, fills);
             crate::layout::count_content_fill(&ctx, &env, content_fills);
             let fills = fills.filter(|_| !real);
-            let took = place_unit(ui, &env, (shrink, fills, false), id, rect, (content_facts.line_extent(size).y, content_facts.centered));
-            let (actual, bounds) = scroll_rects(took, row, grid_fill);
+            let took = place_unit(
+                ui,
+                &env,
+                (shrink, fills, false),
+                id,
+                rect.translate(-wrap_offset),
+                (content_facts.line_extent(size).y, content_facts.centered),
+            );
+            let (actual, bounds) = scroll_rects(took.translate(wrap_offset), row, grid_fill);
             let placed = view.as_ref().map(|view| (view, actual, bounds));
             let kept = replay_kept_run(&ctx, (id, real), content_facts.line_extent(size), &shift, &handed, placed);
             #[cfg(feature = "testing")]
@@ -230,7 +242,7 @@ impl Lazy {
             crate::layout::open_view_fill(&ctx, id);
             crate::layout::open_view_children(&ctx, id);
         }
-        let mut child = alloc::child(ui, UiBuilder::new().max_rect(available).layout(place.layout).scope_id(id));
+        let mut child = alloc::child(ui, UiBuilder::new().max_rect(content_room).layout(place.layout).scope_id(id));
         // Its extent in the body around it comes from its content's measure, so a change inside reaches that body. The
         // content runs in the env of `ui`, as the direct children of the body around it: a plain `Lazy` keeps their
         // line, cells and shrink step, and a memoized view starts its own room on top of it.
@@ -259,7 +271,18 @@ impl Lazy {
             return place_audit_run(
                 ui,
                 &env,
-                Audited { name, id, view, rect, line_extent, centered: content_facts.centered, scroll, record: record.as_ref(), shift },
+                Audited {
+                    name,
+                    id,
+                    view,
+                    rect,
+                    flow_rect: rect.translate(-wrap_offset),
+                    line_extent,
+                    centered: content_facts.centered,
+                    scroll,
+                    record: record.as_ref(),
+                    shift,
+                },
                 out,
                 &run,
             );
@@ -279,7 +302,7 @@ impl Lazy {
             }
         }
         if memo {
-            place_unit(ui, &env, (shrink, fills.filter(|_| !real), true), id, rect, (line_extent.y, content_facts.centered));
+            place_unit(ui, &env, (shrink, fills.filter(|_| !real), true), id, rect.translate(-wrap_offset), (line_extent.y, content_facts.centered));
         } else {
             crate::layout::close_flow_start(&ctx, &env);
             alloc::advance_past(ui, rect);
@@ -300,7 +323,7 @@ impl Lazy {
         if view.is_some() || memo {
             let registered = real.then(|| record.as_ref().map_or_else(|| focus::transcript(&ctx, mark), |record| record.focus.clone()));
             let measured =
-                lazy::Measured { size: rect.size(), key: stored_key, room: available, flow: place.flow, fills, content_fills, content_facts };
+                lazy::Measured { size: rect.size(), key: stored_key, room: content_room, flow: place.flow, fills, content_fills, content_facts };
             lazy::shown(&ctx, owner, id, sizing, (measured, handed), registered, grid);
         }
         if let Some(view) = view
@@ -444,10 +467,10 @@ fn place_skipped(ui: &mut Ui, env: &Env, (id, memo): (egui::Id, bool), rect: Rec
 /// run replayed at the place `shift` names (`runtime::audit`). It keeps the kept run: every later pass compares with
 /// what a replay adds.
 fn place_audit_run<R>(ui: &mut Ui, env: &Env, audited: Audited<'_>, out: R, run: &Run) -> Shown<R> {
-    let Audited { name, id, view, rect, line_extent, centered, scroll, record, shift } = audited;
+    let Audited { name, id, view, rect, flow_rect, line_extent, centered, scroll, record, shift } = audited;
     let ctx = ui.ctx().clone();
     layout_memory::backstop(&ctx, id, line_extent);
-    place_view(ui, env, rect, (line_extent.y, centered));
+    place_view(ui, env, flow_rect, (line_extent.y, centered));
     if let Some(view) = view {
         lazy::place(&ctx, &view, id, scroll.0, scroll.1);
     }
@@ -458,7 +481,7 @@ fn place_audit_run<R>(ui: &mut Ui, env: &Env, audited: Audited<'_>, out: R, run:
         }
         count_memo_run(&ctx, name, id, MemoRun::Replayed, true);
     }
-    let _ = (name, record, run, shift);
+    let _ = (name, rect, record, run, shift);
     Shown::Ran(out)
 }
 
@@ -468,6 +491,8 @@ struct Audited<'a> {
     id: egui::Id,
     view: Option<lazy::View>,
     rect: Rect,
+    /// The slot the view occupies before line alignment.
+    flow_rect: Rect,
     /// The extent it reports to the layout memory (`lazy::ContentFacts::line_extent`).
     line_extent: Vec2,
     centered: Option<lazy::CenteredChildren>,

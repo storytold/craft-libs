@@ -1316,7 +1316,9 @@ impl<'a> ClipLane<'a> {
                     events.move_start =
                         Some(MoveStart { pressed: pressed.clone(), origin: start.origin, tool: self.tool, smooth: self.smooth_drags });
                 }
+                // With Shift held a drag leaves the selection alone: only a click changes it.
                 if let Grab::Body(clip) = pressed.grab
+                    && !mods.shift
                     && !self.selection.contains(&clip)
                 {
                     events.select = Some(SelectionChange::Set(vec![clip]));
@@ -2152,7 +2154,8 @@ impl Lane<'_> {
                     // under the pointer, so the drag lands on the one it shows.
                     let target = |edge: Tick| self.drag_target(edge + moved, &pressed.moving, |_| true).map(|target| (target - edge, Some(target)));
                     let (offset, hit) = target(first).or_else(|| target(last)).unwrap_or_else(|| (landed(moved), None));
-                    let delta = offset.max(-first);
+                    // Shift moves to another track only: the clips keep their time, and nothing snaps.
+                    let (delta, hit) = if mods.shift { (Tick::ZERO, None) } else { (offset.max(-first), hit) };
                     let edit =
                         ClipEdit::Move { clips: pressed.moving.clone(), delta, track_delta: 0, new_track: false, copy: mods.alt, insert: mods.cmd };
                     Some((edit, hit))

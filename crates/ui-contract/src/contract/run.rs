@@ -409,6 +409,7 @@ fn blank_core<'a>(
         member_of: None,
         lent: Default::default(),
         activation: None,
+        selection_activation: None,
         pointer_group: None,
         injected: None,
         keep_open: false,
