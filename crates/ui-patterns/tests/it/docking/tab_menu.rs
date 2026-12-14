@@ -1,6 +1,6 @@
 //! The tab menu of `DockConfig::tab_context_menu`: a right click on a docked group's tab opens the panel's short
-//! menu; everything the option does not cover keeps the group's panel menu, and a collapsed column's icon keeps the
-//! dock's own icon menu.
+//! menu; everything the option does not cover keeps the group's panel menu, and a docked collapsed column's icon keeps
+//! the dock's own icon menu with the host's tab rows after it.
 
 use craft_behavior::Axis;
 use craft_behavior::Mixed;
@@ -283,6 +283,27 @@ fn a_left_click_on_an_icon_still_opens_its_flyout() {
     let icon = fixture.by_label("Panel 0").expect("the collapsed column's icon");
     fixture.click(&icon).idle(3);
     assert_eq!(*flyout.borrow(), Some(0), "the flyout still opens on a click");
+}
+
+/// With the option on, a right click on a docked column's icon shows the dock's icon menu with the host's tab rows
+/// last: Close, Close Tab Group, Expand Panels, Auto-Collapse Iconic Panels, then the host's rows.
+#[trial]
+fn a_docked_icon_right_click_ends_with_the_host_s_tab_rows() {
+    let (mut fixture, _workspace, _flyout, _events) = bed(option_on(), Specs::default(), true, false);
+    let icon = fixture.by_label("Panel 0").expect("the collapsed column's icon");
+    right_click(&mut fixture, icon.center());
+    let names = ["Close", "Close Tab Group", "Expand Panels", "Auto-Collapse Iconic Panels", HOST_ROW];
+    assert_top_to_bottom(&menu_order(&fixture, &names), &names);
+}
+
+/// With the option off, a docked column's icon menu keeps today's rows, without the host's tab rows.
+#[trial]
+fn without_the_option_an_icon_menu_has_no_host_tab_rows() {
+    let (mut fixture, _workspace, _flyout, _events) = bed(DockConfig::default().group_order_items(true), Specs::default(), true, false);
+    let icon = fixture.by_label("Panel 0").expect("the collapsed column's icon");
+    right_click(&mut fixture, icon.center());
+    assert!(fixture.by_label("Expand Panels").is_some(), "the icon menu opened");
+    assert!(fixture.by_label(HOST_ROW).is_none(), "and holds no host tab rows");
 }
 
 /// The gate that gives a tab menu only to the tabs of a dock column leaves three places alone: the tab of a group
