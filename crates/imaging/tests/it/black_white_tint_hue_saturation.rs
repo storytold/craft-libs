@@ -373,8 +373,13 @@ fn a_host_replacement_and_escape_in_the_same_pass_keeps_the_whole_tint_value() {
                 fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &slider).settle();
                 assert_eq!(fixture.tree().focused_key(), slider.node, "the actual {label} slider owns keyboard focus");
                 host.borrow_mut().events.clear();
+                let before_wheel = shown(&fixture, label);
                 fixture.frame(vec![craft_ui::testing::pointer::moved(slider.center())]);
                 fixture.frame(vec![craft_ui::testing::pointer::wheel_lines(1.0)]);
+                // The stacked SliderField paints its number before the slider processes the wheel.
+                // One empty frame displays that proposal without settling past the active wheel run.
+                fixture.frame(Vec::new());
+                assert_eq!(shown(&fixture, label), before_wheel + 1.0, "one real wheel notch advances {label} by its configured unit step");
             }
             let selected_hue = shown(&fixture, "Hue");
             assert!(
@@ -382,6 +387,10 @@ fn a_host_replacement_and_escape_in_the_same_pass_keeps_the_whole_tint_value() {
                 "a real {label} edit began (pointer: {pointer_drag})"
             );
             assert!(!host.borrow().events.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the gesture must still be running");
+            assert!(
+                !host.borrow().events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })),
+                "the proposal is sampled before any cancellation"
+            );
             host.borrow_mut().events.clear();
             let mut replacement = host.borrow().value;
             replacement.tint_color = Srgba::new(0.3, 0.3, 0.3, 0.8);
