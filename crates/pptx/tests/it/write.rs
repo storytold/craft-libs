@@ -499,6 +499,9 @@ fn core_properties_survive_a_save() {
         ("2026-02-29T08:15:00Z", false),
         ("2028-02-29T08:15:00Z", true),
         ("2026-02-28T24:00:00Z", true),
+        // A non-ASCII letter where the year is: not written, and no panic.
+        ("aaaéaaaaaT08:15:00", false),
+        ("2026-1é-3T08:15:00", false),
     ] {
         let mut p = deck();
         p.props.last_printed = value.into();

@@ -557,7 +557,7 @@ fn valid_date_time(s: &str) -> bool {
         return false;
     }
     // `valid_date` checks the ranges; chrono checks the day is in its month (no February 31).
-    let n = |r: std::ops::Range<usize>| s[r].parse().ok();
+    let n = |r: std::ops::Range<usize>| s.get(r).and_then(|v| v.parse().ok());
     let in_calendar = matches!((n(0..4), n(5..7), n(8..10)), (Some(y), Some(m), Some(d))
         if chrono::NaiveDate::from_ymd_opt(y as i32, m, d).is_some());
     in_calendar
