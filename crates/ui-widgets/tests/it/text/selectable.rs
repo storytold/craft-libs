@@ -408,6 +408,38 @@ fn selectable_text_cancels_a_press_after_the_text_has_painted() {
 }
 
 #[trial]
+fn a_completed_text_click_survives_host_cancel_in_either_paint_order() {
+    for cancel_first in [true, false] {
+        let cancel = Rc::new(Cell::new(false));
+        let clicks = Rc::new(Cell::new(0));
+        let (signal, seen) = (cancel.clone(), clicks.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let cancel = signal.replace(false);
+            if cancel && cancel_first {
+                ui.push_id("cancel", |ui| CancelTextPress { common: Common::new() }.show(ui));
+            }
+            ui.push_id("text", |ui| {
+                if craft_ui::contract::clicked(&SelectableText::new("Length", "234 pt").show(ui)) {
+                    seen.set(seen.get() + 1);
+                }
+            });
+            if cancel && !cancel_first {
+                ui.push_id("cancel", |ui| CancelTextPress { common: Common::new() }.show(ui));
+            }
+        });
+        fixture.settle();
+        let at = painted(&fixture, "234 pt").center();
+        fixture.frame(vec![Event::PointerMoved(at), primary(at, true, Modifiers::NONE)]);
+        fixture.frame(vec![primary(at, false, Modifiers::NONE), primary(at, true, Modifiers::NONE), primary(at, false, Modifiers::NONE)]);
+        fixture.frame(vec![]);
+        assert_eq!(clicks.get(), 1, "the second release still awaits delivery");
+        cancel.set(true);
+        fixture.frame(vec![]);
+        assert_eq!(clicks.get(), 2, "the completed click survives cancellation (cancel first: {cancel_first})");
+    }
+}
+
+#[trial]
 fn selectable_text_suppresses_a_deferred_shift_selection_release() {
     let clicks = Rc::new(Cell::new(0));
     let seen = clicks.clone();
@@ -435,6 +467,52 @@ fn selectable_text_suppresses_a_deferred_shift_selection_release() {
     assert_eq!(clicks.get(), 1, "the deferred Shift release must not click");
     fixture.hold(Modifiers::NONE);
     assert_eq!(copy_all_selected(&mut fixture), ["2345"]);
+}
+
+#[trial]
+fn selectable_text_suppresses_a_deferred_shift_collapse() {
+    for bound in [false, true] {
+        const OPEN: &str = "trial.open_after_selection";
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let text = SelectableText::new("Number", "2345").mono();
+            let response = if bound { text.command(OPEN).show(ui) } else { text.show(ui) };
+            if craft_ui::contract::clicked(&response) {
+                seen.set(seen.get() + 1);
+            }
+        });
+        let catalog = AppCatalog::new(vec![CommandDef::new(OPEN, "Open", Scope::app())], 1).expect("catalog");
+        fixture.commands(CommandInput::new().catalog(catalog)).settle();
+        let rect = painted(&fixture, "2345");
+        let from = rect.left_center() + Vec2::new(1.0, 0.0);
+        let to = rect.right_center() - Vec2::new(1.0, 0.0);
+        fixture.click_at(from);
+        fixture.advance(1.0);
+        fixture.hold(Modifiers::SHIFT);
+        fixture.click_at(to);
+        assert_eq!(copy_all_selected(&mut fixture), ["2345"]);
+        clicks.set(0);
+        take_output(fixture.ctx());
+        fixture.advance(1.0);
+
+        fixture.frame(vec![Event::PointerMoved(to), primary(to, true, Modifiers::SHIFT)]);
+        fixture.frame(vec![
+            primary(to, false, Modifiers::SHIFT),
+            Event::PointerMoved(from),
+            primary(from, true, Modifiers::SHIFT),
+            primary(from, false, Modifiers::SHIFT),
+        ]);
+        assert_eq!(clicks.replace(0), usize::from(!bound), "the unchanged Shift press clicks once");
+        assert_eq!(take_output(fixture.ctx()).fired.len(), usize::from(bound));
+        fixture.frame(vec![]);
+        assert_eq!(clicks.get(), 0, "the collapse release is still deferred");
+        assert!(take_output(fixture.ctx()).fired.is_empty());
+        fixture.frame(vec![]);
+        assert_eq!(clicks.get(), 0, "the deferred collapse does not click");
+        assert!(take_output(fixture.ctx()).fired.is_empty(), "the deferred collapse does not fire the command");
+        assert!(copy_all_selected(&mut fixture).is_empty(), "Shift collapsed the selection");
+    }
 }
 
 /// A long press that crosses a character boundary within click slop selects a character without activating.
