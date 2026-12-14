@@ -152,7 +152,7 @@ fn description_line(ui: &Ui, cx: &mut BodyCx<'_>, rows: &RowsOut) -> Option<Labe
         if let Some((key, description)) = rows.focused_description() {
             announce_focus_entry(ui.ctx(), cx.key(LINE_PART), cx.key((LINE_PART, key)), description.clone());
         }
-        cx.remember_when_shown(LINE_PART, LineMemory { named: named.as_ref().map(|(key, _)| key.clone()) });
+        cx.remember_when_shown(LINE_PART, LineMemory { named: named.as_ref().map(|(key, _)| key.clone()) }, |_| {});
     }
     named.and_then(|(_, text)| text)
 }
@@ -209,7 +209,7 @@ impl<'a> PreferencesPage<'a> {
             } else {
                 // A page that stops showing the line forgets it, so turning the line on again starts afresh.
                 if !ui.is_sizing_pass() {
-                    cx.remember_when_shown(LINE_PART, LineMemory::default());
+                    cx.remember_when_shown(LINE_PART, LineMemory::default(), |_| {});
                 }
                 None
             };

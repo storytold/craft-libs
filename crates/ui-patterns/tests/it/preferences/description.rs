@@ -37,7 +37,7 @@ const NARROW: f32 = 760.0;
 struct Model {
     snap: bool,
     replace_snap_key: bool,
-    discard_replacement_in_output: Option<Arc<AtomicBool>>,
+    discard_in_output: Option<Arc<AtomicBool>>,
     tablet: bool,
     gone: bool,
     show_gone: bool,
@@ -52,7 +52,7 @@ impl Default for Model {
         Model {
             snap: false,
             replace_snap_key: false,
-            discard_replacement_in_output: None,
+            discard_in_output: None,
             tablet: false,
             gone: false,
             show_gone: true,
@@ -108,16 +108,21 @@ impl PreferencesModel for Model {
     fn reset_page(&mut self, _: &str) {}
 
     fn nested(&mut self, ui: &mut Ui) {
-        if !ui.is_sizing_pass() && std::mem::take(&mut self.replace_snap_key) {
-            if let Some(armed) = &self.discard_replacement_in_output {
+        if ui.is_sizing_pass() {
+            return;
+        }
+        let replaced = std::mem::take(&mut self.replace_snap_key);
+        let restored = self.restore_zoom_in_nested.take();
+        let discard = replaced || restored.is_some();
+        if let Some(description) = restored {
+            self.zoom_description = description;
+        }
+        if discard {
+            if let Some(armed) = &self.discard_in_output {
                 armed.store(true, Ordering::Relaxed);
             } else {
-                ui.ctx().request_discard("test a temporary row replacement");
+                ui.ctx().request_discard("test a discard requested after the Preferences page");
             }
-        }
-        if let Some(description) = self.restore_zoom_in_nested.take() {
-            self.zoom_description = description;
-            ui.ctx().request_discard("test a discard requested after the Preferences page");
         }
     }
 }
@@ -246,11 +251,11 @@ fn an_output_hook_discard_keeps_the_last_described_row() {
     a_discard_keeps_the_last_described_row(true);
 }
 
-struct DiscardReplacement(Arc<AtomicBool>);
+struct DiscardDescriptionPass(Arc<AtomicBool>);
 
-impl Plugin for DiscardReplacement {
+impl Plugin for DiscardDescriptionPass {
     fn debug_name(&self) -> &'static str {
-        "discard a temporary row replacement"
+        "discard a temporary Preferences description"
     }
 
     fn output_hook(&mut self, _: &Context, output: &mut FullOutput) {
@@ -260,12 +265,16 @@ impl Plugin for DiscardReplacement {
     }
 }
 
-fn a_discard_keeps_the_last_described_row(discard_in_output: bool) {
+fn discard_in_output(fixture: &Fixture, model: &Rc<RefCell<Model>>) {
+    let armed = Arc::new(AtomicBool::new(false));
+    fixture.ctx().add_plugin(DiscardDescriptionPass(Arc::clone(&armed)));
+    model.borrow_mut().discard_in_output = Some(armed);
+}
+
+fn a_discard_keeps_the_last_described_row(late_output: bool) {
     let (mut fixture, model) = window(true, true);
-    if discard_in_output {
-        let armed = Arc::new(AtomicBool::new(false));
-        fixture.ctx().add_plugin(DiscardReplacement(Arc::clone(&armed)));
-        model.borrow_mut().discard_replacement_in_output = Some(armed);
+    if late_output {
+        discard_in_output(&fixture, &model);
     }
     let snap = control(&fixture, "Snap to grid");
     point(&mut fixture, snap.rect.center());
@@ -499,7 +508,19 @@ fn a_discarded_pass_preserves_the_caption_reading_position() {
 
 #[trial]
 fn a_discard_requested_by_nested_preferences_preserves_the_caption_reading_position() {
+    a_late_discard_preserves_the_caption_reading_position(false);
+}
+
+#[trial]
+fn an_output_hook_discard_preserves_the_caption_reading_position() {
+    a_late_discard_preserves_the_caption_reading_position(true);
+}
+
+fn a_late_discard_preserves_the_caption_reading_position(late_output: bool) {
     let (mut fixture, model) = window(true, true);
+    if late_output {
+        discard_in_output(&fixture, &model);
+    }
     let text = [ZOOM; 16].join(" ");
     model.borrow_mut().zoom_description.clone_from(&text);
     let row = control(&fixture, "Zoom with wheel");
@@ -512,7 +533,9 @@ fn a_discard_requested_by_nested_preferences_preserves_the_caption_reading_posit
         model.zoom_description = text.replace("Zooms", "Moves");
         model.restore_zoom_in_nested = Some(text.clone());
     }
-    fixture.frame(Vec::new()).settle();
+    fixture.frame(Vec::new());
+    assert!(fixture.passes() >= 2, "the temporary description was followed by a rerun");
+    fixture.settle();
     assert!((caption_offset(&fixture, &text) - offset).abs() < 1.0, "the transient description does not reset the reading position");
 }
 

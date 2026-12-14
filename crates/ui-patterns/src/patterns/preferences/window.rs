@@ -197,7 +197,7 @@ struct Session<'h, 'b, H: ?Sized> {
 const DESCRIPTION_PART: &str = "description line";
 
 /// The text last shown by the caption, whose scroll identity stays the same as the text changes.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct DescriptionMemory {
     text: Option<Label>,
 }
@@ -496,9 +496,8 @@ impl<'a> PreferencesWindow<'a> {
                 }
                 session.page = page;
                 session.commit(cx);
-                if description != last.text && !ui.is_sizing_pass() && !crate::runtime::frame::will_rerun(ui.ctx()) {
-                    reset_scroll(ui.ctx(), caption_id);
-                    *cx.memory_at::<DescriptionMemory>(DESCRIPTION_PART) = DescriptionMemory { text: description };
+                if description != last.text && !ui.is_sizing_pass() {
+                    cx.remember_when_shown(DESCRIPTION_PART, DescriptionMemory { text: description }, move |ctx| reset_scroll(ctx, caption_id));
                     request_repaint(ui.ctx());
                 }
             });

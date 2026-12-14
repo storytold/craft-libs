@@ -1002,7 +1002,6 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     });
     pass_state::hold(&ctx);
     pass_state::begin_running(&ctx, PassFacts { viewport, pass_nr, frame_nr, now, elapsed });
-    memory::apply_shown_writes(&ctx, viewport, restarted);
     if root_pass.is_some() && pass::first_of_frame(&ctx) {
         prune_closed(&ctx);
     }
@@ -1048,9 +1047,10 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
         raw_input::stop_dragging(&ctx);
     }
     wheel::begin(&ctx, input.root.pointer_scoped_field_wheel);
+    memory::apply_shown_writes(&ctx, viewport, restarted);
     // H7: shortcuts the owner allows, through the gate.
     commands::begin(&ctx);
-    access::begin_live_pass(&ctx);
+    access::begin_live_pass(&ctx, restarted);
 }
 
 /// The end hook.

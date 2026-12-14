@@ -1012,26 +1012,28 @@ pub(crate) fn apply_shown_writes(ctx: &Context, viewport: ViewportId, restarted:
     }
 }
 
-impl crate::contract::BodyCx<'_> {
-    /// Sets a shown slot for the next frame if this pass supplies the presented output. Call once per slot per pass.
-    #[doc(hidden)]
-    pub fn remember_when_shown<T: Slot + PartialEq>(&mut self, part: impl Hash + Debug, value: T) {
-        face_guard(self.stage());
-        let id = sub(self.base(), ("mem", part));
-        if self.stage().is_peek() || *self.stage_mut().shown::<T>(id) == value {
-            return;
-        }
-        let stage = self.stage();
-        let owner = stage.owner();
-        let ctx = stage.ctx();
-        crate::runtime::replay::block(ctx);
-        let write = move |ctx: &Context| {
-            let mut stage = MemoryStage::open_after(ctx, id, owner);
-            *stage.shown::<T>(id) = value;
-            stage.write_back();
-        };
-        PerViewport::<ShownWrites>::with(ctx, pass::current_viewport(ctx), |writes| writes.0.push(Box::new(write)));
+pub(crate) fn remember_when_shown<T: Slot + PartialEq>(
+    access: &mut impl StageAccess,
+    part: impl Hash + Debug,
+    value: T,
+    on_change: impl FnOnce(&Context) + Send + 'static,
+) {
+    face_guard(access.stage());
+    let id = sub(access.base(), ("mem", part));
+    if access.stage().is_peek() || *access.stage_mut().shown::<T>(id) == value {
+        return;
     }
+    let stage = access.stage();
+    let owner = stage.owner();
+    let ctx = stage.ctx();
+    crate::runtime::replay::block(ctx);
+    let write = move |ctx: &Context| {
+        let mut stage = MemoryStage::open_after(ctx, id, owner);
+        *stage.shown::<T>(id) = value;
+        stage.write_back();
+        on_change(ctx);
+    };
+    PerViewport::<ShownWrites>::with(ctx, pass::current_viewport(ctx), |writes| writes.0.push(Box::new(write)));
 }
 
 impl<X: StageAccess> Remember for X {
