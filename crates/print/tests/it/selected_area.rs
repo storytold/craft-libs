@@ -279,3 +279,53 @@ fn proposed_image_position_moves_crop_shading_and_markers_before_host_feedback()
         f.release_at(image.center() + by).settle();
     }
 }
+
+#[trial]
+fn every_overlapping_horizontal_vertical_marker_pair_has_distinct_pointer_targets() {
+    for horizontal in [0, 1] {
+        for vertical in [2, 3] {
+            for move_horizontal in [true, false] {
+                // Each selected pair meets exactly at the physical paper's top-left corner.
+                // In particular right/top is the reported image(-225,0)..(75,400), crop(.25,0)..(.75,.75).
+                let x = if horizontal == 0 { -75.0 } else { -225.0 };
+                let y = if vertical == 2 { 0.0 } else { -300.0 };
+                let original = Rect::from_min_max(pos2(0.25, if vertical == 2 { 0.0 } else { 0.25 }), pos2(0.75, 0.75));
+                let image = Rect::from_min_size(pos2(x, y), vec2(300.0, 400.0));
+                let CropFixture { fixture: mut f, crop, moves, .. } = rig_with(true, image, original, None);
+                let horizontal_label = if horizontal == 0 { "Crop left edge" } else { "Crop right edge" };
+                let vertical_label = if vertical == 2 { "Crop top edge" } else { "Crop bottom edge" };
+                let horizontal_target = f.by_label(horizontal_label).unwrap();
+                let vertical_target = f.by_label(vertical_label).unwrap();
+                assert!((horizontal_target.center() - vertical_target.center()).length() < 0.05, "the measured pair really overlaps");
+                let half = horizontal_target.rect.width() / 2.0;
+                let (at, delta) = if move_horizontal {
+                    (horizontal_target.center() + vec2(half * 0.5, -half * 0.75), vec2(if horizontal == 0 { 10.0 } else { -10.0 }, 0.0))
+                } else {
+                    (vertical_target.center() + vec2(-half * 0.75, half * 0.5), vec2(0.0, if vertical == 2 { 10.0 } else { -10.0 }))
+                };
+                f.drag_at(at, delta).settle();
+                let changed = crop.get();
+                if move_horizontal {
+                    assert_eq!((changed.top(), changed.bottom()), (original.top(), original.bottom()));
+                    if horizontal == 0 {
+                        assert!(changed.left() > original.left());
+                        assert_eq!(changed.right(), original.right());
+                    } else {
+                        assert!(changed.right() < original.right());
+                        assert_eq!(changed.left(), original.left());
+                    }
+                } else {
+                    assert_eq!((changed.left(), changed.right()), (original.left(), original.right()));
+                    if vertical == 2 {
+                        assert!(changed.top() > original.top());
+                        assert_eq!(changed.bottom(), original.bottom());
+                    } else {
+                        assert!(changed.bottom() < original.bottom());
+                        assert_eq!(changed.top(), original.top());
+                    }
+                }
+                assert_eq!(moves.get(), 0, "the real pointer edits only its selected crop edge");
+            }
+        }
+    }
+}

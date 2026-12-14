@@ -682,15 +682,12 @@ impl Component for PrintPreview<'_> {
             let paper = place.rect(Rect::from_min_size(Pos2::ZERO, self.sheet.paper));
             let markers = crop_markers(place.rect(image), paper, crop);
             let bounds = markers.map(|at| Rect::from_center_size(at, Vec2::splat(cx.style.handle * 2.0)));
-            let corner_overlaps = bounds[0].intersect(bounds[2]).is_positive();
             for (i, (key, at)) in CROP_EDGES.into_iter().zip(markers).enumerate() {
-                // A full-paper crop can put left and top at the same corner. Their painted triangles
-                // have distinct selectable portions; identical square hits would hide the left edge.
-                let shape = if corner_overlaps && matches!(i, 0 | 2) {
-                    HitShape::Polygon(crop_marker_points(at, cx.style.handle, i).to_vec())
-                } else {
-                    HitShape::Rect(bounds[i])
-                };
+                // Either horizontal edge can meet either vertical edge when the image overhangs.
+                // Their painted triangles retain distinct selectable portions where square hits overlap.
+                let crosses_axis = bounds.iter().enumerate().any(|(other, hit)| (other < 2) != (i < 2) && hit.intersect(bounds[i]).is_positive());
+                let shape =
+                    if crosses_axis { HitShape::Polygon(crop_marker_points(at, cx.style.handle, i).to_vec()) } else { HitShape::Rect(bounds[i]) };
                 cx.part(key, shape)
                     .sense(Sense::DRAG)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
