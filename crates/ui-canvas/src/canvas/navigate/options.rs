@@ -39,7 +39,8 @@ pub struct NavigationOptions {
     pub ctrl_wheel_sideways: bool,
     /// How many points a wheel line moves the view. 16.
     pub wheel_line: f32,
-    /// How many points a key move of the view steps. [`PageKey::SMALL_STEP`].
+    /// How many points a key move of the view steps. 10 (the number of [`PageKey::SMALL_STEP`], which the canvas's
+    /// own Shift + page keys take as document pixels).
     pub key_line: f32,
     /// A wheel pan eases to its target through the wheel service instead of jumping. Off.
     pub eased_wheel: bool,
