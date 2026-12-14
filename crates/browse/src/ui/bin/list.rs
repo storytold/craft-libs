@@ -166,6 +166,7 @@ where
     let table = if let Some(key) = reveal { table.reveal(key) } else { table };
     let table = if let Some(key) = super::key(prefix, "list") { table.automation_key(key) } else { table };
     let edits = RefCell::new(Vec::new());
+    let fields = RefCell::new(Vec::new());
     let out = table.show_items(ui, &rows, &mut |key, icx| {
         let row = &rows.0[icx.at];
         let item = item_of(model, key);
@@ -175,14 +176,21 @@ where
         }
         let row_key = prefix.zip(item_key).and_then(|(prefix, item_key)| super::key(Some(prefix), &item_key(key)));
         for column in &value_columns {
+            if let Some(color) = model.cell_swatch(key, column) {
+                line = line.cell_swatch(column.clone(), color);
+            }
             let value = model.cell(key, column);
             if let Some(label) = model.cell_editor(key, column) {
                 let (edits, key, column) = (&edits, key.clone(), column.clone());
-                let mut editor = TextField::new(label, Bind::given(value));
+                let fields = &fields;
+                let mut target = DefaultHasher::new();
+                (&key, &column).hash(&mut target);
+                let mut editor = TextField::new(label, Bind::given(value)).edit_target(target.finish());
                 if let (Some(row), Some(name)) = (&row_key, column.as_str()) {
                     editor = editor.automation_key(format!("{row}.cell.{name}"));
                 }
                 line = line.cell_field(column.clone(), editor, move |out| {
+                    fields.borrow_mut().push((key.clone(), out.response.id, out.left_by_tab));
                     for event in out.events {
                         if let EditEvent::Commit { before: Mixed::Same(before), after: text, .. }
                         | EditEvent::Set { before: Mixed::Same(before), after: text, .. } = event
@@ -195,9 +203,6 @@ where
                 continue;
             }
             line = line.cell(column.clone(), value).cell_muted(column.clone());
-            if let Some(color) = model.cell_swatch(key, column) {
-                line = line.cell_swatch(column.clone(), color);
-            }
         }
         if let Some(color) = item.label_color {
             line = line.label_chip(color, item.label_name.clone().unwrap_or_default());
@@ -252,6 +257,17 @@ where
         line
     });
 
+    // The table is a single Tab stop. Continue within the same row after a field commits.
+    // At either edge keep the normal move out of the group.
+    let fields = fields.into_inner();
+    for pair in fields.windows(2) {
+        let [(a, left, next), (b, right, prev)] = pair else { continue };
+        if a == b && (*next == Some(true) || *prev == Some(false)) {
+            use craft_ui::runtime::focus::{FocusTarget, request};
+            request(ui.ctx(), FocusTarget::Id(if *next == Some(true) { *right } else { *left }));
+            break;
+        }
+    }
     let mut events = edits.into_inner();
     if let Some(drag) = craft_ui::runtime::drag::active::<ListDrag<K>>(ui.ctx()).filter(|drag| drag.list == id) {
         events.push(BinEvent::Drag((*drag).clone()));

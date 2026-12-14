@@ -41,6 +41,10 @@ impl BinModel<u32> for Project {
         String::new()
     }
 
+    fn cell_swatch(&self, key: &u32, column: &ColumnKey) -> Option<craft_theme::Srgba> {
+        (*key == 10 && column.as_str() == Some("scene")).then_some(craft_theme::Srgba::rgb(0.8, 0.4, 0.2))
+    }
+
     fn cell_editor(&self, key: &u32, column: &ColumnKey) -> Option<craft_ui::runtime::env::Label> {
         match (*key, column.as_str()) {
             (10, Some("scene")) => Some("Scene for Beach.mov".into()),
@@ -756,7 +760,7 @@ fn list_cell_commits_one_edit_and_escape_cancels() {
         let columns = vec![
             ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::fill(1.0)),
             ColumnSpec::new(ColumnKey::new("scene"), "Scene", ColumnWidth::Fixed(150.0)),
-            ColumnSpec::new(ColumnKey::new("take"), "Take", ColumnWidth::Fixed(100.0)),
+            ColumnSpec::new(ColumnKey::new("take"), "Take", ColumnWidth::Fixed(150.0)),
         ];
         events.borrow_mut().extend(MediaBin::new("Project", Bind::bound(&mut state), &Project).columns(columns).show(ui).events);
     });
@@ -767,12 +771,17 @@ fn list_cell_commits_one_edit_and_escape_cancels() {
     let field = fixture.by_label("Scene for Beach.mov").unwrap();
     fixture.click(&field).type_text("42A").settle();
     let scene = fixture.focused_stop().expect("Scene focused");
-    // ListRow fields are a roving group. Tab commits and leaves the group.
+    // Tab commits and reaches Take. Shift+Tab returns to Scene.
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert_ne!(fixture.focused_stop(), Some(scene));
     assert!(matches!(seen.borrow().as_slice(), [BinEvent::EditCell { text, .. }] if text == "42A"));
     let take = fixture.by_label("Take for Beach.mov").expect("editable take");
-    fixture.click(&take).settle();
+    assert!(field.rect.width() < take.rect.width(), "Scene reserves room for its swatch");
+    let second = fixture.focused_stop().expect("Take focused");
+    fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert_eq!(fixture.focused_stop(), Some(scene));
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(fixture.focused_stop(), Some(second));
     fixture.type_text("3").key(Key::Enter, Modifiers::NONE).settle();
     let events = seen.borrow();
     assert_eq!(events.len(), 2, "only committed edits: {events:?}");
@@ -782,4 +791,34 @@ fn list_cell_commits_one_edit_and_escape_cancels() {
         assert!(before.is_empty());
         assert_eq!(text, value);
     }
+}
+
+#[trial]
+fn list_cell_draft_does_not_move_to_reordered_column() {
+    let seen: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::default();
+    let events = seen.clone();
+    let swap = Rc::new(std::cell::Cell::new(false));
+    let reordered = swap.clone();
+    let mut state = BinState::<u32> { shown: Some(1), ..Default::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        let mut columns = vec![
+            ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::fill(1.0)),
+            ColumnSpec::new(ColumnKey::new("scene"), "Scene", ColumnWidth::Fixed(150.0)),
+            ColumnSpec::new(ColumnKey::new("take"), "Take", ColumnWidth::Fixed(150.0)),
+        ];
+        if reordered.get() {
+            columns.swap(1, 2);
+        }
+        events.borrow_mut().extend(MediaBin::new("Project", Bind::bound(&mut state), &Project).columns(columns).show(ui).events);
+    });
+    fixture.room(vec2(600., 400.)).settle();
+    let scene = fixture.by_label("Scene for Beach.mov").unwrap();
+    fixture.click(&scene).type_text("draft").settle();
+    swap.set(true);
+    fixture.settle().key(Key::Enter, Modifiers::NONE).settle();
+    assert!(
+        !seen.borrow().iter().any(|e| matches!(e, BinEvent::EditCell { column, .. } if column.as_str() == Some("take"))),
+        "draft followed position: {:?}",
+        seen.borrow()
+    );
 }
