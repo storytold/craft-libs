@@ -658,6 +658,13 @@ pub struct TrackEvent {
     pub context: Option<(ContextTarget, Rect, Option<Pos2>)>,
     /// The time `context` asked about, as the lane reports it ([`ClipLaneEvents::context_at`]).
     pub context_at: Option<Tick>,
+    /// The places a Draw or Paint press laid on this row's lane this pass, with the stroke's gesture
+    /// ([`ClipLaneEvents::place`]).
+    pub place: Vec<(Tick, GestureId)>,
+    /// The clips of this row a Delete press took this pass, with the press's gesture ([`ClipLaneEvents::erase`]).
+    pub erase: Vec<(ClipId, GestureId)>,
+    /// The clips of this row a Mute press took this pass, with the press's gesture ([`ClipLaneEvents::mute`]).
+    pub mute: Vec<(ClipId, GestureId)>,
     /// A click on a host header button: its id, its rect and whether the click was secondary (the Menu key or
     /// Shift+F10 on the focused button counts as one). The row holds no menu state: the panel opens the button's menu.
     pub action: Option<(ActionId, Rect, bool)>,
@@ -1462,6 +1469,9 @@ impl Component for TrackRow<'_> {
             self.event.open = events.open;
             self.event.context = events.context;
             self.event.context_at = events.context_at;
+            self.event.place = events.place;
+            self.event.erase = events.erase;
+            self.event.mute = events.mute;
             self.event.edit_point = events.edit_point;
             self.event.gap = events.gap;
             self.event.track_select = events.track_select;

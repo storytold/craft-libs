@@ -586,6 +586,85 @@ fn a_lane_latches_its_modifier_tool_at_the_press() {
     assert_eq!(slipped(&seen.borrow()), [false], "a drag begun without Shift moves: {:?}", seen.borrow());
 }
 
+/// The tools that place and take clips (L-195): a Draw click on empty lane space places one clip there; a Paint drag
+/// places one more for each step it reaches along the lane, every place of the stroke under one gesture; a Delete drag
+/// takes the clip under the press and the clip it crosses, each once, under one gesture; a Mute click takes the clip it
+/// hits. None of them moves a clip or picks one.
+#[trial]
+fn the_laying_tools_place_and_take_clips_one_gesture_a_press() {
+    use craft_timeline::ui::{ClipLane, ClipLaneEvents, TimelineTool};
+    use craft_timeline::{ClipId, ClipInfo, TrackId};
+    let tool = Rc::new(std::cell::Cell::new(TimelineTool::Draw));
+    let seen: Rc<RefCell<Vec<(ClipLaneEvents, bool)>>> = Rc::default();
+    let (chosen, captured) = (Rc::clone(&tool), Rc::clone(&seen));
+    let mut fixture = Fixture::new(move |ui| {
+        let clip = |id: u64, name: &'static str, from: f64, to: f64| ClipInfo {
+            id: ClipId(id),
+            track: TrackId(1),
+            range: TimeRange::from_bounds(seconds(from), seconds(to)),
+            name,
+            enabled: true,
+            ..Default::default()
+        };
+        let clips = [clip(1, "First", 1.0, 2.0), clip(2, "Second", 3.0, 4.0)];
+        let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+        TimelineView::new("Timeline", view, format(), seconds(10.0)).strip().show(ui, |ui, _| {
+            let out = ClipLane::new(&clips).tool(chosen.get()).show(ui);
+            captured.borrow_mut().push((out.events, out.edit.is_some()));
+        });
+    });
+    fixture.room(vec2(900.0, 160.0)).settle();
+    let first = fixture.by_label("First").expect("the first clip").rect;
+    let second = fixture.by_label("Second").expect("the second clip").rect;
+    // What the lane reported while `act` ran under `chosen`, after checking that it moved and picked nothing.
+    let run = |fixture: &mut Fixture, chosen: TimelineTool, act: &dyn Fn(&mut Fixture)| {
+        tool.set(chosen);
+        fixture.settle();
+        seen.borrow_mut().clear();
+        act(fixture);
+        let events: Vec<(ClipLaneEvents, bool)> = seen.borrow_mut().drain(..).collect();
+        assert!(events.iter().all(|(events, edited)| !edited && events.select.is_none()), "{chosen:?} neither moves nor picks a clip");
+        events.into_iter().map(|(events, _)| events).collect::<Vec<_>>()
+    };
+
+    let gap = pos2((first.right() + second.left()) / 2.0, first.center().y);
+    let drawn: Vec<_> = run(&mut fixture, TimelineTool::Draw, &|fixture| {
+        fixture.click_at(gap).settle();
+    })
+    .into_iter()
+    .flat_map(|e| e.place)
+    .collect();
+    let [(at, _)] = drawn.as_slice() else { panic!("a Draw click places one clip: {drawn:?}") };
+    assert!(*at > seconds(2.0) && *at < seconds(3.0), "the place is in the gap pressed: {at:?}");
+
+    let from = pos2(second.right() + 40.0, second.center().y);
+    let painted: Vec<_> = run(&mut fixture, TimelineTool::Paint, &|fixture| {
+        fixture.drag_at(from, vec2(160.0, 0.0)).settle();
+    })
+    .into_iter()
+    .flat_map(|e| e.place)
+    .collect();
+    assert!(painted.len() > 1, "a Paint drag places past its press: {painted:?}");
+    assert!(painted.windows(2).all(|pair| pair[0].0 < pair[1].0), "each place is later than the one before: {painted:?}");
+    assert!(painted.iter().all(|(_, id)| *id == painted[0].1), "the stroke is one gesture: {painted:?}");
+
+    let swept = run(&mut fixture, TimelineTool::Delete, &|fixture| {
+        fixture.drag_at(first.center(), second.center() - first.center()).settle();
+    });
+    let erased: Vec<_> = swept.into_iter().flat_map(|e| e.erase).collect();
+    assert_eq!(erased.iter().map(|(clip, _)| *clip).collect::<Vec<_>>(), [ClipId(1), ClipId(2)], "the press's clip, then the crossed one, once each");
+    assert_eq!(erased[0].1, erased[1].1, "the sweep is one gesture");
+
+    let muted: Vec<_> = run(&mut fixture, TimelineTool::Mute, &|fixture| {
+        fixture.click_at(second.center()).settle();
+    })
+    .into_iter()
+    .flat_map(|e| e.mute)
+    .map(|(clip, _)| clip)
+    .collect();
+    assert_eq!(muted, [ClipId(2)], "a Mute click takes the clip it hits");
+}
+
 /// A clip drag on a lane on its own that locks, turns read-only or turns disabled mid-drag still ends its gesture, as
 /// cancelled: the host never holds a begun drag open.
 #[trial]

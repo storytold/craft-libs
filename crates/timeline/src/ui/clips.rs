@@ -30,9 +30,9 @@ use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::transition::{TransitionInfo, TransitionSpanEvents, TransitionSpans};
 use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook, ValueTool};
-use super::view::{TimelineLook, TimelineWords, level_scale, time_axis};
+use super::view::{TimelineLook, TimelineWords, level_scale, time_axis, time_divisions};
 use super::{TimeAxis, label_palette};
-use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_time_except};
+use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_floor, snap_time_except};
 use crate::markers::MarkerColor;
 use crate::model::{ClipHandles, ClipId, ClipInfo, EditPointInfo, TrackId, ValueLineInfo};
 use crate::time::{Tick, TimeRange};
@@ -107,12 +107,41 @@ pub enum TimelineTool {
     Hand,
     /// Zoom: reports a zoom at the press, out with Alt.
     Zoom,
+    /// Draw: a press on empty lane space places a clip there ([`ClipLaneEvents::place`]); on a clip it picks, moves
+    /// and trims as the Selection tool does.
+    Draw,
+    /// Paint: a press on empty lane space places a clip there, and its drag places one more for each snap step it
+    /// reaches ([`ClipLaneEvents::place`]); a click on a clip picks it.
+    Paint,
+    /// Delete: the clip under the press and every clip the drag crosses after it, each once
+    /// ([`ClipLaneEvents::erase`]).
+    Delete,
+    /// Mute: the clip under the press and every clip the drag crosses after it, each once ([`ClipLaneEvents::mute`]).
+    Mute,
 }
 
 impl TimelineTool {
     /// The tool picks clips, edit points and gaps with its clicks; the others act on the press itself.
     fn picks(self) -> bool {
-        !matches!(self, TimelineTool::Hand | TimelineTool::Zoom | TimelineTool::TrackSelectForward | TimelineTool::TrackSelectBackward)
+        !matches!(
+            self,
+            TimelineTool::Hand
+                | TimelineTool::Zoom
+                | TimelineTool::TrackSelectForward
+                | TimelineTool::TrackSelectBackward
+                | TimelineTool::Delete
+                | TimelineTool::Mute
+        )
+    }
+
+    /// A press of the tool places or crosses clips ([`ClipLane::run_lay`]) instead of starting a clip gesture: Draw on
+    /// empty lane space, Paint, Delete and Mute anywhere.
+    fn lays(self, on_clip: bool) -> bool {
+        match self {
+            TimelineTool::Draw => !on_clip,
+            TimelineTool::Paint | TimelineTool::Delete | TimelineTool::Mute => true,
+            _ => false,
+        }
     }
 
     /// The tool edits clips, so a locked track refuses its presses.
@@ -122,7 +151,7 @@ impl TimelineTool {
 
     /// A drag of the tool on a clip body moves the clip.
     fn moves(self) -> bool {
-        matches!(self, TimelineTool::Selection | TimelineTool::Ripple | TimelineTool::Rolling | TimelineTool::RateStretch)
+        matches!(self, TimelineTool::Selection | TimelineTool::Ripple | TimelineTool::Rolling | TimelineTool::RateStretch | TimelineTool::Draw)
     }
 
     /// The tool works the value lines: the Selection tool drags them, the Pen adds keys.
@@ -136,9 +165,9 @@ impl TimelineTool {
         self == TimelineTool::Selection
     }
 
-    /// A drag of the tool from empty lane space sweeps a marquee.
+    /// A drag of the tool from empty lane space sweeps a marquee; the tools that place there do not.
     fn sweeps(self) -> bool {
-        self.picks() && self != TimelineTool::Razor
+        self.picks() && !matches!(self, TimelineTool::Razor | TimelineTool::Draw | TimelineTool::Paint)
     }
 
     /// The tool trims at clip edges, so the edges are parts of their own.
@@ -267,8 +296,8 @@ pub fn eased_thumbnail_tiles(
         .collect()
 }
 
-/// The kind of trim an edge grab makes under `tool`: Selection by [`selection_trim`], Ripple, Rolling (a Roll with no
-/// partner is a Trim), Rate Stretch and Remix by their own kinds; other tools `None`.
+/// The kind of trim an edge grab makes under `tool`: Selection and Draw by [`selection_trim`], Ripple, Rolling (a Roll
+/// with no partner is a Trim), Rate Stretch and Remix by their own kinds; other tools `None`.
 ///
 /// The one rule of which tools trim at an edge and how: the lane's grab, its secondary-click kind and a host's hit probe
 /// all read it. `distance` is the pointer's distance from the edge in points and `has_partner` whether a clip touches the
@@ -284,7 +313,7 @@ pub fn edge_trim(
     zones: &EdgeZones,
 ) -> Option<TrimKind> {
     let kind = match tool {
-        TimelineTool::Selection => selection_trim(cmd, shift, no_modifier, distance, has_partner, zones),
+        TimelineTool::Selection | TimelineTool::Draw => selection_trim(cmd, shift, no_modifier, distance, has_partner, zones),
         TimelineTool::Ripple => TrimKind::Ripple,
         TimelineTool::Rolling => TrimKind::Roll,
         TimelineTool::RateStretch => TrimKind::Stretch,
@@ -611,6 +640,30 @@ pub struct ClipLaneEvents {
     pub marquee: Option<MarqueeSelect<ClipId>>,
     /// The marquee ended in this pass (released): its last position is in [`marquee`](Self::marquee).
     pub marquee_ended: bool,
+    /// The places a Draw or Paint press on empty lane space and a Paint drag laid this pass, in order, at most 64
+    /// past the press: the start of each clip to place, on the snap grid, and the press's gesture, which
+    /// every place of one stroke shares, the first included, so the host makes the stroke one undo step.
+    pub place: Vec<(Tick, GestureId)>,
+    /// The clips a Delete press hit and its drag crossed this pass, each once a press, with the press's gesture.
+    pub erase: Vec<(ClipId, GestureId)>,
+    /// The clips a Mute press hit and its drag crossed this pass, each once a press, with the press's gesture: the
+    /// host toggles each one's mute.
+    pub mute: Vec<(ClipId, GestureId)>,
+}
+
+/// The most places a Paint drag lays in one pass, however far the pointer jumped; the next pass goes on from the last.
+const PAINT_BURST: usize = 64;
+
+/// A Paint or a Delete or Mute press under way ([`ClipLane::run_lay`]), kept from the press to its end.
+#[derive(Clone, Debug, Default)]
+enum Laying {
+    /// No press lays: a Draw press holds nothing past its place.
+    #[default]
+    Idle,
+    /// A Paint stroke: the places laid so far run from step `lo` to step `hi` of `step` from `origin`.
+    Paint { id: GestureId, origin: Tick, step: Tick, lo: i64, hi: i64 },
+    /// A Delete or Mute sweep and the clips it took.
+    Sweep { id: GestureId, crossed: Vec<ClipId> },
 }
 
 /// A marquee under way on empty lane space, kept from the drag start to the release, and whether Alt left the linked
@@ -1415,8 +1468,16 @@ impl<'a> ClipLane<'a> {
         }
         let geometry = self.geometry(axis, lane, look);
         match pressing {
+            Some((clip, press))
+                if self.tool.lays(clip.is_some()) && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary) =>
+            {
+                self.run_lay(cx, &geometry, clip, press, &mut events);
+            }
             Some((clip, press)) => self.run_press(cx, &geometry, clip, press, &mut events),
-            None => *cx.press_slot::<Pressed>() = None,
+            None => {
+                *cx.press_slot::<Pressed>() = None;
+                *cx.press_slot::<Laying>() = None;
+            }
         }
         if !self.locked {
             if !self.transitions.is_empty() {
@@ -1683,6 +1744,95 @@ impl<'a> ClipLane<'a> {
                 }
             }
             PressPhase::Release { click: false, .. } => events.step = Some(LaneStep::Commit),
+            _ => {}
+        }
+    }
+
+    /// A primary press of a tool that [lays](TimelineTool::lays): Draw and Paint place a clip where they press on empty
+    /// lane space, on the snap grid at or before the press, and Paint one more for each snap step its drag reaches
+    /// along the lane; Delete and Mute take the clip under the press and each clip of the lane the drag crosses after
+    /// it, once. Every place and clip of one press carries the press's gesture. A locked lane refuses the press.
+    fn run_lay<C: Component>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, clip: Option<ClipId>, press: PressState, events: &mut ClipLaneEvents) {
+        let phase = press.phase;
+        let Some(start) = phase.start() else { return };
+        if self.locked {
+            self.refuse(cx, phase, events);
+            return;
+        }
+        match phase {
+            PressPhase::Down { .. } => {
+                let id = next_gesture_id(&cx.response.ctx);
+                let left = geometry.lane.left();
+                match self.tool {
+                    TimelineTool::Draw | TimelineTool::Paint if clip.is_none() => {
+                        let from = geometry.axis.tick_at(start.origin.x, left);
+                        let at = geometry.snap.map_or(from, |targets| snap_floor(targets, from));
+                        events.place.push((at, id));
+                        if self.tool == TimelineTool::Paint {
+                            let step = time_divisions(&cx.env).map_or(geometry.axis.frame(), |divisions| divisions.cell_at(at).duration).max(Tick(1));
+                            *cx.press_slot::<Laying>() = Some(Laying::Paint { id, origin: at, step, lo: 0, hi: 0 });
+                        }
+                    }
+                    TimelineTool::Delete | TimelineTool::Mute => {
+                        let under = clip.or_else(|| geometry.clip_at(start.origin.x));
+                        if let Some(hit) = under {
+                            Self::cross(self.tool, hit, id, events);
+                        }
+                        *cx.press_slot::<Laying>() = Some(Laying::Sweep { id, crossed: under.into_iter().collect() });
+                    }
+                    _ => {}
+                }
+            }
+            PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } | PressPhase::Release { pos, click: false, .. } => {
+                self.laid(cx, geometry, pos, events);
+            }
+            _ => {}
+        }
+        if matches!(phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }) {
+            *cx.press_slot::<Laying>() = None;
+        }
+    }
+
+    /// One pass of a running Paint or sweep with the pointer at `pos`: at most [`PAINT_BURST`] places in stroke order,
+    /// the next pass going on from the last; a sweep takes the clip under the pointer while it is over the lane.
+    fn laid<C: Component>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, pos: Pos2, events: &mut ClipLaneEvents) {
+        let Some(held) = cx.press_slot::<Laying>().clone() else { return };
+        match held {
+            Laying::Paint { id, origin, step, lo, hi } => {
+                let reached = (geometry.axis.tick_at(pos.x, geometry.lane.left()) - origin).0.div_euclid(step.0);
+                let steps: Vec<i64> = if reached > hi {
+                    (hi + 1..=reached).take(PAINT_BURST).collect()
+                } else if reached < lo {
+                    (reached..lo).rev().take(PAINT_BURST).collect()
+                } else {
+                    return;
+                };
+                if let Some(Laying::Paint { lo, hi, .. }) = cx.press_slot::<Laying>().as_mut() {
+                    for at in &steps {
+                        (*lo, *hi) = ((*lo).min(*at), (*hi).max(*at));
+                    }
+                }
+                events.place.extend(steps.into_iter().map(|at| origin + step * at).filter(|start| *start >= Tick::ZERO).map(|start| (start, id)));
+            }
+            Laying::Sweep { id, crossed } => {
+                if !geometry.lane.y_range().contains(pos.y) {
+                    return;
+                }
+                let Some(hit) = geometry.clip_at(pos.x).filter(|hit| !crossed.contains(hit)) else { return };
+                Self::cross(self.tool, hit, id, events);
+                if let Some(Laying::Sweep { crossed, .. }) = cx.press_slot::<Laying>().as_mut() {
+                    crossed.push(hit);
+                }
+            }
+            Laying::Idle => {}
+        }
+    }
+
+    /// Reports `clip` as taken by the Delete or Mute press `id`.
+    fn cross(tool: TimelineTool, clip: ClipId, id: GestureId, events: &mut ClipLaneEvents) {
+        match tool {
+            TimelineTool::Delete => events.erase.push((clip, id)),
+            TimelineTool::Mute => events.mute.push((clip, id)),
             _ => {}
         }
     }

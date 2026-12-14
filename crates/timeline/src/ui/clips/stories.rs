@@ -107,6 +107,19 @@ fn clip_lane_modifier_tools(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     })
 }
 
+/// The tools that place and take clips, as a music arranger's playlist has them: Draw places a clip where it presses
+/// on empty lane space and works a clip as the Selection tool does, Paint places one more per snap step along its drag,
+/// Delete and Mute take the clip under the press and each clip the drag crosses. The lane reports the places and the
+/// clips; the story's host lays nothing.
+#[story(ClipLane<'static>, covers = [], title = "Draw, Paint, Delete and Mute tools")]
+fn clip_lane_laying_tools(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    const TOOLS: [(&str, TimelineTool); 4] =
+        [("Draw", TimelineTool::Draw), ("Paint", TimelineTool::Paint), ("Delete", TimelineTool::Delete), ("Mute", TimelineTool::Mute)];
+    let tool = *data.choice("tool", TimelineTool::Draw, &TOOLS);
+    let clips = [clip(1, "Verse", 0.5, 2.5), clip(2, "Chorus", 3.0, 5.0), clip(3, "Hit", 6.0, 7.0)];
+    show_lane(ui, data, &clips, false, |lane| lane.tool(tool))
+}
+
 /// An automation editor's curve: a lane with no clips whose track line fills a plain view, with the view's level scale
 /// named in the gutter at its start edge and the view's playhead drawn down the lane.
 #[story(ClipLane<'static>, covers = [], title = "Curve with a level scale")]
