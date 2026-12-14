@@ -116,10 +116,10 @@ fn elliptical_radial_and_diamond_drags_keep_the_main_radius_and_commit_once() {
 #[trial]
 fn elliptical_handle_is_opt_in_style_scoped_and_read_only() {
     for style in [GradientStyle::Linear, GradientStyle::Angle, GradientStyle::Reflected] {
-        let mut s = shown_options(false, style, true);
+        let s = shown_options(false, style, true);
         assert!(s.fixture.by_label("Elliptical ratio").is_none(), "{style:?} keeps its existing parts");
     }
-    let mut legacy = shown_options(false, GradientStyle::Radial, false);
+    let legacy = shown_options(false, GradientStyle::Radial, false);
     assert!(legacy.fixture.by_label("Elliptical ratio").is_none(), "other hosts retain the old radial overlay");
     let mut s = shown_options(false, GradientStyle::Radial, true);
     s.read_only.set(true);
