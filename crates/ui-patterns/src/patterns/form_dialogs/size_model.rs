@@ -149,6 +149,8 @@ pub struct LinkedSize {
     typed: Option<Typed>,
     /// The paper's width and height in inches that the pixel size was rounded from.
     paper: Option<[f64; 2]>,
+    /// Only Fit To retains its unrounded pixels and fitting resolution, before dividing into inches.
+    fitted_paper: Option<([f64; 2], f64)>,
 }
 
 impl LinkedSize {
@@ -214,6 +216,7 @@ impl LinkedSize {
             width_in_columns: false,
             typed: None,
             paper: None,
+            fitted_paper: None,
         }
     }
 
@@ -223,6 +226,17 @@ impl LinkedSize {
     #[must_use]
     pub fn paper(mut self, inches: Option<[f64; 2]>) -> Self {
         self.paper = inches;
+        self.fitted_paper = None;
+        self
+    }
+
+    /// Retains Fit To's exact pixel fit so dividing into inches cannot move a half-pixel rounding boundary.
+    pub(crate) fn paper_from_fit(mut self, pixels: [f64; 2]) -> Self {
+        if !self.ppi.is_finite() || self.ppi <= 0.0 || pixels.iter().any(|side| !side.is_finite() || *side <= 0.0) {
+            return self.paper(None);
+        }
+        self.paper = Some([pixels[0] / self.ppi, pixels[1] / self.ppi]);
+        self.fitted_paper = Some((pixels, self.ppi));
         self
     }
 
@@ -238,7 +252,20 @@ impl LinkedSize {
             Side::Width => width,
             Side::Height => height,
         };
-        ((inches * self.ppi).round() == pixels_along(self.current, side)).then_some(inches)
+        (self.paper_pixels(side, self.ppi)?.round() == pixels_along(self.current, side)).then_some(inches)
+    }
+
+    /// Projects only a retained fit through its original pixel scale; ordinary paper keeps its existing conversion.
+    fn paper_pixels(&self, side: Side, ppi: f64) -> Option<f64> {
+        let paper = self.paper?;
+        let along = |[width, height]: [f64; 2]| match side {
+            Side::Width => width,
+            Side::Height => height,
+        };
+        Some(match self.fitted_paper {
+            Some((pixels, fitted_ppi)) => along(pixels) * (ppi / fitted_ppi),
+            None => along(paper) * ppi,
+        })
     }
 
     /// The resolution the document opens with, in pixels per inch, limited to `PPI_RANGE`. A value that is not a
@@ -376,6 +403,7 @@ impl LinkedSize {
         self.lock = true;
         self.typed = None;
         self.paper = None;
+        self.fitted_paper = None;
         Some(fitted)
     }
 
@@ -468,7 +496,9 @@ impl LinkedSize {
         let ppi = (value * self.resolution_factor()).clamp(*PPI_RANGE.start(), *PPI_RANGE.end());
         let old = self.ppi;
         if self.resampling && !is_pixel_unit(self.unit) && old > 0.0 {
-            let pixels = |side: Side| self.paper_side(side).map_or(pixels_along(self.current, side) * ppi / old, |inches| inches * ppi);
+            let pixels = |side: Side| {
+                self.paper_side(side).and_then(|_| self.paper_pixels(side, ppi)).unwrap_or_else(|| pixels_along(self.current, side) * ppi / old)
+            };
             let (width, height) = (pixels(Side::Width), pixels(Side::Height));
             self.current.width = clamp_pixels(width, self.current.width);
             self.current.height = clamp_pixels(height, self.current.height);
@@ -544,6 +574,15 @@ impl LinkedSize {
         }
         let (current, original) = (pixels_along(self.current, side), pixels_along(self.original, side));
         let Some(pixels) = self.unit_pixels(side, value, original, self.relative) else { return };
+        if self.fitted_paper.is_some() {
+            if value == self.shown(side) {
+                self.remember(side, value);
+                return;
+            }
+            // A genuine numeric edit owns its physical size; it must not inherit a former Fit To paper anchor.
+            self.paper = None;
+            self.fitted_paper = None;
+        }
         self.typed = None;
         if !self.resampling {
             if !is_pixel_unit(self.side_unit(side)) && pixels > 0.0 {

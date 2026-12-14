@@ -19,8 +19,12 @@ fn build(values: Bind<'_, ImageSizeValues>) -> ImageSize<'_> {
 }
 
 fn rig(resampling: bool) -> (Fixture, Host) {
+    rig_size(ORIGINAL, resampling)
+}
+
+fn rig_size(original: PixelSize, resampling: bool) -> (Fixture, Host) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
-    host.borrow_mut().open(HostedImageSize::new(ImageSizeValues::new(ORIGINAL).resampling(resampling).method(Resample::Bilinear), build));
+    host.borrow_mut().open(HostedImageSize::new(ImageSizeValues::new(original).resampling(resampling).method(Resample::Bilinear), build));
     let shown = host.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
     fixture.room(vec2(1400.0, 1000.0)).settle();
@@ -163,4 +167,57 @@ fn image_fit_to_preserves_resample_off_and_refuses_unavailable_choices_atomicall
     assert_eq!(result.size, ORIGINAL);
     assert_eq!(result.resample, None);
     assert_eq!(result.pixels_per_inch, 72.0);
+}
+
+#[trial]
+fn image_fit_to_retains_half_pixel_paper_dimensions_through_resolution_changes() {
+    for (original, fitted, doubled, width) in [
+        (PixelSize::new(117, 200), PixelSize::new(1931, 3300), PixelSize::new(3861, 6600), 6.435),
+        (ORIGINAL, PixelSize::new(2550, 1913), PixelSize::new(5100, 3825), 8.5),
+    ] {
+        let (mut fixture, host) = rig_size(original, true);
+        set(&fixture, &host, "fitTo", json!("letter"));
+        fixture.settle();
+        assert!((fields(&host)["width"].as_f64().unwrap() - width).abs() < 1e-12, "the hosted field retains the fitted paper width");
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, fitted);
+        let resolution = fixture.by_label("Resolution").unwrap();
+        fixture.click(&resolution).key(Key::A, Modifiers::COMMAND).type_text("600").key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(fields(&host)["resolution"], json!(600.0), "real numeric input changes resolution");
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, doubled);
+        assert!((fields(&host)["width"].as_f64().unwrap() - width).abs() < 1e-12);
+        set(&fixture, &host, "resolution", json!(300));
+        fixture.settle();
+        assert_eq!(
+            host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size,
+            fitted,
+            "returning to the fitting ppi keeps the same rounding"
+        );
+    }
+}
+
+#[trial]
+fn image_fit_to_genuine_manual_dimensions_discard_the_fitted_paper_anchor() {
+    for (unit, width, doubled) in [(UnitKind::Pixels, 1932.0, 3864), (UnitKind::Inches, 6.5, 3900)] {
+        let (mut fixture, host) = rig_size(PixelSize::new(117, 200), true);
+        set(&fixture, &host, "fitTo", json!("letter"));
+        set(&fixture, &host, "unit", json!(unit));
+        set(&fixture, &host, "width", json!(width));
+        assert_eq!(fields(&host)["fitTo"], json!("custom"));
+        set(&fixture, &host, "unit", json!(UnitKind::Inches));
+        set(&fixture, &host, "resolution", json!(600));
+        fixture.settle();
+        let result = host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap();
+        assert_eq!(result.size.width, doubled, "a real {unit:?} edit owns the resulting physical width");
+        assert!((fields(&host)["width"].as_f64().unwrap() - 6.435).abs() > 1e-6, "the old paper width must not return");
+    }
+}
+
+#[trial]
+fn image_fit_to_rounding_does_not_relax_ordinary_paper_validation() {
+    use craft_ui::patterns::form_dialogs::LinkedSize;
+    let mut ordinary = LinkedSize::new(PixelSize::new(1931, 3300)).opening_resolution(300.0).paper(Some([6.435, 11.0]));
+    assert!(ordinary.set_unit(UnitKind::Inches));
+    assert!((ordinary.width() - 1931.0 / 300.0).abs() < 1e-12, "ordinary paper still requires its exact existing pixel-rounding match");
+    ordinary.set_resolution(600.0);
+    assert_eq!(ordinary.pixels(), PixelSize::new(3862, 6600), "the Fit To anchor does not change New Document's ordinary paper path");
 }
