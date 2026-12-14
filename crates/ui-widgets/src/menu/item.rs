@@ -12,7 +12,7 @@ use crate::runtime::access::PopupKind;
 use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::{EnvView, Label};
 use crate::runtime::frame;
-use crate::style::{ComponentStyle, Flags, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, Flags, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Proposal, Sense};
 use craft_keymap::mnemonic;
 use craft_theme::{Contrast, MenuTint, Rgba, States};
@@ -285,6 +285,20 @@ impl crate::runtime::env::EnvValue for MenuIcons {
     fn root() -> Self {
         MenuIcons::Shown
     }
+}
+
+/// The corners of a menu row's fill (the active row's highlight, the row whose submenu is open, a label colour) and of a
+/// menu bar title's highlight in the row look (`MenuTitleLook::Row`). An app sets it once at its root
+/// (`RootEnv::values`); it holds for every menu and its submenus. The default is square.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MenuRowCorners {
+    /// Square corners.
+    #[default]
+    Square,
+    /// Rounded at `radius.control`, as a popup list's options are: the fill reads as inset in the rounded popup card.
+    Rounded,
 }
 
 /// The type a menu row's shortcut reads in. An app sets it once at its root (`RootEnv::values`); it holds for every
@@ -631,6 +645,9 @@ impl Component for MenuItem<'_> {
         let clear = c(Rgba::TRANSPARENT);
         let rest = tint.map_or(clear, |tint| c(tint.fill));
         let mut surface = cx.command_row_look();
+        if cx.env::<MenuRowCorners>() == MenuRowCorners::Rounded {
+            surface = surface.radius(UiTokens::corner(tokens.shape.radius.control));
+        }
         surface.fill =
             surface.fill.off(States::new(rest, rest, rest, clear)).on(States::new(rest, rest, rest, clear)).when(Flags::SELECTED, c(chosen));
         // A checked row keeps its base ink: its mark shows the check.
