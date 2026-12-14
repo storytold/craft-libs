@@ -418,7 +418,7 @@ fn doc_corners(doc: DocRect) -> [Point; 4] {
     [Point::new(doc.x0, doc.y0), Point::new(doc.x1, doc.y0), Point::new(doc.x1, doc.y1), Point::new(doc.x0, doc.y1)]
 }
 
-/// Which canvas scroll bars show: both, vertical only, or only overflowing axes.
+/// Which canvas scroll bars show: both, one axis, or only overflowing axes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ShownBars {
@@ -427,6 +427,9 @@ pub enum ShownBars {
     Both,
     /// Shows only the vertical axis.
     Vertical,
+    /// Shows only the horizontal axis: for a view whose vertical offset is pinned, where a vertical bar would drag
+    /// but never scroll.
+    Horizontal,
     /// Shows an axis only while it overflows.
     Overflowing,
 }
@@ -603,8 +606,9 @@ impl<'a> CanvasScrollbars<'a> {
         let env = Env::of(ui);
         let (thickness, margin) = bar_size(&env.tokens, document_chrome);
         let strip = thickness + margin;
-        let right = (rect.right() - strip).max(rect.left());
-        let bottom = if bars == ShownBars::Vertical { rect.bottom() } else { (rect.bottom() - strip).max(rect.top()) };
+        let right = if bars == ShownBars::Horizontal { rect.right() } else { (rect.right() - strip).max(rect.left()) };
+        let bottom =
+            if matches!(bars, ShownBars::Vertical | ShownBars::Horizontal) { rect.bottom() } else { (rect.bottom() - strip).max(rect.top()) };
         Rect::from_min_max(rect.min, pos2(right, bottom))
     }
 
@@ -625,6 +629,7 @@ impl<'a> CanvasScrollbars<'a> {
                 || match self.bars {
                     ShownBars::Both => true,
                     ShownBars::Vertical => axis == Axis::Y,
+                    ShownBars::Horizontal => axis == Axis::X,
                     ShownBars::Overflowing => span.is_some_and(|span| {
                         let content = span.content(overscroll);
                         span.v1 - span.v0 < content.end - content.start
@@ -638,6 +643,10 @@ impl<'a> CanvasScrollbars<'a> {
 impl Component for CanvasScrollbars<'_> {
     const ROLE: Role = Role::GROUP;
     const KEYS: KeyUse = KeyUse::CANVAS;
+    // The bars bind the canvas view, not a value the wheel edits: without this they register a
+    // gated wheel taker over the whole canvas, which a thumb drag arms and then never reads, so
+    // the wheel stops scrolling the canvas until a click clears it. The canvas owns the wheel.
+    const BINDS_VIEW: bool = true;
     type Style = ScrollbarsStyle;
     type Output = CanvasScrollbarsOutput;
 
@@ -645,8 +654,11 @@ impl Component for CanvasScrollbars<'_> {
         let kind = if key.floating && !key.document_chrome { ScrollBarKind::Floating } else { ScrollBarKind::Docked };
         let mut look = cx.scroll_bar_of(kind);
         let (thickness, margin) = bar_size(cx.tokens, key.document_chrome);
+        // Slimmer on the document canvas: a thick docked bar eats room at the window's edges.
+        // Document chrome keeps its full thickness for arrows and a corner, and tests pin that size.
+        // Floating indicators keep the style's own thickness.
         if kind == ScrollBarKind::Docked {
-            look.thickness = thickness;
+            look.thickness = if key.document_chrome { thickness } else { 14.0 };
         }
         let document = key.document_chrome.then(|| {
             let color = &cx.tokens.color;
