@@ -51,8 +51,8 @@ impl WindowsOcr {
         let req = requested.trim().to_ascii_lowercase();
         let req_canon = Self::canonical_code(&req);
         let req_primary = req.split('-').next().unwrap_or(&req);
-        let available = OcrEngine::AvailableRecognizerLanguages()
-            .map_err(|e| OcrError::Recognize(format!("listing Windows OCR languages failed: {e}")))?;
+        let available =
+            OcrEngine::AvailableRecognizerLanguages().map_err(|e| OcrError::Recognize(format!("listing Windows OCR languages failed: {e}")))?;
 
         let mut canon_match: Option<Language> = None;
         let mut primary_match: Option<Language> = None;
@@ -113,50 +113,33 @@ impl Recognizer for WindowsOcr {
 
     fn recognize(&self, image: &OcrImage, options: &RecognizeOptions) -> Result<Vec<Line>, OcrError> {
         let lang = Self::resolve_language(&options.language)?;
-        let engine = OcrEngine::TryCreateFromLanguage(&lang)
-            .map_err(|e| OcrError::Recognize(format!("creating Windows OCR engine failed: {e}")))?;
+        let engine = OcrEngine::TryCreateFromLanguage(&lang).map_err(|e| OcrError::Recognize(format!("creating Windows OCR engine failed: {e}")))?;
 
         let mut bgra = Vec::with_capacity(image.rgba().len());
         for px in image.rgba().as_chunks::<4>().0 {
             bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
         }
-        let buffer = CryptographicBuffer::CreateFromByteArray(&bgra)
-            .map_err(|e| OcrError::Recognize(format!("creating WinRT pixel buffer failed: {e}")))?;
+        let buffer =
+            CryptographicBuffer::CreateFromByteArray(&bgra).map_err(|e| OcrError::Recognize(format!("creating WinRT pixel buffer failed: {e}")))?;
         let width = i32::try_from(image.width()).map_err(|_| OcrError::ImageTooLarge)?;
         let height = i32::try_from(image.height()).map_err(|_| OcrError::ImageTooLarge)?;
         let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Bgra8, width, height)
             .map_err(|e| OcrError::Recognize(format!("creating SoftwareBitmap failed: {e}")))?;
 
-        let result = engine
-            .RecognizeAsync(&bitmap)
-            .and_then(|op| op.join())
-            .map_err(|e| OcrError::Recognize(format!("Windows OCR failed: {e}")))?;
+        let result = engine.RecognizeAsync(&bitmap).and_then(|op| op.join()).map_err(|e| OcrError::Recognize(format!("Windows OCR failed: {e}")))?;
 
-        let win_lines = result
-            .Lines()
-            .map_err(|e| OcrError::Recognize(format!("reading Windows OCR lines failed: {e}")))?;
+        let win_lines = result.Lines().map_err(|e| OcrError::Recognize(format!("reading Windows OCR lines failed: {e}")))?;
         let mut lines = Vec::new();
         for win_line in &win_lines {
-            let win_words = win_line
-                .Words()
-                .map_err(|e| OcrError::Recognize(format!("reading Windows OCR words failed: {e}")))?;
+            let win_words = win_line.Words().map_err(|e| OcrError::Recognize(format!("reading Windows OCR words failed: {e}")))?;
             let mut words = Vec::new();
             for win_word in &win_words {
-                let text = win_word
-                    .Text()
-                    .map_err(|e| OcrError::Recognize(format!("reading Windows OCR word text failed: {e}")))?
-                    .to_string();
-                let rect = win_word
-                    .BoundingRect()
-                    .map_err(|e| OcrError::Recognize(format!("reading Windows OCR word bounds failed: {e}")))?;
+                let text = win_word.Text().map_err(|e| OcrError::Recognize(format!("reading Windows OCR word text failed: {e}")))?.to_string();
+                let rect = win_word.BoundingRect().map_err(|e| OcrError::Recognize(format!("reading Windows OCR word bounds failed: {e}")))?;
                 if text.is_empty() {
                     continue;
                 }
-                words.push(Word::new(
-                    text,
-                    [rect.X, rect.Y, rect.X + rect.Width, rect.Y + rect.Height],
-                    self.id(),
-                ));
+                words.push(Word::new(text, [rect.X, rect.Y, rect.X + rect.Width, rect.Y + rect.Height], self.id()));
             }
             if !words.is_empty() {
                 lines.push(Line { words });

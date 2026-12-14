@@ -22,8 +22,7 @@ pub mod windows_ocr;
 pub use confidence::{ConfidenceBand, band_for, is_suspect, low_confidence};
 pub use merge::{MergeStrategy, StrategyOutcome, mean_confidence, recognize_with_strategy, rover_merge};
 pub use ocrs::{
-    ALPHABET, DETECTION_MODEL, DETECTION_MODEL_SHA256, LANGUAGES, Models, Ocr, OcrsRecognizer, RECOGNITION_MODEL,
-    RECOGNITION_MODEL_SHA256,
+    ALPHABET, DETECTION_MODEL, DETECTION_MODEL_SHA256, LANGUAGES, Models, Ocr, OcrsRecognizer, RECOGNITION_MODEL, RECOGNITION_MODEL_SHA256,
 };
 
 /// Hard cap on either side of an image any code in this crate will touch, in pixels; larger
@@ -334,11 +333,7 @@ mod tests {
         let merged = all_languages(&[&a, &b, &c]);
         assert_eq!(
             merged,
-            vec![
-                ("en".to_string(), "English".to_string()),
-                ("ar".to_string(), "Arabic".to_string()),
-                ("de".to_string(), "German".to_string()),
-            ]
+            vec![("en".to_string(), "English".to_string()), ("ar".to_string(), "Arabic".to_string()), ("de".to_string(), "German".to_string()),]
         );
     }
 

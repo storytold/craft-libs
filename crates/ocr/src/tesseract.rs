@@ -354,11 +354,7 @@ impl TesseractCli {
             if out.iter().any(|(c, _)| c == short) {
                 continue;
             }
-            let name = LANGUAGE_NAMES
-                .iter()
-                .find(|(k, _)| k == short)
-                .map(|(_, n)| (*n).to_string())
-                .unwrap_or_else(|| (*short).to_string());
+            let name = LANGUAGE_NAMES.iter().find(|(k, _)| k == short).map(|(_, n)| (*n).to_string()).unwrap_or_else(|| (*short).to_string());
             out.push(((*short).to_string(), name));
         }
         out
@@ -402,25 +398,24 @@ impl TesseractCli {
             // output files above are unaffected.
             command.creation_flags(0x0800_0000);
         }
-        let mut child =
-            command
-                .args(args)
-                .stdin(std::process::Stdio::null())
-                .stdout(out_file)
-                .stderr(err_file)
-                .current_dir(&dir.path)
-                // A minimal environment: nothing from the document or the caller's shell beyond
-                // what an installed tesseract needs — its data prefix, the PATH (bare-name lookup
-                // and DLL loading), the Windows system root, and a temp dir it may write to.
-                .env_clear()
-                .envs(std::env::vars_os().filter(|(k, _)| {
-                    let k = k.to_string_lossy();
-                    k.eq_ignore_ascii_case("TESSDATA_PREFIX") || k.eq_ignore_ascii_case("PATH") || k.eq_ignore_ascii_case("SystemRoot")
-                }))
-                .env("TMP", &dir.path)
-                .env("TEMP", &dir.path)
-                .spawn()
-                .map_err(|e| OcrError::NoTesseract(format!("{} could not start: {e}", self.program.display())))?;
+        let mut child = command
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(out_file)
+            .stderr(err_file)
+            .current_dir(&dir.path)
+            // A minimal environment: nothing from the document or the caller's shell beyond
+            // what an installed tesseract needs — its data prefix, the PATH (bare-name lookup
+            // and DLL loading), the Windows system root, and a temp dir it may write to.
+            .env_clear()
+            .envs(std::env::vars_os().filter(|(k, _)| {
+                let k = k.to_string_lossy();
+                k.eq_ignore_ascii_case("TESSDATA_PREFIX") || k.eq_ignore_ascii_case("PATH") || k.eq_ignore_ascii_case("SystemRoot")
+            }))
+            .env("TMP", &dir.path)
+            .env("TEMP", &dir.path)
+            .spawn()
+            .map_err(|e| OcrError::NoTesseract(format!("{} could not start: {e}", self.program.display())))?;
         let started = Instant::now();
         let status = loop {
             match child.try_wait() {
@@ -438,7 +433,7 @@ impl TesseractCli {
                     if std::fs::metadata(&err_path).map(|m| m.len()).unwrap_or(0) > MAX_STDERR {
                         let _ = child.kill();
                         let _ = child.wait();
-                        break Err(OcrError::Process(format!("tesseract stderr exceeded {MAX_STDERR} bytes")));
+                        break Err(OcrError::OutputTooLarge(MAX_STDERR));
                     }
                     if started.elapsed() >= timeout {
                         let _ = child.kill();
@@ -815,11 +810,7 @@ mod tests {
         let raw = vec!["eng".to_string(), "deu".to_string(), "ara".to_string(), "osd".to_string()];
         assert_eq!(
             TesseractCli::map_listed_langs_inner(&raw),
-            vec![
-                ("en".to_string(), "English".to_string()),
-                ("de".to_string(), "German".to_string()),
-                ("ar".to_string(), "Arabic".to_string()),
-            ]
+            vec![("en".to_string(), "English".to_string()), ("de".to_string(), "German".to_string()), ("ar".to_string(), "Arabic".to_string()),]
         );
     }
 
