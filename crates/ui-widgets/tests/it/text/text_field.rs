@@ -57,7 +57,7 @@ fn a_reporting_field_takes_backspace_only_while_empty() {
 fn an_ordinary_text_field_keeps_its_typed_undo_across_a_host_refresh() {
     // The host replaces the text once the typing has rested, and while it is still too fresh for the widget to have
     // recorded it.
-    for rest in [2.0, 0.0] {
+    for (rest, retype) in [(2.0, false), (0.0, false), (2.0, true)] {
         let text = Rc::new(RefCell::new("starting note".to_owned()));
         let shown = text.clone();
         let mut fixture = Fixture::new(move |ui| {
@@ -73,11 +73,16 @@ fn an_ordinary_text_field_keeps_its_typed_undo_across_a_host_refresh() {
             *text.borrow_mut() = host.to_owned();
             fixture.settle().advance(2.0).settle();
             assert_eq!(&*text.borrow(), host, "the host's value shows until the user asks for Undo");
+            if retype && host == "host refresh" {
+                fixture.key(Key::A, Modifiers::COMMAND).type_text("typed note").settle().advance(2.0).settle();
+                assert_eq!(&*text.borrow(), "typed note");
+            }
         }
         fixture.key(Key::Z, Modifiers::COMMAND).settle();
         assert_eq!(&*text.borrow(), "typed note", "Undo goes back to the typed text (rest {rest})");
         fixture.key(Key::Z, Modifiers::COMMAND).settle();
-        assert_eq!(&*text.borrow(), "starting note", "Undo skips the intermediate host value (rest {rest})");
+        let baseline = if retype { "host refresh" } else { "starting note" };
+        assert_eq!(&*text.borrow(), baseline, "Undo goes back to the starting value of the edit (rest {rest}, retype {retype})");
         fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).settle();
         assert_eq!(&*text.borrow(), "typed note", "Redo returns to the typing first (rest {rest})");
         fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).settle();

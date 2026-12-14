@@ -169,10 +169,14 @@ pub(crate) struct TextState {
 
 impl TextState {
     /// Records the text the typing run left this pass: its draft, or the text its commit made of it.
-    pub(crate) fn note_typed(&mut self) {
+    pub(crate) fn note_typed(&mut self, edited: bool) {
         let text = self.draft.as_ref().or(self.normalised.as_ref());
-        if text.is_some() && text != self.typed.as_ref() {
+        let changed = text.is_some() && text != self.typed.as_ref();
+        if changed {
             self.typed = text.cloned();
+        }
+        // The same text can be typed again over a different host value, which is now the edit's Undo baseline.
+        if edited || changed {
             self.retained_typing = None;
         }
     }

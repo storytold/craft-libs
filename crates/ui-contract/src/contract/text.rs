@@ -1068,8 +1068,9 @@ pub(crate) fn run<C: Component>(
     if part.options.complete.is_some() {
         drive_completions(cx, &mut pass.state);
     }
+    let edited = pass.state.dirty;
     let resolved = resolve(&mut pass.state, cx.value(), pass.text.commit_now, pass.keeps_escape);
-    pass.state.note_typed();
+    pass.state.note_typed(edited);
     pass.state.applied = !resolved.events.is_empty();
     // Enter hands the typed value to the app, and the app's Undo takes it back. The typing that led to it leaves the
     // field's own history, so Undo and Redo pressed while the field keeps the focus go on to the app's commands
