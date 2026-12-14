@@ -218,7 +218,8 @@ fn a_scrub_past_a_range_end_moves_back_at_once() {
 /// the end, made at the coarse rate, does not come back at the normal rate as a jump into the range.
 #[trial]
 fn a_modifier_change_past_a_range_end_keeps_the_value_there() {
-    let (mut fixture, value) = caption_field(5.0, 0.0..=10.0, 1.0, 0);
+    // 20 points reach the end only at the coarse rate: without Shift they would leave the value inside the range
+    let (mut fixture, value) = caption_field(5.0, 0.0..=100.0, 1.0, 0);
     let caption = fixture.texts().iter().find(|text| text.text == "Opacity").expect("the visible scrub caption").rect;
     let from = caption.center();
     fixture.hold(Modifiers::SHIFT).frame(vec![moved(from)]).frame(vec![press(from)]);
@@ -230,7 +231,7 @@ fn a_modifier_change_past_a_range_end_keeps_the_value_there() {
     fixture.hold(Modifiers::NONE).frame(vec![moved(to)]).frame(vec![moved(to)]);
     let after = value.get().expect("the field holds a value");
     fixture.frame(vec![release(to)]).settle();
-    assert_eq!(held, 10.0, "a coarse drag past the end holds the value there");
+    assert_eq!(held, 100.0, "a coarse drag past the end holds the value there");
     assert_eq!(after, held, "letting go of the modifier without travel leaves the value at the end");
 }
 
