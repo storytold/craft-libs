@@ -507,6 +507,68 @@ fn a_short_popup_slider_can_select_its_midpoint_without_explicit_precision() {
     assert!((value - 0.0005).abs() <= 0.00002, "linear midpoint: {value}");
 }
 
+/// The shorter display never becomes an edit just because a user visits the field.
+#[trial]
+fn truncated_range_readouts_keep_seeded_values_and_typed_rounding() {
+    for popup in [false, true] {
+        let radius = Param::new("radius", "Radius", ParamKind::range(1.0, 500.0, 7.68, SliderScale::Linear)).decimals(0).truncated_range_display(0);
+        let strength =
+            Param::new("strength", "Strength", ParamKind::range(0.1, 4.0, 0.5296, SliderScale::Linear)).decimals(2).truncated_range_display(2);
+        let control = Param::new("control", "Rounded control", ParamKind::range(0.1, 4.0, 0.5296, SliderScale::Linear)).decimals(2);
+        let params = vec![if popup { radius.popup_slider() } else { radius }, strength, control];
+        // HDR Toning seeds its exact values before opening the form. Generic range defaults still round.
+        let mut fields = DialogFields::new();
+        fields.set("radius", FieldValue::Number(7.68));
+        fields.set("strength", FieldValue::Number(0.5296));
+        fields.set("control", FieldValue::Number(0.5296));
+        let values = Rc::new(RefCell::new(fields));
+        let mut fixture = rows(params.clone(), &values);
+        let painted = fixture.texts();
+        assert!(painted.iter().any(|run| run.text == "7"), "the displayed radius is cut off");
+        assert!(painted.iter().any(|run| run.text == "0.52"), "the displayed strength is cut off");
+        assert!(painted.iter().any(|run| run.text == "0.53"), "an ordinary neighbouring range still rounds");
+
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the radius field");
+        fixture.click(&field).key(Key::Tab, Modifiers::NONE).settle();
+        let remembered = ParamDialog::remembered(&params, &values.borrow());
+        assert_eq!(remembered.number("radius"), Some(7.68));
+        assert_eq!(remembered.number("strength"), Some(0.5296));
+
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("12.6");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("radius"), Some(13.0), "typed values still round");
+    }
+}
+
+/// A popup's shortened readout keeps the same fine wheel step as an ordinary readout.
+#[trial]
+fn a_truncated_popup_range_keeps_its_fine_wheel_step() {
+    use craft_ui::testing::pointer::moved;
+
+    for truncate in [false, true] {
+        let param = Param::new("gain", "Gain", ParamKind::range(0.0, 4.0, 1.26, SliderScale::Linear)).decimals(2).step(0.1).popup_slider();
+        let param = if truncate { param.truncated_range_display(0) } else { param };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![param], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup number field");
+        fixture.click(&field).settle();
+        assert!(fixture.by_role(Role::SLIDER).is_empty(), "the popup stays closed while the field has focus");
+        assert_eq!(values.borrow().number("gain"), Some(1.26), "focusing the field keeps its starting value");
+
+        // Alt+arrows open or close the popup. A focused field takes its fine step from Alt+wheel.
+        fixture.frame(vec![moved(field.center())]);
+        fixture.frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::ALT,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        fixture.advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(values.borrow().number("gain"), Some(1.27), "one fine notch with truncation {truncate}");
+    }
+}
+
 /// A range row with a step moves by it on the slider's arrow keys, snaps a typed value to it, and keeps it when its
 /// slider is a popup; a step that is not positive leaves the row as it was.
 #[trial]
@@ -1327,6 +1389,39 @@ fn an_optional_number_is_held_to_its_bounds_and_remembered_while_off() {
     assert_eq!(values.borrow().number("quality"), None, "the box off leaves no value");
     toggle(&mut fixture);
     assert_eq!(values.borrow().number("quality"), Some(7.0), "the box on again brings back the value typed before");
+}
+
+/// A cleared Number row keeps its value, unless its codec reads empty text as a number (`NumberCodec::empty_as`): then
+/// the cleared field commits that number.
+#[trial]
+fn a_cleared_number_row_commits_its_codecs_empty_value() {
+    let percent = |text: &str| text.strip_suffix('%').and_then(|digits| digits.trim().parse::<f64>().ok());
+    let opacity = craft_behavior::NumberCodec::new(craft_behavior::Reader::new(), 0).or_parse(percent).empty_as(0.0);
+    let params = vec![
+        Param::number("plain", "Plain", 100.0, 1.0, 0).bounds(Some(0.0), Some(100.0)),
+        Param::number("opacity", "Opacity", 100.0, 1.0, 0).bounds(Some(0.0), Some(100.0)).codec(opacity),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    let enter = |fixture: &mut Fixture, label: &str, text: &str| {
+        let field = fixture.by_label(label).expect("the number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).type_text(text).key(Key::Tab, Modifiers::NONE).settle();
+    };
+    for label in ["Plain", "Opacity"] {
+        enter(&mut fixture, label, "60");
+    }
+    assert_eq!((values.borrow().number("plain"), values.borrow().number("opacity")), (Some(60.0), Some(60.0)));
+    enter(&mut fixture, "Plain", "");
+    let field = fixture.by_label("Opacity").expect("the number field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().number("opacity"), Some(60.0), "the empty value is not applied before the commit");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().number("plain"), Some(60.0), "a cleared row without an empty value keeps its value");
+    assert_eq!(values.borrow().number("opacity"), Some(0.0), "a cleared row with an empty value commits it");
+    enter(&mut fixture, "Opacity", "50%");
+    assert_eq!(values.borrow().number("opacity"), Some(50.0), "the codec's second reader still runs");
 }
 
 // A text row with `max_chars` stops typing at its limit, and the host's `set` refuses longer text; the limit counts

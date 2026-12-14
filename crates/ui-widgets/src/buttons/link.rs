@@ -1,7 +1,7 @@
 //! `Link`: text in the accent colour, underlined unless the app's `LinkLook` says not, that reports a click.
 
 use super::ButtonOutput;
-use crate::contract::{Access, Common, Component, Cx, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, Role, Styled as _};
+use crate::contract::{Access, Common, Component, Cx, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, PopupKind, Role, Styled as _};
 use crate::display::Shade;
 use crate::primitives::{Span, TextLayout, TextRun, Wrap};
 use crate::runtime::env::Label;
@@ -88,6 +88,12 @@ pub struct Link {
     #[style_key]
     #[prop(flag)]
     on_inverse: bool,
+    /// The kind of popup the link opens: AccessKit reports it.
+    #[prop(into)]
+    popup: Option<PopupKind>,
+    /// Whether the popup the link opens is open, as the host knows it.
+    #[prop(into)]
+    expanded: Option<bool>,
     /// The text before and after the link when it sits in a sentence.
     sentence: Option<(Label, Label)>,
     laid: Laid,
@@ -105,6 +111,8 @@ impl Link {
             tone: None,
             shade: None,
             on_inverse: false,
+            popup: None,
+            expanded: None,
             sentence: None,
             laid: Laid::default(),
         }
@@ -264,8 +272,16 @@ impl Component for Link {
         if self.sentence.is_some() {
             // The paragraph is named by its text, so the link's name is its own `Link` node's alone.
             access.role(Role::PARAGRAPH).name(Name::Text(self.laid.lines.iter().map(|line| line.text.as_str()).collect()));
-        } else if let Some(url) = &self.url {
-            access.url(url);
+        } else {
+            if let Some(url) = &self.url {
+                access.url(url);
+            }
+            if let Some(kind) = self.popup {
+                access.has_popup(kind);
+            }
+            if let Some(open) = self.expanded {
+                access.expanded(open);
+            }
         }
         // A run node holds one line, so each row has its own, its offsets from its own left edge. The link's characters
         // on it are the `Link` node of their part, which takes focus and the click.
@@ -281,6 +297,14 @@ impl Component for Link {
             node.name = Name::Text(line.text.chars().skip(chars.start).take(chars.len()).collect());
             if let Some(url) = &self.url {
                 node.url(url.clone());
+            }
+            if let Some(kind) = self.popup {
+                node.has_popup(kind);
+            }
+            // Expand and Collapse act only on the row that holds the link's Tab stop, so only that row reports the
+            // open state; a click on any row opens the popup.
+            if let Some(open) = self.expanded.filter(|_| piece == 0) {
+                node.expanded(open);
             }
             piece += 1;
         }

@@ -2,16 +2,24 @@ use super::builder::decls;
 use super::import::PAGE_FONT;
 use super::{Align, Fmt, Rgb, model, parse_color};
 
+const DEFAULT_FONT_SIZE_PT: f32 = 12.0;
+
 /// A CSS length (or font-size keyword) in points; `None` when it is not one.
 pub fn css_len_pt(v: &str) -> Option<f32> {
+    css_len_pt_with_base(v, DEFAULT_FONT_SIZE_PT)
+}
+
+fn css_len_pt_with_base(v: &str, em_pt: f32) -> Option<f32> {
     let v = v.trim().to_ascii_lowercase();
     let num = |s: &str| s.trim().parse::<f32>().ok().filter(|x| x.is_finite());
     if let Some(x) = v.strip_suffix("pt") {
         num(x)
     } else if let Some(x) = v.strip_suffix("px") {
         num(x).map(|p| p * 0.75)
-    } else if let Some(x) = v.strip_suffix("rem").or_else(|| v.strip_suffix("em")) {
-        num(x).map(|p| p * 12.0)
+    } else if let Some(x) = v.strip_suffix("rem") {
+        num(x).map(|p| p * DEFAULT_FONT_SIZE_PT)
+    } else if let Some(x) = v.strip_suffix("em") {
+        num(x).map(|p| p * em_pt)
     } else if let Some(x) = v.strip_suffix("in") {
         num(x).map(|p| p * 72.0)
     } else if let Some(x) = v.strip_suffix("cm") {
@@ -19,7 +27,7 @@ pub fn css_len_pt(v: &str) -> Option<f32> {
     } else if let Some(x) = v.strip_suffix("mm") {
         num(x).map(|p| p * 72.0 / 25.4)
     } else if let Some(x) = v.strip_suffix('%') {
-        num(x).map(|p| p * 0.12)
+        num(x).map(|p| p * (em_pt / 100.0))
     } else {
         match v.as_str() {
             "xx-small" => Some(7.0),
@@ -494,6 +502,12 @@ pub(super) enum OwnBackground {
     Colour(Rgb),
 }
 
+/// What an element inherits from its parent: its font size and the colour it paints.
+pub(super) struct ParentStyle {
+    pub(super) font_size: Option<f32>,
+    pub(super) background: Option<Rgb>,
+}
+
 /// Apply CSS `style` declarations to formatting and block properties, updating character and block attributes.
 pub(super) fn apply_style(
     css: &str,
@@ -502,7 +516,7 @@ pub(super) fn apply_style(
     preserve: &mut bool,
     page_break: &mut bool,
     page_break_after: &mut bool,
-    parent_bg: Option<Rgb>,
+    parent: ParentStyle,
 ) -> OwnBackground {
     let mut own = OwnBackground::Inherited;
     for (k, v) in decls(css) {
@@ -534,8 +548,8 @@ pub(super) fn apply_style(
                     f.background = None;
                     own = OwnBackground::Transparent;
                 } else if lv == "inherit" {
-                    f.background = parent_bg;
-                    own = match parent_bg {
+                    f.background = parent.background;
+                    own = match parent.background {
                         Some(c) => OwnBackground::Colour(c),
                         None => OwnBackground::Transparent,
                     };
@@ -554,8 +568,8 @@ pub(super) fn apply_style(
                     let first = layers[0].tokens[0].to_ascii_lowercase();
                     match first.as_str() {
                         "inherit" => {
-                            f.background = parent_bg;
-                            own = match parent_bg {
+                            f.background = parent.background;
+                            own = match parent.background {
                                 Some(c) => OwnBackground::Colour(c),
                                 None => OwnBackground::Transparent,
                             };
@@ -618,7 +632,8 @@ pub(super) fn apply_style(
                 }
             }
             "font-size" => {
-                if let Some(p) = css_len_pt(v).filter(|p| *p >= 1.0 && *p <= 1638.0) {
+                let inherited_size = parent.font_size.unwrap_or(DEFAULT_FONT_SIZE_PT);
+                if let Some(p) = css_len_pt_with_base(v, inherited_size).filter(|p| *p >= 1.0 && *p <= 1638.0) {
                     f.size = Some(p);
                 }
             }

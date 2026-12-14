@@ -56,6 +56,9 @@ struct Item(&'static str);
 /// The clip faces a `ClipContent` was handed, by clip.
 type Faces = Rc<RefCell<Vec<(ClipId, ClipFace)>>>;
 
+/// The transitions a `TransitionContent` was handed, with where each stands.
+type Places = Rc<RefCell<Vec<(craft_timeline::ui::TransitionPlace, craft_timeline::ui::TransitionInfo)>>>;
+
 struct Sequence {
     tracks: Vec<(TrackId, TrackKind, String)>,
     master: Option<f32>,
@@ -95,6 +98,8 @@ struct Sequence {
     span_drops: bool,
     /// Where the panel's content painter records the faces it is handed.
     faces: Option<Faces>,
+    /// Where the panel's transition painter records what it is handed; `None` leaves the panel's own boxes.
+    places: Option<Places>,
     /// The host's own automation parts for switch columns (`Timeline::switch_parts`).
     switch_parts: Vec<(ColumnKey, &'static str)>,
     /// The rows and the axis of the latest pass that ran the panel's body.
@@ -229,7 +234,7 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
             .show(ui);
     }
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
-    let switch_parts = sequence.switch_parts.clone();
+    let (switch_parts, places) = (sequence.switch_parts.clone(), sequence.places.clone());
     let (lead, span_drops, snap) = (sequence.lead, sequence.span_drops, sequence.snap);
     // Keyed as a host keys it, so each track row carries its track key.
     let mut timeline = Timeline::new("Timeline", &mut *sequence)
@@ -240,6 +245,9 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
         .switch_parts(switch_parts);
     if let Some(faces) = faces {
         timeline = timeline.content(move |_, face, _, clip| faces.borrow_mut().push((clip.id, face.clone())));
+    }
+    if let Some(places) = places {
+        timeline = timeline.transition_content(move |_, place, info| places.borrow_mut().push((*place, info.clone())));
     }
     if lead {
         timeline = timeline.toolbar_lead(|ui: &mut Ui| vec![Button::new("Nest").automation_key("timeline.nest").show(ui).response]);
@@ -328,6 +336,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         drops: false,
         span_drops: false,
         faces: None,
+        places: None,
         switch_parts: Vec::new(),
         rows: Vec::new(),
         axis: None,
@@ -1635,6 +1644,66 @@ fn a_transition_ends_resize_cursor_holds_through_its_drag_and_goes_on_release() 
     assert_ne!(panel.fixture.cursor_icon(), resize, "the cursor goes with the button");
 }
 
+/// An app's transition painter draws each transition in place of the panel's own box, where a drag shows it, and is told
+/// the whole span of one that runs out of view.
+#[trial]
+fn an_apps_transition_painter_replaces_the_panels_box() {
+    let mut panel = panel();
+    let transition = craft_timeline::ui::TransitionInfo::new(1, span(4.0, 8.0), secs(6.0)).name("Dissolve").selected(true);
+    panel.set(|sequence| sequence.transitions = vec![transition]);
+    let named = |panel: &Panel| panel.fixture.texts().iter().any(|text| text.text.contains("Dissolve"));
+    assert!(named(&panel), "premise: the panel's own box shows the name");
+
+    let places = Places::default();
+    panel.set(|sequence| sequence.places = Some(places.clone()));
+    let last = || places.borrow().last().cloned().expect("the painter runs");
+    let node = keyed_target(&panel.fixture, "timeline.transition.1");
+    let (place, info) = last();
+    assert!(!named(&panel), "nothing of the panel's own box is left");
+    assert!(info.selected, "the painter is handed the transition as it is");
+    assert!((place.span.left() - node.rect.left()).abs() < 0.5 && (place.span.right() - node.rect.right()).abs() < 0.5, "{place:?}");
+    assert_eq!(place.visible, place.span, "all of it is in view");
+    assert!((place.cut - place.span.center().x).abs() < 0.5, "the cut is in the middle: {place:?}");
+
+    let end = keyed_target(&panel.fixture, "timeline.transition.1.out").rect.center();
+    let by = Vec2::new(-place.span.width() / 4.0, 0.0);
+    panel.fixture.drag_hold_at(end, by);
+    let dragged = last().0;
+    assert!((dragged.span.left() - place.span.left()).abs() < 0.5, "the other end stays");
+    assert!(dragged.span.right() < place.span.right() - 1.0, "the end follows the drag: {dragged:?}");
+    panel.escape();
+    panel.fixture.release_at(end + by);
+
+    let zoom = panel.sequence.borrow().view.points_per_second;
+    panel.set(|sequence| sequence.view = TimeView::new(secs(5.5), zoom));
+    panel.fixture.settle();
+    let cut_off = last().0;
+    assert!(cut_off.span.left() < cut_off.visible.left(), "it runs out of view: {cut_off:?}");
+    assert!((cut_off.span.width() - place.span.width()).abs() < 0.5, "and keeps its whole span");
+}
+
+/// A host can apply roll updates to its model while the pointer is still held.
+#[trial]
+fn a_transition_roll_preview_tracks_the_pointer_after_host_feedback() {
+    let mut panel = panel();
+    let places = Places::default();
+    panel.set(|sequence| {
+        sequence.transitions = vec![craft_timeline::ui::TransitionInfo::new(1, span(4.0, 8.0), secs(6.0))];
+        sequence.places = Some(places.clone());
+    });
+    let grip = keyed_target(&panel.fixture, "timeline.transition.1.cut").rect.center();
+    let zoom = panel.sequence.borrow().view.points_per_second;
+    let by = Vec2::new(zoom as f32, 0.0);
+    panel.fixture.drag_hold_at(grip, by);
+    let (_, preview) = places.borrow().last().unwrap().clone();
+    assert!(preview.cut > secs(6.9) && preview.cut < secs(7.1));
+    panel.set(|sequence| sequence.transitions[0] = preview.clone());
+    let (place, shown) = places.borrow().last().unwrap().clone();
+    assert_eq!((shown.cut, shown.span), (preview.cut, preview.span));
+    assert!((place.cut - (grip.x + by.x)).abs() < 1.0);
+    panel.fixture.release_at(grip + by);
+}
+
 /// A held move reports an update when it changes, not in every frame it rests: a host that redraws on each update
 /// would run every frame of a still drag twice. It reports again once the pointer moves on.
 #[trial]
@@ -2382,4 +2451,88 @@ fn a_locked_clip_is_picked_only_where_the_app_lets_locked_clips_be_picked() {
         panel.fixture.release_at(body + Vec2::new(DRAG_TRAVEL, 0.0));
         assert_eq!(panel.committed_move(), None, "pickable {pickable}: the locked clip does not move");
     }
+}
+
+/// The time shift and track shift of the last committed move.
+fn committed_shift(panel: &Panel) -> Option<(Tick, i32)> {
+    panel.clip_events().into_iter().rev().find_map(|event| match event {
+        EditEvent::Commit { after: ClipEdit::Move { delta, track_delta, .. }, .. } => Some((delta, track_delta)),
+        _ => None,
+    })
+}
+
+/// From clip 1's body on V1 to V2's row, two seconds later.
+fn up_and_later(panel: &Panel) -> (Pos2, Pos2) {
+    (panel.at(V1, CLIP_START_SECONDS + 1.0), panel.at(V2, CLIP_START_SECONDS + 3.0))
+}
+
+#[trial]
+fn a_drag_to_another_track_moves_the_clip_in_time_as_well() {
+    let mut panel = panel();
+    let (from, to) = up_and_later(&panel);
+    panel.fixture.drag_hold_at(from, to - from);
+    panel.fixture.release_at(to);
+    let (delta, track_delta) = committed_shift(&panel).expect("the drag commits a move");
+    assert_ne!(track_delta, 0, "premise: the drag reaches another track");
+    assert_ne!(delta, Tick::ZERO, "premise: without Shift the pointer's time counts");
+}
+
+#[trial]
+fn a_shift_drag_moves_a_clip_to_another_track_without_changing_its_time() {
+    let mut panel = panel();
+    let (from, to) = up_and_later(&panel);
+    panel.fixture.hold(Modifiers::SHIFT);
+    panel.fixture.drag_hold_at(from, to - from);
+    panel.fixture.release_at(to);
+    panel.fixture.hold(Modifiers::NONE);
+    let (delta, track_delta) = committed_shift(&panel).expect("the drag commits a move");
+    assert_ne!(track_delta, 0, "the clip changes track");
+    assert_eq!(delta, Tick::ZERO, "and keeps its time");
+}
+
+#[trial]
+fn releasing_shift_during_a_drag_frees_the_time_again() {
+    let mut panel = panel();
+    let (from, to) = up_and_later(&panel);
+    panel.fixture.hold(Modifiers::SHIFT);
+    panel.fixture.drag_hold_at(from, to - from);
+    panel.fixture.hold(Modifiers::NONE);
+    let on = to + Vec2::new(8.0, 0.0);
+    panel.fixture.frame(vec![moved(on)]);
+    panel.fixture.release_at(on);
+    let (delta, _) = committed_shift(&panel).expect("the drag commits a move");
+    assert_ne!(delta, Tick::ZERO, "with Shift up, the pointer's time counts again");
+}
+
+#[trial]
+fn a_shift_drag_never_changes_the_selection() {
+    for selected in [vec![ClipId(3)], vec![ClipId(1), ClipId(3)]] {
+        let mut panel = panel();
+        let held = selected.clone();
+        panel.set(move |sequence| {
+            sequence.clips.push((ClipId(3), V1, span(9.0, 12.0)));
+            sequence.selection = held;
+        });
+        let (from, to) = up_and_later(&panel);
+        panel.fixture.hold(Modifiers::SHIFT);
+        panel.fixture.drag_hold_at(from, to - from);
+        panel.fixture.release_at(to);
+        panel.fixture.hold(Modifiers::NONE);
+        assert_eq!(panel.selection(), selected, "a drag with Shift held selects and deselects nothing");
+        assert!(panel.committed_move().is_some_and(|clips| clips.contains(&ClipId(1))), "and still moves the pressed clip");
+    }
+}
+
+#[trial]
+fn a_shift_click_still_adds_to_the_selection() {
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips.push((ClipId(3), V1, span(9.0, 12.0)));
+        sequence.selection = vec![ClipId(3)];
+    });
+    let on = panel.at(V1, CLIP_START_SECONDS + 1.0);
+    panel.fixture.hold(Modifiers::SHIFT);
+    panel.fixture.click_at(on);
+    panel.fixture.hold(Modifiers::NONE);
+    assert_eq!(panel.selection(), vec![ClipId(1), ClipId(3)]);
 }

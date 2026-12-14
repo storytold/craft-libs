@@ -567,9 +567,8 @@ impl Component for Menu<'_> {
             level.run(row);
             frame::request_repaint(&cx.core.ctx);
         }
-        // The rows run after this, so the pass that moved the pointer onto a row paints it, and the row it left, as the
-        // level now has them.
-        if crate::runtime::pointer::frame(&cx.core.ctx).delta != egui::Vec2::ZERO {
+        // The rows run after this. Follow entry and changed positions, preserving keyboard selection on repeated moves.
+        if crate::runtime::pointer::position_changed(&cx.core.ctx) {
             let ctx = cx.core.ctx.clone();
             level.follow_pointer(|row| crate::runtime::pointer::hovers(&ctx, row));
         }

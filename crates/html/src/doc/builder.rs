@@ -1,4 +1,4 @@
-use super::css::{OwnBackground, apply_style, css_len_pt, strip_important};
+use super::css::{OwnBackground, ParentStyle, apply_style, css_len_pt, strip_important};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
@@ -1184,6 +1184,7 @@ impl<'r> Builder<'r> {
     /// `css`: the element's declarations in cascade order ([`Builder::css_of`]).
     fn element_style(&self, name: &str, attrs: &[(String, String)], kind: ElKind, css: &str) -> ElementStyle {
         let mut fmt = self.fmt();
+        let inherited_font_size = fmt.size;
         let mut align = None;
         let mut preserve = self.preserve();
         let mut page_break = false;
@@ -1245,7 +1246,8 @@ impl<'r> Builder<'r> {
             // inside a `<mark>` inherits the mark's yellow as it did when it was a background.
             e.fmt.highlight.and_then(craft_wordmodel::props::Highlight::rgb).or(e.fmt.background).or(e.block_background)
         });
-        let own = apply_style(css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent_bg);
+        let parent = ParentStyle { font_size: inherited_font_size, background: parent_bg };
+        let own = apply_style(css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent);
         if kind != ElKind::Inline {
             // A background does not inherit from an inline ancestor into a block (#1786), and
             // neither does a `<mark>`'s default highlight.
