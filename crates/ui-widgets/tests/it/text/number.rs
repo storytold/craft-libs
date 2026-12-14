@@ -2168,6 +2168,34 @@ fn whole_popup_wheel_uses_whole_steps_unless_preserving_decimals() {
 }
 
 #[trial]
+fn a_custom_stepper_keeps_fractional_wheel_steps_in_a_whole_popup() {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+
+    for by_wheel in [false, true] {
+        let model = std::rc::Rc::new(RefCell::new(Some(2.0)));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut held = host.borrow_mut();
+            NumberField::new("Depth", Bind::bound(&mut *held))
+                .range(0.0..=10.0)
+                .popup_slider(0.0..=10.0)
+                .stepper(|from, direction, scale| from + 0.25 * f64::from(direction) * scale)
+                .whole_only(true)
+                .show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Depth").expect("the field");
+        fixture.click(&field).settle();
+        if by_wheel {
+            fixture.frame(vec![moved(field.center()), wheel_lines(1.0)]).advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+        } else {
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        }
+        assert_eq!(*model.borrow(), Some(2.25), "custom stepping by wheel={by_wheel}");
+    }
+}
+
+#[trial]
 fn a_whole_popup_chevron_drag_honors_the_fields_fractional_bounds() {
     use craft_ui::contract::Role;
 
@@ -2179,6 +2207,8 @@ fn a_whole_popup_chevron_drag_honors_the_fields_fractional_bounds() {
     });
     fixture.settle();
     let chevron = fixture.by_role(Role::BUTTON).first().expect("the chevron").center();
+    fixture.drag_at(chevron, Vec2::new(29.0, 0.0)).settle();
+    assert_eq!(*model.borrow(), Some(2.0), "a short drag uses the narrower two-unit slider span");
     fixture.drag_at(chevron, Vec2::new(500.0, 0.0)).settle();
     assert_eq!(*model.borrow(), Some(4.0), "the chevron stops at the last whole value in the field");
 }

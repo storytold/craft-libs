@@ -1064,9 +1064,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if let Some(wheel) = wheel {
             let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
             let origin = if self.round_trip_f32 { from } else { 0.0 };
-            let whole_popup = self.whole_only && self.popup_slider.is_some() && (!self.step_keeps_decimals || self.stepper.is_some());
+            let whole_popup = self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals && self.stepper.is_none();
             let (low, high) = if whole_popup { whole_bounds(rule.low, rule.high) } else { (rule.low, rule.high) };
-            let step = if whole_popup && self.stepper.is_none() { whole_step(rule.step) } else { rule.step };
+            let step = if whole_popup { whole_step(rule.step) } else { rule.step };
             let fine_step = if whole_popup { (step / LARGE_STEPS).round().max(1.0) } else { step / LARGE_STEPS };
             let steps = ValueSteps::new(from - origin, low - origin, high - origin, step, step * LARGE_STEPS).fine(fine_step);
             // A notch that changes the value proposes it; the runtime's zero-scroll end share changes none and ends
@@ -1088,7 +1088,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                     // The final proposal goes through the normal edit check once.
                     walk_notches(stored_from, turn.count, |at, last| {
                         let shown = self.shown_number(Some(&at)).unwrap_or_else(|| rule.blank());
-                        let next = rule.settle(whole(stepper.next(shown, turn.direction, scale)));
+                        let next = rule.settle(stepper.next(shown, turn.direction, scale));
                         let stored = self.write_number(self.to_stored(next))?;
                         let raw = V::of_number(stored);
                         if raw == at {
@@ -1471,12 +1471,12 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         if let Some(range) = self.popup_slider.as_ref().filter(|_| self.track > 0.0) {
             let mut shown = range.start() * scale..=range.end() * scale;
-            let rate = (shown.end() - shown.start()) / f64::from(self.track);
             if self.whole_only {
                 let (low, high) = whole_bounds(shown.start().min(*shown.end()).max(rule.low), shown.start().max(*shown.end()).min(rule.high));
                 shown = low..=high;
             }
             if !self.whole_only || !shown.is_empty() {
+                let rate = (shown.end() - shown.start()) / f64::from(self.track);
                 scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
             }
         }
