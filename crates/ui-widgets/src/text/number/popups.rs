@@ -1,7 +1,7 @@
 //! The presets list and the popup slider of a number field.
 
 use super::value::{NumberPick, NumberValue};
-use super::{NumberField, PopupSliderEscape, round_to, whole_bounds};
+use super::{NumberField, PopupSliderEscape, round_to, whole_bounds, whole_step};
 use crate::contract::overlay::Dismiss;
 use crate::contract::{
     Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Show as _, ShowCollection as _, WordSetCx as _,
@@ -79,7 +79,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             if first > last {
                 return;
             }
-            let whole_step = step.filter(|step| step.is_finite() && *step >= 1.0 && step.fract() == 0.0).unwrap_or(1.0);
+            let whole_step = whole_step(step.unwrap_or(1.0));
             (self.to_stored(first)..=self.to_stored(last), Some(self.to_stored(whole_step)))
         } else {
             (range.clone(), step.map(|step| self.to_stored(step)))

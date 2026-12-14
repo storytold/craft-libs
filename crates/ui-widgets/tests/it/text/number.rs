@@ -2022,6 +2022,52 @@ fn a_whole_only_popup_slider_drags_in_whole_units_without_a_step() {
 }
 
 #[trial]
+fn a_whole_popup_length_steps_by_whole_shown_units_with_or_without_a_valid_step() {
+    use craft_ui::runtime::env::LengthUnits;
+
+    let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    for (step, expected) in [(None, 216.0), (Some(1.5), 216.0), (Some(2.0), 288.0)] {
+        let model = std::rc::Rc::new(RefCell::new(Some(144.0)));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut held = host.borrow_mut();
+            let mut field =
+                NumberField::length("Depth", Bind::bound(&mut *held), lengths).range(0.0..=720.0).popup_slider(0.0..=720.0).whole_only(true);
+            if let Some(step) = step {
+                field = field.step(step);
+            }
+            field.show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Depth").expect("the length field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(*model.borrow(), Some(expected), "ArrowUp, step {step:?}");
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(*model.borrow(), Some(144.0), "ArrowDown, step {step:?}");
+    }
+}
+
+#[trial]
+fn a_whole_popup_field_can_opt_into_keeping_decimal_keyboard_steps() {
+    for (keeps, expected) in [(true, 3.5), (false, 3.0)] {
+        let model = std::rc::Rc::new(RefCell::new(Some(2.5)));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut held = host.borrow_mut();
+            let field = NumberField::new("Depth", Bind::bound(&mut *held)).range(0.0..=10.0).popup_slider(0.0..=10.0).step(1.0).whole_only(true);
+            let field = if keeps { field.step_keeps_decimals() } else { field };
+            field.show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Depth").expect("the number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(*model.borrow(), Some(expected), "keep decimals={keeps}");
+    }
+}
+
+#[trial]
 fn a_whole_only_popup_field_moves_by_whole_units_with_alt_wheel() {
     use craft_ui::contract::Role;
     use craft_ui::testing::pointer::{moved, wheel_lines};

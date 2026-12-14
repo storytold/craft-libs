@@ -169,6 +169,11 @@ fn whole_bounds(low: f64, high: f64) -> (f64, f64) {
     (near_integer(low).ceil(), near_integer(high).floor())
 }
 
+/// The whole popup step in shown units, falling back to one when a step is fractional or invalid.
+fn whole_step(step: f64) -> f64 {
+    if step.is_finite() && step >= 1.0 && step.fract() == 0.0 { step } else { 1.0 }
+}
+
 /// Whether the value is a number that is not finite; the field shows the dash for it, as for a mixed value.
 fn non_finite<V: NumberValue>(value: Option<&V>) -> bool {
     value.is_some_and(|v| v.named().is_none() && v.number().is_some_and(|number| !number.is_finite()))
@@ -1011,8 +1016,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if low > high {
             return None;
         }
-        let whole_rule = Rule { low, high, ..rule.clone() };
-        let next = self.ruled_step(&whole_rule, from, notches, scale);
+        let step = (whole_step(rule.step) * scale).round().max(1.0);
+        let whole_rule = Rule { low, high, step };
+        let next = self.ruled_step(&whole_rule, from, notches, 1.0);
         // Retain the original endpoint where conversion put it a few ulps from a whole unit.
         Some(rule.settle(next.round().clamp(low, high)))
     }
@@ -1030,7 +1036,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let from = applied.unwrap_or_else(|| rule.blank());
         let next = match &self.stepper {
             Some(stepper) => Some(rule.settle(stepper.next(from, notches, scale))),
-            None if self.whole_only && self.popup_slider.is_some() => self.whole_popup_step(&rule, from, notches, scale),
+            None if self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals => self.whole_popup_step(&rule, from, notches, scale),
             None => Some(self.ruled_step(&rule, from, notches, scale)),
         };
         let next = next.and_then(|next| self.write_number(self.to_stored(next)));
