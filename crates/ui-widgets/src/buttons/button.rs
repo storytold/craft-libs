@@ -373,10 +373,12 @@ impl Component for Button<'_> {
         match cx.env::<ControlPlace>() {
             ControlPlace::HomeAction => {
                 style.text.role = TypeRole::BodyStrong;
+                // design: allow[literal-size/vec2](the desktop Home action uses its fixed designed width and height)
                 style.metrics.min_size = Vec2::new(130.0, 32.0);
             }
             ControlPlace::HomeOpen => {
                 style.text.role = TypeRole::BodyStrong;
+                // design: allow[literal-size/vec2](the desktop Home Open action uses its fixed designed width and height)
                 style.metrics.min_size = Vec2::new(130.0, 30.0);
             }
             ControlPlace::HomeNavigation => {
