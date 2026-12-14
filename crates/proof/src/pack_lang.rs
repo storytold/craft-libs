@@ -307,11 +307,12 @@ fn load(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
     let (aff, dic) = match crate::registered::locate(&refs) {
         crate::registered::Located::File(aff, dic) => (aff, dic),
         crate::registered::Located::Registered(pair) => {
-            return match crate::hunspell::note_load(key, &pair.label, AffixDict::from_hunspell(&pair.aff, &pair.dic, &[])) {
-                Ok(d) => (Arc::new(d), None, 0),
+            return match crate::hunspell::note_load(key, &pair.label, pair.affix()) {
+                Ok(d) => (d, None, 0),
+                // The next source serves the language, and the pair's error stays reported.
                 Err(e) => {
-                    log::warn!("{locale} spelling: {e}");
-                    (Arc::default(), None, 0)
+                    log::warn!("{locale} spelling: {e}; trying the next dictionary");
+                    behind_registered(locale, &refs)
                 }
             };
         }
@@ -320,9 +321,30 @@ fn load(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
             return (Arc::default(), None, 0);
         }
     };
-    let size = |p: &std::path::Path| std::fs::metadata(p).map_or(0, |m| m.len());
-    let bytes = size(&aff).saturating_add(size(&dic)).saturating_mul(BYTES_PER_FILE_BYTE).max(1);
+    let bytes = file_bytes(&aff, &dic);
     match crate::hunspell::note_load(key, &dic, crate::hunspell::load(&aff, &dic)) {
+        Ok(d) => (Arc::new(d), Some(dic), bytes),
+        Err(e) => {
+            log::warn!("{locale} spelling: {e}");
+            (Arc::default(), None, 0)
+        }
+    }
+}
+
+/// The estimated memory of the dictionary read from `aff` and `dic`.
+fn file_bytes(aff: &std::path::Path, dic: &std::path::Path) -> u64 {
+    let size = |p: &std::path::Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    size(aff).saturating_add(size(dic)).saturating_mul(BYTES_PER_FILE_BYTE).max(1)
+}
+
+/// What serves `locale` when its registered pair did not parse: the next pair of files, read as
+/// [`load`] reads one, or nothing. Its error is not noted over the pair's.
+fn behind_registered(locale: PackLocale, names: &[&str]) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
+    let Some((aff, dic)) = crate::registered::behind_registered(names) else {
+        return (Arc::default(), None, 0);
+    };
+    let bytes = file_bytes(&aff, &dic);
+    match crate::hunspell::load(&aff, &dic) {
         Ok(d) => (Arc::new(d), Some(dic), bytes),
         Err(e) => {
             log::warn!("{locale} spelling: {e}");
