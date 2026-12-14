@@ -32,6 +32,8 @@ use crate::layer_style::{
 const WHOLE: usize = 0;
 /// The angle dial's range, in degrees.
 const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
+/// The hidden key of a pattern's origin offset, which Snap to Origin sets to (0, 0).
+const PHASE: &str = "phase";
 
 /// What a part of the dialog did to the style: the operation an event replays on the style it started from.
 #[derive(Clone, Debug)]
@@ -121,7 +123,8 @@ pub(super) struct PageOutput {
 ///   `pick_color` keyed `"{instance id}/{parameter key}/{stop index}"`.
 /// - `GradientMethod`: Smooth, Perceptual, Linear, Classic, with Custom first while the value names none of them.
 /// - `Pattern`: a `PresetPicker` over `patterns`; an empty value shows the first pattern and reports it as
-///   `fill_default`, not as an edit.
+///   `fill_default`, not as an edit. With a `phase` point in the spec's defaults (Pattern Overlay), Snap to Origin
+///   beside it is one `Set` of `phase` to (0, 0).
 /// - `Contour`: a [`ContourField`] with the Anti-aliased check of the field's `anti_alias` key.
 /// - `Check`: a `Checkbox`.
 /// - `Heading`: a fixed caption `Section` titled with the row's label, holding the rows up to the next heading; rows
@@ -340,16 +343,31 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let stored = text_of(shown.get(key)).filter(|t| !t.is_empty());
             let first = input.patterns.rows(ui.ctx(), &Env::of(ui)).iter().find(|row| !row.is_group()).map(|row| row.key.clone());
             let current = stored.map(str::to_owned).or(first.clone());
-            let picker = Field::new(label.clone())
+            let snaps = matches!(input.spec.defaults.get(PHASE), Some(StyleValue::Point(_)));
+            let shown_field = Field::new(label.clone())
                 .id_salt(key)
-                .show(ui, |ui, _| PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept()).show(ui).edit)
-                .inner;
+                .show(ui, |ui, _| {
+                    Row::new()
+                        .show(ui, |ui, _| {
+                            let picker = PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept()).show(ui).edit;
+                            let snap = snaps && clicked(&Button::new(words.snap_to_origin.clone()).id_salt("snap").show(ui));
+                            (picker, snap)
+                        })
+                        .inner
+                })
+                .inner
+                .flatten();
+            let (picker, snapped) = shown_field.map_or((None, false), |(picker, snap)| (Some(picker), snap));
             if let Some(edit) = picker {
                 if edit.events.is_empty() && stored.is_none() && first.is_some() {
                     out.fill_default = current.map(|text| (key.to_owned(), StyleValue::Text(text)));
                 }
                 let edit = edit.map(Option::unwrap_or_default);
                 push_edit(&mut out.edit, style_edit(&edit, input.style, |v| param(StyleValue::Text(v.clone()))));
+            }
+            if snapped {
+                let op = StyleOp::Param { id, key: PHASE.to_owned(), value: StyleValue::Point([0.0, 0.0]) };
+                push_edit(&mut out.edit, set_edit(input.style, &op, words.snap_to_origin.as_str()));
             }
         }
         FieldKind::Contour { anti_alias } => {
