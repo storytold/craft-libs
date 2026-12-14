@@ -221,7 +221,15 @@ fn scan(packet: &str) -> Result<Vec<Element>, XmpError> {
     if packet.len() > MAX_PACKET {
         return Err(XmpError::TooComplex);
     }
-    let mut reader = quick_xml::Reader::from_reader(packet.as_bytes());
+    // quick-xml removes a leading BOM without including it in buffer_position.
+    // Element positions need that offset; borrowed attribute spans already point
+    // into the original packet.
+    let input = packet.strip_prefix('\u{feff}').unwrap_or(packet);
+    if input.starts_with('\u{feff}') {
+        return Err(invalid("repeated leading XMP byte-order mark"));
+    }
+    let offset = packet.len() - input.len();
+    let mut reader = quick_xml::Reader::from_reader(input.as_bytes());
     reader.config_mut().check_end_names = true;
     reader.config_mut().check_comments = true;
     let mut scan = Scan {
@@ -233,9 +241,9 @@ fn scan(packet: &str) -> Result<Vec<Element>, XmpError> {
         root_seen: false,
     };
     loop {
-        let before = position(&reader)?;
+        let before = position(&reader)?.checked_add(offset).ok_or(XmpError::TooComplex)?;
         let event = reader.read_event().map_err(|e| XmpError::Xml(e.to_string()))?;
-        let after = position(&reader)?;
+        let after = position(&reader)?.checked_add(offset).ok_or(XmpError::TooComplex)?;
         match event {
             Event::Start(ref tag) | Event::Empty(ref tag) => scan.open(tag, before, after, matches!(event, Event::Empty(_)))?,
             Event::End(_) => scan.close(before, after)?,
@@ -260,10 +268,10 @@ fn scan(packet: &str) -> Result<Vec<Element>, XmpError> {
                 mark_text(&mut scan.nodes, &scan.stack, &reference(value)?)?;
             }
             Event::Decl(ref declaration) => {
-                let at_start = before == 0 || (before == 3 && packet.starts_with('\u{feff}'));
-                if scan.root_seen || !at_start || declaration.version().map_err(|e| XmpError::Xml(e.to_string()))?.as_ref() != b"1.0" {
-                    return Err(invalid("unsupported or misplaced XMP XML declaration"));
+                if scan.root_seen || before != offset {
+                    return Err(invalid("misplaced XMP XML declaration"));
                 }
+                declaration_fields(declaration)?;
             }
             Event::Eof => break,
             _ => {}
@@ -273,6 +281,33 @@ fn scan(packet: &str) -> Result<Vec<Element>, XmpError> {
         return Err(invalid("unclosed XMP element"));
     }
     Ok(scan.nodes)
+}
+
+// XML 1.0 section 2.8 requires version, optional encoding, then optional
+// standalone. BytesDecl::version checks only the first pseudo-attribute.
+fn declaration_fields(declaration: &quick_xml::events::BytesDecl<'_>) -> Result<(), XmpError> {
+    let raw = std::str::from_utf8(declaration).map_err(|_| invalid("invalid XML declaration"))?;
+    let tag = quick_xml::events::BytesStart::from_content(raw, 3);
+    let mut stage = 0;
+    for attribute in tag.attributes() {
+        let attribute = attribute.map_err(|e| XmpError::Xml(e.to_string()))?;
+        let value = attribute.value.as_ref();
+        stage = match (stage, attribute.key.as_ref()) {
+            (0, b"version") if value == b"1.0" => 1,
+            (1, b"encoding") if encoding_name(value) => 2,
+            (1 | 2, b"standalone") if matches!(value, b"yes" | b"no") => 3,
+            _ => return Err(invalid("unsupported or malformed XML declaration fields")),
+        };
+    }
+    if stage == 0 {
+        return Err(invalid("missing XML version"));
+    }
+    Ok(())
+}
+
+fn encoding_name(value: &[u8]) -> bool {
+    value.first().is_some_and(u8::is_ascii_alphabetic)
+        && value.iter().skip(1).all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 fn xml_character(c: char) -> bool {
@@ -323,7 +358,14 @@ fn structure(nodes: &[Element], parent: usize) -> Result<&Element, XmpError> {
     let inner = children(nodes, parent).filter(|(_, n)| n.is(RDF, "Description")).map(|(id, _)| id).collect::<Vec<_>>();
     let parent = match inner.as_slice() {
         [] if parent.resource || parent.is(RDF, "Description") => parent,
-        [id] if parent.children.len() == 1 && !parent.resource => node(nodes, *id)?,
+        [id] if parent.children.len() == 1 && !parent.resource => {
+            // A property containing a node cannot also carry property attributes
+            // that compete with that node's fields or value.
+            if parent.attributes.iter().any(property_attribute) || attribute(parent, RDF, "nodeID").is_some() {
+                return Err(invalid("conflicting outer XMP structure attributes"));
+            }
+            node(nodes, *id)?
+        }
         _ => return Err(invalid("ambiguous XMP structure")),
     };
     if parent.non_text || parent.mixed_text || (parent.is(RDF, "Description") && parent.resource) {
@@ -397,6 +439,9 @@ fn container(nodes: &[Element], path: &[XmpAltStep<'_>]) -> Result<usize, XmpErr
     }
     let property = node(nodes, current)?;
     plain_wrapper(property)?;
+    if property.attributes.iter().any(property_attribute) || attribute(property, RDF, "nodeID").is_some() {
+        return Err(invalid("conflicting XMP alternative property attributes"));
+    }
     if property.children.len() != 1 || property.mixed_text {
         return Err(invalid("XMP property is not one language alternative"));
     }
@@ -454,14 +499,15 @@ fn property_attribute(a: &NamedAttribute) -> bool {
 }
 
 fn leaf_value(element: &Element) -> Result<TextValue<'_>, XmpError> {
-    if !element.children.is_empty() || element.non_text || element.resource {
+    if !element.children.is_empty()
+        || element.non_text
+        || element.resource
+        || (!element.is(RDF, "Description") && attribute(element, RDF, "nodeID").is_some())
+    {
         return Err(invalid("XMP alternative default is not simple text"));
     }
-    if let Some(value) = attribute(element, RDF, "value") {
-        if element.mixed_text {
-            return Err(invalid("XMP default has both attribute and element text"));
-        }
-        return Ok(TextValue { element, attribute: Some(value) });
+    if attribute(element, RDF, "value").is_some() {
+        return attribute_value(element);
     }
     // An empty property carrying other property attributes denotes an RDF
     // structure, not empty text. Such attributes are not literal qualifiers.
@@ -471,14 +517,28 @@ fn leaf_value(element: &Element) -> Result<TextValue<'_>, XmpError> {
     Ok(TextValue { element, attribute: None })
 }
 
+fn attribute_value(element: &Element) -> Result<TextValue<'_>, XmpError> {
+    if element.mixed_text || element.non_text || element.resource {
+        return Err(invalid("conflicting XMP attribute value shape"));
+    }
+    let value = attribute(element, RDF, "value").ok_or_else(|| invalid("missing XMP attribute value"))?;
+    Ok(TextValue { element, attribute: Some(value) })
+}
+
 fn simple_value(nodes: &[Element], item: usize) -> Result<TextValue<'_>, XmpError> {
     let item_node = node(nodes, item)?;
+    if !item_node.is(RDF, "Description") && attribute(item_node, RDF, "nodeID").is_some() {
+        return Err(invalid("XMP blank-node reference is not default text"));
+    }
     if item_node.children.is_empty() {
         return leaf_value(item_node);
     }
     let parent = structure(nodes, item)?;
     if attribute(parent, RDF, "value").is_some() {
-        return leaf_value(parent);
+        if children(nodes, parent).any(|(_, child)| child.is(RDF, "value")) {
+            return Err(invalid("XMP value attribute conflicts with a value element"));
+        }
+        return attribute_value(parent);
     }
     // Both parseType=Resource and one nested rdf:Description spell a qualified
     // value. Keep its wrapper and all qualifier siblings byte-for-byte.
