@@ -78,18 +78,6 @@ fn shape_colors(shape: &Shape, out: &mut Vec<Color32>) {
     }
 }
 
-/// The ink `ink` as it lands on the panel fill `panel`.
-fn on_panel(ink: Color32, panel: Color32) -> Color32 {
-    let share = u32::from(ink.a());
-    let mix = |ink: u32, panel: u32| u8::try_from((ink * share + panel * (255 - share)) / 255).unwrap_or(0);
-    let mixed = Color32::from_rgb(
-        mix(u32::from(ink.r()), u32::from(panel.r())),
-        mix(u32::from(ink.g()), u32::from(panel.g())),
-        mix(u32::from(ink.b()), u32::from(panel.b())),
-    );
-    Color32::from_rgb(mixed.r(), mixed.g(), mixed.b())
-}
-
 /// How strongly the row reads on the panel: the largest contrast its parts have against the panel fill.
 fn row_contrast(fixture: &mut Fixture, rect: Rect, panel: Color32) -> f64 {
     let ground = Rgba(panel.to_array());
@@ -97,7 +85,7 @@ fn row_contrast(fixture: &mut Fixture, rect: Rect, panel: Color32) -> f64 {
     for shape in fixture.frame_shapes().iter().filter(|shape| rect.contains_rect(shape.visual_bounding_rect())) {
         shape_colors(shape, &mut colors);
     }
-    colors.iter().filter(|color| color.a() > 0).map(|color| contrast_ratio(Rgba(on_panel(*color, panel).to_array()), ground)).fold(0.0, f64::max)
+    colors.iter().filter(|color| color.a() > 0).map(|color| contrast_ratio(Rgba(panel.blend(*color).to_array()), ground)).fold(0.0, f64::max)
 }
 
 /// The row node of `ROW`.
