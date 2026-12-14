@@ -163,6 +163,33 @@ mod tests {
         assert_eq!(parse_color("rgb(1)"), None);
     }
 
+    /// Word restarts a list with a num that overrides the start of level 0 only; its nested items
+    /// belong to that same list, not to the one the restart left.
+    #[test]
+    fn a_restarted_lists_nested_items_stay_in_it() {
+        use craft_wordmodel::numbering::{ListKind, Num};
+        use craft_wordmodel::props::NumRef;
+        let mut doc = craft_wordmodel::Document::new();
+        let numbering = std::sync::Arc::make_mut(&mut doc.numbering);
+        let first = numbering.add_list(ListKind::Numbered);
+        let abstract_id = numbering.num(first).unwrap().abstract_id;
+        let restarted = first + 1;
+        numbering.nums.push(Num { id: restarted, abstract_id, start_overrides: vec![(0, 1)], ..Default::default() });
+        doc.body = [(first, 0), (restarted, 0), (restarted, 1), (restarted, 0)]
+            .into_iter()
+            .map(|(num, level)| {
+                let mut p = craft_wordmodel::Paragraph::with_text("item", Default::default());
+                p.props.numbering = Some(NumRef { num, level });
+                craft_wordmodel::para_block(p)
+            })
+            .collect();
+        let flow = from_doc_with(&doc, FlowOpts { lists: true, ..Default::default() });
+        let ids: Vec<u32> = flow.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { p.list.map(|l| l.list) } else { None }).collect();
+        assert_eq!(ids.len(), 4);
+        assert_ne!(ids[0], ids[1]);
+        assert!(ids[1..].iter().all(|id| *id == ids[1]), "{ids:?}");
+    }
+
     #[test]
     fn list_labels() {
         let mut c = ListCounter::default();

@@ -511,15 +511,16 @@ fn flow_list(doc: &Document, kind: Kind, list: Option<ListInfo>, p: &Paragraph, 
     {
         return None;
     }
-    li.list = list_identity(doc, li.list, li.level);
+    li.list = list_identity(doc, li.list);
     Some(li)
 }
 
-/// The identity of the list `num` shows at `level`: the model counts per abstract list, so nums
-/// of one abstract list with no start override at this level are one continuing sequence and
-/// share the first such num's id; a num whose override restarts the level is a list of its own.
-fn list_identity(doc: &Document, num: u32, level: u8) -> u32 {
-    let restarts = |n: &craft_wordmodel::numbering::Num| n.start_overrides.iter().any(|(l, _)| *l == level);
+/// The identity of `num`'s list, the same at every level so its nested items stay in it: the
+/// model counts per abstract list, so nums of one abstract list with no start override are one
+/// continuing sequence and share the first such num's id; a num with a start override is a list
+/// of its own.
+fn list_identity(doc: &Document, num: u32) -> u32 {
+    let restarts = |n: &craft_wordmodel::numbering::Num| !n.start_overrides.is_empty();
     let Some(n) = doc.numbering.num(num) else { return num };
     if restarts(n) {
         return num;
