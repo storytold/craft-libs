@@ -1,5 +1,8 @@
 //! Black & White: its value and editor.
 
+use std::cell::Cell;
+
+use craft_behavior::{EditEvent, GestureId};
 use craft_theme::{Hsb, Srgba};
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Checkbox, Swatch};
@@ -51,6 +54,11 @@ impl Default for BlackWhite {
 #[derive(Clone, Default)]
 struct BlackWhiteMemory {
     began: Option<BlackWhite>,
+    /// RGB cannot encode a chosen hue while the tint is gray. This belongs to the shown editor, not its value.
+    hue: Option<f32>,
+    color: Option<Srgba>,
+    /// The chosen hue at the start of the Hue row's existing edit gesture, for Escape rollback.
+    began_hue: Option<(GestureId, f32)>,
 }
 
 /// What [`BlackWhiteEditor::show`] reports.
@@ -123,9 +131,16 @@ impl<'a> BlackWhiteEditor<'a> {
         let mut out = None;
         let shown = editor_group(ui, label, context, |ui, cx| {
             let now = read(&mut value, cx).unwrap_or_default();
+            let mut memory = cx.memory::<BlackWhiteMemory>().clone();
+            let mut hsb = now.tint_color.to_hsb();
+            if memory.color != Some(now.tint_color) || hsb.s > 0.0 {
+                memory.hue = Some(hsb.h);
+            }
+            hsb.h = memory.hue.unwrap_or(hsb.h);
+            let chosen_hue = Cell::new(None);
             let names = [&words.reds, &words.yellows, &words.greens, &words.cyans, &words.blues, &words.magentas];
             let keys = ["reds", "yellows", "greens", "cyans", "blues", "magentas"];
-            let mut run = Run::start(&mut value, context, now, cx.memory::<BlackWhiteMemory>().began);
+            let mut run = Run::start(&mut value, context, now, memory.began);
             for (i, (name, key)) in names.into_iter().zip(keys).enumerate() {
                 let field = AdjustField::new(key, name.clone(), -200.0..=300.0, BlackWhite::DEFAULT_WEIGHTS[i])
                     .unit_kind(UnitKind::Percent)
@@ -149,7 +164,6 @@ impl<'a> BlackWhiteEditor<'a> {
             if reset {
                 run.set(cx, &words.default_button, BlackWhite { weights: BlackWhite::DEFAULT_WEIGHTS, ..now });
             }
-            let hsb = now.tint_color.to_hsb();
             let hue = AdjustField::new("tintHue", words.hue.clone(), 0.0..=359.0, 42.0)
                 .unit_kind(UnitKind::Degrees)
                 .track(AdjustTrack::Colors(crate::ui::adjust::hue_saturation::hue_stops(7)));
@@ -161,17 +175,51 @@ impl<'a> BlackWhiteEditor<'a> {
                 |scope| scope.enabled = Some(now.tint),
                 |ui| {
                     run.slider_row(ui, cx, &hue, f64::from(hsb.h).round().clamp(0.0, 359.0), |now, h| {
+                        chosen_hue.set(Some(h as f32));
                         let hsb = now.tint_color.to_hsb();
                         BlackWhite { tint_color: Srgba::from_hsb(Hsb { h: h as f32, ..hsb }).with_alpha(now.tint_color.a), ..*now }
                     });
                     run.slider_row(ui, cx, &saturation, f64::from(hsb.s * 100.0).round(), |now, s| {
                         let hsb = now.tint_color.to_hsb();
-                        BlackWhite { tint_color: Srgba::from_hsb(Hsb { s: (s / 100.0) as f32, ..hsb }).with_alpha(now.tint_color.a), ..*now }
+                        let h = chosen_hue.get().or(memory.hue).unwrap_or(hsb.h);
+                        BlackWhite { tint_color: Srgba::from_hsb(Hsb { h, s: (s / 100.0) as f32, ..hsb }).with_alpha(now.tint_color.a), ..*now }
                     });
                 },
             );
-            cx.memory::<BlackWhiteMemory>().began = run.began();
-            out = Some((run.finish(), pick_color, auto));
+            memory.began = run.began();
+            let landed = run.landed();
+            let edit = run.finish();
+            for event in &edit.events {
+                match event {
+                    EditEvent::Begin { id, label, .. } if label.as_ref() == words.hue.as_str() => {
+                        memory.began_hue = Some((*id, memory.hue.unwrap_or(hsb.h)));
+                    }
+                    EditEvent::Set { label, .. } if label.as_ref() == words.hue.as_str() => {
+                        memory.hue = chosen_hue.get().or(memory.hue);
+                        memory.began_hue = None;
+                    }
+                    EditEvent::Update { id, .. } if memory.began_hue.is_some_and(|(owner, _)| owner == *id) => {
+                        memory.hue = chosen_hue.get().or(memory.hue);
+                    }
+                    EditEvent::Commit { id, .. } if memory.began_hue.is_some_and(|(owner, _)| owner == *id) => {
+                        memory.hue = chosen_hue.get().or(memory.hue);
+                        memory.began_hue = None;
+                    }
+                    EditEvent::Cancel { id, reason, .. } if memory.began_hue.is_some_and(|(owner, _)| owner == *id) => {
+                        if let Some((_, hue)) = memory.began_hue.take()
+                            && !reason.document_moved()
+                        {
+                            memory.hue = Some(hue);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // An external host change cancels the old gesture without restoring its old colour.
+            let host_changed = edit.events.iter().any(|event| matches!(event, EditEvent::Cancel { reason, .. } if reason.document_moved()));
+            memory.color = Some(if host_changed { now.tint_color } else { landed.tint_color });
+            *cx.memory::<BlackWhiteMemory>() = memory;
+            out = Some((edit, pick_color, auto));
         });
         let (edit, pick_color, auto) = out.map_or((None, None, false), |(edit, pick_color, auto)| (Some(edit), pick_color, auto));
         BlackWhiteOutput { edit: lifted(edit, shown.output), pick_color, auto }

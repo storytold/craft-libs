@@ -1,7 +1,8 @@
 //! Tint rows are a view of the existing encoded-sRGB tint color; synthetic host values only.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use craft_behavior::GesturePhase;
 use craft_imaging::ui::adjust::{BlackWhite, BlackWhiteEditor};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, Role};
@@ -13,16 +14,23 @@ use egui::{Key, Modifiers, vec2};
 struct TintHost {
     value: BlackWhite,
     requests: Vec<ColorRequest>,
+    phases: Vec<GesturePhase>,
 }
 fn editor(value: BlackWhite) -> (Fixture, Rc<RefCell<TintHost>>) {
-    let host = Rc::new(RefCell::new(TintHost { value, requests: Vec::new() }));
+    editor_for(value, Rc::new(Cell::new(0)))
+}
+fn editor_for(value: BlackWhite, identity: Rc<Cell<u64>>) -> (Fixture, Rc<RefCell<TintHost>>) {
+    let host = Rc::new(RefCell::new(TintHost { value, requests: Vec::new(), phases: Vec::new() }));
     let held = host.clone();
     let mut fixture = Fixture::new(move |ui| {
         let mut host = held.borrow_mut();
-        let out = BlackWhiteEditor::new("Black & White", Bind::bound(&mut host.value)).show(ui);
-        if let Some(request) = out.pick_color {
-            host.requests.push(request);
-        }
+        ui.push_id(identity.get(), |ui| {
+            let out = BlackWhiteEditor::new("Black & White", Bind::bound(&mut host.value)).show(ui);
+            host.phases.extend(out.edit.events.iter().filter_map(|event| event.phase()));
+            if let Some(request) = out.pick_color {
+                host.requests.push(request);
+            }
+        });
     });
     fixture.room(vec2(500.0, 800.0)).settle();
     (fixture, host)
@@ -128,4 +136,94 @@ fn slider_edits_change_the_bound_tint_and_reopening_uses_its_components() {
     let (reopened, _) = editor(after);
     assert_eq!(shown(&reopened, "Hue"), shown(&fixture, "Hue"));
     assert_eq!(shown(&reopened, "Saturation"), shown(&fixture, "Saturation"));
+}
+
+fn gray_tint() -> BlackWhite {
+    BlackWhite::new([5.0; 6], true, Srgba::new(0.7, 0.7, 0.7, 0.4))
+}
+
+fn blue_with_original_brightness_and_alpha(value: BlackWhite) {
+    assert!(value.tint_color.r.abs() < 0.00001 && value.tint_color.g.abs() < 0.00001);
+    assert!((value.tint_color.b - 0.7).abs() < 0.00001, "the remembered hue makes a blue tint");
+    assert_eq!(value.tint_color.a, 0.4);
+}
+
+#[trial]
+fn a_gray_tint_keeps_the_chosen_hue_through_weight_edits_and_tint_toggles() {
+    let (mut fixture, host) = editor(gray_tint());
+    type_into(&mut fixture, "Saturation", "0");
+    let gray = host.borrow().value.tint_color;
+    type_into(&mut fixture, "Hue", "240");
+    fixture.idle(3);
+    assert_eq!(shown(&fixture, "Hue"), 240.0);
+    assert_eq!(host.borrow().value.tint_color, gray, "an achromatic hue does not alter RGB");
+    host.borrow_mut().value.weights[0] = 45.0;
+    fixture.settle();
+    click(&mut fixture, "Tint");
+    assert!(fixture.tree().is_disabled_key(field(&fixture, "Hue").node));
+    click(&mut fixture, "Tint");
+    assert_eq!(shown(&fixture, "Hue"), 240.0);
+    type_into(&mut fixture, "Saturation", "100");
+    blue_with_original_brightness_and_alpha(host.borrow().value);
+    assert_eq!(host.borrow().value.weights, [45.0, 5.0, 5.0, 5.0, 5.0, 5.0]);
+}
+
+#[trial]
+fn cancelling_hue_or_saturation_drag_restores_the_achromatic_hue_and_rgb() {
+    for label in ["Hue", "Saturation"] {
+        let (mut fixture, host) = editor(gray_tint());
+        type_into(&mut fixture, "Hue", "240");
+        let before = host.borrow().value;
+        host.borrow_mut().phases.clear();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| name(fixture.tree(), target.node) == Some(label)).unwrap();
+        let by = vec2(slider.rect.width() * 0.15, 0.0);
+        fixture.drag_hold_at(slider.center(), by).settle();
+        assert_ne!(shown(&fixture, label), if label == "Hue" { 240.0 } else { 0.0 });
+        fixture.key(Key::Escape, Modifiers::NONE).release_at(slider.center() + by).settle();
+        assert_eq!(host.borrow().value, before);
+        assert_eq!(shown(&fixture, "Hue"), 240.0);
+        let phases = host.borrow().phases.clone();
+        assert_eq!(phases.first(), Some(&GesturePhase::Begin));
+        assert_eq!(phases.last(), Some(&GesturePhase::Cancel));
+        assert!(!phases.contains(&GesturePhase::Commit), "the old gesture actor owns Escape rollback");
+        type_into(&mut fixture, "Saturation", "100");
+        blue_with_original_brightness_and_alpha(host.borrow().value);
+    }
+}
+
+#[trial]
+fn an_external_chromatic_tint_refreshes_a_previously_chosen_achromatic_hue() {
+    let (mut fixture, host) = editor(gray_tint());
+    type_into(&mut fixture, "Hue", "240");
+    host.borrow_mut().value.tint_color = Srgba::new(0.1, 0.6, 0.1, 0.4);
+    fixture.settle();
+    assert_eq!(shown(&fixture, "Hue"), 120.0);
+    type_into(&mut fixture, "Saturation", "0");
+    assert_eq!(shown(&fixture, "Hue"), 120.0);
+    type_into(&mut fixture, "Saturation", "100");
+    let color = host.borrow().value.tint_color;
+    assert!(color.r.abs() < 0.00001 && color.b.abs() < 0.00001);
+    assert!((color.g - 0.6).abs() < 0.00001);
+    assert_eq!(color.a, 0.4);
+}
+
+#[trial]
+fn a_new_editor_target_does_not_inherit_an_equal_gray_targets_chosen_hue() {
+    let identity = Rc::new(Cell::new(1));
+    let (mut fixture, host) = editor_for(gray_tint(), identity.clone());
+    type_into(&mut fixture, "Hue", "240");
+    assert_eq!(shown(&fixture, "Hue"), 240.0);
+    let gray = host.borrow().value.tint_color;
+    // A host's actual target id scopes its editor, as PhotoCraft's document/layer inspector does.
+    identity.set(2);
+    fixture.settle();
+    assert_eq!(host.borrow().value.tint_color, gray);
+    assert_eq!(shown(&fixture, "Hue"), 0.0, "equal RGB from a different target carries no selected hue");
+    type_into(&mut fixture, "Hue", "120");
+    type_into(&mut fixture, "Saturation", "100");
+    let color = host.borrow().value.tint_color;
+    assert!(color.r.abs() < 0.00001 && color.b.abs() < 0.00001);
+    assert!((color.g - 0.7).abs() < 0.00001);
+    let (another, _) = editor(gray_tint());
+    assert_eq!(shown(&another, "Hue"), 0.0, "another editor instance has independent memory");
 }
