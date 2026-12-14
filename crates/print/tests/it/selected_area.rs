@@ -455,3 +455,36 @@ fn partially_clipped_preview_uses_the_same_visible_handles_for_hits_response_and
         assert_eq!(crop.get(), full);
     }
 }
+
+#[trial]
+fn thin_fractional_clip_keeps_original_corner_controls_and_distinct_proxies() {
+    let full = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    let paper = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
+    for (edge, label) in CROP_LABELS.into_iter().enumerate() {
+        let CropFixture { fixture: mut f, crop, moves, texture, view_clip, .. } = rig_with(true, paper, full, None);
+        let original = f.by_label("Crop left edge").unwrap().center();
+        let clip = Rect::from_min_size(original - vec2(4.375, 4.625), vec2(38.125, 14.375));
+        view_clip.set(Some(clip));
+        f.frame(Vec::new());
+        assert_eq!(f.by_label("Crop left edge").unwrap().center(), original);
+        assert_eq!(f.by_label("Crop top edge").unwrap().center(), original);
+        for name in CROP_LABELS {
+            let target = f.by_label(name).unwrap();
+            assert!(target.rect.is_positive() && clip.contains_rect(target.rect));
+            painted_marker(&mut f, texture.get().unwrap(), target.rect);
+        }
+        let target = f.by_label(label).unwrap();
+        let half = target.rect.width() / 2.0;
+        let at = match edge {
+            0 => target.center() + vec2(half * 0.5, -half * 0.75),
+            2 => target.center() + vec2(-half * 0.75, half * 0.5),
+            _ => target.center(),
+        };
+        let delta = if edge < 2 { vec2(if edge == 0 { 10.0 } else { -10.0 }, 0.0) } else { vec2(0.0, if edge == 2 { 10.0 } else { -10.0 }) };
+        f.drag_hold_at(at, delta).settle();
+        assert_ne!(crop.get(), full, "edge {edge} remains a real target in the fractional clip");
+        assert_eq!(moves.get(), 0);
+        f.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(crop.get(), full);
+    }
+}

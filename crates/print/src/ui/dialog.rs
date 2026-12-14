@@ -585,6 +585,7 @@ fn crop_markers(image: Rect, paper: Rect, crop: PrintCrop) -> [Pos2; 4] {
 struct CropHandles {
     points: [Pos2; 4],
     half: f32,
+    available: [bool; 4],
 }
 
 fn crop_handles(image: Rect, paper: Rect, crop: PrintCrop, visible: Rect, half: f32) -> Option<CropHandles> {
@@ -592,12 +593,17 @@ fn crop_handles(image: Rect, paper: Rect, crop: PrintCrop, visible: Rect, half: 
         return None;
     }
     let count = CROP_EDGES.len();
-    // Four lanes leave room for four independent controls even in a narrow clipped well.
-    let half = half.min(visible.width().min(visible.height()) / (count as f32 * 2.0));
+    // Three half-widths per lane leave a full half-width of spacing, rather than making
+    // adjacent targets touch at f32-rounded boundaries in a thin, fractional clip.
+    let half = half.min(visible.width().min(visible.height()) / (count as f32 * 3.0));
     let safe = visible.shrink(half);
     let original = crop_markers(image, paper, crop);
-    let in_view = original.map(|point| visible.contains_rect(Rect::from_center_size(point, Vec2::splat(half * 2.0))));
+    let in_view = original.map(|point| {
+        let bounds = Rect::from_center_size(point, Vec2::splat(half * 2.0));
+        bounds.is_positive() && visible.contains_rect(bounds)
+    });
     let mut points = original;
+    let mut available = in_view;
     // Existing visible targets retain both their positions and the crossing-triangle rule.
     let mut occupied = std::array::from_fn::<_, 4, _>(|edge| in_view[edge].then(|| Rect::from_center_size(original[edge], Vec2::splat(half * 2.0))));
     for edge in 0..count {
@@ -608,7 +614,8 @@ fn crop_handles(image: Rect, paper: Rect, crop: PrintCrop, visible: Rect, half: 
         let mut best: Option<(Pos2, f32)> = None;
         let mut consider = |point: Pos2| {
             let bounds = Rect::from_center_size(point, Vec2::splat(half * 2.0));
-            if visible.contains_rect(bounds) && !occupied.iter().flatten().any(|other| other.intersect(bounds).is_positive()) {
+            if bounds.is_positive() && visible.contains_rect(bounds) && !occupied.iter().flatten().any(|other| other.intersect(bounds).is_positive())
+            {
                 let distance = point.distance_sq(preferred);
                 if best.is_none_or(|(_, before)| distance < before) {
                     best = Some((point, distance));
@@ -622,18 +629,21 @@ fn crop_handles(image: Rect, paper: Rect, crop: PrintCrop, visible: Rect, half: 
             for along in 0..count {
                 let fraction = along as f32 / (count - 1) as f32;
                 let point = if edge < 2 {
-                    pos2(safe.left() + safe.width() * fraction, safe.top() + lane as f32 * half * 2.0)
+                    pos2(safe.left() + safe.width() * fraction, safe.top() + lane as f32 * half * 3.0)
                 } else {
-                    pos2(safe.left() + lane as f32 * half * 2.0, safe.top() + safe.height() * fraction)
+                    pos2(safe.left() + lane as f32 * half * 3.0, safe.top() + safe.height() * fraction)
                 };
                 consider(point);
             }
         }
-        let point = best?.0;
+        // An unrepresentable proxy must not remove any original visible control or earlier proxy.
+        // Omit only this edge until there is enough visible room to give it a real hit target.
+        let Some((point, _)) = best else { continue };
+        available[edge] = true;
         points[edge] = point;
         occupied[edge] = Some(Rect::from_center_size(point, Vec2::splat(half * 2.0)));
     }
-    Some(CropHandles { points, half })
+    Some(CropHandles { points, half, available })
 }
 
 /// Only displaced controls use relative travel. In-view crop actions retain their absolute mapping.
@@ -758,9 +768,15 @@ impl Component for PrintPreview<'_> {
             let markers = handles.points;
             let bounds = markers.map(|at| Rect::from_center_size(at, Vec2::splat(handles.half * 2.0)));
             for (i, (key, at)) in CROP_EDGES.into_iter().zip(markers).enumerate() {
+                if !handles.available[i] {
+                    continue;
+                }
                 // Either horizontal edge can meet either vertical edge when the image overhangs.
                 // Their painted triangles retain distinct selectable portions where square hits overlap.
-                let crosses_axis = bounds.iter().enumerate().any(|(other, hit)| (other < 2) != (i < 2) && hit.intersect(bounds[i]).is_positive());
+                let crosses_axis = bounds
+                    .iter()
+                    .enumerate()
+                    .any(|(other, hit)| handles.available[other] && (other < 2) != (i < 2) && hit.intersect(bounds[i]).is_positive());
                 let shape =
                     if crosses_axis { HitShape::Polygon(crop_marker_points(at, handles.half, i).to_vec()) } else { HitShape::Rect(bounds[i]) };
                 cx.part(key, shape)
@@ -853,7 +869,9 @@ impl Component for PrintPreview<'_> {
         node.name = Name::Text(words.image_box.as_str().to_owned());
         if self.sheet.crop.is_some() {
             for (key, name) in CROP_EDGES.into_iter().zip([&words.crop_left, &words.crop_right, &words.crop_top, &words.crop_bottom]) {
-                access.node(key, Role::BUTTON).name = Name::Text(name.as_str().to_owned());
+                if cx.part_if_declared(key).is_some() {
+                    access.node(key, Role::BUTTON).name = Name::Text(name.as_str().to_owned());
+                }
             }
         }
     }
@@ -948,6 +966,9 @@ impl Component for PrintPreview<'_> {
             && let Some(handles) = crop_handles(image, paper, crop, painter.with_draw(|draw| draw.clip_rect()), style.handle)
         {
             for (i, at) in handles.points.into_iter().enumerate() {
+                if !handles.available[i] {
+                    continue;
+                }
                 let points = crop_marker_points(at, handles.half, i);
                 painter.data_shapes([Shape::mesh(fill_polygon(&points, style.ink.egui(), 0.0))]);
             }
