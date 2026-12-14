@@ -244,12 +244,12 @@ impl GradientOverlay<'_> {
 }
 
 #[cfg(all(test, feature = "screen-testing"))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use craft_color_ui::ui::gradient::{ColorStop, GradientStops};
     use craft_theme::Srgba;
     use craft_ui::canvas::Canvas;
-    use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+    use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
     use craft_ui::testing::{Fixture, trial};
     use egui::{Vec2, vec2};
     use std::cell::{Cell, RefCell};

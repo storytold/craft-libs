@@ -114,11 +114,16 @@ impl GradientOverlay<'_> {
         }
         if self.style == GradientStyle::Radial {
             let sense = if live { Sense::HOVER | Sense::DRAG } else { Sense::HOVER };
-            cx.part(RADIUS, radius_hit_shape(start, end))
+            let circle = cx
+                .part(RADIUS, radius_hit_shape(start, end))
                 .sense(sense)
                 .priority(HitPriority::new(HitLevel::Edge, 0))
                 .cursor(CursorIcon::Move)
                 .drag_cursor(CursorIcon::Grabbing);
+            if live {
+                // Another pointer target for the end handle: the keyboard reaches that edit through the end.
+                circle.keyboard_via(END);
+            }
         }
         if live {
             cx.roving(Roving::new(NavShape::Flat).page(Some(1)));
