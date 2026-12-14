@@ -170,9 +170,7 @@ pub enum FieldOrder {
 /// macroblocks or as two field macroblocks (the pair's lines of one field each), whichever costs less in squared error
 /// and bits: still and slowly moving parts of the picture keep the detail of frame coding while moving parts are
 /// coded as fields. A field pair is two field pictures, the second field predicted from the first too, which codes
-/// fast motion over the whole picture best. MBAFF frames are coded with CABAC only: with [`Profile::Baseline`] every
-/// mode codes as [`InterlacedCoding::PictureAdaptive`]. (The Baseline profile has no interlaced coding at all, A.2.1:
-/// an interlaced Baseline stream is outside that profile, though decoders tried decode it.)
+/// fast motion over the whole picture best.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum InterlacedCoding {
     /// A frame whose fields show different moments of motion over much of the picture (more than one in six of its
@@ -238,8 +236,8 @@ pub struct EncoderConfig {
     /// different moments of motion over much of the picture as field pairs and the others as MBAFF
     /// frames (`mb_adaptive_frame_field_flag` 1), whose macroblock pairs are each coded as two frame
     /// or two field macroblocks, whichever costs less; with
-    /// [`InterlacedCoding::PictureAdaptive`] (and with [`Profile::Baseline`]) the frame pictures are
-    /// plain frame pictures. A P frame and the B-frames before it are coded alike; references of
+    /// [`InterlacedCoding::PictureAdaptive`] the frame pictures are plain frame pictures.
+    /// A P frame and the B-frames before it are coded alike; references of
     /// either kind serve pictures of both. Both fields of a pair share the frame's type, except that
     /// the second field of an I frame is predicted from the first, and a predicted field refers to
     /// the two most recent reference fields of its list. One [`Packet`] carries the whole frame, and
@@ -816,12 +814,11 @@ impl<P: Pixel> Core<P> {
             }
             (RateControl::Cbr { kbps: target_kbps } | RateControl::Vbr { target_kbps, .. }, _) => RcKind::Abr { kbps: *target_kbps },
         };
-        // MBAFF frames are coded with CABAC only: Baseline streams keep picture-adaptive coding.
-        let coding = if cabac { cfg.interlaced_coding } else { InterlacedCoding::PictureAdaptive };
-        let mbaff = cfg.interlaced.is_some() && coding != InterlacedCoding::PictureAdaptive;
+        // MBAFF frames are coded with CABAC only, as interlaced video always is: Baseline refuses it.
+        let mbaff = cfg.interlaced.is_some() && cfg.interlaced_coding != InterlacedCoding::PictureAdaptive;
         // (Measured on 1080i at 8 and 25 Mbit/s: fast motion combs one block in two to four and codes best as field
         // pairs; a slow pan, one in six to fifteen, and frames with a moving part code better as MBAFF frames.)
-        let field_pair_blocks = match coding {
+        let field_pair_blocks = match cfg.interlaced_coding {
             InterlacedCoding::PictureAndMacroblockAdaptive => Some(6),
             InterlacedCoding::MacroblockAdaptive => None,
             InterlacedCoding::PictureAdaptive => Some(15),
