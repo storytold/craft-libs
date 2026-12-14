@@ -182,6 +182,12 @@ impl Step {
         self.events.iter().any(|event| matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. }))
     }
 
+    /// Whether input of this step, handed to the input, is still held for the next frame. H0 tags the pointer records it
+    /// holds, so an equal event of the physical pointer is not taken for this step's; other events are compared.
+    fn held_back(&self, held: &HeldBack) -> bool {
+        if self.has_pointer() { held.pointer } else { self.events.iter().any(|event| held.events.contains(event)) }
+    }
+
     /// Whether the step acts at a screen point: a pointer move, a button, a wheel turn, or files hovered or dropped.
     fn at_point(&self) -> bool {
         self.files.is_some()
@@ -340,6 +346,19 @@ pub enum Released {
     All,
 }
 
+/// The input of a viewport held for its next frame (H0 and the key stage).
+struct HeldBack {
+    /// Whether it includes pointer records an injected step owns.
+    pointer: bool,
+    events: Vec<Event>,
+}
+
+impl HeldBack {
+    fn of(ctx: &Context, viewport: ViewportId) -> Self {
+        Self { pointer: crate::runtime::frame::held_injected_pointer(ctx, viewport), events: crate::runtime::frame::held_events(ctx, viewport) }
+    }
+}
+
 /// A step handed to the input and waiting for its pass.
 struct Flight {
     step: Step,
@@ -420,16 +439,13 @@ impl Injected {
     }
 
     /// Drops the steps in flight whose pass has run and that do not rest, and the lanes left empty. `passes` holds
-    /// each lane's viewport pass count and pending tagged pointer ownership. H0's pending records
-    /// outlive their scheduled pass, including a discard rerun and a pass-end idle poll.
-    /// A resting step ends in the input hook, which reads the input time.
-    fn settle(&mut self, passes: &[(ViewportId, u64, bool)]) {
-        for (viewport, nr, pending_pointer) in passes {
+    /// each lane's viewport pass count and the input it holds for the next frame. A resting step ends in the input hook,
+    /// which reads the input time; so does a step whose input is still held ([`Step::held_back`]), including across a
+    /// discard rerun and a pass-end idle poll: it runs in a later pass, which the step's request waits for.
+    fn settle(&mut self, passes: &[(ViewportId, u64, HeldBack)]) {
+        for (viewport, nr, held) in passes {
             if let Some(lane) = self.lanes.get_mut(viewport)
-                && lane
-                    .flight
-                    .as_ref()
-                    .is_some_and(|flight| flight.pass < *nr && flight.until.is_none() && !(flight.step.has_pointer() && *pending_pointer))
+                && lane.flight.as_ref().is_some_and(|flight| flight.pass < *nr && flight.until.is_none() && !flight.step.held_back(held))
             {
                 lane.flight = None;
             }
@@ -1060,10 +1076,24 @@ pub(crate) fn running_request(ctx: &Context) -> Option<u64> {
     with_running(ctx, |step| step.map(|step| step.request))
 }
 
-/// Whether a step of request `request` is still queued in any viewport: a step handed to the input is not, so at the end
-/// of a pass whose step was its request's last the request has run.
+/// Whether a step of request `request` still waits in any viewport: queued, or handed to the input with events held for
+/// the next frame (behind a real press, H0). A step whose events its pass got does not wait, so at the end of a pass
+/// whose step was its request's last the request has run.
 pub(crate) fn request_queued(ctx: &Context, request: u64) -> bool {
-    Service::<Injected>::run(ctx, |injected| injected.lanes.values().any(|lane| lane.queue.iter().any(|step| step.request == request)))
+    let waits = |lane: &Lane| lane.flight.as_ref().is_some_and(|flight| flight.step.request == request);
+    let (queued, flying) = Service::<Injected>::run(ctx, |injected| {
+        let queued = injected.lanes.values().any(|lane| lane.queue.iter().any(|step| step.request == request));
+        let flying: Vec<ViewportId> = injected.lanes.iter().filter(|(_, lane)| waits(lane)).map(|(viewport, _)| *viewport).collect();
+        (queued, flying)
+    });
+    queued
+        || flying.into_iter().any(|viewport| {
+            // Read outside the service, which holds the context's data while it runs.
+            let held = HeldBack::of(ctx, viewport);
+            Service::<Injected>::run(ctx, |injected| {
+                injected.lanes.get(&viewport).and_then(|lane| lane.flight.as_ref()).is_some_and(|flight| flight.step.held_back(&held))
+            })
+        })
 }
 
 /// The number of the latest request queued: a request queued after it gets a higher one. Requests are numbered in
@@ -1147,14 +1177,11 @@ pub(crate) fn idle_at_pass_end(ctx: &Context) -> bool {
 /// following request read the app before the drop.
 fn settled(ctx: &Context, ending: Option<ViewportId>) -> bool {
     let viewports: Vec<ViewportId> = Service::<Injected>::run(ctx, |injected| injected.lanes.keys().copied().collect());
-    let passes: Vec<(ViewportId, u64, bool)> = viewports
+    let passes: Vec<(ViewportId, u64, HeldBack)> = viewports
         .into_iter()
         .map(|viewport| {
-            (
-                viewport,
-                pass::pass_nr(ctx, viewport).saturating_add(u64::from(ending == Some(viewport))),
-                crate::runtime::frame::held_injected_pointer(ctx, viewport),
-            )
+            let nr = pass::pass_nr(ctx, viewport).saturating_add(u64::from(ending == Some(viewport)));
+            (viewport, nr, HeldBack::of(ctx, viewport))
         })
         .collect();
     let empty = Service::<Injected>::run(ctx, |injected| {
