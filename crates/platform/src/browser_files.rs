@@ -339,8 +339,8 @@ async fn write_handle(handle: &JsValue, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-impl Files for BrowserFiles {
-    fn pick(&self, request: PickRequest) -> PickId {
+impl BrowserFiles {
+    fn pick_files(&self, request: PickRequest, max_read_bytes: Option<usize>) -> PickId {
         let many = match request.kind {
             PickKind::Open => false,
             PickKind::OpenMany => true,
@@ -355,7 +355,6 @@ impl Files for BrowserFiles {
             dialog = dialog.add_filter(filter.name.as_str(), &filter.extensions);
         }
         let by_reference = request.by_reference;
-        let max_read_bytes = request.max_read_bytes;
         let id = self.start(request);
         let (state, wake, limits) = (Arc::clone(&self.state), self.wake.clone(), self.limits);
         spawn_local(async move {
@@ -380,6 +379,16 @@ impl Files for BrowserFiles {
             finish(&state, &wake, id, picked);
         });
         id
+    }
+}
+
+impl Files for BrowserFiles {
+    fn pick(&self, request: PickRequest) -> PickId {
+        self.pick_files(request, None)
+    }
+
+    fn pick_with_read_limit(&self, request: PickRequest, limit: usize) -> PickId {
+        self.pick_files(request, Some(limit))
     }
 
     fn take_answer(&self, id: PickId) -> Option<Picked> {

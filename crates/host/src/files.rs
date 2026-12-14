@@ -72,8 +72,6 @@ pub struct PickRequest {
     pub save_as: bool,
     /// The browser answers in [`Files::take_handles`] with files it holds and has not read; native services ignore it.
     pub by_reference: bool,
-    /// The most bytes the browser may read from each chosen file. Picks by reference and native paths do not read file contents.
-    pub max_read_bytes: Option<usize>,
 }
 
 /// A file the browser holds (picked by reference or dropped): its name and size, with no bytes read. `key` indexes the
@@ -103,7 +101,6 @@ impl PickRequest {
             fallback: false,
             save_as: false,
             by_reference: false,
-            max_read_bytes: None,
         }
     }
 
@@ -180,12 +177,6 @@ impl PickRequest {
     /// Asks the browser for handles ([`Files::take_handles`]) instead of file contents; native services ignore it.
     pub fn by_reference(mut self) -> Self {
         self.by_reference = true;
-        self
-    }
-
-    /// Refuses a browser file before reading it if its size exceeds `limit`.
-    pub fn max_read_bytes(mut self, limit: usize) -> Self {
-        self.max_read_bytes = Some(limit);
         self
     }
 }
@@ -330,6 +321,11 @@ pub trait Files: Send + Sync {
     /// Queues a picker; the answer comes back from [`take_answer`](Files::take_answer) on a
     /// later pass. The ticket lets a feature match the answer to what it asked.
     fn pick(&self, request: PickRequest) -> PickId;
+    /// Queues a pick with a per-file byte limit for a browser picker that reads selected files.
+    /// Native paths and browser picks by reference carry no file contents.
+    fn pick_with_read_limit(&self, request: PickRequest, _limit: usize) -> PickId {
+        self.pick(request)
+    }
     /// The answer of ticket `id`, once it has come; it is removed. Other tickets' answers stay
     /// where they are, so a feature that never asks for its answer blocks no other feature.
     fn take_answer(&self, id: PickId) -> Option<Picked>;
