@@ -256,11 +256,15 @@ impl<'a> CanvasSize<'a> {
                     Row::new().show(ui, |ui, _| {
                         let entries = CanvasExtension::entries(words, &state.extension, has_background);
                         let shown = state.extension_color();
-                        let picked = Select::new(words.extension.clone(), Bind::given(state.extension.clone()), &entries).show(ui);
+                        let picked = Select::new(words.extension.clone(), Bind::given(state.extension.clone()), &entries)
+                            .unlisted_label(state.extension.label(words))
+                            .show(ui);
                         let mut ask = false;
                         if let (true, Some(extension)) = (has_background, picked.value().cloned()) {
                             if matches!(extension, CanvasExtension::Other(_)) {
-                                ask = !matches!(state.extension, CanvasExtension::Other(_));
+                                // Keyboard navigation only proposes a choice until Enter/click commits it.
+                                ask = !matches!(state.extension, CanvasExtension::Other(_))
+                                    && picked.events.committed().is_some_and(|value| matches!(value, CanvasExtension::Other(_)));
                             } else {
                                 state.extension = extension;
                             }

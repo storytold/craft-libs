@@ -122,6 +122,15 @@ fn current_choice_is_checked_and_an_unanswered_request_keeps_its_colour() {
 #[trial]
 fn no_background_disables_both_controls_and_preserves_transparent_result() {
     let (mut fixture, host) = open(false);
+    let list = fixture.by_role(Role::COMBO_BOX).into_iter().find(|t| fixture.tree().name_of(t.node) == Some(LABEL)).unwrap();
+    assert!(fixture.tree().is_disabled_key(list.node));
+    assert_eq!(fixture.tree().value_of(list.node), Some("Transparent"));
+    assert!(
+        fixture.texts().iter().any(|text| text.text == "Transparent" && list.rect.contains_rect(text.rect) && text.clip.contains_rect(text.rect)),
+        "the disabled select paints its current value"
+    );
+    fixture.click(&list).idle(3);
+    assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "a disabled selector opens no list");
     let well = swatch(&fixture);
     assert!(fixture.tree().is_disabled_key(well.node));
     fixture.click(&well).idle(3);
@@ -131,4 +140,36 @@ fn no_background_disables_both_controls_and_preserves_transparent_result() {
     assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id));
     let Some(DialogResult::Ok(result)) = host.borrow_mut().take::<HostedCanvasSize>() else { panic!("the confirmed form") };
     assert_eq!(result.extension, CanvasExtension::Transparent);
+}
+
+#[trial]
+fn keyboard_other_proposals_are_cancellable_and_only_commit_requests_the_picker() {
+    // Drive the real Select: keyboard lead movement is a proposal, not an activation.
+    let (mut fixture, host) = open(true);
+    let list = fixture.by_role(Role::COMBO_BOX).into_iter().find(|t| fixture.tree().name_of(t.node) == Some(LABEL)).unwrap();
+    fixture.click(&list).idle(3);
+    fixture.key(egui::Key::End, egui::Modifiers::NONE).idle(3);
+    assert!(host.borrow_mut().take_color_request().is_none(), "previewing Other must not open the picker");
+    assert_eq!(extension(&host), json!("background"));
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).idle(3);
+    assert!(host.borrow_mut().take_color_request().is_none(), "cancelling the proposal leaves no picker request");
+    assert_eq!(extension(&host), json!("background"));
+
+    let list = fixture.by_role(Role::COMBO_BOX).into_iter().find(|t| fixture.tree().name_of(t.node) == Some(LABEL)).unwrap();
+    fixture.click(&list).idle(3);
+    fixture.key(egui::Key::End, egui::Modifiers::NONE).idle(3);
+    assert!(host.borrow_mut().take_color_request().is_none());
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).idle(3);
+    let (id, request) = host.borrow_mut().take_color_request().expect("committing Other requests the picker");
+    assert_eq!(request.color, Some(Srgba::rgb(1.0, 1.0, 1.0)), "the proposal did not replace the Background prefill");
+    assert!(host.borrow_mut().take_color_request().is_none(), "the committed pick requests once");
+    assert_eq!(extension(&host), json!("background"), "only a picker answer changes the extension");
+    let chosen = Srgba::rgb(0.25, 0.5, 0.75);
+    host.borrow_mut().answer_color(id, &request.key, chosen);
+    fixture.idle(3);
+    assert_eq!(extension(&host), json!({"other": [chosen.r, chosen.g, chosen.b]}));
+    let well = swatch(&fixture);
+    fixture.click(&well).idle(3);
+    assert_eq!(host.borrow_mut().take_color_request().unwrap().1.color, Some(chosen), "the swatch independently reopens the confirmed color");
+    assert!(host.borrow_mut().take_color_request().is_none());
 }
