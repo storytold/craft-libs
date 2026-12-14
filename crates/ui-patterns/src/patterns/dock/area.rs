@@ -89,7 +89,9 @@ pub struct DockAreaOutput<P> {
     /// floating window's move or resize (also in `edit`), then tab picks, closes, moves, drops, floats and menu rows.
     /// An action the workspace refuses (a protected panel, a locked area) is left out. A given workspace is never
     /// written. Use [`Self::edit`] to stage the changes with the dock's window ID floor, or [`Self::install_edit`]
-    /// to install the final snapshot.
+    /// to install the final snapshot. A host that replays these actions and can restore an older snapshot (undo)
+    /// replays them into a candidate and installs it with [`Self::install`]. Staging the candidate acknowledges no
+    /// native report, so a report stays outstanding until the installation.
     pub actions: Vec<Action<P>>,
     /// The actions the panel bodies requested through [`request_actions`](crate::docking::request_actions) while the
     /// pass ran, in the order they came. The area applies none of them, to either binding: the host applies them
@@ -112,8 +114,8 @@ pub struct DockAreaOutput<P> {
     pub error: Option<InvalidGeometry>,
     /// The edits of the whole workspace this pass, in order: a split divider's size, a floating window's move, and the
     /// applied `actions` as one undo step. A workspace bound by reference takes them itself; a given one needs the host
-    /// to apply them. Use [`Self::install_edit`] to install the final snapshot, or stage the events for
-    /// [`Workspace::install`]. The snapshots carry the dock's window ID floor.
+    /// to apply them. Use [`Self::install_edit`] to install the final snapshot, or stage the events on a candidate
+    /// for [`Self::install`]. The snapshots carry the dock's window ID floor.
     pub edit: EditEvents<Arc<Workspace<P>>>,
     /// Where commands float a panel, group or column: the area's float bounds and the sizes of what it drew.
     pub float_space: Option<FloatSpace<P>>,
@@ -150,6 +152,8 @@ pub struct DockAreaOutput<P> {
     pub sources: Vec<DockSource<P>>,
     /// The area's response.
     pub response: Response,
+    /// The area whose native placement reports an installation acknowledges.
+    dock: u64,
 }
 
 impl<P> DockAreaOutput<P> {
@@ -157,8 +161,17 @@ impl<P> DockAreaOutput<P> {
     /// Acknowledges native reports even if the host restores the previous workspace before drawing again.
     pub fn install_edit(&self, workspace: &mut Arc<Workspace<P>>) -> bool {
         let Some(next) = self.edit.landed() else { return false };
-        Workspace::install(workspace, Arc::clone(next));
+        self.install(workspace, Arc::clone(next));
         true
+    }
+
+    /// Installs `next`, a candidate the host staged from [`Self::edit`] or replayed [`Self::actions`] into, for a given
+    /// binding. Like [`Workspace::install`], it acknowledges native reports even if the host restores the previous
+    /// workspace before drawing again, but only the reports of this area, so another area showing a copy of the same
+    /// workspace keeps its own reports outstanding.
+    pub fn install(&self, workspace: &mut Arc<Workspace<P>>, next: Arc<Workspace<P>>) {
+        let previous = std::mem::replace(workspace, next);
+        previous.acknowledge_native_changes(workspace, Some(self.dock));
     }
 }
 
@@ -1204,7 +1217,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                     }
                 };
                 let proposed = std::mem::take(&mut result.actions);
-                let applied = apply_actions(body, workspace, before, specs, locked, &label, proposed);
+                let applied = apply_actions(body, workspace, before, specs, locked, (&label, id), proposed);
                 result.actions = applied.actions;
                 result.edit.extend(applied.edit);
             }
@@ -1250,6 +1263,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             window_events,
             sources,
             response: shown.output.response,
+            dock: id.value(),
         }
     }
 }
@@ -1263,14 +1277,15 @@ struct Applied<P> {
 /// Applies `proposed` after this pass's geometry edits. Permissions come from `specs`, narrowed when `locked`.
 /// A refused action changes nothing and is left out of the result. The accepted actions form one edit, which a
 /// given workspace leaves for the host to apply.
-/// New windows take ids above every id the area has shown (`AreaMemory::window_floor`).
+/// New windows take ids above every id the area has shown (`AreaMemory::window_floor`). A write through a live binding
+/// acknowledges the native reports of the area `dock` only.
 fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     body: &mut BodyCx<'_>,
     mut workspace: BindMut<'_, Arc<Workspace<P>>>,
     before: Arc<Workspace<P>>,
     specs: &dyn SpecSource<P>,
     locked: bool,
-    label: &Label,
+    (label, dock): (&Label, Id),
     proposed: Vec<Action<P>>,
 ) -> Applied<P> {
     let permissions = |panel: &P| specs.permissions(panel);
@@ -1289,7 +1304,7 @@ fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     if workspace.write(body, &edit)
         && let Some(Mixed::Same(installed)) = workspace.read(body)
     {
-        before.acknowledge_native_changes(&installed);
+        before.acknowledge_native_changes(&installed, Some(dock.value()));
     }
     Applied { actions, edit: Some(edit) }
 }
@@ -1514,7 +1529,17 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     }
     let moved = if prune.floating { pass.windows(ui, body, &open, &mut memory.moving) } else { None };
     if let Some(removed) = started.filter(|_| memory.moving.is_none()) {
-        edit.push(EditEvent::cancel(removed.id, CancelReason::Removed, None));
+        // A window the host hid or moved to an OS window goes back to where its gesture began. A closed one is gone.
+        let restored = restored_window(edit.landed().unwrap_or(current), removed);
+        // A host that replays `actions` restores it too.
+        if restored.is_some()
+            && let Some(window) = current.layout().floating.iter().find(|window| window.id == removed.window)
+            && (window.rect, window.edge) != (removed.rect, removed.edge)
+            && let Some(panel) = window.panels().next()
+        {
+            geometry.push(Action::move_floating_with_edge(panel.clone(), removed.rect, removed.edge));
+        }
+        edit.push(EditEvent::cancel(removed.id, CancelReason::Removed, restored));
     }
     let mut report = pass.report;
     if report.column_ran {
@@ -3324,7 +3349,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     }
                     // The OS window's place changes in every pass of a move; the workspace records it once, when the move
                     // ends.
-                    let reported = native::recorded(&ctx, window, viewport, kept, (opening.rect, chrome, scene.rtl), output.moving);
+                    let reported = native::recorded(&ctx, (window, scene.dock), viewport, kept, (opening.rect, chrome, scene.rtl), output.moving);
                     self.report.actions.extend(reported);
                 }
             } else if let Some(mut change) = output.placed.filter(|change| change.kind != PlacementKind::Move || change.phase == GesturePhase::Commit)
@@ -3392,6 +3417,15 @@ fn split_changes<P>(from: &Node<P>, to: &Node<P>) -> Vec<(Vec<bool>, SplitSize)>
     out
 }
 
+/// The workspace `current` with the window of the gesture `held` back at the rect and edge the gesture began with,
+/// keeping the workspace's other edits. `None` once the workspace no longer holds the window.
+fn restored_window<P: Clone + Eq + Hash>(current: &Arc<Workspace<P>>, held: Moving) -> Option<Mixed<Arc<Workspace<P>>>> {
+    let panel = current.layout().floating.iter().find(|window| window.id == held.window)?.panels().next()?.clone();
+    let mut next = Workspace::clone(current);
+    next.apply(Action::move_floating_with_edge(panel, held.rect, held.edge), false, |_| Permissions::ALL).ok()?;
+    Some(Mixed::Same(Arc::new(next)))
+}
+
 /// Builds one step of a floating window's move or resize. A drag is one undo step, and a title-row move
 /// arrives as a single commit. Restoring the starting rect and edge preserves the workspace's other edits.
 fn window_edit<P: Clone + Eq + Hash>(
@@ -3404,12 +3438,12 @@ fn window_edit<P: Clone + Eq + Hash>(
     label: Arc<str>,
 ) -> Option<EditEvent<Arc<Workspace<P>>>> {
     let window = current.layout().floating.iter().find(|window| window.contains(panel))?;
-    let moved = |rect, edge, policy: &dyn Fn(&P) -> Permissions| {
+    let placed = || {
         let mut next = Workspace::clone(current);
+        let policy = |panel: &P| rights.get(panel).copied().unwrap_or(Permissions::ALL);
         next.apply(Action::move_floating_with_edge(panel.clone(), rect, edge), false, policy).ok().map(|_| Arc::new(next))
     };
-    let placed = || moved(rect, edge, &|panel| rights.get(panel).copied().unwrap_or(Permissions::ALL));
-    let restored = |held: Moving| moved(held.rect, held.edge, &|_| Permissions::ALL).map(Mixed::Same);
+    let restored = |held: Moving| restored_window(current, held);
     let begin = |moving: &mut Option<Moving>| {
         let id = crate::runtime::edit::next_gesture_id(ctx);
         *moving = Some(Moving { id, window: window.id, rect: window.rect, edge: window.edge });
@@ -3426,7 +3460,11 @@ fn window_edit<P: Clone + Eq + Hash>(
         },
         GesturePhase::Commit if matches => {
             let held = moving.take()?;
-            Some(EditEvent::commit(held.id, restored(held)?, placed()?))
+            // A commit the permissions refuse ends the gesture back at its starting rect and edge.
+            match placed() {
+                Some(after) => Some(EditEvent::commit(held.id, restored(held)?, after)),
+                None => Some(EditEvent::cancel(held.id, CancelReason::Refused, restored(held))),
+            }
         }
         GesturePhase::Commit => Some(EditEvent::set(Mixed::Same(Arc::clone(current)), placed()?, label, None)),
         _ if matches => moving.take().map(|held| EditEvent::cancel(held.id, CancelReason::Dismissed, restored(held))),

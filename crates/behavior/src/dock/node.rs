@@ -113,8 +113,11 @@ pub struct Floating<P> {
 #[doc(hidden)]
 pub struct NativeSource {
     id: u64,
-    receipts: Arc<Mutex<HashMap<u64, Weak<AtomicBool>>>>,
+    receipts: Arc<Mutex<Receipts>>,
 }
+
+/// Outstanding receipts by window ID and the dock area that sent the report.
+type Receipts = HashMap<(u64, u64), Weak<AtomicBool>>;
 
 impl NativeSource {
     /// Whether both values identify the same placement in the same workspace history.
@@ -122,23 +125,29 @@ impl NativeSource {
         self.id == other.id && Arc::ptr_eq(&self.receipts, &other.receipts)
     }
 
-    /// Starts watching for the host to supersede this placement. Repeated reports share the receipt until accepted.
-    pub fn watch(&self) -> NativeReceipt {
+    /// Starts watching for the host to supersede this placement, for a report from the dock area `dock`. Repeated
+    /// reports from one dock area share the receipt until accepted. Each dock area has its own receipt.
+    pub fn watch(&self, dock: u64) -> NativeReceipt {
         let mut receipts = self.receipts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(accepted) = receipts.get(&self.id).and_then(Weak::upgrade) {
+        if let Some(accepted) = receipts.get(&(self.id, dock)).and_then(Weak::upgrade) {
             return NativeReceipt(accepted);
         }
         receipts.retain(|_, receipt| receipt.strong_count() > 0);
         let accepted = Arc::new(AtomicBool::new(false));
-        receipts.insert(self.id, Arc::downgrade(&accepted));
+        receipts.insert((self.id, dock), Arc::downgrade(&accepted));
         NativeReceipt(accepted)
     }
 
-    pub(super) fn supersede(&self) {
+    /// Accepts the outstanding reports on this placement from the dock area `dock`, or from every dock area for `None`.
+    pub(super) fn supersede(&self, dock: Option<u64>) {
         let mut receipts = self.receipts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(accepted) = receipts.remove(&self.id).and_then(|receipt| receipt.upgrade()) {
-            accepted.store(true, Ordering::Relaxed);
-        }
+        receipts.retain(|&(id, from), receipt| {
+            let superseded = id == self.id && dock.is_none_or(|dock| dock == from);
+            if superseded && let Some(accepted) = receipt.upgrade() {
+                accepted.store(true, Ordering::Relaxed);
+            }
+            !superseded
+        });
     }
 }
 

@@ -1887,11 +1887,39 @@ fn an_app_resize_keeps_the_os_window_state_in_the_native_placement() {
         place.maximized = maximized;
         place.fullscreen = fullscreen;
         Arc::make_mut(&mut dock.workspace).apply(Action::set_native(1, Some(place)), false, |_| Permissions::ALL).expect("the model takes the place");
+        let viewport = dock.palette.expect("the palette opened");
+        let read = native::native_place(&dock.windows.ctx, &dock.workspace.layout().floating[0], viewport).expect("the edit is readable");
+        assert_eq!((read.maximized, read.fullscreen), (false, false), "a read before drawing takes the OS's window state");
+        assert_eq!(read.normal.size[0], width, "a read before drawing keeps the app's width");
         dock.frame(vec![]);
         let recorded = dock.workspace.layout().floating[0].native.as_ref().expect("the model records the window");
         assert_eq!((recorded.maximized, recorded.fullscreen), (false, false), "the model records the OS's normal window state");
         assert_eq!(recorded.normal.size[0], width, "the model keeps the app's width");
+        let read = native::native_place(&dock.windows.ctx, &dock.workspace.layout().floating[0], viewport).expect("the placement is readable");
+        assert_eq!((read.maximized, read.fullscreen, read.normal.size[0]), (false, false, width), "a read after drawing agrees");
     }
+}
+
+/// A read of an app width the dock has not drawn yet keeps a corner the host sent the window since the dock drew.
+#[trial]
+fn reading_an_undrawn_app_width_keeps_a_commanded_corner() {
+    use craft_ui::runtime::windows::{WindowAction, WindowHost};
+
+    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    let viewport = dock.palette.expect("the palette opened");
+    let mut place = dock.workspace.layout().floating[0].native.clone().expect("the model records the window");
+    let width = place.normal.size[0] + 100.0;
+    place.normal.size[0] = width;
+    Arc::make_mut(&mut dock.workspace).apply(Action::set_native(1, Some(place)), false, |_| Permissions::ALL).expect("the model takes the width");
+    let corner = FLOAT_AT.min + Vec2::new(60.0, 25.0);
+    let mut read = None;
+    dock.windows.frame(vec![], vec![], |ui| {
+        assert!(WindowHost::of(ui.ctx()).act(viewport, WindowAction::SetOuterPosition(corner)));
+        read = native::native_place(ui.ctx(), &dock.workspace.layout().floating[0], viewport);
+    });
+    let read = read.expect("the edit is readable");
+    assert_eq!(read.position().map(Pos2::from), Some(corner), "the read keeps the commanded corner");
+    assert_eq!(read.normal.size[0], width, "the read keeps the app's width");
 }
 
 /// Native geometry edits wait for the OS to restore a held palette.
@@ -4387,15 +4415,26 @@ fn a_held_palette_keeps_a_runtime_placement_read_after_the_dock_drew() {
 
 #[trial]
 fn expanding_an_os_minimized_native_palette_keeps_its_expanded_placement() {
-    expand_while_os_minimized(true);
+    expand_while_os_minimized(true, (false, false));
 }
 
 #[trial]
 fn restoring_the_groups_of_an_os_minimized_native_palette_keeps_its_expanded_placement() {
-    expand_while_os_minimized(false);
+    expand_while_os_minimized(false, (false, false));
 }
 
-fn expand_while_os_minimized(collapsed: bool) {
+#[trial]
+fn expanding_an_os_maximized_or_fullscreen_native_palette_keeps_its_expanded_placement() {
+    for collapsed in [true, false] {
+        for fullscreen in [false, true] {
+            expand_while_os_minimized(collapsed, (!fullscreen, fullscreen));
+        }
+    }
+}
+
+/// Shrinks the palette, lets the OS hold it (minimized, or `(maximized, fullscreen)` when either is set), expands it
+/// in the model, and restores it.
+fn expand_while_os_minimized(collapsed: bool, (maximized, fullscreen): (bool, bool)) {
     let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
     let viewport = dock.palette.expect("the palette opened");
     let rect = dock.workspace.layout().floating[0].rect;
@@ -4412,26 +4451,32 @@ fn expand_while_os_minimized(collapsed: bool) {
     for _ in 0..3 {
         placed_frame(&mut dock, vec![], &mut strip);
     }
-    assert!(strip.height() < expanded.normal.size[1], "the OS saw the strip before minimization");
+    assert!(strip.height() < expanded.normal.size[1], "the OS saw the strip before it held the window");
     if collapsed {
         assert!(strip.width() < expanded.normal.size[0] && strip.left() > FLOAT_AT.left(), "the strip sits at the expanded right edge");
     }
 
-    dock.windows.child_info(ViewportInfo { minimized: Some(true), ..info(false, Rect::ZERO) });
+    let held_infos = if maximized || fullscreen {
+        let held = ViewportInfo { maximized: Some(maximized), fullscreen: Some(fullscreen), ..info(true, MAIN_AT) };
+        [held.clone(), ViewportInfo { outer_rect: None, ..held }]
+    } else {
+        [
+            ViewportInfo { minimized: Some(true), ..info(false, Rect::ZERO) },
+            ViewportInfo { minimized: Some(true), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() },
+        ]
+    };
+    dock.windows.child_info(held_infos[0].clone());
     dock.frame(vec![]);
     Arc::make_mut(&mut dock.workspace).apply(expand, false, |_| Permissions::ALL).expect("the model expands the palette while the OS holds it");
-    for held in [
-        ViewportInfo { minimized: Some(true), ..info(false, Rect::ZERO) },
-        ViewportInfo { minimized: Some(true), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() },
-    ] {
+    for held in held_infos {
         dock.windows.child_info(held);
         let (actions, commands) = dock.frame(vec![]);
         let window = &dock.workspace.layout().floating[0];
         let installed = window.native.as_ref().expect("the installed placement");
-        assert_eq!(installed.normal.size, expanded.normal.size, "expanding while minimized keeps the saved size");
-        assert_eq!(installed.position(), expanded.position(), "expanding while minimized keeps the saved corner");
+        assert_eq!(installed.normal.size, expanded.normal.size, "expanding while the OS holds the window keeps the saved size");
+        assert_eq!(installed.position(), expanded.position(), "expanding while the OS holds the window keeps the saved corner");
         assert!(actions.iter().all(|action| !matches!(action, Action::SetNative { .. })), "the strip produces no placement edit");
-        assert_eq!(placed_by(&commands, strip), strip, "no geometry is sent while minimized");
+        assert_eq!(placed_by(&commands, strip), strip, "no geometry is sent while the OS holds the window");
         let read = native::native_place(&dock.windows.ctx, window, viewport).expect("the placement remains readable");
         assert_eq!(read, *installed);
     }
@@ -4440,6 +4485,51 @@ fn expand_while_os_minimized(collapsed: bool) {
     placed_frame(&mut dock, vec![], &mut strip);
     assert_eq!(Some(<[f32; 2]>::from(strip.min)), expanded.position(), "the restored window uses the expanded corner");
     assert_eq!(<[f32; 2]>::from(strip.size()), expanded.normal.size, "the restored window uses the expanded size");
+}
+
+/// A palette with no placement whose first report is maximized or full screen records no normal placement until the
+/// OS shows its normal rect.
+#[trial]
+fn a_first_maximized_or_fullscreen_report_records_no_normal_placement() {
+    for fullscreen in [false, true] {
+        let palette = Floating::single(101, vec![1], 0, Rect::from_min_size(Pos2::new(40.0, 40.0), FLOAT_AT.size()));
+        let mut dock = NativeDock::unopened(Os::Windows, Arc::new(FakeSystem::new()), palette, false, 0);
+        dock.windows.child_info(ViewportInfo { maximized: Some(!fullscreen), fullscreen: Some(fullscreen), ..info(true, MAIN_AT) });
+        for _ in 0..3 {
+            dock.frame(vec![]);
+        }
+        let viewport = dock.palette.expect("the palette opened");
+        assert_eq!(dock.workspace.layout().floating[0].native, None, "the held rect is not recorded as a normal placement");
+        assert_eq!(native::native_place(&dock.windows.ctx, &dock.workspace.layout().floating[0], viewport), None, "nothing is readable yet");
+
+        dock.windows.child_info(info(true, FLOAT_AT));
+        dock.frame(vec![]);
+        let place = dock.workspace.layout().floating[0].native.clone().expect("the normal report records the placement");
+        assert_eq!(place.normal.size, <[f32; 2]>::from(FLOAT_AT.size()), "the normal rect supplies the size");
+        assert_eq!((place.maximized, place.fullscreen), (false, false));
+    }
+}
+
+/// A report with only an inner rect at a new scale keeps the saved outer corner: in desktop points on macOS, which
+/// places windows by points, and in desktop pixels elsewhere.
+#[trial]
+fn an_inner_only_report_at_a_new_scale_keeps_the_saved_corner() {
+    for os in [Os::Mac, Os::Windows] {
+        let mut dock = NativeDock::on(os, Arc::new(FakeSystem::new()));
+        let viewport = dock.palette.expect("the palette opened");
+        let before = dock.workspace.layout().floating[0].native.clone().expect("the palette has a placement");
+        dock.windows.child_info(ViewportInfo { outer_rect: None, ..scaled(true, FLOAT_AT, 2.0) });
+        dock.frame(vec![]);
+        let model = dock.workspace.layout().floating[0].native.clone().expect("the palette has a placement");
+        assert_eq!(model.scale, 2.0, "{os:?}: the report's scale is recorded");
+        if os == Os::Mac {
+            assert_eq!(model.position(), before.position(), "macOS keeps the corner in points");
+        } else {
+            assert_eq!(model.position_px, before.position_px, "{os:?} keeps the corner in pixels");
+        }
+        let read = native::native_place(&dock.windows.ctx, &dock.workspace.layout().floating[0], viewport).expect("the placement is readable");
+        assert_eq!(read.position(), model.position(), "{os:?}: a read agrees with the model");
+    }
 }
 
 #[trial]
@@ -4598,6 +4688,47 @@ fn a_float_going_native_ends_its_keyboard_gesture_before_another_float_resizes()
     }
 }
 
+/// A resize whose commit the permissions refuse ends as a refused cancel at the rect the resize began with.
+#[trial]
+fn a_refused_resize_commit_restores_the_starting_rect() {
+    let windows = Windows::new();
+    windows.root_info(info(true, MAIN_AT));
+    let palette = float();
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![2], 0)), vec![palette.clone()])));
+    let allowed = Specs::with(Permissions::ALL);
+    let mut fixed = Permissions::ALL;
+    fixed.movable = false;
+    let refused = Specs::with(fixed);
+    let refuse = Cell::new(false);
+    let run = |workspace: &mut Arc<Workspace<u32>>, events| {
+        let mut output = None;
+        windows.frame(events, vec![], |ui| {
+            let specs = if refuse.get() { &refused } else { &allowed };
+            let config = DockConfig::default().native_windows(false);
+            output = Some(DockArea::new("Dock", Bind::bound(workspace), specs, &mut Palettes, config).show(ui));
+        });
+        output.expect("the dock draws")
+    };
+    run(&mut workspace, vec![]);
+    let grip = run(&mut workspace, vec![])
+        .sources
+        .iter()
+        .find(|source| matches!(source.kind, SourceKind::WindowResize(1, ResizeEdge::Right)))
+        .expect("the float has a grip")
+        .rect
+        .center();
+    let end = grip + Vec2::new(48.0, 0.0);
+    for events in [vec![moved(grip)], vec![press(grip)], vec![moved(grip.lerp(end, 0.5))], vec![moved(end)]] {
+        run(&mut workspace, events);
+    }
+    assert!(workspace.layout().floating[0].rect.width() > palette.rect.width(), "the resize lands before release");
+    refuse.set(true);
+    let released = run(&mut workspace, vec![release(end)]);
+    assert_eq!(released.edit.cancel_reason(), Some(craft_behavior::value::CancelReason::Refused));
+    assert!(!released.edit.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the refused resize does not commit");
+    assert_eq!(workspace.layout().floating[0].rect, palette.rect, "the refused resize returns to its starting rect");
+}
+
 #[trial]
 fn closing_or_hiding_a_resizing_float_preserves_a_second_floats_move_and_resize() {
     for close in [true, false] {
@@ -4645,6 +4776,10 @@ fn closing_or_hiding_a_resizing_float_preserves_a_second_floats_move_and_resize(
         }
         let interrupted = run(&mut workspace, vec![release(end)]);
         let start = palette.rect;
+        let first = workspace.layout().floating.iter().find(|window| window.id == palette.id);
+        assert_eq!(first.map(|window| window.rect), (!close).then_some(start), "a hidden float returns to its starting rect");
+        let replayed = interrupted.actions.iter().any(|action| matches!(action, Action::MoveFloating { panel: 1, rect, .. } if *rect == start));
+        assert_eq!(replayed, !close, "the actions restore a hidden float's starting rect for a host that replays them");
         Arc::make_mut(&mut workspace).apply(Action::float(2, start), false, |_| Permissions::ALL).expect("open the second float");
         run(&mut workspace, vec![]);
         run(&mut workspace, vec![]);
