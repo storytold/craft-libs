@@ -50,6 +50,8 @@ struct Seen {
     events: Vec<AnnotationEvent>,
     /// The backdrop's rect when the host previews each resize proposal on it, as an app does; `None` keeps `FRAME`.
     frame: Option<Rect>,
+    /// The host has temporarily stopped showing the graph.
+    hidden: bool,
     /// The annotation part rects of the last pass.
     rects: Vec<AnnotationRect>,
 }
@@ -63,7 +65,10 @@ fn graph(seen: &Rc<RefCell<Seen>>, zoom: f32) -> Fixture {
         let ids = [NodeId::new(0), NodeId::new(1)];
         let source = keyed(&ids, |id: &NodeId| *id);
         let mut seen = held.borrow_mut();
-        let Seen { annotation, nodes, events, frame, rects } = &mut *seen;
+        if seen.hidden {
+            return;
+        }
+        let Seen { annotation, nodes, events, frame, rects, .. } = &mut *seen;
         let fill = DataColor::new(Color32::from_rgba_premultiplied(40, 80, 48, 96));
         let backdrops = [Backdrop::new(0, frame.unwrap_or(FRAME), fill).title("Group")];
         let response = NodeGraph::new(&NODES, &kinds, &[])
@@ -77,8 +82,10 @@ fn graph(seen: &Rc<RefCell<Seen>>, zoom: f32) -> Fixture {
             .show_items(ui, &source, &mut |id, _| Node::new(*id, kinds[id.0 as usize]));
         if let Some(frame) = frame {
             for event in &response.annotations {
-                if let AnnotationEvent::Resize { edit: EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. }, .. } = event {
-                    *frame = *value;
+                match event {
+                    AnnotationEvent::Resize { edit: EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. }, .. } => *frame = *value,
+                    AnnotationEvent::Resize { edit: EditEvent::Cancel { before: Some(Mixed::Same(value)), .. }, .. } => *frame = *value,
+                    _ => {}
                 }
             }
         }
@@ -264,6 +271,39 @@ fn a_previewed_resize_reports_the_press_rect_and_the_press_rect_plus_the_drag() 
     assert_eq!(after.min, FRAME.min, "a resize keeps the backdrop's top left");
     let grown = after.size() - FRAME.size();
     assert!((grown - by).length() < 0.5, "the backdrop grew by the drag once, though the host previewed each step: {grown:?}");
+}
+
+#[trial]
+fn a_hidden_graph_cancels_its_previewed_resize_when_it_returns() {
+    hidden_graph_cancels_its_resize(0.0);
+}
+
+#[trial]
+fn a_hidden_graph_cancels_its_resize_after_shown_memory_expires() {
+    hidden_graph_cancels_its_resize(0.75);
+}
+
+fn hidden_graph_cancels_its_resize(hidden_seconds: f64) {
+    let seen = Rc::new(RefCell::new(Seen { frame: Some(FRAME), ..Seen::default() }));
+    let mut fixture = graph(&seen, 1.0);
+    let grip = rect_of(&fixture, "Group").max - Vec2::splat(2.0);
+    let by = Vec2::new(60.0, 40.0);
+    fixture.drag_hold_at(grip, by);
+    assert_ne!(seen.borrow().frame, Some(FRAME), "the host previews the resize while dragging");
+    seen.borrow_mut().hidden = true;
+    fixture.idle(2);
+    fixture.release_at(grip + by).advance(hidden_seconds).idle(2);
+    seen.borrow_mut().hidden = false;
+    fixture.idle(2);
+
+    let seen = seen.borrow();
+    let cancels = seen
+        .events
+        .iter()
+        .filter(|event| matches!(event, AnnotationEvent::Resize { edit: EditEvent::Cancel { reason: CancelReason::Removed, .. }, .. }));
+    assert_eq!(cancels.count(), 1, "the removed resize still reports exactly one cancel after its release");
+    assert_eq!(seen.frame, Some(FRAME), "the host restores the original backdrop before any later drag");
+    assert!(!seen.events.iter().any(|event| matches!(event, AnnotationEvent::Resize { edit: EditEvent::Commit { .. }, .. })));
 }
 
 /// A node with an input on its left edge and an output on its right, at mid height.
