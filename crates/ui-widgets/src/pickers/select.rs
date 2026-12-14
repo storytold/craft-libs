@@ -6,6 +6,7 @@
 
 use super::dress::{RowDress, SelectPicture};
 use super::face::{SelectFace, toggle_on_key};
+use super::hover_preview;
 use super::rows::EntryRows;
 use super::search;
 use super::words::PickerWords;
@@ -28,7 +29,8 @@ use crate::style::{ComponentStyle, Ink, StyleCx, SurfaceKind, SurfaceLook, TextL
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps};
 use craft_behavior::overlay::MinWidth;
 use craft_behavior::{
-    CancelReason, GesturePhase, HitLevel, HitPriority, IconId, Metrics, NavMove, PartKey, Selection, Sense, TypeAhead, Value, WheelPhase, wheel_step,
+    CancelReason, GesturePhase, HitLevel, HitPriority, IconId, Metrics, NavMove, PartKey, Preview, Selection, Sense, TypeAhead, Value, WheelPhase,
+    wheel_step,
 };
 use craft_theme::{Flags, Stateful, States};
 use egui::{Rect, Ui, Vec2};
@@ -215,6 +217,22 @@ pub struct Select<'a, T: Value + 'static> {
     /// closing the list without a pick restores the value.
     #[prop(flag)]
     preview: bool,
+    /// Reports changes to the enabled option under the pointer separately from edits. The preview ends on pointer
+    /// leave, dismissal or activation. On activation, process the preview end before the returned edit. If a select
+    /// disappears while showing a preview, `FrameOutput::ended_previews` names its response id.
+    ///
+    /// Use the returned select to keep the preview output attached. Discarding it triggers `unused_must_use`.
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// use craft_behavior::Preview;
+    /// use craft_ui_widgets::{contract::Bind, pickers::Select};
+    ///
+    /// let mut preview = Preview::Unchanged;
+    /// Select::new("Style", Bind::given(1u8), &[]).hover_preview(&mut preview);
+    /// ```
+    #[prop(must_use)]
+    hover_preview: Option<&'a mut Preview<T>>,
     /// A button in the popup header opens a menu of these rows (a list's own options: sort, view).
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>)")]
     header_menu: Option<HeaderMenu<'a>>,
@@ -265,6 +283,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             picture_only: false,
             picture_aspect: ThumbAspect::SQUARE,
             preview: false,
+            hover_preview: None,
             header_menu: None,
             list_actions: None,
             number_cell: false,
@@ -502,10 +521,12 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         // forward (as a combo box and a tab strip step). Closed, the notches are a run the gesture's end share, which
         // has no scroll, commits. Open, they only preview, as the keys do, and the list's pick, Tab, Escape or a press
         // outside ends the gesture; a run left from the closed field is committed first. A select that keeps the wheel
-        // out while it has focus takes the notches and drops them; a new gesture's start still commits a run left open.
+        // out while it has focus takes the notches and drops them; a new gesture's start still commits a run left open,
+        // as does a start that is only part of a notch.
         let wheel_held = self.no_wheel_when_focused && (cx.is_focused() || list.is_open(cx));
-        if let Some(wheel) = cx.take_wheel() {
-            if matches!(wheel.phase, WheelPhase::End) || (wheel_held && matches!(wheel.phase, WheelPhase::Start)) {
+        if let Some(wheel) = cx.take_value_wheel() {
+            let stepless = wheel.scroll.x == 0.0 && wheel.scroll.y == 0.0;
+            if matches!(wheel.phase, WheelPhase::End) || ((wheel_held || stepless) && matches!(wheel.phase, WheelPhase::Start)) {
                 cx.wheel_run(wheel.phase, None);
             } else if !wheel_held
                 && let StepResult::Set(along) =
@@ -577,6 +598,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let mut header_menu = self.header_menu.as_mut();
         let mut list_actions = self.list_actions.as_mut();
         let mut acted = false;
+        let reports_hover = self.hover_preview.is_some() && cx.resolved.enabled && !cx.resolved.read_only;
+        let mut hovered = None;
         let list = cx.id.with("options");
         let overlay = Overlay::dropdown().list(list);
         // The list as tall as its options within the screen, not the dropdown's share of the window.
@@ -643,6 +666,9 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                         _ => row,
                     }
                 });
+            if reports_hover {
+                hovered = shown.shown.iter().find(|row| row.hovered).map(|row| row.key);
+            }
             // Where the lead ends the pass, as a row of the unnarrowed list: an entry.
             let lead = lead_position(ui.ctx(), shown.response.id).filter(|_| query.trim().is_empty());
             if let Some(actions) = list_actions.as_mut() {
@@ -678,6 +704,18 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 CollectionEvent::Activate(at) => picked = Some(at),
                 _ => {}
             }
+        }
+        let hover = hovered
+            .filter(|_| picked.is_none() && !acted && ui.closing(popup).is_none() && popup.is_open(cx))
+            .and_then(|at| entries.get(at))
+            .filter(|entry| entry.is_item() && entry.is_enabled())
+            .and_then(Entry::value)
+            .cloned()
+            .and_then(|value| hover_preview::accepted(&mut self.value, value));
+        if let Some(output) = self.hover_preview.as_deref_mut() {
+            *output = hover_preview::follow(cx, hover);
+        } else {
+            hover_preview::remove::<_, T>(cx);
         }
         if let Some(value) = picked.and_then(|at| entries.get(at)).and_then(Entry::value) {
             cx.propose(value.clone());

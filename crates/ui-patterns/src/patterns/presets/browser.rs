@@ -456,7 +456,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     row_menu: PresetRowMenu,
     /// Accepts an exactly empty inline name for preset items. Off by default; groups and whitespace-only input
     /// still keep their old names. The host remains responsible for identity uniqueness and a meaningful
-    /// accessible name on rows whose visible label is empty.
+    /// accessible name on rows whose visible label is empty. `PresetLibrary` refuses an empty name
+    /// (`PresetError::EmptyName`), so a host that turns this on keeps its presets in its own storage.
     #[prop]
     allow_empty_inline_rename: bool,
     /// Delete and Backspace on the presets report `PresetEvent::Delete` (on by default). Off, the keys go on to the

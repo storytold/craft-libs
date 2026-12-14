@@ -11,6 +11,56 @@ All crates share the workspace version. See [the versioning policy](docs/version
   (`TypeRole::SectionCaption`), overline and band section headings (`craft-ui-panels`, `craft-ui-contract`) and the
   dock switcher's capitals use it, so a Georgian heading stays as written while other scripts become capitals.
 
+### craft-ui-contract: a layer that resizes by its corners only
+
+- New `Resize::corners_only` field and `Overlay::resize_corners_only`, off by default, so existing layers are
+  unchanged. With it on, only the corner grips of the resize edges stand: a popover with `RIGHT` and `BOTTOM` resizes
+  by its bottom right corner and not by either edge. Keyboard Size mode still moves the edges
+  (storytold/photocraft#19786).
+
+### craft-ui-widgets: semibold document tab titles can use the regular-width face
+
+- `TabTitleWidth`, an env value an app sets at its root, picks the face of a standard-size document tab's title under
+  `DocumentTabLook::Semibold`. The default, `Condensed`, keeps the tab-title family's condensed face where the font
+  stack has it. `Regular` draws the title and its `*` in the label's semibold face at the label's size, and the strip
+  widens the tabs to fit. An app can offer it as a preference. Large tabs and the other document tab looks are
+  unaffected.
+
+### A floating window answers a screenshot request
+
+- Repinned egui at `2bb73d8a200c75634e547460124e6ed1b280547f`, matching
+  `craft::egui_fork::REV`. With the wgpu renderer, a `ViewportCommand::Screenshot` sent to an immediate viewport is
+  answered, also when its window is minimized or covered, and a request that no paint could answer stays queued for the
+  next one (storytold/egui#121). Before, such a request could go unanswered, and a screenshot of a floating panel
+  waited until it timed out. The glow renderer is unchanged, and `ui.screenshot` in craft-automation still reports a
+  minimized window as an error. The winit pin does not change.
+
+### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
+
+- A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole
+  physical pixels. No line of the ring's color shows inside the outline round the open middle, the band is as thick on
+  each side as on the others, and the color reaches the well's rounded corners. Each outline is the whole pixels
+  `stroke.thin` covers, so at scale 1.5 it is one pixel wide. Moving a well does not change the thickness of its band.
+- `RingWell::new(draw, well)` gives the well, the band and the open middle a ring is drawn with, and
+  `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
+  pixels, is deprecated: read `RingWell::new(draw, well).band`.
+
+### craft-color-ui, craft-ui-panels: the Color panel keeps its size in a flyout
+
+- The Recent Colors of a `FillStroke` `ColorPanel` in a dock flyout take the panel's width. They took the width of one
+  chip, so each picked color added a row and made the flyout taller.
+- `ColorPanel::recent_room(chips)` keeps height for a full list of recent colors, so a panel sized by its content stays
+  as tall while colors are picked. `SwatchTable::room_for` and `SwatchPalette::room_for` do the same for a table of
+  swatches, and `SwatchRoom` takes the same room while the list is empty. Without them nothing is kept.
+- The Spectrum ramp of the `FillStroke` layout grows with its panel up to eight sides of its end boxes (160 points
+  compact), and the rows under it stay next to it. It took all the height its panel had. `Component::fill_most` sets
+  such a limit for any leaf that fills its body's height.
+- `PanelSpec::flyout_growth` limits how much taller than its body measures a panel's flyout may be made. A taller height
+  the user gave the group, or one saved, shows at the limit. A host gives the Color panel `ColorPanel::growth`.
+- A drag of a flyout's side edge no longer saves the height the flyout had. With block tabs (`PanelTabLook::Block`) a
+  flyout is as tall as its group: it was up to two item gaps taller, and each drag of its top or bottom edge saved the
+  extra height.
+
 ### Minimized and covered floating windows are no longer painted
 
 - Repinned egui at `dab3e05b3ee4636814834c5d846e12ebcf133dc6`, the head of egui's `next` branch and
@@ -64,6 +114,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
   was left out. A number too long for its step stacks its characters closer, down to 0.8 of their size, and is left out
   only where it still does not fit. The top ruler shortens the tick that a long number reaches in the same way.
 - `TickRank::length` gives the length of a tick of a rank in a strip of a given depth.
+
+### craft-ui-contract, craft-window: a menu over a floating panel shows above it
+
+- A menu, list, flyout or other popup of the main window or a document window that a palette-level window (a floating
+  panel) would cover is also shown in an OS window above the palettes, at the same place. The palettes under it stay
+  shown: they no longer hide while the popup is open. The popup's input, focus and keys stay in its own window, which
+  gets the pointer events of the one above the palettes. A tooltip of such a popup shows above it too. Where the app
+  cannot place a window (Wayland), or the window does not open, the palettes under a popup of the main window hide
+  as before. They still hide under a modal layer of the main window. While the app does not have the focus, the popup
+  shows in its own window alone. On Windows it also does while it fades.
+- A dialog in a window of its own opens hidden while a palette stands above the ordinary windows, and shows once the
+  palettes are lowered. Its window also comes in front of a palette that opens or is lowered after it.
+- `craft_window::native::Hits::activates` says whether a press activates the window (`WM_MOUSEACTIVATE`). It answers
+  `true` unless an implementation overrides it.
+
+### craft-ui-contract: redrawn Zoom, rotate and Hand pointers
+
+- `PaintedCursor::Zoom`, `Turn`, `Hand`, `Grabbing` and `RotateView` have new drawings: smooth outlines, a wider shaft
+  on the bent arrows, fanned fingers, and a fist with knuckles. Each shape has a halo of the same width and
+  opacity all round. In the `Turn`, `RotateView`, `Move`, `Resize` and `Skew` pointers the halo no longer crosses an
+  arrow between its shaft and its head, and it closes the tails of the Rotate View and skew arrows. The skew pointer is
+  no longer cut off at the edge of its cursor image. Under a theme with a thick `stroke.thin`, the arrows keep their heads
+  and the magnifier its plus or minus. Names, fields, hotspots and colors are unchanged, so every app
+  shows the new drawings with its next craft-libs update.
 
 ### craft-ui-contract, craft-ui-panels: a dialog on a short screen keeps its buttons in reach
 
@@ -135,6 +209,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   ([winit#69](https://github.com/storytold/winit/pull/69)).
 - A maximize asked for while a macOS window enters fullscreen is kept when it leaves fullscreen
   ([winit#70](https://github.com/storytold/winit/pull/70)).
+
+### craft-ipc: large replies arrive whole on macOS
+
+- On macOS and the BSDs the server puts each accepted local socket in blocking mode, so a reply or a bulk frame larger
+  than the socket's buffer (8,192 bytes on macOS) arrives whole. Before, it was cut off there and the connection closed.
+  The optional loopback TCP port has the same fix, also on Windows.
+- A connection that waits for input no longer keeps its thread busy on those systems.
+
+### craft-ipc: shutdown does not wait for a peer that reads a large reply slowly
+
+- On a local socket or the loopback TCP port, the server writes a reply, an event or a bulk frame in chunks of at most
+  64 KiB and stops between chunks once `Server::shutdown` or drop has set its stop flag. Before, a peer that kept
+  reading a little of a large reply (a frame can be 256 MiB) held its connection thread, and shutdown joined that
+  thread, until the last byte was sent. Windows pipe writes already end within their own write limit.
 
 ### craft-pathops adds checked Boolean operations
 

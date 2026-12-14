@@ -401,16 +401,21 @@ impl<'a> Conv<'a> {
         }
         let Some(note) = (if foot { self.footnotes.get(id) } else { self.endnotes.get(id) }).cloned() else { return Vec::new() };
         let name = if foot { "w:footnote" } else { "w:endnote" };
+        let mut inline = plain(name, Vec::new());
+        // The following text is the custom mark. Suppress the automatic number beside it.
+        if e.attr("w:customMarkFollows").is_some_and(|v| !crate::units::is_off_val(v)) {
+            inline.attrs.push(("w:suppressRef".into(), "on".into()));
+        }
         // The body goes at the first reference only; a repeated one keeps its mark, empty.
         if !self.inlined_notes.insert((if foot { 'f' } else { 'e' }, id.to_string())) {
-            return vec![Node::El(plain(name, Vec::new()))];
+            return vec![Node::El(inline)];
         }
         self.stories += 1;
         let rels = if foot { self.foot_rels.clone() } else { self.end_rels.clone() };
         self.in_note = true;
-        let kids = self.kids(&note, &rels, name, depth);
+        inline.kids = self.kids(&note, &rels, name, depth);
         self.in_note = false;
-        vec![Node::El(plain(name, kids))]
+        vec![Node::El(inline)]
     }
 
     fn annotation(&self, kind: &str, id: i64, mut extra: Vec<(String, String)>, content: Option<Vec<Node>>) -> El {

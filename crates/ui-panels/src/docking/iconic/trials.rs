@@ -625,9 +625,14 @@ fn one_line(sizes: &DockSizes) -> f32 {
 /// The height of the flyout of the [`docked_tall`] panel at `height`, whose group measures [`one_line`], and the dock
 /// sizes it showed in.
 fn flyout_height_of(height: FlyoutHeight) -> (f32, DockSizes) {
+    flyout_height_under(docked_tall(height))
+}
+
+/// The height of the flyout of the panel "Swatches" of `spec`, whose group measures [`one_line`], and the dock sizes it
+/// showed in.
+fn flyout_height_under(spec: impl Fn(&u8) -> PanelSpec + 'static) -> (f32, DockSizes) {
     let shown = Rc::new(Cell::new(None));
     let (seen, open) = (Rc::clone(&shown), Cell::new(None));
-    let spec = docked_tall(height);
     let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
     let mut fixture = Fixture::new(move |ui| {
         let column = Column::new(vec![Group::new(vec![0], 0)]);
@@ -648,6 +653,20 @@ fn flyout_height_of(height: FlyoutHeight) -> (f32, DockSizes) {
     let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
     fixture.click_at(icon).settle();
     (shown.get().expect("the flyout is open").height(), StyleCx::with_root(fixture.ctx(), DockSizes::style))
+}
+
+/// A panel's flyout growth limits the docked height its flyout opens with too, and a growth that is no height limits
+/// nothing.
+#[trial]
+fn a_flyout_growth_limits_the_docked_height_a_flyout_opens_with() {
+    const GROWTH: f32 = 20.0;
+    let under = |growth: f32| flyout_height_under(move |panel| docked_tall(FlyoutHeight::Docked)(panel).flyout_growth(growth));
+    let (limited, sizes) = under(GROWTH);
+    let measured = one_line(&sizes);
+    assert!(near(limited, measured + GROWTH), "the flyout stops {GROWTH} over the {measured} its body measures: {limited}");
+    for growth in [f32::NAN, -GROWTH] {
+        assert_eq!(under(growth).0, flyout_height_of(FlyoutHeight::Docked).0, "a growth of {growth} limits nothing");
+    }
 }
 
 /// A panel that asks for a tall docked height opens a flyout at least that tall by default; with

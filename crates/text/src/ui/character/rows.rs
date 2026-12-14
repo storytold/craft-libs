@@ -13,7 +13,7 @@ use craft_ui::pickers::Select;
 use craft_ui::primitives::{Glyph, IconSpec};
 use craft_ui::runtime::env::{Label, UnitKind, Units};
 use craft_ui::style::UiTokens;
-use craft_ui::text::{NamedOr, NumberField, NumberPick, NumberValue, RangeAlert};
+use craft_ui::text::{NamedOr, NumberField, NumberOutput, NumberPick, NumberValue, RangeAlert};
 use egui::{Color32, IdSalt, Painter, Rect, Shape, Stroke, Ui, vec2};
 
 #[cfg(feature = "font-picker")]
@@ -120,11 +120,31 @@ impl Lengths<'_> {
         key: Option<DocKey>,
         decimals: Option<usize>,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
+        let Some(out) = self.row_output(ui, spec, key, decimals, false) else { return Default::default() };
+        let alert = out.out_of_range.map(|mut alert| {
+            if let Some(decimals) = decimals {
+                alert.decimals = decimals..=decimals;
+            }
+            alert
+        });
+        (out.edit.events, out.preset, alert)
+    }
+
+    /// Shows a length field whose host also needs its preview and identity, besides the edit.
+    pub(super) fn row_output(
+        &self,
+        ui: &mut Ui,
+        spec: LengthRow<'_>,
+        key: Option<DocKey>,
+        decimals: Option<usize>,
+        preview: bool,
+    ) -> Option<NumberOutput> {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value))));
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
             let field = length_field(self.unit, label.clone(), points, range.clone())
                 .presets(presets)
+                .preview_presets(preview)
                 .scrub_by_label()
                 .mixed_word(true)
                 .sizing(Sizing::FillWidth);
@@ -137,16 +157,9 @@ impl Lengths<'_> {
                 Some(decimals) => field.max_decimals(decimals),
                 None => field,
             };
-            let out = disabled_for(field, &label, disabled.as_ref()).show(ui);
-            let alert = out.out_of_range.map(|mut alert| {
-                if let Some(decimals) = decimals {
-                    alert.decimals = decimals..=decimals;
-                }
-                alert
-            });
-            (out.edit.events, out.preset, alert)
+            disabled_for(field, &label, disabled.as_ref()).show(ui)
         });
-        field.inner.unwrap_or_default()
+        field.inner
     }
 
     /// [`Lengths::row_with_alert`] without the out-of-range report and at the unit's own display decimals: the row

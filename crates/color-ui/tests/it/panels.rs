@@ -14,7 +14,7 @@ use craft_color_ui::ui::{
 use craft_host::target::Os;
 use craft_theme::{ColorModel as _, FloatRgbModel, HsbModel, ModelValues, RgbModel, Srgba};
 use craft_ui::buttons::Button;
-use craft_ui::choice::SwatchTable;
+use craft_ui::choice::{SwatchSpacing, SwatchTable};
 use craft_ui::contract::Role;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
@@ -1066,6 +1066,26 @@ fn a_fill_stroke_panels_warnings_keep_their_room_so_the_spectrum_holds_still() {
     assert_eq!(clean, warned, "the spectrum with no warning and with both");
 }
 
+/// The spectrum of the FillStroke layout grows with its panel up to a limit, and in a panel taller than that the Recent
+/// Colors stay next to it, with the empty room under them.
+#[trial]
+fn a_fill_stroke_panels_spectrum_stops_growing_in_a_tall_panel() {
+    let shown = |height: f32| {
+        let mut fixture = Fixture::new(|ui| {
+            let mut state = ColorPanelState::default();
+            let _ = ColorPanel::new(Bind::bound(&mut state), [RED, BLUE]).layout(ColorPanelLayout::FillStroke).recent(&[BLUE]).show(ui);
+        });
+        fixture.room(Vec2::new(300.0, height)).settle();
+        let ramp = fixture.by_label("Color Ramp").expect("the spectrum").rect;
+        let chip = fixture.by_label(&BLUE.to_hex()).expect("the recent color's chip").rect;
+        (ramp, chip)
+    };
+    let [short, tall, taller] = [260.0, 600.0, 900.0].map(shown);
+    assert!(tall.0.height() > short.0.height(), "the spectrum grows with its panel: {:?} then {:?}", short.0, tall.0);
+    assert_eq!(taller, tall, "the spectrum and the chip under it keep their places in a taller panel");
+    assert!((tall.1.top() - tall.0.bottom() - (short.1.top() - short.0.bottom())).abs() < 0.5, "the chip stays next to it: {tall:?}");
+}
+
 /// The out-of-gamut and web-color chips a panel shows, by their tips.
 fn shown_chips(fixture: &Fixture) -> (bool, bool) {
     let gamut = fixture.by_label("Out of gamut for printing: click for the nearest printable color").is_some();
@@ -1507,6 +1527,29 @@ fn swatch(name: &str) -> Srgba {
 }
 
 const RECENT: [Srgba; 1] = [Srgba::rgb(0.40, 0.10, 0.50)];
+
+/// What a host shows under a palette with room for a number of swatches stays in place from the empty palette to the
+/// full one, with wells and with small cells, touching or spaced.
+#[trial]
+fn a_palette_with_room_keeps_what_is_under_it_in_place_while_it_fills() {
+    const ROOM: usize = 20;
+    for (wells, spacing) in [(true, SwatchSpacing::Touching), (false, SwatchSpacing::Spaced)] {
+        let under = |count: usize| {
+            let swatches: Vec<(Label, Srgba)> = (0..count).map(|at| (Label::from(format!("Swatch {at}")), BLUE)).collect();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut current = RED;
+                let palette = SwatchPalette::new("Swatches", Bind::bound(&mut current), &swatches);
+                let _ = palette.wells(wells).spacing(spacing).follow_width(true).room_for(ROOM).show(ui);
+                let _ = Button::new("Under").show(ui);
+            });
+            fixture.room(Vec2::new(150.0, 400.0)).settle();
+            fixture.by_label("Under").expect("the button under the palette").rect.top()
+        };
+        let [empty, one, full, over] = [0, 1, ROOM, ROOM * 2].map(under);
+        assert!(empty > 0.0 && over > full, "{spacing:?}: more swatches than the room take more height: {empty} {full} {over}");
+        assert_eq!([empty, one], [full, full], "{spacing:?}: none, one and {ROOM} swatches take the same height");
+    }
+}
 
 /// Activating the Other… cell files a request keyed by the host's key at the bound colour and sets nothing; a pick in
 /// the recent row is one `Set` of its colour; a click on the swatch of the bound colour reports `picked` and no edit.

@@ -202,8 +202,10 @@ const fn index(path: usize, knot: KnotRef) -> u64 {
 /// What a press can do on a part.
 const PRESS: Sense = Sense::DRAG.union(Sense::CLICK).union(Sense::CONTEXT_CLICK).union(Sense::TAKE_FOCUS);
 
-/// The sub-priority of handle ends and anchors, which win over a segment. Between a handle end and an anchor the nearer
-/// center takes the press, and the anchor takes it at an equal distance, as `parts` declares the anchors last.
+/// The sub-priority of an anchor and of a handle end: one for both, so the arena gives a press within reach of both to
+/// the one whose centre is nearer (the anchor at equal distances, as `parts` declares the anchors last). Both win over
+/// a segment. A handle end that won wherever it reached took every press on an anchor within the reach of a short
+/// handle, its own or a neighbour's, which on a zoomed-out canvas is most of them.
 const POINT_SUB: u8 = 1;
 
 /// What a pass of the overlay reports besides the edit.

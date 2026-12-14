@@ -61,7 +61,7 @@ pub use body::keep_inside;
 pub(crate) use canvas_layer::CanvasUnderlay;
 pub use canvas_layer::{CanvasControl, CanvasLayer, publish_canvas_underlay};
 // PLAN: assumed body::scroll::scroll_position(ctx: &Context, owner: Id) -> ScrollPos (widgets-w2)
-pub use body::scroll::{scroll_extent, scroll_position};
+pub use body::scroll::{reset_scroll, scroll_extent, scroll_position};
 #[doc(hidden)]
 pub use body::{STRIP_BACK, STRIP_FORWARD};
 pub use body::{WindowKeys, pad_of};
@@ -132,7 +132,7 @@ pub use sampler::{CanvasGesture, Sampler};
 pub use settle::SettleCx;
 #[doc(hidden)]
 pub use steps::scrub_press_blocked as edit_target_press_blocked;
-pub use text::{EDIT_MENU, drafts_parse, retire_drafts, with_draft_owner};
+pub use text::{EDIT_MENU, drafts_parse, retire_drafts, selection_click_of, with_draft_owner};
 pub use values::{Bind, BindCheck, BindMut, EditResponse, Hover, ItemOutput, NoValue, Outcome, Validity, ValueOf, clicked, pressed, response_of};
 
 use crate::runtime::env::Env;
@@ -146,7 +146,7 @@ use run::ShowAt;
 use std::hash::Hash;
 use std::ops::Deref;
 
-pub use crate::runtime::drag::{DragPreview, DropMark, DropTarget, DropZone, OsFile, OsFiles, WindowDropTarget};
+pub use crate::runtime::drag::{DragPreview, DropMark, DropTarget, DropZone, NameBeside, OsFile, OsFiles, WindowDropTarget};
 pub(crate) use body::MOVE_BAND;
 pub use craft_behavior::ColumnKey;
 pub use craft_behavior::DropOperation;
@@ -490,6 +490,13 @@ pub trait Component: Meta + Sized {
         self.common(Internal::new()).sizing_fill_axis()
     }
 
+    /// The most height a leaf that fills its body's height takes, in points: the room over it stays empty after the
+    /// leaf's last sibling (a color ramp that grows with its panel up to a band's height). A leaf that measures taller
+    /// keeps its measure. No limit by default.
+    fn fill_most(&self, _style: &Self::Style) -> Option<f32> {
+        None
+    }
+
     /// Whether the component's height follows the width it is given (a well held at an aspect): one that fills the
     /// width is measured again at the width its body gave it, so its height is its content's at that width.
     fn height_follows_width(&self) -> bool {
@@ -556,6 +563,9 @@ pub trait Component: Meta + Sized {
     fn flags(&self) -> Flags {
         Flags::empty()
     }
+
+    /// The selection part whose primary click activates the component after paint.
+    const SELECTION_ACTIVATION: Option<craft_behavior::PartKey> = None;
 
     /// When a bound command fires; the default is a primary click or `Intent::Activate`.
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
@@ -901,6 +911,12 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// it replaces `empty` as well.
     fn empty_height(&self, width: f32, ui: &Ui, cx: &StyleCx<'_>) -> f32 {
         self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::height(ui, cx.tokens, text, width))
+    }
+
+    /// The width the empty state asks for where the collection takes its width from its content. The default is
+    /// `CollectionProps::empty` on one line.
+    fn empty_width(&self, ui: &Ui, cx: &StyleCx<'_>) -> f32 {
+        self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::width(ui, cx.tokens, text))
     }
 
     /// Whether the `PartsCx::in_body` parts are document content, whose places are data (a graph's wires and notes, as
