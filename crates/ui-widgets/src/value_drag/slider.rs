@@ -769,7 +769,9 @@ impl Component for Slider<'_> {
         if !faced {
             let reach = if self.axis == Axis::X { (centre.x - flow.start_x()).abs() } else { along.area.bottom() - centre.y };
             let fill = value.filter(|_| self.fill).map(|_| {
-                let extent = if self.axis == Axis::X { along.area.width() } else { along.area.height() };
+                // Horizontal fill is not clipped by track::paint: stop at the far thumb-travel edge,
+                // measured from the same reading-direction start as reach (also in RTL).
+                let extent = if self.axis == Axis::X { (along.at(1.0) - flow.start_x()).abs() } else { along.area.height() };
                 let (from, to) = if self.reversed { (reach, extent) } else { (0.0, reach) };
                 Fill { color: cx.resolve(&style.track.filled), from, to }
             });
