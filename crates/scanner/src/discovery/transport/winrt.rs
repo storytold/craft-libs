@@ -351,7 +351,9 @@ fn collect(
             next_beat += Duration::from_millis(120);
         }
     }
-    if sent.is_empty() && !cancelled() {
+    // Setup can use the whole exchange even with a socket open. If no send
+    // was attempted, leave the questions uncovered for the next browse round.
+    if sent.is_empty() && !next_send.is_zero() && !cancelled() {
         return Err("Could not send scanner discovery queries on any interface.".into());
     }
     Ok(response_windows(sent, Instant::now().min(start + EXCHANGE)))
@@ -410,6 +412,32 @@ mod tests {
                 assert!(result.is_err(), "no socket ever opened");
                 assert!(rounds > 1, "setup was never retried");
             }
+        }
+    }
+
+    #[test]
+    fn setup_expiry_retries_uncovered_questions_and_reports_persistent_failure() {
+        use crate::discovery::{PTR, SERVICES, browse_with, dns};
+        let (_sender, replies) = mpsc::channel();
+        for recovers in [true, false] {
+            let mut rounds = 0;
+            let result = browse_with(
+                vec![],
+                &|| false,
+                |_| {},
+                |questions, routes, receive| {
+                    rounds += 1;
+                    routes(vec![], [1, 2].into());
+                    assert!(questions.contains(&dns::question(SERVICES[0], PTR).unwrap()));
+                    if recovers && rounds > 1 {
+                        return Ok([1, 2].into_iter().flat_map(|link| (0..questions.len()).map(move |i| ((link, i), true))).collect());
+                    }
+                    // One socket opened, then another bind spent the exchange's remaining time.
+                    collect(&replies, || panic!("sent after setup expired"), &[], Instant::now() - EXCHANGE, &|| false, receive)
+                },
+            );
+            assert!(rounds > 1);
+            assert_eq!(result.is_ok(), recovers);
         }
     }
 

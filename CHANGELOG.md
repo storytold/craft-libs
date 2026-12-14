@@ -794,7 +794,8 @@ Breaking (migrate as shown):
   it was sent, discovery fails as `Unsupported` instead of trusting private source addresses. A network interface
   that is down has no subnet, and an address the scan client would refuse is not offered. A link that missed
   service questions is asked again only when eligible for discovery. Windows keeps eligible adapters in the
-  retry set even when their sockets fail to open. Each Windows question has its own response window.
+  retry set even when their sockets fail to open or setup uses the whole exchange before a query can be sent.
+  Discovery reports failure if all attempts expire during setup. Each Windows question has its own response window.
   A withdrawn last address also withdraws the hostname. A TXT question sent with only part of its window does not settle the
   scan path, and a printer's scan path does not go to a scanner whose UUID names another device. On Windows, a
   socket operation still pending when the browse ends is cancelled, not waited for.
