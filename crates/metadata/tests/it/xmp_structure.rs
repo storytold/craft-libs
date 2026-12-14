@@ -1,4 +1,6 @@
-use craft_metadata::{XmpAltStep, XmpArrayKind, XmpFieldData, XmpName, XmpStructEdit, XmpStructField, edit_xmp_struct_array, xmp_default_text};
+use craft_metadata::{
+    XmpAltStep, XmpArrayKind, XmpFieldData, XmpName, XmpRead, XmpStructEdit, XmpStructField, edit_xmp_struct_array, xmp_default_text,
+};
 
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 
@@ -180,4 +182,33 @@ fn empty_arrays_and_multiple_missing_fields_expand_once_with_safe_namespace_bind
     assert_eq!(xmp_default_text(&output, &title_path(1)).unwrap().as_deref(), Some("second"));
     assert!(XmpName::new(RDF, "value").is_err());
     assert!(XmpName::new(NS, "bad:name").is_err());
+}
+
+#[test]
+fn a_validated_read_view_reuses_immutable_spans_across_independent_defaults_and_errors() {
+    let source = packet(&format!("{}{}", row("first"), row("second")));
+    let view = XmpRead::new(&source).unwrap();
+    assert_eq!(view.default_text(&title_path(0)).unwrap().as_deref(), Some("first"));
+    assert!(view.default_text(&title_path(99)).is_err());
+    assert_eq!(view.default_text(&title_path(1)).unwrap().as_deref(), Some("second"));
+    let output = edit_xmp_struct_array(
+        &source,
+        &path(),
+        XmpArrayKind::Bag,
+        &[XmpStructEdit::SetField { row: 0, field: field("Title", XmpFieldData::DefaultText(Some("edited".into()))) }],
+    )
+    .unwrap();
+    assert_eq!(view.default_text(&title_path(0)).unwrap().as_deref(), Some("first"));
+    assert_eq!(XmpRead::new(&output).unwrap().default_text(&title_path(0)).unwrap().as_deref(), Some("edited"));
+    for malformed in [source.replace("<a:Artwork>", "<a:Artwork r:value='conflict'>"), source.replace("<r:Bag>", "<r:Bag r:value='conflict'>")] {
+        assert!(
+            edit_xmp_struct_array(
+                &malformed,
+                &path(),
+                XmpArrayKind::Bag,
+                &[XmpStructEdit::SetField { row: 0, field: field("Title", XmpFieldData::DefaultText(Some("edited".into()))) },]
+            )
+            .is_err()
+        );
+    }
 }

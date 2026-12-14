@@ -600,9 +600,31 @@ fn text(packet: &str, target: TextValue<'_>) -> Result<String, XmpError> {
 /// A missing default returns `None`; another language is never substituted. Missing
 /// paths, duplicate properties/languages and unsupported compound defaults are errors.
 pub fn xmp_default_text(packet: &str, path: &[XmpAltStep<'_>]) -> Result<Option<String>, XmpError> {
-    let nodes = scan(packet)?;
-    let alt = container(&nodes, path)?;
-    default_item(&nodes, alt)?.map(|item| text(packet, simple_value(&nodes, item)?)).transpose()
+    XmpRead::new(packet)?.default_text(path)
+}
+
+/// An immutable, validated packet view for reading several language defaults.
+/// Construction performs the bounded XML scan once; subsequent reads resolve
+/// paths against the retained spans. No XML or caller-owned data is mutated.
+#[derive(Debug)]
+pub struct XmpRead<'a> {
+    packet: &'a str,
+    nodes: Vec<Element>,
+}
+
+impl<'a> XmpRead<'a> {
+    /// Validate at most 8 MiB, 200,000 elements and 64 levels using the same
+    /// parser and namespace/shape guards as [`xmp_default_text`].
+    pub fn new(packet: &'a str) -> Result<Self, XmpError> {
+        Ok(Self { packet, nodes: scan(packet)? })
+    }
+
+    /// Read an explicit x-default without reparsing the packet. A failed path
+    /// does not prevent independent reads of other valid paths in this view.
+    pub fn default_text(&self, path: &[XmpAltStep<'_>]) -> Result<Option<String>, XmpError> {
+        let alt = container(&self.nodes, path)?;
+        default_item(&self.nodes, alt)?.map(|item| text(self.packet, simple_value(&self.nodes, item)?)).transpose()
+    }
 }
 
 /// Update only the explicit `x-default` of an existing language-alternative property.

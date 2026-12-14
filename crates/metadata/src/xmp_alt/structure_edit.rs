@@ -98,12 +98,18 @@ pub enum XmpStructEdit {
 fn array(nodes: &[Element], property: usize, kind: XmpArrayKind) -> Result<&Element, XmpError> {
     let parent = node(nodes, property)?;
     plain_wrapper(parent)?;
+    if parent.attributes.iter().any(property_attribute) || attribute(parent, RDF, "nodeID").is_some() {
+        return Err(invalid("conflicting XMP array property attributes"));
+    }
     let id = unique(children(nodes, parent).filter(|(_, n)| n.is(RDF, kind.local())).map(|(id, _)| id))?;
     if parent.children.len() != 1 {
         return Err(invalid("ambiguous XMP structure array"));
     }
     let array = node(nodes, id)?;
     plain_wrapper(array)?;
+    if array.attributes.iter().any(property_attribute) || attribute(array, RDF, "nodeID").is_some() {
+        return Err(invalid("conflicting XMP array container attributes"));
+    }
     if children(nodes, array).any(|(_, n)| !n.is(RDF, "li")) {
         return Err(invalid("invalid XMP structure array item"));
     }
