@@ -33,6 +33,8 @@ pub struct SectionStyle {
 pub struct SectionOutput {
     /// The section's response.
     pub response: Response,
+    /// The actual open state after this pass's disclosure; absent when no header ran.
+    pub expanded: Option<bool>,
     /// The header action part taken this pass.
     pub action: Option<HeaderAction>,
     /// The header band was press-dragged past the drag threshold this pass: the section's title, for the drag badge.
@@ -77,6 +79,7 @@ pub struct Section<'a> {
     #[prop]
     open: Option<Bind<'a, bool>>,
     collapsible: bool,
+    expanded: Option<bool>,
     strength: HeaderStrength,
     /// The rows of the menu the header's Menu action, a right click, the Menu key and Shift+F10 open.
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>)")]
@@ -108,6 +111,7 @@ impl<'a> Section<'a> {
             props,
             open: None,
             collapsible,
+            expanded: None,
             strength: HeaderStrength::Section,
             menu: None,
             actions: Vec::new(),
@@ -242,7 +246,7 @@ impl Component for Section<'_> {
             .part_if_declared(REORDER_BAND)
             .is_some_and(|band| matches!(band.press.phase, PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary))
             .then(|| cx.label());
-        SectionOutput { response: cx.response.clone(), action: self.taken, grabbed, nudged: self.nudged }
+        SectionOutput { response: cx.response.clone(), expanded: self.expanded, action: self.taken, grabbed, nudged: self.nudged }
     }
 }
 
@@ -267,6 +271,7 @@ impl Container for Section<'_> {
             (false, _) => row,
         };
         let shown = row.show(ui);
+        self.expanded = Some(cx.is_open());
         if let Some(action) = shown.action {
             self.taken = Some(action);
         }

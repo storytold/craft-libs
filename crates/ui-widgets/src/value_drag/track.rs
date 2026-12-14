@@ -601,6 +601,7 @@ pub(crate) struct Scale {
     pub max: f64,
     step: Option<f64>,
     kind: SliderScale,
+    reversed: bool,
 }
 
 /// Whether a table is usable: at least two finite pairs, ascending in both value and position.
@@ -654,7 +655,23 @@ impl Scale {
             SliderScale::Table(table) => table_fits(table),
         };
         debug_assert!(fits, "a slider's {kind:?} scale does not fit {min}..={max}");
-        Scale { min, max, step: step.filter(|step| step.is_finite() && *step > 0.0), kind: if fits { kind } else { SliderScale::Linear } }
+        Scale {
+            min,
+            max,
+            step: step.filter(|step| step.is_finite() && *step > 0.0),
+            kind: if fits { kind } else { SliderScale::Linear },
+            reversed: false,
+        }
+    }
+
+    /// Reverse only the presentation mapping, retaining ascending model values and steps.
+    pub fn reversed(mut self, on: bool) -> Self {
+        self.reversed = on;
+        self
+    }
+
+    fn unreversed(&self) -> Self {
+        Self { min: self.min, max: self.max, step: self.step, kind: self.kind, reversed: false }
     }
 
     pub fn span(&self) -> f64 {
@@ -667,7 +684,7 @@ impl Scale {
             return 0.0;
         }
         let linear = ((value - self.min) / self.span()).clamp(0.0, 1.0);
-        match self.kind {
+        let position = match self.kind {
             SliderScale::Linear => linear,
             SliderScale::Power(k) => linear.powf(1.0 / f64::from(k)),
             SliderScale::Log => ((value.max(self.min) / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
@@ -677,12 +694,14 @@ impl Scale {
                 let projected = position(value, self.min, self.max);
                 if projected.is_finite() { projected.clamp(0.0, 1.0) } else { (value - self.min) / self.span() }
             }
-        }
+        };
+        if self.reversed { 1.0 - position } else { position }
     }
 
     /// The value at `position` along the track, unsnapped: the inverse of [`Scale::position`].
     pub fn at_position(&self, position: f64) -> f64 {
         let t = position.clamp(0.0, 1.0);
+        let t = if self.reversed { 1.0 - t } else { t };
         match self.kind {
             SliderScale::Linear => self.min + t * self.span(),
             SliderScale::Power(k) => self.min + t.powf(f64::from(k)) * self.span(),
@@ -742,7 +761,14 @@ impl Scale {
     /// move by position. `notch` is one wheel notch in values; a positional scale takes its own small step.
     fn steps(&self, value: f64, (low, high): (f64, f64), notch: Option<f64>) -> ValueSteps {
         if self.by_position() {
-            return ValueSteps::new(self.position(value), self.position(low), self.position(high), self.small_position(), LARGE_POSITION);
+            let ascending = self.unreversed();
+            return ValueSteps::new(
+                ascending.position(value),
+                ascending.position(low),
+                ascending.position(high),
+                self.small_position(),
+                LARGE_POSITION,
+            );
         }
         let small = self.small();
         let steps = ValueSteps::new(value, low, high, small, small * LARGE_STEPS);
@@ -754,7 +780,7 @@ impl Scale {
 
     /// The value a result of [`Scale::steps`] stands for, on its stops and between `low` and `high`.
     fn settled(&self, next: f64, (low, high): (f64, f64)) -> f64 {
-        let value = if self.by_position() { self.at_position(next) } else { next };
+        let value = if self.by_position() { self.unreversed().at_position(next) } else { next };
         self.snap(value).clamp(low, high)
     }
 
@@ -964,5 +990,36 @@ impl Travel {
         let drag = drag.axis(self.axis);
         let drag = if fine { drag } else { drag.fine(1.0) };
         drag.modifiers(modifiers).value(from, state, self.rtl)
+    }
+}
+
+#[cfg(test)]
+mod reversed_scale_tests {
+    use super::{Scale, SliderScale};
+
+    #[test]
+    fn reversed_log_track_keeps_numeric_wheel_and_keyboard_space_ascending() {
+        let normal = Scale::new(&(0.01..=100.0), None, SliderScale::Log);
+        let reversed = normal.unreversed().reversed(true);
+        for position in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            assert_eq!(normal.settled(position, (0.01, 100.0)), reversed.settled(position, (0.01, 100.0)));
+        }
+        assert!(reversed.at_position(0.25) > reversed.at_position(0.75));
+    }
+
+    #[test]
+    fn reversed_gamma_projection_round_trips_and_retains_its_centre() {
+        let normal = Scale::new(&(0.01..=9.99), None, SliderScale::Table(&[(0.01, 0.0), (1.0, 0.5), (9.99, 1.0)]));
+        let reversed = normal.unreversed().reversed(true);
+        assert_eq!(normal.position(1.0), 0.5);
+        assert_eq!(reversed.position(1.0), 0.5);
+        assert_eq!(reversed.position(0.01), 1.0);
+        assert_eq!(reversed.position(9.99), 0.0);
+        for value in [0.01, 0.15, 0.5, 1.0, 2.5, 9.99] {
+            assert!((reversed.at_position(reversed.position(value)) - value).abs() < 1e-10);
+        }
+        assert_eq!(reversed.min, normal.min);
+        assert_eq!(reversed.max, normal.max);
+        assert_eq!(reversed.small(), normal.small());
     }
 }
