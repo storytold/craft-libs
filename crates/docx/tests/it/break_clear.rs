@@ -80,3 +80,17 @@ fn field_results_keep_break_clear() {
         }
     }
 }
+
+/// A paragraph started by Enter right after a clearing break gets a mark that clears nothing, so
+/// a line break typed there later doesn't clear floats.
+#[test]
+fn split_after_clearing_break_does_not_carry_clear() {
+    let d = craft_docx::read(&package(r#"<w:r><w:t>a</w:t><w:br w:clear="all"/></w:r>"#)).unwrap();
+    let mut p = d.body.iter().find_map(|b| b.as_para()).unwrap().clone();
+    let off = p.text.len();
+    assert_eq!(p.props_at(off).break_clear, Some(BreakClear::All));
+    let tail = p.split_off(off).unwrap();
+    assert_eq!(tail.mark.break_clear, None);
+    assert_eq!(p.mark.break_clear, None);
+    assert_eq!(p.props_at(off).unlinked().break_clear, None);
+}

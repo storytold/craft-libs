@@ -618,9 +618,12 @@ pub struct NumChange {
 
 impl CharProps {
     /// The same formatting outside a hyperlink: no link target, and no "Hyperlink" character
-    /// style that came with it. What a paragraph mark or text typed next to a link gets.
+    /// style that came with it, and no break clearing (a mark of the run it sits on, not of what
+    /// is typed after it). What a paragraph mark or text typed next to a link or a clearing
+    /// break gets.
     pub fn unlinked(&self) -> CharProps {
         let mut c = self.clone();
+        c.break_clear = None;
         if c.link.take().is_some() && c.style.as_deref() == Some("Hyperlink") {
             c.style = None;
         }
