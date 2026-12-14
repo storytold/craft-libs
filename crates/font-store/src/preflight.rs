@@ -465,18 +465,26 @@ fn check_true_type_outlines(font: &FontRef<'_>, location_format: i16, glyphs: u1
     let glyf = font.glyf().map_err(|_| TableData(GLYF))?;
     for index in 0..glyphs {
         let entry = loca.get(GlyphId::new(u32::from(index)), &glyf).ok_or(TableData(GLYF))?;
-        if let Some(Glyph::Composite(outline)) = entry.into_glyph() {
-            let mut last_flags = None;
-            for component in outline.components() {
-                if component.glyph.to_u16() >= glyphs {
-                    return Err(TableData(GLYF));
-                }
-                last_flags = Some(component.flags);
-            }
-            let flags = last_flags.ok_or(TableData(GLYF))?;
-            if flags.contains(CompositeGlyphFlags::MORE_COMPONENTS) {
+        match entry.into_glyph() {
+            Some(Glyph::Simple(outline)) if outline.instructions_byte_range().end > outline.offset_data().len() => {
                 return Err(TableData(GLYF));
             }
+            Some(Glyph::Composite(outline)) => {
+                let mut last_flags = None;
+                let mut has_instructions = false;
+                for component in outline.components() {
+                    if component.glyph.to_u16() >= glyphs {
+                        return Err(TableData(GLYF));
+                    }
+                    has_instructions |= component.flags.contains(CompositeGlyphFlags::WE_HAVE_INSTRUCTIONS);
+                    last_flags = Some(component.flags);
+                }
+                let flags = last_flags.ok_or(TableData(GLYF))?;
+                if flags.contains(CompositeGlyphFlags::MORE_COMPONENTS) || (has_instructions && outline.instructions().is_none()) {
+                    return Err(TableData(GLYF));
+                }
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -760,6 +768,7 @@ mod tests {
         let component = |x| Component::new(GlyphId16::new(2), Anchor::Offset { x, y: 0 }, Transform::default(), ComponentFlags::default());
         let mut composite = CompositeGlyph::new(component(0), bounds);
         composite.add_component(component(60), bounds);
+        composite.set_instructions(&[0x22]); // CLEAR, which leaves the glyph outline as drawn.
         let mut outlines = GlyfLocaBuilder::new();
         outlines.add_glyph(&write_fonts::tables::glyf::Glyph::Empty).map_err(|error| error.to_string())?;
         outlines.add_glyph(&composite).map_err(|error| error.to_string())?;
