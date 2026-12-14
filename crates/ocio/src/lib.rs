@@ -772,11 +772,26 @@ impl RangeXf {
         (k, off, bound(lo, f64::NEG_INFINITY), bound(hi, f64::INFINITY))
     }
 
+    /// The lower endpoint (input, output) of the forward (or inverse) remap when both pairs set
+    /// its scale, under the same condition as [`Self::parts`].
+    fn remap_origin(&self, inverse: bool) -> Option<(f64, f64)> {
+        let (input, output) = (self.min_in.zip(self.max_in)?, self.min_out.zip(self.max_out)?);
+        let ((a0, a1), (b0, _)) = if inverse { (output, input) } else { (input, output) };
+        ((a1 - a0).abs() > 1e-12).then_some((a0, b0))
+    }
+
     fn apply(&self, c: [f64; 3], inverse: bool) -> [f64; 3] {
         let (k, off, lo, hi) = self.parts(inverse);
+        let origin = self.remap_origin(inverse);
         // Comparisons, not `clamp`: never panics on a reversed range and keeps NaN.
         c.map(|v| {
-            let v = v * k + off;
+            let v = match origin {
+                // Measured from the endpoint, a narrow range far from zero keeps the digits that
+                // `off` rounds away. A value nearer to zero than to the endpoint would lose its
+                // own digits that way, so it keeps the affine form, as do NaN and infinities.
+                Some((a0, b0)) if (v - a0).abs() < v.abs() => (v - a0) * k + b0,
+                _ => v * k + off,
+            };
             if v < lo {
                 lo
             } else if v > hi {

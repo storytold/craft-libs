@@ -710,6 +710,28 @@ fn paired_range_bounds_clamp_and_remap() {
     }
 }
 
+/// A narrow input range far from zero: `v · scale + offset` rounds the output's quarter away.
+#[test]
+fn narrow_range_far_from_zero_keeps_its_output_bounds() {
+    const FAR: f64 = 1e16;
+    let forward = "min_in_value: 1e16, max_in_value: 10000000000000002, min_out_value: 0.25, max_out_value: 1.25";
+    let inverse = "min_in_value: 0.25, max_in_value: 1.25, min_out_value: 1e16, max_out_value: 10000000000000002, direction: inverse";
+    for body in [forward, inverse] {
+        let clamped = range_path(body);
+        assert!(clamped.unsupported_list().is_empty(), "{body}");
+        assert_eq!(clamped.apply([FAR, FAR + 2.0, FAR + 4.0], false), [0.25, 1.25, 1.25], "{body}");
+        assert_eq!(clamped.apply([FAR - 2.0, f64::NEG_INFINITY, f64::INFINITY], false), [0.25, 0.25, 1.25], "{body}");
+        assert!(clamped.apply([f64::NAN; 3], false).iter().all(|v| v.is_nan()), "{body}");
+
+        let open = range_path(&format!("{body}, style: noClamp"));
+        assert_eq!(open.apply([FAR - 2.0, FAR + 2.0, FAR + 4.0], false), [-0.75, 1.25, 2.25], "{body}");
+        assert_eq!(open.apply([f64::NEG_INFINITY, FAR, f64::INFINITY], false), [f64::NEG_INFINITY, 0.25, f64::INFINITY], "{body}");
+    }
+    // A wide range around zero: measuring from its far endpoint would lose small values instead.
+    let wide = range_path("min_in_value: -1e16, max_in_value: 1e16, min_out_value: -3e16, max_out_value: 3e16");
+    assert_eq!(wide.apply([-0.5, 0.25, 3.0], false), [-1.5, 0.75, 9.0]);
+}
+
 const CONSTANT_RANGE: &str = "min_in_value: 0, max_in_value: 1, min_out_value: 0.5, max_out_value: 0.5";
 
 fn cdl_config(body: &str) -> Config<NoFiles> {
