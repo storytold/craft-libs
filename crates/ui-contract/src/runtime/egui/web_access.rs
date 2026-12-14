@@ -150,7 +150,7 @@ impl Mirror {
                     return;
                 }
                 if let Some(key_event) = event.dyn_ref::<KeyboardEvent>()
-                    && let Some(key) = shortcut(key_event, &element, &mut forwarded.borrow_mut())
+                    && let Some(key) = shortcut(key_event, &element, &mut forwarded.borrow_mut(), craft_keymap::egui::platform(&ctx))
                 {
                     queue.borrow_mut().push(key);
                     event.prevent_default();
@@ -454,17 +454,13 @@ fn clear_password(element: &Element) {
     }
 }
 
-fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<egui::Key>) -> Option<egui::Event> {
+fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<egui::Key>, platform: craft_keymap::Platform) -> Option<egui::Event> {
     use egui::Key;
     let key = Key::from_name(&event.key())?;
     let pressed = event.type_() == "keydown";
-    let modifiers = egui::Modifiers {
-        alt: event.alt_key(),
-        ctrl: event.ctrl_key(),
-        shift: event.shift_key(),
-        mac_cmd: event.meta_key(),
-        command: event.ctrl_key() || event.meta_key(),
-    };
+    let modifiers =
+        craft_keymap::Mods { alt: event.alt_key(), ctrl: event.ctrl_key(), shift: event.shift_key(), cmd: platform.is_mac() && event.meta_key() }
+            .to_egui(platform);
     if pressed {
         let editing = element.dyn_ref::<HtmlInputElement>().is_some() || element.dyn_ref::<HtmlTextAreaElement>().is_some();
         let editing_key = matches!(
@@ -491,7 +487,7 @@ fn shortcut(event: &KeyboardEvent, element: &Element, forwarded: &mut HashSet<eg
         if event.is_composing()
             || event.get_modifier_state("AltGraph")
             || key == Key::Tab
-            || !(key == Key::Escape || function_key || modifiers.command && !(editing && editing_key))
+            || !(key == Key::Escape || function_key || (modifiers.command || modifiers.ctrl) && !(editing && editing_key))
         {
             return None;
         }

@@ -46,6 +46,8 @@ pub struct PaintUi<'a> {
     pub(crate) flags: Flags,
     /// The composite's resolved enabled state and size, which the children it builds inherit.
     pub(crate) enabled: bool,
+    /// The component's resolved read-only state.
+    pub(crate) read_only: bool,
     pub(crate) size: ControlSize,
     /// The selection parts step 7 declared.
     pub(crate) selections: &'a [PartRef],
@@ -76,7 +78,8 @@ impl PaintUi<'_> {
     /// paints it, with the selection behind its characters; a line wider than `rect` is cut at its edge. A run that
     /// elides (shown so while nothing selects in it; the part declares the whole line) records its full text as
     /// `Draw::text` does, the tooltip and name while it is cut. A part step 7 did not declare (a face, an inert
-    /// component) paints as plain text.
+    /// component) paints as plain text. A shown selection part supports selection and copy. It reports a primary
+    /// click only while the component is enabled and writable.
     pub fn selectable_text(&mut self, part: impl Into<PartRef>, rect: Rect, run: &TextRun<'_>) {
         let part = part.into();
         if !self.selections.contains(&part) {
@@ -94,10 +97,14 @@ impl PaintUi<'_> {
         crate::primitives::text::note_painted(self.ui.ctx(), &layout);
         let widget = super::text::selection_id(self.id, part);
         let ink = crate::style::ink_color(&self.env.tokens, self.ink);
-        text_adapter::show_selectable(
+        let can_activate = self.enabled && !self.read_only;
+        let click = text_adapter::show_selectable(
             self.ui,
-            text_adapter::Selectable { widget, owner: self.id, rect, layout: &layout, at, run, enabled: self.enabled, ink },
+            text_adapter::Selectable { widget, owner: self.id, rect, layout: &layout, at, run, enabled: self.enabled, can_activate, ink },
         );
+        if let Some(click) = click {
+            self.record.borrow_mut().selection_clicks.push((part, click));
+        }
     }
 
     /// The content-paint API for painting `part`: as [`draw`](Self::draw), and when the part was declared

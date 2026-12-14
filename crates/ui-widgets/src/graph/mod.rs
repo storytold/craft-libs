@@ -243,7 +243,8 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     /// The wires selected, by `Wire::id`: a plain click selects one alone and clears the nodes; Shift adds, Cmd
     /// toggles; a secondary press on an unselected wire selects it alone; a plain press on a node or on empty space
     /// clears the wires. With the graph focused, Tab can enter the wire group, arrows move between its wires, and
-    /// Space or Enter selects the focused wire. Without this binding no wire is selected.
+    /// Space or Enter selects the focused wire alone and clears the nodes; Control+Space toggles it on every platform and
+    /// keeps the nodes. Without this binding no wire is selected.
     #[prop]
     wire_selection: Option<Bind<'a, Selection<u64>>>,
     /// When the ports' names show; it reaches every node.
@@ -510,7 +511,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
 
     /// A press on wire `id`, with `mods`: a plain primary press selects it alone, Shift adds it, Cmd toggles it; a
     /// secondary press selects an unselected wire alone and keeps a selected one's selection. The nodes are cleared
-    /// unless Shift or Cmd is held or the secondary press keeps the selection.
+    /// unless a primary press holds Shift or Cmd or a secondary press keeps the selection.
     fn press_wire(&mut self, cx: &mut Cx<'_, Self>, id: u64, mods: Mods, secondary: bool) {
         let held = read_held(self.wire_selection.as_mut(), cx).is_some_and(|wires| wires.contains(&id));
         let (adds, toggles) = (!secondary && mods.shift, !secondary && mods.cmd);
