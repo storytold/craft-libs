@@ -4,7 +4,7 @@
 //! from this crate's encoder (long blocks only) and from libvorbis through ffmpeg (short blocks at
 //! the start and around clicks; skipped without ffmpeg). Ogg Vorbis is in `vorbis_stream.rs`.
 
-use craft_audio::craft_media::matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
+use craft_audio::craft_media::matroska::{self, MkvWriter, MuxOptions, TrackKind, TrackSpec};
 use craft_audio::craft_media::xiph_lace;
 use craft_audio::vorbis::encoder::{Encoder, EncoderConfig};
 use craft_audio::{AudioBuffer, DecodeOptions, Decoder, decode};
@@ -59,6 +59,17 @@ fn matroska_vorbis(buf: &AudioBuffer, start_ms: i64, unit_ms: i64, block: u32) -
         mkv.write_frame(0, ms * 1_000_000, true, packet, None).unwrap();
     }
     mkv.finish().unwrap().into_inner()
+}
+
+/// `file` with the packets `damaged` picks by their number no longer audio packets: the first bit says
+/// so (Vorbis I §4.3.1). Their block sizes cannot be read, so a decode conceals them.
+fn damage(file: &[u8], damaged: impl Fn(usize) -> bool) -> Vec<u8> {
+    let mut out = file.to_vec();
+    let index = matroska::open(file).unwrap();
+    for (_, packet) in index.tracks[0].samples.iter().enumerate().filter(|&(i, _)| damaged(i)) {
+        out[packet.offset as usize] |= 1;
+    }
+    out
 }
 
 /// After `seek(target)`, the next `COMPARED` frames (or the rest of the stream) are those `decode`
@@ -123,6 +134,18 @@ fn seeks_back_and_forth_in_matroska_vorbis_land_on_their_frames() {
     }
 }
 
+/// What a decode from the start conceals has the same length after a seek, and the packet a seek
+/// starts from is one that can be read.
+#[test]
+fn a_seek_past_damaged_packets_in_matroska_vorbis_lands_on_its_frame() {
+    let file = matroska_vorbis(&tones_and_noise(48_000, 72_000), 0, 1, 2048);
+    for damaged in [&[0][..], &[0, 1], &[1], &[2], &[20], &[20, 21, 22], &[70]] {
+        assert_seeks_land(&format!("packets {damaged:?} damaged"), &damage(&file, |i| damaged.contains(&i)), |n| {
+            (0..n).step_by(1000).chain([20_517, 21_504, n - 1]).collect()
+        });
+    }
+}
+
 #[test]
 fn a_seek_among_the_short_blocks_of_libvorbis_is_followed_by_the_audio_at_its_frame() {
     // libvorbis: short blocks (256) at the start and around a click every half second.
@@ -139,13 +162,16 @@ fn a_seek_among_the_short_blocks_of_libvorbis_is_followed_by_the_audio_at_its_fr
         });
         let Some(path) = made.or_else(|| craft_media_testkit::skip("vorbis seek: this ffmpeg cannot write libvorbis")) else { return };
         let webm = std::fs::read(path).unwrap();
-        assert_seeks_land(&format!("libvorbis at {rate} Hz"), &webm, |n| {
+        let targets = |n: usize| {
             let click = rate as usize / 2;
             let mut targets = vec![1, 100, 700, 2000, 12_345, n - 1000, n - 1];
             // Into the short blocks around the first click, and on past them while a seek decodes
             // from before them.
             targets.extend((click - 1000..click + 7000).step_by(250));
             targets
-        });
+        };
+        assert_seeks_land(&format!("libvorbis at {rate} Hz"), &webm, targets);
+        // Damaged packets after blocks of both sizes.
+        assert_seeks_land(&format!("damaged libvorbis at {rate} Hz"), &damage(&webm, |i| i % 5 == 3), targets);
     }
 }

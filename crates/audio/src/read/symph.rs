@@ -13,7 +13,7 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::units::{TimeBase, Timestamp};
+use symphonia::core::units::{Duration, TimeBase, Timestamp};
 
 use crate::pcm::{MAX_DECODE_SAMPLES, be_u32};
 use crate::{AudioBuffer, AudioError, AudioInfo, ChannelLayout, CodecId, Container, Result};
@@ -149,6 +149,15 @@ fn open(bytes: Cow<'_, [u8]>, detected: Option<Container>) -> Result<Opened> {
         _ => Preread::Nothing,
     };
     Ok(Opened::Reader(reader, preread, bytes))
+}
+
+/// The frames of a packet's duration; `None` when it is 0 (not known) or longer than any packet.
+fn packet_frames(dur: Duration, time_base: Option<TimeBase>, sample_rate: u32) -> Option<usize> {
+    let rate = u64::from(sample_rate.max(1));
+    // Durations count `numer / denom` seconds; without a time base they count frames.
+    let (numer, denom) = time_base.map_or((1, rate), |tb| (u64::from(tb.numer.get()), u64::from(tb.denom.get())));
+    let frames = u128::from(dur.get()) * u128::from(numer) * u128::from(rate) / u128::from(denom);
+    usize::try_from(frames).ok().filter(|&n| n > 0 && n as u64 <= MAX_PACKET_FRAMES)
 }
 
 /// A demux error ends the decode; it is only an error when nothing was decoded yet.
@@ -403,13 +412,7 @@ impl Symph {
                     // the packet's own duration when the demuxer gives one (Vorbis packets vary in
                     // length; it leaves out priming), otherwise the last packet's: a damaged first
                     // packet is concealed only when its duration is known
-                    let rate = u64::from(self.info.sample_rate.max(1));
-                    let (numer, denom) = self.time_base.map_or((1, rate), |tb| (u64::from(tb.numer.get()), u64::from(tb.denom.get())));
-                    let own = u128::from(packet.dur.get()) * u128::from(numer) * u128::from(rate) / u128::from(denom);
-                    let frames = match usize::try_from(own) {
-                        Ok(n) if n > 0 && n as u64 <= MAX_PACKET_FRAMES => n,
-                        _ => self.last_frames,
-                    };
+                    let frames = packet_frames(packet.dur, self.time_base, self.info.sample_rate).unwrap_or(self.last_frames);
                     if frames == 0 || self.info.channels == 0 {
                         continue;
                     }
@@ -483,7 +486,7 @@ impl Symph {
     /// the audio continues from. `None` for any other track, and when the file has no index to find them in.
     fn seek_mkv_vorbis(&mut self, frame: u64) -> Option<u64> {
         if let Some(bytes) = self.mkv_bytes.take() {
-            self.mkv_vorbis = MkvVorbis::open(bytes, self.track_id);
+            self.mkv_vorbis = MkvVorbis::open(bytes, self.track_id, |dur| packet_frames(dur, self.time_base, self.info.sample_rate));
         }
         let (frame, before) = self.mkv_vorbis.as_mut()?.seek(frame);
         self.decoder.as_mut()?.reset();
