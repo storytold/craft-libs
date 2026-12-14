@@ -242,7 +242,9 @@ fn alt_mnemonics_do_not_elide_a_boundary_fit_title_or_change_overflow() {
 
     fixture.hold(Modifiers::NONE).settle();
     assert!(shown_whole(&fixture), "releasing Alt keeps the title whole");
-    assert!(!underlines_text(&fixture.frame_shapes()), "releasing Alt removes the mnemonic underline");
+    assert!(underlines_text(&fixture.frame_shapes()), "the lone Alt focuses the bar, so its mnemonic stays underlined");
+    leave_bar(&mut fixture);
+    assert!(!underlines_text(&fixture.frame_shapes()), "leaving the focused bar removes the mnemonic underline");
 
     width.set(all_titles_width * 0.55);
     fixture.frame(Vec::new()).settle();
