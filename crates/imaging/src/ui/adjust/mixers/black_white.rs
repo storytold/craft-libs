@@ -56,7 +56,6 @@ struct BlackWhiteMemory {
     began: Option<BlackWhite>,
     /// RGB cannot encode a chosen hue while the tint is gray. This belongs to the shown editor, not its value.
     hue: Option<f32>,
-    color: Option<Srgba>,
     /// The chosen hue at the start of the Hue row's existing edit gesture, for Escape rollback.
     began_hue: Option<(GestureId, f32)>,
 }
@@ -133,7 +132,9 @@ impl<'a> BlackWhiteEditor<'a> {
             let now = read(&mut value, cx).unwrap_or_default();
             let mut memory = cx.memory::<BlackWhiteMemory>().clone();
             let mut hsb = now.tint_color.to_hsb();
-            if memory.color != Some(now.tint_color) || hsb.s > 0.0 {
+            // A gray picker answer can change brightness or alpha without carrying a hue. Keep this editor's
+            // chosen hue; install one only for its first value or an actual chromatic replacement.
+            if memory.hue.is_none() || hsb.s > 0.0 {
                 memory.hue = Some(hsb.h);
             }
             hsb.h = memory.hue.unwrap_or(hsb.h);
@@ -187,7 +188,6 @@ impl<'a> BlackWhiteEditor<'a> {
                 },
             );
             memory.began = run.began();
-            let landed = run.landed();
             let edit = run.finish();
             for event in &edit.events {
                 match event {
@@ -215,9 +215,6 @@ impl<'a> BlackWhiteEditor<'a> {
                     _ => {}
                 }
             }
-            // An external host change cancels the old gesture without restoring its old colour.
-            let host_changed = edit.events.iter().any(|event| matches!(event, EditEvent::Cancel { reason, .. } if reason.document_moved()));
-            memory.color = Some(if host_changed { now.tint_color } else { landed.tint_color });
             *cx.memory::<BlackWhiteMemory>() = memory;
             out = Some((edit, pick_color, auto));
         });

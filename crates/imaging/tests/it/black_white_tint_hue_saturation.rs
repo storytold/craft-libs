@@ -227,3 +227,24 @@ fn a_new_editor_target_does_not_inherit_an_equal_gray_targets_chosen_hue() {
     let (another, _) = editor(gray_tint());
     assert_eq!(shown(&another, "Hue"), 0.0, "another editor instance has independent memory");
 }
+
+#[trial]
+fn same_target_gray_picker_answers_keep_hue_through_brightness_and_alpha_changes() {
+    for (brightness, alpha) in [(0.7, 0.2), (0.3, 0.4), (0.2, 0.8)] {
+        let (mut fixture, host) = editor(gray_tint());
+        type_into(&mut fixture, "Hue", "240");
+        click(&mut fixture, "Tint Color");
+        assert_eq!(host.borrow().requests.last().unwrap().key, "blackWhite.tint");
+        let answer = Srgba::new(brightness, brightness, brightness, alpha);
+        host.borrow_mut().value.tint_color = answer;
+        fixture.settle();
+        assert_eq!(host.borrow().value.tint_color, answer, "remembering hue never changes the installed picker answer");
+        assert_eq!(shown(&fixture, "Hue"), 240.0);
+        assert_eq!(shown(&fixture, "Saturation"), 0.0);
+        type_into(&mut fixture, "Saturation", "100");
+        let color = host.borrow().value.tint_color;
+        assert!(color.r.abs() < 0.00001 && color.g.abs() < 0.00001, "the retained hue still resaturates blue: {color:?}");
+        assert!((color.b - brightness).abs() < 0.00001, "the picker answer's brightness survives");
+        assert_eq!(color.a, alpha, "the picker answer's alpha survives");
+    }
+}
