@@ -4,7 +4,7 @@ use crate::font::generated::{glyph_names, metrics, standard, symbol, zapf_dings}
 use crate::font::true_type::{Width, read_encoding, read_widths};
 use crate::font::{
     Encoding, FontData, FontQuery, glyph_name_to_unicode, normalized_glyph_name, stretch_glyph,
-    strip_subset_prefix,
+    strip_subset_prefix, unicode_from_name,
 };
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
@@ -201,6 +201,32 @@ impl StandardFont {
     }
 }
 
+/// PdfCraft patch (98): the style names that may follow `Symbol` or `SymbolMT` after a `,` or
+/// `-` and still name the Symbol font (any case).
+const SYMBOL_STYLES: [&str; 9] = [
+    "Bold",
+    "Italic",
+    "BoldItalic",
+    "Oblique",
+    "BoldOblique",
+    "Regular",
+    "Roman",
+    "Normal",
+    "Plain",
+];
+
+/// PdfCraft patch (98): whether `name` (without a subset prefix) is `Symbol` or `SymbolMT`, alone
+/// or followed by `,` or `-` and a style from [`SYMBOL_STYLES`]. Another name after the
+/// separator (`Symbol-Helvetica`) is a different font.
+fn is_symbol_name(name: &str) -> bool {
+    let (family, style) = match name.split_once([',', '-']) {
+        Some((family, style)) => (family, Some(style)),
+        None => (name, None),
+    };
+    matches!(family, "Symbol" | "SymbolMT")
+        && style.is_none_or(|style| SYMBOL_STYLES.iter().any(|s| s.eq_ignore_ascii_case(style)))
+}
+
 enum StandardFontFamily {
     Helvetica,
     Courier,
@@ -231,6 +257,13 @@ pub(crate) fn select_standard_font(
         "Symbol" => return Some((StandardFont::Symbol, true)),
         "ZapfDingbats" => return Some((StandardFont::ZapfDingBats, true)),
         _ => {}
+    }
+
+    // PdfCraft patch (98): `SymbolMT` (the name Symbol has as a TrueType font) and the style
+    // variants `Symbol,Bold`, `SymbolMT,Italic` or `Symbol-Bold` are the Symbol font, drawn with
+    // its built-in encoding like `Symbol` itself, whatever `/Encoding` and flags they declare.
+    if is_symbol_name(name) {
+        return Some((StandardFont::Symbol, true));
     }
 
     // Now, we bruteforce, trying to determine a suitable font based on the
@@ -328,7 +361,9 @@ impl StandardFontBlob {
 
     pub(crate) fn advance_width(&self, glyph: GlyphId) -> Option<f32> {
         match self {
-            Self::Cff(_) => None,
+            // PdfCraft patch (77): the stand-in's own advance, so a glyph drawn wider than the
+            // standard metrics (the € of the bundled stand-ins) is fitted to them.
+            Self::Cff(blob) => blob.advance_width(glyph),
             Self::Otf(blob, _) => blob.glyph_metrics().advance_width(glyph),
         }
     }
@@ -436,10 +471,7 @@ impl StandardKind {
     /// accent, when the stand-in has both. Ids from [`COMPOSITE_GLYPH_BASE`] up are one per
     /// character code, so the outline is found again from the code alone.
     fn composite_glyph(&self, code: u8, name: &str) -> Option<GlyphId> {
-        let (base, accent, _) = accented_parts(name)?;
-        self.base_font_blob.name_to_glyph(base)?;
-        self.base_font_blob.name_to_glyph(accent)?;
-        Some(GlyphId::new(COMPOSITE_GLYPH_BASE + u32::from(code)))
+        composite_id(u32::from(code), name, |part| self.base_font_blob.name_to_glyph(part))
     }
 
     /// PdfCraft patch: the outline of a glyph from [`Self::composite_glyph`] — the base letter,
@@ -449,58 +481,11 @@ impl StandardKind {
     /// the font's comma, smaller, under the baseline.
     fn composite_outline(&self, glyph: GlyphId) -> Option<BezPath> {
         let code = u8::try_from(glyph.to_u32().checked_sub(COMPOSITE_GLYPH_BASE)?).ok()?;
-        let (base, accent, place) = accented_parts(self.code_to_ps_name(code)?)?;
-        let outline = |name: &str| {
+        composed_outline(self.code_to_ps_name(code)?, self.base_font.is_italic(), |name| {
             self.base_font_blob
                 .name_to_glyph(name)
                 .map(|g| self.base_font_blob.outline_glyph(g))
-        };
-        let mut path = outline(base)?;
-        let mut accent = outline(accent)?;
-        if path.elements().is_empty() || accent.elements().is_empty() {
-            return Some(path);
-        }
-        if place == Place::CommaBelow {
-            accent = Affine::scale(COMMA_BELOW_SCALE) * accent;
-        }
-        let (b, a) = (path.bounding_box(), accent.bounding_box());
-        let (dx, dy) = match place {
-            Place::Below => (b.center().x - a.center().x, 0.0),
-            Place::CommaBelow => {
-                // Its top a little below the baseline (or the letter's overshoot below it), and
-                // in an italic font moved back along the slant by as much as it is lowered.
-                let dy = b.y0.min(0.0) - COMMA_BELOW_GAP * a.height() - a.y1;
-                let slant = if self.base_font.is_italic() {
-                    dy * ITALIC_ACCENT_SLANT
-                } else {
-                    0.0
-                };
-                (b.center().x - a.center().x + slant, dy)
-            }
-            Place::Ogonek => (b.x1 - a.x1, 0.0),
-            Place::Above => {
-                let x_top = outline("x")
-                    .filter(|x| !x.elements().is_empty())
-                    .map_or(b.y1, |x| x.bounding_box().y1);
-                // Overshoot of round lowercase letters (o, g, s) over x is not a taller letter.
-                let raise = if b.y1 > x_top * 1.1 {
-                    b.y1 - x_top
-                } else {
-                    0.0
-                };
-                let slant = if self.base_font.is_italic() {
-                    raise * ITALIC_ACCENT_SLANT
-                } else {
-                    0.0
-                };
-                (b.center().x - a.center().x + slant, raise)
-            }
-        };
-        if !(dx.is_finite() && dy.is_finite()) {
-            return Some(path);
-        }
-        path.extend(Affine::translate((dx, dy)) * accent);
-        Some(path)
+        })
     }
 
     pub(crate) fn outline_glyph(&self, glyph: GlyphId) -> BezPath {
@@ -544,6 +529,15 @@ impl StandardKind {
                 return path;
             };
 
+            // PdfCraft patch (57): a stand-in for a font the document names is narrowed to a
+            // narrower /Widths advance, so neighbours don't overlap, but never widened: the
+            // advance already places the next glyph, and widening drew `i` and `l` of a 600-unit
+            // `Arial,Bold` as solid blocks twice their width.
+            let should_width = if self.fallback {
+                should_width.min(actual_width)
+            } else {
+                should_width
+            };
             return stretch_glyph(path, should_width, actual_width);
         }
 
@@ -591,7 +585,66 @@ impl StandardKind {
 
 /// PdfCraft patch: the first glyph id of the letters [`StandardKind`] builds from parts, far
 /// above the glyph count of any font (one id per character code from here).
-const COMPOSITE_GLYPH_BASE: u32 = 0x0100_0000;
+pub(super) const COMPOSITE_GLYPH_BASE: u32 = 0x0100_0000;
+
+/// A synthetic id only when the substitute has both outlines needed for this letter.
+pub(super) fn composite_id(key: u32, name: &str, glyph: impl Fn(&str) -> Option<GlyphId>) -> Option<GlyphId> {
+    let (base, accent, _) = accented_parts(name)?;
+    glyph(base)?;
+    glyph(accent)?;
+    Some(GlyphId::new(COMPOSITE_GLYPH_BASE + key))
+}
+
+/// Draw a missing accented letter from outlines in the same substitute.
+pub(super) fn composed_outline(name: &str, italic: bool, outline: impl Fn(&str) -> Option<BezPath>) -> Option<BezPath> {
+    let (base, accent, place) = accented_parts(name)?;
+    let mut path = outline(base)?;
+    let mut accent = outline(accent)?;
+    if path.elements().is_empty() || accent.elements().is_empty() {
+        return Some(path);
+    }
+    if place == Place::CommaBelow {
+        accent = Affine::scale(COMMA_BELOW_SCALE) * accent;
+    }
+    let (b, a) = (path.bounding_box(), accent.bounding_box());
+    let (dx, dy) = match place {
+        Place::Below => (b.center().x - a.center().x, 0.0),
+        Place::CommaBelow => {
+            // Its top a little below the baseline (or the letter's overshoot below it), and
+            // in an italic font moved back along the slant by as much as it is lowered.
+            let dy = b.y0.min(0.0) - COMMA_BELOW_GAP * a.height() - a.y1;
+            let slant = if italic {
+                dy * ITALIC_ACCENT_SLANT
+            } else {
+                0.0
+            };
+            (b.center().x - a.center().x + slant, dy)
+        }
+        Place::Ogonek => (b.x1 - a.x1, 0.0),
+        Place::Above => {
+            let x_top = outline("x")
+                .filter(|x| !x.elements().is_empty())
+                .map_or(b.y1, |x| x.bounding_box().y1);
+            // Overshoot of round lowercase letters (o, g, s) over x is not a taller letter.
+            let raise = if b.y1 > x_top * 1.1 {
+                b.y1 - x_top
+            } else {
+                0.0
+            };
+            let slant = if italic {
+                raise * ITALIC_ACCENT_SLANT
+            } else {
+                0.0
+            };
+            (b.center().x - a.center().x + slant, raise)
+        }
+    };
+    if !(dx.is_finite() && dy.is_finite()) {
+        return Some(path);
+    }
+    path.extend(Affine::translate((dx, dy)) * accent);
+    Some(path)
+}
 
 /// PdfCraft patch: how far an accent raised over a capital moves right per unit of height in
 /// an italic stand-in (tan 15°; the standard italics lean 12° to 16°).
@@ -760,7 +813,11 @@ fn accented_parts(name: &str) -> Option<(&'static str, &'static str, Place)> {
             .map(|&(_, base, accent, place)| (base, accent, place))
     };
     by_name(name).or_else(|| {
-        let c = glyph_name_to_unicode(name)?;
+        // Drawing keeps upstream's lenient reading of `uni` names; text goes by the glyph list
+        // specification (PdfCraft patch 92).
+        let c = glyph_names::get(name)
+            .and_then(|s| s.chars().next())
+            .or_else(|| unicode_from_name(name))?;
         match COMMA_BELOW_BY_CHAR.iter().find(|(letter, _)| *letter == c) {
             Some((_, comma_below)) => by_name(comma_below),
             None => by_name(glyph_names::get_reverse(c)?),

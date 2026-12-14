@@ -54,6 +54,7 @@ struct El {
 struct TableB {
     rows: Vec<Vec<Cell>>,
     row: Option<Vec<Cell>>,
+    group_start: usize,
     /// The table or one of its cells asks for borders.
     bordered: bool,
     /// Its CSS `width` or `width` attribute.
@@ -66,6 +67,10 @@ struct TableB {
     pcts: Vec<Vec<Option<f32>>>,
     /// Those of the row being read.
     pct_row: Vec<Option<f32>>,
+    /// Explicit column widths from `<col>` and childless `<colgroup>`.
+    col_widths: Vec<Option<f32>>,
+    /// Pending `<colgroup>`: `(span, width, has_child_cols)`.
+    pending_colgroup: Option<(usize, Option<f32>, bool)>,
 }
 
 impl TableB {
@@ -82,6 +87,37 @@ impl TableB {
     fn grow(&mut self, h: Option<f32>) {
         if let Some(h) = h {
             self.height = Some(self.height.map_or(h, |o| o.max(h)));
+        }
+    }
+
+    fn finish_row_group(&mut self) {
+        self.end_row();
+        let end = self.rows.len().min(craft_wordmodel::table::MAX_ROWS);
+        if let Some(rows) = self.rows.get_mut(self.group_start..end) {
+            let mut remaining = 0u32;
+            for row in rows.iter_mut().rev() {
+                // Covered cells are inserted using the original row indices, including empty rows.
+                remaining += 1;
+                for cell in row.iter_mut().filter(|cell| cell.rowspan == 0) {
+                    cell.rowspan = remaining.clamp(1, 1000);
+                }
+            }
+        }
+        self.group_start = end;
+    }
+
+    /// Commit pending colgroup widths: if childless, push span columns with group width.
+    /// When child `<col>` elements are present, they have already received the group width
+    /// during `<col>` handling; columns from earlier groups are never backfilled.
+    fn commit_pending_colgroup(&mut self) {
+        if let Some((span, group_w, has_child_cols)) = self.pending_colgroup.take()
+            && !has_child_cols
+        {
+            for _ in 0..span {
+                if self.col_widths.len() < MAX_TABLE_COLS {
+                    self.col_widths.push(group_w);
+                }
+            }
         }
     }
 }
@@ -254,6 +290,10 @@ pub(super) fn block_kind(n: &str) -> Option<ElKind> {
 }
 
 /// Closes an open `p` (HTML's "close a p element" on block starts).
+fn is_row_group(name: &str) -> bool {
+    matches!(name, "thead" | "tbody" | "tfoot")
+}
+
 fn closes_p(n: &str) -> bool {
     matches!(
         n,
@@ -573,6 +613,14 @@ fn cell_borders(css: &str) -> Option<craft_wordmodel::props::Borders> {
 
 /// Most columns given widths in one table.
 const MAX_TABLE_COLS: usize = 63;
+
+/// An element's width in points (`<col>`, `<colgroup>`); a percentage or none gives none.
+fn width_pt(css: &str, attrs: &[(String, String)]) -> Option<f32> {
+    match size(css, attrs, "width") {
+        Some(Size::Pt(w)) if w > 1.0 => Some(w),
+        _ => None,
+    }
+}
 
 /// The sizes an HTML table states (storytold/wordcraft#6925), as `ft`'s [`model::TableExtra`]:
 /// its width (points, or its percentage of the text width), each row's height (at least: a CSS
@@ -944,6 +992,15 @@ impl<'r> Builder<'r> {
         }
     }
 
+    /// Finalize an open HTML element popped from the stack.
+    ///
+    /// Side effects:
+    /// - Flushes any buffered inline text into the current block container.
+    /// - Sets `pending_page_break` if the element requests page break before or after.
+    /// - For `Cell`: pops the cell container, attaches generated blocks to the cell, and pushes into the active row.
+    /// - For `Tr`: commits any pending `<colgroup>` definitions and pushes the completed row into the active table.
+    /// - For `Table`: commits pending colgroup widths, finalizes table rows with `insert_covered` (bounded to `MAX_ROWS`),
+    ///   resolves explicit column widths from colgroups/cells, and appends the resulting table to the enclosing container.
     fn close(&mut self, e: &El) {
         if e.page_break_after || e.page_break {
             self.pending_page_break = true;
@@ -965,35 +1022,58 @@ impl<'r> Builder<'r> {
             }
             ElKind::Tr => {
                 if let Some(t) = self.tables.last_mut() {
+                    t.commit_pending_colgroup();
                     t.end_row();
                 }
             }
             ElKind::Table => {
                 if let Some(mut t) = self.tables.pop() {
-                    t.end_row();
+                    t.commit_pending_colgroup();
+                    t.finish_row_group();
                     let borderless = !t.bordered;
                     // Keep at most MAX_ROWS rows (the model drops the rest anyway): bounds the
                     // O(rows × rowspan) work of `insert_covered` on a table of millions of `<tr>`.
                     // Each row's height and cell percentages stay with it.
-                    let (mut rows, mut heights, mut pcts) = (Vec::new(), Vec::new(), Vec::new());
-                    let mut sizes = t.heights.into_iter().zip(t.pcts);
-                    for r in t.rows {
-                        let (h, p) = sizes.next().unwrap_or_default();
-                        if r.is_empty() {
-                            continue;
-                        }
-                        if rows.len() >= craft_wordmodel::table::MAX_ROWS {
-                            break;
-                        }
-                        rows.push(r);
-                        heights.push(h);
-                        pcts.push(p);
-                    }
+                    let mut heights = t.heights;
+                    let mut pcts = t.pcts;
+                    let rows: Vec<_> = t.rows.into_iter().take(craft_wordmodel::table::MAX_ROWS).collect();
+                    heights.resize(rows.len(), None);
+                    pcts.resize(rows.len(), Vec::new());
                     let mut ft = FTable { rows, widths: Vec::new(), borderless, extra: None, kept: None, wrap: None };
+                    let col_widths = &t.col_widths;
                     if !ft.rows.is_empty() {
                         ft.insert_covered();
-                        // Columns keep the widths their cells give when every column has one.
-                        if ft.cols() <= MAX_TABLE_COLS {
+                        // Each row's height and percentages go with it.
+                        let mut keep = ft.rows.iter().map(|r| !r.is_empty());
+                        heights.retain(|_| keep.next().unwrap_or(false));
+                        let mut keep = ft.rows.iter().map(|r| !r.is_empty());
+                        pcts.retain(|_| keep.next().unwrap_or(false));
+                        ft.rows.retain(|r| !r.is_empty());
+                    }
+                    if !ft.rows.is_empty() {
+                        if col_widths.iter().any(Option::is_some) && ft.cols() <= MAX_TABLE_COLS {
+                            let mut widths = vec![None; ft.cols()];
+                            for (i, &cw) in col_widths.iter().take(ft.cols()).enumerate() {
+                                if let Some(w) = cw {
+                                    widths[i] = Some(w);
+                                }
+                            }
+                            for row in &ft.rows {
+                                let mut g = 0;
+                                for c in row {
+                                    if let (Some(w), Some(slot)) = (c.width, widths.get_mut(g)) {
+                                        slot.get_or_insert(w);
+                                    }
+                                    g += c.colspan.clamp(1, 63) as usize;
+                                }
+                            }
+                            if widths.iter().any(Option::is_some) {
+                                let known_sum: f32 = widths.iter().filter_map(|w| *w).sum();
+                                let known_count = widths.iter().filter(|w| w.is_some()).count();
+                                let avg = if known_count > 0 { known_sum / known_count as f32 } else { 72.0 };
+                                ft.widths = widths.into_iter().map(|w| w.unwrap_or(avg)).collect();
+                            }
+                        } else if ft.cols() <= MAX_TABLE_COLS {
                             ft.widths_from_cells();
                         }
                         ft.extra = table_sizes(&mut ft, t.width, heights, &pcts).map(Box::new);
@@ -1051,6 +1131,24 @@ impl<'r> Builder<'r> {
         false
     }
 
+    fn finish_row_group(&mut self) {
+        let Some(table) = self.stack.iter().rposition(|element| element.name == "table") else { return };
+        let owns_rows = self.stack.get(table).is_some_and(|element| element.kind == ElKind::Table);
+        if let Some((index, _)) = self
+            .stack
+            .iter()
+            .enumerate()
+            .skip(table + 1)
+            .find(|(_, element)| is_row_group(&element.name) || matches!(element.name.as_str(), "tr" | "td" | "th"))
+        {
+            self.pop_to(index);
+        }
+        // A table flattened at the nesting limit does not own the containing table's rows.
+        if owns_rows && let Some(table) = self.tables.last_mut() {
+            table.finish_row_group();
+        }
+    }
+
     fn close_implicitly(&mut self, name: &str, is_table_part: bool) {
         if closes_p(name)
             && let Some(k) = self.find_open(|e| e.name == "p", |e| matches!(e.kind, ElKind::Cell | ElKind::Table | ElKind::Li | ElKind::Quote))
@@ -1072,10 +1170,8 @@ impl<'r> Builder<'r> {
         {
             self.pop_to(k);
         }
-        if matches!(name, "tbody" | "thead" | "tfoot")
-            && let Some(k) = self.find_open(|e| matches!(e.name.as_str(), "tbody" | "thead" | "tfoot"), |e| e.kind == ElKind::Table)
-        {
-            self.pop_to(k);
+        if is_row_group(name) || matches!(name, "caption" | "colgroup" | "col") {
+            self.finish_row_group();
         }
         if is_table_part && !self.tables.is_empty() {
             if matches!(name, "td" | "th")
@@ -1095,6 +1191,14 @@ impl<'r> Builder<'r> {
         }
     }
 
+    /// Process void or special HTML elements (`br`, `hr`, `wbr`, `col`, `colgroup`, `img`).
+    ///
+    /// Side effects:
+    /// - `br` / `wbr`: inserts line break or zero-width break into the active paragraph.
+    /// - `hr`: inserts a thematic horizontal rule block with borders and spacing into the container.
+    /// - `col`: extracts span and explicit CSS width, resolves against active `<colgroup>`, and appends up to `MAX_TABLE_COLS` column widths to the table.
+    /// - `colgroup`: commits any previous pending colgroup and buffers new span and width styles until child cols or closing tag arrive.
+    /// - `img`: parses dimensions, styles, and data/remote sources, creating an image block or inline image run.
     fn start_special(&mut self, name: &str, attrs: &[(String, String)]) -> bool {
         match name {
             "br" => {
@@ -1113,6 +1217,34 @@ impl<'r> Builder<'r> {
             "wbr" => {
                 let fmt = self.fmt();
                 self.start_para().push_text("\u{200B}", &fmt);
+            }
+            "col" => {
+                let css = self.css_of(name, attrs);
+                let span = attr(attrs, "span").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, MAX_TABLE_COLS);
+                let w = width_pt(&css, attrs);
+                if let Some(t) = self.tables.last_mut() {
+                    let group_w = if let Some((_, group_w, has_child_cols)) = &mut t.pending_colgroup {
+                        *has_child_cols = true;
+                        *group_w
+                    } else {
+                        None
+                    };
+                    let effective_w = w.or(group_w);
+                    for _ in 0..span {
+                        if t.col_widths.len() < MAX_TABLE_COLS {
+                            t.col_widths.push(effective_w);
+                        }
+                    }
+                }
+            }
+            "colgroup" => {
+                let css = self.css_of(name, attrs);
+                let span = attr(attrs, "span").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, MAX_TABLE_COLS);
+                let w = width_pt(&css, attrs);
+                if let Some(t) = self.tables.last_mut() {
+                    t.commit_pending_colgroup();
+                    t.pending_colgroup = Some((span, w, false));
+                }
             }
             "img" => {
                 let alt = attr(attrs, "alt").unwrap_or("").to_string();
@@ -1263,6 +1395,7 @@ impl<'r> Builder<'r> {
             }
             ElKind::Tr => {
                 if let Some(t) = self.tables.last_mut() {
+                    t.commit_pending_colgroup();
                     t.end_row();
                     // A row's height is a minimum, in points (a percentage states none).
                     t.height = None;
@@ -1270,6 +1403,7 @@ impl<'r> Builder<'r> {
                         Some(Size::Pt(h)) => Some(h),
                         _ => None,
                     });
+                    t.row = Some(Vec::new());
                 }
             }
             ElKind::Cell => {
@@ -1330,11 +1464,16 @@ impl<'r> Builder<'r> {
                         _ => {}
                     }
                 }
+                // The last declaration wins, as in the cascade.
+                let mso_vmerge = decls(&css).filter(|(k, _)| k == "mso-yfti-vmerge").last().map(|(_, v)| v.trim().to_ascii_lowercase());
+                let is_mso_vmerge_continue = mso_vmerge.as_deref() == Some("continue");
+                let is_mso_vmerge_restart = mso_vmerge.as_deref() == Some("restart");
+                let rowspan = attr(attrs, "rowspan").and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.min(1000)).unwrap_or(1);
                 self.cells.push(Cell {
                     blocks: Vec::new(),
                     colspan,
-                    rowspan: attr(attrs, "rowspan").and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.clamp(1, 1000)).unwrap_or(1),
-                    covered: false,
+                    rowspan,
+                    covered: is_mso_vmerge_continue,
                     header: name == "th",
                     shading,
                     borders: cell_borders(&css),
@@ -1343,6 +1482,8 @@ impl<'r> Builder<'r> {
                     direction: Default::default(),
                     picture: None,
                     width: cell_points,
+                    vmerge_restart: is_mso_vmerge_restart,
+                    synthetic_covered: false,
                 });
                 fmt.background = None;
                 self.containers.push(Vec::new());
@@ -1372,6 +1513,20 @@ impl<'r> Builder<'r> {
         if name == "title" {
             if let Some(t) = self.title.take() {
                 self.meta.title = t.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
+            return;
+        }
+        if name == "colgroup" {
+            if let Some(t) = self.tables.last_mut() {
+                t.commit_pending_colgroup();
+            }
+            return;
+        }
+        if is_row_group(name) {
+            let open = self.find_open(|element| is_row_group(&element.name), |element| element.name == "table");
+            // Without an explicit group, a row-group end tag ends the implicit group.
+            if open.is_none_or(|index| self.stack.get(index).is_some_and(|element| element.name == name)) {
+                self.finish_row_group();
             }
             return;
         }

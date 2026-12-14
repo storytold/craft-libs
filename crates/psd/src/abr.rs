@@ -334,18 +334,28 @@ fn read_desc(data: &[u8], out: &mut AbrFile) {
 /// into their ancestor at this depth.
 pub const MAX_FOLDER_DEPTH: usize = 32;
 /// Longest folder name kept (characters).
-const MAX_FOLDER_NAME: usize = 255;
+pub(super) const MAX_FOLDER_NAME: usize = 255;
 
 /// Most bytes of folder names held across all presets' folder paths (each name also counts its
 /// `String`). Presets past it are imported at the top level. 20,000 presets three folders deep
 /// with 20-character names take about 3 MB.
-const MAX_FOLDER_BYTES: usize = 16 << 20;
+pub(super) const MAX_FOLDER_BYTES: usize = 16 << 20;
 
-/// Reads the `phry` token stream into one folder path per preset (`presets` of them, the count
-/// read from `desc`), in order. Paths are built only for those presets, within
-/// [`MAX_FOLDER_BYTES`]: a small section can't make the reader allocate more than that. `None`
-/// (with a warning) when the section is unreadable.
+/// Retains one folder path per brush with the ABR reader's existing allocation accounting.
 fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>) -> Option<Vec<Vec<String>>> {
+    read_phry_bounded(data, presets, presets, size_of::<String>(), warnings)
+}
+
+/// Reads the `phry` token stream in preset order. Count every marker against `presets`
+/// but retain at most `retained` paths, charging each name and its `name_overhead`
+/// against [`MAX_FOLDER_BYTES`]. Returns `None` with a warning for an unreadable section.
+pub(super) fn read_phry_bounded(
+    data: &[u8],
+    presets: usize,
+    retained: usize,
+    name_overhead: usize,
+    warnings: &mut Vec<String>,
+) -> Option<Vec<Vec<String>>> {
     let vd = match VersionedDescriptor::parse_prefix(data) {
         Ok((vd, _)) => vd,
         Err(e) => {
@@ -360,8 +370,9 @@ fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>) -> Option<
     let mut stack: Vec<String> = Vec::new();
     // Folders opened past MAX_FOLDER_DEPTH: their `groupEnd`s close nothing on `stack`.
     let mut overflow = 0usize;
-    let mut out = Vec::with_capacity(presets.min(MAX_BRUSHES));
-    // Preset tokens seen (only counted past `presets`), and the bytes held by `out`'s paths.
+    let retained = retained.min(presets);
+    let mut out = Vec::with_capacity(retained);
+    // Count every preset token but charge only paths we retain.
     let (mut listed, mut bytes) = (0usize, 0usize);
     let (mut unbalanced, mut too_deep, mut too_big) = (false, false, false);
     for v in items {
@@ -386,10 +397,10 @@ fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>) -> Option<
             }
         } else if d.class_id.is("preset") {
             listed = listed.saturating_add(1);
-            if out.len() >= presets {
+            if out.len() >= retained {
                 continue;
             }
-            let size = stack.iter().map(|n| n.len().saturating_add(size_of::<String>())).fold(0usize, usize::saturating_add);
+            let size = stack.iter().map(|n| n.len().saturating_add(name_overhead)).fold(0usize, usize::saturating_add);
             match bytes.checked_add(size).filter(|&b| b <= MAX_FOLDER_BYTES) {
                 Some(b) if !too_big => {
                     bytes = b;
@@ -416,7 +427,7 @@ fn read_phry(data: &[u8], presets: usize, warnings: &mut Vec<String>) -> Option<
             "brush folders (phry) list {listed} brushes but the file holds {presets}; {}",
             if listed > presets { "the extra entries were ignored" } else { "the rest were imported at the top level" }
         ));
-        out.resize(presets, Vec::new());
+        out.resize(retained, Vec::new());
     }
     Some(out)
 }
@@ -606,7 +617,7 @@ fn folder_uuid(path: &[&str], seq: usize) -> String {
 
 /// The `phry` descriptor for presets in `folders` (one path per preset, in preset order).
 /// Presets of one folder that are not adjacent reopen it (a reader merges them by path).
-fn hierarchy_descriptor(folders: &[Vec<String>]) -> Descriptor {
+pub(super) fn hierarchy_descriptor(folders: &[Vec<String>]) -> Descriptor {
     let text = |s: &str| Value::Text(crate::descriptor::UnicodeString::new_nul(s));
     let mut items = Vec::new();
     let mut open: Vec<&str> = Vec::new();
