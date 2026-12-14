@@ -19,6 +19,8 @@ pub(crate) mod panel_no_thumbnails;
 pub(crate) mod panel_order;
 pub(crate) mod panel_reveal;
 pub(crate) mod panel_rows;
+#[path = "../../src/ui/filter/smart_icon_theme_tests.rs"]
+mod smart_icon_theme_tests;
 
 craft_ui::registry!();
 
