@@ -108,6 +108,8 @@ struct Drag {
     last_pointer: Point,
     /// The offset from the actual pointer to the translated box end after Space hands back to sizing.
     pointer_offset: Vec2,
+    /// The pointer at the Space handoff, while a stationary update must keep its translated endpoint.
+    handoff_pointer: Option<Point>,
     /// The box and pointer when Space began, so outward snapping moves the whole-pixel box without changing its size.
     space: Option<SpaceMove>,
     /// Past the press slop: `Begin` went out.
@@ -268,6 +270,7 @@ impl ShapeDragTool {
         // pc: #13867 (the Frame tool: every move with Space held, the first included, moves the box by the motion).
         if drag.box_snap == BoxSnap::Outward {
             if cx.held(Key::Space) {
+                drag.handoff_pointer = None;
                 let space = *drag.space.get_or_insert(SpaceMove { pointer: drag.last_pointer, start: drag.start, at: drag.at });
                 let delta = at - space.pointer;
                 let delta = Vec2::new(delta.x.round(), delta.y.round());
@@ -278,10 +281,12 @@ impl ShapeDragTool {
                 let delta = Vec2::new(delta.x.round(), delta.y.round());
                 drag.start = space.start + delta;
                 drag.at = space.at + delta;
-                drag.pointer_offset = drag.at - at;
-            } else {
-                // Re-snap the adjusted sizing endpoint. Applying the fractional Space offset
-                // after snapping can move an endpoint off an exact canvas target.
+                drag.pointer_offset = drag.at - point;
+                drag.handoff_pointer = Some(point);
+            } else if drag.handoff_pointer != Some(point) {
+                // Keep the translated endpoint while the pointer is stationary. A fresh snap here can
+                // pull it onto a different nearby guide before sizing has resumed.
+                drag.handoff_pointer = None;
                 drag.at = cx.snap_to_without_pixel_rounding(point + drag.pointer_offset, self.snap);
             }
         } else if cx.held(Key::Space) {
@@ -364,6 +369,7 @@ impl CanvasTool for ShapeDragTool {
             at: origin,
             last_pointer: origin,
             pointer_offset: Vec2::ZERO,
+            handoff_pointer: None,
             space: None,
             began: false,
             inner: None,

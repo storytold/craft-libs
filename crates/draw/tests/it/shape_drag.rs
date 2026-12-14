@@ -463,6 +463,40 @@ fn outward_sizing_applies_space_offset_before_snapping_to_a_guide() {
     assert_eq!(bounds.x1, 130.0, "releasing Space preserves the moved outward edge");
 }
 
+/// A stationary Space handoff keeps its translated outward edge; guide snapping resumes when the pointer moves.
+#[trial]
+fn outward_space_handoff_does_not_resnap_a_stationary_endpoint_to_a_nearby_guide() {
+    let mut targets = SnapTargets::new();
+    for x in [110.25, 120.75, 121.0, 128.0] {
+        targets.add(SnapTarget::new(Axis::Y, x, SnapKind::Guide));
+    }
+    let mut shapes = Shapes::snapped(ShapeDragOptions::new(ShapeKind::Rectangle), targets, SnapKinds::ALL).with_box_snap(BoxSnap::Outward);
+    let from = Point::new(100.25, 100.25);
+    let end = Point::new(110.25, 110.25);
+    let moved_pointer = Point::new(120.75, 110.25);
+
+    shapes.press(from, Modifiers::NONE);
+    shapes.move_to(end, Modifiers::NONE);
+    shapes.space(true);
+    shapes.move_to(moved_pointer, Modifiers::NONE);
+    let moved = shapes.proposed().expect("Space keeps the outward box").bounds();
+    assert_eq!(moved.x1, 122.0, "Space rounds the half-pixel translation as one unit");
+
+    shapes.space(false);
+    shapes.move_to(moved_pointer, Modifiers::NONE);
+    assert_eq!(
+        shapes.proposed().map(|shape| shape.bounds()),
+        Some(moved),
+        "the first sizing pass at the unchanged pointer preserves the handoff box"
+    );
+    shapes.move_to(moved_pointer, Modifiers::NONE);
+    assert_eq!(shapes.proposed().map(|shape| shape.bounds()), Some(moved), "stationary updates keep the endpoint");
+
+    shapes.move_to(Point::new(127.5, 110.25), Modifiers::NONE);
+    let resumed = shapes.proposed().expect("pointer motion resumes sizing").bounds();
+    assert_eq!(resumed.x1, 128.0, "a moved pointer still snaps the adjusted endpoint to its guide");
+}
+
 #[trial]
 fn the_shape_tool_owes_the_canvas_what_every_tool_owes() {
     ToolFixture::with_view("Shape", tool(ShapeKind::Rectangle), room_view, |_, _| {}).check();
