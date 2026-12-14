@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn widthless_columns_do_not_change_cell_width_resolution() {
+    let widths = |columns: &str, cells: &str| {
+        let flow = parse(&format!("<table>{columns}<tr>{cells}</tr></table>"));
+        let FBlock::Table(table) = &flow.blocks[0] else { panic!("expected table") };
+        table.widths.clone()
+    };
+    let partial = "<td width='400'>x</td><td>y</td>";
+    let widthless = "<colgroup><col><col></colgroup>";
+    assert!(widths("", partial).is_empty());
+    assert_eq!(widths(widthless, partial), widths("", partial));
+    let complete = "<td width='40'>x</td><td width='80'>y</td>";
+    assert_eq!(widths(widthless, complete), vec![30.0, 60.0]);
+    // An explicitly declared column still enables the existing average-fill rule.
+    assert_eq!(widths("<colgroup><col style='width:100pt'><col></colgroup>", "<td>x</td><td>y</td>"), vec![100.0, 100.0]);
+}
+
+#[test]
 fn numeric_entity_rejects_sign() {
     assert_eq!(unescape("a&#+65;b"), "a&#+65;b");
     assert_eq!(unescape("a&#x+41;b"), "a&#x+41;b");
@@ -26,6 +43,24 @@ fn a_declared_charset_decodes_the_page() {
     assert_eq!(decode_as(&[0x8A], Some("windows-1252")), "Š");
     // A page that says UTF-16 without a BOM is read as UTF-8, as browsers do.
     assert_eq!(decode_as("é".as_bytes(), Some("utf-16")), "é");
+}
+
+#[test]
+fn charset_declarations_preserve_visible_imported_text() {
+    let utf8 = "<!-- charset=windows-1251 --><meta charset=utf-8><p>Café naïve résumé.</p>";
+    let flow = parse(&decode_as(utf8.as_bytes(), None));
+    assert_eq!(paras(&flow)[0].text(), "Café naïve résumé.");
+
+    let gbk = b"<meta charset=gbk><p>\xc4\xe3\xba\xc3 \xca\xc0\xbd\xe7\xa1\xa3</p>";
+    let flow = parse(&decode_as(gbk, None));
+    assert_eq!(paras(&flow)[0].text(), "你好 世界。");
+}
+
+#[test]
+fn a_legacy_content_charset_decodes_visible_text_without_a_semicolon() {
+    let html = b"<meta http-equiv=content-type content=\"text/html charset=windows-1251\"><p>\xe0</p>";
+    let flow = parse(&decode_as(html, None));
+    assert_eq!(paras(&flow)[0].text(), "а");
 }
 
 fn texts(f: &Flow) -> Vec<String> {
@@ -72,6 +107,17 @@ fn borderless_tables_export_without_cell_borders() {
         assert_eq!(table_style(&out).as_deref(), Some(if grid { "TableGrid" } else { "" }), "{src}");
         assert!(out.contains(">A</td>") && out.contains(">B</td>"), "{out}");
     }
+}
+
+/// storytold/wordcraft#5065: a DOCX bottom border without `w:sz` is width 0, and Word draws it at
+/// its thinnest line. An empty paragraph carrying one is the horizontal rule HTML has.
+#[test]
+fn a_blank_paragraph_with_a_width_0_bottom_border_is_still_a_rule() {
+    let mut p = craft_wordmodel::Paragraph::new();
+    p.props.borders = Some(craft_wordmodel::props::Borders { bottom: Some(craft_wordmodel::props::Border::single(0.0)), ..Default::default() });
+    let mut d = craft_wordmodel::Document::new();
+    d.body = vec![craft_wordmodel::para_block(p)];
+    assert!(export(&d).contains("<hr>"), "{}", export(&d));
 }
 
 #[test]
@@ -560,14 +606,13 @@ fn table_cell_vertical_alignment() {
 }
 
 #[test]
-fn many_formatted_leading_breaks_trim_quickly() {
+fn many_formatted_leading_breaks_are_trimmed() {
     // #3705: a paragraph opening with alternating bold and italic `<br>` was trimmed one
-    // span at a time with `Vec::remove(0)`.
-    let html = format!("<p>{}x</p>", "<b><br></b><i><br></i>".repeat(100_000));
-    let t = std::time::Instant::now();
+    // span at a time with `Vec::remove(0)`. craft-flow's
+    // `trim_drops_a_long_run_of_blank_spans_in_linear_time` counts the spans `Para::trim_with`
+    // handles; this checks that the HTML paragraph is trimmed to its text.
+    let html = format!("<p>{}x</p>", "<b><br></b><i><br></i>".repeat(1_000));
     let f = parse(&html);
-    // About a second on a loaded machine; trimming one span at a time ran past 6 minutes.
-    assert!(t.elapsed() < std::time::Duration::from_secs(20), "{:?}", t.elapsed());
     let texts: Vec<String> = f.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.text()) } else { None }).collect();
     assert_eq!(texts, ["x"]);
 }
@@ -955,6 +1000,100 @@ fn hostile_style_sheets_never_panic() {
     for css in ["{", "}", "p {", "@media { p { x } ", "p { color: red", "/* open", ".{}", "p..a{}", "\u{0}.é{x:y}", many.as_str()] {
         let _ = parse_in(&format!("<style>{css}</style><p class='a é'>x</p><td style='width: 1e40px'>y</td>"), &|_| None, true);
     }
+}
+
+fn inline_text(s: &str) -> Inline {
+    Inline::Text(s.to_string(), Fmt::default())
+}
+
+fn bookmark(name: &str) -> Inline {
+    Inline::Anchor(name.to_string())
+}
+
+/// #4811: a space that ends the paragraph's visible text collapses in HTML unless it is `&nbsp;`.
+/// The bookmarks after it show nothing, so it is still the end.
+#[test]
+fn a_trailing_space_before_bookmarks_is_kept() {
+    let one = inlines_html(&[inline_text("Total: "), bookmark("a1")]);
+    assert_eq!(one, "Total:&nbsp;<a id=\"a1\"></a>");
+
+    // The same with many bookmarks after it: exactly one kept space. No time assertion — this
+    // documents the shape of the fix (the last visible inline found once), not a benchmark.
+    let mut many = vec![inline_text("Total: ")];
+    many.extend((0..10_000).map(|i| bookmark(&format!("a{i}"))));
+    let long = inlines_html(&many);
+    assert_eq!(long.matches("&nbsp;").count(), 1, "{}", &long[..40.min(long.len())]);
+    assert!(long.starts_with("Total:&nbsp;<a id=\"a0\"></a>"), "{}", &long[..40.min(long.len())]);
+}
+
+/// The other end: a bookmark at the start shows nothing, so the space after it starts the text.
+#[test]
+fn a_leading_space_after_bookmarks_is_kept() {
+    assert_eq!(inlines_html(&[bookmark("top"), inline_text(" next")]), "<a id=\"top\"></a>&nbsp;next");
+}
+
+/// A text of only spaces is visible content: the space starts the paragraph and is kept, and the
+/// text after it is not treated as the first.
+#[test]
+fn spaces_only_text_is_visible() {
+    assert_eq!(inlines_html(&[bookmark("a"), inline_text(" "), inline_text("b")]), "<a id=\"a\"></a>&nbsp;b");
+}
+
+/// An image is visible, so the space after it is interior and stays a plain one (as before).
+#[test]
+fn image_before_text_keeps_the_space() {
+    let html = inlines_html(&[Inline::Figure("chart".to_string()), inline_text(" next")]);
+    assert_eq!(html, "<img alt=\"chart\"> next");
+}
+
+/// A run that `esc` writes nothing for is not visible content: the space after it still starts the
+/// paragraph, and a trailing one does not become the paragraph's end.
+#[test]
+fn escaped_away_text_is_not_visible() {
+    for invisible in ["\u{000C}", "\u{000E}", "\u{000C}\u{000E}"] {
+        let lead = inlines_html(&[inline_text(invisible), inline_text(" x")]);
+        assert_eq!(lead, "&nbsp;x", "{invisible:?} at the start");
+        let trail = inlines_html(&[inline_text("Total: "), inline_text(invisible)]);
+        assert_eq!(trail, "Total:&nbsp;", "{invisible:?} at the end");
+    }
+    // A tab and a line break are written out, so they stay visible.
+    assert_eq!(inlines_html(&[inline_text("\t"), inline_text(" x")]), "<span style=\"white-space:pre\">\t</span> x");
+    assert_eq!(inlines_html(&[inline_text("\n"), inline_text(" x")]), "<br> x");
+
+    // A field result and a control's text go through the same `text_html`, so they need the same
+    // predicate: a result of only dropped characters shows nothing either.
+    let field = |result: &str| Inline::Field { instr: "REF a".to_string(), result: result.to_string(), fmt: Fmt::default(), locked: false };
+    let control = |text: &str| Inline::Control { control: Box::default(), text: text.to_string(), fmt: Fmt::default() };
+    for result in ["\u{000C}", "\u{000E}"] {
+        assert_eq!(inlines_html(&[field(result), inline_text(" x")]), "&nbsp;x", "field result {result:?} at the start");
+        assert_eq!(inlines_html(&[inline_text("Total: "), field(result)]), "Total:&nbsp;", "field result {result:?} at the end");
+        assert_eq!(inlines_html(&[control(result), inline_text(" x")]), "&nbsp;x", "control text {result:?} at the start");
+        assert_eq!(inlines_html(&[inline_text("Total: "), control(result)]), "Total:&nbsp;", "control text {result:?} at the end");
+    }
+    // A field whose result is real text stays visible.
+    assert_eq!(inlines_html(&[field("7"), inline_text(" x")]), "7 x");
+}
+
+/// A ruby with neither base nor annotation paints nothing, so the space before it still ends the
+/// paragraph; one with either text is visible.
+#[test]
+fn empty_ruby_is_not_visible() {
+    let empty = Inline::Ruby { base: String::new(), ruby: String::new(), fmt: Fmt::default() };
+    assert_eq!(inlines_html(&[inline_text("x "), empty]), "x&nbsp;<ruby><rt></rt></ruby>");
+    let filled = Inline::Ruby { base: String::new(), ruby: "kan".to_string(), fmt: Fmt::default() };
+    assert_eq!(inlines_html(&[inline_text("x "), filled]), "x <ruby><rt>kan</rt></ruby>");
+}
+
+/// A list item's further paragraph keeps its alignment (and page break) in its item.
+#[test]
+fn an_items_further_paragraph_keeps_its_alignment() {
+    let mut one = Para { list: Some(model::ListInfo { ordered: true, ..Default::default() }), ..Default::default() };
+    one.push_text("One", &Fmt::default());
+    let mut cont = Para { item: Some(0), align: Some(Align::Center), ..Default::default() };
+    cont.spacing.left = Some(36.0);
+    cont.push_text("Cont", &Fmt::default());
+    let html = export(&model::to_doc(&Flow { blocks: vec![FBlock::Para(one), FBlock::Para(cont)], meta: Meta::default() }));
+    assert!(html.contains("<li>One<p style=\"text-align:center\">Cont</p></li>"), "{html}");
 }
 
 #[test]
@@ -2020,4 +2159,221 @@ fn zero_alpha_colors_with_none_channels() {
     let doc2 = import(html2);
     let craft_wordmodel::Block::Para(p2) = &*doc2.body[0] else { panic!("expected Para") };
     assert_eq!(p2.props.shading, None);
+}
+
+#[test]
+fn zero_rowspan_stops_at_the_row_group_boundary() {
+    for boundary in ["</tbody><tbody>", "<tbody>", "</tbody>", "<caption>Heading</caption>", "<colgroup><col></colgroup>", "<col>"] {
+        let html = format!("<table><tr><td rowspan=0>A<td>B<tr><td>C{boundary}<tr><td>D<td>E</table>");
+        let flow = parse(&html);
+        let table = flow
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                FBlock::Table(table) => Some(table),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(table.rows.len(), 3, "{boundary}: expected three rows");
+        assert_eq!(table.rows[0][0].rowspan, 2, "{boundary}: A spans the first two rows");
+        assert!(table.rows[1][0].covered, "{boundary}: row two continues A");
+        assert!(!table.rows[2][0].covered, "{boundary}: the next group starts at column one");
+        assert_eq!(table.rows[2].len(), 2, "{boundary}: D and E retain their columns");
+    }
+}
+
+#[test]
+fn zero_rowspan_covers_an_empty_middle_row() {
+    let flow = parse("<table><tbody><tr><td rowspan=0>A<td>B</tr><tr></tr><tr><td>C</tr></tbody></table>");
+    let FBlock::Table(table) = &flow.blocks[0] else { panic!("expected a table") };
+
+    assert_eq!(table.rows.len(), 3);
+    assert_eq!(table.rows[0][0].rowspan, 3);
+    assert!(table.rows[1][0].covered);
+    assert!(table.rows[2][0].covered);
+    assert_eq!(table.rows[2][1].text(), "C");
+}
+
+#[test]
+fn zero_rowspan_covers_an_empty_trailing_row() {
+    let flow = parse("<table><tbody><tr><td rowspan=0>A<td>B</tr><tr><td>C</tr><tr></tr></tbody><tbody><tr><td>D</tr></tbody></table>");
+    let FBlock::Table(table) = &flow.blocks[0] else { panic!("expected a table") };
+
+    assert_eq!(table.rows[0][0].rowspan, 3);
+    assert_eq!(table.rows.len(), 4);
+    assert!(table.rows[2][0].covered);
+    assert!(!table.rows[3][0].covered);
+    assert_eq!(table.rows[3][0].text(), "D");
+}
+
+/// A copy's HTML has no style sheet, so its top-level paragraphs and headings carry their own
+/// spacing and indents (as margins and `text-indent`, in points), and a mail client lays the text
+/// out as the app does. A page saved as HTML doesn't write them.
+#[test]
+fn the_fragment_writes_a_paragraphs_spacing_and_indents() {
+    let chr = craft_wordmodel::CharProps::default();
+    let mut spaced = craft_wordmodel::Paragraph::with_text("Spaced", chr.clone());
+    spaced.props.space_before = Some(6.0);
+    spaced.props.space_after = Some(12.0);
+    spaced.props.indent_left = Some(36.0);
+    spaced.props.indent_first = Some(-18.0);
+    let mut plain = craft_wordmodel::Paragraph::with_text("Plain", chr.clone());
+    plain.props.indent_right = Some(-0.0);
+    plain.props.indent_first = Some(0.0);
+    plain.props.space_after = Some(f32::NAN);
+    // Values that round to zero print as 0 (never "-0"), and a first-line indent that does is left out.
+    let mut tiny = craft_wordmodel::Paragraph::with_text("Tiny", chr.clone());
+    tiny.props.indent_left = Some(-0.004);
+    tiny.props.indent_first = Some(0.001);
+    let mut heading = craft_wordmodel::Paragraph::with_text("Heading", chr).styled("Heading1");
+    heading.props.space_before = Some(24.0);
+    let mut d = Document::new();
+    d.body = vec![
+        craft_wordmodel::para_block(spaced),
+        craft_wordmodel::para_block(plain),
+        craft_wordmodel::para_block(tiny),
+        craft_wordmodel::para_block(heading),
+    ];
+    let fragment = export_fragment(&d);
+    assert!(fragment.contains("<p style=\"margin-top:6pt;margin-bottom:12pt;margin-left:36pt;text-indent:-18pt\">Spaced</p>"), "{fragment}");
+    assert!(fragment.contains("<p style=\"margin-right:0pt\">Plain</p>"), "{fragment}");
+    assert!(fragment.contains("<p style=\"margin-left:0pt\">Tiny</p>"), "{fragment}");
+    assert!(fragment.contains("<h1 style=\"margin-top:24pt\">Heading</h1>"), "{fragment}");
+    let page = export(&d);
+    assert!(!page.contains("margin-") && !page.contains("text-indent"), "{page}");
+}
+
+/// Quotes, list items and code keep the fragment's plain markup, while a paragraph between them
+/// still writes its spacing.
+#[test]
+fn the_fragment_keeps_quotes_and_lists_plain() {
+    let chr = craft_wordmodel::CharProps::default();
+    let mut quote = craft_wordmodel::Paragraph::with_text("Quoted", chr.clone()).styled("Quote");
+    quote.props.space_after = Some(10.0);
+    let mut body = craft_wordmodel::Paragraph::with_text("Body", chr.clone());
+    body.props.space_after = Some(8.0);
+    let mut d = Document::new();
+    let num = std::sync::Arc::make_mut(&mut d.numbering).add_list(craft_wordmodel::ListKind::Bullet);
+    let mut item = craft_wordmodel::Paragraph::with_text("Item", chr).styled("ListParagraph");
+    item.props.numbering = Some(craft_wordmodel::props::NumRef { num, level: 0 });
+    item.props.space_after = Some(6.0);
+    d.body = vec![craft_wordmodel::para_block(quote), craft_wordmodel::para_block(body), craft_wordmodel::para_block(item)];
+    let fragment = export_fragment(&d);
+    assert!(fragment.contains("<blockquote>\n<p>Quoted</p>\n</blockquote>"), "{fragment}");
+    assert!(fragment.contains("<p style=\"margin-bottom:8pt\">Body</p>"), "{fragment}");
+    assert!(fragment.contains("<ul><li>Item</li></ul>"), "{fragment}");
+}
+
+#[test]
+fn a_copied_table_keeps_single_and_multi_paragraph_cell_spacing() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut title = Paragraph::with_text("Name", CharProps::default());
+    title.props.space_after = Some(12.0);
+    title.props.line_spacing = Some(LineSpacing::Exactly(16.5));
+    let mut detail = Paragraph::with_text("Details", CharProps::default());
+    detail.props.space_before = Some(3.0);
+    detail.props.line_spacing = Some(LineSpacing::Multiple(1.5));
+    let title_props = title.props.clone();
+    let detail_props = detail.props.clone();
+    let mut table = Table::new(1, 2, 240.0);
+    table.rows[0].cells[0].blocks = vec![para_block(title.clone())];
+    table.rows[0].cells[1].blocks = vec![para_block(title), para_block(detail)];
+    let mut doc = Document::new();
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+    let imported = import(&export_fragment(&doc));
+    let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
+    for cell in &table.rows[0].cells {
+        let Block::Para(title) = &*cell.blocks[0] else { panic!("the cell keeps its title") };
+        assert_eq!(title.props.space_before, Some(0.0), "the wrapper must not introduce a browser margin");
+        assert_eq!(title.props.space_after, title_props.space_after);
+        assert_eq!(title.props.line_spacing, title_props.line_spacing);
+    }
+    let Block::Para(detail) = &*table.rows[0].cells[1].blocks[1] else { panic!("the cell keeps its detail paragraph") };
+    assert_eq!(detail.props.space_before, detail_props.space_before);
+    assert_eq!(detail.props.line_spacing, detail_props.line_spacing);
+    assert!(!export(&doc).contains("line-height:16.5pt"));
+}
+
+#[test]
+fn clipboard_table_margins_follow_the_source_defaults() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut doc = Document::new();
+    std::sync::Arc::make_mut(&mut doc.styles).default_para.space_before = Some(7.0);
+    let mut table = Table::new(1, 1, 120.0);
+    table.rows[0].cells[0].blocks = vec![para_block(Paragraph::with_text("Cell", CharProps::default()))];
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+    let imported = import(&export_fragment(&doc));
+    let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
+    let Block::Para(cell) = &*table.rows[0].cells[0].blocks[0] else { panic!("the clipboard keeps the cell paragraph") };
+    assert_eq!(cell.props.space_before, Some(7.0));
+    assert_eq!(cell.props.space_after, Some(0.0), "Table Grid overrides the document's default after spacing");
+}
+
+#[test]
+fn clipboard_automatic_spacing_is_zero_at_cell_boundaries() {
+    use craft_wordmodel::resolve::AUTO_SPACING;
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut automatic = Paragraph::with_text("Automatic spacing", CharProps::default());
+    automatic.props.space_before_auto = Some(true);
+    automatic.props.space_after_auto = Some(true);
+    let mut explicit = Paragraph::with_text("Explicit spacing", CharProps::default());
+    explicit.props.space_before = Some(5.0);
+    explicit.props.space_after = Some(9.0);
+    let mut table = Table::new(1, 3, 240.0);
+    let cells = &mut table.rows[0].cells;
+    cells[0].blocks = vec![para_block(automatic.clone())];
+    cells[1].blocks = vec![para_block(automatic.clone()), para_block(automatic)];
+    cells[2].blocks = vec![para_block(explicit)];
+    let mut doc = Document::new();
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+    let imported = import(&export_fragment(&doc));
+    let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
+    let spacing = |cell: usize, block: usize| {
+        let Block::Para(p) = &*table.rows[0].cells[cell].blocks[block] else { panic!("the clipboard keeps the paragraph") };
+        (p.props.space_before, p.props.space_after)
+    };
+    assert_eq!(spacing(0, 0), (Some(0.0), Some(0.0)));
+    assert_eq!(spacing(1, 0), (Some(0.0), Some(AUTO_SPACING)));
+    assert_eq!(spacing(1, 1), (Some(AUTO_SPACING), Some(0.0)));
+    assert_eq!(spacing(2, 0), (Some(5.0), Some(9.0)));
+}
+
+/// A list item's further paragraph keeps its alignment and page break in the fragment, without
+/// spacing or indents, as the item itself.
+#[test]
+fn the_fragment_leaves_a_list_items_further_paragraph_unspaced() {
+    let chr = craft_wordmodel::CharProps::default();
+    let mut d = Document::new();
+    let num = std::sync::Arc::make_mut(&mut d.numbering).add_list(craft_wordmodel::ListKind::Bullet);
+    let mut item = craft_wordmodel::Paragraph::with_text("Item", chr.clone()).styled("ListParagraph");
+    item.props.numbering = Some(craft_wordmodel::props::NumRef { num, level: 0 });
+    let mut more = craft_wordmodel::Paragraph::with_text("More", chr);
+    more.props.list_item = Some(0);
+    more.props.align = Some(craft_wordmodel::Align::Center);
+    more.props.page_break_before = Some(true);
+    more.props.indent_left = Some(72.0);
+    more.props.space_after = Some(6.0);
+    d.body = vec![craft_wordmodel::para_block(item), craft_wordmodel::para_block(more)];
+    let fragment = export_fragment(&d);
+    let more = fragment.split("<li>Item").nth(1).and_then(|s| s.split("</li>").next()).unwrap();
+    assert!(more.contains("More") && more.contains("text-align:center") && more.contains("break-before:page"), "{fragment}");
+    assert!(!fragment.contains("margin-"), "{fragment}");
+}
+
+/// Paragraphs in tables keep their indents. Code blocks keep the fragment's plain markup.
+#[test]
+fn the_fragment_keeps_table_cell_indents_and_plain_code() {
+    let d = import(
+        "<table><tr><td><p style='margin-left:20pt'>One</p><p style='margin-left:20pt'>Two</p></td></tr></table>         <pre style='margin-left:30pt'>code</pre>",
+    );
+    let fragment = export_fragment(&d);
+    assert!(fragment.contains("margin-left:20pt;line-height:1.15\">One</p>"), "{fragment}");
+    assert!(fragment.contains("margin-left:20pt;line-height:1.15\">Two</p>"), "{fragment}");
+    assert!(fragment.contains("<pre><code>code</code></pre>"), "{fragment}");
 }

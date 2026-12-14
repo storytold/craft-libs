@@ -1,0 +1,49 @@
+//! The design checks over this repository's mapped crates: structure and egui-ban rules, zero findings.
+
+#![allow(clippy::unwrap_used, reason = "tests")]
+
+use std::path::{Path, PathBuf};
+
+use craft_design_lint::{Config, LayerMaps, Metadata, check_workspace, load_families};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+#[test]
+fn mapped_crates_have_no_findings() {
+    let root = root();
+    let config = Config::load(&root.join("design-lint.toml")).unwrap();
+    let findings = check_workspace(&root, &config, &Metadata::run(&root).unwrap()).unwrap();
+    let listing = findings.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+    assert!(findings.is_empty(), "{listing}");
+}
+
+/// CI runs this crate's tests for a change only when the change reaches a path in this crate's
+/// `[package.metadata.craft] reads`, so every path `mapped_crates_have_no_findings` checks has to be there: the
+/// `[lint]` and `[[exempt]]` paths, the clone families' paths, and the source directory of every crate with a
+/// layer map.
+#[test]
+fn ci_reads_cover_the_checked_paths() {
+    let root = dunce::canonicalize(root()).unwrap();
+    let manifest: toml::Table = toml::from_str(&std::fs::read_to_string(root.join("crates/design-lint/Cargo.toml")).unwrap()).unwrap();
+    let reads: Vec<PathBuf> =
+        manifest["package"]["metadata"]["craft"]["reads"].as_array().unwrap().iter().map(|r| PathBuf::from(r.as_str().unwrap())).collect();
+
+    let config = Config::load(&root.join("design-lint.toml")).unwrap();
+    let mut checked: Vec<PathBuf> = config.paths.clone();
+    checked.extend(config.exempt.iter().map(|e| e.path.clone()));
+    checked.extend(load_families(&root, &root.join("design/clones")).unwrap().into_iter().flat_map(|f| f.paths));
+    let (maps, _) = LayerMaps::load(&root, &root.join("design/layers")).unwrap();
+    let meta = Metadata::run(&root).unwrap();
+    let libs: Vec<_> = meta.packages.iter().filter(|p| maps.get(&p.name).is_some()).filter_map(|p| p.lib_root.as_ref()).collect();
+    assert!(!libs.is_empty(), "no crate has a layer map under design/layers");
+    for lib in libs {
+        checked.push(dunce::canonicalize(lib.parent().unwrap()).unwrap().strip_prefix(&root).unwrap().to_owned());
+    }
+
+    checked.sort();
+    checked.dedup();
+    let missing: Vec<String> = checked.iter().filter(|c| !reads.iter().any(|r| c.starts_with(r))).map(|c| c.display().to_string()).collect();
+    assert!(missing.is_empty(), "add these paths to crates/design-lint/Cargo.toml's [package.metadata.craft] reads:\n{}", missing.join("\n"));
+}
