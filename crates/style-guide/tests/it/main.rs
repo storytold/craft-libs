@@ -70,6 +70,27 @@ fn a_theme_manager_can_link_only_to_an_internal_theme_part() {
 }
 
 #[test]
+fn a_theme_with_many_layout_parts_still_supplies_its_palette() {
+    use craft_opc::{PackageOut, RelsOut};
+
+    let mut package = PackageOut::default();
+    let mut root = RelsOut::default();
+    let theme = "theme/theme/theme1.xml";
+    root.add("officeDocument", theme, false);
+    package.rels("", &root);
+    package.xml_part(theme, "application/vnd.openxmlformats-officedocument.theme+xml", fixture::HOUSE_THEME_XML.as_bytes().to_vec());
+    // Generate extra parts for the original Orchard Studio theme. Only the linked theme is needed.
+    for variant in 1..=8 {
+        for layout in 1..=40 {
+            package.raw(&format!("variant{variant}/slideLayouts/slideLayout{layout}.xml"), b"<layout/>".to_vec());
+        }
+    }
+    let guide = load(fixture::MANIFEST, |_| Ok(Cursor::new(package.finish().unwrap()))).unwrap();
+    let original = load(fixture::MANIFEST, |_| Ok(Cursor::new(fixture::house_theme().unwrap()))).unwrap();
+    assert_eq!(guide.theme.colors.colors, original.theme.colors.colors);
+}
+
+#[test]
 fn optional_font_sources_ignore_future_roles_and_validate_known_ones() {
     let mut data: serde_json::Value = serde_json::from_slice(fixture::MANIFEST).unwrap();
     data["fontSources"]["mono"] = json!({"fallback":"monospace"});
@@ -78,6 +99,25 @@ fn optional_font_sources_ignore_future_roles_and_validate_known_ones() {
     assert_eq!(read(&data).unwrap().font_sources[&ThemeFont::Major].fallback.as_deref(), Some("sans-serif"));
     data["fontSources"]["major"]["fallback"] = json!(123);
     assert!(read(&data).is_err());
+}
+
+#[test]
+fn arrays_cannot_stand_in_for_manifest_objects() {
+    for (pointer, array) in [
+        ("/styles/title/page", json!([26])),
+        ("/fontSources", json!([null, null])),
+        ("/fontSources/major", json!([null, null, "serif"])),
+        ("/styles/title", json!([null, null, null, null])),
+        ("/styles/title/font", json!(["major", 700, null])),
+        ("/styles/title/color", json!(["accent1", 75000, 25000])),
+        ("/styles/title/slide", json!([36])),
+        ("", json!([2])),
+    ] {
+        let mut manifest: serde_json::Value = serde_json::from_slice(fixture::MANIFEST).unwrap();
+        *manifest.pointer_mut(pointer).unwrap() = array;
+        let result = load(manifest.to_string().as_bytes(), |_| -> io::Result<io::Empty> { panic!("opened a theme for an array at {pointer:?}") });
+        assert!(matches!(result, Err(Error::Manifest(_))), "expected an object at {pointer:?}, got {result:?}");
+    }
 }
 
 #[test]

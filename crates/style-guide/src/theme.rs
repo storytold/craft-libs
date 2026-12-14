@@ -11,7 +11,9 @@ use craft_xml::{Canonical, Doctype, El, Local, Options};
 
 use crate::GuideTheme;
 
-const LIMITS: Limits = Limits::new(256, 8 << 20, 12 << 20);
+// A theme can bundle layouts for multiple variants. Match craft-pptx's entry
+// limit while retaining the tighter byte budgets for the parts we actually read.
+const LIMITS: Limits = Limits::new(50_000, 8 << 20, 12 << 20);
 const NAMES: Canonical<'static> = Canonical::new(&[("a", NS_A), ("a", "http://purl.oclc.org/ooxml/drawingml/main")]);
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<GuideTheme, String> {

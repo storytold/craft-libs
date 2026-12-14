@@ -20,7 +20,9 @@ display `name`, a sibling `theme` filename, and a `styles` object. Conventionall
 include `title`, `subtitle`, `heading1` through `heading3`, `body`, `caption` and `quote`. You can
 also define custom roles. Applications decide how to map those roles to elements in a document.
 
-- Each style role must be unique. Page and slide sizes are independent, positive point
+- Write each style role, its `font`, `color`, `page` and `slide` settings, and each font source
+  as JSON objects with named fields. Each role must be unique.
+- Page and slide sizes are independent, positive point
   values that must remain finite and positive at single precision.
 - A font role is `major` or `minor`. The default weight is 400. For page styles, weights other
   than 400 and 700 require an exact `faceName`. Optional `fontSources` entries for `major` and
@@ -32,7 +34,9 @@ also define custom roles. Applications decide how to map those roles to elements
 
 The library accepts the manifest as a stream and opens the companion through a callback.
 Use a directory capability or the caller's equivalent authorization when opening that sibling.
-The library bounds both streams and uses the existing OPC reader and DrawingML theme parser.
+The manifest is limited to 1 MiB and the theme file to 16 MiB. The OPC reader indexes up to
+50,000 entries to accommodate themes with multiple layout variants. The loader reads only the
+linked parts, with limits of 8 MiB per part and 12 MiB in total after decompression.
 It returns the theme's color and font schemes. Applying the guide to a document or presentation
 is the consuming application's responsibility.
 

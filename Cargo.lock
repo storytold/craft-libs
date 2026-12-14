@@ -1904,6 +1904,7 @@ dependencies = [
  "craft-stencilcraft-document",
  "craft-stencilcraft-format",
  "craft-stream-codecs",
+ "craft-style-guide",
  "craft-suite-account",
  "craft-svg",
  "craft-table",

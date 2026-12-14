@@ -1,10 +1,38 @@
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
 
 use craft_drawingml::color::{ColorTransform, SchemeSlot};
 use craft_drawingml::style::ColorRef;
 use serde::Deserialize;
+use serde::de::{Deserializer, MapAccess, Visitor, value::MapAccessDeserializer};
 
 use crate::{Error, FontSource, Medium, Style, StyleFont, ThemeFont};
+
+// Derived structs also accept positional arrays. Require a map before forwarding
+// to serde so duplicate fields still reach the original deserializer.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        input.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
+fn optional_object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<Option<T>, D::Error> {
+    Ok(Option::<Object<T>>::deserialize(input)?.map(|Object(value)| value))
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,22 +51,23 @@ pub(crate) struct Manifest {
     styles: BTreeMap<String, Role>,
 }
 
-fn unique_roles<'de, D: serde::Deserializer<'de>>(input: D) -> Result<BTreeMap<String, Role>, D::Error> {
+fn unique_roles<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeMap<String, Role>, D::Error> {
     struct Roles;
-    impl<'de> serde::de::Visitor<'de> for Roles {
+    impl<'de> Visitor<'de> for Roles {
         type Value = BTreeMap<String, Role>;
 
         fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             formatter.write_str("an object with distinct style roles")
         }
 
-        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut roles = BTreeMap::new();
             while let Some(name) = map.next_key::<String>()? {
                 if roles.contains_key(&name) {
                     return Err(serde::de::Error::custom(format!("duplicate style role {name:?}")));
                 }
-                roles.insert(name, map.next_value()?);
+                let Object(role) = map.next_value()?;
+                roles.insert(name, role);
             }
             Ok(roles)
         }
@@ -47,13 +76,15 @@ fn unique_roles<'de, D: serde::Deserializer<'de>>(input: D) -> Result<BTreeMap<S
 }
 
 // Optional metadata from future applications may have entirely different shapes.
-fn font_sources<'de, D: serde::Deserializer<'de>>(input: D) -> Result<BTreeMap<ThemeFont, FontSource>, D::Error> {
+fn font_sources<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeMap<ThemeFont, FontSource>, D::Error> {
     #[derive(Deserialize)]
     struct Sources {
+        #[serde(default, deserialize_with = "optional_object")]
         major: Option<FontSource>,
+        #[serde(default, deserialize_with = "optional_object")]
         minor: Option<FontSource>,
     }
-    let sources = Sources::deserialize(input)?;
+    let Object(sources) = Object::<Sources>::deserialize(input)?;
     Ok([(ThemeFont::Major, sources.major), (ThemeFont::Minor, sources.minor)]
         .into_iter()
         .filter_map(|(role, source)| source.map(|s| (role, s)))
@@ -62,9 +93,13 @@ fn font_sources<'de, D: serde::Deserializer<'de>>(input: D) -> Result<BTreeMap<T
 
 #[derive(Deserialize)]
 struct Role {
+    #[serde(default, deserialize_with = "optional_object")]
     font: Option<StyleFont>,
+    #[serde(default, deserialize_with = "optional_object")]
     color: Option<ThemeColor>,
+    #[serde(default, deserialize_with = "optional_object")]
     page: Option<Medium>,
+    #[serde(default, deserialize_with = "optional_object")]
     slide: Option<Medium>,
 }
 
@@ -77,7 +112,7 @@ struct ThemeColor {
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<(Manifest, BTreeMap<String, Style>), Error> {
-    let Version { schema_version } = serde_json::from_slice(bytes)?;
+    let Object(Version { schema_version }) = serde_json::from_slice(bytes)?;
     if schema_version != 1 {
         return Err(Error::Version(schema_version));
     }
