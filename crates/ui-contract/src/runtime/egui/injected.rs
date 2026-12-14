@@ -346,11 +346,16 @@ impl Injected {
     }
 
     /// Drops the steps in flight whose pass has run and that do not rest, and the lanes left empty. `passes` holds
-    /// each lane's viewport pass count. A resting step ends in the input hook, which reads the input time.
-    fn settle(&mut self, passes: &[(ViewportId, u64)]) {
-        for (viewport, nr) in passes {
+    /// each lane's viewport pass count and the events its input holds for the next frame. A resting step ends in the
+    /// input hook, which reads the input time; so does a step whose events the frame it entered held back (behind a real
+    /// press there, H0): they run in the next frame, whose pass the step's request waits for.
+    fn settle(&mut self, passes: &[(ViewportId, u64, Vec<Event>)]) {
+        for (viewport, nr, held) in passes {
             if let Some(lane) = self.lanes.get_mut(viewport)
-                && lane.flight.as_ref().is_some_and(|flight| flight.pass < *nr && flight.until.is_none())
+                && lane
+                    .flight
+                    .as_ref()
+                    .is_some_and(|flight| flight.pass < *nr && flight.until.is_none() && !flight.step.events.iter().any(|event| held.contains(event)))
             {
                 lane.flight = None;
             }
@@ -984,8 +989,13 @@ pub(crate) fn idle_at_pass_end(ctx: &Context) -> bool {
 /// following request read the app before the drop.
 fn settled(ctx: &Context, ending: Option<ViewportId>) -> bool {
     let viewports: Vec<ViewportId> = Service::<Injected>::run(ctx, |injected| injected.lanes.keys().copied().collect());
-    let passes: Vec<(ViewportId, u64)> =
-        viewports.into_iter().map(|viewport| (viewport, pass::pass_nr(ctx, viewport).saturating_add(u64::from(ending == Some(viewport))))).collect();
+    let passes: Vec<(ViewportId, u64, Vec<Event>)> = viewports
+        .into_iter()
+        .map(|viewport| {
+            let nr = pass::pass_nr(ctx, viewport).saturating_add(u64::from(ending == Some(viewport)));
+            (viewport, nr, crate::runtime::frame::held_events(ctx, viewport))
+        })
+        .collect();
     let empty = Service::<Injected>::run(ctx, |injected| {
         injected.settle(&passes);
         injected.lanes.is_empty()

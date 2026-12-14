@@ -947,6 +947,18 @@ fn queue_key_in(
     reply
 }
 
+/// Queues `ui.key` holding `key` down (one step, no release) in the main window and parks its reply on the request's
+/// own number.
+fn queue_held_key(rig: &Rig, channel: &Rc<RefCell<craft_automation::control::ControlChannel>>, key: &str) -> std::sync::mpsc::Receiver<Value> {
+    use craft_automation::control::{ControlRequest, Reply};
+    let host = rig.host();
+    let params = json!({"key": key, "hold": true});
+    input_method("ui.key", &params, &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+    let (req, reply) = ControlRequest::new("ui.key", params);
+    channel.borrow_mut().settle(req, Reply::after_input_request(host.injected_last_request()), None, 0.0);
+    reply
+}
+
 /// Two input requests in flight: each reply carries only the refusals its own input caused, and input that caused
 /// none still replies `ok`.
 #[trial]
@@ -971,6 +983,33 @@ fn each_input_reply_carries_only_its_own_requests_refusals() {
     assert_eq!(a.try_recv().expect("A is answered"), json!({"ok": true, "result": null}));
     assert_eq!(b.try_recv().expect("B is answered"), json!({"ok": false, "error": "B is not available", "errors": ["B is not available"]}));
     assert_eq!(c.try_recv().expect("C is answered"), json!({"ok": false, "error": "C is not available", "errors": ["C is not available"]}));
+}
+
+/// A key the one-press rule holds back behind a real press of the same frame runs in the next frame, and its reply
+/// waits for it: the refusal it causes there reaches its own reply.
+#[trial]
+fn a_key_held_behind_a_real_press_replies_with_its_own_refusal() {
+    use craft_automation::control::ControlChannel;
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let channel = Rc::new(RefCell::new(ControlChannel::new(requests)));
+    let (mut rig, _) = refusing_rig(&channel, &[Key::B]);
+    rig.fx.settle();
+    let b = queue_held_key(&rig, &channel, "B");
+    let at = pos2(20.0, 20.0);
+    let press = Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+    rig.fx.frame(vec![Event::PointerMoved(at), press]);
+    assert!(b.try_recv().is_err(), "B's key waits behind the press, so its reply waits too");
+    let release = Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE };
+    rig.fx.frame(vec![release]);
+    let host = rig.host();
+    for _ in 0..32 {
+        if host.injected_idle() {
+            break;
+        }
+        rig.fx.frame(Vec::new());
+    }
+    rig.fx.frame(Vec::new());
+    assert_eq!(b.try_recv().expect("B is answered"), json!({"ok": false, "error": "B is not available", "errors": ["B is not available"]}));
 }
 
 /// Input cancelled after a request's input ran keeps that request's own reply; the request whose input was still

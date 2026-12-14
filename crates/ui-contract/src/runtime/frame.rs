@@ -868,6 +868,11 @@ pub(crate) fn holds_input(ctx: &Context, viewport: ViewportId) -> bool {
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.holds())
 }
 
+/// The events the one-press rule (H0) or the key stage holds for `viewport`'s next frame, whichever frame takes them.
+pub(crate) fn held_events(ctx: &Context, viewport: ViewportId) -> Vec<egui::Event> {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.events())
+}
+
 /// The events the one-press rule (H0) or the key stage held that the frame `frame` of `viewport` gets, read in its
 /// input hook before H0 hands them on.
 pub(crate) fn held_for(ctx: &Context, viewport: ViewportId, frame: u64) -> Vec<egui::Event> {
