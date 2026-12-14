@@ -206,10 +206,10 @@ fn a_note_edge_resizes_and_its_body_moves_on_the_pitch_rows() {
     roll.fixture.drag_at(end, vec2(beat + beat / 8.0, 0.0));
     let committed = one_gesture(&roll.take_edits(), GesturePhase::Commit);
     match committed.value() {
-        Some(NoteEdit::Resize { note: id, len }) => {
-            assert_eq!(*id, note.id, "the resize names the dragged note");
-            assert!(*len > note.len, "the note grew: {len:?}");
-            assert_eq!((note.start + *len).0.rem_euclid(BEAT.0), 0, "the end snapped to a beat: {len:?}");
+        Some(NoteEdit::Resize { notes, dlen, .. }) => {
+            assert_eq!(notes, &vec![note.id], "the resize names the dragged note");
+            assert!(*dlen > Tick::ZERO, "the note grew: {dlen:?}");
+            assert_eq!((note.start + note.len + *dlen).0.rem_euclid(BEAT.0), 0, "the end snapped to a beat: {dlen:?}");
         }
         other => panic!("an end drag resizes: {other:?}"),
     }
@@ -320,6 +320,82 @@ fn a_stem_edit_addresses_the_note_at_its_start() {
     let levels = std::mem::take(&mut roll.host.borrow_mut().levels);
     let edited = level_notes(&levels);
     assert!(edited.len() == 1 && [first.id, second.id].contains(&edited[0]), "one of the two notes changes: {levels:?}");
+}
+
+/// The notes and change of length of a resize edit.
+fn resize_of(edit: &EditEvent<NoteEdit>) -> (Vec<u64>, Tick) {
+    match edit.value() {
+        Some(NoteEdit::Resize { notes, dlen, .. }) => (notes.clone(), *dlen),
+        other => panic!("an end drag resizes: {other:?}"),
+    }
+}
+
+/// An end drag on a selected note takes hold of the whole selection: while held it only previews (no commit, the host's
+/// notes unchanged), and its release commits once, every held note's length changed by the grabbed note's change to
+/// its snapped end. A release back near where the drag began commits no change (LoopCraft #64).
+#[trial]
+fn an_end_drag_resizes_the_whole_selection_once_on_release_and_a_release_near_its_start_changes_nothing() {
+    let (first, second, other) =
+        (PianoNote::new(1, beats(0), beats(2), 60), PianoNote::new(2, beats(4), beats(2), 62), PianoNote::new(3, beats(8), beats(1), 64));
+    let mut roll = Roll::new(Setup { notes: vec![first.clone(), second.clone(), other], top: 66.0, ..Setup::default() });
+    roll.host.borrow_mut().selection = vec![1, 2];
+    roll.fixture.idle(2);
+    let rect = roll.note(0);
+    let beat = rect.width() / 2.0;
+    let end = pos2(rect.right() - 1.0, rect.center().y);
+
+    roll.fixture.drag_hold_at(end, vec2(beat * 2.0 + beat / 8.0, 0.0));
+    let held = roll.take_edits();
+    assert!(!held.is_empty() && held.iter().all(|edit| edit.phase() != Some(GesturePhase::Commit)), "a held resize commits nothing: {held:?}");
+    let (notes, dlen) = resize_of(held.last().expect("the drag reported"));
+    assert_eq!(notes, vec![1, 2], "the resize holds the whole selection");
+    assert_eq!(dlen, beats(2), "the preview's change is the grabbed note's, to the snapped end");
+    roll.fixture.release_at(end + vec2(beat * 2.0 + beat / 8.0, 0.0));
+    let committed = one_gesture(&[held, roll.take_edits()].concat(), GesturePhase::Commit);
+    assert_eq!(resize_of(&committed), (vec![1, 2], beats(2)), "the release commits once, to every note it held");
+    roll.fixture.idle(60);
+
+    roll.fixture.drag_hold_at(end, vec2(beat * 3.0, 0.0));
+    roll.fixture.release_at(end + vec2(2.0, 0.0));
+    let committed = one_gesture(&roll.take_edits(), GesturePhase::Commit);
+    assert_eq!(resize_of(&committed).1, Tick::ZERO, "a release back near where the drag began changes nothing");
+}
+
+/// Escape pressed in the frame the held resize is let go cancels it: no length changes, whatever the release does
+/// (LoopCraft #64: "escape with the release in one frame changes nothing").
+#[trial]
+fn escape_in_the_frame_of_a_resizes_release_cancels_it() {
+    let note = PianoNote::new(1, beats(0), beats(2), 60);
+    let mut roll = Roll::new(Setup { notes: vec![note], top: 62.0, ..Setup::default() });
+    let rect = roll.note(0);
+    let end = pos2(rect.right() - 1.0, rect.center().y);
+    let to = end + vec2(rect.width(), 0.0);
+    roll.fixture.drag_hold_at(end, to - end);
+    roll.fixture.frame(vec![input::key_press(Key::Escape, Modifiers::NONE), craft_ui::testing::pointer::release(to)]);
+    roll.fixture.idle(4);
+    let edits = roll.take_edits();
+    one_gesture(&edits, GesturePhase::Cancel);
+    assert!(edits.iter().all(|edit| edit.phase() != Some(GesturePhase::Commit)), "nothing commits: {edits:?}");
+}
+
+/// With the rows scrolled by part of a row, a press on the empty grid places its note on the row under the pointer, the
+/// row the gutter shows there (LoopCraft #130: rows stay put after scrolling).
+#[trial]
+fn a_press_places_on_the_row_under_the_pointer_while_the_rows_are_scrolled_by_part_of_a_row() {
+    let mut roll = Roll::new(Setup { gutter: Some(48..=72), top: 63.4, ..Setup::default() });
+    let keys = roll.id().with("keys");
+    let rows: Vec<(u8, Rect)> =
+        (48u8..=72).filter_map(|key| Some((key, roll.fixture.part_rect(keys, PartKey::new("key").at(u64::from(key)))?))).collect();
+    assert!(rows.len() >= 3, "the gutter shows rows: {rows:?}");
+    for (key, row) in rows.into_iter().filter(|(_, row)| row.height() > 2.0).take(4) {
+        for y in [row.top() + 1.0, row.center().y, row.bottom() - 1.0] {
+            roll.host.borrow_mut().places.clear();
+            roll.fixture.click_at(pos2(row.right() + 200.0, y));
+            roll.fixture.idle(30);
+            let placed: Vec<u8> = roll.host.borrow().places.iter().map(|(_, key, _)| *key).collect();
+            assert_eq!(placed, [key], "a press at {y} in the row of {key} places there");
+        }
+    }
 }
 
 /// A key press and its release with `modifiers`, as two frames.

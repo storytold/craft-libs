@@ -157,9 +157,9 @@ impl Doc {
                     note.key = (i16::from(note.key) + dkey).clamp(0, 127) as u8;
                 }
             }
-            NoteEdit::Resize { note, len } => {
-                if let Some(note) = self.notes.iter_mut().find(|held| held.id == *note) {
-                    note.len = *len;
+            NoteEdit::Resize { notes, dlen, least } => {
+                for note in self.notes.iter_mut().filter(|note| notes.contains(&note.id)) {
+                    note.len = (note.len + *dlen).max(*least);
                 }
             }
             NoteEdit::Lengthen { notes, by } => {
