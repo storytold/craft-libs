@@ -83,10 +83,13 @@ pub struct Glyph {
     /// The box (least and greatest corner) AutoCAD measures the shape by when it lays text out,
     /// `None` for a shape that draws nothing. Line runs count as drawn; an arc counts as
     /// the box its chord makes with the chord moved by the arc's sagitta (chord midpoint to arc
-    /// midpoint), which is how AutoCAD's MTEXT wrapping and justification measure SHX fonts:
-    /// exact for a half turn and (√2 − 1)/2 of the radius past a quarter-turn arc (octant-arc
-    /// fonts such as isocp.shx). An arc longer than a half turn is measured in half-turn pieces,
-    /// which matches AutoCAD on the degree circles of simplex, romans and isocp and on bold.shx.
+    /// midpoint), which is how AutoCAD's MTEXT wrapping and justification measure SHX fonts.
+    /// It is the arc's own box for a half turn whose ends lie on an axis, reaches (√2 − 1)/2 of
+    /// the radius past an axis-aligned quarter-turn arc (octant-arc fonts such as isocp.shx), and
+    /// is larger than the arc for a half turn whose chord is slanted, so it is not an ink box. An
+    /// arc longer than a half turn is measured in equal pieces of at most a half turn (a 270° arc
+    /// as two of 135°), which matches AutoCAD on the degree circles of simplex, romans and isocp
+    /// and on bold.shx.
     pub extent: Option<(Point, Point)>,
     /// The points [`Glyph::extent`] is the box of: the ends of drawn runs and the corners of
     /// each arc's chord-and-sagitta box. Slanted text (an oblique angle) is measured by these
