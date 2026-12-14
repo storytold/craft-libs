@@ -587,11 +587,12 @@ pub fn rgb_mesh(rect: Rect, heights: &[Vec<f32>], colors: &[Color32], blend: Ble
 
 #[cfg(all(test, feature = "screen-testing"))]
 pub(crate) mod tests {
-    use super::*;
-
+    use super::{LevelRange, OutsideFill, paint_outside};
+    use craft_ui::primitives::ContentPainterCx;
     use craft_ui::runtime::env::Env;
     use craft_ui::style::Ink;
     use craft_ui::testing::{Frames, trial};
+    use egui::{Color32, Rect, Shape, pos2};
 
     #[trial]
     fn a_partly_visible_histogram_emits_only_hatches_that_can_reach_its_clip() {
