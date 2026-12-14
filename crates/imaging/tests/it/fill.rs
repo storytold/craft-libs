@@ -692,9 +692,13 @@ fn polygonal_fill_two_point_closure_releases_pending_preview() {
         }
         rig.fixture.idle(2);
         assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "a two-point line does not make a fill edit");
-        assert_ne!(rig.with(|workspace| workspace.settings().opacity), 75.0, "the preview change uses a distinct setting value");
+        assert_ne!(
+            rig.with(|workspace| workspace.settings().color_adaptation),
+            ColorAdaptation::High,
+            "the preview change uses a distinct fill parameter"
+        );
         let preview_jobs_before = rig.preview_jobs();
-        rig.with(|workspace| workspace.settings_mut().opacity = 75.0);
+        rig.with(|workspace| workspace.settings_mut().color_adaptation = ColorAdaptation::High);
         rig.fixture.idle(2);
         assert!(rig.preview_jobs() > preview_jobs_before, "two-point closure releases the pending preview");
 
