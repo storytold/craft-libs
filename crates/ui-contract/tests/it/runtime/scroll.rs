@@ -88,6 +88,31 @@ fn resetting_before_body_layout_cancels_its_pending_wheel_share() {
 }
 
 #[trial]
+fn resetting_before_body_layout_cancels_its_pending_access_scroll() {
+    let mut frames = Frames::new();
+    let owner = Id::unique("reset before access scroll");
+    let other = Id::unique("another access scroll owner");
+    let reset = Cell::new(None);
+    let mut show = |ui: &mut Ui| {
+        if let Some(id) = reset.take() {
+            reset_scroll(ui.ctx(), id);
+        }
+        body(ui, owner);
+    };
+    frames.idle(3, &mut show);
+    frames.frame(vec![access_request(AccessActionKind::ScrollDown, owner)], &mut show);
+    assert!(scroll_position(&frames.ctx, owner).y > 0.0, "the access action scrolls before reset");
+
+    reset.set(Some(owner));
+    frames.frame(vec![access_request(AccessActionKind::ScrollDown, owner)], &mut show);
+    assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "the routed access action cannot scroll past the reset");
+
+    reset.set(Some(other));
+    frames.frame(vec![access_request(AccessActionKind::ScrollDown, owner)], &mut show);
+    assert!(scroll_position(&frames.ctx, owner).y > 0.0, "resetting another owner preserves a later access action");
+}
+
+#[trial]
 fn resetting_inside_a_body_cancels_an_access_scroll_from_its_old_offset() {
     let mut frames = Frames::new();
     let owner = Id::unique("reset inside access scroll");

@@ -156,9 +156,10 @@ pub(crate) fn child_reveal(ctx: &Context, owner: Id, quiet: bool) -> Option<Id> 
 /// Each move carries whether it came through a region's fallback collection (`ContainerProps::fallback_collection`).
 pub(crate) struct ScrollMoves(Vec<(Id, NavMove, MoveMods, bool)>);
 
-/// Cancels the wheel input, reveals, and keyboard moves queued for a resetting scroll body.
+/// Cancels the input and reveals queued for a resetting scroll body.
 pub(crate) fn clear_scroll_requests(ctx: &Context, owner: Id) {
     crate::runtime::wheel::reset_scroll_owner(ctx, owner);
+    crate::runtime::keys::discard_scroll_access(ctx, owner);
     pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.retain(|reveal| reveal.owner != owner));
     pass_state::with::<ScrollMoves, _>(ctx, |moves| moves.0.retain(|(id, ..)| *id != owner));
 }

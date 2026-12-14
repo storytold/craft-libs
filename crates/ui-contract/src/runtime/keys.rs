@@ -56,8 +56,8 @@ pub use intents::settle;
 #[doc(hidden)]
 pub use intents::take_submit;
 pub(crate) use intents::{
-    Lent, context_part, context_request, context_requests, give_back, hand_on_cancel, lend, request_context, route_whole_reset, scope_escape,
-    take_cancel, take_every_escape, take_window_cancel,
+    Lent, context_part, context_request, context_requests, discard_scroll_access, give_back, hand_on_cancel, lend, request_context,
+    route_whole_reset, scope_escape, take_cancel, take_every_escape, take_window_cancel,
 };
 pub use intents::{with_canvas_window_intents, with_window_intents};
 pub(crate) use nodes::{redirect_node, register_disabled, register_expanded, register_node};
@@ -374,6 +374,8 @@ struct TabPress {
 #[derive(Clone)]
 struct Item {
     intent: Intent,
+    /// Whether this intent was discarded while a copy of the queue can still settle by index.
+    discarded: bool,
     /// A physical left or right arrow: under right-to-left text it reads as the opposite logical move.
     horizontal: bool,
     /// The press or text it came from; `None` for an intent of no one event.
