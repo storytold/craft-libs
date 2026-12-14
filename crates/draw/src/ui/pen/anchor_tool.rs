@@ -10,7 +10,7 @@ use craft_ui::primitives::{Draw, ToolIcon};
 use egui::Vec2;
 
 /// The apex of the Convert Point icon's caret, in the units of the icon's box.
-const CONVERT_TIP: Vec2 = Vec2::new(ICON_BOX / 2.0, 5.5);
+pub(super) const CONVERT_TIP: Vec2 = Vec2::new(ICON_BOX / 2.0, 5.5);
 
 /// The canvas tool of Add Anchor Point, Delete Anchor Point, Convert Point and Direct Selection. Every press of these
 /// tools is the path overlay's ([`PathMode::resolve`](super::PathMode::resolve) gives its tool); a press off the

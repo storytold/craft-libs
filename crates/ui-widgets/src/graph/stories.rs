@@ -19,7 +19,7 @@ const PAN_UP: f32 = 48.0;
 /// How far the bounded-text story shrinks the graph.
 const ZOOMED_OUT: f32 = 0.33;
 /// The screen sizes the bounded-text story holds its titles and footers between.
-const TEXT_BOUNDS: NodeTextBounds = NodeTextBounds { title: (7.0, 16.0), footer: (5.5, 13.0) };
+const TEXT_BOUNDS: NodeTextBounds = NodeTextBounds { title: (7.0, 16.0), footer: (5.5, 13.0), max_local_size: Some(96.0) };
 
 const NODE_WIDTH: f32 = 140.0;
 const NODE_HEIGHT: f32 = 72.0;

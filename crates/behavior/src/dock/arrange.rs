@@ -90,6 +90,10 @@ impl Arrangement {
     }
 }
 
+pub(super) fn tile_columns(panes: usize) -> usize {
+    (panes.max(1) as f32).sqrt().ceil() as usize
+}
+
 /// The cells of an n-up or Tile All arrangement inside `area`, in reading order. `Tile All
 /// Vertically` gives `n` columns, `Horizontally` `n` rows, 3-up Stacked one left cell and two
 /// stacked on the right, 4-up and 6-up grids of 2×2 and 3×2.
@@ -120,7 +124,7 @@ pub fn arrange_rects(arrangement: Arrangement, area: Rect, n: usize) -> Option<V
         Arrangement::FourUp => grid(2, 2, 4),
         Arrangement::SixUp => grid(3, 2, 6),
         Arrangement::Tile => {
-            let cols = (n as f32).sqrt().ceil() as usize;
+            let cols = tile_columns(n);
             grid(cols, n.div_ceil(cols), n)
         }
         _ => return None,

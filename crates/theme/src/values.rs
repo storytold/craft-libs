@@ -239,6 +239,8 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::SurfacePanel => Neutral(panel_step(mode)),
         T::SurfaceChrome => Same(T::SurfacePanel),
         T::SurfaceLane => Same(T::SurfaceSunken),
+        // A step lighter than the panel in either mode, as a dialog's title strip stands apart from its body.
+        T::SurfaceTitle => Same(T::SurfaceRaised),
         T::SurfaceRaised => Anchored(pick(4, 1)),
         T::SurfaceSunken => Anchored(1),
         // A filled tile rests on the theme's own hover fill, so the pointer adds only its edge.
@@ -392,6 +394,11 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::CaptionCloseHover => Fixed(Rgba::rgb(0xc4, 0x2b, 0x1c)),
         T::CaptionClosePressed => Faded(T::CaptionCloseHover, CAPTION_CLOSE_PRESSED_ALPHA),
         T::CaptionCloseText => Fixed(Rgba::WHITE),
+        // A dialog's close square is a clear red in every theme, lighter than the window caption's.
+        T::CaptionDialogClose => Fixed(Rgba::rgb(0xe7, 0x3b, 0x3b)),
+        T::CaptionDialogClosePressed => Faded(T::CaptionDialogClose, CAPTION_CLOSE_PRESSED_ALPHA),
+        // White on the close red in every theme; the contrast pass keeps it at 3:1 on a pinned red.
+        T::CaptionDialogCloseText => Fixed(Rgba::WHITE),
         T::CaptionDisc => Faded(T::TextNormal, CAPTION_DISC_ALPHA),
         T::CaptionInactive => Same(T::TextFaint),
         T::CaptionPressed => Same(T::TextMuted),
@@ -447,6 +454,8 @@ const TEXT_BGS: &[Bg] = &[
     Token(T::SurfaceChrome),
     Token(T::SurfaceRaised),
     Token(T::SurfaceSunken),
+    // A flat dialog's title strip: the title in `text.normal` stands on it.
+    Token(T::SurfaceTitle),
     Token(T::SurfaceControl),
     Token(T::StateHover),
     Token(T::StatePressed),
@@ -476,6 +485,8 @@ pub(super) const RULES: &[PairRule] = &[
     rule(&[T::TextFaint, T::TextMuted], &[Token(T::SurfaceChrome)], CONTROL_EDGE_MIN.0, CONTROL_EDGE_MIN.1),
     rule(&[T::TextOnSelected], SELECTED_BGS, TEXT_MIN.0, TEXT_MIN.1),
     rule(&[T::TextOnInverse], &[Token(T::SurfaceInverse)], TEXT_MIN.0, TEXT_MIN.1),
+    // The close x of a flat dialog title is a control's glyph on the close red.
+    rule(&[T::CaptionDialogCloseText], &[Token(T::CaptionDialogClose)], NON_TEXT_MIN.0, NON_TEXT_MIN.1),
     rule(&[T::AccentText], CONTROL_BGS, TEXT_MIN.0, TEXT_MIN.1),
     // After `accent.text`, which it starts from.
     rule(&[T::AccentOnSoft], &[Token(T::AccentSoft)], TEXT_MIN.0, TEXT_MIN.1),

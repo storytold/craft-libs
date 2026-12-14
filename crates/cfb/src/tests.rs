@@ -143,6 +143,34 @@ fn unicode_names() {
     assert_eq!(cf.read_path("üNÏCØDÉ ストリーム").unwrap(), vec![9; 10]);
 }
 
+#[test]
+fn simple_uppercase_names_fold_case_insensitively() {
+    // §2.6.4 uppercases one UTF-16 code unit with the Unicode simple mapping. The full mapping
+    // of U+1F80..U+1F87, U+1F90..U+1F97 and U+1FA0..U+1FA7 expands to a base letter and U+0399,
+    // so these characters stayed unfolded while their titlecase forms did not.
+    let mut pairs = Vec::new();
+    for base in [0x1F80, 0x1F90, 0x1FA0] {
+        for i in 0..8 {
+            pairs.push((char::from_u32(base + i).unwrap(), char::from_u32(base + i + 8).unwrap()));
+        }
+    }
+    for (lower, upper) in [(0x1FB3, 0x1FBC), (0x1FC3, 0x1FCC), (0x1FF3, 0x1FFC)] {
+        pairs.push((char::from_u32(lower).unwrap(), char::from_u32(upper).unwrap()));
+    }
+
+    let mut w = Writer::default();
+    for &(lower, upper) in &pairs {
+        assert!(compare_names(&upper.to_string(), &lower.to_string()).is_eq(), "{lower:?} and {upper:?}");
+        w.stream(Writer::ROOT, &upper.to_string(), vec![4; 4]).unwrap();
+        assert!(w.stream(Writer::ROOT, &lower.to_string(), vec![]).is_err(), "duplicate {lower:?}");
+    }
+    let b = w.finish();
+    let cf = CompoundFile::open(&b).unwrap();
+    for &(lower, _) in &pairs {
+        assert_eq!(cf.read_path(&lower.to_string()).unwrap(), vec![4; 4], "{lower:?}");
+    }
+}
+
 fn put_u32(b: &mut [u8], at: usize, v: u32) {
     b[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }

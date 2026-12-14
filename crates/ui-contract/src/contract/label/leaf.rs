@@ -71,7 +71,7 @@ pub(super) struct LabelLeaf {
     pub(super) differs: bool,
     /// The reset value as the control words it, which the dot's tooltip names; `None` names no default.
     pub(super) default: Option<String>,
-    /// The width the dot's slot takes at the end of the label, 0 without one.
+    /// The width the dot's slot takes at the end of the label ([`reset_slot`]), 0 without one.
     slot: f32,
     pub(super) icon: Option<IconSpec<'static>>,
     /// A glyph shown in place of the name, icon and detail.
@@ -115,6 +115,11 @@ impl LabelLeaf {
     /// The width the trailing content and its gap take at the end of the label.
     fn trailing_width(&self, gap: f32) -> f32 {
         if self.trailing.x > 0.0 { gap + self.trailing.x } else { 0.0 }
+    }
+
+    /// The cell of the dot in `flow`, the label's rect: the slot without the `gap` that sets it off the text.
+    fn mark_cell(&self, flow: Flow, gap: f32) -> Rect {
+        flow.take_end((self.slot - gap).max(0.0)).0
     }
 
     fn sample() -> Self {
@@ -315,13 +320,13 @@ impl Component for LabelLeaf {
 
     fn parts(&mut self, _rect: Rect, cx: &mut PartsCx<'_, Self>) {
         if self.slot > 0.0 && self.differs {
-            let (slot, _) = cx.flow.take_end(self.slot);
+            let mark = self.mark_cell(cx.flow, cx.style.gap);
             let words = cx.env.words::<CommonWords>();
             let tip = match &self.default {
                 Some(value) => words.reset_to_value.fill(&[("value", value.as_str())]),
                 None => words.reset_to_default.as_str().to_owned(),
             };
-            cx.part(DOT, slot).sense(Sense::CLICK).state_layer().tooltip(tip).pointer_only("the Reset command");
+            cx.part(DOT, mark).sense(Sense::CLICK).state_layer().tooltip(tip).pointer_only("the Reset command");
         }
     }
 
@@ -334,7 +339,8 @@ impl Component for LabelLeaf {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let flow = Flow::new(cx.rect, cx.core.env.direction().is_rtl());
-        let (slot, mut rest) = flow.take_end(self.slot);
+        let mark = self.mark_cell(flow, cx.style.gap);
+        let mut rest = flow.take_end(self.slot).1;
         let draw = ui.draw();
         let ink = cx.resolve(&cx.style.glyph);
         let icon_of = |icon: &IconSpec<'static>| IconSpec { color: ink.or(icon.color), ..icon.clone() };
@@ -355,7 +361,7 @@ impl Component for LabelLeaf {
         if !self.named {
             // The content is the label: the step shows it in the label's rect.
             if self.slot > 0.0 {
-                draw.reset_mark(&cx.style.reset, slot.center(), self.differs);
+                draw.reset_mark(&cx.style.reset, mark.center(), self.differs);
             }
             return;
         }
@@ -428,7 +434,7 @@ impl Component for LabelLeaf {
             }
         }
         if self.slot > 0.0 {
-            draw.reset_mark(&cx.style.reset, slot.center(), self.differs);
+            draw.reset_mark(&cx.style.reset, mark.center(), self.differs);
         }
     }
 
@@ -442,6 +448,17 @@ impl Component for LabelLeaf {
             activated: self.activated,
         }
     }
+}
+
+/// The width the reset dot's slot takes at the end of the label of `side`: `space.gap.inline`, which sets the dot off
+/// the text, and the dot's cell. 0 for a label that shows no dot.
+pub(super) fn reset_slot(env: &Env, side: &SideLabel, resettable: bool) -> f32 {
+    if resettable && side.reset_dot { env.tokens.space.gap.inline + env.tokens.size.handle.sm } else { 0.0 }
+}
+
+/// The width of the reset dot's own cell in a [`reset_slot`] of `slot`: the slot without its gap, 0 without a dot.
+pub(super) fn reset_cell(env: &Env, slot: f32) -> f32 {
+    (slot - env.tokens.space.gap.inline).max(0.0)
 }
 
 /// The colon a beside label draws after its shown text in a form (`LabelScheme::Form`), unless that text ends in one:
