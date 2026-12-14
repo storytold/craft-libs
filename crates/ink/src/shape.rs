@@ -426,18 +426,16 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
         let along = |q: [f32; 2]| (q[0] - tip[0]) * dir[0] + (q[1] - tip[1]) * dir[1];
         let hysteresis = (0.01 * shaft).max(0.5);
         let allow = 1.5 * return_near;
-        let mut previous = along(closing);
-        let mut extreme = previous;
-        let mut run_start = previous;
+        let mut run_start = along(closing);
+        let mut extreme = run_start;
         let mut run_direction = 0i8;
         let mut saw_reversal = false;
         for q in &between {
             let current = along(*q);
             if run_direction == 0 {
-                let delta = current - previous;
-                if delta != 0.0 {
-                    run_direction = if delta > 0.0 { 1 } else { -1 };
-                    run_start = previous;
+                let displacement = current - run_start;
+                if displacement.abs() > hysteresis {
+                    run_direction = if displacement > 0.0 { 1 } else { -1 };
                     extreme = current;
                 }
             } else if (run_direction > 0 && current > extreme) || (run_direction < 0 && current < extreme) {
@@ -454,7 +452,6 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
                     extreme = current;
                 }
             }
-            previous = current;
         }
         if saw_reversal && (extreme - run_start).abs() > allow {
             return None;
@@ -2086,6 +2083,8 @@ mod tests {
         // A sub-point correction before the second barb is not a large reversal.
         let corrected = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [106.0, 0.0], [94.0, 0.0], [94.01, 0.0], [80.0, 20.0]];
         assert!(matches!(recognise(&corrected), Some(InkShape::Arrow { .. })), "{:?}", recognise(&corrected));
+        let initial_correction = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [106.0, 0.0], [106.01, 0.0], [94.0, 0.0], [80.0, 20.0]];
+        assert!(matches!(recognise(&initial_correction), Some(InkShape::Arrow { .. })), "{:?}", recognise(&initial_correction));
     }
 
     #[test]
