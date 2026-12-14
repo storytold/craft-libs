@@ -107,9 +107,14 @@ fn export_as_keeps_its_footer_reachable_with_larger_fonts_in_a_short_viewport() 
 
 #[trial]
 fn export_as_keeps_its_resized_footer_reachable_when_the_window_shrinks() {
+    let asked = Rc::new(RefCell::new(None::<PathRequest>));
+    let requests = Rc::clone(&asked);
     let mut options = ExportOptions::default();
     let mut fixture = Fixture::new(move |ui| {
-        let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut options)).show(ui);
+        let mut out = ExportAsDialog::new("Poster", document(), Bind::bound(&mut options)).show(ui);
+        if let Some(request) = out.requests.take_path() {
+            *requests.borrow_mut() = Some(request);
+        }
     });
     fixture.window(Vec2::new(1440.0, 1000.0)).settle();
     let initial = fixture.by_role(Role::DIALOG).first().expect("Export As is open").rect;
@@ -126,6 +131,12 @@ fn export_as_keeps_its_resized_footer_reachable_when_the_window_shrinks() {
     let export = fixture.by_label("Export…").expect("the Export action");
     assert!(viewport.contains_rect(export.rect), "the footer stays inside the smaller window: {export:?} in {viewport:?}");
     assert!(dialog.contains_rect(export.rect), "the footer stays inside the resized dialog: {export:?} in {dialog:?}");
+    fixture.click(&export).settle();
+    assert!(asked.borrow().is_some(), "the footer action remains reachable after the resize");
+
+    fixture.window(Vec2::new(1440.0, 1000.0)).settle();
+    let restored = fixture.by_role(Role::DIALOG).first().expect("Export As remains open").rect;
+    assert_eq!(restored.size(), resized.size(), "the original user-sized dimensions return when the window grows");
 }
 
 #[trial]

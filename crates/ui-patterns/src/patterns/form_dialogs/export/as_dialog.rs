@@ -344,9 +344,9 @@ impl<'a> ExportAsDialog<'a> {
             .outer_gesture(true)
             .answers(answers)
             .shaped(|dialog| {
-                dialog
-                    .resizable(true)
-                    .overlay(|overlay| overlay.size(OPEN_SIZE).size_limits(SizeLimits::new(min_size, viewport_size)).bounds(viewport))
+                dialog.resizable(true).overlay(|overlay| {
+                    overlay.size(OPEN_SIZE).size_limits(SizeLimits::new(min_size, viewport_size)).bounds(viewport).fit_saved_layer_size_to_room(true)
+                })
             });
         if let Some(open) = open {
             dialog = dialog.opened(open);
