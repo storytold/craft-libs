@@ -367,7 +367,7 @@ fn a_page_at_the_documents_edge_stops_there_with_overscroll_off() {
 }
 
 #[trial]
-fn a_page_runs_past_the_documents_edge_with_overscroll_on() {
+fn a_page_past_the_documents_edge_stops_at_the_overscroll_limit_with_overscroll_on() {
     let (mut fixture, view) = rig(Platform::Windows, true);
     let mut at_edge = view.get();
     at_edge.center.y = 4000.0 - f64::from(at_edge.rect.height()) / 2.0;
@@ -375,8 +375,16 @@ fn a_page_runs_past_the_documents_edge_with_overscroll_on() {
     fixture.settle();
     let before = view.get();
     let page = page_of_the_shown(&before);
-    // The notch that pages off the end: with Overscroll on the canvas is free to show the pasteboard past it.
+    // The notch that pages off the end: with Overscroll on the canvas shows the pasteboard past the edge, but no
+    // further than the limit a wheel line and the Page keys stop at, where a strip of the document stays in view.
     wheel_line(&mut fixture, &view, -1.0, Modifiers::SHIFT);
     let after = view.get();
-    assert!((after.center.y - before.center.y - page).abs() < 1.0, "Overscroll on runs the whole page past the edge: {before:?} -> {after:?}");
+    assert!(after.center.y > before.center.y + 1.0, "Overscroll on pages past the edge: {before:?} -> {after:?}");
+    assert!(after.center.y < before.center.y + page - 1.0, "but stops before a whole page: {before:?} -> {after:?}");
+    let top = after.center.y - f64::from(after.rect.height()) / 2.0 / after.zoom;
+    assert!(top < 4000.0, "part of the document stays in view at the top: {after:?}");
+    // Another notch leaves the view at that limit.
+    wheel_line(&mut fixture, &view, -1.0, Modifiers::SHIFT);
+    let again = view.get();
+    assert!((again.center.y - after.center.y).abs() < 1e-6, "another page stays at the limit: {after:?} -> {again:?}");
 }

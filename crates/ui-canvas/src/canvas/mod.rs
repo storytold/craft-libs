@@ -860,6 +860,13 @@ impl<'a> Canvas<'a> {
                     motion.pan_rest.pan(view, delta, pixels_per_point);
                     read.jumped |= *view != before;
                 }
+                // A Shift + wheel page is a pan along the screen's height (production's #12029): it neither zooms nor
+                // halts the eased wheel, and the overscroll limit below holds it as it holds a wheel line or a Page key.
+                page @ WheelAction::Page(..) => {
+                    let at = wheel.at.unwrap_or_else(|| view.rect.center());
+                    let scheme = cx.env.get::<ZoomScheme>();
+                    read.jumped |= WheelNavigation::apply_in(view, page, at, document, pixels_per_point, &scheme, &self.navigation);
+                }
                 action => {
                     read.zoomed = true;
                     // The pointer the wheel came at: the canvas's own widget is not hovered where an app widget in
