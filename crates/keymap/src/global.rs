@@ -71,8 +71,8 @@ pub enum GlobalError {
     /// (Ctrl+8 for Ctrl+[). A symbol the layout types with Shift is refused with Shift in the chord
     /// (Ctrl+Shift+. on French AZERTY), since the keymap writes that press without Shift (Ctrl+.).
     /// A key is also refused when another layout group types a different key a chord can name.
-    /// This check covers the first two layout groups, which the core keyboard mapping lists
-    /// first. Groups 3 and 4 are not checked.
+    /// This X11 check covers the first two layout groups. For Windows punctuation the installed
+    /// layouts must agree on one virtual key and modifier mask, without AltGr.
     Unbindable(Chord),
     /// A chord without Cmd, Ctrl or Alt whose key is not F1 to F35: it would take the key from
     /// typing in every application.
@@ -769,18 +769,27 @@ impl KeyMap {
     }
 }
 
+/// Windows resolves punctuation across the installed layouts before using a virtual key.
 /// Elsewhere the system grabs one key for each hotkey id.
 #[cfg(not(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
 #[derive(PartialEq)]
-struct KeyMap;
+struct KeyMap(#[cfg(windows)] craft_win32::keyboard::Layouts);
 
 #[cfg(not(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
 impl KeyMap {
     fn read(_session: &Session) -> Result<KeyMap, GlobalError> {
-        Ok(KeyMap)
+        Ok(KeyMap(
+            #[cfg(windows)]
+            craft_win32::keyboard::Layouts::read(),
+        ))
     }
 
     fn grab(&self, hotkey: HotKey, _chord: Chord) -> Result<(HotKey, u64), GlobalError> {
+        #[cfg(windows)]
+        let hotkey = match _chord.key.name().as_bytes() {
+            [symbol] if symbol.is_ascii_punctuation() => windows_punctuation(_chord, hotkey, self.0.character(u16::from(*symbol)))?,
+            _ => hotkey,
+        };
         Ok((hotkey, u64::from(hotkey.id())))
     }
 
@@ -791,6 +800,40 @@ impl KeyMap {
     fn lands(&self, hotkey: HotKey) -> Option<u64> {
         Some(u64::from(hotkey.id()))
     }
+}
+
+/// A system-wide virtual key cannot follow each foreground app's layout. Register a symbol
+/// only if all the layouts use the same key and modifiers for it.
+#[cfg(any(test, windows))]
+fn windows_punctuation(chord: Chord, hotkey: HotKey, mut mappings: impl Iterator<Item = Option<(u8, u8)>>) -> Result<HotKey, GlobalError> {
+    let Some((virtual_key, shift)) = mappings.next().flatten() else { return Err(GlobalError::Unbindable(chord)) };
+    if shift > 1 || (shift == 1 && hotkey.mods.contains(Modifiers::SHIFT)) || mappings.any(|mapping| mapping != Some((virtual_key, shift))) {
+        return Err(GlobalError::Unbindable(chord));
+    }
+    let key = windows_hotkey_code(virtual_key).ok_or(GlobalError::Unbindable(chord))?;
+    let mods = if shift == 1 { hotkey.mods | Modifiers::SHIFT } else { hotkey.mods };
+    Ok(HotKey::new(Some(mods), key))
+}
+
+/// The virtual-key codes global-hotkey registers for its letter, digit and OEM codes on Windows.
+#[cfg(any(test, windows))]
+fn windows_hotkey_code(key: u8) -> Option<Code> {
+    Some(match key {
+        b'0'..=b'9' | b'A'..=b'Z' => code(Key::from_char(char::from(key))?)?,
+        0xba => Code::Semicolon,
+        0xbb => Code::Equal,
+        0xbc => Code::Comma,
+        0xbd => Code::Minus,
+        0xbe => Code::Period,
+        0xbf => Code::Slash,
+        0xc0 => Code::Backquote,
+        0xdb => Code::BracketLeft,
+        0xdc => Code::Backslash,
+        0xdd => Code::BracketRight,
+        0xde => Code::Quote,
+        0xe2 => Code::IntlBackslash,
+        _ => return None,
+    })
 }
 
 /// The keysym global-hotkey 0.9.0 looks up for each code [`code`] and [`backend_code`] return
@@ -1717,6 +1760,30 @@ mod tests {
         assert!(hotkeys.is_empty());
         assert!(sent.is_empty());
         assert_eq!(left, [(f10.hotkey, f10.slot), (f9.hotkey, f9.slot)]);
+    }
+
+    #[test]
+    fn windows_punctuation_uses_the_layouts_virtual_key_and_implicit_shift() {
+        let requested = chord("Ctrl+;");
+        let original = hk("Ctrl+;", Platform::Windows);
+        // The US layout types semicolon directly, and the German layout types it with Shift+Comma.
+        let us = Some((0xba, 0));
+        let german = Some((0xbc, 1));
+        assert_eq!(windows_punctuation(requested, original, [us].into_iter()), Ok(original));
+        assert_eq!(
+            windows_punctuation(requested, original, [german].into_iter()),
+            Ok(HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Comma))
+        );
+        assert_eq!(windows_punctuation(requested, original, [us, german].into_iter()), Err(GlobalError::Unbindable(requested)));
+        assert_eq!(windows_punctuation(requested, original, [None].into_iter()), Err(GlobalError::Unbindable(requested)));
+
+        let alt_gr = chord("Ctrl+[");
+        assert_eq!(windows_punctuation(alt_gr, hk("Ctrl+[", Platform::Windows), [Some((b'8', 6))].into_iter()), Err(GlobalError::Unbindable(alt_gr)));
+        let extra_shift = chord("Ctrl+Shift+;");
+        assert_eq!(
+            windows_punctuation(extra_shift, hk("Ctrl+Shift+;", Platform::Windows), [german].into_iter()),
+            Err(GlobalError::Unbindable(extra_shift))
+        );
     }
 
     #[test]
