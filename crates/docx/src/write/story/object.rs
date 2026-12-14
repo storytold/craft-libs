@@ -174,7 +174,8 @@ impl Writer<'_> {
                     self.rev_open(w, props);
                     w.open("w:r", &[]);
                     self.rpr(w, props);
-                    w.leaf("w:t", &[("xml:space", "preserve")], text);
+                    let t = if self.is_del(props) { "w:delText" } else { "w:t" };
+                    w.leaf(t, &[("xml:space", "preserve")], text);
                     w.close("w:r");
                     self.rev_close(w, props);
                 }
@@ -405,6 +406,7 @@ impl Writer<'_> {
         w.empty("wp:cNvGraphicFramePr", &[]);
         w.open("a:graphic", &[]);
         w.open("a:graphicData", &[("uri", "http://schemas.microsoft.com/office/word/2010/wordprocessingShape")]);
+        self.box_del = self.box_deletion(props);
         let content = self.wsp(w, o, MemberInfo { id: None, off: (0.0, 0.0), link: None }, rels, depth);
         w.close("a:graphicData");
         w.close("a:graphic");
@@ -608,7 +610,10 @@ impl Writer<'_> {
             }
         };
         let mut remaining = craft_wordmodel::para::MAX_GROUP_CHILDREN;
+        let del = self.box_deletion(props);
+        let outer_del = std::mem::replace(&mut self.group_del, del);
         self.write_group_members(w, children, rels, depth, &mut remaining);
+        self.group_del = outer_del;
         if canvas.is_some() && float.spin() != craft_wordmodel::geom::Spin::default() {
             // The canvas schema has no transform of its own: keep its turn in our
             // extension (Word draws it unturned, as it can't turn a canvas).
@@ -655,6 +660,7 @@ impl Writer<'_> {
                 InlineObject::Shape { extra, .. } => {
                     let id = self.shape_docpr(extra.id);
                     let link = member_link(c.link.as_deref(), rels);
+                    self.box_del = self.group_del;
                     self.wsp(w, &c.obj, MemberInfo { id: Some(&id), off: at, link: link.as_deref() }, rels, depth);
                 }
                 InlineObject::Group { .. } if depth < MAX_DEPTH => {
