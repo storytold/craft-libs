@@ -228,8 +228,8 @@ pub struct GlobalHotkeys {
     /// Grabs (hotkey and slot) of entries that left the set while no key of the current layout
     /// led global-hotkey to their key code ([`KeyMap::release`]). Each later change tries again.
     stuck: Vec<(HotKey, u64)>,
-    /// Hotkey ids of entries that left the set while held, whose release the system still sends
-    /// ([`STALE_RELEASES`]). The first release of each id after that is dropped.
+    /// Hotkey ids whose release has already been delivered but will still arrive from the system.
+    /// Each occurrence drops one later release for that id.
     stale: Vec<u32>,
 }
 
@@ -637,10 +637,7 @@ impl GlobalHotkeys {
         if entry.down {
             push_pending(&mut self.pending, GlobalEvent { command: entry.command.clone(), chord: entry.chord, state: KeyState::Released });
             if STALE_RELEASES {
-                if self.stale.len() >= MAX_GLOBAL {
-                    self.stale.remove(0);
-                }
-                self.stale.push(entry.hotkey.id());
+                mark_stale(&mut self.stale, entry.hotkey.id());
             }
         }
     }
@@ -1142,7 +1139,7 @@ fn os_error(error: global_hotkey::Error, chord: Chord) -> GlobalError {
 /// Matches a drained queue to `entries` and appends the result to `out`. After an overflow, every
 /// chord that was down is released first, since its release may be among the dropped events, and
 /// `stale` is emptied for the same reason.
-fn drain(entries: &mut [Entry], stale: &mut Vec<u32>, queue: Queue, out: &mut Vec<GlobalEvent>, _platform: Platform) {
+fn drain(entries: &mut [Entry], stale: &mut Vec<u32>, queue: Queue, out: &mut Vec<GlobalEvent>, platform: Platform) {
     if queue.overflowed {
         stale.clear();
         for entry in entries.iter_mut().filter(|e| e.down) {
@@ -1151,10 +1148,28 @@ fn drain(entries: &mut [Entry], stale: &mut Vec<u32>, queue: Queue, out: &mut Ve
         }
     }
     for event in queue.events {
+        if platform == Platform::Windows
+            && event.state == HotKeyState::Pressed
+            && let Some(entry) = entries.iter_mut().find(|e| !e.retired && e.down && e.hotkey.id() == event.id)
+        {
+            // Windows registers with MOD_NOREPEAT. A second press proves this key was released
+            // even if global-hotkey's release poll missed the gap. Its delayed release will
+            // still arrive, so end the previous hold and ignore one later release for this id.
+            entry.down = false;
+            mark_stale(stale, event.id);
+            push_pending(out, GlobalEvent { command: entry.command.clone(), chord: entry.chord, state: KeyState::Released });
+        }
         if let Some(event) = translate(entries, stale, event) {
             push_pending(out, event);
         }
     }
+}
+
+fn mark_stale(stale: &mut Vec<u32>, id: u32) {
+    if stale.len() >= MAX_GLOBAL {
+        stale.remove(0);
+    }
+    stale.push(id);
 }
 
 /// Appends to the events waiting for [`GlobalHotkeys::poll`]. Beyond [`MAX_QUEUED`] it drops the
@@ -1186,9 +1201,8 @@ fn oldest_pair(pending: &[GlobalEvent]) -> Option<(usize, usize)> {
 }
 
 /// Matches one event from the system to the entry it belongs to, and drops repeated presses and
-/// releases without a press. A release whose id is in `stale` belongs to an entry that left the
-/// set while held: it is dropped, so it cannot end a hold of a newer entry with the same id. A
-/// retired entry gets no event ([`retire`]).
+/// releases without a press. Drop a release already delivered for an earlier hold of the same id.
+/// A retired entry gets no event ([`retire`]).
 fn translate(entries: &mut [Entry], stale: &mut Vec<u32>, event: GlobalHotKeyEvent) -> Option<GlobalEvent> {
     if event.state == HotKeyState::Released
         && let Some(i) = stale.iter().position(|&id| id == event.id)
