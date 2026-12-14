@@ -180,7 +180,9 @@ mod native {
                     mb(out.buf.len() as u64),
                     mb(limits.max_dxf_bytes as u64)
                 ));
-                return Ok((add_header_vars_binary(out.buf, &doc.header), notes));
+                let dxf = add_header_vars_binary(out.buf, &doc.header);
+                free_later(doc);
+                return Ok((dxf, notes));
             }
         }
         if out.exceeded {
@@ -192,7 +194,16 @@ mod native {
             ));
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
-        Ok((add_header_vars(out.buf, &doc.header), notes))
+        let dxf = add_header_vars(out.buf, &doc.header);
+        free_later(doc);
+        Ok((dxf, notes))
+    }
+
+    /// Frees the document read from a DWG on a thread of its own: on a large drawing that takes
+    /// a tenth of a second or more, and nothing waits for it. Where no thread can be started it
+    /// is freed here.
+    fn free_later(doc: acadrust::CadDocument) {
+        let _ = std::thread::Builder::new().name("dwg-free".into()).spawn(move || drop(doc));
     }
 
     /// The xdata application CADCraft keeps its own data under (DXF APPID `CADCRAFT`).
@@ -482,6 +493,38 @@ mod native {
         Ok(())
     }
 
+    /// The lines of `bytes`, each with its line feed, as `bytes.split_inclusive(|b| *b == b'\n')`
+    /// gives them, found eight bytes at a time: the MTEXT pass reads every line of a DXF of
+    /// tens of megabytes to find the few it rewrites.
+    fn lines_inclusive(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+        let mut rest = bytes;
+        std::iter::from_fn(move || {
+            if rest.is_empty() {
+                return None;
+            }
+            let end = newline(rest).map_or(rest.len(), |i| i + 1);
+            let (line, tail) = rest.split_at(end);
+            rest = tail;
+            Some(line)
+        })
+    }
+
+    /// The position of the first line feed in `bytes`, if any.
+    fn newline(bytes: &[u8]) -> Option<usize> {
+        const LF: u64 = u64::from_ne_bytes([b'\n'; 8]);
+        const LOW: u64 = u64::from_ne_bytes([0x01; 8]);
+        const HIGH: u64 = u64::from_ne_bytes([0x80; 8]);
+        let (words, tail) = bytes.as_chunks::<8>();
+        for (i, w) in words.iter().enumerate() {
+            let x = u64::from_ne_bytes(*w) ^ LF;
+            // Nonzero exactly when a byte of `x` is zero, a line feed in `w`.
+            if x.wrapping_sub(LOW) & !x & HIGH != 0 {
+                return w.iter().position(|b| *b == b'\n').map(|j| i * 8 + j);
+            }
+        }
+        tail.iter().position(|b| *b == b'\n').map(|j| words.len() * 8 + j)
+    }
+
     /// acadrust 0.6.6's ASCII writer treats a caret followed by a literal space as already
     /// escaped, and turns line feeds into paragraph codes. Serialize affected MTEXT contents
     /// from the native values instead, using its lossless string writer. All other groups,
@@ -499,10 +542,16 @@ mod native {
             return Ok(());
         }
         let dxf = std::mem::take(&mut out.buf);
-        let mut lines = dxf.split_inclusive(|b| *b == b'\n');
+        out.buf.reserve(dxf.len());
+        let mut lines = lines_inclusive(&dxf);
         let (mut mtext, mut text, mut written) = (false, None, false);
+        // Pairs that stay as they are are copied in runs, from `kept` to the pair being read
+        // (`at`): one copy per replaced group rather than two small writes per pair.
+        let (mut kept, mut at) = (0, 0);
         while let Some(code) = lines.next() {
             let value = lines.next().ok_or_else(|| std::io::Error::other("incomplete DWG bridge DXF pair"))?;
+            let pair = at..at + code.len() + value.len();
+            at = pair.end;
             match code.trim_ascii() {
                 b"0" => {
                     mtext = value.trim_ascii() == b"MTEXT";
@@ -514,6 +563,8 @@ mod native {
                 }
                 b"101" => mtext = false,
                 b"1" | b"3" if mtext && text.is_some() => {
+                    out.write_all(dxf.get(kept..pair.start).unwrap_or_default())?;
+                    kept = pair.end;
                     if let Some(&text) = text
                         && !written
                     {
@@ -538,10 +589,32 @@ mod native {
                 }
                 _ => {}
             }
-            out.write_all(code)?;
-            out.write_all(value)?;
         }
+        out.write_all(dxf.get(kept..).unwrap_or_default())?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn lines_inclusive_splits_as_split_inclusive() {
+        let texts: [&[u8]; 8] = [
+            b"",
+            b"a",
+            b"\n",
+            b"\n\n",
+            b"  0\r\nMTEXT\r\n",
+            b"0123456789abcdef\nlast",
+            b"1234567\n12345678\nx",
+            b"no line feed at all, more than eight bytes",
+        ];
+        for text in texts {
+            for start in 0..=text.len() {
+                let bytes = &text[start..];
+                let ours: Vec<&[u8]> = lines_inclusive(bytes).collect();
+                let std: Vec<&[u8]> = bytes.split_inclusive(|b| *b == b'\n').collect();
+                assert_eq!(ours, std, "{:?} from {start}", String::from_utf8_lossy(text));
+            }
+        }
     }
 
     #[cfg(test)]
