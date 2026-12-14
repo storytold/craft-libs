@@ -338,7 +338,7 @@ impl BodyHooks<'_> {
 
     fn extent_in(&mut self, props: &ContainerProps, ui: &Ui, env: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
         self.room = self.mount_room(props, (ui, env), id, at, scx.tokens);
-        self.given = self.given_axes(props, env, at);
+        self.given = self.given_axes(props, env, at, None);
         self.fixed_height = self.fixed_height(props, at);
         self.scroll_room = self.passes_scroll_room(props, (ui, env), at);
         self.least_width = self.least_width_of(props, env, scx.tokens);
@@ -438,7 +438,7 @@ impl BodyHooks<'_> {
                     _ => self.mount_room(&props, (at.ui, at.place), id, at.at, at.scx.tokens),
                 };
                 let inline = matches!((at.at, &props.mount), (ShowAt::Flow, Mount::Inline));
-                let given = self.given_axes(&props, at.place, at.at);
+                let given = self.given_axes(&props, at.place, at.at, None);
                 let shared_axis = inline
                     && [(craft_behavior::Axis::X, given.0), (craft_behavior::Axis::Y, given.1)]
                         .into_iter()
@@ -2482,7 +2482,7 @@ impl BodyHooks<'_> {
             Some(width) => Vec2::new(width, props.room_height.unwrap_or(f32::INFINITY)),
             None => self.mount_room(&props, (at.ui, at.place), id, at.at, at.scx.tokens),
         };
-        self.given = self.given_axes(&props, at.env, at.at);
+        self.given = self.given_axes(&props, at.env, at.at, at.width);
         self.content_capped = self.capped(&props, at.env, at.at);
         self.given.1 |= self.given_room(&props, at.env, at.at, at.ui.ctx(), id);
         self.fixed_height = self.fixed_height(&props, at.at);
