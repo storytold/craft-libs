@@ -210,14 +210,14 @@ impl Component for UnitSelect<'_> {
         let start = cx.value().and_then(|value| *value);
         let units = cx.env.units();
         let number = self.number(group.clone(), shown, kind.map(|kind| (kind, &units)));
-        let number = match self.child_description(&cx.env.view(), cx.resolved.enabled && self.number_enabled.unwrap_or(true)) {
+        let number = match self.child_description(&cx.env, cx.resolved.enabled && self.number_enabled.unwrap_or(true)) {
             Some(description) => number.description(description),
             None => number,
         };
         let number = ui.child("number", place(number_rect), number);
         cx.adopt(&number, &start, |value, mine| *mine = *value);
         self.out_of_range = number.out_of_range;
-        let unit_description = self.child_description(&cx.env.view(), cx.resolved.enabled);
+        let unit_description = self.child_description(&cx.env, cx.resolved.enabled);
         let select = sized(Select::new(self.select_name(&group), self.unit.reborrowed(), self.units), cx.resolved);
         let select = match unit_description {
             Some(description) => select.description(description),
