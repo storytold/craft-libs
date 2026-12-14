@@ -69,8 +69,8 @@ impl Arrangement {
 
     /// Whether the entry is enabled with `documents` documents open, `groups` docked document groups and
     /// `floating` floating document windows: 2-up needs two documents and 3-up three, 4-up and 6-up grey below four,
-    /// Consolidate All to Tabs and every Match entry work from one document (Match Rotation then changes nothing), Cascade needs a floating
-    /// document window, Float in Window a docked one. No entry greys because of how the documents are split up, so
+    /// Consolidate All to Tabs and every Match entry work from one document (Match Rotation then changes nothing),
+    /// Cascade needs a floating document window, Float in Window a docked one. No entry greys because of how the documents are split up, so
     /// `groups` decides nothing: Consolidate All to Tabs is also enabled with a single tab group.
     pub fn enabled(self, documents: usize, _groups: usize, floating: usize) -> bool {
         match self {
