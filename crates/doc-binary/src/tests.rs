@@ -1760,6 +1760,192 @@ fn bookmarks_become_objects() {
     assert_eq!(p0.text, "\u{FFFC}Hello\u{FFFC} world");
 }
 
+/// Text covered by each closed bookmark in `p` (ignoring inline object anchors).
+fn bookmark_ranges(p: &craft_wordmodel::Paragraph) -> std::collections::BTreeMap<String, String> {
+    let mut open: Vec<(String, String)> = Vec::new();
+    let mut done = std::collections::BTreeMap::new();
+    let mut obj_i = 0usize;
+    for ch in p.text.chars() {
+        if ch == '\u{FFFC}' {
+            match p.objects.get(obj_i) {
+                Some(craft_wordmodel::para::InlineObject::BookmarkStart { name }) => open.push((name.clone(), String::new())),
+                Some(craft_wordmodel::para::InlineObject::BookmarkEnd { name }) => {
+                    if let Some(pos) = open.iter().position(|(n, _)| n == name) {
+                        let (n, s) = open.remove(pos);
+                        done.insert(n, s);
+                    }
+                }
+                _ => {}
+            }
+            obj_i += 1;
+        } else {
+            for (_, s) in &mut open {
+                s.push(ch);
+            }
+        }
+    }
+    done
+}
+
+/// Build the three bookmark Table pairs (SttbfBkmk, Plcfbkf, Plcfbkl) from `(name, start_cp, end_cp)`.
+fn bookmark_pairs(entries: &[(&str, u32, u32)], ccp: u32) -> Vec<(usize, Vec<u8>)> {
+    let names: Vec<&str> = entries.iter().map(|(n, _, _)| *n).collect();
+    let mut starts: Vec<u32> = entries.iter().map(|(_, a, _)| *a).collect();
+    let mut ends: Vec<u32> = entries.iter().map(|(_, _, b)| *b).collect();
+    starts.push(ccp);
+    ends.push(ccp);
+    vec![(21, sttbf_bkmk(&names)), (22, plc(&starts, &vec![0u8; entries.len() * 4])), (23, plc(&ends, &vec![0u8; entries.len() * 2]))]
+}
+
+#[test]
+fn bookmarks_inside_hyperlink_result_stay_in_text_order() {
+    let text = "Go \u{13}HYPERLINK \"http://x\"\u{14}click here\u{15} now\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let res = cp_of("click here");
+    let end_text = cp_of("\r");
+    // Four overlapping cases in one hyperlink result:
+    // - "inner": strictly inside the result ("lick")
+    // - "into": starts before the field and ends inside the result ("Go cl")
+    // - "out": starts inside the result and ends after the field ("here now")
+    // - "point": zero-length bookmark inside the result, sharing a CP with "out"
+    let spec = StructSpec {
+        text,
+        extra_pairs: bookmark_pairs(
+            &[("inner", res + 1, res + 5), ("into", 0, res + 2), ("out", res + 6, end_text), ("point", res + 6, res + 6)],
+            ccp,
+        ),
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
+    let ranges = bookmark_ranges(p0);
+    assert_eq!(ranges.get("inner").map(String::as_str), Some("lick"));
+    assert_eq!(ranges.get("into").map(String::as_str), Some("Go cl"));
+    assert_eq!(ranges.get("out").map(String::as_str), Some("here now"));
+    assert_eq!(ranges.get("point").map(String::as_str), Some(""));
+    assert_eq!(p0.runs.iter().map(|r| r.len).sum::<usize>(), p0.text.len());
+    // Every visible character of the hyperlink result stays linked to the target.
+    let mut linked_text = String::new();
+    let mut at = 0usize;
+    for r in &p0.runs {
+        let s = &p0.text[at..at + r.len];
+        at += r.len;
+        if r.props.link.as_deref() == Some("http://x") {
+            linked_text.push_str(s);
+        }
+    }
+    assert_eq!(linked_text, "click here");
+}
+
+#[test]
+fn bookmarks_at_field_delimiters_and_instruction() {
+    // Hyperlink followed by a plain PAGE field.
+    let text = "Go \u{13}HYPERLINK \"http://x\"\u{14}click\u{15} \u{13}PAGE\u{14}42\u{15}.\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let h_begin = cp_of("\u{13}HYPERLINK");
+    let h_instr = h_begin + 5;
+    let h_sep = cp_of("\u{14}click");
+    let h_res = h_sep + 1;
+    let h_end = cp_of("\u{15} \u{13}PAGE");
+    let p_sep = cp_of("\u{14}42");
+    let p_res = p_sep + 1;
+    let p_end = cp_of("\u{15}.");
+
+    let spec = StructSpec {
+        text,
+        extra_pairs: bookmark_pairs(
+            &[
+                // Exact result range [first result char, field end)
+                ("res_exact", h_res, h_end),
+                // [field begin, field end)
+                ("begin_end", h_begin, h_end),
+                // [field sep, after field end)
+                ("sep_after", h_sep, h_end + 1),
+                // Starts before field, ends inside swallowed instruction
+                ("end_in_instr", 0, h_instr),
+                // Starts inside swallowed instruction, ends inside result
+                ("start_in_instr", h_instr, h_res + 2),
+                // Wraps a non-hyperlink PAGE field from result start to field end
+                ("page_field", p_res, p_end),
+            ],
+            ccp,
+        ),
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
+    let ranges = bookmark_ranges(p0);
+    assert_eq!(ranges.get("res_exact").map(String::as_str), Some("click"));
+    assert_eq!(ranges.get("begin_end").map(String::as_str), Some("click"));
+    assert_eq!(ranges.get("sep_after").map(String::as_str), Some("click"));
+    assert_eq!(ranges.get("end_in_instr").map(String::as_str), Some("Go "));
+    assert_eq!(ranges.get("start_in_instr").map(String::as_str), Some("cl"));
+
+    // For the PAGE field, BookmarkStart precedes the Field object and BookmarkEnd follows it.
+    let start_idx = p0
+        .objects
+        .iter()
+        .position(|o| matches!(o, craft_wordmodel::para::InlineObject::BookmarkStart { name } if name == "page_field"))
+        .expect("page_field start");
+    let field_idx = p0
+        .objects
+        .iter()
+        .position(|o| matches!(o, craft_wordmodel::para::InlineObject::Field { instr, result, .. } if instr == "PAGE" && result == "42"))
+        .expect("PAGE field");
+    let end_idx = p0
+        .objects
+        .iter()
+        .position(|o| matches!(o, craft_wordmodel::para::InlineObject::BookmarkEnd { name } if name == "page_field"))
+        .expect("page_field end");
+    assert!(start_idx < field_idx && field_idx < end_idx, "objects: {:?}", p0.objects);
+}
+
+#[test]
+fn hyperlink_bookmarks_keep_multibyte_formatting() {
+    let text = "\u{13}HYPERLINK \"http://x\"\u{14}h\u{e9}\u{20ac}llo\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let res = cp_of("h\u{e9}\u{20ac}llo");
+    let euro = cp_of("\u{20ac}");
+    let end = cp_of("\u{15}");
+    // "h" + "é" plain, then "€" + "llo" bold.
+    // "mid" crosses both multi-byte chars and the formatting boundary; "edge" aligns with the bold run.
+    let spec = StructSpec {
+        text,
+        chpx_runs: vec![(0, Vec::new()), (euro, grpprl(&[(0x0835, &[0x01])]))],
+        extra_pairs: bookmark_pairs(&[("mid", res + 1, euro + 1), ("edge", euro, end)], ccp),
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
+    let ranges = bookmark_ranges(p0);
+    assert_eq!(ranges.get("mid").map(String::as_str), Some("\u{e9}\u{20ac}"));
+    assert_eq!(ranges.get("edge").map(String::as_str), Some("\u{20ac}llo"));
+    assert_eq!(p0.runs.iter().map(|r| r.len).sum::<usize>(), p0.text.len());
+    // The bold text before and after the mid-run bookmark keeps both bold and the hyperlink target.
+    let mut bold_linked = String::new();
+    let mut at = 0usize;
+    for r in &p0.runs {
+        let s = &p0.text[at..at + r.len];
+        at += r.len;
+        if r.props.bold == Some(true) && r.props.link.as_deref() == Some("http://x") {
+            bold_linked.push_str(s);
+        }
+    }
+    assert_eq!(bold_linked, "\u{20ac}llo");
+}
+
 #[test]
 fn inline_png_picture() {
     let text = "Pic\u{1}!\r";

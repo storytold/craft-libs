@@ -656,6 +656,12 @@ impl ParaBuild {
         }
         self.text.push(c);
     }
+
+    /// Emit a bookmark boundary object at the current position in the paragraph.
+    fn push_mark(&mut self, obj: InlineObject) {
+        self.push('\u{FFFC}', CharProps::default());
+        self.objects.push(obj);
+    }
 }
 
 /// Walk a CP range, splitting paragraphs at 0x0D/0x07 marks, applying the direct character
@@ -681,15 +687,18 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
         // Bookmark boundaries at this CP (main-document walks only; subdocument walks get
         // an empty table and `cp` never matches the main-document CPs).
         // `<=` so a boundary inside a skipped stretch is still emitted (late) rather than
-        // blocking every later one.
+        // blocking every later one. Boundaries inside an open field's result are buffered
+        // with the result so they stay in text order when `finish_field` emits it.
         while marks.peek().is_some_and(|&(mcp, _)| *mcp <= cp) {
             if let Some((_, m)) = marks.next() {
                 let obj = match m {
                     notes::Mark::Start(name) => InlineObject::BookmarkStart { name: name.clone() },
                     notes::Mark::End(name) => InlineObject::BookmarkEnd { name: name.clone() },
                 };
-                pb.push('\u{FFFC}', CharProps::default());
-                pb.objects.push(obj);
+                match field.as_mut().and_then(|f| f.sep.as_mut()) {
+                    Some(result) => result.push_mark(obj),
+                    None => pb.push_mark(obj),
+                }
             }
         }
         let (c, units) = match ctx.pieces.char_at(ctx.word, cp) {
@@ -849,6 +858,13 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
         }
         cp = cp.saturating_add(units);
     }
+    if let Some(f) = field
+        && let Some(result) = f.sep
+    {
+        for (_, obj) in result.marks {
+            pb.push_mark(obj);
+        }
+    }
     if !pb.text.is_empty() {
         let done = pb;
         out.push(ParaOut {
@@ -870,14 +886,17 @@ struct FieldBuild {
     anchor: CharProps,
 }
 
-/// A field's cached result: its text and, as runs, the formatting of that text. A run is added
-/// only when the formatting changes, so a result of millions of equally formatted characters
-/// costs one `CharProps`, not one per character (365 bytes each).
+/// A field's cached result: its text, the formatting of that text as runs, and any bookmark
+/// boundaries that fell inside the result (by byte offset in `text`). A run is added only when
+/// the formatting changes, so a result of millions of equally formatted characters costs one
+/// `CharProps`, not one per character (365 bytes each).
 #[derive(Default)]
 struct FieldResult {
     text: String,
     /// (byte length in `text`, formatting) in order; adjacent runs differ.
     runs: Vec<(usize, CharProps)>,
+    /// Bookmark boundaries recorded during the result: (byte offset in `text`, object), in order.
+    marks: Vec<(usize, InlineObject)>,
 }
 
 impl FieldResult {
@@ -888,6 +907,10 @@ impl FieldResult {
             _ => self.runs.push((len, props)),
         }
         self.text.push(c);
+    }
+
+    fn push_mark(&mut self, obj: InlineObject) {
+        self.marks.push((self.text.len(), obj));
     }
 }
 
@@ -923,25 +946,61 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
     if let Some(target) = hyperlink_target(&instr) {
         let cost = target.len() as u64;
         let mut chars = result.text.chars();
+        let mut byte_pos = 0usize;
+        let mut marks = result.marks.into_iter().peekable();
         for (len, props) in result.runs {
-            let mut linked = props;
-            if work.charge(cost, Cost::LinkTarget) {
-                linked.link = Some(target.clone());
+            while marks.peek().is_some_and(|&(off, _)| off <= byte_pos) {
+                if let Some((_, obj)) = marks.next() {
+                    pb.push_mark(obj);
+                }
             }
+            let has_mid = marks.peek().is_some_and(|&(off, _)| off < byte_pos.saturating_add(len));
+            let mut props = Some(props);
             let mut left = len;
-            let Some(first) = chars.next() else { break };
-            pb.push(first, linked);
-            left = left.saturating_sub(first.len_utf8());
+            let mut need_push = true;
             while left > 0 {
+                if has_mid {
+                    while marks.peek().is_some_and(|&(off, _)| off <= byte_pos) {
+                        if let Some((_, obj)) = marks.next() {
+                            pb.push_mark(obj);
+                            need_push = true;
+                        }
+                    }
+                }
                 let Some(c) = chars.next() else { break };
-                pb.extend(c);
-                left = left.saturating_sub(c.len_utf8());
+                if need_push {
+                    let mut linked = if has_mid { props.as_ref().cloned().unwrap_or_default() } else { props.take().unwrap_or_default() };
+                    if work.charge(cost, Cost::LinkTarget) {
+                        linked.link = Some(target.clone());
+                    }
+                    pb.push(c, linked);
+                    need_push = false;
+                } else {
+                    pb.extend(c);
+                }
+                let clen = c.len_utf8();
+                byte_pos += clen;
+                left = left.saturating_sub(clen);
             }
+        }
+        for (_, obj) in marks {
+            pb.push_mark(obj);
         }
         return;
     }
+    let mut marks = result.marks.into_iter().peekable();
+    if !result.text.is_empty() {
+        while marks.peek().is_some_and(|&(off, _)| off == 0) {
+            if let Some((_, obj)) = marks.next() {
+                pb.push_mark(obj);
+            }
+        }
+    }
     pb.push('\u{FFFC}', f.anchor);
     pb.objects.push(InlineObject::Field { instr, result: result.text, locked: false, dirty: false, code: false, form: String::new() });
+    for (_, obj) in marks {
+        pb.push_mark(obj);
+    }
 }
 
 /// `sprmCPicLocation` from a CHPX grpprl: the fc of the picture in the Data stream.
