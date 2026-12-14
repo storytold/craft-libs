@@ -418,22 +418,37 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
         }
     }
     let &[(l1, b1), (l2, b2)] = barbs.as_slice() else { return None };
-    // The near-tip path between the barbs returns to the tip without a large reversal or detour.
-    // A detour that crosses from ahead of the tip to behind it spans more than the return zone,
-    // and a single long step is a reversal even when it stays inside it.
-    if between.len() >= 2 {
-        let allow = 1.5 * return_near;
-        if between.windows(2).any(|pair| dist(pair[0], pair[1]) > (0.35 * l1.min(l2)).max(allow)) {
-            return None;
-        }
+    // The near-tip path between the barbs returns to the tip without a large reversal. Straight
+    // travel from a tip overshoot into the second barb is fine even across a long step, while a
+    // detour that turns back along the shaft by more than the return zone is not.
+    if let Some(&closing) = paths[0].last() {
         let dir = [(tip[0] - tail[0]) / shaft, (tip[1] - tail[1]) / shaft];
-        let (mut lo, mut hi) = (0.0f32, 0.0f32);
+        let along = |q: [f32; 2]| (q[0] - tip[0]) * dir[0] + (q[1] - tip[1]) * dir[1];
+        let noise = (0.01 * shaft).max(0.5);
+        let allow = 1.5 * return_near;
+        let mut previous = along(closing);
+        let mut run_start = previous;
+        let mut run_direction = 0i8;
+        let mut saw_reversal = false;
         for q in &between {
-            let along = (q[0] - tip[0]) * dir[0] + (q[1] - tip[1]) * dir[1];
-            lo = lo.min(along);
-            hi = hi.max(along);
+            let current = along(*q);
+            let delta = current - previous;
+            if delta.abs() > noise {
+                let direction = if delta > 0.0 { 1 } else { -1 };
+                if run_direction != 0 && direction != run_direction {
+                    if (previous - run_start).abs() > allow {
+                        return None;
+                    }
+                    run_start = previous;
+                    saw_reversal = true;
+                } else if run_direction == 0 {
+                    run_start = previous;
+                }
+                run_direction = direction;
+            }
+            previous = current;
         }
-        if hi - lo > allow {
+        if saw_reversal && (previous - run_start).abs() > allow {
             return None;
         }
     }
@@ -2053,6 +2068,15 @@ mod tests {
         // A large reversal inside the return zone between the barbs is not a return to the tip.
         let detour = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [100.0, 0.0], [106.0, 0.0], [94.0, 0.0], [100.0, 0.0], [80.0, 20.0]];
         assert!(!matches!(recognise(&detour), Some(InkShape::Arrow { .. })), "{:?}", recognise(&detour));
+    }
+
+    #[test]
+    fn a_straight_return_overshoot_into_the_second_barb_is_an_arrow() {
+        let sparse = [[0.0, 0.0], [20.0, 0.0], [12.482459, -2.736161], [21.9, 0.0], [12.482459, 2.736161]];
+        let sampled =
+            [[0.0, 0.0], [20.0, 0.0], [12.482459, -2.736161], [21.9, 0.0], [21.805824, 0.02736161], [18.41551, 1.0123795], [12.482459, 2.736161]];
+        assert!(matches!(recognise(&sparse), Some(InkShape::Arrow { .. })), "{:?}", recognise(&sparse));
+        assert!(matches!(recognise(&sampled), Some(InkShape::Arrow { .. })), "{:?}", recognise(&sampled));
     }
 
     #[test]
