@@ -22,6 +22,24 @@ use std::rc::Rc;
 /// A card's size, in document units.
 const CARD: Vec2 = Vec2::new(100.0, 60.0);
 
+#[trial]
+fn default_ports_are_placed_on_the_side_the_wire_uses() {
+    struct InputAndOutput;
+
+    impl NodeKind for InputAndOutput {
+        fn port_count(&self) -> usize {
+            2
+        }
+
+        fn port_direction(&self, port: usize) -> PortDirection {
+            if port == 0 { PortDirection::Input } else { PortDirection::Output }
+        }
+    }
+
+    assert_eq!(InputAndOutput.port_offset(0, CARD), Vec2::new(0.0, 20.0));
+    assert_eq!(InputAndOutput.port_offset(1, CARD), Vec2::new(CARD.x, 40.0));
+}
+
 /// A kind with an input on the left and an output on the right.
 #[derive(Clone)]
 struct Kind {
