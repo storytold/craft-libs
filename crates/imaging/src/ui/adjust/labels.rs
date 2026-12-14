@@ -162,3 +162,11 @@ craft_ui::words! {
         color_lookup: "adjust.colorLookup" = "Color Lookup";
     }
 }
+
+craft_ui::words! {
+    /// Dialog-only captions of the Hue/Saturation editor, separate from the existing adjustment word table.
+    #[non_exhaustive]
+    pub struct HueSaturationDialogWords {
+        before_after: "adjust.hueSaturationBeforeAfter" = "Before - After";
+    }
+}
