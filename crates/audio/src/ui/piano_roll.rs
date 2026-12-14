@@ -507,6 +507,8 @@ pub struct PianoRoll<'a> {
     band: Option<(Pos2, Pos2)>,
     /// The running resize this pass, which `paint` previews: the notes it holds, the change of length and the shortest.
     resizing: Option<(Vec<u64>, Tick, Tick)>,
+    /// Whether the keyboard cursor shows this pass (focus shown by keyboard use), as `update` read it.
+    cursor_shown: bool,
 }
 
 impl<'a> PianoRoll<'a> {
@@ -542,6 +544,7 @@ impl<'a> PianoRoll<'a> {
             top: None,
             band: None,
             resizing: None,
+            cursor_shown: false,
         }
         .label(label)
         .ltr_axis()
@@ -1162,7 +1165,7 @@ impl<'a> PianoRoll<'a> {
             draw.stroke(&band, StrokeWidth::Hairline, style.marquee);
         }
         if let Some((at, key)) = self.cursor.as_ref().and_then(|cursor| cursor.value().copied())
-            && cx.is_focused()
+            && cx.focus_visible()
             && time_keys(&cx.env) == TimeKeys::Cells
             && let Some(divisions) = time_divisions(&cx.env)
         {
@@ -1350,12 +1353,16 @@ impl Component for PianoRoll<'_> {
     }
 
     /// The cursor's keys only while a cursor is bound: without one the roll takes no arrows. With the host running the
-    /// editing keys the roll keeps only the cursor's arrows.
+    /// editing keys the roll keeps only the cursor's arrows, and the modified ones only while the cursor shows: after a
+    /// pointer press the host's chords (Shift+Up's transpose) have them, and a plain arrow shows the cursor again.
     fn keys(&self) -> KeyUse {
         match (self.cursor.is_some(), self.edit_keys) {
             (false, _) => KeyUse::of(Input::Pointer),
             (true, EditKeys::Own) => Self::KEYS,
-            (true, EditKeys::Commands) => KeyUse::of(Input::Pointer).with_moves().with_activate(ActivateKeys::Neither).with_nudge_mods(NO_ALT),
+            (true, EditKeys::Commands) => {
+                let mods = if self.cursor_shown { NO_ALT } else { NudgeMods::NONE.with(Mods::NONE) };
+                KeyUse::of(Input::Pointer).with_moves().with_activate(ActivateKeys::Neither).with_nudge_mods(mods)
+            }
         }
     }
 
@@ -1446,6 +1453,7 @@ impl Component for PianoRoll<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        self.cursor_shown = cx.focus_visible();
         self.top = self.top_key.reborrow().read(cx).and_then(|held| held.same().copied());
         let Some(axis) = time_axis(&cx.env) else { return };
         let editable = !cx.resolved.read_only;

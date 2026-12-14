@@ -91,6 +91,8 @@ struct Host {
     /// The cells Enter or Insert reported on an empty cell.
     activated: Vec<(Tick, u8)>,
     erased: Vec<u64>,
+    /// The notes whose properties the roll asked to open.
+    opened: Vec<u64>,
 }
 
 /// A roll in a time view of 100 points a second, its host applying selections and its cursor binds, as an app does.
@@ -123,6 +125,8 @@ pub enum TrialGrid {
     Lengthen,
     #[command(label = "Delete notes at cursor", default = "Delete")]
     DeleteNotes,
+    #[command(label = "Transpose up", default = "Shift+Up")]
+    TransposeUp,
 }
 
 /// The roll of [`Roll::new`] in its time view, its reports kept in `held`.
@@ -186,6 +190,7 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
                 host.levels.extend(out.level.clone());
                 host.activated.extend(out.activate);
                 host.erased.extend(out.erase.iter().copied());
+                host.opened.extend(out.open);
                 if let Some(change) = out.select.clone() {
                     match &change {
                         SelectionChange::Set(ids) => host.selection = ids.clone(),
@@ -499,6 +504,35 @@ fn a_roll_that_leaves_its_editing_keys_to_the_host_runs_its_commands_and_keeps_t
     roll.fixture.key(Key::ArrowRight, Modifiers::ALT);
     roll.fixture.key(Key::ArrowRight, Modifiers::ALT | Modifiers::SHIFT);
     assert_eq!(roll.host.borrow().commands, [TrialGrid::MoveRight], "the rebound command follows its new chord only");
+}
+
+/// The cursor's Shift and Ctrl arrows are the host's while the cursor is hidden: after a pointer press Shift+Up runs
+/// the host's command bound to it and the cursor stays; once a plain arrow shows the cursor, Shift+Up is the cursor's
+/// (LoopCraft L-54: production's keyboard and pointer modes of the roll).
+#[trial]
+fn the_cursors_modified_arrows_are_the_hosts_until_the_keyboard_shows_the_cursor() {
+    let note = PianoNote::new(1, beats(1), beats(1), 60);
+    let mut roll = Roll::new(Setup { notes: vec![note], cursor: true, top: 62.0, edit_keys: EditKeys::Commands, ..Setup::default() });
+    let rect = roll.note(0);
+    roll.fixture.click_at(pos2(rect.right() + rect.width() * 4.5, rect.center().y));
+    roll.fixture.idle(60);
+
+    let before = roll.host.borrow().cursor;
+    roll.fixture.key(Key::ArrowUp, Modifiers::SHIFT);
+    {
+        let host = roll.host.borrow();
+        assert_eq!(host.commands, [TrialGrid::TransposeUp], "with the cursor hidden Shift+Up runs the host's command");
+        assert_eq!(host.cursor, before, "the hidden cursor stays");
+    }
+
+    roll.fixture.key(Key::ArrowRight, Modifiers::NONE);
+    roll.host.borrow_mut().commands.clear();
+    let shown = roll.host.borrow().cursor;
+    assert!(shown.0 > before.0, "a plain arrow moves the cursor");
+    roll.fixture.key(Key::ArrowUp, Modifiers::SHIFT);
+    let host = roll.host.borrow();
+    assert!(host.commands.is_empty(), "the shown cursor keeps Shift+Up: {:?}", host.commands);
+    assert!(host.cursor.1 > shown.1, "Shift+Up moves the shown cursor up a key");
 }
 
 /// A key press and its release with `modifiers`, as two frames.
