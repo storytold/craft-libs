@@ -319,6 +319,46 @@ impl FontScript {
         FontScript::Kannada,
         FontScript::Malayalam,
     ];
+
+    /// The script other than Latin that the picker reads and `language` (a code such as `ja`, `zh-Hant` or `pa-Arab`)
+    /// is written in: its script subtag when it has one, else its language's usual script. `None` for a language
+    /// written in Latin or in a script the picker does not read.
+    pub fn of_language(language: &str) -> Option<FontScript> {
+        let mut subtags = language.split(['-', '_']);
+        let primary = subtags.next().unwrap_or_default().to_ascii_lowercase();
+        if let Some(script) = subtags.find(|tag| tag.len() == 4 && tag.chars().all(|c| c.is_ascii_alphabetic())) {
+            return match script.to_ascii_lowercase().as_str() {
+                "hans" | "hant" | "hani" | "hang" | "kore" => Some(FontScript::EastAsian),
+                "jpan" | "hira" | "kana" => Some(FontScript::Japanese),
+                "thai" => Some(FontScript::Thai),
+                "deva" => Some(FontScript::Devanagari),
+                "beng" => Some(FontScript::Bengali),
+                "guru" => Some(FontScript::Gurmukhi),
+                "gujr" => Some(FontScript::Gujarati),
+                "orya" => Some(FontScript::Odia),
+                "taml" => Some(FontScript::Tamil),
+                "telu" => Some(FontScript::Telugu),
+                "knda" => Some(FontScript::Kannada),
+                "mlym" => Some(FontScript::Malayalam),
+                _ => None,
+            };
+        }
+        match primary.as_str() {
+            "zh" | "ko" | "yue" => Some(FontScript::EastAsian),
+            "ja" => Some(FontScript::Japanese),
+            "th" => Some(FontScript::Thai),
+            "hi" | "mr" | "ne" | "sa" | "kok" | "mai" => Some(FontScript::Devanagari),
+            "bn" | "as" => Some(FontScript::Bengali),
+            "pa" => Some(FontScript::Gurmukhi),
+            "gu" => Some(FontScript::Gujarati),
+            "or" => Some(FontScript::Odia),
+            "ta" => Some(FontScript::Tamil),
+            "te" => Some(FontScript::Telugu),
+            "kn" => Some(FontScript::Kannada),
+            "ml" => Some(FontScript::Malayalam),
+            _ => None,
+        }
+    }
 }
 
 /// A quick filter for Noto Sans or Noto Serif families covering an Indic script group.
@@ -573,6 +613,10 @@ pub struct FontPickerSettings {
     /// The key of the sample text chosen in the Sample Text dropdown; without one, or with a key the host no longer
     /// offers, the first of the host's sample texts.
     pub sample_text: Option<String>,
+    /// The browse list (nothing typed, no filter on) lists the families that cover the interface language's script as
+    /// a group under the recents, then every family as without it ([`FontScript::of_language`]). An interface in a
+    /// language written in Latin, or in a script the picker does not read, lists as without it. Off by default.
+    pub language_fonts_first: bool,
 }
 
 impl Default for FontPickerSettings {
@@ -585,6 +629,7 @@ impl Default for FontPickerSettings {
             names_in_english: false,
             samples_on_white: false,
             sample_text: None,
+            language_fonts_first: false,
         }
     }
 }
@@ -654,10 +699,14 @@ pub struct FamilyRow {
     pub styles: usize,
     /// The row is in the Recent group at the top.
     pub recent: bool,
+    /// The row is in the group of the interface language's families under the recents
+    /// ([`FontPickerSettings::language_fonts_first`]); the family is listed again below the group.
+    pub language_group: bool,
 }
 
 /// The families `listing` would show, in list order: recents first (when the query is empty and no filter is on),
-/// then the matching families, the best match first and ties in the order of `language` (its code, `ja`, `pt-BR`).
+/// then, under [`FontPickerSettings::language_fonts_first`], the families that cover `language`'s script, then the
+/// matching families, the best match first and ties in the order of `language` (its code, `ja`, `pt-BR`).
 /// For apps that draw their own list from the picker's filtering. `infos` is [`FamilyInfos::of`] of `catalog`, built
 /// again by the app when the catalog's generation moves.
 pub fn family_rows(
@@ -1410,13 +1459,15 @@ impl<'a> FontPicker<'a> {
     }
 
     /// The families in the list's narrowed order (the bound filters and the host's sets apply) without the Recent
-    /// group, which the arrows and the wheel step through. `None` while that order still waits on font information
-    /// reads.
+    /// group and the language's group, which the arrows and the wheel step through. `None` while that order still
+    /// waits on font information reads.
     fn ordered(&self, cx: &Cx<'_, Self>, settings: Option<&FontPickerSettings>, filters: &FontFilters) -> Option<Vec<FamilyRow>> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
         let language = ui_language(&cx.env);
-        let listing = rank::Listing { query: "", settings, filters, language: &language, served: &[], sets: self.sets };
+        // Without the language's group, so the steps wait on no script reads for it.
+        let settings = settings.map(|s| FontPickerSettings { language_fonts_first: false, ..s.clone() });
+        let listing = rank::Listing { query: "", settings: settings.as_ref(), filters, language: &language, served: &[], sets: self.sets };
         let (mut rows, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
         if pending {
             return None;

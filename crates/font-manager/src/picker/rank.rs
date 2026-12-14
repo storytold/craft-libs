@@ -324,6 +324,7 @@ impl FamilyInfos {
                     format: Some(info.format),
                     styles: info.styles,
                     recent: false,
+                    language_group: false,
                     shown,
                 };
                 Some((rank, row))
@@ -335,7 +336,16 @@ impl FamilyInfos {
             }
             if let Some(found) = matcher.score(name) {
                 let starred = settings.is_some_and(|s| s.favorites.iter().any(|f| f == name));
-                let row = FamilyRow { family: name.clone(), shown: name.clone(), starred, class: None, format: None, styles: 0, recent: false };
+                let row = FamilyRow {
+                    family: name.clone(),
+                    shown: name.clone(),
+                    starred,
+                    class: None,
+                    format: None,
+                    styles: 0,
+                    recent: false,
+                    language_group: false,
+                };
                 ranked.push((found.rank, row));
             }
         }
@@ -494,6 +504,12 @@ impl FamilyInfos {
     /// The family's traits, from its regular face's record.
     pub(super) fn traits(&self, family: &str) -> Option<Traits> {
         self.families.get(family).map(|i| read_traits(&i.regular))
+    }
+
+    /// How many of `families` the script reads held now show to cover `script`.
+    pub(super) fn held_covering<'f>(&self, families: impl IntoIterator<Item = &'f String>, script: FontScript) -> usize {
+        let scripts = lock(&self.scripts);
+        families.into_iter().filter(|family| scripts.get(*family).is_some_and(|held| held.contains(&script))).count()
     }
 
     /// The scripts the family's regular face covers, read from its `cmap` on first use; none when the face can't be read.
@@ -940,8 +956,10 @@ pub(super) struct Language<'a> {
 }
 
 /// The rows the list shows for `listing` and whether Show Similar Fonts had a reference to compare with: recents
-/// first (when the query is empty and no filter is on), then the matching families, the best match first and ties
-/// in the interface language's order. A list that is not `narrowed` has no filters and no recents.
+/// first (when the query is empty and no filter is on), then, under
+/// [`FontPickerSettings::language_fonts_first`], the families that cover the interface language's script, then the
+/// matching families, the best match first and ties in the interface language's order. A list that is not `narrowed`
+/// has no filters, no recents and no language group.
 pub(super) fn list(
     catalog: &Arc<Catalog>,
     infos: &FamilyInfos,
@@ -1104,16 +1122,33 @@ fn list_with_read(
         && !narrowing
         && let Some(settings) = settings
     {
-        let recent: Vec<FamilyRow> = settings
+        let mut first: Vec<FamilyRow> = settings
             .recent
             .iter()
             .take(settings.recent_limit)
             .filter_map(|f| rows.iter().find(|r| r.family == *f))
             .map(|r| FamilyRow { recent: true, ..r.clone() })
             .collect();
-        rows.splice(0..0, recent);
+        if settings.language_fonts_first {
+            first.extend(language_group(infos, &rows, listing.language, read));
+        }
+        rows.splice(0..0, first);
     }
     (rows, comparable, ranked_now)
+}
+
+/// The rows of `rows` whose family covers the script `language` is written in, in their order and marked as the
+/// language's group; none for a language written in Latin or in a script the picker does not read. A served family
+/// has no local face to read coverage from, so it is left out of the group.
+fn language_group(infos: &FamilyInfos, rows: &[FamilyRow], language: &str, read: &impl Fn(&str, ReadKind) -> Option<FontRead>) -> Vec<FamilyRow> {
+    let Some(script) = FontScript::of_language(language) else { return Vec::new() };
+    rows.iter()
+        .filter(|r| {
+            infos.families.contains_key(&r.family)
+                && matches!(read(&r.family, ReadKind::Scripts), Some(FontRead::Scripts(scripts)) if scripts.contains(&script))
+        })
+        .map(|r| FamilyRow { language_group: true, ..r.clone() })
+        .collect()
 }
 
 /// The host rows the list shows for `query`, as (group, row) in group order: every row for an empty query, else the

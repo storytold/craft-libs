@@ -57,12 +57,13 @@ enum Heading {
     All,
 }
 
-/// Which gap a gap slot is: the one after a host group (before the next group or the families), or the one between
-/// the recents and the other families.
+/// Which gap a gap slot is: the one after a host group (before the next group or the families), the one after the
+/// recents, or the one between the language's group and the other families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Gap {
     Host(usize),
     Recents,
+    Language,
 }
 
 /// One position of the list: a host group's heading, a host row (`at` in group `group`), a family, one style of an
@@ -95,7 +96,7 @@ enum SlotKey {
     HostHeading(usize),
     Host { group: usize, at: usize },
     Action(usize),
-    Family { family: String, recent: bool },
+    Family { family: String, recent: bool, language_group: bool },
     Style { family: String, style: String },
 }
 
@@ -104,7 +105,7 @@ impl Slot {
         match self {
             Slot::HostHeading { group, .. } => SlotKey::HostHeading(*group),
             Slot::Host { group, at, .. } => SlotKey::Host { group: *group, at: *at },
-            Slot::Family { row, .. } => SlotKey::Family { family: row.family.clone(), recent: row.recent },
+            Slot::Family { row, .. } => SlotKey::Family { family: row.family.clone(), recent: row.recent, language_group: row.language_group },
             Slot::Style { family, style, .. } => SlotKey::Style { family: family.clone(), style: style.clone() },
             Slot::Gap(gap) => SlotKey::Gap(*gap),
             Slot::Heading(heading) => SlotKey::Heading(*heading),
@@ -156,9 +157,10 @@ impl DisplayOrder<SlotKey> for Slots<'_> {
         usize::from(matches!(self.slots[at], Slot::Style { .. }))
     }
 
-    /// A family with several styles. A recent row has none: the family is listed again below the gap.
+    /// A family with several styles. A recent row and a row of the language's group have none: the family is listed
+    /// again below the gap.
     fn has_children(&self, at: usize) -> bool {
-        matches!(&self.slots[at], Slot::Family { row, .. } if row.styles > 1 && !row.recent)
+        matches!(&self.slots[at], Slot::Family { row, .. } if row.styles > 1 && !listed_again(row))
     }
 
     fn open(&self, at: usize) -> bool {
@@ -211,10 +213,15 @@ fn style_faces(catalog: &Catalog, family: &str) -> Vec<FaceInfo> {
     styles
 }
 
+/// Whether `row` stands in a group at the top (the recents or the language's group) for a family listed again below.
+fn listed_again(row: &FamilyRow) -> bool {
+    row.recent || row.language_group
+}
+
 /// The `shown` host rows (as `host_rows` lists them) by group, each under its group's heading, with a gap after each
-/// group that has rows; then the family rows with a gap after the recents (headings over the recents and the
-/// families under `layout.sections`), the styles of each expanded family under its row, and the action rows at the
-/// end.
+/// group that has rows; then the family rows with a gap after the recents and after the language's group (headings
+/// over the recents and the families under `layout.sections`, with a gap between the recents and the language's
+/// group), the styles of each expanded family under its row, and the action rows at the end.
 fn slots(
     catalog: &Catalog,
     host: &[HostFontGroup<'_>],
@@ -224,6 +231,7 @@ fn slots(
     layout: &Layout,
 ) -> Vec<Slot> {
     let recents = rows.iter().take_while(|row| row.recent).count();
+    let grouped = rows.iter().skip(recents).take_while(|row| row.language_group).count();
     let mut slots: Vec<Slot> = Vec::with_capacity(shown.len() + rows.len() + 2);
     let mut last_group: Option<usize> = None;
     for &(group, at) in shown {
@@ -247,17 +255,8 @@ fn slots(
     }
 
     for (at, row) in rows.into_iter().enumerate() {
-        if layout.sections {
-            if at == 0 && recents > 0 {
-                slots.push(Slot::Heading(Heading::Recent));
-            }
-            if at == recents {
-                slots.push(Slot::Heading(Heading::All));
-            }
-        } else if at == recents && recents > 0 {
-            slots.push(Slot::Gap(Gap::Recents));
-        }
-        let open = !row.recent && row.styles > 1 && expanded.contains(&row.family);
+        slots.extend(dividers(at, recents, grouped, layout.sections));
+        let open = !listed_again(&row) && row.styles > 1 && expanded.contains(&row.family);
         let (family, shown) = (row.family.clone(), row.shown.clone());
         slots.push(Slot::Family { row, open });
         if open {
@@ -273,6 +272,29 @@ fn slots(
         slots.extend((0..layout.actions).map(Slot::Action));
     }
     slots
+}
+
+/// The gaps and headings before the family row at `at` of a list whose first `recents` rows are recents and the
+/// `grouped` rows after them the language's group: a gap after the recents and one after the language's group, or
+/// under `sections` the headings over the recents and over the families listed once, with a gap between the recents
+/// and the language's group.
+fn dividers(at: usize, recents: usize, grouped: usize, sections: bool) -> Vec<Slot> {
+    let listed_from = recents + grouped;
+    let mut dividers = Vec::new();
+    if at == recents && recents > 0 && (grouped > 0 || !sections) {
+        dividers.push(Slot::Gap(Gap::Recents));
+    }
+    if sections {
+        if at == 0 && recents > 0 {
+            dividers.push(Slot::Heading(Heading::Recent));
+        }
+        if at == listed_from {
+            dividers.push(Slot::Heading(Heading::All));
+        }
+    } else if at == listed_from && grouped > 0 {
+        dividers.push(Slot::Gap(Gap::Language));
+    }
+    dividers
 }
 
 fn class_label(class: FontClass, words: &FontPickerWords) -> Label {
@@ -726,9 +748,16 @@ impl ListSize {
 
 /// How many rows the list holds with nothing typed and no filter on, each heading and gap counted as a row: the length
 /// [`slots`] has for the unfiltered list. These are the host groups with rows, the recents among the families below, the
-/// listed families, each served family the catalog lacks, the `Plain` list's action rows, and the style rows of the
-/// families opened in it, shown or not.
-fn unfiltered_rows(picker: &FontPicker<'_>, infos: &FamilyInfos, settings: Option<&FontPickerSettings>, expanded: &[String]) -> usize {
+/// families of the language's group (`language`'s) whose script reads are held so far, the listed families, each served
+/// family the catalog lacks, the `Plain` list's action rows, and the style rows of the families opened in it, shown or
+/// not.
+fn unfiltered_rows(
+    picker: &FontPicker<'_>,
+    infos: &FamilyInfos,
+    settings: Option<&FontPickerSettings>,
+    language: &str,
+    expanded: &[String],
+) -> usize {
     let listed = picker.catalog.listed_families();
     let served: HashSet<&String> = picker.served.iter().filter(|family| !infos.families.contains_key(*family)).collect();
     let families = listed.len() + served.len();
@@ -743,8 +772,12 @@ fn unfiltered_rows(picker: &FontPicker<'_>, infos: &FamilyInfos, settings: Optio
     let host = host.saturating_sub(usize::from(families == 0));
     let plain = picker.kind == FontPickerKind::Plain;
     let headings = usize::from(recents > 0) + usize::from(plain && families > 0);
+    let script = settings.filter(|s| s.language_fonts_first).and_then(|_| FontScript::of_language(language));
+    let grouped = script.map_or(0, |script| infos.held_covering(listed.iter(), script));
+    // The gap after the group, or in the `Plain` list the gap between the recents and the group.
+    let grouped = grouped + usize::from(grouped > 0 && (!plain || recents > 0));
     let actions = if plain { picker.actions.len() } else { 0 };
-    host + recents + headings + families + actions + styles
+    host + recents + grouped + headings + families + actions + styles
 }
 
 /// The menu's layer in a window of the size `window`: a dropdown whose share of the window is `kept_room` points higher
@@ -1027,7 +1060,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         if open { ui_list(catalog, &infos, &listing, &language, cx) } else { closed_list(catalog, &infos, &listing, &language, cx) };
     let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len() };
     let shown_host = host_rows(picker.host, &query, &folder);
-    let has_recents = !plain && found.first().is_some_and(|row| row.recent);
+    let has_recents = !plain && found.first().is_some_and(listed_again);
     let slots = slots(catalog, picker.host, &shown_host, found, &expanded, &layout);
     let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
     let empty_message = empty_message(&words, &narrowing, favorites_empty);
@@ -1038,7 +1071,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     };
     let size = settings.as_ref().map_or(ThumbSize::None, |s| s.preview.thumb());
     let sample_size = cx.style.sample(size);
-    let list_size = ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &expanded));
+    let list_size = ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &language_code, &expanded));
     let kept_line = cx.style.kept_line;
     // Rows are keyed, so the stamp names only what rebuilds the list: opening a family keeps the lead.
     let mut stamp = DefaultHasher::new();
