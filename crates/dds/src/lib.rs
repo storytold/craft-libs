@@ -332,6 +332,10 @@ enum Encoding {
     Ycg1,
     /// GIMP's `YCG2`: `YCG1` with the chroma channels scaled by blue.
     Ycg2,
+    /// idTech's `RXGB`: a BC3 file written with its red and alpha channels swapped
+    /// (X in the interpolated alpha block, the colour block's red unused); decode
+    /// swaps them back.
+    Rxgb,
 }
 
 impl Encoding {
@@ -434,7 +438,8 @@ fn legacy_encoding(b: &[u8]) -> Result<Encoding, DdsError> {
         return match &fourcc.to_le_bytes() {
             b"DXT1" => Ok(Encoding::Bc1),
             b"DXT3" => Ok(Encoding::Bc2),
-            b"DXT5" | b"RXGB" => Ok(Encoding::Bc3),
+            b"DXT5" => Ok(Encoding::Bc3),
+            b"RXGB" => Ok(Encoding::Rxgb),
             b"DXT2" => Ok(Encoding::Dxt2),
             b"DXT4" => Ok(Encoding::Dxt4),
             // Microsoft's mapping (DirectXTex reads ATI2 as BC5_UNORM, as Pillow does): red in
@@ -485,7 +490,7 @@ fn dx10_encoding(b: &[u8]) -> Result<Encoding, DdsError> {
     }
     // miscFlags2 bits 0-2 are the alpha mode; 2 is premultiplied. Only the formats with a real
     // alpha channel are affected, and the legacy path refuses their DXT2/DXT4 equivalents too.
-    if le32(b, HEADER + 16)? & 0x7 == 2 && matches!(dxgi, 9 | 11 | 27..=29 | 73..=78 | 87 | 90 | 91) {
+    if le32(b, HEADER + 16)? & 0x7 == 2 && matches!(dxgi, 2 | 9..=11 | 24 | 27..=29 | 73..=78 | 86 | 87 | 90 | 91 | 115) {
         return Err(unsupported(format!("premultiplied-alpha DX10 textures are not supported (DXGI format {dxgi})")));
     }
     const RGBA: [u32; 4] = [0xff, 0xff00, 0xff_0000, 0xff00_0000];
@@ -1002,6 +1007,8 @@ fn decode_blocks(encoding: Encoding, data: &[u8], (width, channels): (usize, usi
                         p[3] = 255;
                     }
                     Encoding::Ycg1 | Encoding::Ycg2 => *p = ycocg(p, matches!(encoding, Encoding::Ycg2)),
+                    // (a, g, b, r) on disk; the swap is its own inverse.
+                    Encoding::Rxgb => p.swap(0, 3),
                     _ => {}
                 }
             }

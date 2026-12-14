@@ -137,12 +137,17 @@ fn decodes_premultiplied_dxt2_and_dxt4_as_straight_alpha() {
 }
 
 #[test]
-fn decodes_rxgb_as_plain_bc3() {
-    // RXGB is an unswizzled DXT5 file: same bytes, same decode.
+fn decodes_rxgb_with_red_in_the_alpha_block() {
+    // RXGB is a DXT5 file with red and alpha swapped on write: the alpha block holds
+    // red, the colour block's red holds the file's alpha. Decode swaps them back.
     let mut b = compressed(2, 2, b"RXGB");
     b.extend([255, 0, 0x08, 0xa0, 0x03, 0, 0, 0]);
     b.extend(bc1_block(BLACK, WHITE, [0x04, 0x0b, 0, 0]));
-    assert_eq!(decode(&b).decode().unwrap(), [0, 0, 0, 255, 255, 255, 255, 0, 170, 170, 170, 219, 85, 85, 85, 36]);
+    let texture = decode(&b);
+    assert_eq!(texture.compression(), None);
+    // Plain BC3 gives (0,0,0,255) (255,255,255,0) (170,170,170,219) (85,85,85,36);
+    // RXGB swaps each texel's red and alpha.
+    assert_eq!(texture.decode().unwrap(), [255, 0, 0, 0, 0, 255, 255, 255, 219, 170, 170, 170, 36, 85, 85, 85]);
 }
 
 /// A `DXT5` file as GIMP's DDS plug-in marks it: the real compression name sits in the

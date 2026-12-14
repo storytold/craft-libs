@@ -13,6 +13,7 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum DdsCompression {
     #[default]
     None,
