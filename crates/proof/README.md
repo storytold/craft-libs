@@ -20,7 +20,7 @@ craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "<commit>
 | German | — | — | TeX patterns (embedded, or a Language pack) |
 | Bulgarian | — | — | syllable rules |
 | Gujarati, Hindi | the installed Hunspell dictionary (Gujarati: a word with a nukta also matches it without one; Hindi: nukta letters spelled either way) | generic checks | akshara rules (or a Language pack) |
-| Marathi (mr), Bengali (bn), Assamese (as), Punjabi in Gurmukhi (pa), Odia (or), Tamil (ta), Telugu (te), Kannada (kn), Malayalam (ml) | its Language pack or Hunspell dictionary, as any pack language | — | akshara rules (or a Language pack) |
+| Marathi (mr), Nepali (ne), Sanskrit (sa), Maithili (mai), Bhojpuri (bho), Konkani (kok), Goan Konkani (gom), Kashmiri in Devanagari (ks-Deva), Bengali (bn), Assamese (as), Punjabi in Gurmukhi (pa), Odia (or), Tamil (ta), Telugu (te), Kannada (kn), Malayalam (ml) | its Language pack or Hunspell dictionary, as any pack language | — | akshara rules (or a Language pack) |
 
 Grammar rules, suggestion tuning and the rule-based hyphenation are code: they work in every
 build.

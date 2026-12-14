@@ -72,6 +72,8 @@ const HEADER: PartKey = PartKey::new("header");
 /// The track's name on its own line under `HeaderLayout::NameAbove`: a double click or Enter on it asks for a rename.
 /// Its node is keyed `<track key>.name`; that layout has no column whose toggle cell would take the same key.
 const NAME_PART: PartKey = PartKey::new("name");
+/// The detail line of a two-line header, part of the header for its height command.
+const HEADER_DETAIL: PartKey = PartKey::new("headerDetail");
 const EDGE_BOTTOM: PartKey = PartKey::new("heightBottom");
 const EDGE_TOP: PartKey = PartKey::new("heightTop");
 /// A switch's face, at its place in `SWITCHES`. The collection's toggle cell beneath takes the presses.
@@ -663,6 +665,8 @@ pub struct TrackEvent {
     pub action: Option<(ActionId, Rect, bool)>,
     /// An edge click picked this edit point; `true` when Shift adds it.
     pub edit_point: Option<(EditPointInfo, bool)>,
+    /// The edit point whose edge was double-clicked.
+    pub open_edit_point: Option<EditPointInfo>,
     /// A click on the lane's backdrop picked the gap at this time.
     pub gap: Option<Tick>,
     /// A Track Select press at this time; `true` for the backward tool.
@@ -830,6 +834,20 @@ impl<'a> TrackStack<'a> {
     #[must_use]
     pub fn against_divider(mut self) -> Self {
         self.items = self.items.content_align(ContentAlign::End).scroll_anchor(ScrollAnchor::End).lead_room(true);
+        self
+    }
+
+    /// The stack's scroll bar is docked, as the view's zoom bar is ([`TimelineLook::Video`]).
+    #[must_use]
+    pub fn docked_bar(mut self) -> Self {
+        self.items = self.items.docked_bar(true);
+        self
+    }
+
+    /// Dragging an end of the docked bar's thumb makes the tracks taller or shorter, as the zoom bar's ends zoom time.
+    #[must_use]
+    pub fn bar_zooms(mut self) -> Self {
+        self.items = self.items.bar_zooms(true);
         self
     }
 
@@ -1267,8 +1285,12 @@ impl Component for TrackRow<'_> {
         if let Some(name) = self.cell(&NAME) {
             // Under the labelled layout the detail line under the switches is the header's too.
             let detail = self.label_detail(line, cx.style.pad, cx.flow.is_rtl()).filter(|_| labelled);
-            let header = detail.map_or(name, |detail| name.union(detail));
-            cx.part(HEADER, header).sense(Sense::CLICK).pointer_only("the host's track height command");
+            // Two areas, never their bounding box: that would cover the switches on the first line and take their clicks.
+            for (part, area) in [(HEADER, Some(name)), (HEADER_DETAIL, detail)] {
+                if let Some(area) = area {
+                    cx.part(part, area).sense(Sense::CLICK).pointer_only("the host's track height command");
+                }
+            }
         }
         // The name above the switches is a part of its own over the header, ranked above it: a double click on the name
         // renames and never reaches the header's height toggle, which keeps the rest of the name column.
@@ -1426,7 +1448,10 @@ impl Component for TrackRow<'_> {
             }
         }
         // A double click on the header, or AccessKit's click on its node, toggles the height between the two named heights.
-        let double = matches!(cx.part(HEADER).press.phase, PressPhase::Release { start, click: true, .. } if start.clicks == 2);
+        let double = [HEADER, HEADER_DETAIL].into_iter().any(|part| {
+            cx.part_if_declared(part)
+                .is_some_and(|result| matches!(result.press.phase, PressPhase::Release { start, click: true, .. } if start.clicks == 2))
+        });
         if double || matches!(cx.part_activated(HEADER), Some(FireSource::Access)) {
             self.event.height = Some(DragEvent::Set(sizes.toggled(height)));
             self.event.height_from = height;
@@ -1463,6 +1488,7 @@ impl Component for TrackRow<'_> {
             self.event.context = events.context;
             self.event.context_at = events.context_at;
             self.event.edit_point = events.edit_point;
+            self.event.open_edit_point = events.open_edit_point;
             self.event.gap = events.gap;
             self.event.track_select = events.track_select;
             self.event.zoom = events.zoom;

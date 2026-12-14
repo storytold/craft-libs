@@ -564,6 +564,24 @@ fn a_stacked_buttons_corners_stay_tighter_than_a_capsules() {
     assert!(corner(tile) < corner(inline), "a stacked split button's corners are tighter than the capsule's");
 }
 
+/// A round icon button's surface is a circle on its square: its corner reaches half its side, where a square one keeps
+/// tighter control corners.
+#[trial]
+fn a_round_icon_buttons_surface_is_a_circle_on_its_square() {
+    use craft_ui::buttons::IconButtonShape;
+    let icon = std::any::type_name::<IconButton<'static>>();
+    let corner = |shape: IconButtonShape| {
+        let (look, side) = seen(icon, "Close", move |ui| {
+            let _ = IconButton::new(IconId::new("close")).label("Close").size(ControlSize::Md).shape(shape).show(ui);
+        });
+        (f32::from(look.expect("the icon button has a surface").radius.nw), side)
+    };
+    let (round, side) = corner(IconButtonShape::Round);
+    let (square, _) = corner(IconButtonShape::Square);
+    assert!(round >= side / 2.0 - 0.5, "a round button's corner reaches half its side: {round} against {side}");
+    assert!(square < round, "a square button keeps tighter corners: {square} against {round}");
+}
+
 /// Shows `show` where a ribbon group shows its content.
 fn in_ribbon(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
     with_env(
@@ -1035,6 +1053,46 @@ fn a_side_menus_row_shows_the_standard_icon() {
     };
     let (menu, plain) = (icon_side(true), icon_side(false));
     assert!(menu > plain, "a side menu's icon is the standard one: {menu} against {plain}");
+}
+
+/// A side-menu `Button` measures with the same large icon side it paints (`style.icon.side`), so a content-sized row
+/// and a side-menu column grown to its widest row both paint their labels whole without eliding (#7812).
+#[trial]
+fn a_side_menus_button_measures_room_for_its_large_icon_without_eliding_its_label() {
+    use craft_ui::contract::{LeastWidth, Sizing};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::primitives::HAlign;
+
+    let mut frames = Frames::new();
+    frames.idle(2, |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(ControlPlace::SideMenu);
+            },
+            |ui| {
+                let _ = Button::new("Print").icon(IconId::new("print")).variant(Variant::GHOST).align(HAlign::Start).show(ui);
+                let _ = Stack::new().least_width(LeastWidth::SideMenu).show(ui, |ui, _| {
+                    for label in ["Home", "Pin folder to Home…", "Send logs to support"] {
+                        let _ = Button::new(label)
+                            .icon(IconId::new("print"))
+                            .variant(Variant::GHOST)
+                            .sizing(Sizing::FillWidth)
+                            .align(HAlign::Start)
+                            .show(ui);
+                    }
+                });
+            },
+        );
+    });
+    let painted: Vec<(String, bool)> = frames.texts().iter().map(|text| (text.text.clone(), text.elided)).collect();
+    assert_eq!(painted.len(), 4, "every side-menu row painted its label: {painted:?}");
+    for expected in ["Print", "Home", "Pin folder to Home…", "Send logs to support"] {
+        assert!(
+            painted.iter().any(|(text, elided)| text == expected && !elided),
+            "side-menu label {expected:?} painted whole without eliding: {painted:?}"
+        );
+    }
 }
 
 /// An icon-only button in a side menu (WordCraft's Back arrow on the File rail) reads in the menu's ink, as a `Button`

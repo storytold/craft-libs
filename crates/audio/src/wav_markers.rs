@@ -38,8 +38,8 @@ pub struct Markers {
     pub cue: Vec<Marker>,
     /// XMP markers in packet order.
     pub xmp: Vec<Marker>,
-    /// A chunk-inventory or cue-label retention limit omitted metadata. Marker coordinates
-    /// remain available when only their label was omitted. Existing marker/XMP prefix limits
+    /// A chunk-inventory, associated-data record or cue-label retention limit omitted metadata.
+    /// Marker coordinates remain available when only their label was omitted. Marker/XMP prefix limits
     /// are separate and do not set this flag.
     pub limited: bool,
 }
@@ -189,6 +189,7 @@ fn cue_markers(chunks: &[([u8; 4], &[u8])], rate: f64, limited: &mut bool) -> Ve
             let Some(body) = list.get(start..end) else { break };
             records += 1;
             if records > MAX_ADTL_RECORDS {
+                *limited = true;
                 break 'lists;
             }
             if let Some(cue_id) = u32_at(body, 0).filter(|c| wanted.contains(c)) {
@@ -649,6 +650,24 @@ mod tests {
         assert_eq!((m.len(), m[0].comment.as_str()), (1, ""));
         assert!(headers <= MAX_ADTL_RECORDS + 1, "records past the cap: {headers} record headers looked at");
         assert_eq!(stored, 0, "records past the cap: names stored");
+    }
+
+    #[test]
+    fn the_adtl_record_limit_reports_an_omitted_label() {
+        let mut records = vec![labl(b"labl", 2, "Unrelated"); MAX_ADTL_RECORDS - 1];
+        records.push(labl(b"labl", 1, "At the limit"));
+        let cue = cue(&[(1, 44_100)]);
+        let file = wav(&[fmt(44_100), cue.clone(), adtl(&records)]);
+        let exact = super::read(&file);
+        assert_eq!(exact.cue[0].name, "At the limit");
+        assert!(!exact.limited);
+
+        records.insert(0, labl(b"labl", 2, "Unrelated"));
+        let file = wav(&[fmt(44_100), cue, adtl(&records)]);
+        let truncated = super::read(&file);
+        assert_eq!(truncated.cue[0].start, exact.cue[0].start);
+        assert!(truncated.cue[0].name.is_empty());
+        assert!(truncated.limited, "the reader reports that the record limit omitted metadata");
     }
 
     #[test]

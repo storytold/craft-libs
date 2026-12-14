@@ -991,6 +991,7 @@ impl Updater {
         }
         if let Some(check) = dialogs.get_mut::<UpdateCheckDialog>() {
             check.set_app(self.app);
+            check.set_known_install(self.known.as_ref().map(|(release, installs)| (release.tag.as_str(), *installs)));
         }
         self.sync(dialogs);
         action
@@ -1005,7 +1006,7 @@ impl Updater {
                 offer.feed(dialog, installing, message);
             }
         } else if !self.stale {
-            // The startup queue waits for an empty stack. The release prompt owns this answer
+            // The startup queue waits while a modal dialog is open. The release prompt owns this answer
             // unless the check dialog explicitly presents its own available release.
             if let Some(check) = dialogs.get_mut::<UpdateCheckDialog>() {
                 check.withdraw_for_offer();
