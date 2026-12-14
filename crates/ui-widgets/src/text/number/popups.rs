@@ -2,7 +2,7 @@
 
 use super::value::{NumberPick, NumberValue};
 use super::{NumberField, PopupSliderEscape, round_to, whole_bounds, whole_step};
-use crate::contract::overlay::Dismiss;
+use crate::contract::overlay::{Dismiss, PopupHandle};
 use crate::contract::{
     Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Show as _, ShowCollection as _, WordSetCx as _,
 };
@@ -95,6 +95,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let mut shown = start;
         let name = cx.label();
         let step = self.step.filter(|_| self.snap_popup_slider);
+        let restores = self.popup_slider_escape == PopupSliderEscape::Restore;
         let (mut rule, scale) = (self.rule(), self.scale);
         let (range, step) = if self.whole_only {
             let start = self.to_shown(*range.start());
@@ -102,6 +103,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             (rule.low, rule.high) = (start.min(end).max(rule.low), start.max(end).min(rule.high));
             let (first, last) = whole_bounds(rule.low, rule.high);
             if first > last {
+                popup.close(cx);
+                if restores {
+                    Self::settle_slider_close(ui, cx, popup);
+                }
                 return;
             }
             let whole_step = whole_step(step.unwrap_or(1.0));
@@ -111,7 +116,6 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         };
         let tooltip = self.popup_slider_tooltip.clone();
         let places = self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only);
-        let restores = self.popup_slider_escape == PopupSliderEscape::Restore;
         // With `PopupSliderEscape::Restore`, Enter closes the slider as a press outside does, keeping the value.
         let overlay = if restores { Overlay::popover().dismiss(Dismiss::new().focus_left(true).enter(true)) } else { Overlay::popover() };
         // A restoring slider's pointer lands on the commit decimals the field rounds its value to, so the value the field
@@ -177,6 +181,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             popup.close(cx);
             return;
         }
+        Self::settle_slider_close(ui, cx, popup);
+    }
+
+    fn settle_slider_close(ui: &OverlayUi<'_>, cx: &mut Cx<'_, Self>, popup: PopupHandle) {
         if matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
             match ui.closing(popup) {
                 Some(CloseReason::Escape) => cx.cancel(CancelReason::Escape),

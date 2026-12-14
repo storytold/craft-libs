@@ -866,6 +866,42 @@ fn a_restoring_popup_slider_closed_by_a_queued_request_commits_its_value() {
     assert_eq!(events.borrow().last().copied(), Some("commit"), "the edit ends with a commit: {:?}", events.borrow());
 }
 
+#[trial]
+fn a_whole_restoring_popup_slider_commits_when_its_bounds_disappear() {
+    use craft_ui::contract::Role;
+
+    let value = std::rc::Rc::new(Cell::new(Some(2.0)));
+    let empty = std::rc::Rc::new(Cell::new(false));
+    let events = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let (shown, lost_bounds, seen) = (value.clone(), empty.clone(), events.clone());
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let range = if lost_bounds.get() { 0.2..=0.8 } else { 0.0..=10.0 };
+        let out = NumberField::new("Opacity", Bind::bound(&mut now))
+            .range(0.0..=10.0)
+            .popup_slider(range)
+            .whole_only(true)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui);
+        shown.set(now);
+        seen.borrow_mut().extend(out.edit.events.iter().map(step_name));
+    });
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    fixture.click_at(egui::pos2(track.left() + track.width() * 0.6, track.center().y)).settle();
+    let proposed = value.get();
+    assert!(proposed.is_some_and(|value| value > 2.0));
+    events.borrow_mut().clear();
+    empty.set(true);
+    craft_ui::runtime::overlay::close_popups(fixture.ctx());
+    fixture.settle();
+    assert!(fixture.by_role(Role::SLIDER).is_empty());
+    assert_eq!(value.get(), proposed);
+    assert_eq!(events.borrow().as_slice(), ["commit"], "the outstanding slider proposal commits once");
+}
+
 /// A restoring popup slider rounds to the field's commit decimals, so a percent field of whole numbers stores the whole
 /// number it shows.
 #[trial]
@@ -2096,6 +2132,55 @@ fn a_whole_only_popup_field_moves_by_whole_units_with_alt_wheel() {
             assert!(delta > 0.0 && delta < 1.0, "Alt+wheel retains fine stepping: {delta}");
         }
     }
+}
+
+#[trial]
+fn whole_popup_wheel_uses_whole_steps_unless_preserving_decimals() {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+
+    for (whole, whole_steps, keeps, step, start, modifiers, expected) in [
+        (true, false, false, 0.1, 2.0, Modifiers::NONE, 3.0),
+        (true, false, false, 0.1, 2.0, Modifiers::SHIFT, 12.0),
+        (true, true, false, 0.1, 2.0, Modifiers::NONE, 3.0),
+        (true, false, false, 2.0, 2.0, Modifiers::NONE, 4.0),
+        (false, false, false, 0.1, 2.0, Modifiers::NONE, 2.1),
+        (true, true, true, 1.0, 2.5, Modifiers::NONE, 3.5),
+    ] {
+        let model = std::rc::Rc::new(RefCell::new(Some(start)));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut held = host.borrow_mut();
+            let field = NumberField::new("Depth", Bind::bound(&mut *held)).range(0.0..=20.0).popup_slider(0.0..=20.0).step(step).whole_only(whole);
+            let field = if whole_steps { field.whole_steps() } else { field };
+            let field = if keeps { field.step_keeps_decimals() } else { field };
+            field.show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Depth").expect("the field");
+        fixture.click(&field).settle();
+        let mut wheel = wheel_lines(1.0);
+        if let egui::Event::MouseWheel { modifiers: event_modifiers, .. } = &mut wheel {
+            *event_modifiers = modifiers;
+        }
+        fixture.hold(modifiers).frame(vec![moved(field.center()), wheel]).advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(*model.borrow(), Some(expected), "whole={whole}, whole_steps={whole_steps}, keeps={keeps}, step={step}, {modifiers:?}");
+    }
+}
+
+#[trial]
+fn a_whole_popup_chevron_drag_honors_the_fields_fractional_bounds() {
+    use craft_ui::contract::Role;
+
+    let model = std::rc::Rc::new(RefCell::new(Some(2.0)));
+    let host = model.clone();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut held = host.borrow_mut();
+        NumberField::new("Depth", Bind::bound(&mut *held)).range(1.5..=4.5).popup_slider(0.0..=10.0).whole_only(true).show(ui);
+    });
+    fixture.settle();
+    let chevron = fixture.by_role(Role::BUTTON).first().expect("the chevron").center();
+    fixture.drag_at(chevron, Vec2::new(500.0, 0.0)).settle();
+    assert_eq!(*model.borrow(), Some(4.0), "the chevron stops at the last whole value in the field");
 }
 
 #[trial]
