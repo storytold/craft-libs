@@ -6,7 +6,7 @@ use craft_layers::ui::panel::{LayersEvent, LayersPanel};
 use craft_layers::ui::rows::{BlendRows, LayerPropertyEdit};
 use craft_layers::ui::tree::{LayerProperties, LayerTree as _};
 use craft_ui::contract::Tracked;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, focus::AccessActionKind, trial};
 use egui::{Color32, Key, Modifiers, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -49,9 +49,9 @@ fn fill_can_be_disabled_while_blend_opacity_and_locks_remain_editable() {
     assert!(events.borrow().iter().any(|edit| matches!(edit, LayerPropertyEdit::Opacity(EditEvent::Set { after, .. }) if *after == 30.0)));
     events.borrow_mut().clear();
     let blend = fixture.by_label("Blend Mode").unwrap();
-    fixture.click(&blend).settle();
-    let screen = fixture.by_label("Screen").expect("an independent blend mode can be picked");
-    fixture.click(&screen).settle();
+    fixture.access(AccessActionKind::Focus, &blend).settle();
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), blend.node);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
     assert!(events.borrow().iter().any(|edit| matches!(edit, LayerPropertyEdit::Blend(_))));
     events.borrow_mut().clear();
     let lock = fixture.by_label("Lock all").unwrap();
@@ -118,18 +118,21 @@ fn the_host_lock_gate_greys_the_caption_without_moving_or_disabling_fill() {
     }
     assert!(events.borrow().is_empty());
     let lock = fixture.by_label("Lock all").unwrap();
-    for _ in 0..16 {
-        if craft_ui::testing::access::focused_key(fixture.tree()) == lock.node {
-            break;
-        }
-        fixture.key(Key::Tab, Modifiers::NONE).settle();
-    }
+    fixture.access(AccessActionKind::Focus, &lock).settle();
     assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), lock.node, "a disabled lock keeps its explanatory focus stop");
+    fixture.key(Key::Space, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    assert!(events.borrow().is_empty(), "focused disabled locks refuse keyboard activation");
     fixture.frame(vec![craft_ui::testing::pointer::moved(lock.center())]).advance(craft_ui::contract::tooltip::DELAY).settle();
     assert!(fixture.texts().iter().any(|run| run.text == "This control is unavailable"), "the existing disabled reason remains available");
     available.set(true);
     fixture.settle();
     assert_eq!(lock_ink(&mut fixture), (at, enabled_ink));
+    let lock = fixture.by_label("Lock all").unwrap();
+    fixture.access(AccessActionKind::Focus, &lock).key(Key::Space, Modifiers::NONE).settle();
+    assert!(
+        events.borrow().iter().any(|edit| matches!(edit, LayerPropertyEdit::Lock { on: true, .. })),
+        "the same lock accepts keyboard activation after reenabling"
+    );
 }
 
 #[trial]
