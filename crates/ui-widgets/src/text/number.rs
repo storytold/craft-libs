@@ -1343,7 +1343,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.options.commit_before_step = self.commit_typed;
         self.options.commit_before_arrow_step = self.step_from_typed;
         self.options.step_parts = STEP_HALVES;
-        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal;
+        // A refused letter goes before it reaches the text, so it neither replaces the selection nor moves the caret.
+        let refuses_letters = self.refuse_letters || self.codec.as_ref().is_some_and(NumberCodec::refuses_letters);
+        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal || refuses_letters;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));

@@ -188,3 +188,32 @@ fn refuse_letters_keeps_arithmetic_operators_and_leaves_numeric_only_strict() {
         assert_eq!(letters, letters.clone());
     }
 }
+
+/// photocraft#19862: a field that reads unit text refuses only the letters no registered unit spells, so "12 cm"
+/// still types and reads, while `q` never reaches the text.
+#[test]
+fn refuse_letters_but_units_keeps_unit_spellings_and_refuses_other_letters() {
+    use craft_behavior::{EditRun, TypingRun};
+    let reader = Reader::new().unit("cm", 10.0).unit("px", 1.0).unit("%", 2.0);
+    let original = NumberCodec::new(reader, 2);
+    let units = original.clone().refuse_letters_but_units();
+    assert!(units.refuses_letters(), "it is a letter-refusing codec");
+    for c in "0123456789.+-*/ cmCMpxPX%".chars() {
+        assert!(units.filter(c), "kept {c:?}");
+    }
+    for c in "qQaz(".chars() {
+        assert!(!units.filter(c), "refused {c:?}");
+    }
+    for (typed, kept, value) in [("12 cm", "12 cm", 120.0), ("1q2CM", "12CM", 120.0), ("50%", "50%", 100.0), ("q", "", f64::NAN)] {
+        let typing = TypingRun::new(&units);
+        let mut run = EditRun::new(None);
+        typing.edit(&mut run, &None, typed);
+        assert_eq!(run.draft.as_deref().unwrap_or(""), kept, "{typed:?}");
+        if !value.is_nan() {
+            assert_eq!(units.parse(kept, &None), Ok(Some(value)), "{kept:?}");
+        }
+    }
+    let plain = original.clone().refuse_letters();
+    assert!(!plain.filter('c') && !plain.filter(' '), "plain refuse_letters keeps refusing unit letters and spaces");
+    assert_ne!(units, plain);
+}
