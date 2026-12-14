@@ -25,8 +25,8 @@ use craft_ui::contract::{Entry, FieldLayout, GlyphLabel, LabelKind, NoValue, Out
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
-use craft_ui::runtime::env::{Env, Label};
-use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _};
+use craft_ui::runtime::env::{Env, Label, UnitKind};
+use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _, RangeAlert};
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 pub(crate) mod format_text;
@@ -244,6 +244,8 @@ pub(crate) const SIZE_RANGE: RangeInclusive<f64> = 0.1..=1296.0;
 pub(crate) const BAR_SIZE_RANGE: RangeInclusive<f64> = 0.01..=1296.0;
 /// The range of the leading field, points.
 const LEADING_RANGE: RangeInclusive<f64> = 0.1..=5000.0;
+const FINE_POINT_MIN: f64 = 0.01;
+const FINE_POINT_DECIMALS: usize = 2;
 /// The range of the baseline shift field, points.
 const SHIFT_RANGE: RangeInclusive<f64> = -1296.0..=1296.0;
 /// The range of the tracking and kerning fields, thousandths of an em.
@@ -844,6 +846,9 @@ pub struct CharacterControlsOutput {
     /// `Cancel` on Esc): the app merges its steps into one history step. A preset, toggle or select is a `Set`. The
     /// app applies them in order.
     pub edits: Vec<EditEvent<CharacterChange>>,
+    /// Committed typed clamps for size, leading, tracking, scale, and baseline shift, in the units shown.
+    /// The host can present these alongside the value changes in [`Self::edits`].
+    pub range_alerts: Vec<RangeAlert>,
     /// What this pass did to the live preview of the selected text: the family under the pointer or the keyboard row
     /// of the open font list (only with `font-picker`).
     pub preview_family: Preview<String>,
@@ -909,6 +914,9 @@ pub struct CharacterControls<'a> {
     /// same unit as font size.
     #[prop]
     leading_unit: Option<DocUnit>,
+    /// Allows 0.01 pt size and leading in fields that display points.
+    #[prop]
+    fine_point_metrics: bool,
     /// Shows the Superscript and Subscript toggles (Photoshop; off by default, PhotoCraft has no superscript).
     #[prop]
     superscript: bool,
@@ -958,6 +966,7 @@ impl<'a> CharacterControls<'a> {
             styles,
             unit: DocUnit::points(),
             leading_unit: None,
+            fine_point_metrics: false,
             superscript: false,
             digits: None,
             languages: None,
@@ -1006,6 +1015,8 @@ impl<'a> CharacterControls<'a> {
         let lengths = Lengths { units: &units, unit, target: self.edit_target };
         let leading_unit = self.leading_unit.unwrap_or(unit);
         let leading_lengths = Lengths { unit: leading_unit, ..lengths };
+        let fine_size = self.fine_point_metrics && unit.kind == UnitKind::Points;
+        let fine_leading = self.fine_point_metrics && leading_unit.kind == UnitKind::Points;
 
         let size_presets = size_menu(&units, unit);
         // The menus write in the shown unit, so a leading unit that differs only in its bare-number unit shares them.
@@ -1033,6 +1044,7 @@ impl<'a> CharacterControls<'a> {
         });
 
         let mut edits: Vec<EditEvent<CharacterChange>> = Vec::new();
+        let mut range_alerts = Vec::new();
         let mut preview_family = Preview::Unchanged;
         let mut preview_style = None;
         let mut rested_family = None;
@@ -1111,7 +1123,10 @@ impl<'a> CharacterControls<'a> {
                         presets: &presets,
                         disabled: None,
                     };
-                    let (event, _) = lengths.plain(ui, row);
+                    let (event, _, alert) = lengths.plain_keyed_alert(ui, row, None);
+                    if matches!(cell, Cell::VerticalScale | Cell::HorizontalScale) {
+                        range_alerts.extend(alert);
+                    }
                     edits.extend(number_change(event, spec.change));
                     return;
                 }
@@ -1121,12 +1136,13 @@ impl<'a> CharacterControls<'a> {
                             label: words.size.clone(),
                             side: mark(GlyphLabel::text("tT"), None, FieldLayout::Inside),
                             value: values.size,
-                            range: SIZE_RANGE,
+                            range: if fine_size { FINE_POINT_MIN..=*SIZE_RANGE.end() } else { SIZE_RANGE },
                             presets: &size_presets,
                             disabled: None,
                         };
-                        let (event, _) = lengths.row_keyed(ui, size, Some(keys::SIZE));
+                        let (event, _, alert) = lengths.row_keyed_alert(ui, size, Some(keys::SIZE), fine_size.then_some(FINE_POINT_DECIMALS));
                         edits.extend(number_change(event, CharacterChange::Size));
+                        range_alerts.extend(alert);
                     }
                     Cell::Leading => {
                         let side = mark(GlyphLabel::text("A↕"), Some(words.leading_hint.clone()), FieldLayout::Inside);
@@ -1140,25 +1156,26 @@ impl<'a> CharacterControls<'a> {
                         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
                             let field = NumberField::named(label.clone(), Bind::given(value))
                                 .lengths(leading_unit.lengths())
-                                .range(LEADING_RANGE)
+                                .range(if fine_leading { FINE_POINT_MIN..=*LEADING_RANGE.end() } else { LEADING_RANGE })
                                 .presets(&leading_presets)
                                 .scrub_by_label()
                                 .mixed_word(true)
                                 .sizing(Sizing::FillWidth)
                                 .doc_key(keys::LEADING);
-                            match leading_lengths.target {
+                            let field = if fine_leading { field.max_decimals(FINE_POINT_DECIMALS) } else { field };
+                            let field = match leading_lengths.target {
                                 Some(target) => field.edit_target(target),
                                 None => field,
-                            }
-                            .show(ui)
-                            .edit
-                            .events
+                            };
+                            let out = field.show(ui);
+                            (out.edit.events, out.out_of_range)
                         });
-                        let events = field.inner.unwrap_or_default();
+                        let (events, alert) = field.inner.unwrap_or_default();
                         edits.extend(events.map(|value: NamedOr<AutoLeading>| {
                             let leading = value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32));
                             CharacterChange::Leading(leading)
                         }));
+                        range_alerts.extend(alert);
                     }
                     Cell::FontHeight => {
                         let entries = font_height_entries(&words);
@@ -1195,8 +1212,9 @@ impl<'a> CharacterControls<'a> {
                             presets: &tracking_presets,
                             disabled: None,
                         };
-                        let (event, _) = lengths.plain_keyed(ui, tracking, Some(keys::TRACKING));
+                        let (event, _, alert) = lengths.plain_keyed_alert(ui, tracking, Some(keys::TRACKING));
                         edits.extend(number_change(event, CharacterChange::Tracking));
+                        range_alerts.extend(alert);
                     }
                     Cell::BaselineShift => {
                         let shift = LengthRow {
@@ -1207,8 +1225,9 @@ impl<'a> CharacterControls<'a> {
                             presets: &[],
                             disabled: None,
                         };
-                        let (event, _) = lengths.row(ui, shift);
+                        let (event, _, alert) = lengths.row_with_alert(ui, shift, None);
                         edits.extend(number_change(event, CharacterChange::BaselineShift));
+                        range_alerts.extend(alert);
                     }
                     Cell::Color => {
                         let color = mixed(values.color.map(Srgba::from));
@@ -1346,7 +1365,16 @@ impl<'a> CharacterControls<'a> {
                 ));
             }
         });
-        CharacterControlsOutput { response: shown.output, edits, preview_family, preview_style, rested_family, requests, picker: picker_id }
+        CharacterControlsOutput {
+            response: shown.output,
+            edits,
+            range_alerts,
+            preview_family,
+            preview_style,
+            rested_family,
+            requests,
+            picker: picker_id,
+        }
     }
 }
 
