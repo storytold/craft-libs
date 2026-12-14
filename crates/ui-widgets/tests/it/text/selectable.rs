@@ -126,9 +126,13 @@ fn selectable_text_dispatches_its_bound_command() {
 fn selectable_text_clicks_by_the_framework_press_rule() {
     let clicks = Rc::new(RefCell::new(Vec::new()));
     let seen = clicks.clone();
+    let pick = Rc::new(Cell::new(None));
+    let seen_pick = pick.clone();
     let mut fixture = Fixture::new(move |ui| {
         let response = SelectableText::new("Length", "234 pt").show(ui);
         if craft_ui::contract::clicked(&response) {
+            let pointer = craft_ui::runtime::pointer::frame(ui.ctx());
+            seen_pick.set(Some((pointer.pick_pos, pointer.pick_mods)));
             seen.borrow_mut().push((SelectableText::click_mods(&response).expect("release modifiers"), response.interact_pointer_pos_or_nan));
         }
     });
@@ -147,13 +151,19 @@ fn selectable_text_clicks_by_the_framework_press_rule() {
     fixture.advance(1.0);
     let other = rect.left_center() + Vec2::new(1.0, 0.0);
     fixture.frame_through(vec![event(egui::PointerButton::Primary, true, at, Modifiers::NONE)]);
-    fixture.frame_through(vec![
+    fixture.frame_through(vec![event(egui::PointerButton::Secondary, true, at, Modifiers::NONE)]);
+    pick.set(None);
+    fixture.frame(vec![
         event(egui::PointerButton::Primary, false, at, Modifiers::NONE),
         Event::PointerMoved(other),
-        event(egui::PointerButton::Secondary, true, other, Modifiers::SHIFT),
         event(egui::PointerButton::Secondary, false, other, Modifiers::SHIFT),
     ]);
     assert_eq!(&*clicks.borrow(), &[(craft_keymap::Mods::NONE, at)], "the click is the primary release's");
+    assert_eq!(
+        pick.get(),
+        Some((Some(other), craft_keymap::Mods { shift: true, ..craft_keymap::Mods::NONE })),
+        "the secondary release is the last release in the very pass that reported the primary click"
+    );
 }
 
 /// A press that selects characters by moving within the slop, and a press the window's loss of focus cancels, report no
@@ -245,6 +255,63 @@ fn selectable_text_escape_preserves_a_deferred_release() {
     fixture.key(Key::Escape, Modifiers::NONE);
     fixture.settle();
     assert_eq!(clicks.get(), 2, "the completed press still clicks");
+}
+
+/// A release deferred by the press machine belongs to the old child viewport when its pass counter restarts.
+#[trial]
+fn reopened_selectable_text_does_not_deliver_an_old_viewports_release() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let child = ViewportId::from_hash_of("selectable text viewport restart");
+    let clicks = Cell::new(0);
+    let center = Cell::new(egui::Pos2::ZERO);
+    let pass = Cell::new(0);
+    let show = |ui: &mut egui::Ui| {
+        ui.ctx().show_viewport_immediate(child, egui::ViewportBuilder::default(), |ui, _| {
+            pass.set(ui.ctx().cumulative_pass_nr());
+            let response = SelectableText::new("Length", "234 pt").show(ui);
+            center.set(response.rect.center());
+            if craft_ui::contract::clicked(&response) {
+                clicks.set(clicks.get() + 1);
+            }
+        });
+    };
+    let frame = |open, events| {
+        windows.frame(vec![], events, |ui| {
+            if open {
+                show(ui);
+            }
+        });
+    };
+    let root_info = egui::ViewportInfo { focused: Some(false), ..Default::default() };
+    windows.root_info(root_info.clone());
+    windows.focus(child);
+    frame(true, vec![]);
+    frame(true, vec![]);
+    let at = center.get();
+    let down = || primary(at, true, Modifiers::NONE);
+    let up = || primary(at, false, Modifiers::NONE);
+    frame(true, vec![Event::PointerMoved(at)]);
+    frame(true, vec![down()]);
+    frame(true, vec![up(), down(), up()]);
+    frame(true, vec![]);
+    assert_eq!(clicks.get(), 1, "the second release waits for the next pass");
+    let old_pass = pass.get();
+
+    frame(false, vec![]);
+    // The integration still lists the native window when egui recreates the omitted child. This exercises the
+    // restart hook while retaining the viewport's runtime records through the root's closed-window prune.
+    let mut input = egui::RawInput::default();
+    input.viewports.insert(ViewportId::ROOT, root_info);
+    input.viewports.insert(child, windows.facts(child));
+    let _ = windows.ctx.run_ui(input, show);
+    assert!(pass.get() <= old_pass, "the child's pass counter restarted");
+    assert_eq!(clicks.get(), 1, "reopening cannot deliver a release from the old viewport");
+
+    let at = center.get();
+    frame(true, vec![Event::PointerMoved(at), primary(at, true, Modifiers::NONE)]);
+    frame(true, vec![primary(at, false, Modifiers::NONE)]);
+    frame(true, vec![]);
+    assert_eq!(clicks.get(), 2, "a fresh press still clicks in the reopened viewport");
 }
 
 /// A long press that crosses a character boundary within click slop selects a character without activating.
