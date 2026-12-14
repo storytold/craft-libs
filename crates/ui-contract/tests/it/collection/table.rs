@@ -671,3 +671,41 @@ fn sideways_bar_adds_room_under_capped_rows_and_owns_the_track_at_a_grip() {
         assert!(rows.row(0).left() < before - SAME, "the track pages even below the divider");
     }
 }
+
+#[trial]
+fn sideways_bar_keeps_four_rows_when_a_sibling_takes_half_the_width() {
+    use craft_ui::contract::{LeastWidth, ShowContainer as _, Sizing};
+    use craft_ui::layout::BodyLayout;
+    use craft_ui_test_kit::contract::Panel;
+    for first in [true, false] {
+        let rows = Rows::default();
+        let mut frames = Frames::new();
+        let bounds = std::cell::Cell::new(Rect::NOTHING);
+        frames.idle(5, |ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, Vec2::new(900., VIEW.y)), |ui| {
+                Panel::new().layout(BodyLayout::row()).sizing(Sizing::Fill).show(ui, |ui, _| {
+                    if first {
+                        Panel::new().sizing(Sizing::Fill).id_salt("other").show(ui, |_, _| {});
+                    }
+                    let columns = vec![
+                        ColumnSpec::new(ColumnKey::new("left"), "", ColumnWidth::Fixed(300.)),
+                        ColumnSpec::new(ColumnKey::new("right"), "", ColumnWidth::Fixed(400.)),
+                    ];
+                    let mut table = Table::new(CollectionProps::new().columns(columns).header(false).max_rows(4));
+                    table.props = ContainerProps::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::Points(1000)));
+                    let out = table.show_items(ui, &Count(4), &mut |key, cx| {
+                        rows.note(*key, cx.rect);
+                        Row::new()
+                    });
+                    bounds.set(out.response.rect);
+                    if !first {
+                        Panel::new().sizing(Sizing::Fill).id_salt("other").show(ui, |_, _| {});
+                    }
+                });
+            });
+        });
+        let table = bounds.get();
+        assert!(table.width() > 300. && table.width() < 700., "shared width {table:?}");
+        assert!(table.bottom() > rows.row(3).bottom() + SAME, "no lane below the fourth row in {table:?}");
+    }
+}

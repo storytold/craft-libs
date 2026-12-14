@@ -234,6 +234,18 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         } else {
             crate::layout::body::fill_size(ui, place, id, Axis::X, size.x, self.room.x, true, weight)
         };
+        // A sibling may have taken part of the width. Account for the lane using the actual
+        // share returned above, without registering another fill request.
+        let tokens = &place.tokens;
+        let inner = (width - 2.0 * Self::props_pad(comp, tokens)).max(0.0);
+        let lane = self.scrollbar_lane(inner, tokens, place.view());
+        let mut size = size;
+        if lane != self.measured_bar {
+            size.y = (size.y - self.measured_bar).max(0.0) + lane;
+            if matches!(sizing, Sizing::Content | Sizing::FillWidth) {
+                size.y = self.whole_rows(size.y, Self::inner_room(comp, tokens, self.room).y, self.header.height + lane);
+            }
+        }
         // A collection that fills the height takes it by the fill rule: in a body that shares its height, its share.
         let height = match (self.scrolls && self.room.y.is_finite(), sizing) {
             (true, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) | Sizing::RoleWidthAtMost(_)) if !self.from_content.1 && !self.capped => {
@@ -254,11 +266,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         rtl: bool,
     ) -> Option<Rc<dyn std::any::Any>> {
         // Reserve the thumb's lane before calculating vertical overflow and hit rectangles.
-        self.horizontal_bar = if self.scrolls && self.header.has_columns() && self.max_offset_x(content.width()) > 0.0 {
-            bar_look(mcx.tokens, mcx.env, true).thickness.min((content.height() - self.header.height).max(0.0))
-        } else {
-            0.0
-        };
+        self.horizontal_bar = self.scrollbar_lane(content.width(), mcx.tokens, mcx.env).min((content.height() - self.header.height).max(0.0));
         let view = self.below_header(content);
         self.place_from_end(view.height());
         let clear = self.clear_of_bar(view, bar_look(mcx.tokens, mcx.env, comp.items().docked_bar).thickness, rtl);
@@ -1710,6 +1718,10 @@ pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: 
 }
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
+    fn scrollbar_lane(&self, width: f32, tokens: &UiTokens, env: crate::runtime::env::EnvView<'_>) -> f32 {
+        if self.scrolls && self.header.has_columns() && self.max_offset_x(width) > 0.0 { bar_look(tokens, env, true).thickness } else { 0.0 }
+    }
+
     /// Step 5 in both runs: what the rows take in the room `measuring` gives. The auto rows in view are measured
     /// first (`measure_ahead`), so the collection takes its size, and places its rows, by this pass's measure.
     fn items_extent(&mut self, comp: &C, measuring: &Measuring<'_, '_>, id: Id) -> Vec2 {
@@ -1818,21 +1830,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let empty = if self.source.is_empty() { comp.empty_height(width, ui, scx) } else { 0.0 };
         let rows = (self.content.y + self.lead_room).max(empty).max(floor);
         // Space occupied by the header and scrollbar is outside the requested row count.
-        // In flow a role can place the table narrower than the room used to measure the columns.
-        // Match sized() without requesting a second share of the parent layout.
-        let sizing = comp.props(Internal::new()).sizing;
-        let view_width = match (&measuring.at, sizing.role_width()) {
-            (ShowAt::Flow, Some(role)) => {
-                let limit = (role.points(scx.tokens) - 2.0 * Self::props_pad(comp, scx.tokens)).max(0.0);
-                if sizing.role_width_narrows() { room.x.min(limit) } else { limit }
-            }
-            _ => width,
-        };
-        let lane = if self.scrolls && self.header.has_columns() && self.max_offset_x(view_width) > 0.0 {
-            bar_look(scx.tokens, env.view(), true).thickness
-        } else {
-            0.0
-        };
+        let lane = self.scrollbar_lane(width, scx.tokens, env.view());
+        self.measured_bar = lane;
         let fixed = self.header.height + lane;
         let height = cap.map_or(rows, |cap| rows.min(cap)) + fixed;
         // In a room with no bound a collection that scrolls its rows, with no `max_rows` of its own, takes at most an
