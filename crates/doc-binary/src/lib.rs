@@ -762,13 +762,12 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 // the field ends, but its objects belong to this paragraph (before the
                 // result buffered objects, they were emitted here): flush them now and
                 // remember their anchors, so `finish_field` skips the anchors it no
-                // longer owns. Boundaries stay buffered, as they always were.
+                // longer owns. A bookmark boundary at or before a flushed object's
+                // anchor belongs to this paragraph too — one at the anchor's end
+                // closes over that object — so flush those boundaries alongside
+                // their object; later boundaries stay buffered with the text.
                 if let Some(result) = field.as_mut().and_then(|f| f.sep.as_mut()) {
-                    let objects = std::mem::take(&mut result.objects);
-                    for (off, props, obj) in objects {
-                        result.early.push(off);
-                        pb.push_object(obj, props);
-                    }
+                    flush_early_objects(&mut pb, result);
                 }
                 let done = std::mem::take(&mut pb);
                 out.push(ParaOut {
@@ -980,6 +979,34 @@ fn flush_rest(pb: &mut ParaBuild, marks: Vec<(usize, InlineObject)>, objects: Ve
             pb.push_object(obj, props);
         }
     }
+}
+
+/// Flush a field result's buffered objects into `pb` at a paragraph mark, before the
+/// paragraph is committed: the objects belong to the paragraph they were anchored in,
+/// not the one where the field ends. Their anchor offsets are recorded in
+/// `result.early`, so `finish_field` skips the anchors it no longer owns. A bookmark
+/// boundary at or before an object's anchor goes with it (one at the anchor's end
+/// closes over that object); later boundaries stay buffered with the result text.
+fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
+    let objects = std::mem::take(&mut result.objects);
+    let marks = std::mem::take(&mut result.marks);
+    let mut marks = marks.into_iter().peekable();
+    for (off, props, obj) in objects {
+        result.early.push(off);
+        while marks.peek().is_some_and(|&(moff, _)| moff <= off) {
+            if let Some((_, mobj)) = marks.next() {
+                pb.push_mark(mobj);
+            }
+        }
+        pb.push_object(obj, props);
+        let anchor_end = off + '\u{FFFC}'.len_utf8();
+        while marks.peek().is_some_and(|&(moff, _)| moff <= anchor_end) {
+            if let Some((_, mobj)) = marks.next() {
+                pb.push_mark(mobj);
+            }
+        }
+    }
+    result.marks = marks.collect();
 }
 
 /// Bytes a clone of `obj` copies: the object itself plus a picture's alt text, a group with all

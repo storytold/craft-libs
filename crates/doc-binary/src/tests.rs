@@ -2097,6 +2097,38 @@ fn field_result_picture_stays_in_its_paragraph() {
 }
 
 #[test]
+fn bookmarked_picture_keeps_its_bookmark_across_a_paragraph_mark() {
+    // A hyperlink result holding a bookmarked picture, then a paragraph mark,
+    // then more text: the picture is flushed into the first paragraph at the
+    // mark, and the bookmark boundaries at its anchor must go with it — left
+    // buffered, they would surface in the second paragraph as an empty
+    // bookmark that no longer contains the picture.
+    let text = "\u{13}HYPERLINK \"http://x\"\u{14}\u{1}\rb\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let pic = cp_of("\u{1}");
+    let spec = StructSpec {
+        text,
+        data_stream: pic_data_stream(),
+        chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],
+        extra_pairs: bookmark_pairs(&[("obj", pic, pic + 1)], ccp),
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 2, "paras: {:?}", paras.len());
+    let (p0, p1) = (paras[0], paras[1]);
+    assert_eq!(object_tags(p0), [">obj", "#", "<obj"], "p0 objects: {:?}", p0.objects);
+    let ranges = bookmark_ranges(p0);
+    assert_eq!(ranges.get("obj").map(String::as_str), Some(""));
+    assert_eq!(object_tags(p1), [] as [&str; 0], "p1 objects: {:?}", p1.objects);
+    assert_eq!(p1.text, "b");
+}
+
+#[test]
 fn non_hyperlink_field_result_text_omits_object_anchors() {
     // The cached result of a non-hyperlink field is its plain text: a picture
     // between two letters contributes no U+FFFC to it.
