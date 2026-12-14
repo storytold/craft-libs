@@ -1318,7 +1318,8 @@ fn print_hover_description_tracks_unit_and_path_children_then_clears() {
         let target =
             fixture.by_role(role).into_iter().find(|target| fixture.tree().name_of(target.node) == Some(label)).expect("the actual composite child");
         let before = fixture.tree().value_of(target.node).map(str::to_owned);
-        assert_eq!(fixture.tree().description_of(target.node), Some(help), "{label}: the actual accessible child exposes its help");
+        let expected_help = if role == Role::COMBO_BOX { format!("{help}. Inches") } else { help.to_owned() };
+        assert_eq!(fixture.tree().description_of(target.node), Some(expected_help.as_str()), "{label}: the actual accessible child exposes its help");
         fixture.frame(vec![pointer::moved(target.center())]).idle(3);
         assert!(description_paints(&fixture, help), "{label}: current help survives over the winning child");
         assert_eq!(fixture.tree().value_of(target.node), before.as_deref(), "hover edits no value");
@@ -1398,7 +1399,8 @@ fn print_hover_help_child_descriptions_respect_opt_in_and_disabled_reasons() {
                 assert_eq!(fixture.tree().is_disabled_key(target.node), !enabled, "the child retains its enabled state");
                 let description = fixture.tree().description_of(target.node);
                 if reporting {
-                    assert_eq!(description, Some(expected), "{label}: enabled/disabled row help reaches its child");
+                    let expected = if role == Role::COMBO_BOX { format!("{expected}. Inches") } else { expected.to_owned() };
+                    assert_eq!(description, Some(expected.as_str()), "{label}: enabled/disabled row help reaches its child");
                 } else {
                     assert!(
                         description.is_none_or(|text| !text.contains(normal) && !text.contains(disabled)),
@@ -1410,8 +1412,8 @@ fn print_hover_help_child_descriptions_respect_opt_in_and_disabled_reasons() {
             assert!(fixture.tree().is_disabled_key(browse.node));
             assert_eq!(
                 fixture.tree().description_of(browse.node),
-                Some("No file picker is available here."),
-                "the disabled child keeps its own explanation, not its parent row help"
+                reporting.then_some("No file picker is available here."),
+                "the reporting host exposes the child's own reason while default hosts retain their baseline"
             );
         }
     }

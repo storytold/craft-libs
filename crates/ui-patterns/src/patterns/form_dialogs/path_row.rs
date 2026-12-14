@@ -135,6 +135,10 @@ impl<'a> PathRow<'a> {
             let text = if env.enabled { &spec.text } else { spec.disabled_text.as_ref().unwrap_or(&spec.text) };
             env.view().resolve(text).as_str().to_owned()
         });
+        let browse_description = child_description.as_ref().map(|description| match &browse_reason {
+            Some(reason) => env.view().resolve(reason).as_str().to_owned(),
+            None => description.clone(),
+        });
         let mut edit = EditEvents::new();
         let mut browse = false;
         let mut browsing = None;
@@ -186,9 +190,7 @@ impl<'a> PathRow<'a> {
                     if let Some(key) = &browse_key {
                         shown = shown.automation_key(key.clone());
                     }
-                    if browse_reason.is_none()
-                        && let Some(description) = &child_description
-                    {
+                    if let Some(description) = &browse_description {
                         shown = shown.description(description.clone());
                     }
                     let shown = shown.show(ui);
@@ -203,9 +205,7 @@ impl<'a> PathRow<'a> {
                     if let Some(key) = &browse_key {
                         shown = shown.automation_key(key.clone());
                     }
-                    if browse_reason.is_none()
-                        && let Some(description) = &child_description
-                    {
+                    if let Some(description) = &browse_description {
                         shown = shown.description(description.clone());
                     }
                     let shown = shown.show(ui);
