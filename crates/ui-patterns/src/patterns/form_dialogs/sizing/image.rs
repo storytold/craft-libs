@@ -4,14 +4,15 @@ use super::{Kit, LinkedSize, Resample, SizeForm, SizingOutput, set_size_json, sh
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
-use crate::layout_components::Row;
+use crate::layout_components::{Row, Stack};
+use crate::patterns::form_dialogs::{FormDialogWords, PreviewPane, PreviewState, PreviewView, PreviewZoom};
 use crate::pickers::Select;
-use crate::runtime::env::{ColumnSize, Label, UnitKind};
+use crate::runtime::env::{ColumnSize, Env, Label, UnitKind};
 use crate::runtime::focus::Initial;
 use crate::runtime::{keys, overlay};
 use craft_behavior::PixelSize;
 use craft_keymap::{Chord, Mods};
-use egui::Ui;
+use egui::{Ui, vec2};
 use serde_json::json;
 
 /// What Image Size answers with at OK.
@@ -138,6 +139,8 @@ impl SizeForm for ImageSizeValues {
     }
 }
 
+type ImagePreview<'a> = dyn Fn(&egui::Context, &ImageSizeResult, PixelSize) -> PreviewState + 'a;
+
 /// Image Size: the width, height and resolution with a unit each, the chain that keeps the proportions, Resample with
 /// its method list and Scale Styles, over a readout of the file size and the dimensions.
 ///
@@ -169,17 +172,28 @@ pub struct ImageSize<'a> {
     /// OK files the values in `held` and the dialog stays open until the host answers.
     #[prop(vis = "pub(crate)")]
     held: Option<&'a mut HeldAnswer<ImageSizeValues>>,
+    preview: Option<Box<ImagePreview<'a>>>,
 }
 
 impl<'a> ImageSize<'a> {
     /// The dialog over `values`.
     pub fn new(values: Bind<'a, ImageSizeValues>) -> Self {
-        ImageSize { values, open: None, methods: Vec::new(), bytes_per_pixel: 4.0, initial_focus: Initial::FirstField, held: None }
+        ImageSize { values, open: None, methods: Vec::new(), bytes_per_pixel: 4.0, initial_focus: Initial::FirstField, held: None, preview: None }
+    }
+
+    /// Shows a host-rendered picture beside the fields. The host receives the current settings and the maximum
+    /// output window in pixels. Supply the centred part of the resized image (or the whole image when smaller),
+    /// with the texture size in output pixels. Cache the render across unchanged requests; this callback may run
+    /// each UI frame. Supplying no callback keeps the fields-only layout.
+    #[must_use]
+    pub fn preview(mut self, picture: impl Fn(&egui::Context, &ImageSizeResult, PixelSize) -> PreviewState + 'a) -> Self {
+        self.preview = Some(Box::new(picture));
+        self
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> ImageSizeOutput {
-        let ImageSize { values, open, methods, bytes_per_pixel, initial_focus, held } = self;
+        let ImageSize { values, open, methods, bytes_per_pixel, initial_focus, held, preview } = self;
         let kit = Kit::new(ui);
         let entries = Resample::entries(kit.words(), &methods);
         let first_method = entries.first().and_then(|entry| entry.value().copied());
@@ -193,54 +207,91 @@ impl<'a> ImageSize<'a> {
             values,
             (held, initial_focus),
             |ui, state| {
-                if let (false, Some(first)) = (entries.iter().any(|entry| entry.value() == Some(&state.method)), first_method) {
-                    state.method = first;
-                }
-                let (now, original) = (state.size.pixels(), state.size.original());
-                let tone = kit.tone_of(now);
-                let size = kit.file_size(now, bytes_per_pixel);
-                // "(was …)" only once the pixel size differs from the document's.
-                let shown = if now == original {
-                    size
-                } else {
-                    words.size_was.fill(&[("size", size.as_str()), ("old", kit.file_size(original, bytes_per_pixel).as_str())])
-                };
-                show_image_size_options(ui, words, shown, tone, &mut state.scale_styles);
-                kit.readout(ui, &words.dimensions, kit.dimensions(now), tone);
-                kit.refusal(ui, now);
-                kit.sides(ui, &mut state.size);
-                kit.resolution(ui, &mut state.size);
+                let rows = |ui: &mut Ui, state: &mut ImageSizeValues| {
+                    if let (false, Some(first)) = (entries.iter().any(|entry| entry.value() == Some(&state.method)), first_method) {
+                        state.method = first;
+                    }
+                    let (now, original) = (state.size.pixels(), state.size.original());
+                    let tone = kit.tone_of(now);
+                    let size = kit.file_size(now, bytes_per_pixel);
+                    // "(was …)" only once the pixel size differs from the document's.
+                    let shown = if now == original {
+                        size
+                    } else {
+                        words.size_was.fill(&[("size", size.as_str()), ("old", kit.file_size(original, bytes_per_pixel).as_str())])
+                    };
+                    show_image_size_options(ui, words, shown, tone, &mut state.scale_styles);
+                    kit.readout(ui, &words.dimensions, kit.dimensions(now), tone);
+                    kit.refusal(ui, now);
+                    kit.sides(ui, &mut state.size);
+                    kit.resolution(ui, &mut state.size);
 
-                if !ui.is_sizing_pass() && overlay::drawing_top_modal(ui.ctx()) {
-                    let owner = ui.scope_id().with("resample-keys");
-                    for (key, method) in Resample::KEYS {
-                        let chord = Chord::new(Mods::ALT, key);
-                        keys::capture(ui.ctx(), owner, chord);
-                        while keys::take_claimed(ui.ctx(), owner, chord) {
-                            let offered = |method: &Resample| entries.iter().any(|entry| entry.value() == Some(method));
-                            if let Some(method) = method.filter(|method| state.size.is_resampling() && offered(method)) {
-                                state.method = method;
+                    if !ui.is_sizing_pass() && overlay::drawing_top_modal(ui.ctx()) {
+                        let owner = ui.scope_id().with("resample-keys");
+                        for (key, method) in Resample::KEYS {
+                            let chord = Chord::new(Mods::ALT, key);
+                            keys::capture(ui.ctx(), owner, chord);
+                            while keys::take_claimed(ui.ctx(), owner, chord) {
+                                let offered = |method: &Resample| entries.iter().any(|entry| entry.value() == Some(method));
+                                if let Some(method) = method.filter(|method| state.size.is_resampling() && offered(method)) {
+                                    state.method = method;
+                                }
                             }
                         }
                     }
-                }
-                // Resample and its method share a row that starts in the control column.
-                Row::new().id_salt("resample-row").show(ui, |ui, _| {
-                    let on = Checkbox::new(Bind::given(state.size.is_resampling())).label(words.resample.clone()).id_salt("resample").show(ui);
-                    if let Some(on) = on.value().copied() {
-                        state.size.resampling(on);
-                    }
-                    if state.size.is_resampling() {
-                        let picked = Select::new(words.resample_method.clone(), Bind::given(state.method), &entries).id_salt("method").show(ui);
-                        if let Some(method) = picked.value().copied() {
-                            state.method = method;
+                    // Resample and its method share a row that starts in the control column.
+                    Row::new().id_salt("resample-row").show(ui, |ui, _| {
+                        let on = Checkbox::new(Bind::given(state.size.is_resampling())).label(words.resample.clone()).id_salt("resample").show(ui);
+                        if let Some(on) = on.value().copied() {
+                            state.size.resampling(on);
                         }
+                        if state.size.is_resampling() {
+                            let picked = Select::new(words.resample_method.clone(), Bind::given(state.method), &entries).id_salt("method").show(ui);
+                            if let Some(method) = picked.value().copied() {
+                                state.method = method;
+                            }
+                        }
+                    });
+                };
+                if let Some(preview) = preview.as_deref() {
+                    let before = state.result();
+                    Row::new().show(ui, |ui, _| {
+                        Stack::new().show(ui, |ui, _| show_preview(ui, &before, preview));
+                        Stack::new().show(ui, |ui, _| rows(ui, state));
+                    });
+                    if !ui.is_sizing_pass() && state.result() != before {
+                        ui.ctx().request_repaint();
                     }
-                });
+                } else {
+                    rows(ui, state);
+                }
             },
             ImageSizeValues::result,
         )
     }
+}
+
+fn show_preview(ui: &mut Ui, current: &ImageSizeResult, picture: &ImagePreview<'_>) {
+    // design: allow[literal-size/vec2](Image Size's measured preview well)
+    let nominal = vec2(274.0, 298.0);
+    let window = ui.ctx().content_rect().size();
+    let scale = 1.0_f32.min(window.x * 0.42 / nominal.x).min(window.y * 0.5 / nominal.y);
+    let size = (nominal * scale).floor().max(egui::Vec2::splat(1.0));
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let limit = PixelSize::new(size.x as u32, size.y as u32);
+    let label = Env::of(ui).words::<FormDialogWords>().preview.clone();
+    let preview = if ui.is_sizing_pass() { PreviewState::Pending(None) } else { picture(ui.ctx(), current, limit) };
+    let mut view = PreviewView::fixed();
+    view.fit = false;
+    // The centre and 100% scale remain fixed until pan and zoom behavior is specified.
+    PreviewPane::state(label, preview, &view).click_centres(false).show_at(ui, rect);
+    let hovered = ui.rect_contains_pointer(rect);
+    ui.scope(|ui| {
+        if !hovered {
+            ui.set_invisible();
+        }
+        PreviewZoom::new(&view).show(ui);
+    });
 }
 
 fn show_image_size_options(ui: &mut Ui, words: &super::SizingWords, size: String, tone: Option<craft_theme::variant::Tone>, scale_styles: &mut bool) {
