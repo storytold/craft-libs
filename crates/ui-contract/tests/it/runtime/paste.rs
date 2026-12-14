@@ -258,3 +258,27 @@ fn queued_host_pastes_deliver_between_passes_in_order_and_to_new_focus() {
     assert_eq!(*a.borrow(), "firstsecond");
     assert_eq!(*b.borrow(), "moved");
 }
+
+/// The direct host read used to hand over the raw platform text, so a CRLF clipboard (Windows) pasted stray '\r'
+/// characters by menu that Ctrl+V, through egui_winit's paste event, turned into LF.
+#[trial]
+fn direct_host_paste_turns_crlf_into_lf_as_the_paste_event_does() {
+    use craft_platform::clipboard::{Clipboard, MemoryClipboard};
+    use craft_ui::runtime::commands::{ClipItem, ClipboardHandle};
+
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().clipboard(Clipboard::new(MemoryClipboard::default()))).expect("the runtime installs once");
+    let mut show = |_: &mut Ui| {};
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx);
+
+    ClipboardHandle::of(&frames.ctx).put(&[ClipItem::Text("a\r\nb".into())]);
+    let point = egui::pos2(40.0, 60.0);
+    let mut output = frames.ctx.run_ui(Default::default(), |ui| {
+        craft_ui::runtime::commands::request_paste_at(ui.ctx(), point);
+    });
+    output.textures_delta.clear();
+    frames.idle(1, &mut show);
+    let delivered: Vec<_> = take_output(&frames.ctx).fired.into_iter().filter_map(|fired| fired.pasted?.text).collect();
+    assert_eq!(delivered.iter().map(|text| &**text).collect::<Vec<_>>(), ["a\nb"], "the direct paste carries LF line endings");
+}
