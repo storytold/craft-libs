@@ -738,19 +738,21 @@ impl Session {
     /// Pump this thread's messages through the Source until it says a page is ready or asks to close.
     pub(super) fn wait(&mut self, deadline: Instant, cancelled: &dyn Fn() -> bool) -> Notice {
         loop {
-            // Every notice of the pass is kept: a close request after a page was ready leaves that page to reset. A
-            // pass that starts once the time is up records a page it hears is ready, to reset, but does not take it.
-            let late = Instant::now() >= deadline;
+            // Keep late notices for reset, but only transfer a page reported before the deadline.
+            let mut timely = false;
             let mut said = Vec::new();
             let pumped = pump(|message| {
                 let mut event = Event { event: (message as *mut MSG).cast(), message: 0 };
                 let rc = self.entry(true, DG_CONTROL, DAT_EVENT, MSG_PROCESSEVENT, (&raw mut event).cast());
                 let (notice, taken) = event_answer(rc, event.message);
+                if notice == Some(MSG_XFERREADY) && Instant::now() < deadline {
+                    timely = true;
+                }
                 said.extend(notice);
                 taken
             });
             let notice = heard(pumped, &said, &mut self.pending)
-                .filter(|notice| !(late && *notice == Notice::Ready))
+                .filter(|notice| timely || *notice != Notice::Ready)
                 .or_else(|| cancelled().then_some(Notice::Cancelled))
                 .or_else(|| (Instant::now() >= deadline).then_some(Notice::TimedOut));
             if let Some(notice) = notice {
@@ -1184,6 +1186,7 @@ mod tests {
         transferred: bool,
         /// The notice the Source leaves for the message loop.
         notice: u16,
+        delay_notice: bool,
         /// What the DSM answers when asked for its first Source, and for each one after it.
         listing: [u16; 2],
         /// The DAT_PENDINGXFERS and MSG_DISABLEDS messages the application sent, in order.
@@ -1200,6 +1203,7 @@ mod tests {
             page_per_metre: 0,
             transferred: false,
             notice: MSG_XFERREADY,
+            delay_notice: false,
             listing: [TWRC_SUCCESS, TWRC_ENDOFLIST],
             sent: Vec::new(),
         };
@@ -1285,6 +1289,9 @@ mod tests {
                 if message != WM_USER || fake.callback.is_some() {
                     return TWRC_NOTDSEVENT;
                 }
+                if fake.delay_notice {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
                 // SAFETY: as above; the Source leaves its notice in TWMessage.
                 unsafe { (*event).message = fake.notice };
                 TWRC_DSEVENT
@@ -1345,6 +1352,21 @@ mod tests {
         })
         .join()
         .expect("the scan thread");
+    }
+
+    #[test]
+    fn a_driver_call_that_crosses_the_deadline_cannot_start_a_transfer() {
+        let _fake = take_fake(Fake { delay_notice: true, ..Fake::PLAIN });
+        let (notice, pending) = std::thread::spawn(|| {
+            let mut session = fake_session();
+            session.open_source("fake").unwrap();
+            session.enable().unwrap();
+            (session.wait(Instant::now() + Duration::from_millis(50), &|| false), session.pending)
+        })
+        .join()
+        .unwrap();
+        assert_eq!(notice, Notice::TimedOut);
+        assert!(pending.waiting);
     }
 
     #[test]

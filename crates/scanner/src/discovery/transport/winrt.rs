@@ -315,10 +315,15 @@ fn collect(
     mut receive: impl FnMut(u32, &[u8]),
 ) -> Result<Sent, String> {
     let mut sent = Sent::new();
+    let mut first = None;
     let (mut next_send, mut next_beat) = (Duration::ZERO, Duration::ZERO);
     while !cancelled() && start.elapsed() < EXCHANGE {
         if start.elapsed() >= next_send && next_send < Duration::from_millis(1500) {
-            record(&mut sent, send(), next_send.is_zero());
+            let posted = send();
+            if next_send.is_zero() {
+                first = Some(Instant::now());
+            }
+            record(&mut sent, posted, next_send.is_zero());
             next_send += Duration::from_secs(1);
         }
         match replies.recv_timeout(Duration::from_millis(40)) {
@@ -340,6 +345,12 @@ fn collect(
         if start.elapsed() >= next_beat {
             receive(0, &[]);
             next_beat += Duration::from_millis(120);
+        }
+    }
+    // A first send needs at least the interval between queries to hear an answer.
+    if first.is_none_or(|at| at.elapsed() < Duration::from_secs(1)) {
+        for full in sent.values_mut() {
+            *full = false;
         }
     }
     if sent.is_empty() && !cancelled() {
@@ -461,6 +472,13 @@ mod tests {
         assert_eq!(result.ok(), Some(Sent::from([((1, 0), true)])), "a failed repeat ended the browse or hid the first send");
         assert_eq!(sends.get(), 2, "the questions were not repeated");
         assert_eq!(heard, [7], "the reply that came after the failed repeat was dropped");
+    }
+
+    #[test]
+    fn late_socket_setup_leaves_too_little_time_for_txt() {
+        let (_sender, replies) = mpsc::channel::<Datagram>();
+        let sent = collect(&replies, || Posted::from([(1, 0)]), &[], Instant::now() - Duration::from_millis(1400), &|| false, |_, _| {}).unwrap();
+        assert_eq!(sent.get(&(1, 0)), Some(&false));
     }
 
     #[test]

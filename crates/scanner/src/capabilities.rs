@@ -114,6 +114,7 @@ impl Paper {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Profile {
+    pub(crate) twain: bool,
     pub(crate) mode: Source,
     pub(crate) min: (u32, u32),
     pub(crate) max: (u32, u32),
@@ -153,22 +154,28 @@ const MOST_PROFILES: usize = 4096;
 const SOURCE_BLOCKS: [(&str, Source); 3] =
     [("PlatenInputCaps", Source::Glass), ("AdfSimplexInputCaps", Source::Feeder), ("AdfDuplexInputCaps", Source::Duplex)];
 
+type ProfileBlocks<'a, 'i> = HashMap<roxmltree::NodeId, Vec<Node<'a, 'i>>>;
+
 /// The setting profiles each source block holds, keyed by the block: a profile belongs to its nearest enclosing block
 /// only, so a block nested in another is not walked again for the outer one. One pass over the document.
-fn profiles_by_block<'a, 'i>(root: roxmltree::Node<'a, 'i>) -> HashMap<roxmltree::NodeId, Vec<roxmltree::Node<'a, 'i>>> {
+fn profiles_by_block<'a, 'i>(root: roxmltree::Node<'a, 'i>) -> Result<ProfileBlocks<'a, 'i>, ScanError> {
     let mut owned: HashMap<roxmltree::NodeId, Vec<roxmltree::Node<'a, 'i>>> = HashMap::new();
-    let mut stack = vec![(root, None)];
-    while let Some((node, block)) = stack.pop() {
+    let mut stack = vec![(root, None, false)];
+    while let Some((node, block, inside)) = stack.pop() {
         let block = if SOURCE_BLOCKS.iter().any(|(name, _)| scan_node(node, name)) { Some(node.id()) } else { block };
+        let profile = scan_node(node, "SettingProfile");
+        if inside && profile {
+            return Err("Nested scanner setting profiles are invalid.".into());
+        }
         if let Some(block) = block
-            && scan_node(node, "SettingProfile")
+            && profile
         {
             owned.entry(block).or_default().push(node);
         }
         // Children go on in reverse, so they come off in document order.
-        stack.extend(node.children().rev().map(|child| (child, block)));
+        stack.extend(node.children().rev().map(|child| (child, block, inside || profile)));
     }
-    owned
+    Ok(owned)
 }
 
 const MAX_RANGE_PAIRS_SEEN: usize = 1 << 16;
@@ -179,7 +186,7 @@ const MAX_MEMBERSHIP_CHECKS: usize = 1 << 20;
 
 impl DpiRange {
     /// The resolutions `first, first + stride, …, last`; `None` unless `0 < first <= last` and `stride > 0`.
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", windows, test))]
     pub(crate) fn new(first: u32, last: u32, stride: u64) -> Option<Self> {
         (first > 0 && first <= last && stride > 0).then_some(Self { first, last, stride })
     }
@@ -195,6 +202,8 @@ impl DpiRange {
 
 impl Profile {
     fn accepts_dpi(&self, dpi: u32) -> bool {
+        #[cfg(test)]
+        DOMAIN_READS.with(|n| n.set(n.get() + 1));
         self.resolutions.contains(&dpi) || self.ranges.iter().any(|r| r.contains(dpi))
     }
 
@@ -202,22 +211,28 @@ impl Profile {
         if self.mode != settings.source || !self.colours.contains(&settings.colour) || !self.accepts_dpi(settings.dpi) {
             return None;
         }
-        let (w, h) = settings.paper.dimensions(self.max);
+        self.geometry(settings.paper)
+    }
+
+    fn geometry(&self, paper: Paper) -> Option<(u32, u32)> {
+        let (w, h) = paper.dimensions(self.max);
         ((self.min.0..=self.max.0).contains(&w) && (self.min.1..=self.max.1).contains(&h)).then_some((w, h))
     }
 }
 
-/// Whether two profiles reach the scanner the same way: through the same eSCL service (one reply, before its service is
-/// named), or both through a native driver.
-fn same_route(a: &Profile, b: &Profile) -> bool {
-    match (&a.escl, &b.escl) {
-        (None, None) => true,
-        (Some(a), Some(b)) => match (&a.service, &b.service) {
-            (Some(one), Some(other)) => one == other,
-            (None, None) => Arc::ptr_eq(a, b),
-            _ => false,
-        },
-        _ => false,
+#[derive(Eq, PartialEq, Hash)]
+enum Route<'a> {
+    Native { twain: bool },
+    Service(&'a str),
+    Reply(*const Escl),
+}
+
+impl Profile {
+    fn route(&self) -> Route<'_> {
+        match &self.escl {
+            None => Route::Native { twain: self.twain },
+            Some(e) => e.service.as_deref().map_or_else(|| Route::Reply(Arc::as_ptr(e)), Route::Service),
+        }
     }
 }
 
@@ -236,7 +251,7 @@ pub struct Settings {
     pub colour: Colour,
     pub paper: Paper,
     /// Ask a TWAIN or SANE driver to straighten a feeder's pages (on unless [`Settings::with_straightening`] turns it
-    /// off). Off, the driver's straightening is turned off and the pages arrive as fed.
+    /// off). Off requests that the driver disable straightening. The driver may keep it enabled.
     pub straighten: bool,
 }
 
@@ -359,7 +374,7 @@ fn group_applies(group: Node<'_, '_>, colour: Colour) -> bool {
 
 #[cfg(test)]
 thread_local! {
-    /// How many times this thread read a group's colours, for the test that each group is read once.
+    pub(crate) static DOMAIN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static GROUP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -430,11 +445,13 @@ impl Capabilities {
             .collect();
         let mut parsed = HashMap::new();
         let mut profiles = Vec::new();
-        let owned = profiles_by_block(root);
+        let owned = profiles_by_block(root)?;
         for (name, mode) in SOURCE_BLOCKS {
             for source in root.descendants().filter(|n| scan_node(*n, name)) {
-                let (Some(width), Some(height)) = (number(source, "MaxWidth"), number(source, "MaxHeight")) else { continue };
-                let min = (number(source, "MinWidth").unwrap_or(1), number(source, "MinHeight").unwrap_or(1));
+                let bound =
+                    |key: &str| source.children().find(|n| scan_node(*n, key) || n.has_tag_name((PWG, key)))?.text()?.trim().parse::<u32>().ok();
+                let (Some(width), Some(height)) = (bound("MaxWidth"), bound("MaxHeight")) else { continue };
+                let min = (bound("MinWidth").unwrap_or(1), bound("MinHeight").unwrap_or(1));
                 if width < min.0.max(1) || height < min.1.max(1) {
                     continue;
                 }
@@ -477,6 +494,7 @@ impl Capabilities {
                             colours: vec![*colour],
                             resolutions: dpi.clone(),
                             ranges: ranges.clone(),
+                            twain: false,
                             escl: Some(escl.clone()),
                         });
                     }
@@ -492,15 +510,13 @@ impl Capabilities {
         Ok(Self { model: text(root, "MakeAndModel").unwrap_or("Network scanner").to_owned(), profiles })
     }
 
-    /// Whether an automatic source is offered: one route has a glass and the automatic source's feeder source
-    /// ([`Source::Feeder`] for [`Source::Auto`], [`Source::Duplex`] for [`Source::AutoDuplex`]); see [`same_route`].
+    fn paired(&self, feeder: Source, accepts: impl Fn(&Profile) -> bool) -> bool {
+        let glass: HashSet<_> = self.profiles.iter().filter(|p| p.mode == Source::Glass && accepts(p)).map(Profile::route).collect();
+        self.profiles.iter().any(|p| p.mode == feeder && glass.contains(&p.route()) && accepts(p))
+    }
+
     fn automatic(&self, source: Source) -> bool {
-        source.feeder_part().is_some_and(|feeder| {
-            self.profiles
-                .iter()
-                .filter(|glass| glass.mode == Source::Glass)
-                .any(|glass| self.profiles.iter().any(|p| p.mode == feeder && same_route(glass, p)))
-        })
+        source.feeder_part().is_some_and(|part| self.paired(part, |_| true))
     }
 
     pub fn sources(&self) -> Vec<Source> {
@@ -521,12 +537,7 @@ impl Capabilities {
     /// An automatic source offers what both the glass and its feeder source offer, since either may scan.
     pub fn colours(&self, source: Source) -> Vec<Colour> {
         if let Some(part) = source.feeder_part() {
-            let feeder = self.colours(part);
-            return if self.automatic(source) {
-                self.colours(Source::Glass).into_iter().filter(|c| feeder.contains(c)).collect()
-            } else {
-                Vec::new()
-            };
+            return self.colours(Source::Glass).into_iter().filter(|c| self.paired(part, |p| p.colours.contains(c))).collect();
         }
         [
             Colour::Colour,
@@ -578,6 +589,31 @@ impl Capabilities {
     /// [`Self::common_resolutions`], checking at most `budget` advertised values and ranges for whether one source's
     /// offered values lie in the other's domain.
     pub(crate) fn common_resolutions_within(&self, feeder: Source, colour: Colour, mut budget: usize) -> (Vec<u32>, bool) {
+        let mut routes = std::collections::HashMap::new();
+        for p in &self.profiles {
+            routes.entry(p.route()).or_insert_with(|| Self { model: String::new(), profiles: Vec::new() }).profiles.push(p.clone());
+        }
+        let mut values = Vec::new();
+        let mut seen = 0;
+        let mut met = 0;
+        let mut complete = true;
+        for route in routes.values() {
+            if !route.paired(feeder, |p| p.colours.contains(&colour)) {
+                continue;
+            }
+            let (common, whole) = route.route_common(feeder, colour, &mut budget, &mut seen, &mut met);
+            values.extend(common);
+            if !whole {
+                complete = false;
+                break;
+            }
+        }
+        values.sort_unstable();
+        values.dedup();
+        (values, complete)
+    }
+
+    fn route_common(&self, feeder: Source, colour: Colour, budget: &mut usize, seen: &mut usize, met: &mut usize) -> (Vec<u32>, bool) {
         // A value either source offers, kept when the other source's domain also holds it. Each check costs the
         // values and ranges it looks through, so many ranges on both sides end the search instead of running long.
         let mut values = Vec::new();
@@ -595,11 +631,11 @@ impl Capabilities {
             for dpi in self.resolutions(from, colour) {
                 for p in &domain {
                     let cost = p.resolutions.len() + p.ranges.len();
-                    if cost > budget {
+                    if cost > *budget {
                         complete = false;
                         break 'values;
                     }
-                    budget -= cost;
+                    *budget -= cost;
                     if p.accepts_dpi(dpi) {
                         values.push(dpi);
                         break;
@@ -615,14 +651,14 @@ impl Capabilities {
         // Two long ranges may share values neither offers on its own: offer the samples of their overlap. Both lists
         // are sorted by first value, so only pairs whose spans meet are intersected, within the limits.
         let (glass, other) = (self.long_ranges(Source::Glass, colour), self.long_ranges(feeder, colour));
-        let (mut seen, mut met) = (0, 0);
+
         'pairs: for a in &glass {
             for b in other.iter().take_while(|b| b.first <= a.last) {
-                seen += 1;
+                *seen += 1;
                 if b.last >= a.first {
-                    met += 1;
+                    *met += 1;
                 }
-                if seen > MAX_RANGE_PAIRS_SEEN || met > MAX_RANGE_PAIRS_MET {
+                if *seen > MAX_RANGE_PAIRS_SEEN || *met > MAX_RANGE_PAIRS_MET {
                     complete = false;
                     break 'pairs;
                 }
@@ -661,11 +697,20 @@ impl Capabilities {
     fn region(&self, s: Settings) -> Option<(u32, u32)> {
         // An automatic scan goes to one route, which must take the settings on its glass and on its feeder.
         if let Some(part) = s.source.feeder_part() {
-            return self
-                .profiles
-                .iter()
-                .filter(|glass| glass.region(s.with_source(Source::Glass)).is_some())
-                .find_map(|glass| self.profiles.iter().filter(|p| same_route(glass, p)).find_map(|p| p.region(s.with_source(part))));
+            // References can share resolution lists but carry different scan areas.
+            let mut checked = HashMap::new();
+            let mut region = |p: &Profile| {
+                if !p.colours.contains(&s.colour) {
+                    return None;
+                }
+                let key = (Arc::as_ptr(&p.resolutions).cast::<u32>(), Arc::as_ptr(&p.ranges).cast::<DpiRange>());
+                if !*checked.entry(key).or_insert_with(|| p.accepts_dpi(s.dpi)) {
+                    return None;
+                }
+                p.geometry(s.paper)
+            };
+            let routes: HashSet<_> = self.profiles.iter().filter(|p| p.mode == Source::Glass && region(p).is_some()).map(Profile::route).collect();
+            return self.profiles.iter().filter(|p| p.mode == part && routes.contains(&p.route())).find_map(region);
         }
         self.profiles.iter().find_map(|p| p.region(s))
     }

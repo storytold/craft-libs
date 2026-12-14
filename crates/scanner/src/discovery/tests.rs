@@ -464,7 +464,11 @@ fn a_link_that_joins_after_the_first_exchange_is_asked_for_its_services() {
             } else {
                 routes(vec![wifi, ethernet]);
             }
-            Ok(sent_on(1, questions))
+            let mut sent = sent_on(1, questions);
+            if rounds.len() >= 2 {
+                sent.extend(sent_on(2, questions));
+            }
+            Ok(sent)
         },
     )
     .unwrap();
@@ -1053,4 +1057,55 @@ fn service_records_expire_and_refresh_independently() {
     put(&mut c, &full, Data::Service { host: "old.local".into(), port: 9000 }, 0, 5);
     assert!(!c.withdrawals_pending());
     assert!(c.devices()[0].addresses.is_empty());
+}
+
+#[test]
+fn a_link_missing_its_initial_service_questions_gets_another_chance() {
+    let link = Subnet { link: 2, address: Ipv4Addr::new(192, 168, 1, 20), prefix: 24 };
+    let mut rounds = 0;
+    browse_with(
+        vec![link],
+        &|| false,
+        |_| {},
+        |questions, _, _| {
+            rounds += 1;
+            assert!(questions.contains(&dns::question(SERVICES[0], PTR).unwrap()));
+            Ok(sent_on(if rounds == 1 { 1 } else { 2 }, questions))
+        },
+    )
+    .unwrap();
+    assert_eq!(rounds, 2);
+}
+
+#[test]
+fn a_withdrawn_last_address_needs_a_fresh_record() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Desk", "desk.local", 80, &[]);
+    let record = |ttl| Record { name: "desk.local".into(), data: Data::Address(IpAddr::from([192, 168, 1, 9])), ttl, cache_flush: false };
+    let now = Instant::now();
+    c.update(1, record(120), now);
+    c.update(1, record(0), now);
+    c.finish_browse(now, true);
+    assert!(c.devices().iter().all(|d| d.addresses.is_empty()));
+    c.update(1, record(120), now);
+    assert!(!c.devices()[0].addresses.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn browsing_initializes_a_fresh_thread_and_balances_it_on_cancel() {
+    std::thread::spawn(|| {
+        use crate::winrt::joined_the_multithreaded_apartment;
+        browse(
+            || {
+                assert!(joined_the_multithreaded_apartment());
+                true
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert!(!joined_the_multithreaded_apartment());
+    })
+    .join()
+    .unwrap();
 }

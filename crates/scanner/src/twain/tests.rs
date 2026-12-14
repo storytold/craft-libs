@@ -166,7 +166,15 @@ fn a_feeder_scan_turns_on_automatic_feeding_and_a_glass_scan_leaves_it() {
     let refused = configure(&mut manual, Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter));
     assert!(refused.is_err_and(|e| e.kind() == ErrorKind::Unsupported), "the feeder would stop after one page");
     // Nor is its feeder offered, so the mode cannot be chosen at all.
-    assert!(probe(&mut manual).iter().all(|p| p.mode == Source::Glass), "a feeder that cannot feed was offered");
+    manual.values.insert(CAP_FEEDERENABLED, Container::One(0));
+    let offered = probe(&mut manual);
+    assert!(offered.iter().any(|p| p.mode == Source::Glass));
+    assert!(offered.iter().all(|p| p.mode == Source::Glass), "a feeder that cannot feed was offered");
+    manual.unreadable.push(CAP_AUTOFEED);
+    assert!(
+        configure(&mut manual, Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter))
+            .is_err_and(|e| e.message().contains("reported an error"))
+    );
     // A glass scan does not touch it.
     let mut desk = sheet_feeder();
     desk.accepts = |cap, _| (cap != CAP_DUPLEXENABLED).then_some(true);
@@ -216,6 +224,9 @@ fn a_glass_scan_whose_feeder_stays_on_is_refused_and_one_without_a_feeder_is_not
     grumpy.values.insert(CAP_FEEDERENABLED, Container::One(0));
     grumpy.accepts = stuck.accepts;
     assert!(configure(&mut grumpy, glass).is_ok());
+    assert!(probe(&mut grumpy).iter().any(|p| p.mode == Source::Glass));
+    grumpy.unreadable.push(CAP_FEEDERENABLED);
+    assert!(!probe(&mut grumpy).iter().any(|p| p.mode == Source::Glass));
 }
 
 /// Stands for the scan area in a [`Ruled`] driver's rule.
@@ -457,7 +468,10 @@ fn a_setting_the_driver_refuses_before_the_source_is_enabled_starts_no_rest() {
     let rests = |enabled: bool, closes: bool| {
         let key = format!("twain-test-{}-{enabled}-{closes}", line!());
         let held = Held { session: Closes { enabled, closes }, lease: guard::lease(&key).unwrap().before_sending() };
-        let _ = held.finish(Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver refused the setting.")));
+        let result = held.finish(Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver refused the setting.")));
+        assert!(
+            result.is_err_and(|e| e.kind() == ErrorKind::Unsupported && e.message().contains("refused") && e.message().contains("close") != closes)
+        );
         let next = guard::lease(&key);
         let resting = next.as_ref().is_err_and(|e| e.kind() == ErrorKind::Resting);
         if let Ok(lease) = next {
@@ -1144,4 +1158,27 @@ fn a_page_becomes_a_bmp_whose_pixels_start_after_its_palette() {
     assert_eq!(file.len(), 14 + mono.len());
     assert!(dib_len(&dib(4000, 4000, 24), 1024).is_err(), "a page over the limit is refused");
     assert!(dib_len(&dib(0, 4, 24), usize::MAX).is_err());
+}
+
+#[test]
+fn a_twain_range_keeps_unsampled_values_for_automatic_scans() {
+    let mut profiles = probe(&mut sheet_feeder());
+    let mut glass = profiles.iter().find(|p| p.colours.contains(&Colour::Gray)).unwrap().clone();
+    glass.mode = Source::Glass;
+    glass.ranges = Arc::default();
+    glass.resolutions = vec![500].into();
+    profiles.push(glass);
+    let caps = Capabilities { model: "scanner".into(), profiles };
+    assert!(caps.resolutions(Source::Auto, Colour::Gray).contains(&500));
+}
+
+#[test]
+fn nominal_a4_fits_and_unreadable_deskew_is_not_off() {
+    let mut d = sheet_feeder();
+    d.values.insert(ICAP_PHYSICALHEIGHT, Container::One(fix32(297.0 / 25.4)));
+    let caps = Capabilities { model: "scanner".into(), profiles: probe(&mut d) };
+    let settings = Settings::new(Source::Feeder, 200, Colour::Gray, Paper::A4).with_straightening(false);
+    assert!(caps.supports(settings));
+    d.unreadable.push(ICAP_AUTOMATICDESKEW);
+    assert!(configure(&mut d, settings).is_err());
 }

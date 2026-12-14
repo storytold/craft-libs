@@ -323,14 +323,17 @@ impl Scanner {
     }
 
     fn xml_with_timeout(&self, path: &str, timeout: Duration) -> Result<String, ScanError> {
-        let mut response = self
-            .agent
-            .get(self.endpoint(path)?.as_str())
-            .config()
-            .timeout_global(Some(timeout))
-            .build()
-            .call()
-            .map_err(|e| ScanError::new(reach_kind(&e), format!("Cannot reach the scanner: {e}")))?;
+        self.read_xml(path, timeout, &mut false)
+    }
+
+    fn read_xml(&self, path: &str, timeout: Duration, timed_out: &mut bool) -> Result<String, ScanError> {
+        let mut observe = |error: &ureq::Error| {
+            *timed_out = matches!(error, ureq::Error::Timeout(_)) || matches!(error, ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut);
+        };
+        let mut response = self.agent.get(self.endpoint(path)?.as_str()).config().timeout_global(Some(timeout)).build().call().map_err(|e| {
+            observe(&e);
+            ScanError::new(reach_kind(&e), format!("Cannot reach the scanner: {e}"))
+        })?;
         if response.status() != 200 {
             return Err(format!("The scanner returned HTTP {} for {path}.", response.status()).into());
         }
@@ -339,7 +342,10 @@ impl Scanner {
         let bytes = response.body_mut().with_config().limit(XML_LIMIT + 1).read_to_vec().map_err(|e| match e {
             // ureq's own limit, reached once a reply is one byte longer than ours.
             ureq::Error::BodyExceedsLimit(_) => too_large(),
-            e => ScanError::from(format!("Could not read the scanner's reply for {path}: {e}")),
+            e => {
+                observe(&e);
+                ScanError::from(format!("Could not read the scanner's reply for {path}: {e}"))
+            }
         })?;
         if bytes.len() as u64 > XML_LIMIT {
             return Err(too_large());
@@ -414,6 +420,24 @@ impl Scanner {
         self.acquire_inner(caps, settings, &cancelled, &progress, Some(&|n| progress(ScanEvent::ImagesScanned(n))))
     }
 
+    /// Each job gets its own retry deadline and connections. Expiring the feeder
+    /// request must not shut down a subsequent glass scan on the same lease.
+    fn for_job(&self) -> Self {
+        let edge = Edge::default();
+        Self {
+            base: self.base.clone(),
+            inspect_pdf: self.inspect_pdf,
+            device: None,
+            image_count: self.image_count,
+            agent: Agent::with_parts(
+                self.agent.config().clone(),
+                EdgeConnector { inner: DefaultConnector::default(), edge: edge.clone() },
+                LanResolver { edge: edge.clone() },
+            ),
+            edge,
+        }
+    }
+
     fn acquire_inner(
         &self,
         caps: &Capabilities,
@@ -469,49 +493,37 @@ impl Scanner {
                 return Err(error);
             }
         };
-        let edge = Edge::default();
-        let transfer = Self {
-            base: self.base.clone(),
-            inspect_pdf: self.inspect_pdf,
-            device: None,
-            image_count: self.image_count,
-            agent: Agent::with_parts(
-                self.agent.config().clone(),
-                EdgeConnector { inner: DefaultConnector::default(), edge: edge.clone() },
-                LanResolver { edge: edge.clone() },
-            ),
-            edge,
-        };
-        let create = |ticket: &str, feeder: bool| {
-            std::thread::scope(|scope| {
-                let (finished, stop) = mpsc::channel::<()>();
-                let interrupt = transfer.agent.clone();
-                let watchdog = scope.spawn(move || {
-                    while stop.recv_timeout(Duration::from_millis(50)) == Err(RecvTimeoutError::Timeout) {
-                        if cancelled() {
-                            interrupt.shutdown();
-                            break;
-                        }
-                    }
-                });
-                let result = transfer.create_job(ticket, feeder);
-                drop(finished);
-                // The watchdog runs the app's cancel check, which can panic. A job the scanner confirmed is released
-                // before the panic goes on, as from every other way out once a job is held.
-                if let Err(panic) = watchdog.join() {
-                    if let Ok(job) = &result {
-                        drop(HeldJob { scanner: self, endpoint: &job.endpoint, released: std::sync::OnceLock::new() });
-                    }
-                    std::panic::resume_unwind(panic);
-                }
-                result
-            })
-        };
         let mut ticket = ticket;
         loop {
+            let transfer = self.for_job();
+            let create = |ticket: &str, feeder: bool| {
+                std::thread::scope(|scope| {
+                    let (finished, stop) = mpsc::channel::<()>();
+                    let interrupt = transfer.agent.clone();
+                    let watchdog = scope.spawn(move || {
+                        while stop.recv_timeout(Duration::from_millis(50)) == Err(RecvTimeoutError::Timeout) {
+                            if cancelled() {
+                                interrupt.shutdown();
+                                break;
+                            }
+                        }
+                    });
+                    let result = transfer.create_job(ticket, feeder);
+                    drop(finished);
+                    // The watchdog runs the app's cancel check, which can panic. A job the scanner confirmed is released
+                    // before the panic goes on, as from every other way out once a job is held.
+                    if let Err(panic) = watchdog.join() {
+                        if let Ok(job) = &result {
+                            drop(HeldJob { scanner: self, endpoint: &job.endpoint, released: std::sync::OnceLock::new() });
+                        }
+                        std::panic::resume_unwind(panic);
+                    }
+                    result
+                })
+            };
             // From the first request that can start a job, the lease ends as a job does.
             lease.sent();
-            let mut job = create(&ticket, settings.source != Source::Glass);
+            let job = create(&ticket, settings.source != Source::Glass);
             // The feeder was emptied after the status read: the scanner refused the feeder job and its status says the
             // feeder is empty (an unconfirmed request, a cancel or a jam is another error). An automatic scan then takes
             // the glass, as if the tray had read empty, still under this lease.
@@ -519,7 +531,8 @@ impl Scanner {
             // without that callback running first, so a panic in it cannot leave the job on the scanner.
             if automatic && settings.source != Source::Glass && job.as_ref().is_err_and(|e| e.kind() == ErrorKind::FeederEmpty) && !cancelled() {
                 settings = settings.with_source(Source::Glass);
-                job = create(&caps.ticket_for(settings, self.base.as_str())?, false);
+                ticket = caps.ticket_for(settings, self.base.as_str())?;
+                continue;
             }
             let feeder = settings.source != Source::Glass;
             let job = match job {
@@ -550,7 +563,7 @@ impl Scanner {
             // The most images the background status reads said this job scanned: evidence the job found paper, which
             // the transfer's own status reads may never see.
             let polled_images = std::sync::atomic::AtomicU32::new(0);
-            let (result, cleanup, interrupted) = std::thread::scope(|scope| {
+            let (result, cleanup, fault) = std::thread::scope(|scope| {
                 let (finished, stop) = mpsc::channel::<()>();
                 let (current, stopped) = (&job, &cancelled);
                 let interrupt = transfer.agent.clone();
@@ -607,25 +620,27 @@ impl Scanner {
                 let fault = status_worker.join().ok().flatten();
                 // A monitor that failed released nothing, so the job is released below as if it had not stopped it.
                 let cleanup = monitor.join().unwrap_or(None);
-                // The monitor cut the transfer short for a cancel: its error is the cancel's doing.
-                let interrupted = cleanup.is_some();
-                match fault {
-                    Some((message, released)) => (Err(message), Some(released), interrupted),
-                    None => (result, cleanup, interrupted),
-                }
+                (result, cleanup, fault)
             });
             let polled = polled_images.into_inner();
-            // A cancel heard before the release counts. A failure of the transfer's own is kept, with the cancel said
-            // after it; one the monitor caused by stopping the transfer is the cancel alone.
-            let result = if !cancelled() {
-                result
-            } else {
-                match result {
-                    Err(error) if error.kind() != ErrorKind::Cancelled && !interrupted => {
-                        Err(ScanError::new(ErrorKind::Cancelled, crate::error::joined(error.message(), ScanError::cancelled().message())))
-                    }
-                    _ => Err(ScanError::cancelled()),
+            let (result, cleanup) = transfer_outcome(result, cleanup, fault, cancelled());
+            // A finished job is deleted too: some scanners refuse new jobs until the last one is cleared, and a job that
+            // is already gone answers 404, which counts as released. A release the scanner did not confirm keeps the
+            // pages but says so, and the scanner rests as after a failed job.
+            // The lease lasts through the release, so a failed job's rest starts once its cleanup is done.
+            let released = if result.is_ok() { release() } else { cleanup.unwrap_or_else(release) };
+            // The cancel is asked once after the release, and that answer decides both whether the glass follows and
+            // what the scan reports: a check that answers yes only once cannot stop the glass yet go unsaid.
+            let stopped = cancelled();
+            // A cancel that came while the job was being released still counts: the pages and any earlier warning
+            // are kept, the cancel is said after the transfer's own error if it failed, and the scanner rests as after
+            // any job that did not end cleanly.
+            let result = match result {
+                Ok(()) if stopped => Err(ScanError::cancelled()),
+                Err(error) if error.kind() != ErrorKind::Cancelled && stopped => {
+                    Err(ScanError::new(ErrorKind::Cancelled, format!("{} {}", error.message(), ScanError::cancelled().message())))
                 }
+                result => result,
             };
             // Every status read is in: what the transfer and the background reads heard is checked against what arrived,
             // however the transfer ended. A shortfall is kept with its error, a cancel included.
@@ -639,14 +654,6 @@ impl Scanner {
                 }
                 (result, _) => result,
             };
-            // A finished job is deleted too: some scanners refuse new jobs until the last one is cleared, and a job that
-            // is already gone answers 404, which counts as released. A release the scanner did not confirm keeps the
-            // pages but says so, and the scanner rests as after a failed job.
-            // The lease lasts through the release, so a failed job's rest starts once its cleanup is done.
-            let released = if result.is_ok() { release() } else { cleanup.unwrap_or_else(release) };
-            // The cancel is asked once after the release, and that answer decides both whether the glass follows and
-            // what the scan reports: a check that answers yes only once cannot stop the glass yet go unsaid.
-            let stopped = cancelled();
             // The scanner took the feeder job and then found the tray empty before a first page. Once that job is
             // confirmed gone, an automatic scan takes the glass under the same lease, as if the tray had read empty; an
             // unconfirmed release keeps the error, so no second job joins one that may still run.
@@ -661,16 +668,6 @@ impl Scanner {
                 ticket = caps.ticket_for(settings, self.base.as_str())?;
                 continue;
             }
-            // A cancel that came while the job was being released still counts: the pages and any earlier warning
-            // are kept, the cancel is said after the transfer's own error if it failed, and the scanner rests as after
-            // any job that did not end cleanly.
-            let result = match result {
-                Ok(()) if stopped => Err(ScanError::cancelled()),
-                Err(error) if error.kind() != ErrorKind::Cancelled && stopped => {
-                    Err(ScanError::new(ErrorKind::Cancelled, format!("{} {}", error.message(), ScanError::cancelled().message())))
-                }
-                result => result,
-            };
             lease.finished(result.is_ok() && released);
             return concluded(output, result, released, unsure);
         }
@@ -790,14 +787,14 @@ impl Scanner {
         let edge = |end: Instant| end.checked_sub(reserve).unwrap_or(end);
         // A status read inside the window gets only the time left before its edge; None when that time is
         // spent, before or during the read, so the final check decides.
+        let expired = std::cell::Cell::new(false);
         let read_status = |retry_until: Option<Instant>| -> Option<State> {
             let Some(end) = retry_until else { return Some(self.job_status(job, feeder)) };
-            let budget = edge(end).saturating_duration_since(Instant::now()).min(STATUS_READ);
-            if budget.is_zero() {
-                return None;
-            }
-            let state = self.status_within(job, feeder, budget).unwrap_or_default();
-            (Instant::now() < edge(end)).then_some(state)
+            let state = retry_status(edge(end), Instant::now, |budget, timed_out| {
+                self.read_xml("ScannerStatus", budget, timed_out).ok().map(|xml| read_status(&xml, Some(job), feeder))
+            });
+            expired.set(state.is_none());
+            state
         };
         // The most images any status read said this job scanned. A later status that leaves the job out, or counts
         // less, does not erase that evidence: the job found paper, whatever the tray reads afterwards. It is only
@@ -815,7 +812,7 @@ impl Scanner {
                 return Err(ScanError::cancelled());
             }
             if let Some(end) = retry_until
-                && Instant::now() >= edge(end)
+                && (expired.get() || Instant::now() >= edge(end))
             {
                 let verdict = self.final_check(job, feeder, end, (verified_pages, output.documents.len()), &scanned);
                 output.heard.scanned = scanned.get();
@@ -1354,6 +1351,48 @@ fn retry_after(header: &str) -> Option<Duration> {
     Some((date - now).to_std().unwrap_or_default())
 }
 
+/// A transport timeout may arrive before the local clock reaches the deadline.
+/// If the diagnostic had the entire remaining budget, go straight to the final
+/// check. A shorter status timeout still leaves room for document retries.
+fn retry_status(edge: Instant, now: impl Fn() -> Instant, read: impl FnOnce(Duration, &mut bool) -> Option<State>) -> Option<State> {
+    let remaining = edge.saturating_duration_since(now());
+    if remaining.is_zero() {
+        return None;
+    }
+    let mut timed_out = false;
+    let state = read(remaining.min(STATUS_READ), &mut timed_out);
+    if timed_out && remaining <= STATUS_READ {
+        return None;
+    }
+    (now() < edge).then(|| state.unwrap_or_default())
+}
+
+/// The monitor can interrupt a request, but it cannot cause an independent
+/// scanner fault. Preserve that fault even when both workers released the job.
+fn transfer_outcome(
+    result: Result<(), ScanError>,
+    cleanup: Option<bool>,
+    fault: Option<(ScanError, bool)>,
+    cancelled: bool,
+) -> (Result<(), ScanError>, Option<bool>) {
+    let interrupted = cleanup.is_some() && fault.is_none();
+    let (result, cleanup) = match fault {
+        Some((message, released)) => (Err(message), Some(released)),
+        None => (result, cleanup),
+    };
+    if !cancelled {
+        return (result, cleanup);
+    }
+    let cancel = ScanError::cancelled();
+    let error = match result {
+        Err(error) if error.kind() != ErrorKind::Cancelled && !interrupted => {
+            ScanError::new(ErrorKind::Cancelled, crate::error::joined(error.message(), cancel.message()))
+        }
+        _ => cancel,
+    };
+    (Err(error), cleanup)
+}
+
 struct TransferLimits {
     inter_document: Duration,
     headers: Duration,
@@ -1689,9 +1728,46 @@ mod transfer_tests {
     }
 
     #[test]
+    fn the_glass_job_can_start_after_the_feeder_watchdog_closed_its_agent() {
+        let (scanner, server) = crate::tests::answering(
+            |_| b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            Duration::from_secs(1),
+        );
+        let feeder = scanner.for_job();
+        feeder.edge.set(Some(Instant::now()));
+        feeder.agent.shutdown();
+        let glass = scanner.for_job();
+        assert!(glass.create_job("glass", false).is_ok());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn cancellation_cleanup_keeps_a_concurrent_scanner_fault() {
+        let (result, cleanup) = transfer_outcome(Err("socket closed".into()), Some(true), Some(("paper jam".into(), true)), true);
+        let error = result.unwrap_err();
+        assert_eq!(cleanup, Some(true));
+        assert_eq!(error.kind(), ErrorKind::Cancelled);
+        assert!(error.message().contains("paper jam") && error.message().contains(ScanError::cancelled().message()));
+    }
+
+    #[test]
+    fn a_transport_timeout_can_exhaust_the_retry_window_before_the_clock_ticks() {
+        let now = Instant::now();
+        let timed_out = |_: Duration, timeout: &mut bool| {
+            *timeout = true;
+            None
+        };
+        assert!(retry_status(now + STATUS_READ / 2, || now, timed_out).is_none());
+        assert!(retry_status(now + STATUS_READ * 2, || now, timed_out).is_some());
+        assert!(retry_status(now + STATUS_READ / 2, || now, |_, _| None).is_some());
+    }
+
+    #[test]
     fn an_unexpected_answer_inside_the_retry_window_is_explained_within_its_time() {
         let requests = std::sync::atomic::AtomicUsize::new(0);
         let processing = "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
+        let delayed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sent = delayed.clone();
         // The feeder asks to be retried, which opens the window; the retry fails at once with a 500, and the status
         // read that would explain it answers only after three seconds, well past the window.
         let (scanner, server) = crate::tests::answering(
@@ -1704,6 +1780,7 @@ mod transfer_tests {
                     (2, true) => b"HTTP/1.1 500 Oops\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
                     (3, false) => {
                         std::thread::sleep(Duration::from_secs(3));
+                        sent.store(true, std::sync::atomic::Ordering::Release);
                         status()
                     }
                     _ => status(),
@@ -1715,9 +1792,11 @@ mod transfer_tests {
         let mut output = Acquisition::default();
         let limits = TransferLimits { retry: Duration::from_millis(900), ..Default::default() };
         let error = scanner.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, limits).unwrap_err();
+        assert!(!delayed.load(std::sync::atomic::Ordering::Acquire), "diagnostic waited for the late reply");
         // The window's own deadline decides, not an explanation that came too late.
         assert!(error.message().contains("in time"), "{error}");
         server.join().unwrap();
+        assert!(delayed.load(std::sync::atomic::Ordering::Acquire), "the diagnostic request never reached the server");
     }
 
     #[test]

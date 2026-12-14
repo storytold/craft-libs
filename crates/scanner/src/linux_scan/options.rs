@@ -82,7 +82,10 @@ impl<'a> Options<'a> {
             }
             let value = if self.writable(key) {
                 flags.push(key);
-                line
+                match line.split_whitespace().next().unwrap_or("").trim_end_matches("dpi") {
+                    "<int>" | "<float>" => current,
+                    _ => line,
+                }
             } else {
                 current
             };
@@ -420,7 +423,16 @@ impl Mode {
         // A driver without cropping offers Full only. It receives no geometry arguments.
         let (min, max) = area.map_or(((0, 0), (0, 0)), |[w, h]| ((units(w.0), units(h.0)), (units(w.1), units(h.1))));
         Some(Self {
-            profile: Profile { mode: source, min, max, colours: vec![colour], resolutions: resolutions.into(), ranges: ranges.into(), escl: None },
+            profile: Profile {
+                mode: source,
+                min,
+                max,
+                colours: vec![colour],
+                resolutions: resolutions.into(),
+                ranges: ranges.into(),
+                twain: false,
+                escl: None,
+            },
             args,
             dpi_flags,
             dpi_readback: opts.dpi_keys().iter().copied().filter(|key| opts.value(key).is_some()).collect(),
@@ -573,5 +585,14 @@ mod tests {
         assert!(mode.profile.region(s).is_some());
         assert!(mode.profile.region(Settings { paper: Paper::Letter, ..s }).is_none());
         assert!(mode.dpi_flags.is_empty() && mode.area.is_none());
+    }
+
+    #[test]
+    fn unconstrained_resolutions_keep_the_current_setting() {
+        for kind in ["<int>", "<float>"] {
+            let listing = format!("--resolution {kind}dpi [325]");
+            let (values, _, flags) = Options(&listing).resolutions();
+            assert!(values.contains(&325) && flags.contains(&"--resolution"));
+        }
     }
 }

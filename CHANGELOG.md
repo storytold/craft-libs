@@ -647,22 +647,22 @@ Breaking (migrate as shown):
   `TwainScanner::open`, `prepare` and `TwainJob::acquire`, one BMP file per page. The TWAIN manager the user
   installed (`TWAINDSM.dll`) is loaded from the Windows system folder at run time; the crate ships none of it.
   Its calls are in `src/twain/ffi.rs`, one of the crate's two `unsafe` modules; the other, `src/winrt.rs`,
-  initializes the Windows Runtime on the threads the crate starts. The crate copies the workspace lints with
+  initializes the Windows Runtime for discovery and job monitoring. The crate copies the workspace lints with
   `unsafe_code = "deny"` (AGENTS.md).
 - Every route fails with `ScanError` instead of a `String`. `ScanError::kind` names a cause the app can act on:
   an empty feeder, a jam, a double feed, an open cover, a busy or resting scanner, an offline or missing driver,
   an unsupported setting, a refused address or a reached limit. Its text is `ScanError::message`.
 - `Source::Auto` scans the feeder when it holds paper and the glass otherwise, on every route. It is listed in
-  `Capabilities::sources` when a scanner has both, with the colours and resolutions both offer.
+  `Capabilities::sources` when one route has both. Each route contributes only colours and resolutions both sources take.
   `Source::AutoDuplex` is the same choice with a two-sided feeder scan, listed when the feeder scans both sides.
 - On Windows, mDNS discovery runs in Rust on WinRT datagram sockets that share UDP port 5353 with the Windows
   DNS Client, one per network adapter. It no longer starts PowerShell, so a PowerShell policy no longer stops it.
 - Feeder scans through a TWAIN driver ask it to straighten the pages, and SANE feeder scans turn on the driver's
-  own deskew option when it lists one; glass scans turn it off. Every scan result has `deskew`
+  own deskew option when it lists one; glass scans ask to turn it off. Every scan result has `deskew`
   (`Deskew::NotAsked`, `Accepted`, `Unavailable` or `StillOn`), so an app can say when a feeder's pages are as fed.
-  `Settings::with_straightening(false)` (field `straighten`, on by default) turns it off for a feeder scan too;
-  a TWAIN or SANE driver that keeps it on anyway reports `Deskew::StillOn`.
-- An automatic eSCL scan whose feeder is emptied after the status read scans the glass under the same job lease.
+  `Settings::with_straightening(false)` (field `straighten`, on by default) requests the same for a feeder scan.
+  A TWAIN or SANE driver that keeps it on anyway reports `Deskew::StillOn`.
+- An automatic eSCL scan whose feeder is emptied after the status read scans the glass with fresh connections under the same job lease.
   This covers both a feeder job the scanner refuses and one it takes and then finds empty before a first page,
   once that job's release is confirmed. A resting or busy scanner is not asked its status first, and a scan
   cancelled before it starts asks nothing. A cancel heard once, by any check of the scan, the release monitor's
@@ -706,10 +706,10 @@ Breaking (migrate as shown):
   every resolution range of the glass with the feeder's, within a bounded amount of work. Past that bound the list
   may be missing values, and this returns `false` instead of the list silently coming back short. A resolution list
   that many profiles share is looked through once, so repeating a reference to it does not spend that bound. A reply
-  whose profiles would pass 4,096 is refused as `Limit`, and a profile in a nested source block is read once.
+  whose profiles would pass 4,096 is refused as `Limit`, and a nested source block owns its scan bounds. Nested setting profiles are refused.
   `Source::Auto` needs its glass and its feeder on one route.
 - A TWAIN feeder scan is refused as `Unsupported` when the driver keeps two-sided scanning on for a one-sided scan
-  or keeps automatic feeding off. A Source or TWAIN manager that does not close keeps the pages, with a warning,
+  or cannot confirm automatic feeding on a driver with that setting. A Source or TWAIN manager that does not close keeps the pages, with a warning,
   and the device rests as after a failed job; `installed` and `TwainScanner::open` return its error. The driver's
   notices come through the window messages of the scan thread, with no callback registered, so a page is asked for
   only once the TWAIN manager has finished delivering the notice; a close request after a page was ready still has
@@ -721,7 +721,9 @@ Breaking (migrate as shown):
   reset. `installed` reports a TWAIN manager that fails partway through its driver list instead of returning part of
   it. A capability call the driver cannot answer in its current state is not taken as the capability missing, and a
   setting refused before the Source is enabled starts no rest. A resolution within half a dpi of an offered value is
-  offered, both neighbours at an exact half.
+  offered, both neighbours at an exact half. Automatic scans retain the full TWAIN resolution ranges.
+  TWAIN accepts a glass selection when the feeder reads off. A failed deskew read is an error.
+  A failed close is reported even when a scan returned no pages.
 - `TwainJob::acquire` runs the scan on a thread of its own, so the calling thread's own window messages stay in its
   queue. It runs `report` and checks `cancelled` on the calling thread as before. `TwainScan::dpi` is the
   resolution the driver reports for the delivered page after sending it, or the one the page's bitmap records. It
@@ -749,7 +751,9 @@ Breaking (migrate as shown):
   for each choice, so a file removed meanwhile does not let an unfinished one in. A host callback that unwinds while
   the job runs stops it and keeps the device reserved until it ends, and a rest after a failed job holds the device
   whichever name it is asked by. A feeder offers the largest page size it takes, not only the selected one, and a
-  fixed paper selects its page size before the scan area is checked. A warning that joins two messages, on Windows
+  fixed paper selects its page size before the scan area is checked. Full selects the largest available area.
+  Cancellation recovers files completed during the stop wait when the earlier files can be identified.
+  A file over the limit leaves room for later files within the scan limits. A warning that joins two messages, on Windows
   or Linux, shows one period between them.
 - A SANE driver that cannot open a device another program took fails as `Busy`, when scanning or inspecting it.
   Resolution axes that share a
@@ -758,15 +762,16 @@ Breaking (migrate as shown):
   straightening was asked reports `Deskew::Accepted`; a deskew switch that may also be left on automatic
   (`auto|yes|no`) is used too. An option the device sets in hardware is never set and offers only its current
   value; a resolution set so is still read back, so one the device changed since it was listed is refused, and one
-  the driver lists without a number too. After the scan, such a resolution is read again, from the pages' own PNG
-  density or else the driver's listing, and a straightening switch set so too: a change since preparation is what
+  the driver lists without a number too. After the scan, such a resolution is read again, from PNG density for a shared
+  resolution or from the driver for independent axes. An omitted straightening switch is also checked. A change since preparation is what
   `dpi` and `deskew` report, with a warning that says so. A page
   already in place when a scan is cancelled is kept, and none past the driver's count is read after a cancel. A
   helper a failed or stopped driver started is stopped with it, also when the scan is cancelled while its pages are
   collected, or when it reached the page limit. A driver's process group is led by a small process the crate holds
   until the group's last signal, so a signal never reaches a group that reused its number, even when the host
   ignores SIGCHLD. A query whose driver the system reaped first is an error, as whether it succeeded is lost. A scan
-  cancelled before its driver started leaves the device free, with no rest.
+  cancelled before its driver started leaves the device free, with no rest. A denied stop signal is reported
+  without waiting on the caller thread for a running driver. An unconstrained resolution retains its current DPI.
 - Discovery offers a scanner only once its TXT record was read or asked for without an answer, so no scan path is
   guessed for one never asked. It accepts names of up to 255 bytes before the terminating zero (RFC 6762), keeps a
   reply's other records when one record's target cannot be read, and takes only the first occurrence of a TXT key
@@ -780,8 +785,8 @@ Breaking (migrate as shown):
   names is read up to the same 255 bytes. Replies to the unicast queries are read in short passes that stop at a
   cancel or the browse's deadline. On a system whose sockets cannot say which interface a reply arrived on and where
   it was sent, discovery fails as `Unsupported` instead of trusting private source addresses. A network interface
-  that is down has no subnet, and an address the scan client would refuse is not offered. A link that joins after
-  the first exchange is asked for services, a TXT question sent with only part of its window does not settle the
+  that is down has no subnet, and an address the scan client would refuse is not offered. A link that missed
+  service questions is asked again. A withdrawn last address also withdraws the hostname. A TXT question sent with only part of its window does not settle the
   scan path, and a printer's scan path does not go to a scanner whose UUID names another device. On Windows, a
   socket operation still pending when the browse ends is cancelled, not waited for.
 

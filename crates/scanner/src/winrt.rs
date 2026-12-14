@@ -1,6 +1,6 @@
-//! The Windows Runtime on the threads this crate starts. Windows asks every thread that uses Windows Runtime objects
+//! The Windows Runtime on threads that browse or watch scanners. Windows asks every thread that uses Windows Runtime objects
 //! to initialize the runtime first, and to balance each successful initialization with an uninitialization on the
-//! same thread. A thread the caller owns is left as the caller set it up.
+//! same thread. Discovery respects the caller's existing apartment.
 
 use std::marker::PhantomData;
 

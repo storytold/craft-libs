@@ -9,9 +9,11 @@
 
 mod ffi;
 
+#[cfg(test)]
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use self::ffi::{Session, TWRC_BUSY, TWRC_CANCEL, TWRC_SCANNERLOCKED};
@@ -469,17 +471,25 @@ fn pixel_type(colour: Colour) -> u32 {
 
 /// The largest scan area in three-hundredths of an inch, with ICAP_UNITS in inches.
 fn area(d: &mut impl Negotiate) -> Option<(u32, u32)> {
-    let mut side = |cap| Some((from_fix32(d.get(cap, true).ok()?.current()?) * 300.0).floor()).filter(|&v| v >= 1.0).map(|v| v as u32);
+    let mut side = |cap| Some((from_fix32(d.get(cap, true).ok()?.current()?) * 300.0).round()).filter(|&v| v >= 1.0).map(|v| v as u32);
     Some((side(ICAP_PHYSICALWIDTH)?, side(ICAP_PHYSICALHEIGHT)?))
+}
+
+fn glass_selected(d: &mut impl Negotiate) -> bool {
+    d.set(CAP_FEEDERENABLED, TWTY_BOOL, 0) == Ok(true)
+        || match d.get(CAP_FEEDERENABLED, true) {
+            Ok(c) => c.current() == Some(0),
+            Err(e) => absent(&e),
+        }
 }
 
 /// Select a source on the driver; whether it took it.
 fn select(d: &mut impl Negotiate, mode: Source, has_feeder: bool) -> bool {
     if mode == Source::Glass {
-        return !has_feeder || d.set(CAP_FEEDERENABLED, TWTY_BOOL, 0) == Ok(true);
+        return glass_selected(d);
     }
     // A feeder that will not move its stack along cannot run a feeder scan here, so it is not offered either.
-    if !has_feeder || d.set(CAP_FEEDERENABLED, TWTY_BOOL, 1) != Ok(true) || !autofeeds(d) {
+    if !has_feeder || d.set(CAP_FEEDERENABLED, TWTY_BOOL, 1) != Ok(true) || !autofeeds(d).unwrap_or(false) {
         return false;
     }
     if mode == Source::Feeder {
@@ -491,8 +501,15 @@ fn select(d: &mut impl Negotiate, mode: Source, has_feeder: bool) -> bool {
 /// Turn automatic feeding on, and whether the feeder can move its stack along between pages. A Source without that
 /// setting feeds on its own, so it is asked, not required; one that reads it off after the request would stop after
 /// the first page, as this route does not feed pages one by one (CAP_FEEDPAGE).
-fn autofeeds(d: &mut impl Negotiate) -> bool {
-    d.set(CAP_AUTOFEED, TWTY_BOOL, 1) == Ok(true) || d.get(CAP_AUTOFEED, true).ok().and_then(|c| c.current()) != Some(0)
+fn autofeeds(d: &mut impl Negotiate) -> Result<bool, ScanError> {
+    if d.set(CAP_AUTOFEED, TWTY_BOOL, 1) == Ok(true) {
+        return Ok(true);
+    }
+    match d.get(CAP_AUTOFEED, true) {
+        Ok(c) => Ok(c.current() == Some(1)),
+        Err(e) if absent(&e) => Ok(true),
+        Err(e) => Err(e),
+    }
 }
 
 /// Turn two-sided scanning off, and whether it is off: taken, read back off, or a Source that scans one side only
@@ -513,6 +530,25 @@ fn one_sided(d: &mut impl Negotiate) -> bool {
     }
 }
 
+/// Keep the full square FIX32 domain alongside the picker samples. Fractional steps may
+/// alternate between different whole-number gaps, so split at each change of stride.
+fn dpi_ranges(x: &Container, y: &Container) -> Vec<crate::capabilities::DpiRange> {
+    use crate::capabilities::DpiRange;
+    let (Container::Range { max: a, .. }, Container::Range { max: b, .. }) = (x, y) else { return Vec::new() };
+    let high = from_fix32(*a).min(from_fix32(*b)).round() as u32;
+    let mut values = (1..=high).filter(|&dpi| accepts(x, dpi) && accepts(y, dpi)).peekable();
+    let mut ranges = Vec::new();
+    while let Some(first) = values.next() {
+        let mut last = values.next().unwrap_or(first);
+        let step = (last - first).max(1);
+        while let Some(next) = values.next_if(|v| *v - last == step) {
+            last = next;
+        }
+        ranges.extend(DpiRange::new(first, last, step.into()));
+    }
+    ranges
+}
+
 /// The sources, colour modes, resolutions and scan areas the driver offers.
 fn probe(d: &mut impl Negotiate) -> Vec<Profile> {
     let _ = d.set(ICAP_UNITS, TWTY_UINT16, TWUN_INCHES);
@@ -527,11 +563,10 @@ fn probe(d: &mut impl Negotiate) -> Vec<Profile> {
             if d.set(ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(colour)) != Ok(true) {
                 continue;
             }
-            let resolutions = match (d.get(ICAP_XRESOLUTION, false), d.get(ICAP_YRESOLUTION, false)) {
-                (Ok(x), Ok(y)) => common_dpi(&x, &y),
-                (Ok(x), Err(_)) => dpi_choices(&x),
-                (Err(_), _) => Vec::new(),
-            };
+            let Ok(x) = d.get(ICAP_XRESOLUTION, false) else { continue };
+            let y = d.get(ICAP_YRESOLUTION, false).ok();
+            let resolutions = y.as_ref().map_or_else(|| dpi_choices(&x), |y| common_dpi(&x, y));
+            let ranges = dpi_ranges(&x, y.as_ref().unwrap_or(&x));
             if !resolutions.is_empty() {
                 profiles.push(Profile {
                     mode,
@@ -539,7 +574,8 @@ fn probe(d: &mut impl Negotiate) -> Vec<Profile> {
                     max,
                     colours: vec![colour],
                     resolutions: resolutions.into(),
-                    ranges: Arc::default(),
+                    ranges: ranges.into(),
+                    twain: true,
                     escl: None,
                 });
             }
@@ -549,8 +585,12 @@ fn probe(d: &mut impl Negotiate) -> Vec<Profile> {
 }
 
 /// Whether the driver's deskew setting currently reads TRUE.
-fn deskew_on(d: &mut impl Negotiate) -> bool {
-    d.get(ICAP_AUTOMATICDESKEW, true).ok().and_then(|c| c.current()).is_some_and(|value| value != 0)
+fn deskew_on(d: &mut impl Negotiate) -> Result<bool, ScanError> {
+    match d.get(ICAP_AUTOMATICDESKEW, true) {
+        Ok(c) => c.current().map(|v| v != 0).ok_or_else(|| "The TWAIN driver did not report its straightening setting.".into()),
+        Err(e) if absent(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Ask a feeder's driver to straighten its pages. Only the value read back counts: a driver may answer
@@ -561,7 +601,7 @@ fn deskew_on(d: &mut impl Negotiate) -> bool {
 fn straighten(d: &mut impl Negotiate) {
     fn ask(d: &mut impl Negotiate) -> bool {
         let _ = d.set(ICAP_AUTOMATICDESKEW, TWTY_BOOL, 1);
-        deskew_on(d)
+        deskew_on(d) == Ok(true)
     }
     if ask(d) {
         return;
@@ -588,14 +628,10 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     need(d.set(ICAP_XFERMECH, TWTY_UINT16, TWSX_NATIVE), "a native transfer")?;
     need(d.set(ICAP_UNITS, TWTY_UINT16, TWUN_INCHES), "inches")?;
     let feeder = s.source != Source::Glass;
-    match d.set(CAP_FEEDERENABLED, TWTY_BOOL, u32::from(feeder)) {
-        // A driver that will not switch its feeder off is fine for the glass only if it has no feeder setting or the
-        // feeder reads off; otherwise its pages would come from the feeder under the glass's name.
-        Err(e) if !feeder => match d.get(CAP_FEEDERENABLED, true).ok().and_then(|c| c.current()) {
-            None | Some(0) => {}
-            Some(_) => need(Err(e), "the glass")?,
-        },
-        other => need(other, "the selected source")?,
+    if feeder {
+        need(d.set(CAP_FEEDERENABLED, TWTY_BOOL, 1), "the selected source")?;
+    } else if !glass_selected(d) {
+        return Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver did not confirm the glass."));
     }
     if feeder {
         if s.source == Source::Duplex {
@@ -614,10 +650,10 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     }
     // -1 asks for every page in the feeder; automatic feeding is what moves the stack along between pages. It is
     // asked again here, as the setting may have changed since the driver was probed.
-    if feeder && !autofeeds(d) {
+    if feeder && !autofeeds(d)? {
         return Err(ScanError::new(
             ErrorKind::Unsupported,
-            "The TWAIN driver kept automatic feeding off, so it cannot move the feeder's stack along between pages.",
+            "The TWAIN driver did not confirm automatic feeding, so it cannot move the feeder's stack along between pages.",
         ));
     }
     need(d.set(CAP_XFERCOUNT, TWTY_INT16, if feeder { u32::MAX } else { 1 }), "the page count")?;
@@ -638,7 +674,7 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     }
     // A driver may turn deskew off again for the size or other settings chosen after it, on only once the frame is
     // set, or keep it on when asked to turn it off: only the value read back now counts, with what was asked.
-    let deskew = deskew_result(feeder && s.straighten, deskew_on(d));
+    let deskew = deskew_result(feeder && s.straighten, deskew_on(d)?);
     // Setting the frame may move the resolution too, so both axes are read again once every write is done.
     resolution_kept(d, s.dpi)?;
     // A feeder that cannot detect paper may report none loaded (CAP_PAPERDETECTABLE, TWAIN 2.4 chapter 10): only one
@@ -891,7 +927,7 @@ fn effective_settings(d: &mut impl Negotiate, asked: Settings) -> Result<(Source
         None => return Err(unknown()),
     };
     // Only a feeder's pages are straightened when asked; a driver without the setting does not straighten.
-    Ok((source, deskew_result(source != Source::Glass && asked.straighten, deskew_on(d))))
+    Ok((source, deskew_result(source != Source::Glass && asked.straighten, deskew_on(d)?)))
 }
 
 /// What a scan says of straightening: whether it was asked for, and whether the driver's setting reads on.
@@ -990,10 +1026,12 @@ impl<S: Close> Held<S> {
         if self.session.asked_to_enable() || closed.is_err() {
             self.lease.sent();
         }
-        if let Err(e) = closed
-            && let Ok(scan) = &mut result
-        {
-            scan.fail(&ScanError::new(e.kind(), format!("The TWAIN driver did not close cleanly: {e}")));
+        if let Err(e) = closed {
+            let message = format!("The TWAIN driver did not close cleanly: {e}");
+            match &mut result {
+                Ok(scan) => scan.fail(&ScanError::new(e.kind(), message)),
+                Err(error) => *error = ScanError::new(error.kind(), format!("{error} {message}")),
+            }
         }
         self.lease.outcome(clean(&result));
         result

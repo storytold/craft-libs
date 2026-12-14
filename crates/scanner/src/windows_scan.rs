@@ -174,14 +174,13 @@ fn largest_area<E>(
     supported: impl Fn(PrintMediaSize) -> Result<bool, E>,
     select: impl Fn(PrintMediaSize) -> Result<(), E>,
     area: impl Fn() -> Result<Size, E>,
-) -> Size {
-    [crate::Paper::Letter, crate::Paper::Legal, crate::Paper::A4].into_iter().filter_map(page_size_for).fold(
-        current,
-        |largest, size| match supported(size).unwrap_or(false).then(|| select(size).and_then(|()| area())) {
-            Some(Ok(other)) => Size { Width: largest.Width.max(other.Width), Height: largest.Height.max(other.Height) },
+) -> (Size, Option<PrintMediaSize>) {
+    [crate::Paper::Letter, crate::Paper::Legal, crate::Paper::A4].into_iter().filter_map(page_size_for).fold((current, None), |largest, size| {
+        match supported(size).unwrap_or(false).then(|| select(size).and_then(|()| area())) {
+            Some(Ok(other)) if other.Width * other.Height > largest.0.Width * largest.0.Height => (other, Some(size)),
             _ => largest,
-        },
-    )
+        }
+    })
 }
 
 fn refused(message: &str) -> windows::core::Error {
@@ -361,7 +360,7 @@ impl WindowsScanner {
         candidates.sort_unstable();
         candidates.dedup();
         let min = extent(cfg.MinScanArea()?);
-        let max = extent(if mode == Source::Glass { cfg.MaxScanArea()? } else { self.feeder_area(&cfg)? });
+        let max = extent(if mode == Source::Glass { cfg.MaxScanArea()? } else { self.feeder_area(&cfg, false)? });
         let mut profiles = Vec::new();
         if max.0 == 0 || max.1 == 0 {
             return Ok(profiles);
@@ -377,7 +376,16 @@ impl WindowsScanner {
                 cfg.SetDesiredResolution(ImageScannerResolution { DpiX: dpi as f32, DpiY: dpi as f32 }).and_then(|()| cfg.ActualResolution()).ok()
             });
             if !resolutions.is_empty() {
-                profiles.push(Profile { mode, min, max, colours: vec![colour], resolutions: resolutions.into(), ranges: Arc::default(), escl: None });
+                profiles.push(Profile {
+                    mode,
+                    min,
+                    max,
+                    colours: vec![colour],
+                    resolutions: resolutions.into(),
+                    ranges: Arc::default(),
+                    twain: false,
+                    escl: None,
+                });
             }
         }
         cfg.SetFormat(original_format)?;
@@ -387,8 +395,9 @@ impl WindowsScanner {
     }
 
     /// The feeder's largest scan area over the page sizes it takes ([`largest_area`]), with the page size and
-    /// orientation selected before put back. A driver that cannot say which size is selected reports its area as is.
-    fn feeder_area(&self, cfg: &IImageScannerSourceConfiguration) -> windows::core::Result<Size> {
+    /// orientation restored when probing, or the largest supported size selected for a Full job.
+    /// A driver that cannot report the selection supplies its current area.
+    fn feeder_area(&self, cfg: &IImageScannerSourceConfiguration, apply: bool) -> windows::core::Result<Size> {
         let feeder = self.device.FeederConfiguration()?;
         let current = cfg.MaxScanArea()?;
         let Ok((size, orientation)) = feeder.PageSize().and_then(|size| Ok((size, feeder.PageOrientation()?))) else { return Ok(current) };
@@ -398,9 +407,14 @@ impl WindowsScanner {
             |size| feeder.SetPageSize(size).and_then(|()| feeder.SetPageOrientation(PrintOrientation::Portrait)),
             || cfg.MaxScanArea(),
         );
-        feeder.SetPageSize(size)?;
-        feeder.SetPageOrientation(orientation)?;
-        Ok(largest)
+        if apply && let Some(best) = largest.1 {
+            feeder.SetPageSize(best)?;
+            feeder.SetPageOrientation(PrintOrientation::Portrait)?;
+        } else {
+            feeder.SetPageSize(size)?;
+            feeder.SetPageOrientation(orientation)?;
+        }
+        Ok(largest.0)
     }
 
     fn configure(&self, s: Settings) -> Result<(ImageScannerScanSource, ImageScannerFormat, f64), ScanError> {
@@ -414,11 +428,15 @@ impl WindowsScanner {
                 feeder_sides(s.source, || feeder.CanScanDuplex(), |both| feeder.SetDuplex(both))?;
                 feeder.SetMaxNumberOfPages(0)?;
                 // The scan area read below is the selected page size's, so a fixed paper's size is selected first.
-                select_page_size(
-                    s.paper,
-                    |size| feeder.IsPageSizeSupported(size, PrintOrientation::Portrait),
-                    |size| feeder.SetPageSize(size).and_then(|()| feeder.SetPageOrientation(PrintOrientation::Portrait)),
-                );
+                if s.paper == crate::Paper::Full {
+                    self.feeder_area(&cfg, true)?;
+                } else {
+                    select_page_size(
+                        s.paper,
+                        |size| feeder.IsPageSizeSupported(size, PrintOrientation::Portrait),
+                        |size| feeder.SetPageSize(size).and_then(|()| feeder.SetPageOrientation(PrintOrientation::Portrait)),
+                    );
+                }
                 ImageScannerScanSource::Feeder
             };
             // A driver fault keeps its own reason; only a colour no format goes with is refused as unsupported.
@@ -636,6 +654,7 @@ const MOST_FILE_BYTES: u64 = 128 * 1024 * 1024;
 struct HeldFiles {
     _dir: tempfile::TempDir,
     root: std::path::PathBuf,
+    identified: bool,
     names: Vec<std::ffi::OsString>,
 }
 
@@ -650,7 +669,16 @@ fn hold_completed(root: &Path, completed: u32) -> Result<HeldFiles, String> {
         fs::hard_link(&path, held.join(&name)).map_err(|e| e.to_string())?;
         names.push(name);
     }
-    Ok(HeldFiles { _dir: dir, root: held, names })
+    Ok(HeldFiles { _dir: dir, root: held, identified: names.len() == completed as usize, names })
+}
+
+fn recover_during_stop(root: &Path, before: u32, total: u32, scan: &mut WindowsScan) -> Result<(), ScanError> {
+    if total <= before {
+        return Ok(());
+    }
+    let names: Vec<_> = scan.files.iter().map(|(name, _)| name.into()).collect();
+    let paths = identified_after(root, before, &names, &names, total)?;
+    read_each(paths, root, scan)
 }
 
 /// Stop the job (`stop`) with its `completed` files kept in `scan`: held by `hold`'s links before the stop and read
@@ -677,6 +705,9 @@ impl HeldFiles {
     /// counts every completed file, held ones the driver has since removed from the spool included, so only the rest
     /// of the total is looked for among the files still there.
     fn hold_more(&mut self, spool: &Path, completed: u32) -> Result<(), String> {
+        if !self.identified {
+            return Err("The files completed before the stop could not all be identified.".into());
+        }
         if completed as usize <= self.names.len() {
             return Ok(());
         }
@@ -692,6 +723,19 @@ impl HeldFiles {
     fn read(self, scan: &mut WindowsScan) -> Result<(), ScanError> {
         read_each(self.names.iter().map(|name| self.root.join(name)).collect(), &self.root, scan)
     }
+}
+
+fn identified_after(
+    root: &Path,
+    before: u32,
+    listed: &[std::ffi::OsString],
+    saved: &[std::ffi::OsString],
+    total: u32,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    if listed.len() != before as usize {
+        return Err("The files completed before the stop could not all be identified.".into());
+    }
+    completed_after(|| spool_listing(root), listed, saved, total)
 }
 
 /// The completed files in the spool beyond those already kept (`kept`, saved or held): `completed` counts every
@@ -755,32 +799,44 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, String>
     let order: Vec<_> = scan.files.iter().map(|(name, _)| name.clone()).collect();
     let mut remaining = MOST_BYTES - scan.files.iter().map(|(_, data)| data.len() as u64).sum::<u64>();
     let mut saved: std::collections::BTreeMap<_, _> = std::mem::take(&mut scan.files).into_iter().collect();
-    let result = (|| {
-        for path in paths {
+    let mut result: Result<(), ScanError> = Ok(());
+    let mut seen_names = std::collections::HashSet::new();
+    for path in paths {
+        let read = (|| -> Result<(), ScanError> {
             let path = path?;
+            if !seen_names.insert(path.clone()) {
+                return Ok(());
+            }
             // The driver can remove a completed spool file after Cancel. Its bytes are already safe.
             if !saved.is_empty()
                 && path.parent().and_then(|p| p.canonicalize().ok()).as_deref() == Some(root)
                 && let Some((name, data)) = path.file_name().and_then(|n| n.to_str()).and_then(|n| saved.remove_entry(n))
             {
                 scan.files.push((name, data));
-                continue;
+                return Ok(());
+            }
+            if scan.files.len() + saved.len() >= MOST_FILES {
+                return Err(ScanError::new(ErrorKind::Limit, "The scan reached the file limit."));
             }
             let path = path.canonicalize().map_err(|e| e.to_string())?;
             if path.parent() != Some(root) {
                 return Err("Windows returned a scan outside its job folder.".into());
             }
             let limit = remaining.min(MOST_FILE_BYTES);
+            let file = fs::File::open(&path).map_err(|e| e.to_string())?;
             let mut data = Vec::new();
-            fs::File::open(&path).map_err(|e| e.to_string())?.take(limit + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-            if data.len() as u64 > limit {
+            if file.metadata().is_ok_and(|m| m.len() > limit) || {
+                file.take(limit + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+                data.len() as u64 > limit
+            } {
                 return Err(ScanError::new(ErrorKind::Limit, "The scan reached the data limit."));
             }
             remaining -= data.len() as u64;
             scan.files.push((path.file_name().unwrap_or_default().to_string_lossy().into_owned(), data));
-        }
-        Ok(())
-    })();
+            Ok(())
+        })();
+        result = result.and(read);
+    }
     if result.is_err() {
         // A partially readable list keeps everything already safe. The files it reached were each read in full within
         // the limits, and the list sets their order; the snapshot's files it did not reach follow in their own order.
@@ -880,9 +936,10 @@ fn lost(
     // cannot be made, they are read before it, as on the ordinary stop (`stop_keeping_completed`).
     // The names of the files listed as completed before the stop, whether or not they could be read: they count
     // toward the completed total when the files the stop completed are chosen.
-    let (held, read_first, listed) = match hold(root, completed()) {
+    let before = completed();
+    let (held, read_first, listed) = match hold(root, before) {
         Ok(held) => (Some(held), Ok(()), Vec::new()),
-        Err(_) => match completed_paths(root, completed()) {
+        Err(_) => match completed_paths(root, before) {
             Ok(paths) => {
                 let listed = paths.iter().filter_map(|path| path.file_name().map(std::ffi::OsStr::to_os_string)).collect();
                 (None, read_each(paths, root, &mut scan), listed)
@@ -905,7 +962,7 @@ fn lost(
             // Every file listed before the stop counts toward the completed total, but only those saved are left out
             // of the files read after it: one that could not be read then, as the driver still held it, is tried again.
             let saved: Vec<std::ffi::OsString> = scan.files.iter().map(|(name, _)| name.into()).collect();
-            let after = completed_after(|| spool_listing(root), &listed, &saved, completed()).map_err(ScanError::from).and_then(|more| {
+            let after = identified_after(root, before, &listed, &saved, completed()).map_err(ScanError::from).and_then(|more| {
                 let order: Vec<std::ffi::OsString> =
                     listed.iter().cloned().chain(more.iter().filter_map(|path| path.file_name().map(std::ffi::OsStr::to_os_string))).collect();
                 let result = read_each(more, root, &mut scan);
@@ -1386,7 +1443,12 @@ impl WindowsJob {
                             arrived_before_cancel = None;
                             scan.warn(&format!("Windows could not cancel the job: {e}"));
                         }
-                        if let Some(status) = wait_for_stop(Instant::now() + Duration::from_secs(3), || job.Status()) {
+                        let stopped = wait_for_stop(Instant::now() + Duration::from_secs(3), || job.Status());
+                        if let Err(e) = recover_during_stop(&root, completed, files.load(Ordering::Acquire), &mut scan) {
+                            arrived_before_cancel = None;
+                            scan.warn(e.message());
+                        }
+                        if let Some(status) = stopped {
                             break status;
                         }
                         scan.warn("Windows did not confirm that the scanner stopped in time.");
@@ -2152,6 +2214,10 @@ mod tests {
         let (stopped, saved) = stop_keeping_completed(&root, 1, &mut scan, no_links, stop);
         assert!(stopped && saved.is_ok(), "{saved:?}");
         assert_eq!(scan.files, [("page-1.png".to_owned(), vec![1, 2, 3])], "the page went with the driver's file");
+        fs::write(root.join("second.png"), [4]).unwrap();
+        assert!(identified_after(&root, 1, &[], &[], 1).is_err());
+        recover_during_stop(&root, 1, 2, &mut scan).unwrap();
+        assert_eq!(scan.files[1].1, [4]);
     }
 
     #[test]
@@ -2407,7 +2473,8 @@ mod tests {
             },
             || Ok(if selected.get() == PrintMediaSize::NorthAmericaLegal { legal } else { letter }),
         );
-        assert!(largest.Height >= legal.Height, "the feeder's Legal area was left out: {largest:?}");
+        assert_eq!(largest.1, Some(PrintMediaSize::NorthAmericaLegal));
+        assert!(largest.0.Height >= legal.Height, "the feeder's Legal area was left out: {largest:?}");
     }
 
     #[test]
@@ -2508,7 +2575,7 @@ mod tests {
             failure: None,
         };
         fs::write(root.join("page-2.png"), [2]).unwrap();
-        let partial = [Ok(root.join("page-2.png")), Err("the rest of the list is unavailable".into())];
+        let partial = [Err("one entry is unavailable".into()), Ok(root.join("page-2.png")), Err("the rest of the list is unavailable".into())];
         assert!(read_files(partial, &root, &mut scan).is_err());
         let names: Vec<_> = scan.files.iter().map(|(name, _)| name.as_str()).collect();
         assert!(names.contains(&"page-1.png"), "the snapshot is kept: {names:?}");
@@ -2601,6 +2668,13 @@ mod tests {
         let error = read_files([Ok(big.clone())], &root, &mut only).expect_err("the file is over the limit");
         only.listing_failed(&error);
         assert_eq!(only.finish().err().map(|e| e.kind()), Some(ErrorKind::Limit));
+        fs::write(root.join("after.pdf"), [3]).unwrap();
+        let mut partial = scan(Vec::new());
+        assert!(read_files([Ok(big.clone()), Ok(root.join("after.pdf"))], &root, &mut partial).is_err());
+        assert_eq!(partial.files[0].1, [3]);
+        let mut full = scan((0..MOST_FILES).map(|n| (n.to_string(), vec![1])).collect());
+        assert!(read_files([Ok(root.join("after.pdf")), Err("missing".into())], &root, &mut full).is_err());
+        assert_eq!(full.files.len(), MOST_FILES);
         // A file read before it is kept, with the limit as a warning.
         fs::write(root.join("first.pdf"), [1]).unwrap();
         let mut later = scan(Vec::new());

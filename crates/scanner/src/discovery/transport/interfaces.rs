@@ -176,9 +176,6 @@ pub(in crate::discovery) fn exchange(
     routes(subnets.clone());
     let mut sent = Sent::new();
     record(&mut sent, send(), true);
-    if sent.is_empty() {
-        return Err("No active multicast interface could browse for scanners.".into());
-    }
     let start = Instant::now();
     let deadline = start + Duration::from_millis(1700);
     let mut repeated = false;
@@ -200,6 +197,9 @@ pub(in crate::discovery) fn exchange(
         if let Some(unicast) = &unicast {
             drain(unicast, (&mut bytes, &mut control.0), MDNS_PORT, &subnets, (cancelled, deadline), &mut receive);
         }
+    }
+    if sent.is_empty() && !cancelled() {
+        return Err("No active multicast interface could browse for scanners.".into());
     }
     Ok(sent)
 }

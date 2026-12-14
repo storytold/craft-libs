@@ -167,9 +167,12 @@ impl Catalog {
             }
             service.ptr_until.is_some() || service.target.is_some() || service.txt.is_some()
         });
-        self.hosts.retain(|_, addresses| {
+        // An empty entry marks a previously addressed live service. Its hostname alone
+        // must not bring a withdrawn endpoint back.
+        let live: BTreeSet<_> = self.services.iter().filter_map(|((link, _), svc)| Some((*link, svc.target.as_ref()?.0.as_str()))).collect();
+        self.hosts.retain(|(link, host), addresses| {
             addresses.retain(|_, entry| entry.expires > now);
-            !addresses.is_empty()
+            !addresses.is_empty() || live.contains(&(*link, host.as_str()))
         });
     }
 
@@ -404,7 +407,7 @@ impl Catalog {
                 let mut names = Vec::new();
                 let local_ips = self.hosts.get(&(*link, host.clone()));
                 let hostname_usable = host_links.get(host).is_some_and(|links| links.len() == 1)
-                    && local_ips.is_none_or(|ips| ips.keys().all(|ip| ip_links[ip].len() == 1 && self.routed_by(*link, ip)));
+                    && local_ips.is_none_or(|ips| !ips.is_empty() && ips.keys().all(|ip| ip_links[ip].len() == 1 && self.routed_by(*link, ip)));
                 if secure && hostname_usable {
                     names.push(host.clone());
                 }
@@ -615,6 +618,16 @@ fn on_link_checked(checks_on_link: bool) -> Result<(), crate::ScanError> {
 /// Publish resolved devices as replies arrive, including details sent in separate datagrams.
 pub fn browse(cancelled: impl Fn() -> bool, changed: impl FnMut(Vec<Device>)) -> Result<(), crate::ScanError> {
     on_link_checked(transport::CHECKS_ON_LINK)?;
+    #[cfg(windows)]
+    let _runtime = match crate::winrt::WinRtThread::enter() {
+        Ok(guard) => Some(guard),
+        // A caller already running in another apartment owns its initialization.
+        Err(error) if error.code() == windows::Win32::Foundation::RPC_E_CHANGED_MODE => None,
+        Err(error) => return Err(format!("Windows could not initialize scanner discovery: {error}").into()),
+    };
+    if cancelled() {
+        return Ok(());
+    }
     browse_with(transport::subnets_by_link(), &cancelled, changed, |packets, routes, receive| {
         transport::exchange(packets, &cancelled, routes, receive)
     })
@@ -647,9 +660,7 @@ fn browse_with(
     mut changed: impl FnMut(Vec<Device>),
     mut exchange: impl FnMut(&[Vec<u8>], &mut dyn FnMut(Vec<Subnet>), &mut dyn FnMut(u32, &[u8])) -> Result<transport::Sent, String>,
 ) -> Result<(), String> {
-    // The links known when the services were first asked for; a link that joins later is asked for them once.
-    let mut seen_links: BTreeSet<u32> = routes.iter().map(|subnet| subnet.link).collect();
-    let mut first = true;
+    let mut covered = BTreeSet::new();
     let mut catalog = Catalog { routes, ..Catalog::default() };
     let mut last = Vec::new();
     let mut questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect::<Vec<_>>();
@@ -666,10 +677,14 @@ fn browse_with(
             questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect();
         }
         // Each TXT question by its place among the packets, so what the exchange sent can be told by link.
+        let mut ptr_asked = Vec::new();
         let mut txt_asked = Vec::new();
         let mut packets = Vec::new();
         for (s, k) in questions {
             if let Some(packet) = dns::question(&s, k) {
+                if k == PTR {
+                    ptr_asked.push((packets.len(), s.clone()));
+                }
                 if k == TXT {
                     txt_asked.push((packets.len(), s));
                 }
@@ -699,11 +714,6 @@ fn browse_with(
         if let Some(subnets) = snapshot.into_inner() {
             catalog.routes = subnets;
         }
-        // Links that joined after the first exchange have not been asked which services they have. Each is asked
-        // once, in the next round, beside the questions still pending.
-        let joined = catalog.routes.iter().map(|subnet| subnet.link).filter(|link| seen_links.insert(*link)).count();
-        let later = !std::mem::replace(&mut first, false);
-        let ask_services = later && joined > 0;
         let sent = match exchanged {
             Ok(sent) => sent,
             Err(error) => {
@@ -711,6 +721,12 @@ fn browse_with(
                 break;
             }
         };
+        for &(link, place) in sent.keys() {
+            if let Some((_, name)) = ptr_asked.iter().find(|(index, _)| *index == place) {
+                covered.insert((link, name.clone()));
+            }
+        }
+        let ask_services = catalog.routes.iter().any(|route| SERVICES.iter().any(|name| !covered.contains(&(route.link, (*name).to_owned()))));
         // A TXT question counts as asked only on the links it went out on.
         let queried: Vec<(u32, String)> = sent
             .iter()

@@ -332,7 +332,7 @@ impl SaneScanner {
                             glass: None,
                             feeder,
                             source: settings.source,
-                            deskew: match (asked, deskew) {
+                            deskew: match (asked, &deskew) {
                                 // Not wanted, but the driver kept its own straightening on: it refused the opt-out, or
                                 // remembered the setting where the option could not be sent.
                                 (false, _) if straightening == Some(true) => Deskew::StillOn,
@@ -348,8 +348,8 @@ impl SaneScanner {
                             dpi: settings.dpi,
                             // The options no setting was sent for may change before the scan; it reads them again.
                             hardware: Hardware {
-                                dpi: m.dpi_readback.iter().copied().filter(|key| !m.dpi_flags.contains(key)).collect(),
-                                deskew: m.deskew.clone().filter(|_| !m.deskew_settable),
+                                dpi: if m.dpi_readback.iter().any(|key| !m.dpi_flags.contains(key)) { m.dpi_readback.clone() } else { Vec::new() },
+                                deskew: m.deskew.clone().filter(|_| deskew.is_none()),
                                 straighten: asked,
                             },
                             device: self.device.clone().unwrap_or_else(|| format!("sane:{}", self.id)),
@@ -704,6 +704,7 @@ mod geometry_tests {
         let as_fed = Settings::new(Source::Feeder, 300, Colour::Gray, crate::Paper::Full).with_straightening(false);
         for settings in [glass, as_fed] {
             assert_eq!(prepare("yes", settings).deskew, Deskew::StillOn, "{:?}", settings.source);
+            assert_eq!(prepare("no", settings).hardware.deskew.as_deref(), Some("--auto-deskew"));
             assert_eq!(prepare("no", settings).deskew, Deskew::NotAsked, "{:?}", settings.source);
             // A flag printed after the value, as for an advanced option, does not hide it.
             assert_eq!(prepare("yes] [advanced", settings).deskew, Deskew::StillOn, "{:?}", settings.source);

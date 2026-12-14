@@ -344,7 +344,7 @@ impl SaneJob {
                     }
                 } else if let Some(sent) = stopping {
                     if now.duration_since(sent) >= STOP_GRACE {
-                        driver.signal(Signal::KILL);
+                        driver.signal(Signal::KILL)?;
                     }
                 } else {
                     if cancelled() {
@@ -358,7 +358,7 @@ impl SaneJob {
                         }
                     }
                     if warning.is_some() {
-                        driver.signal(Signal::INT);
+                        driver.signal(Signal::INT)?;
                         stopping = Some(now);
                     }
                 }
@@ -395,12 +395,15 @@ impl SaneJob {
                 (status.success(), empty)
             }
             Err(error) => {
-                driver.signal(Signal::KILL);
+                let cleanup = driver.signal(Signal::KILL);
                 driver.reap();
                 if kind.is_none() && error.kind() == io::ErrorKind::Interrupted {
                     kind = Some(ErrorKind::Cancelled);
                 }
-                warning = Some(error.to_string());
+                warning = Some(match cleanup {
+                    Ok(()) => error.to_string(),
+                    Err(stop) => format!("{error}. {stop}"),
+                });
                 // Supervision failed, so the feeder's last word is not the end of the story: this is the
                 // supervision's error, never an empty feeder an automatic scan would answer with the glass.
                 (false, false)
@@ -452,13 +455,26 @@ fn png_dpi(png: &[u8]) -> Option<(f64, f64)> {
 }
 
 /// What a scan reports of the settings its driver keeps itself (`hardware`), which may have changed since the job was
-/// prepared. The resolution is the one its pages carry; else the one the driver lists once they are in (`read`);
+/// prepared. PNG density only describes a single shared resolution. For separate axes
+/// read both back from the driver once the pages are in (`read`);
 /// else unknown (0), with a warning. One other than the chosen `asked` is reported and said. The straightening is the
 /// one the driver lists then; a listing that cannot be read leaves what preparation found, with a warning.
 fn confirmed(mut scan: SaneScan, hardware: &Hardware, asked: u32, read: impl FnOnce() -> Result<String, ScanError>) -> SaneScan {
-    let density = if hardware.dpi.is_empty() { None } else { scan.files.first().and_then(|(_, page)| png_dpi(page)) };
+    let density = if hardware.dpi.as_slice() != ["--resolution"] { None } else { scan.files.first().and_then(|(_, page)| png_dpi(page)) };
     let wanted = (!hardware.dpi.is_empty() && density.is_none()) || hardware.deskew.is_some();
-    let listing = if wanted { read().ok() } else { None };
+    let listing = if wanted {
+        match read() {
+            Ok(listing) => Some(listing),
+            Err(error) => {
+                if error.kind() == ErrorKind::Cancelled {
+                    scan.warn(error.message().to_owned());
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
     if !hardware.dpi.is_empty() {
         let values: Option<Vec<f64>> = match density {
             Some((x, y)) => Some(vec![x, y]),
@@ -930,6 +946,21 @@ mod tests {
         png.extend(0u32.to_be_bytes());
         png.extend(b"IEND\xaeB\x60\x82");
         SaneScan { files: vec![("page-000001.png".into(), png)], dpi: 300.0, warning: None, deskew: Deskew::NotAsked, source: Source::Glass }
+    }
+
+    #[test]
+    fn png_density_cannot_confirm_a_separate_y_axis() {
+        let hardware = Hardware { dpi: vec!["--resolution", "--y-resolution"], ..Hardware::default() };
+        let scan =
+            confirmed(scanned(Some(11811)), &hardware, 300, || Ok("--resolution 300dpi [300]\n--y-resolution 300|600dpi [600] [hardware]\n".into()));
+        assert!(scan.dpi == 0.0 && scan.warning.is_some());
+    }
+
+    #[test]
+    fn cancelling_confirmation_keeps_the_page_and_says_why() {
+        let hardware = Hardware { dpi: vec!["--resolution"], ..Hardware::default() };
+        let scan = confirmed(scanned(None), &hardware, 300, || Err(ScanError::cancelled()));
+        assert!(!scan.files.is_empty() && scan.warning.is_some_and(|w| w.contains(ScanError::cancelled().message())));
     }
 
     #[test]

@@ -223,6 +223,7 @@ fn merged_capabilities_build_escl_tickets_only_from_escl_profiles() {
             colours: vec![Colour::Gray],
             resolutions: [600].into(),
             ranges: std::sync::Arc::default(),
+            twain: false,
             escl: None,
         }],
     };
@@ -350,6 +351,21 @@ fn automatic_needs_its_glass_and_its_feeder_on_one_route() {
     assert!(merged.supports(settings(Source::Glass)) && merged.supports(settings(Source::Feeder)), "each route still takes its own source");
     assert!(!merged.supports(settings(Source::Auto)), "neither route can scan automatically");
     assert!(!merged.sources().contains(&Source::Auto), "automatic was offered though no route has both");
+    let mut split = merged.clone();
+    split.profiles[0].escl = None;
+    split.profiles[0].twain = true;
+    split.profiles[1].escl = None;
+    assert!(!split.supports(settings(Source::Auto)));
+    // A third service with both sources cannot join the first two services' settings.
+    let mut extra = merged.clone().served_by("http://192.168.1.21/eSCL/");
+    extra.profiles[0].colours = vec![Colour::Mono];
+    merged.include(&extra);
+    assert!(merged.sources().contains(&Source::Auto));
+    assert!(!merged.colours(Source::Auto).contains(&Colour::Gray));
+    extra.profiles[0].colours = vec![Colour::Gray];
+    extra.profiles[0].resolutions = vec![600].into();
+    merged.include(&extra);
+    assert!(merged.resolutions(Source::Auto, Colour::Gray).is_empty());
     // One route with both offers it.
     let mut both = service("AdfSimplexInputCaps");
     both.include(&service("PlatenInputCaps"));
@@ -907,12 +923,15 @@ fn a_count_the_background_read_heard_with_a_jam_is_still_said() {
                 if answered.swap(true, Ordering::AcqRel) {
                     return reply("<ScannerStatus><AdfState>ScannerAdfJam</AdfState></ScannerStatus>");
                 }
-                gate.open();
+
                 reply(
                     "<ScannerStatus><AdfState>ScannerAdfJam</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri>\
                      <JobState>Processing</JobState><ImagesCompleted>3</ImagesCompleted></JobInfo></ScannerStatus>",
                 )
             } else {
+                if line.starts_with("DELETE") {
+                    gate.open();
+                }
                 empty("204 No Content")
             }
         },
@@ -938,9 +957,14 @@ fn a_cancel_that_leaves_no_document_keeps_the_count_heard() {
             if line.starts_with("POST") {
                 b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
             } else if line.contains("NextDocument") {
+                for _ in 0..300 {
+                    if cancelling.load(Ordering::Acquire) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 empty("503 Service Unavailable")
             } else if line.contains("ScannerStatus") {
-                cancelling.store(true, Ordering::Release);
                 reply(
                     "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState>\
                      <ImagesCompleted>2</ImagesCompleted></JobInfo></ScannerStatus>",
@@ -952,7 +976,13 @@ fn a_cancel_that_leaves_no_document_keeps_the_count_heard() {
         Duration::from_secs(3),
     );
     let cancel = || cancel_now.load(Ordering::Acquire);
-    let error = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), cancel, |_| {}).expect_err("nothing arrived");
+    let error = scanner
+        .acquire_with_progress(&Capabilities::parse(&caps()).unwrap(), duplex(), cancel, |event| {
+            if matches!(event, ScanEvent::ImagesScanned(2)) {
+                cancel_now.store(true, Ordering::Release);
+            }
+        })
+        .expect_err("nothing arrived");
     server.join().unwrap();
     assert_eq!(error.kind(), ErrorKind::Cancelled, "{error}");
     assert!(error.message().contains("reported 2 scanned images"), "the count heard before the cancel went unsaid: {error}");
@@ -1361,6 +1391,7 @@ fn a_range_list_profiles_share_is_expanded_once_and_equal_ranges_in_other_lists_
         colours: vec![colour],
         resolutions: [100, 1200].into(),
         ranges: ranges.clone(),
+        twain: false,
         escl: None,
     };
     let shared: std::sync::Arc<[crate::capabilities::DpiRange]> = [range].into();
@@ -1388,14 +1419,20 @@ fn a_resolution_domain_referenced_many_times_is_looked_through_once() {
         colours: vec![Colour::Gray],
         resolutions: resolutions.clone(),
         ranges: std::sync::Arc::default(),
+        twain: false,
         escl: None,
     };
     // The glass takes 100 and 300; the feeder 1,024 values from 300, in one list that 1,024 of its profiles share.
     let glass: std::sync::Arc<[u32]> = [100, 300].into();
     let shared: std::sync::Arc<[u32]> = (300..1324).collect::<Vec<u32>>().into();
-    let mut profiles = vec![profile(Source::Glass, &glass)];
+    let mut profiles = vec![profile(Source::Glass, &glass); 16];
     profiles.extend((0..1024).map(|_| profile(Source::Duplex, &shared)));
     let caps = Capabilities { model: "Office scanner".into(), profiles };
+    crate::capabilities::DOMAIN_READS.with(|reads| {
+        reads.set(0);
+        assert!(caps.papers(Source::AutoDuplex, Colour::Gray, 100).is_empty());
+        assert!(reads.get() < caps.profiles.len(), "shared DPI list searched for each profile");
+    });
     // Looking 100 up once in each copy of the list would spend 1,024 × 1,024 checks before 300 is reached.
     let (common, whole) = caps.common_resolutions_within(Source::Duplex, Colour::Gray, 1 << 20);
     assert!(whole && common.contains(&300), "a value both sources take was lost to a repeated reference: {common:?}");
@@ -1430,6 +1467,7 @@ fn finding_which_offered_resolutions_both_sources_take_stops_within_its_budget()
         colours: vec![Colour::Gray],
         resolutions: [100, 300].into(),
         ranges: std::sync::Arc::default(),
+        twain: false,
         escl: None,
     };
     let caps = Capabilities { model: "Office scanner".into(), profiles: vec![profile(Source::Glass), profile(Source::Duplex)] };
@@ -2235,4 +2273,42 @@ fn affected_brother_feeder_waits_before_asking_for_the_back() {
     server.join().unwrap();
     assert_eq!(scan.documents, [b"%PDF-A", b"%PDF-B"]);
     assert!(scan.warning.is_none());
+}
+
+#[test]
+fn scan_bounds_and_formats_belong_to_their_own_block() {
+    let blocks = nested_glass(2, 1).replacen("<s:MaxHeight>4200</s:MaxHeight>", "", 1);
+    assert_eq!(Capabilities::parse(&blocks).unwrap().profiles.len(), 1);
+    let nested = nested_glass(1, 1).replace(
+        "<p:DocumentFormat>application/pdf</p:DocumentFormat>",
+        "<s:SettingProfile><p:DocumentFormat>application/pdf</p:DocumentFormat></s:SettingProfile>",
+    );
+    assert!(Capabilities::parse(&nested).is_err());
+}
+
+#[test]
+fn cancelling_during_release_keeps_the_diagnostic_image_count() {
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let signal = cancel.clone();
+    let (scanner, server) = answering_concurrently(
+        move |line| {
+            if line.starts_with("POST") {
+                return b"HTTP/1.1 201 Created\r\nLocation: /eSCL/ScanJobs/one\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+            }
+            if line.starts_with("DELETE") {
+                signal.store(true, Ordering::Release);
+                return b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_vec();
+            }
+            if line.contains("NextDocument") {
+                return b"HTTP/1.1 500 Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+            }
+            let body = "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState><ImagesCompleted>2</ImagesCompleted></JobInfo></ScannerStatus>";
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes()
+        },
+        Duration::from_secs(3),
+    );
+    let error = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || cancel.load(Ordering::Acquire), |_| {}).unwrap_err();
+    server.join().unwrap();
+    assert_eq!(error.kind(), ErrorKind::Cancelled);
+    assert!(error.message().contains("reported 2 scanned images"), "{error}");
 }

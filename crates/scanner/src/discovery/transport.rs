@@ -2,7 +2,7 @@
 mod winrt;
 
 /// Each question an exchange sent: the link it went out on and its place among the questions, with whether it had
-/// the exchange's whole response window (it went out in the first send, not only in the repeat a second later).
+/// a full response window after the send. A repeat alone never qualifies.
 pub(super) type Sent = std::collections::BTreeMap<(u32, usize), bool>;
 
 /// The questions one send got out: the link and the place of each.
@@ -18,8 +18,7 @@ pub(super) type Sent = std::collections::BTreeMap<(u32, usize), bool>;
 ))]
 pub(super) type Posted = std::collections::BTreeSet<(u32, usize)>;
 
-/// Add one send's questions (`posted`) to `sent`. `full` says it was the exchange's first send, whose questions had its
-/// whole response window; a question sent first in the repeat keeps a shorter one.
+/// Record the first successful send of each question. A repeat cannot shorten an earlier response window.
 #[cfg(any(
     windows,
     target_os = "linux",

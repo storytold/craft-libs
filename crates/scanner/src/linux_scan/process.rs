@@ -115,15 +115,44 @@ impl Driver {
 
     /// Send `signal` to the driver's group while its anchor holds the number. A kill ends the anchor too, so it is the
     /// last signal the group gets.
-    pub(super) fn signal(&mut self, signal: Signal) {
-        if !self.ended {
-            let _ = kill_process_group(self.group, signal);
-            self.ended = signal == Signal::KILL;
+    pub(super) fn signal(&mut self, signal: Signal) -> io::Result<()> {
+        self.send(signal, kill_process_group)
+    }
+
+    fn send(&mut self, signal: Signal, deliver: impl FnOnce(Pid, Signal) -> rustix::io::Result<()>) -> io::Result<()> {
+        if self.ended {
+            return Ok(());
         }
+        if let Err(error) = deliver(self.group, signal) {
+            if signal == Signal::KILL {
+                // No more signals. Keep the anchor alive until the driver exits, without
+                // blocking the cancelled caller on a process we could not stop.
+                self.ended = true;
+                let pid = self.pid;
+                let group = self.group;
+                let pipe = self.anchor.stdin.take();
+                let reaped = self.reaped;
+                self.reaped = true;
+                std::thread::Builder::new().name("scanner-reap".into()).spawn(move || {
+                    let wait = |id| while matches!(waitid(WaitId::Pid(id), WaitIdOptions::EXITED), Err(rustix::io::Errno::INTR)) {};
+                    if !reaped {
+                        wait(pid);
+                    }
+                    drop(pipe);
+                    wait(group);
+                })?;
+            }
+            return Err(io::Error::other(format!("Could not stop the Linux scanner driver: {error}")));
+        }
+        self.ended = signal == Signal::KILL;
+        Ok(())
     }
 
     /// Reap the driver, then release its anchor and reap it: after this no signal goes to the group.
     pub(super) fn reap(&mut self) {
+        if self.reaped && self.ended && self.anchor.stdin.is_none() {
+            return;
+        }
         if !self.reaped {
             let _ = self.child.wait();
             self.reaped = true;
@@ -139,7 +168,7 @@ impl Drop for Driver {
         let running = matches!(self.exited(), Ok(None));
         // While a pipe is still open, a helper of the group may hold it.
         if running || !self.drained {
-            self.signal(Signal::KILL);
+            let _ = self.signal(Signal::KILL);
         }
         self.reap();
     }
@@ -243,7 +272,12 @@ pub(super) fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, tim
     } else {
         // Also when the driver itself has exited: what it started may still hold the pipes, or have closed them and
         // run on after a failure.
-        driver.signal(Signal::KILL);
+        if let Err(stop) = driver.signal(Signal::KILL) {
+            return match result {
+                Err(error) => Err(ScanError::new(error.kind(), format!("{error} {stop}"))),
+                Ok(_) => Err(stop.to_string().into()),
+            };
+        }
     }
     driver.reap();
     result
@@ -293,7 +327,7 @@ pub(super) mod tests {
             assert_eq!((status.code(), status.signal()), (code, signal), "{script}");
             // Seen but not reaped: the id, and so the group's, is still taken, and a signal to it reaches no other.
             assert!(entry.exists(), "{script}: the driver was reaped as its exit was seen");
-            driver.signal(Signal::KILL);
+            driver.signal(Signal::KILL).unwrap();
             driver.reap();
             assert!(!entry.exists(), "{script}: the driver was not reaped");
         }
@@ -310,6 +344,20 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_denied_stop_hands_the_running_driver_to_a_reaper() {
+        let mut driver = Driver::spawn(Command::new("/bin/sh").args(["-c", "read -r line"]).stdin(Stdio::piped())).unwrap();
+        let input = driver.child.stdin.take();
+        let group = driver.group;
+        let denied = driver.send(Signal::KILL, |_, _| Err(rustix::io::Errno::PERM));
+        assert!(denied.is_err());
+        assert!(driver.anchor.stdin.is_none());
+        drop(driver);
+        assert!(rustix::process::test_kill_process_group(group).is_ok());
+        drop(input);
+        assert!(!still_runs(&group.as_raw_nonzero().get().to_string()));
+    }
+
+    #[test]
     fn a_driver_the_system_reaped_first_leaves_its_group_number_held_until_the_last_signal() {
         use rustix::process::test_kill_process_group;
         // A host that ignores SIGCHLD has the system reap the driver the moment it exits; here another wait reaps it
@@ -323,7 +371,7 @@ pub(super) mod tests {
         // The group's number is still this driver's, so a stop sent now reaches no other process.
         let group = driver.group;
         assert!(test_kill_process_group(group).is_ok(), "the group's number was let go with the driver");
-        driver.signal(Signal::KILL);
+        driver.signal(Signal::KILL).unwrap();
         driver.reap();
         assert!(test_kill_process_group(group).is_err(), "the group outlived its last signal");
     }
