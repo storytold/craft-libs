@@ -67,8 +67,9 @@ impl Transcript {
     /// The transcript repaired for a source of `frames` frames, or `None` when no span is left.
     ///
     /// Spans are cut to the source, empty ones dropped, and overlapping ones merged (the
-    /// earlier span's model and language are kept); spans that only meet stay apart. Words are cut to the source and dropped
-    /// when empty, outside every span, or without text; confidence is clamped to 0..=1.
+    /// earlier span's model and language are kept); spans that only meet stay apart. Words are cut
+    /// to the source and dropped when empty, outside every span, or without text; confidence is
+    /// clamped to 0..=1.
     pub fn sanitized(mut self, frames: u64) -> Option<Transcript> {
         let frames = Samples::try_from(frames).unwrap_or(MAX_POSITION).min(MAX_POSITION);
         let fit = |start: &mut Samples, end: &mut Samples| {
@@ -94,7 +95,11 @@ impl Transcript {
         self.words.retain_mut(|w| {
             truncate_chars(&mut w.text, Self::MAX_WORD_CHARS);
             w.confidence = if w.confidence.is_finite() { w.confidence.clamp(0.0, 1.0) } else { 0.0 };
-            fit(&mut w.start, &mut w.end) && !w.text.trim().is_empty() && spans.iter().any(|s| s.start <= w.start && w.end <= s.end)
+            // the spans are sorted and apart, so only the last one starting at or before the word can hold it
+            fit(&mut w.start, &mut w.end) && !w.text.trim().is_empty() && {
+                let next = spans.partition_point(|s| s.start <= w.start);
+                next > 0 && w.end <= spans[next - 1].end
+            }
         });
         self.words.sort_by_key(|w| (w.start, w.end));
         self.words.truncate(Self::MAX_WORDS);
