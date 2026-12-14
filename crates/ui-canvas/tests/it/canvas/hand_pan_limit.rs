@@ -310,7 +310,7 @@ fn a_hand_drag_keeps_the_100_points_clear_of_the_covered_edges() {
             let in_view = uncovered_end - image_start;
             assert!(
                 (in_view - LEFT_IN_VIEW).abs() < SHOWN,
-                "{axis:?}, middle button {middle_button}: {LEFT_IN_VIEW} points of the image stay clear of the bar,                  {in_view} did: {view:?}"
+                "{axis:?}, middle button {middle_button}: {LEFT_IN_VIEW} points of the image stay clear of the bar, {in_view} did: {view:?}"
             );
         }
     }
