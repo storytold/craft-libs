@@ -189,7 +189,7 @@ fn pixel_aligned_preview_overlay_receives_the_painted_transform() {
     fixture.room(Vec2::new(420.0, 300.0)).pixels_per_point(1.65).settle();
 
     let well = fixture.by_label("Preview").expect("the preview pane").rect;
-    let (painted, picture) = overlay.borrow().as_ref().expect("the overlay ran").clone();
+    let (painted, picture) = *overlay.borrow().as_ref().expect("the overlay ran");
     let picture_offset = picture.center() - well.center();
     assert!(
         (painted.offset - picture_offset).length() < 0.001,
