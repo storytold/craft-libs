@@ -204,6 +204,13 @@ fn truncate_to(value: f64, decimals: usize) -> f64 {
     cut / scale
 }
 
+/// `value` cut toward `start` to `decimals` decimal places: the travel from `start` is cut toward zero and added back,
+/// so the cut goes the way the scrub came from whatever the sign of the values. A `start` that is not at that
+/// precision is rounded to it.
+pub(super) fn truncate_toward(start: f64, value: f64, decimals: usize) -> f64 {
+    round_to(start + truncate_to(value - start, decimals), decimals)
+}
+
 /// The scale of a step by an arrow key: Shift moves `LARGE_STEPS` steps, Alt a share of one where the field's
 /// decimals show that share (`fine_shows`), both together one.
 pub(super) fn key_scale(mods: MoveMods, fine_shows: bool) -> f64 {
