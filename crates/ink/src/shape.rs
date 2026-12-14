@@ -161,14 +161,15 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     // side. Check the fitted quad in its own frame; the axis-aligned box decides whether the
     // result is the axis-aligned Rectangle or a rotated four-corner Polygon.
     let (fitted_clean, box_clean) = if corners.len() == 4 && upright(&corners) {
-        let sides: Vec<f32> = (0..4).map(|i| dist(corners[i], corners[(i + 1) % 4])).collect();
-        let min_side = sides.iter().copied().fold(f32::INFINITY, f32::min);
-        let max_side = sides.iter().copied().fold(0.0f32, f32::max);
-        if min_side * 10.0 <= max_side {
-            let [x, y, w, h] = bbox(&corners);
+        let [x, y, w, h] = bbox(&corners);
+        if w.min(h) <= 0.1 * w.hypot(h) {
+            let sides: Vec<f32> = (0..4).map(|i| dist(corners[i], corners[(i + 1) % 4])).collect();
+            let min_side = sides.iter().copied().fold(f32::INFINITY, f32::min);
             let tol_box = (0.25 * w.min(h)).max(1.5);
             let ring = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
-            let boxed = p.windows(2).all(|pair| segment_within_box(pair[0], pair[1], [x, y, w, h], tol_box)) && perimeter_covered(&p, &ring, tol_box);
+            let boxed = p.iter().all(|q| polygon_distance(&ring, *q) <= tol_box)
+                && p.windows(2).all(|pair| segment_within_box(pair[0], pair[1], [x, y, w, h], tol_box))
+                && perimeter_covered(&p, &ring, tol_box);
             (fitted_quad_clean(&p, &corners, (0.25 * min_side).max(1.5)), boxed)
         } else {
             (true, true)
@@ -620,35 +621,76 @@ fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
     ring
 }
 
-/// Whether the stroke stays on and makes one lap around the quadrilateral through `corners`,
-/// measured in the quad's own frame: a thin rectangle rotated a degree or two does not follow its
-/// axis-aligned bounding box.
+/// Whether the stroke stays on and makes one lap around the quadrilateral through `corners`.
+/// Checked against the fitted quadrilateral itself, not an axis-aligned box: a thin rectangle
+/// rotated a degree or two does not follow its bounding box.
 fn fitted_quad_clean(p: &[[f32; 2]], corners: &[[f32; 2]], tol: f32) -> bool {
-    let Some(&a) = corners.first() else { return false };
-    let Some((from, to)) = (0..4).map(|i| (corners[i], corners[(i + 1) % 4])).max_by(|x, y| dist(x.0, x.1).total_cmp(&dist(y.0, y.1))) else {
-        return false;
-    };
-    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
-    let len = dx.hypot(dy);
-    if len <= 0.0 {
+    let Some(ring) = corners.first_chunk::<4>() else { return false };
+    if !p.iter().all(|q| polygon_distance(ring, *q) <= tol) {
         return false;
     }
-    // Orthonormal frame along the longest side: a slightly skewed hand-drawn quad and an exactly
-    // rotated rectangle both become an axis-aligned box here.
-    let (ux, uy) = (dx / len, dy / len);
-    let (vx, vy) = (-uy, ux);
-    let to_local = |q: [f32; 2]| {
-        let (x, y) = (q[0] - a[0], q[1] - a[1]);
-        [x * ux + y * uy, x * vx + y * vy]
-    };
-    let local_corners: Vec<[f32; 2]> = corners.iter().map(|q| to_local(*q)).collect();
-    let [x0, y0, w, h] = bbox(&local_corners);
-    if w <= 0.0 || h <= 0.0 {
+    p.windows(2).all(|pair| segment_within_quad(pair[0], pair[1], ring, tol)) && perimeter_covered(p, ring, tol)
+}
+
+/// Whether the straight segment from `q0` to `q1` stays within `tol` of the boundary of the convex
+/// quadrilateral `ring`. Endpoints are checked separately, so only the part inside the quad needs
+/// measuring: there the clearance is the minimum of the four signed distances to the edges, a
+/// concave piecewise-linear function whose maximum lies at an end of the inside interval or where
+/// two edge distances are equal.
+fn segment_within_quad(q0: [f32; 2], q1: [f32; 2], ring: &[[f32; 2]; 4], tol: f32) -> bool {
+    let twice_area: f32 = (0..4).map(|i| ring[i][0] * ring[(i + 1) % 4][1] - ring[(i + 1) % 4][0] * ring[i][1]).sum();
+    if twice_area == 0.0 {
         return false;
     }
-    let local_points: Vec<[f32; 2]> = p.iter().map(|q| to_local(*q)).collect();
-    let ring = [[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h]];
-    local_points.windows(2).all(|pair| segment_within_box(pair[0], pair[1], [x0, y0, w, h], tol)) && perimeter_covered(&local_points, &ring, tol)
+    let orient = if twice_area > 0.0 { 1.0 } else { -1.0 };
+    let (dx, dy) = (q1[0] - q0[0], q1[1] - q0[1]);
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    let mut sides = [(0.0f32, 0.0f32); 4];
+    for (i, side) in sides.iter_mut().enumerate() {
+        let (a, b) = (ring[i], ring[(i + 1) % 4]);
+        let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
+        let len = ex.hypot(ey);
+        if len <= 0.0 {
+            return false;
+        }
+        let inv = orient / len;
+        let slope = (ex * dy - ey * dx) * inv;
+        let base = (ex * (q0[1] - a[1]) - ey * (q0[0] - a[0])) * inv;
+        *side = (slope, base);
+        if slope == 0.0 {
+            if base < 0.0 {
+                return true;
+            }
+        } else {
+            let t = -base / slope;
+            if slope > 0.0 {
+                lo = lo.max(t);
+            } else {
+                hi = hi.min(t);
+            }
+        }
+    }
+    if lo > hi {
+        // The whole segment is outside the quad, where distance to the outline equals distance to
+        // the filled quad; that is convex along the segment, so its maximum is at an endpoint.
+        return true;
+    }
+    let clearance = |t: f32| sides.iter().map(|(a, b)| a * t + b).fold(f32::INFINITY, f32::min);
+    if clearance(lo).max(clearance(hi)) > tol {
+        return false;
+    }
+    for i in 0..4 {
+        for j in i + 1..4 {
+            let ((ai, bi), (aj, bj)) = (sides[i], sides[j]);
+            if ai != aj {
+                let t = (bj - bi) / (ai - aj);
+                if t > lo && t < hi && clearance(t) > tol {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Whether the original stroke has a sharp turn that the simplified `ring` dropped by more than
@@ -1605,6 +1647,10 @@ mod tests {
         // 208, but net progress is only 200, so the outline is incomplete.
         let gapped = [[8.0, 0.0], [16.0, 0.0], [8.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0]];
         assert!(!matches!(recognise(&gapped), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&gapped));
+        // A shallow V whose midpoint is inside the point tolerance but whose segments cut the box:
+        // 10.02 keeps the thin guard enabled at the 1/10 diagonal boundary.
+        let v = [[0.0, 0.0], [100.0, 0.0], [100.0, 10.02], [50.0, 5.1], [0.0, 10.02], [0.0, 0.0]];
+        assert_eq!(recognise(&v), None, "{:?}", recognise(&v));
     }
 
     #[test]
@@ -1615,6 +1661,13 @@ mod tests {
         let rotated = [[0.0, 0.0], [100.0, 2.0], [99.92, 6.0], [-0.08, 4.0], [0.0, 0.0]];
         let Some(InkShape::Polygon(c)) = recognise(&rotated) else { panic!("{:?}", recognise(&rotated)) };
         assert_eq!(c.len(), 4, "{c:?}");
+        // A slightly skewed four-corner outline is valid in its fitted frame even though one side
+        // crosses its axis-aligned box.
+        let skewed = [[0.0, 0.0], [100.0, 2.0], [99.92, 6.0], [-0.08, 8.0], [0.0, 0.0]];
+        assert!(recognise(&skewed).is_some(), "{:?}", recognise(&skewed));
+        // A bulge outside the fitted outline is refused even though simplification drops it.
+        let bulged = [[0.0, 0.0], [40.0, -2.0], [100.0, 2.0], [99.92, 6.0], [-0.08, 4.0], [0.0, 0.0]];
+        assert_eq!(recognise(&bulged), None, "{:?}", recognise(&bulged));
         let clean = [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0]];
         assert!(matches!(recognise(&clean), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&clean));
     }

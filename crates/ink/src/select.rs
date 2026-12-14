@@ -77,34 +77,19 @@ impl Lasso {
         let mut inside = false;
         for i in 0..n {
             let (Some(a), Some(b)) = (self.polygon.get(i), self.polygon.get((i + n - 1) % n)) else { continue };
-            // Evaluate the crossing from the endpoint nearest the point's y: the numerator is then
-            // the small difference and the denominator the large one, so neither end of the edge
-            // loses the point's offset to rounding.
-            // Nearest endpoint, breaking equal-distance ties by the lower-Y endpoint so the choice
-            // does not depend on vertex order.
+            if (a[1] > y) == (b[1] > y) {
+                continue;
+            }
+            // Nearest endpoint, breaking equal-distance ties by the lower-Y endpoint so vertex
+            // order cannot change the choice. Compare the crossing as `lhs * |span| < width *
+            // |dy|`, an exact product comparison that does not need to represent `width * dy /
+            // span` (which overflows or underflows for half the coordinate range).
             let (da, db) = ((a[1] - y).abs(), (b[1] - y).abs());
             let (near, far) = if da < db || (da == db && a[1] <= b[1]) { (a, b) } else { (b, a) };
-            let dy = y - near[1];
-            let span = far[1] - near[1];
+            let span = (far[1] - near[1]).abs();
+            let dy = (y - near[1]).abs();
             let width = far[0] - near[0];
-            // Scale by whichever quotient is normal so neither a huge width/small span nor a tiny
-            // width/small span loses the offset to underflow or overflow.
-            let ws = width / span;
-            let along = if ws != 0.0 && ws.is_finite() && !ws.is_subnormal() {
-                ws * dy
-            } else {
-                let rs = dy / span;
-                if rs != 0.0 && rs.is_finite() && !rs.is_subnormal() { width * rs } else { (width * dy) / span }
-            };
-            let crosses = if along != 0.0 || dy == 0.0 || width == 0.0 {
-                x < near[0] + along
-            } else {
-                // The true offset is nonzero but below the smallest subnormal, so its sign is the
-                // only thing it can contribute; `x - near[0]` is either zero or at least as large.
-                let lhs = x - near[0];
-                lhs < 0.0 || (lhs == 0.0 && width > 0.0)
-            };
-            if (a[1] > y) != (b[1] > y) && crosses {
+            if product_less(x - near[0], span, width, dy) {
                 inside = !inside;
             }
         }
@@ -137,6 +122,54 @@ impl Lasso {
         let (part, whole) = SELECT_FRACTION;
         samples > 0 && hits.saturating_mul(whole) >= samples.saturating_mul(part)
     }
+}
+
+/// Whether `a * b < c * d`, comparing the products exactly from their sign, mantissa and binary
+/// exponent so tiny or huge products never round to zero or infinity.
+fn product_less(a: f64, b: f64, c: f64, d: f64) -> bool {
+    if ![a, b, c, d].iter().all(|v| v.is_finite()) {
+        return a * b < c * d;
+    }
+    fn parts(v: f64) -> (i32, u64, i32) {
+        let bits = v.to_bits();
+        let sign = if bits >> 63 != 0 { -1 } else { 1 };
+        let exponent = ((bits >> 52) & 0x7ff) as i32;
+        let fraction = bits & ((1u64 << 52) - 1);
+        if exponent == 0 {
+            if fraction == 0 {
+                return (0, 0, 0);
+            }
+            let msb = 63 - fraction.leading_zeros();
+            let shift = 52 - msb;
+            (sign, fraction << shift, -1074 - shift as i32)
+        } else {
+            (sign, fraction | (1u64 << 52), exponent - 1023 - 52)
+        }
+    }
+    let ((sa, ma, ea), (sb, mb, eb)) = (parts(a), parts(b));
+    let ((sc, mc, ec), (sd, md, ed)) = (parts(c), parts(d));
+    let (s1, p1, e1) = (sa * sb, u128::from(ma) * u128::from(mb), ea + eb);
+    let (s2, p2, e2) = (sc * sd, u128::from(mc) * u128::from(md), ec + ed);
+    if s1 == 0 || s2 == 0 {
+        return match (s1 == 0, s2 == 0) {
+            (true, true) => false,
+            (true, false) => s2 > 0,
+            (false, true) => s1 < 0,
+            (false, false) => false,
+        };
+    }
+    if s1 != s2 {
+        return s1 < s2;
+    }
+    let (l1, l2) = (128 - p1.leading_zeros() as i32, 128 - p2.leading_zeros() as i32);
+    let (t1, t2) = (e1 + l1, e2 + l2);
+    let magnitude = if t1 != t2 {
+        t1.cmp(&t2)
+    } else {
+        let longest = l1.max(l2);
+        (p1 << (longest - l1) as u32).cmp(&(p2 << (longest - l2) as u32))
+    };
+    if s1 > 0 { magnitude == std::cmp::Ordering::Less } else { magnitude == std::cmp::Ordering::Greater }
 }
 
 #[cfg(test)]
@@ -231,6 +264,13 @@ mod tests {
         for polygon in [subnormal, subnormal_rev] {
             let lasso = Lasso::new(&polygon).expect("a triangle");
             assert!(lasso.contains([0.0, 8.0 * m]), "{polygon:?}");
+        }
+        // Two subnormal-scale crossings: the second offset rounds to -m, and the point is outside.
+        let outside = [[-2.0 * m, -2.0 * m], [-m, -m], [0.0, m]];
+        let outside_rev = [[0.0, m], [-m, -m], [-2.0 * m, -2.0 * m]];
+        for polygon in [outside, outside_rev] {
+            let lasso = Lasso::new(&polygon).expect("a triangle");
+            assert!(!lasso.contains([-m, 0.0]), "{polygon:?}");
         }
     }
 
