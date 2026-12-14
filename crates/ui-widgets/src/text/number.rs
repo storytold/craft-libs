@@ -352,6 +352,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
     #[prop]
     numeric_only: bool,
+    /// Commit the leading number when the other dot/comma decimal mark was typed, and report that recovery.
+    #[prop]
+    strict_decimal_input: bool,
     /// Show, step and scrub from the bounded number without changing the binding or the gesture's original stored value.
     /// Relative text input still starts from that stored value, before display clamping.
     #[prop]
@@ -503,6 +506,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             whole_only: false,
             refuse_typed_decimal: false,
             numeric_only: false,
+            strict_decimal_input: false,
             clamp_display: false,
             truncate_display: None,
             fixed_decimals: None,
@@ -807,6 +811,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
         let codec = if let Some(places) = self.truncate_display { codec.truncate_display(places) } else { codec };
         let codec = if self.numeric_only { codec.numeric_only() } else { codec };
+        let codec = codec.strict_decimal_input(self.strict_decimal_input);
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
         if self.explicit_plus { codec.explicit_plus() } else { codec }
@@ -890,6 +895,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             mixed,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
+            strict_decimal_input: self.strict_decimal_input,
             names,
             affixes: self.affixes(env),
             scale: self.scale,
@@ -1566,6 +1572,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             live_out_of_range,
             emptied,
             cut: committed.is_some_and(|note| note.cut),
+            wrong_decimal_separator: committed
+                .and_then(|note| note.wrong_decimal_separator)
+                .map(|typed| self.range_alert(typed, self.shown_number(cx.value()))),
             rejected,
             link: cx.link_activated(),
         }

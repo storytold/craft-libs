@@ -1,9 +1,10 @@
 //! The Crop bar's ratio fields: typed values held to their range and reported for the host's alert.
 
 use craft_behavior::kurbo::Size;
-use craft_draw::ui::crop::{CropBar, CropDocKey, CropDocument, CropSettings, RATIO_MAX, RATIO_MIN};
+use craft_draw::ui::crop::{CropBar, CropBarField, CropDocKey, CropDocument, CropLength, CropRatio, CropSettings, RATIO_MAX, RATIO_MIN};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::contract::ShowContainer as _;
+use craft_ui::runtime::env::UnitKind;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::RangeAlert;
 use egui::{Key, Modifiers};
@@ -13,6 +14,56 @@ use std::rc::Rc;
 struct Host {
     settings: CropSettings,
     alerts: Vec<RangeAlert>,
+}
+
+#[trial]
+fn strict_size_fields_report_the_committing_field_and_its_own_unit_range() {
+    struct Host {
+        settings: CropSettings,
+        recovered: Option<craft_draw::ui::crop::CropBarInvalidDecimalSeparator>,
+    }
+
+    let mut settings = CropSettings::default();
+    settings.ratio = CropRatio::Size;
+    settings.size.width = Some(CropLength::new(10.0, UnitKind::Pixels));
+    settings.size.height = Some(CropLength::new(1.0, UnitKind::Inches));
+    let host = Rc::new(RefCell::new(Host { settings, recovered: None }));
+    let shown = Rc::clone(&host);
+    let document = CropDocument::new(CropDocKey::new(3), Size::new(800.0, 600.0), 72.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let Host { settings, recovered } = &mut *host;
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let out = CropBar::new(settings, &document).strict_decimal_input(true).show(ui);
+            if let Some(event) = out.wrong_decimal_separator {
+                *recovered = Some(event);
+            }
+        });
+    });
+    fixture.settle();
+
+    type_into(&mut fixture, "Width", "12,5");
+    let width_range = {
+        let host = host.borrow();
+        let event = host.recovered.as_ref().expect("the width recovery event");
+        assert_eq!(event.field, CropBarField::SizeWidth);
+        assert_eq!(event.alert.typed, 12.0);
+        assert_eq!(event.alert.kept, 12.0);
+        assert_eq!(event.alert.unit_kind, Some(UnitKind::Pixels));
+        assert!(event.alert.range.contains(&event.alert.kept));
+        event.alert.range.clone()
+    };
+
+    host.borrow_mut().recovered = None;
+    type_into(&mut fixture, "Height", "2,5");
+    let host = host.borrow();
+    let event = host.recovered.as_ref().expect("the height recovery event");
+    assert_eq!(event.field, CropBarField::SizeHeight);
+    assert_eq!(event.alert.typed, 2.0);
+    assert_eq!(event.alert.kept, 2.0);
+    assert_eq!(event.alert.unit_kind, Some(UnitKind::Inches));
+    assert!(event.alert.range.contains(&event.alert.kept));
+    assert_ne!(event.alert.range, width_range, "each W/H field reports its own unit-specific bounds");
 }
 
 fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
@@ -63,4 +114,36 @@ fn a_ratio_typed_past_its_range_keeps_the_nearest_end_and_reports_it() {
     let unset = CropSettings::default().ratio_fields[0];
     assert!((width(&host) - unset).abs() < 1e-9, "an empty field is no value, got {}", width(&host));
     assert_eq!(host.borrow().alerts.len(), 2, "an empty field raises no alert");
+}
+
+#[trial]
+fn strict_ratio_input_commits_its_leading_number_and_signals_the_host() {
+    struct Host {
+        settings: CropSettings,
+        recovered: Option<craft_draw::ui::crop::CropBarInvalidDecimalSeparator>,
+    }
+
+    let host = Rc::new(RefCell::new(Host { settings: CropSettings::default(), recovered: None }));
+    let shown = Rc::clone(&host);
+    let document = CropDocument::new(CropDocKey::new(2), Size::new(800.0, 600.0), 72.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let Host { settings, recovered } = &mut *host;
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let out = CropBar::new(settings, &document).strict_decimal_input(true).show(ui);
+            if let Some(event) = out.wrong_decimal_separator {
+                *recovered = Some(event);
+            }
+        });
+    });
+    fixture.settle();
+
+    type_into(&mut fixture, "Width", "12,5");
+    let host = host.borrow();
+    assert!((host.settings.ratio_fields[0] - 12.0).abs() < 1e-9, "the value kept is the numeric prefix");
+    let event = host.recovered.as_ref().expect("the app receives the invalid-entry signal after commit");
+    assert_eq!(event.field, CropBarField::RatioWidth);
+    assert_eq!(event.alert.typed, 12.0);
+    assert_eq!(event.alert.kept, 12.0);
+    assert!(event.alert.range.contains(&event.alert.kept));
 }

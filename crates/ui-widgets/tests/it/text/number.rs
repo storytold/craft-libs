@@ -17,6 +17,71 @@ use std::sync::Arc;
 const START: f64 = 10.0;
 
 #[trial]
+fn strict_decimal_input_keeps_the_leading_number_and_reports_the_commit() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let value = Rc::new(Cell::new(Some(START)));
+    let reported = Rc::new(RefCell::new(Vec::new()));
+    let ordinary_range = Rc::new(RefCell::new(Vec::new()));
+    let (shown, seen, range_seen) = (value.clone(), reported.clone(), ordinary_range.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let output = NumberField::new("Width", Bind::bound(&mut now)).range(1.0..=100.0).strict_decimal_input(true).show(ui);
+        shown.set(now);
+        if let Some(alert) = output.wrong_decimal_separator {
+            seen.borrow_mut().push(alert);
+        }
+        if let Some(alert) = output.out_of_range {
+            range_seen.borrow_mut().push(alert);
+        }
+        NumberField::new("Other", Bind::bound(&mut Some(1.0))).show(ui);
+    });
+    fixture.settle();
+
+    let field = fixture.by_label("Width").expect("the number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("12,5").settle();
+    assert_eq!(value.get(), Some(START), "wrong-separator input remains a draft until commit");
+    assert_eq!(fixture.tree().value_of(field.node), Some("12,5"), "the draft keeps the typed separator and trailing digits");
+    assert!(reported.borrow().is_empty(), "a draft does not report the commit event");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(START), "Escape cancels the uncommitted leading-number recovery");
+    assert!(reported.borrow().is_empty(), "Escape does not report the commit event");
+
+    let field = fixture.by_label("Width").expect("the number field remains available");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("12,5").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(12.0), "the recovered value survives the committed invalid text");
+    {
+        let alerts = reported.borrow();
+        assert_eq!(alerts.len(), 1, "the in-range commit reports once");
+        assert_eq!(alerts[0].typed, 12.0);
+        assert_eq!(alerts[0].kept, 12.0);
+        assert!(alerts[0].range.contains(&alerts[0].kept));
+    }
+
+    let field = fixture.by_label("Width").expect("the number field remains available");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("150,5").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(100.0), "the recoverable value still follows the field's range");
+    let alerts = reported.borrow();
+    assert_eq!(alerts.len(), 2, "the second recovered entry has its own event");
+    assert_eq!((alerts[1].typed, alerts[1].kept), (150.0, 100.0));
+    let ordinary = ordinary_range.borrow();
+    assert_eq!(ordinary.len(), 1, "the existing range event is preserved separately");
+    assert_eq!((ordinary[0].typed, ordinary[0].kept), (150.0, 100.0));
+
+    let field = fixture.by_label("Width").expect("the number field remains available");
+    let other = fixture.by_label("Other").expect("the focus-loss target");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("14,5").settle();
+    assert_eq!(value.get(), Some(100.0), "the focus-loss candidate stays a draft");
+    assert_eq!(fixture.tree().value_of(field.node), Some("14,5"), "the draft stays intact until focus loss commits it");
+    assert_eq!(reported.borrow().len(), 2, "drafting does not report early");
+    fixture.click(&other).settle();
+    assert_eq!(value.get(), Some(14.0), "focus loss commits the recovered leading value");
+    assert_eq!(reported.borrow().len(), 3, "focus loss reports one commit event");
+    assert_eq!((reported.borrow()[2].typed, reported.borrow()[2].kept), (14.0, 14.0));
+}
+
+#[trial]
 fn numeric_only_inline_affixes_preserve_caret_input_without_restoring_deleted_text() {
     use craft_behavior::{AccessAction, AccessData, NumberCodec};
     use craft_ui::contract::Role;

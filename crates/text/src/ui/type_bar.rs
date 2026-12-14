@@ -82,6 +82,9 @@ pub struct TypeBarOutput {
     /// report as the out-of-range alert (PhotoCraft #12053). Its ends, its decimals and whether they are whole
     /// are the size field's own, in the unit the bar shows.
     pub size_out_of_range: Option<RangeAlert>,
+    /// A committed wrong decimal mark recovered the size field's leading number; carries the field's own shown-unit
+    /// range, unit and decimals for the host's localized invalid-entry alert.
+    pub size_wrong_decimal_separator: Option<RangeAlert>,
     /// The Warp Text button was pressed.
     pub warp: bool,
     /// The Character and Paragraph panels button was pressed.
@@ -132,6 +135,9 @@ pub struct TypeBar<'a> {
     /// which is how the toggle has always been shown.
     #[prop]
     can_orient: bool,
+    /// The size field keeps a recoverable leading number after the other dot/comma decimal mark is entered.
+    #[prop]
+    strict_decimal_input: bool,
     /// The orientation toggle's icon while the target is vertical, in place of the suite's `text_cursor`, which a
     /// horizontal target keeps and a host that names no icon of its own gets in both states.
     #[prop(into)]
@@ -157,6 +163,7 @@ impl<'a> TypeBar<'a> {
             can_warp: false,
             color_placeholder: None,
             can_orient: true,
+            strict_decimal_input: false,
             vertical_orientation_icon: None,
             #[cfg(feature = "font-picker")]
             picker: None,
@@ -169,8 +176,8 @@ impl<'a> TypeBar<'a> {
         let character = self.character;
         let paragraph = self.paragraph;
         let (families, styles, unit) = (self.families, self.styles, self.unit);
-        let (orientation, anti_alias, methods, can_warp, can_orient) =
-            (self.orientation, self.anti_alias, self.anti_alias_methods, self.can_warp, self.can_orient);
+        let (orientation, anti_alias, methods, can_warp, can_orient, strict_decimal_input) =
+            (self.orientation, self.anti_alias, self.anti_alias_methods, self.can_warp, self.can_orient, self.strict_decimal_input);
         let vertical_icon = self.vertical_orientation_icon;
         let placeholder = self.color_placeholder;
         #[cfg(feature = "font-picker")]
@@ -198,6 +205,7 @@ impl<'a> TypeBar<'a> {
         let mut requests = HostRequests::new();
         let (mut warp, mut panels) = (false, false);
         let mut size_out_of_range = None;
+        let mut size_wrong_decimal_separator = None;
 
         let row = Row::new().gap(Gap::Item).show(ui, |ui, _| {
             let shown_vertical = orientation.map(|o| o == TextOrientation::Vertical);
@@ -245,8 +253,9 @@ impl<'a> TypeBar<'a> {
                 presets: &size_presets,
                 disabled: None,
             };
-            let (event, _, alert) = lengths.row_with_alert(ui, size, decimals);
+            let (event, _, alert, wrong_decimal_separator) = lengths.row_with_alert(ui, size, decimals, strict_decimal_input);
             size_out_of_range = alert;
+            size_wrong_decimal_separator = wrong_decimal_separator;
             edits.extend(number_change(event, CharacterChange::Size).into_iter().map(|event| event.map(TypeBarChange::Character)));
 
             let method = Field::new(option_words.anti_alias.clone()).side(hidden_side()).show(ui, |ui, _| {
@@ -286,6 +295,7 @@ impl<'a> TypeBar<'a> {
             rested_family,
             requests,
             size_out_of_range,
+            size_wrong_decimal_separator,
             warp,
             panels,
         }

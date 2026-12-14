@@ -21,7 +21,7 @@ pub(crate) mod size_cells;
 pub(crate) mod tool;
 mod words;
 
-pub use bar::{CropBar, CropBarOutput, CropRatioChange};
+pub use bar::{CropBar, CropBarField, CropBarInvalidDecimalSeparator, CropBarOutput, CropRatioChange};
 pub use bar_words::CropBarWords;
 pub use menus::{CropOptionsMenu, CropOptionsMenuOutput, CropOverlayMenu};
 pub use options::{

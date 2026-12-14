@@ -21,6 +21,8 @@ pub struct ParseNote {
     pub held: Option<f64>,
     /// The text held more than the codec reads; the value is what came before the cut.
     pub cut: bool,
+    /// The text used the other decimal separator and its leading number was accepted for recovery, in reader units.
+    pub wrong_decimal_separator: Option<f64>,
 }
 
 /// Where the caret goes when the part takes focus.
@@ -234,6 +236,8 @@ pub struct NumberCodec {
     absolute_plus: bool,
     /// Whole-percent typed keys, plus `+` when the reader explicitly treats it as an absolute sign.
     whole_percent: bool,
+    /// Rejects a decimal mark from the other dot/comma locale while accepting its leading number for recovery.
+    strict_decimal_input: bool,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -253,6 +257,7 @@ impl fmt::Debug for NumberCodec {
             .field("plus", &self.plus)
             .field("absolute_plus", &self.absolute_plus)
             .field("whole_percent", &self.whole_percent)
+            .field("strict_decimal_input", &self.strict_decimal_input)
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
             .finish()
@@ -285,6 +290,7 @@ impl PartialEq for NumberCodec {
             && self.plus == other.plus
             && self.absolute_plus == other.absolute_plus
             && self.whole_percent == other.whole_percent
+            && self.strict_decimal_input == other.strict_decimal_input
             && same_custom
             && same_primary
     }
@@ -346,7 +352,15 @@ impl NumberCodec {
             numeric_only: false,
             absolute_plus: false,
             whole_percent: false,
+            strict_decimal_input: false,
         }
+    }
+
+    /// Reads the leading number and marks entries that use the other dot/comma decimal separator.
+    /// Other parse failures remain rejected. Off by default to preserve existing consumers.
+    pub fn strict_decimal_input(mut self, on: bool) -> Self {
+        self.strict_decimal_input = on;
+        self
     }
 
     /// Writes the shortest plain decimal that round trips a finite f32. Parsing rejects values
@@ -632,6 +646,23 @@ impl Codec for NumberCodec {
         if trimmed.is_empty() {
             return Ok((None, ParseNote::default()));
         }
+        if self.strict_decimal_input
+            && self.primary.is_none()
+            && let Some(mark) = match self.reader.decimal_separator() {
+                '.' => Some(','),
+                ',' => Some('.'),
+                _ => None,
+            }
+            && trimmed.split_once(mark).is_some_and(|(_, after)| after.trim_start().chars().next().and_then(crate::quantity::digit).is_some())
+        {
+            match self.reader.read_tagged_strict(trimmed, *start) {
+                Err(crate::quantity::StrictReadError::WrongDecimalSeparator { leading }) => {
+                    return Ok((Some(leading), ParseNote { wrong_decimal_separator: Some(leading), ..ParseNote::default() }));
+                }
+                Err(crate::quantity::StrictReadError::Invalid) => return Err(NotAValue),
+                Ok(_) => {}
+            }
+        }
         let (value, note) = if let Some(parse) = &self.primary {
             let number = parse(trimmed).filter(|number| number.is_finite()).ok_or(NotAValue)?;
             (Some(number), ParseNote::default())
@@ -676,6 +707,27 @@ impl Codec for NumberCodec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_decimal_codec_recovers_only_the_leading_number() {
+        let dot = NumberCodec::new(Reader::new(), 2).strict_decimal_input(true);
+        let comma = NumberCodec::new(Reader::new().decimal(','), 2).strict_decimal_input(true);
+
+        let (recovered, note) = dot.parse_tagged("12,5", &Some(20.0)).unwrap();
+        assert_eq!(recovered, Some(12.0));
+        assert_eq!(note.wrong_decimal_separator, Some(12.0));
+
+        let (valid, note) = dot.parse_tagged("12.5", &Some(20.0)).unwrap();
+        assert_eq!(valid, Some(12.5));
+        assert_eq!(note.wrong_decimal_separator, None);
+
+        let (recovered, note) = comma.parse_tagged("12.5", &Some(20.0)).unwrap();
+        assert_eq!(recovered, Some(12.0));
+        assert_eq!(note.wrong_decimal_separator, Some(12.0));
+
+        assert!(dot.parse_tagged("12,words", &Some(20.0)).is_err());
+        assert!(NumberCodec::new(Reader::new(), 2).parse("12,5", &Some(20.0)).is_err(), "the default stays lenient in its existing way");
+    }
 
     #[test]
     fn whole_percent_plus_requires_the_absolute_reader_opt_in() {

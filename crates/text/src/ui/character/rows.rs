@@ -90,36 +90,38 @@ impl Lengths<'_> {
         }
     }
 
-    /// A field over a length in points, shown in the unit: its event in points, the preset row picked, and the
-    /// report of a typed value that committed outside the range and was clamped (the field's `out_of_range`,
-    /// never for an arrow, wheel or scrub step). The row itself shows nothing for the clamp: it hands the report
-    /// to the host to word as an alert. `decimals` writes the field's number at up to that many decimals, without
-    /// trailing zeros ([`NumberField::max_decimals`]: "12 pt", "0.01 pt"), and the report names its range's ends at
-    /// exactly that many; `None` keeps the unit's own display. The field fills its grid cell.
+    /// A field over a length in points, shown in the unit: its event in points, the preset row picked, and reports
+    /// for a clamped range entry or, when opted in, a recovered wrong decimal mark. Neither report is raised for an
+    /// arrow, wheel or scrub step. The row shows nothing for either report: it hands them to the host. `decimals`
+    /// writes the field's number at up to that many decimals, without trailing zeros ([`NumberField::max_decimals`]:
+    /// "12 pt", "0.01 pt"), and the reports name their range ends at exactly that many; `None` keeps the unit's own
+    /// display. The field fills its grid cell.
     pub(crate) fn row_with_alert(
         &self,
         ui: &mut Ui,
         spec: LengthRow<'_>,
         decimals: Option<usize>,
-    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
-        self.row_keyed_alert(ui, spec, None, decimals)
+        strict_decimal_input: bool,
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>, Option<RangeAlert>) {
+        self.row_keyed_alert(ui, spec, None, decimals, strict_decimal_input)
     }
 
     /// As [`row`](Self::row), the field carrying the document `key` a host focuses it by.
     pub(crate) fn row_keyed(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
-        let (events, picked, _) = self.row_keyed_alert(ui, spec, key, None);
+        let (events, picked, _, _) = self.row_keyed_alert(ui, spec, key, None, false);
         (events, picked)
     }
 
-    /// Both knobs: the field carries `key` and, with `decimals`, writes up to that many decimals and reports the
-    /// clamped out-of-range value with its ends at exactly that many.
+    /// Both knobs: the field carries `key`, `decimals` sets display precision and strict mode reports the recovered
+    /// wrong-separator value; range alerts and recovery metadata both carry the range ends at exactly that precision.
     fn row_keyed_alert(
         &self,
         ui: &mut Ui,
         spec: LengthRow<'_>,
         key: Option<DocKey>,
         decimals: Option<usize>,
-    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
+        strict_decimal_input: bool,
+    ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>, Option<RangeAlert>) {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value))));
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
@@ -127,6 +129,7 @@ impl Lengths<'_> {
                 .presets(presets)
                 .scrub_by_label()
                 .mixed_word(true)
+                .strict_decimal_input(strict_decimal_input)
                 .sizing(Sizing::FillWidth);
             let field = self.targeted(field);
             let field = match key {
@@ -144,7 +147,13 @@ impl Lengths<'_> {
                 }
                 alert
             });
-            (out.edit.events, out.preset, alert)
+            let wrong_decimal_separator = out.wrong_decimal_separator.map(|mut alert| {
+                if let Some(decimals) = decimals {
+                    alert.decimals = decimals..=decimals;
+                }
+                alert
+            });
+            (out.edit.events, out.preset, alert, wrong_decimal_separator)
         });
         field.inner.unwrap_or_default()
     }

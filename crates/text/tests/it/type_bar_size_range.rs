@@ -139,6 +139,35 @@ fn an_in_range_size_sets_without_a_report() {
 }
 
 #[trial]
+fn strict_size_entry_keeps_its_leading_number_and_reports_its_display_range() {
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let alerts = Rc::new(RefCell::new(Vec::new()));
+    let character = CharacterValues { size: Some(20.0), ..Default::default() };
+    let paragraph = ParagraphValues::default();
+    let (families, styles) = (families(), families());
+    let (seen_edits, seen_alerts) = (edits.clone(), alerts.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TypeBar::new(&character, &paragraph, &families, &styles).unit(DocUnit::points()).strict_decimal_input(true).show(ui);
+        seen_edits.borrow_mut().extend(out.edits);
+        if let Some(alert) = out.size_wrong_decimal_separator {
+            seen_alerts.borrow_mut().push(alert);
+        }
+    });
+    fixture.room(vec2(1200.0, 200.0)).settle();
+
+    type_into(&mut fixture, "Set font size", "12,5");
+    let sizes = bar_sizes(&edits);
+    assert!(!sizes.is_empty() && sizes.iter().all(|size| *size == 12.0), "the leading number is kept: {sizes:?}");
+    let alerts = alerts.borrow();
+    assert_eq!(alerts.len(), 1, "one commit-pass event");
+    assert_eq!((alerts[0].typed, alerts[0].kept), (12.0, 12.0));
+    assert_eq!(*alerts[0].range.start(), 0.01);
+    assert_eq!(*alerts[0].range.end(), 1296.0);
+    assert_eq!(alerts[0].unit_kind, Some(UnitKind::Points));
+    assert_eq!(alerts[0].decimals, 2..=2);
+}
+
+#[trial]
 fn the_character_panel_size_field_keeps_its_own_minimum() {
     let edits = Rc::new(RefCell::new(vec![]));
     let mut fixture = panel(14.0, &edits);

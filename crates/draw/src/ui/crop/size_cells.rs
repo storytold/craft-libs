@@ -1,7 +1,7 @@
 //! The W × H × Resolution cells both crop bars share, and the rules on [`CropSizeFields`].
 
 use super::options::{CropLength, FIELD_MAX, LENGTH_MIN, ResolutionUnit, trim_number};
-use super::{CropBarWords, CropDocument, CropSizeFields};
+use super::{CropBarField, CropBarInvalidDecimalSeparator, CropBarWords, CropDocument, CropSizeFields};
 use craft_behavior::{IconId, NumberCodec};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
@@ -43,6 +43,8 @@ pub(super) struct SizeCells {
     pub changed: bool,
     /// A typed value was out of range.
     pub out_of_range: Option<RangeAlert>,
+    /// A W/H field committed a recovered leading number after a wrong decimal mark.
+    pub wrong_decimal_separator: Option<CropBarInvalidDecimalSeparator>,
 }
 
 impl SizeLimits {
@@ -96,17 +98,43 @@ pub(super) fn show(
     document: &CropDocument,
     units: &Units,
     words: &CropBarWords,
+    strict_decimal_input: bool,
 ) -> SizeCells {
     let mut changed = false;
     let mut out_of_range = None;
+    let mut wrong_decimal_separator = None;
     let points_per_inch = units.points_per_inch();
     let pixels_per_inch = size.resolution_ppi().unwrap_or(document.resolution);
-    changed |= length_field(ui, "size-width", &words.width, &mut size.width, pixels_per_inch, points_per_inch, &limits, &mut out_of_range);
+    changed |= length_field(
+        ui,
+        "size-width",
+        &words.width,
+        &mut size.width,
+        CropBarField::SizeWidth,
+        pixels_per_inch,
+        points_per_inch,
+        &limits,
+        strict_decimal_input,
+        &mut out_of_range,
+        &mut wrong_decimal_separator,
+    );
     if clicked(&IconButton::new(IconId::new("swap_horizontal")).label(words.swap.clone()).show(ui)) {
         size.swap();
         changed = true;
     }
-    changed |= length_field(ui, "size-height", &words.height, &mut size.height, pixels_per_inch, points_per_inch, &limits, &mut out_of_range);
+    changed |= length_field(
+        ui,
+        "size-height",
+        &words.height,
+        &mut size.height,
+        CropBarField::SizeHeight,
+        pixels_per_inch,
+        points_per_inch,
+        &limits,
+        strict_decimal_input,
+        &mut out_of_range,
+        &mut wrong_decimal_separator,
+    );
 
     let unit = size.resolution_unit;
     let (low, high) = limits.resolution_bounds(unit);
@@ -147,7 +175,7 @@ pub(super) fn show(
         size.resolution_unit = next;
         changed = true;
     }
-    SizeCells { changed, out_of_range }
+    SizeCells { changed, out_of_range, wrong_decimal_separator }
 }
 
 /// A length field over a length kept in its own unit: a typed number is in that unit (pixels while unset), a typed
@@ -159,10 +187,13 @@ fn length_field(
     salt: &'static str,
     caption: &craft_ui::runtime::env::Label,
     value: &mut Option<CropLength>,
+    field: CropBarField,
     pixels_per_inch: f64,
     points_per_inch: f64,
     limits: &SizeLimits,
+    strict_decimal_input: bool,
     out_of_range: &mut Option<RangeAlert>,
+    wrong_decimal_separator: &mut Option<CropBarInvalidDecimalSeparator>,
 ) -> bool {
     let unit = value.map_or(UnitKind::Pixels, |length| length.unit);
     let mut typed = None;
@@ -171,10 +202,16 @@ fn length_field(
     Field::new(caption.clone()).id_salt(salt).show(ui, |ui, _| {
         let lengths = LengthUnits::new(unit, unit, pixels_per_inch);
         let range = limits.length_range(unit, pixels_per_inch, points_per_inch);
-        let field = NumberField::length(caption.clone(), Bind::given(value.map(|length| length.value)), lengths).range(range).show(ui);
+        let field = NumberField::length(caption.clone(), Bind::given(value.map(|length| length.value)), lengths)
+            .strict_decimal_input(strict_decimal_input)
+            .range(range)
+            .show(ui);
         typed = field.value().copied();
         typed_unit = field.typed_unit;
         alert = field.out_of_range;
+        if wrong_decimal_separator.is_none() {
+            *wrong_decimal_separator = field.wrong_decimal_separator.map(|alert| CropBarInvalidDecimalSeparator { field, alert });
+        }
     });
     if alert.is_some() {
         *out_of_range = alert;

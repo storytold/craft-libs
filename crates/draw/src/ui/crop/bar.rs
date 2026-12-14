@@ -33,6 +33,30 @@ pub struct CropRatioChange {
     pub editing: bool,
 }
 
+/// Which CropBar number field recovered its leading number after the other decimal mark was entered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CropBarField {
+    /// The width ratio.
+    RatioWidth,
+    /// The height ratio.
+    RatioHeight,
+    /// The output width.
+    SizeWidth,
+    /// The output height.
+    SizeHeight,
+}
+
+/// A committed wrong-decimal entry, with the originating field and its own shown-unit range metadata.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct CropBarInvalidDecimalSeparator {
+    /// The field that produced this event.
+    pub field: CropBarField,
+    /// The leading number kept and this field's display range, unit and decimals.
+    pub alert: craft_ui::text::RangeAlert,
+}
+
 /// What the bar reported this pass. Edits of the options go straight into the settings the bar was given
 /// ([`settings_changed`](Self::settings_changed) says they changed); these are the rest. ✓ and ⊘ are the app's
 /// [`Bar::commit_cancel`](craft_ui::bars::Bar::commit_cancel).
@@ -61,6 +85,9 @@ pub struct CropBarOutput {
     /// A value typed into a ratio field or W x H x Resolution outside its range: the field keeps the nearest limit
     /// and the host raises the range alert.
     pub out_of_range: Option<craft_ui::text::RangeAlert>,
+    /// A Ratio or W/H field committed a recovered leading number after the other decimal separator was typed.
+    /// The current value is already updated; the host can now raise its localized invalid-entry alert.
+    pub wrong_decimal_separator: Option<CropBarInvalidDecimalSeparator>,
     /// Reset was pressed this pass.
     pub reset: bool,
     /// Selection was picked in the preset list: the app calls `CropTool::take_selection_frame`.
@@ -133,6 +160,9 @@ pub struct CropBar<'a> {
     /// Content-Aware Fill can be picked in the Fill select (on by default).
     #[prop]
     content_aware: bool,
+    /// Whether Ratio and W/H fields keep a recoverable leading number after a wrong decimal mark.
+    #[prop]
+    strict_decimal_input: bool,
 }
 
 impl<'a> CropBar<'a> {
@@ -150,6 +180,7 @@ impl<'a> CropBar<'a> {
             delete_forced: false,
             no_background: false,
             content_aware: true,
+            strict_decimal_input: false,
         }
     }
 
@@ -167,6 +198,7 @@ impl<'a> CropBar<'a> {
             delete_forced,
             content_aware,
             no_background,
+            strict_decimal_input,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<CropBarWords>();
@@ -188,7 +220,10 @@ impl<'a> CropBar<'a> {
             report.delete_preset = list.delete_preset;
             report.selection = list.selection;
             if settings.ratio == CropRatio::Size {
-                let cells = size_cells::show(ui, &mut settings.size, SizeLimits::CROP, document, &units, &words);
+                let cells = size_cells::show(ui, &mut settings.size, SizeLimits::CROP, document, &units, &words, strict_decimal_input);
+                if report.wrong_decimal_separator.is_none() {
+                    report.wrong_decimal_separator = cells.wrong_decimal_separator;
+                }
                 if cells.changed {
                     report.ratio = Some(CropRatioChange { editing: false });
                 }
@@ -197,7 +232,7 @@ impl<'a> CropBar<'a> {
                     out_of_range = cells.out_of_range;
                 }
             } else {
-                ratio_fields(ui, cx, settings, &words, document, has_document, &units, &mut report);
+                ratio_fields(ui, cx, settings, &words, document, has_document, &units, strict_decimal_input, &mut report);
                 // As above: a later run of the body does not drop an alert an earlier one raised.
                 if report.out_of_range.is_some() {
                     out_of_range = report.out_of_range.take();
@@ -249,6 +284,7 @@ impl<'a> CropBar<'a> {
             settings_changed: changed,
             help: help_pressed,
             out_of_range,
+            wrong_decimal_separator: report.wrong_decimal_separator,
             reset: reset_pressed,
             selection: report.selection,
         }
@@ -265,6 +301,7 @@ struct Report {
     pick_color: Option<ColorRequest>,
     selection: bool,
     out_of_range: Option<craft_ui::text::RangeAlert>,
+    wrong_decimal_separator: Option<CropBarInvalidDecimalSeparator>,
 }
 
 /// The ratio and its fields when a scrub of a ratio field began, for Escape.
@@ -281,16 +318,43 @@ fn ratio_fields(
     document: &CropDocument,
     has_document: bool,
     units: &Units,
+    strict_decimal_input: bool,
     report: &mut Report,
 ) {
     let shown = settings.shown_ratio_fields(document);
     let mut changed = false;
     let mut editing = false;
     let mut alert = None;
-    ratio_field(ui, cx, 0, &words.width, shown, settings, units, &mut changed, &mut editing, &mut alert);
+    ratio_field(
+        ui,
+        cx,
+        0,
+        &words.width,
+        shown,
+        settings,
+        units,
+        strict_decimal_input,
+        &mut changed,
+        &mut editing,
+        &mut alert,
+        &mut report.wrong_decimal_separator,
+    );
     let original = settings.ratio == CropRatio::Original;
     let swap = IconButton::new(IconId::new("swap_horizontal")).label(words.swap.clone()).enabled(has_document || !original).show(ui);
-    ratio_field(ui, cx, 1, &words.height, shown, settings, units, &mut changed, &mut editing, &mut alert);
+    ratio_field(
+        ui,
+        cx,
+        1,
+        &words.height,
+        shown,
+        settings,
+        units,
+        strict_decimal_input,
+        &mut changed,
+        &mut editing,
+        &mut alert,
+        &mut report.wrong_decimal_separator,
+    );
     if clicked(&swap) {
         if original {
             settings.swap(document);
@@ -318,9 +382,11 @@ fn ratio_field(
     shown: [f64; 2],
     settings: &mut CropSettings,
     units: &Units,
+    strict_decimal_input: bool,
     changed: &mut bool,
     editing: &mut bool,
     out_of_range: &mut Option<craft_ui::text::RangeAlert>,
+    wrong_decimal_separator: &mut Option<CropBarInvalidDecimalSeparator>,
 ) {
     let current = shown.get(side).copied().unwrap_or(0.0);
     let salt = if side == 0 { "ratio-width" } else { "ratio-height" };
@@ -329,6 +395,7 @@ fn ratio_field(
         let codec = NumberCodec::new(units.reader(None), RATIO_DECIMALS);
         let field = NumberField::new(caption.clone(), Bind::given((current > 0.0).then_some(current)))
             .codec(codec)
+            .strict_decimal_input(strict_decimal_input)
             .range(RATIO_MIN..=RATIO_MAX)
             .step(RATIO_STEP)
             .automatic(true)
@@ -336,6 +403,12 @@ fn ratio_field(
         events = field.edit.events.clone();
         if field.out_of_range.is_some() {
             *out_of_range = field.out_of_range;
+        }
+        if wrong_decimal_separator.is_none() {
+            *wrong_decimal_separator = field.wrong_decimal_separator.map(|alert| CropBarInvalidDecimalSeparator {
+                field: if side == 0 { CropBarField::RatioWidth } else { CropBarField::RatioHeight },
+                alert,
+            });
         }
     });
     // Returns whether the value changed the settings.

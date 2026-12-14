@@ -221,6 +221,8 @@ pub(super) struct Ruled<V> {
     pub(super) positive_only: bool,
     /// A typed number outside the range is not applied as typed; it waits for the commit.
     pub(super) outside_waits: bool,
+    /// A recoverable wrong decimal separator is not applied as typed; it waits for the commit.
+    pub(super) strict_decimal_input: bool,
     pub(super) names: Vec<(u32, String)>,
     /// The unit written before and after the number in the text itself (the status zoom's "100%", the inline look's
     /// "720 pt"): shown, typed over and read back with the number.
@@ -249,6 +251,7 @@ impl<V> Clone for Ruled<V> {
             mixed: self.mixed,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
+            strict_decimal_input: self.strict_decimal_input,
             names: self.names.clone(),
             affixes: self.affixes.clone(),
             scale: self.scale,
@@ -314,8 +317,14 @@ impl<V: NumberValue> Ruled<V> {
 
     /// A typed number outside the range in a field whose such entries wait for the commit (`outside_waits`).
     fn waits(&self, text: &str) -> bool {
-        self.outside_waits
-            && matches!(self.inner.parse(self.unwritten(text), &None), Ok(Some(number)) if !(self.rule.low..=self.rule.high).contains(&number))
+        if !self.outside_waits && !self.strict_decimal_input {
+            return false;
+        }
+        let text = self.unwritten(text);
+        self.inner.parse_tagged(text, &None).is_ok_and(|(number, note)| {
+            (self.strict_decimal_input && note.wrong_decimal_separator.is_some())
+                || (self.outside_waits && matches!(number, Some(number) if !(self.rule.low..=self.rule.high).contains(&number)))
+        })
     }
 
     /// `text` without display-only affixes. Keep a suffix registered with the reader: removing it would turn an
@@ -392,6 +401,9 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 }
                 let fraction = self.whole_only && number.fract() != 0.0;
                 note.held = (fraction || number < self.rule.low || number > self.rule.high).then_some(number);
+                if note.wrong_decimal_separator.is_some() {
+                    note.wrong_decimal_separator = Some(number);
+                }
                 let stored = self.held(number) / self.scale;
                 let stored = if self.round_trip_f32 { in_f32_range(stored, self.stored_range.as_ref()).ok_or(NotAValue)? } else { stored };
                 Ok((V::of_number(stored), note))

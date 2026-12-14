@@ -167,6 +167,10 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     pub emptied: Option<RangeAlert>,
     /// The committed text held more than the codec reads, in the pass it committed.
     pub cut: bool,
+    /// The other dot/comma decimal mark was committed by keeping its leading number; carries this field's shown-unit
+    /// range, unit and decimals for the host's localized alert. Opt in with
+    /// [`NumberField::strict_decimal_input`](super::NumberField::strict_decimal_input).
+    pub wrong_decimal_separator: Option<RangeAlert>,
     /// Enter committed text that is not a number, in that pass; the value and the draft stay and the host may say so.
     pub rejected: bool,
     /// The field's link label was clicked in this pass (`Cx::link_activated`); false unless its side label is a link.
