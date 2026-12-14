@@ -430,6 +430,34 @@ fn ordinary_in_view_markers_keep_their_absolute_geometry_and_mapping() {
     assert_eq!(crop.get().top(), initial().top());
 }
 
+// Failure-only diagnostics keep the requested outer clip distinct from the modal's actual paint clip.
+fn clip_diagnostics(f: &Fixture, requested: Rect, painted: &[(Rect, Shape)]) -> String {
+    let preview = f.by_label("Print preview image");
+    let edges: Vec<_> = CROP_LABELS
+        .into_iter()
+        .map(|name| {
+            let target = f.by_label(name).map(|target| target.rect);
+            let triangles: Vec<_> = painted
+                .iter()
+                .filter_map(|(clip, shape)| match shape {
+                    Shape::Mesh(mesh)
+                        if mesh.vertices.len() == 3
+                            && target.is_some_and(|rect| {
+                                (mesh.calc_bounds().min - rect.min).length() < 0.05 && (mesh.calc_bounds().max - rect.max).length() < 0.05
+                            }) =>
+                    {
+                        Some((*clip, mesh.calc_bounds()))
+                    }
+                    _ => None,
+                })
+                .take(4)
+                .collect();
+            (name, target, triangles)
+        })
+        .collect();
+    format!("requested outer clip={requested:?}; current preview={preview:?}; per-edge (label, AX rect, [(paint clip, triangle bounds)])={edges:?}")
+}
+
 #[trial]
 fn partially_clipped_preview_uses_the_same_visible_handles_for_hits_response_and_paint() {
     let overhang = Rect::from_min_max(pos2(-300.0, -400.0), pos2(600.0, 800.0));
@@ -439,10 +467,10 @@ fn partially_clipped_preview_uses_the_same_visible_handles_for_hits_response_and
         let preview = f.by_label("Print preview image").unwrap().rect;
         let clip = Rect::from_min_max(preview.min + preview.size() * vec2(0.3, 0.25), preview.max - preview.size() * vec2(0.2, 0.2));
         view_clip.set(Some(clip));
-        f.frame(Vec::new());
+        let painted = f.frame_clipped_shapes();
         for name in CROP_LABELS {
             let target = f.by_label(name).unwrap();
-            assert!(clip.contains_rect(target.rect));
+            assert!(clip.contains_rect(target.rect), "{}", clip_diagnostics(&f, clip, &painted));
             painted_marker(&mut f, texture.get().unwrap(), target.rect);
         }
         let target = f.by_label(label).unwrap();
@@ -464,12 +492,12 @@ fn thin_fractional_clip_keeps_original_corner_controls_and_distinct_proxies() {
         let original = f.by_label("Crop left edge").unwrap().center();
         let clip = Rect::from_min_size(original - vec2(4.375, 4.625), vec2(38.125, 14.375));
         view_clip.set(Some(clip));
-        f.frame(Vec::new());
+        let painted = f.frame_clipped_shapes();
         assert_eq!(f.by_label("Crop left edge").unwrap().center(), original);
         assert_eq!(f.by_label("Crop top edge").unwrap().center(), original);
         for name in CROP_LABELS {
             let target = f.by_label(name).unwrap();
-            assert!(target.rect.is_positive() && clip.contains_rect(target.rect));
+            assert!(target.rect.is_positive() && clip.contains_rect(target.rect), "{}", clip_diagnostics(&f, clip, &painted));
             painted_marker(&mut f, texture.get().unwrap(), target.rect);
         }
         let target = f.by_label(label).unwrap();
