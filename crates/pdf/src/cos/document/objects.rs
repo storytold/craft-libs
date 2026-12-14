@@ -9,6 +9,7 @@ use super::xref::{Revision, XrefEntry, XrefIndex};
 use super::{
     Arc, CosError, Cow, Dict, Document, Lexer, MAX_DECODED, MAX_JBIG2_GLOBALS, ObjRef, Object, Stream, is_whitespace, parse_indirect_shared,
 };
+use crate::filters::FilterError;
 
 /// The most decoded `/JBIG2Globals` a document keeps for its images to share (see
 /// `Document::jbig2_globals`): two streams at [`MAX_JBIG2_GLOBALS`].
@@ -773,17 +774,21 @@ impl Document {
                         CosError::MissingObject(num)
                     })
             }
-            Some(XrefEntry::InStream { stream, index }) => match self.member(num, stream, index) {
-                Err(e) if !matches!(e, CosError::Poisoned) => self.member_body(num, stream, &e).ok_or(e),
-                read => read,
-            },
+            Some(XrefEntry::InStream { stream, index }) => {
+                let mut over_limit = false;
+                match self.member(num, stream, index, &mut over_limit) {
+                    // A stream past the decode limit isn't damaged: a plain body may be one it replaced.
+                    Err(e) if !over_limit && !matches!(e, CosError::Poisoned) => self.member_body(num, stream, &e).ok_or(e),
+                    read => read,
+                }
+            }
         }
     }
 
     /// Member `num` of object stream `stream`: the one at the entry's position `index`, else
-    /// wherever the stream lists `num`.
-    fn member(&self, num: u32, stream: u32, index: u32) -> Result<Object, CosError> {
-        let stm = self.objstm(stream)?;
+    /// wherever the stream lists `num`. `over_limit` is set as by [`Self::objstm_noting_limit`].
+    fn member(&self, num: u32, stream: u32, index: u32, over_limit: &mut bool) -> Result<Object, CosError> {
+        let stm = self.objstm_noting_limit(stream, over_limit)?;
         let at = usize::try_from(index).ok().and_then(|i| stm.index.get(i)).copied().flatten().filter(|(n, _)| *n == num);
         let (_, off) = at.or_else(|| stm.index.iter().flatten().find(|(n, _)| *n == num).copied()).ok_or(CosError::MissingObject(num))?;
         Lexer::new(&stm.data, off).object()
@@ -816,6 +821,12 @@ impl Document {
     }
 
     pub(super) fn objstm(&self, num: u32) -> Result<Arc<ObjStm>, CosError> {
+        self.objstm_noting_limit(num, &mut false)
+    }
+
+    /// [`Self::objstm`], setting `over_limit` when the error is that the stream decodes past a
+    /// limit.
+    fn objstm_noting_limit(&self, num: u32, over_limit: &mut bool) -> Result<Arc<ObjStm>, CosError> {
         // An edited or freed stream is this document's alone: clones share the parsed streams.
         let edited = self.overlay.contains_key(&num);
         if !edited
@@ -848,7 +859,10 @@ impl Document {
         let readable = crate::cos::security::following(Cow::Borrowed(s), || self.with_direct_parms(s));
         #[cfg(test)]
         super::tests::OBJSTM_DECODES.with(|decodes| decodes.set(decodes.get() + 1));
-        let data = readable.decoded_within(self.stream_limit)?;
+        let data = readable.decoded_within_typed(self.stream_limit).map_err(|e| {
+            *over_limit = matches!(e, FilterError::LimitExceeded(_));
+            CosError::Filter(e.to_string())
+        })?;
         let mut lx = Lexer::new(&data, 0);
         let mut index = Vec::with_capacity(n);
         for _ in 0..n {

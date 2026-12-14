@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use craft_pdf::cos::{Document, ObjRef, Object, SaveOptions, write_full};
+use craft_pdf::cos::{CosError, Document, ObjRef, Object, SaveOptions, write_full};
 
 /// The font dictionary the cross-reference stream places in object stream 6.
 const FONT: &str = "<< /Type /Font /Subtype /TrueType /BaseFont /Fallback /FontFile2 5 0 R >>";
@@ -17,6 +17,8 @@ enum Container {
     Undecodable,
     /// A readable stream that doesn't list object 4.
     WithoutMember,
+    /// A valid stream holding a newer object 4, longer than 1024 bytes.
+    Large,
 }
 
 /// A one-page file whose cross-reference stream says object 4 (the page's font) is member 0 of
@@ -42,6 +44,10 @@ fn file(container: Container, plain_body: bool) -> Arc<Vec<u8>> {
     let objstm = match container {
         Container::Undecodable => b"<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length 12 >>\nstream\nnot deflated\nendstream".to_vec(),
         Container::WithoutMember => b"<< /Type /ObjStm /N 1 /First 5 /Length 7 >>\nstream\n9 0 42\nendstream".to_vec(),
+        Container::Large => {
+            let data = format!("4 0 << /Type /Font /BaseFont /Current /Padding ({}) >>", "x".repeat(1024));
+            format!("<< /Type /ObjStm /N 1 /First 4 /Length {} >>\nstream\n{data}\nendstream", data.len()).into_bytes()
+        }
     };
     put(&mut out, 6, &objstm);
     put(&mut out, 7, b"<< /Length 23 >>\nstream\nBT /F1 12 Tf (A) Tj ET\nendstream");
@@ -102,6 +108,20 @@ fn a_member_its_stream_cannot_supply_is_read_from_its_plain_body() {
             assert!(back.unreadable_objects().is_empty(), "{:?}", back.unreadable_objects());
         }
     }
+}
+
+/// A stream past the decode limit isn't damaged: its member is an error, not the older plain body
+/// the file still holds for it.
+#[test]
+fn a_member_of_a_stream_over_the_decode_limit_is_not_read_from_an_older_body() {
+    let data = file(Container::Large, true);
+    let whole = Document::open(data.clone()).unwrap();
+    assert_eq!(whole.get(ObjRef::new(4, 0)).as_dict().and_then(|f| f.name(b"BaseFont")), Some(&b"Current"[..]));
+    let limited = Document::open_with_stream_limit(data, None, 1024).unwrap();
+    let read = limited.try_get(4);
+    assert!(matches!(read, Err(CosError::Filter(_))), "{read:?}");
+    let listed = limited.unreadable_objects();
+    assert!(!listed.iter().any(|line| line.contains("was read instead")), "{listed:?}");
 }
 
 /// Without a plain body there is nothing to read instead: the member reads as null and is listed
