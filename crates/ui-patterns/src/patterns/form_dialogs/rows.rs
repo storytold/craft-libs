@@ -542,7 +542,7 @@ struct Line<'r> {
     /// The row's help button was pressed in this pass.
     helped: Cell<bool>,
     hover_target: &'r Cell<Option<Id>>,
-    hover_explanation: RefCell<Option<Label>>,
+    hover_explanation: &'r RefCell<Option<Label>>,
     report_hover_help: bool,
     /// The row stands in a shared line: it takes its content's width, not the form's.
     compact: bool,
@@ -1004,7 +1004,15 @@ impl<'p> Pass<'p> {
     }
 
     /// `param` as the pass shows it, `compact` in a pair.
-    fn make_line<'r>(&self, param: &'r Param, compact: bool, nested: &'r [Param], bare: bool, hover_target: &'r Cell<Option<Id>>) -> Line<'r> {
+    fn make_line<'r>(
+        &self,
+        param: &'r Param,
+        compact: bool,
+        nested: &'r [Param],
+        bare: bool,
+        hover_target: &'r Cell<Option<Id>>,
+        hover_explanation: &'r RefCell<Option<Label>>,
+    ) -> Line<'r> {
         let key = param.key.as_str();
         Line {
             param,
@@ -1015,7 +1023,7 @@ impl<'p> Pass<'p> {
             mixed: self.work.is_mixed(key),
             helped: Cell::new(false),
             hover_target,
-            hover_explanation: RefCell::new(None),
+            hover_explanation,
             report_hover_help: self.report_hover_help,
             compact,
             nested,
@@ -1042,7 +1050,8 @@ impl<'p> Pass<'p> {
         // An uncaptioned row beside others on a line has no caption to align with the form's: it is its control alone.
         let bare = bare || (self.beside_run && plain(&param.label).as_str().is_empty());
         let hover_target = Cell::new(None);
-        let mut line = self.make_line(param, compact || self.beside_run, nested, bare, &hover_target);
+        let hover_explanation = RefCell::new(None);
+        let mut line = self.make_line(param, compact || self.beside_run, nested, bare, &hover_target, &hover_explanation);
         let held = self.work.get(line.key).cloned();
         // A disabled row shows its `disabled_value` over the values, which keep its own.
         let own = param.shown_disabled().filter(|_| !line.enabled).map(|shown| {
