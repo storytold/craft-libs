@@ -564,6 +564,32 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Stage) -> R) -> R {
     with(ctx, crate::runtime::egui::pass::current_viewport(ctx), f)
 }
 
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod reset_scroll_tests {
+    use super::route::push;
+    use super::{AccessRequest, Context, Intent, current, discard_scroll_access, intents_of, settle};
+    use crate::testing::trial;
+    use craft_behavior::AccessAction;
+
+    #[trial]
+    fn discarding_scroll_access_preserves_activation_during_settlement() {
+        let ctx = Context::default();
+        let owner = crate::runtime::memory::unique("reset active scroll owner");
+        current(&ctx, |stage| {
+            push(&mut stage.routed, Some(owner), Intent::Access(AccessRequest::new(AccessAction::ScrollDown, None, None)), false);
+            push(&mut stage.routed, Some(owner), Intent::Activate, false);
+        });
+        let mut active = intents_of(&ctx, Some(owner), false);
+        discard_scroll_access(&ctx, owner);
+        assert!(active.take_scroll_access(false).is_some(), "the active copy received the original scroll request");
+        settle(&ctx, Some(owner), &active);
+
+        let mut next = intents_of(&ctx, Some(owner), false);
+        assert_eq!(next.take_where(|intent| *intent == Intent::Activate), Some(Intent::Activate));
+        assert!(next.take_scroll_access(false).is_none());
+    }
+}
+
 pub(crate) fn register_hover_keys(ctx: &Context, id: Id, keys: HoverKeys) {
     crate::runtime::replay::journal(ctx, || (id, keys), |ctx, &(id, keys)| register_hover_keys(ctx, id, keys));
     current(ctx, |stage| {

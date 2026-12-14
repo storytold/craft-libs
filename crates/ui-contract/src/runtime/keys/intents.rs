@@ -751,26 +751,3 @@ pub(crate) fn context_requests(ctx: &Context) -> Vec<(Id, egui::Rect)> {
 pub(crate) fn context_part(ctx: &Context, id: Id) -> Option<PartRef> {
     current(ctx, |stage| stage.contexts.iter().find(|(owner, ..)| *owner == id).and_then(|(.., part)| *part))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn discarding_scroll_access_preserves_activation_during_settlement() {
-        let ctx = Context::default();
-        let owner = crate::runtime::memory::unique("reset active scroll owner");
-        current(&ctx, |stage| {
-            push(&mut stage.routed, Some(owner), Intent::Access(AccessRequest::new(AccessAction::ScrollDown, None, None)), false);
-            push(&mut stage.routed, Some(owner), Intent::Activate, false);
-        });
-        let mut active = intents_of(&ctx, Some(owner), false);
-        discard_scroll_access(&ctx, owner);
-        assert!(active.take_scroll_access(false).is_some(), "the active copy received the original scroll request");
-        settle(&ctx, Some(owner), &active);
-
-        let mut next = intents_of(&ctx, Some(owner), false);
-        assert_eq!(next.take_where(|intent| *intent == Intent::Activate), Some(Intent::Activate));
-        assert!(next.take_scroll_access(false).is_none());
-    }
-}
