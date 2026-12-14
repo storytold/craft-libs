@@ -358,12 +358,18 @@ impl<T: Stored> PerViewport<T> {
 
     /// Runs `f` on the record of every viewport that has one.
     pub(crate) fn each(ctx: &Context, mut f: impl FnMut(&mut T)) {
-        T::records(ctx, |records| records.records.iter_mut().for_each(|(_, record)| f(record)));
+        Self::each_viewport(ctx, |_, record| f(record));
+    }
+
+    /// Runs `f` on every existing record with its viewport.
+    pub(crate) fn each_viewport(ctx: &Context, mut f: impl FnMut(ViewportId, &mut T)) {
+        T::records(ctx, |records| records.records.iter_mut().for_each(|(viewport, record)| f(*viewport, record)));
     }
 
     fn register_prune(ctx: &Context) {
         fn prune<T: Stored>(ctx: &Context, live: &[ViewportId]) {
-            T::records(ctx, |records| records.records.retain(|(viewport, _)| live.contains(viewport)));
+            let closed = T::records(ctx, |records| records.records.extract_if(.., |(viewport, _)| !live.contains(viewport)).collect::<Vec<_>>());
+            drop(closed);
         }
         register_prune(ctx, TypeId::of::<T>(), prune::<T>);
         store::with::<Prunes, _>(ctx, |prunes| {
@@ -928,12 +934,18 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     }
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
-    let held_back = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    let (held_back, restarted) = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
         if external_modal {
             record.held.keep_under_external_modal();
         }
-        raw_input::hold_back_presses(&mut events, frame, &mut record.held)
+        let held_back = raw_input::hold_back_presses(&mut events, frame, &mut record.held);
+        (held_back, record.began.is_some_and(|began| pass_nr <= began))
     });
+    // The key stage probes captured text presses before the begin hook can clear restarted viewport records.
+    if restarted {
+        pointer::clear_text_presses(ctx, viewport);
+    }
     // H4's touch contact is followed here when a modal layer in another viewport drops the touch events.
     if overlay::modal_elsewhere(ctx, viewport) {
         windows::follow_contact_under_modal(ctx, viewport, &events);
@@ -1041,10 +1053,11 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     } else if escapes.to_components > 0 {
         raw_input::stop_dragging(&ctx);
     }
+    memory::apply_shown_writes(&ctx, viewport, restarted);
     wheel::begin(&ctx, input.root.pointer_scoped_field_wheel);
     // H7: shortcuts the owner allows, through the gate.
     commands::begin(&ctx);
-    access::begin_live_pass(&ctx);
+    access::begin_live_pass(&ctx, restarted);
 }
 
 /// The end hook.
