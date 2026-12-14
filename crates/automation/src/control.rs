@@ -16,7 +16,9 @@
 //! wheel turn that moves the pointer first, a key press and its release, a click, a drag) takes one
 //! frame per step, and a move with `rest` replies once its wait ends.
 //!
-//! Deadlines: a request still queued when its [`REPLY_DEADLINE`] passes is dropped before dispatch
+//! Deadlines: the server withdraws a request no frame picked up within [`PICKUP_DEADLINE`] and replies
+//! [`undrawn_error`] at once (the window is not being drawn; the request never runs). A request still queued when its
+//! [`REPLY_DEADLINE`] passes is dropped before dispatch
 //! and the transport replies [`expired_error`] (safe to re-send); one that was dispatched and gave
 //! no reply in time gets [`timeout_error`] (it may still apply). [`Dispatch`] settles which of the
 //! two happened, once, between the UI thread and the transport.
@@ -38,7 +40,7 @@ pub type ControlResponse = Value;
 /// A background job's id in `jobs.list`, `jobs.cancel` and [`Reply::AfterJob`].
 pub type JobId = u64;
 
-pub use crate::protocol::REPLY_DEADLINE;
+pub use crate::protocol::{PICKUP_DEADLINE, REPLY_DEADLINE};
 
 /// The error for a dispatched request with no reply in [`REPLY_DEADLINE`]: the command may still
 /// run and apply, so re-sending it blindly could apply an edit twice.
@@ -55,6 +57,15 @@ pub fn expired_error() -> String {
     format!(
         "timeout: not run — the request was still queued when its {}s deadline passed, so it was dropped before dispatch and is safe to re-send; the app was not drawing frames (display asleep, window fully occluded, or a long operation blocked the frame loop)",
         REPLY_DEADLINE.as_secs()
+    )
+}
+
+/// The error for a request no frame picked up within [`PICKUP_DEADLINE`]: withdrawn, never run, safe to re-send once
+/// the window is drawn. Same `timeout` prefix as [`expired_error`].
+pub fn undrawn_error() -> String {
+    format!(
+        "timeout: not run — no frame picked the request up within {}s: the window isn't being drawn (it is minimised or hidden, or the screen is off or locked), so the app can't answer until it is visible; the request was withdrawn and is safe to re-send",
+        PICKUP_DEADLINE.as_secs()
     )
 }
 
@@ -106,6 +117,12 @@ impl Dispatch {
     /// The UI thread claims the request to run it: false once the transport gave up on it.
     pub fn start(&self) -> bool {
         self.settle(DISPATCHED) == DISPATCHED
+    }
+
+    /// The transport withdraws a request no frame has picked up: true when it was still queued and now never runs,
+    /// false when the UI thread already claimed it (its reply is still to come).
+    pub fn withdraw(&self) -> bool {
+        self.settle(ABANDONED) == ABANDONED
     }
 
     /// Whether the transport gave up on the request, read without claiming it.
