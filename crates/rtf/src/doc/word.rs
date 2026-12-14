@@ -140,6 +140,7 @@ impl Reader {
             "prauth" => self.st.chg_p.auth = pv,
             "prdate" => self.st.chg_p.date = pv as u32,
             "b" => self.st.fmt.bold = on,
+            "ab" => self.st.fmt.extra.get_or_insert_with(Default::default).bold_cs = Some(on),
             "i" => self.st.fmt.italic = on,
             "ul" | "uld" | "uldash" | "uldashd" | "uldashdd" | "uldb" | "ulth" | "ulw" | "ulwave" | "ulhwave" | "ulldash" | "ulthd" => {
                 self.st.fmt.underline = on

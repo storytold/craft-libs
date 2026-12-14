@@ -450,8 +450,11 @@ impl Writer {
         let cur = &styled(&self.base, cur);
         let mut ctl = String::new();
         let underline = |f: &Fmt| f.underline || f.link.is_some();
+        let old_ab = old.extra.as_ref().and_then(|x| x.bold_cs) == Some(true);
+        let cur_ab = cur.extra.as_ref().and_then(|x| x.bold_cs) == Some(true);
         let flags = [
             (old.bold, cur.bold, "\\b", "\\b0"),
+            (old_ab, cur_ab, "\\ab", "\\ab0"),
             (old.italic, cur.italic, "\\i", "\\i0"),
             (underline(old), underline(cur), "\\ul", "\\ulnone"),
             (old.strike, cur.strike, "\\strike", "\\strike0"),
@@ -503,6 +506,9 @@ impl Writer {
         let mut ctl = String::new();
         if f.bold {
             ctl.push_str("\\b");
+        }
+        if f.extra.as_ref().and_then(|x| x.bold_cs) == Some(true) {
+            ctl.push_str("\\ab");
         }
         if f.italic {
             ctl.push_str("\\i");

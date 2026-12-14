@@ -2507,3 +2507,51 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
 }
+
+#[test]
+fn complex_script_bold_exports_ab_and_roundtrips() {
+    use craft_wordmodel::props::CharProps;
+
+    let doc = doc_with(
+        vec![
+            craft_wordmodel::Paragraph::with_text("عربي", CharProps { bold_cs: Some(true), ..Default::default() }),
+            craft_wordmodel::Paragraph::with_text("bold", CharProps { bold: Some(true), ..Default::default() }),
+        ],
+        Vec::new(),
+    );
+
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\ab "), "expected \\ab for complex-script bold: {rtf}");
+    assert!(!rtf.contains("{\\b\\ab "), "Latin bold must stay off when only bold_cs is set: {rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    assert_eq!(paras[0].text, "عربي");
+    let ar = paras[0].props_of_char(0);
+    assert_eq!(ar.bold_cs, Some(true));
+    assert_ne!(ar.bold, Some(true));
+    assert_eq!(paras[1].text, "bold");
+    let en = paras[1].props_of_char(0);
+    assert_eq!(en.bold, Some(true));
+    assert_eq!(en.bold_cs, None);
+}
+
+#[test]
+fn complex_script_bold_fmt_change_round_trips() {
+    use craft_wordmodel::props::{CharProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+
+    let old = CharProps { bold_cs: Some(false), ..Default::default() };
+    let cp = CharProps { bold_cs: Some(true), fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let doc =
+        doc_with(vec![craft_wordmodel::Paragraph::with_text("عربي", cp)], vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")]);
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\*\\oldcprops \\ab0"), "{rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    let back_cp = paras.first().unwrap().props_of_char(0);
+    assert_eq!(back_cp.bold_cs, Some(true));
+    let change = back_cp.fmt_change.as_deref().expect("formatting change read back");
+    assert_eq!(change.old.bold_cs, Some(false));
+}

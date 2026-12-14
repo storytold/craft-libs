@@ -130,6 +130,11 @@ pub(super) fn styled(base: &Fmt, f: &Fmt) -> Fmt {
     if !e.code && e.font.is_none() {
         e.code = base.code;
     }
+    if e.extra.as_ref().and_then(|x| x.bold_cs).is_none()
+        && let Some(b) = base.extra.as_ref().and_then(|x| x.bold_cs)
+    {
+        e.extra.get_or_insert_with(Default::default).bold_cs = Some(b);
+    }
     e
 }
 
@@ -187,6 +192,7 @@ pub(super) fn is_format_word(w: &str) -> bool {
         w,
         "plain"
             | "b"
+            | "ab"
             | "i"
             | "ulnone"
             | "strike"
@@ -240,6 +246,7 @@ pub(super) fn is_char_format_word(w: &str) -> bool {
         w,
         "plain"
             | "b"
+            | "ab"
             | "i"
             | "strike"
             | "striked"

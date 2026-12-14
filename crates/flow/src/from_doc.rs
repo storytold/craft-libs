@@ -90,7 +90,7 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
         ins: None,
         del: None,
         fmt_change: None,
-        extra: None,
+        extra: e.bold_cs.map(|b| Box::new(CharProps { bold_cs: Some(b), ..Default::default() })),
     }
 }
 
