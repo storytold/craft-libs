@@ -860,7 +860,7 @@ impl Component for PrintPreview<'_> {
                 let phase = result.press.phase;
                 let passed_slop = result.press.passed_slop();
                 match phase {
-                    PressPhase::Down { start } if start.button == PointerButton::Primary => {
+                    PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                         let image = place.rect(image);
                         let paper = place.rect(Rect::from_min_size(Pos2::ZERO, self.sheet.paper));
                         let Some(handles) = crop_handles(image, paper, crop, cx.rect.intersect(cx.visible), cx.style.handle) else { return };
