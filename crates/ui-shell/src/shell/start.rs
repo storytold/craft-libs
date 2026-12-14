@@ -27,10 +27,10 @@ use crate::runtime::env::{AgeStyle, Env, Label, Overrides, with_env};
 use crate::sections::{HeaderStrength, Section};
 use crate::style::{Corners, DataColor, StyleCx, SurfaceKind, SurroundLook, TypeRole, rgba_color};
 use crate::tile_grid::{CaptionPlace, CardText, ColumnRule, GridZoom, Tile, TileGrid, TileMark};
-use craft_behavior::{Cursor, CursorPriority, DisplayOrder, IconId, ItemSource, Proposal, SelectionChange, keyed};
+use craft_behavior::{Cursor, CursorIcon as BehaviorCursorIcon, CursorPriority, DisplayOrder, IconId, ItemSource, Proposal, SelectionChange, keyed};
 use craft_theme::variant::{CustomVariant, Emphasis, RadiusStep, Tone, VariantLook};
 use craft_theme::{PageSizes, Rgba, Tokens, Variant};
-use egui::{CornerRadius, CursorIcon, Rect, Response, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{CornerRadius, Rect, Response, Ui, UiBuilder, Vec2, pos2, vec2};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -1210,7 +1210,7 @@ fn home_new_and_open(page: &Page<'_>, ui: &mut Ui, desktop: bool) {
             new.show(ui)
         };
         if desktop && shown.response.enabled() && shown.response.hovered() {
-            crate::runtime::cursor::request(ui.ctx(), Cursor::System(CursorIcon::PointingHand), CursorPriority::Hover);
+            crate::runtime::cursor::request(ui.ctx(), Cursor::System(BehaviorCursorIcon::PointingHand), CursorPriority::Hover);
         }
         if clicked(&shown) {
             page.push(StartAction::New);
@@ -1234,7 +1234,7 @@ fn home_new_and_open(page: &Page<'_>, ui: &mut Ui, desktop: bool) {
             open.show(ui)
         };
         if desktop && shown.response.enabled() && shown.response.hovered() {
-            crate::runtime::cursor::request(ui.ctx(), Cursor::System(CursorIcon::PointingHand), CursorPriority::Hover);
+            crate::runtime::cursor::request(ui.ctx(), Cursor::System(BehaviorCursorIcon::PointingHand), CursorPriority::Hover);
         }
         if clicked(&shown) {
             page.push(StartAction::Open);
@@ -1268,7 +1268,7 @@ fn home_link_items(ui: &mut Ui, cx: &mut BodyCx<'_>, links: &[StartLink], deskto
             button.show(ui)
         };
         if desktop && shown.response.enabled() && shown.response.hovered() {
-            crate::runtime::cursor::request(ui.ctx(), Cursor::System(CursorIcon::PointingHand), CursorPriority::Hover);
+            crate::runtime::cursor::request(ui.ctx(), Cursor::System(BehaviorCursorIcon::PointingHand), CursorPriority::Hover);
         }
         if link.selected {
             home_selected_bar(ui, shown.response().rect);
@@ -1314,7 +1314,7 @@ fn home_drop(page: &Page<'_>, ui: &mut Ui, hint: &Label, center: f32, wide: bool
     let _ = Stack::new().id_salt("home-drop").show_at_taking_room(ui, slot, |ui, _| {
         let shown = Button::new(hint.clone()).id_salt("drop").variant(Variant::Custom(HOME_DROP_LOOK)).show_at(ui, card);
         if wide && shown.response.enabled() && shown.response.hovered() {
-            crate::runtime::cursor::request(ui.ctx(), Cursor::System(CursorIcon::PointingHand), CursorPriority::Hover);
+            crate::runtime::cursor::request(ui.ctx(), Cursor::System(BehaviorCursorIcon::PointingHand), CursorPriority::Hover);
         }
         if clicked(&shown) {
             page.push(StartAction::Open);
