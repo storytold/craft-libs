@@ -4,6 +4,7 @@ pub(crate) mod chord_fallthrough;
 pub(crate) mod command_states;
 // `clipboard.rs` is platform-w3's trial (F-28); this file is shell-w1's, so its line is written here.
 pub(crate) mod clipboard;
+pub(crate) mod command_ids;
 pub(crate) mod control_click;
 pub(crate) mod cursor;
 pub(crate) mod derived;
@@ -33,7 +34,6 @@ pub(crate) mod pointer_shapes;
 pub(crate) mod popup_registry;
 pub(crate) mod repeats;
 pub(crate) mod roving_grid;
-pub(crate) mod command_ids;
 pub(crate) mod system_scale;
 pub(crate) mod theme_app;
 pub(crate) mod typed_keys;

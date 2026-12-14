@@ -56,7 +56,9 @@ pub(crate) use tokens::TokenInputs;
 #[cfg(feature = "testing")]
 pub(crate) use tokens::root_token_resolves;
 use tokens::tokens_for;
-pub use values::{AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, PopupRegion, RowPressed, Scale, ScaleChoice, WheelSpeed};
+pub use values::{
+    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, PopupRegion, RowPressed, Scale, ScaleChoice, WheelSpeed,
+};
 pub use view::EnvView;
 
 /// The inherited context of a `Ui`: one `Arc` clone per read.
