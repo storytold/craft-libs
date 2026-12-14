@@ -155,7 +155,15 @@ impl<D: Dictionary> DictSlot<D> {
         };
         match crate::registered::locate(self.names) {
             Located::File(aff, dic) => (crate::hunspell::note_load(name, &dic, D::load(&aff, &dic)).unwrap_or_else(failed), false),
-            Located::Registered(pair) => (crate::hunspell::note_load(name, &pair.label, D::parse(&pair.aff, &pair.dic)).unwrap_or_else(failed), true),
+            Located::Registered(pair) => match crate::hunspell::note_load(name, &pair.label, D::parse(&pair.aff, &pair.dic)) {
+                Ok(d) => (d, true),
+                // The next source serves the language, and the pair's error stays reported.
+                Err(e) => {
+                    log::warn!("{} spelling: {e}; trying the next dictionary", self.english);
+                    let next = crate::registered::behind_registered(self.names).map(|(aff, dic)| D::load(&aff, &dic).unwrap_or_else(failed));
+                    (next.unwrap_or_default(), false)
+                }
+            },
             Located::Missing => {
                 crate::hunspell::clear_load_error(name);
                 log::info!("{} spelling: no Hunspell {name} dictionary installed", self.english);
@@ -193,6 +201,10 @@ impl<D: Dictionary> DictSlot<D> {
         }
         match crate::registered::locate(self.names) {
             crate::registered::Located::File(_, dic) => Some(dic),
+            // A pair that did not parse gave way to the files behind it.
+            crate::registered::Located::Registered(pair) if crate::hunspell::load_error(self.name()).is_some_and(|(p, _)| p == pair.label) => {
+                crate::registered::behind_registered(self.names).map(|(_, dic)| dic)
+            }
             _ => None,
         }
     }

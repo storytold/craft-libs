@@ -260,3 +260,59 @@ fn a_pair_that_does_not_parse_is_reported_on_use_and_never_panics() {
     assert!(crate::dictionary_load_error(lang("qr")).unwrap_or_default().contains("FLAG BOGUS"));
     finish();
 }
+
+/// A registered pair that decodes but does not parse gives way to the next source, as the module
+/// says: a pack language reads its installed pack, and so does a language with a slot of its own
+/// (Polish). The error stays reported.
+#[test]
+fn a_pair_that_does_not_parse_gives_way_to_the_next_source() {
+    start();
+    let root = std::env::temp_dir().join(format!("wc-proof-registered-fallback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (folder, word) in [("qr", "packword"), ("pl-pl", "packpl")] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+        std::fs::write(root.join(folder).join("pack.toml"), format!("locale = \"{folder}\"\nlicence = \"MIT\"\n")).unwrap();
+        std::fs::write(root.join(folder).join("spelling.aff"), AFF).unwrap();
+        std::fs::write(root.join(folder).join("spelling.dic"), format!("1\n{word}\n")).unwrap();
+    }
+    set_dictionaries_folder(None);
+    crate::packs::set_packs_dir(Some(root.clone()));
+    let bad: &[u8] = b"SET UTF-8\nFLAG BOGUS\n";
+    register_dictionary("qr", bad, b"1\nword\n").unwrap();
+    register_dictionary("pl-PL", bad, b"1\nword\n").unwrap();
+    for (language, good) in [(lang("qr"), "packword"), (ProofLang::Pl, "packpl")] {
+        assert!(is_correct_in(good, language), "{good}: the pack is read");
+        assert!(!is_correct_in("anything", language), "{good}: spelling is still checked");
+        let why = crate::dictionary_load_error(language).unwrap_or_default();
+        assert!(why.contains("FLAG BOGUS"), "{why}");
+    }
+    assert_eq!(crate::pack_dictionary_file(lang("qr")), Some(root.join("qr/spelling.dic")));
+    let polish = crate::installed_dictionaries().into_iter().find(|(l, _)| *l == ProofLang::Pl).and_then(|(_, p)| p);
+    assert_eq!(polish, Some(root.join("pl-pl/spelling.dic")), "the file the language reads");
+    finish();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A malformed tag is refused, not read as the English or the language it starts with, and a POSIX
+/// `@latin` tag is filed where its checks look.
+#[test]
+fn a_tag_is_filed_under_the_language_it_names_or_refused() {
+    start();
+    register_dictionary("en-US", AFF, b"1\nzzyzx\n").unwrap();
+    for tag in ["en-!", "en-US-abcdefghij", "en--US"] {
+        assert_eq!(register_dictionary(tag, AFF, b"1\nother\n"), Err(RegisterError::NoLanguage), "{tag:?}");
+        assert!(!unregister_dictionary(tag), "{tag:?}");
+    }
+    assert!(is_correct_in("zzyzx", ProofLang::En), "the American English pair is untouched");
+    register_dictionary("sr_RS@latin", AFF, "1\nreč\n".as_bytes()).unwrap();
+    assert_eq!(registered_dictionaries(), ["en-us", "sr-latn"]);
+    for tag in ["sr_RS@latin", "sr-Latn-RS"] {
+        assert!(is_correct_in("reč", lang(tag)) && !is_correct_in("anything", lang(tag)), "{tag}");
+    }
+    assert!(unregister_dictionary("sr_RS@latin"));
+    assert_eq!(registered_dictionaries(), ["en-us"]);
+    // A POSIX encoding, and the tags that were accepted, still are.
+    register_dictionary("de_DE.UTF-8", AFF, b"1\nwort\n").unwrap();
+    assert_eq!(registered_dictionaries(), ["de-de", "en-us"]);
+    finish();
+}
