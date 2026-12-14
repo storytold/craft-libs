@@ -169,3 +169,170 @@ fn reset_all_keeps_its_confirmation_and_restores_both_commands_at_once() {
     assert_eq!(rig.bindings("file.export"), ["Cmd+E"]);
     assert!(!enabled(&rig, "Accept"));
 }
+
+#[trial]
+fn hidden_declared_and_stored_holds_keep_the_complete_reset_path() {
+    for variant in ["declared", "stored", "both", "legacy"] {
+        let mut rig = rig();
+        let mut catalog = rig.shared.borrow().km.catalog().to_vec();
+        if variant == "declared" || variant == "both" {
+            catalog.iter_mut().find(|def| def.command.id == "file.save").unwrap().defaults.push(Binding::parse("Hold H").unwrap());
+        }
+        let scopes = rig.shared.borrow().km.scopes().clone();
+        let mut overrides = Overrides::new();
+        let mut keys = vec!["F12".to_owned()];
+        if variant != "declared" {
+            keys.push("Hold X".into());
+        }
+        overrides.insert(if variant == "legacy" { "file.save null" } else { "file.save" }, keys);
+        rig.shared.borrow_mut().km = Keymap::new(catalog, scopes, Platform::Windows).with_overrides(overrides);
+        rig.pass();
+        assert!(!rig.shared.borrow().km.holds());
+        assert_eq!(rig.bindings("file.save"), ["F12"], "the hidden hold is not counted by visible queries");
+        select(&mut rig, "file.save");
+        rig.click("Use Default");
+        assert!(!rig.shared.borrow().state.is_recording(), "{variant}: complete immediate reset");
+        let mut shared = rig.shared.borrow_mut();
+        shared.km.set_holds(true);
+        let command = CommandRef::from("file.save");
+        assert_eq!(shared.km.bindings(&command), shared.km.default_bindings(&command), "{variant}: all defaults restored");
+        assert!(shared.km.overrides().is_empty(), "{variant}: old hold overrides and legacy keys removed");
+    }
+}
+
+#[trial]
+fn use_default_compares_platform_effective_triggers_but_keeps_scope_and_press_kind() {
+    for (platform, text, wanted) in [
+        (Platform::Windows, "Ctrl+S", false),
+        (Platform::Mac, "Ctrl+S", true),
+        (Platform::Windows, "Text: Ctrl+S", true),
+        (Platform::Windows, "Ctrl+S Ctrl+S", true),
+    ] {
+        let mut options = fixture::options();
+        options.cell_edit = CellEdit::Pending;
+        options.conflicts = ConflictMode::Ask;
+        let mut overrides = Overrides::new();
+        overrides.insert("file.save", vec![text.into()]);
+        let mut rig = Rig::new(fixture::keymap(platform).with_overrides(overrides), options, None);
+        select(&mut rig, "file.save");
+        assert_eq!(enabled(&rig, "Use Default"), wanted, "{platform:?}: {text}");
+        if !wanted {
+            let before = rig.shared.borrow().km.overrides().clone();
+            rig.click("Use Default");
+            assert_eq!(*rig.shared.borrow().km.overrides(), before);
+            assert!(!rig.shared.borrow().state.is_recording());
+        }
+    }
+}
+
+#[trial]
+fn use_default_reveals_a_filtered_out_recorder_before_keyboard_accept_or_cancel() {
+    for escape in [false, true] {
+        let mut rig = rig();
+        move_default_to_export(&mut rig);
+        select(&mut rig, "file.save");
+        rig.choose("Filter:", "With Shortcut");
+        assert!(!rig.has("Add a shortcut to Save"), "the empty target row really is filtered out");
+        let before = rig.shared.borrow().km.overrides().clone();
+        rig.click("Use Default");
+        let recorder = rig.named("Save: press keys", Role::BUTTON);
+        assert_eq!(rig.fixture.tree().focused_key(), recorder.node, "the revealed mounted recorder has keyboard focus");
+        assert_eq!(*rig.shared.borrow().km.overrides(), before);
+        rig.press(Modifiers::NONE, if escape { Key::Escape } else { Key::Enter });
+        if escape {
+            assert_eq!(*rig.shared.borrow().km.overrides(), before);
+        } else {
+            assert_eq!(rig.bindings("file.save"), ["Cmd+S"]);
+            assert!(rig.bindings("file.export").is_empty());
+        }
+        assert!(rig.is_open(), "the mounted cell owns keyboard acceptance/cancellation");
+        assert!(!rig.shared.borrow().state.is_recording());
+    }
+}
+
+#[trial]
+fn legacy_hidden_holds_do_not_expand_other_hosts_reset_eligibility() {
+    for variant in ["immediate", "tool", "multi-default", "multi-current", "holds-enabled"] {
+        let platform = Platform::Windows;
+        let mut options = fixture::options();
+        options.cell_edit = if variant == "immediate" { CellEdit::Immediate } else { CellEdit::Pending };
+        let command = if variant == "tool" { "tool.marquee" } else { "file.save" };
+        let original = fixture::keymap(platform);
+        let mut catalog = original.catalog().to_vec();
+        if variant == "multi-default" {
+            catalog.iter_mut().find(|def| def.command.id == command).unwrap().defaults.push(Binding::parse("F11").unwrap());
+        }
+        let mut keys = vec!["F12".to_owned(), "Hold X".to_owned()];
+        if variant == "multi-current" {
+            keys.push("F11".into());
+        }
+        let mut overrides = Overrides::new();
+        overrides.insert(format!("{command} null"), keys);
+        let mut km = Keymap::new(catalog, original.scopes().clone(), platform).with_overrides(overrides);
+        km.set_holds(variant == "holds-enabled");
+        let mut rig = Rig::new(km, options, None);
+        select(&mut rig, command);
+        let before = rig.shared.borrow().km.overrides().clone();
+        assert!(!enabled(&rig, "Use Default"), "{variant}: legacy-only availability stays as before");
+        rig.click("Use Default");
+        assert_eq!(*rig.shared.borrow().km.overrides(), before);
+        assert!(!rig.shared.borrow().state.is_recording());
+    }
+}
+
+#[trial]
+fn use_default_preserves_a_view_that_still_lists_its_recorder() {
+    for query in [false, true] {
+        let mut rig = rig();
+        {
+            let mut shared = rig.shared.borrow_mut();
+            shared.km.clear(&CommandRef::from("file.save"));
+            shared.km.assign(&CommandRef::from("file.save"), Binding::parse("F12").unwrap(), Policy::Steal).unwrap();
+        }
+        rig.pass();
+        select(&mut rig, "file.save");
+        if query {
+            let search = rig.find("Search:");
+            rig.fixture.click(&search).type_text("Save").settle();
+            assert!(rig.names_with(Role::ROW, "Export").is_empty());
+        } else {
+            rig.choose("Filter:", "With Shortcut");
+            assert!(rig.names_with(Role::ROW, "Bring to Front").is_empty());
+        }
+        rig.click("Use Default");
+        let recorder = rig.named("Save: press keys", Role::BUTTON);
+        assert_eq!(rig.fixture.tree().focused_key(), recorder.node);
+        if query {
+            let shared = rig.shared.borrow();
+            assert_eq!(shared.state.snapshot(&shared.km).unwrap().query, "Save");
+            assert!(rig.names_with(Role::ROW, "Export").is_empty());
+        } else {
+            assert!(rig.names_with(Role::ROW, "Bring to Front").is_empty(), "With Shortcut remains active");
+        }
+        rig.press(Modifiers::NONE, Key::Enter);
+        assert_eq!(rig.bindings("file.save"), ["Cmd+S"]);
+        assert!(rig.is_open());
+    }
+}
+
+#[trial]
+fn revealing_a_visible_default_preserves_an_unrelated_collapsed_group() {
+    let mut rig = rig();
+    {
+        let mut shared = rig.shared.borrow_mut();
+        shared.km.clear(&CommandRef::from("file.save"));
+        shared.km.assign(&CommandRef::from("file.save"), Binding::parse("F12").unwrap(), Policy::Steal).unwrap();
+    }
+    rig.pass();
+    let group = rig.named("Object", Role::ROW);
+    rig.fixture.access(craft_ui::testing::focus::AccessActionKind::Collapse, &group).settle();
+    let group = rig.named("Object", Role::ROW);
+    assert_eq!(rig.fixture.tree().expanded_of(group.node), Some(false), "the unrelated group is actually collapsed");
+    select(&mut rig, "file.save");
+    rig.click("Use Default");
+    let recorder = rig.named("Save: press keys", Role::BUTTON);
+    assert_eq!(rig.fixture.tree().focused_key(), recorder.node);
+    let group = rig.named("Object", Role::ROW);
+    assert_eq!(rig.fixture.tree().expanded_of(group.node), Some(false), "revealing Save never expands Object");
+    assert!(rig.names_with(Role::ROW, "Bring to Front").is_empty());
+}
