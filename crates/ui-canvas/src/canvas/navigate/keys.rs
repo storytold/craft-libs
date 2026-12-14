@@ -35,7 +35,6 @@ impl PageKey {
         let device = f64::from(Self::SMALL_STEP) * zoom * f64::from(ppp);
         let device = if device.is_finite() { device.round().max(1.0) } else { 1.0 };
         // At most a few thousand device pixels at the largest zoom, so the cast keeps the value.
-        #[allow(clippy::cast_possible_truncation)]
         let device = device.min(f64::from(f32::MAX)) as f32;
         device / ppp
     }
