@@ -136,6 +136,46 @@ fn clearing_an_inherited_tab_keeps_the_other_stops_and_the_style() {
 }
 
 #[test]
+fn a_stop_added_to_a_full_inherited_list_survives_reopening() {
+    use craft_wordmodel::styles::{Style, StyleKind};
+
+    let stop = |pos: f32| TabStop { pos, align: TabAlign::Left, leader: TabLeader::None };
+    let mut d = Document::new();
+    let upsert = |d: &mut Document, id: &str, parent: &str, tabs: Vec<TabStop>| {
+        std::sync::Arc::make_mut(&mut d.styles).upsert(Style {
+            id: id.into(),
+            name: id.into(),
+            kind: StyleKind::Paragraph,
+            based_on: Some(parent.into()),
+            para: ParaProps { tabs: Some(tabs), ..Default::default() },
+            ..Default::default()
+        });
+    };
+    upsert(&mut d, "Full", "Normal", (1..=64).map(|i| stop(i as f32 * 10.0)).collect());
+    upsert(&mut d, "More", "Full", vec![stop(650.0)]);
+    d.body = ["Full", "More"]
+        .iter()
+        .map(|style| {
+            let mut p = Paragraph::with_text("A\tB", Default::default());
+            p.props.style = Some((*style).into());
+            p.props.tabs = Some(vec![stop(650.0)]);
+            para_block(p)
+        })
+        .collect();
+    for _ in 0..2 {
+        d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+        for (i, style) in ["Full", "More"].iter().enumerate() {
+            let resolved = d.styles.resolve_para(&d.body[i].as_para().unwrap().props).tabs;
+            assert!(resolved.len() <= 64, "{style}: {}", resolved.len());
+            assert!(resolved.iter().any(|t| (t.pos - 650.0).abs() < 0.5), "{style} lost the added stop");
+            assert!(resolved.iter().any(|t| (t.pos - 10.0).abs() < 0.5), "{style} lost its first inherited stop");
+        }
+        let more = d.styles.resolve_para(&ParaProps { style: Some("More".into()), ..Default::default() }).tabs;
+        assert!(more.iter().any(|t| (t.pos - 650.0).abs() < 0.5), "the child style lost its added stop");
+    }
+}
+
+#[test]
 fn hostile_tab_stops_are_bounded() {
     let many: String = (0..5000).map(|i| format!(r#"<style:tab-stop style:position="{i}pt"/>"#)).collect();
     let xml = format!(

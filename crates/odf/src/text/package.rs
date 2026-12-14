@@ -166,8 +166,11 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
         if let Some(bg) = pp.shading {
             attrs.push_str(&format!(" fo:background-color=\"#{}\"", bg.hex().to_ascii_lowercase()));
         }
-        let tabs =
-            if pp.tabs.is_some() { super::writer::style_tabs(&doc.styles, &id, model::tabs_from_indent(doc), None, &[]) } else { String::new() };
+        let tabs = if pp.tabs.is_some() {
+            super::writer::style_tabs(&doc.styles, &id, model::tabs_from_indent(doc), None, &[], true)
+        } else {
+            String::new()
+        };
         let parent = odf_parent(doc, st.based_on.as_deref());
         let outline = pp.outline_level.filter(|l| *l < 9).map(|l| outline_attrs(doc, l + 1, pp, on_outline.contains(&id))).unwrap_or_default();
         s.push_str(&format!(

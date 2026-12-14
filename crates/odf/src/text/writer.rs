@@ -207,20 +207,40 @@ pub(super) fn style_tabs(
     relative: bool,
     left: Option<f32>,
     direct: &[craft_wordmodel::props::TabStop],
+    own: bool,
 ) -> String {
-    use craft_wordmodel::props::{ParaProps, TAB_POS_EPS};
+    use craft_wordmodel::props::{ParaProps, TAB_POS_EPS, TabAlign};
     let style = styles.resolve_para(&ParaProps { style: Some(id.into()), ..Default::default() });
     let mut stops = style.tabs;
+    // Writing the style itself (`own`), its own stops are the edits, as the direct ones are for
+    // a paragraph; the rest is inherited.
+    let mut own: Vec<f32> =
+        if own { styles.get(id).and_then(|s| s.para.tabs.as_ref()).map_or_else(Vec::new, |t| t.iter().map(|t| t.pos).collect()) } else { Vec::new() };
     if relative {
         let indent = left.unwrap_or(style.indent_left);
-        for t in &mut stops {
-            t.pos = (t.pos - indent).clamp(-1584.0, 1584.0);
+        for pos in stops.iter_mut().map(|t| &mut t.pos).chain(own.iter_mut()) {
+            *pos = (*pos - indent).clamp(-1584.0, 1584.0);
         }
     }
     if !direct.is_empty() {
         stops.retain(|t| !direct.iter().any(|a| (a.pos - t.pos).abs() < TAB_POS_EPS));
         stops.extend_from_slice(direct);
         stops.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    }
+    // The reader keeps at most `MAX_TABS` stops of a list, the first ones: the stops past that
+    // would be lost on reopening. Leave out inherited stops from the far end instead, so the
+    // edited ones survive; the omitted ones read back as cleared and the file stays stable.
+    let written = |t: &craft_wordmodel::props::TabStop| t.pos.is_finite() && !matches!(t.align, TabAlign::Bar | TabAlign::Clear);
+    let edited =
+        |t: &craft_wordmodel::props::TabStop| direct.iter().map(|a| a.pos).chain(own.iter().copied()).any(|pos| (pos - t.pos).abs() < TAB_POS_EPS);
+    let mut over = stops.iter().filter(|t| written(t)).count().saturating_sub(super::styles::MAX_TABS);
+    let mut i = stops.len();
+    while over > 0 && i > 0 {
+        i -= 1;
+        if written(&stops[i]) && !edited(&stops[i]) {
+            stops.remove(i);
+            over -= 1;
+        }
     }
     tab_stops(&stops)
 }
@@ -446,7 +466,7 @@ impl Writer {
         let mut children = String::new();
         if let Some(tabs) = p.extra.as_ref().and_then(|x| x.tabs.as_ref()) {
             children = match (named, &self.tab_styles) {
-                (Some(id), Some((styles, relative))) => style_tabs(styles, id, *relative, p.spacing.left, tabs),
+                (Some(id), Some((styles, relative))) => style_tabs(styles, id, *relative, p.spacing.left, tabs, false),
                 _ => tab_stops(tabs),
             };
         }
