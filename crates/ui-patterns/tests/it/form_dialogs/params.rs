@@ -1988,6 +1988,23 @@ fn a_disabled_row_shows_its_disabled_value_and_keeps_its_own() {
     assert_eq!(ink(&fixture), Some(craft_behavior::Mixed::Same(false)), "enabled, it shows its own value again");
 }
 
+#[trial]
+fn whole_popup_arrow_steps_stay_inside_whole_bounds_and_recover_from_fractional_values() {
+    for (whole, start, key, expected) in
+        [(true, 4.0, Key::ArrowUp, 4.0), (true, 4.8, Key::ArrowDown, 4.0), (true, 1.0, Key::ArrowDown, 1.0), (false, 4.79, Key::ArrowUp, 4.8)]
+    {
+        let row = Param::new("depth", "Depth", ParamKind::range(0.2, 4.8, start, SliderScale::Linear)).popup_slider();
+        let row = if whole { row.whole_only() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::from_pairs([("depth", FieldValue::Number(start))])));
+        let mut fixture = rows(vec![row], &values);
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+        fixture.click(&field).settle();
+        fixture.key(key, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("depth"), Some(expected), "{key:?} from {start}, whole={whole}");
+    }
+}
+
 // A length row reads typed text with the row's codec when it has one, as a plain number row does.
 #[trial]
 fn a_length_row_reads_with_its_codec() {

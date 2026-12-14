@@ -1440,9 +1440,7 @@ impl Param {
     /// applies to a plain number row, one shown in a shared unit ([`Param::number_in_units`]), a row with a unit
     /// menu of its own ([`Param::number_with_units`], through `UnitSelect::refuse_typed_decimal`) and a range row with a
     /// popup slider; a range row without a popup slider (a `SliderField`) does not take it. A unit-menu row refuses the
-    /// typed separator but still ignores [`Param::whole_only`], so a pasted fraction there is not rounded, and a popup
-    /// range row does not wire `whole_only` either, so the rounding of a pasted fraction above holds for plain and
-    /// shared-unit number rows only.
+    /// typed separator but still ignores [`Param::whole_only`], so a pasted fraction there is not rounded.
     #[must_use]
     pub fn refuse_typed_decimal(mut self) -> Self {
         self.options.get_or_insert_default().refuse_typed_decimal = true;

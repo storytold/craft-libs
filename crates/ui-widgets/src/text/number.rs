@@ -1005,6 +1005,18 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
     }
 
+    /// The built-in step for a whole-only popup, without moving to a fractional endpoint.
+    fn whole_popup_step(&self, rule: &Rule, from: f64, notches: i32, scale: f64) -> Option<f64> {
+        let (low, high) = whole_bounds(rule.low, rule.high);
+        if low > high {
+            return None;
+        }
+        let whole_rule = Rule { low, high, ..rule.clone() };
+        let next = self.ruled_step(&whole_rule, from, notches, scale);
+        // Retain the original endpoint where conversion put it a few ulps from a whole unit.
+        Some(rule.settle(next.round().clamp(low, high)))
+    }
+
     /// One step of `notches` (up positive) scaled by `scale`, from the applied value or from blank, by the stepper when
     /// the field has one and by the rule otherwise; with `from_blank`, from blank whatever the applied value. A wheel run
     /// commits first and the step starts from the value it showed. Whether it set a value.
@@ -1017,10 +1029,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let applied = if from_blank { None } else { self.shown_number(cx.value()) };
         let from = applied.unwrap_or_else(|| rule.blank());
         let next = match &self.stepper {
-            Some(stepper) => rule.settle(stepper.next(from, notches, scale)),
-            None => self.ruled_step(&rule, from, notches, scale),
+            Some(stepper) => Some(rule.settle(stepper.next(from, notches, scale))),
+            None if self.whole_only && self.popup_slider.is_some() => self.whole_popup_step(&rule, from, notches, scale),
+            None => Some(self.ruled_step(&rule, from, notches, scale)),
         };
-        let next = self.write_number(self.to_stored(next));
+        let next = next.and_then(|next| self.write_number(self.to_stored(next)));
         if let Some(next) = next {
             cx.set(V::of_number(next));
         }
