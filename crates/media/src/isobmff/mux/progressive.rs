@@ -18,6 +18,8 @@ fn advance(pos: u64, bytes: usize) -> Result<u64> {
 pub struct Mp4Writer<W: Write + Seek> {
     w: W,
     opts: WriterOptions,
+    /// Seconds since 1904, 0 for unknown.
+    creation_time: u64,
     tracks: Vec<WTrack>,
     /// The writer's position when the file was begun: chunk offsets count from here, the first
     /// byte of the file, wherever in the writer that is.
@@ -47,7 +49,15 @@ impl<W: Write + Seek> Mp4Writer<W> {
         let pos = start.checked_add(b.len() as u64).ok_or_else(|| Error::Mux("the writer's position leaves no room for a file".into()))?;
         let (pad_pos, mdat_pos) = (start + pad, start + mdat);
         w.write_all(&b.buf)?;
-        Ok(Mp4Writer { w, opts, tracks: Vec::new(), start, pad_pos, mdat_pos, pos, last_track: None, chapters: Vec::new() })
+        Ok(Mp4Writer { w, opts, creation_time: 0, tracks: Vec::new(), start, pad_pos, mdat_pos, pos, last_track: None, chapters: Vec::new() })
+    }
+
+    /// Set the creation and modification time of the movie and its tracks (`mvhd`, `tkhd`, `mdhd`),
+    /// in seconds since 1904-01-01 00:00 UTC: Unix time plus
+    /// [`SECONDS_FROM_1904_TO_1970`](crate::isobmff::SECONDS_FROM_1904_TO_1970). `None`, the
+    /// default, writes 0, for unknown.
+    pub fn set_creation_time(&mut self, created: Option<u64>) {
+        self.creation_time = created.unwrap_or(0);
     }
 
     /// Add a track; returns its index (track ids are index + 1).
@@ -264,10 +274,9 @@ impl<W: Write + Seek> Mp4Writer<W> {
         let ts = self.opts.movie_timescale.max(1);
         let mut b = BoxBuf::new();
         let m = b.start(b"moov");
-        let created = self.opts.creation_time.unwrap_or(0);
-        write_mvhd(&mut b, ts, created, movie_duration(&self.tracks, ts), self.tracks.len() as u32 + 1);
+        write_mvhd(&mut b, ts, self.creation_time, movie_duration(&self.tracks, ts), self.tracks.len() as u32 + 1);
         for t in &self.tracks {
-            write_trak(&mut b, t, ts, created, qt, shift, force_co64)?;
+            write_trak(&mut b, t, ts, self.creation_time, qt, shift, force_co64)?;
         }
         write_udta(&mut b, &self.opts.metadata, &self.chapters, ts);
         b.end(m);

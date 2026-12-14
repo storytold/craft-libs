@@ -13,6 +13,8 @@ type PendingSample = (Vec<u8>, u32, i32, bool);
 pub struct FragmentedWriter<W: Write> {
     w: W,
     opts: WriterOptions,
+    /// Seconds since 1904, 0 for unknown.
+    creation_time: u64,
     tracks: Vec<WTrack>,
     pending: Vec<Vec<PendingSample>>,
     next_dts: Vec<u64>,
@@ -23,7 +25,19 @@ pub struct FragmentedWriter<W: Write> {
 impl<W: Write> FragmentedWriter<W> {
     /// Creates a writer that writes to `w` with the given options. The init segment is written with the first fragment.
     pub fn new(w: W, opts: WriterOptions) -> Self {
-        FragmentedWriter { w, opts, tracks: Vec::new(), pending: Vec::new(), next_dts: Vec::new(), seq: 0, init_written: false }
+        FragmentedWriter { w, opts, creation_time: 0, tracks: Vec::new(), pending: Vec::new(), next_dts: Vec::new(), seq: 0, init_written: false }
+    }
+
+    /// Set the creation and modification time of the movie and its tracks (`mvhd`, `tkhd`, `mdhd`),
+    /// in seconds since 1904-01-01 00:00 UTC: Unix time plus
+    /// [`SECONDS_FROM_1904_TO_1970`](crate::isobmff::SECONDS_FROM_1904_TO_1970). `None`, the
+    /// default, writes 0, for unknown. Call it before the first fragment.
+    pub fn set_creation_time(&mut self, created: Option<u64>) -> Result<()> {
+        if self.init_written {
+            return Err(Error::Mux("the creation time must be set before the first fragment".into()));
+        }
+        self.creation_time = created.unwrap_or(0);
+        Ok(())
     }
 
     /// Add a track (before the first fragment). PCM is not supported in fragments.
@@ -56,10 +70,9 @@ impl<W: Write> FragmentedWriter<W> {
         let mut b = BoxBuf::new();
         write_ftyp(&mut b, self.opts.brand, &self.opts.compatible_brands);
         let m = b.start(b"moov");
-        let created = self.opts.creation_time.unwrap_or(0);
-        write_mvhd(&mut b, ts, created, 0, self.tracks.len() as u32 + 1);
+        write_mvhd(&mut b, ts, self.creation_time, 0, self.tracks.len() as u32 + 1);
         for t in &self.tracks {
-            write_trak(&mut b, t, ts, created, qt, 0, false)?;
+            write_trak(&mut b, t, ts, self.creation_time, qt, 0, false)?;
         }
         let mv = b.start(b"mvex");
         for t in &self.tracks {

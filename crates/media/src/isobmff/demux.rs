@@ -132,7 +132,7 @@ pub struct Track {
     /// Track duration in the movie timescale (`tkhd`).
     pub tkhd_duration: u64,
     /// When the track's media was created (`mdhd`, else the track's own time in `tkhd`), counted
-    /// like [`Mp4File::creation_time`].
+    /// like [`Mp4File::read_creation_time`].
     pub creation_time: Option<u64>,
     /// ISO 639-2/T language code (e.g. `und`, `eng`).
     pub language: String,
@@ -317,10 +317,6 @@ pub struct Mp4File {
     pub timescale: u32,
     /// Movie duration in the movie timescale (`mvhd`; for fragmented files, the longest track).
     pub duration: u64,
-    /// When the movie was created (`mvhd`), in seconds since 1904-01-01 00:00 UTC
-    /// ([`SECONDS_FROM_1904_TO_1970`] earlier than Unix time); `None` when the file leaves it 0.
-    /// Some cameras store local time here.
-    pub creation_time: Option<u64>,
     /// Tracks in `trak` order. The track indices taken by other methods refer to this list.
     pub tracks: Vec<Track>,
     /// Text metadata from `udta`.
@@ -395,6 +391,28 @@ impl Mp4File {
         }
         Ok(out)
     }
+    /// When the movie was created (`mvhd`, read from `src`), in seconds since 1904-01-01 00:00 UTC
+    /// ([`SECONDS_FROM_1904_TO_1970`] earlier than Unix time); `None` when the file leaves it 0.
+    /// Some cameras store local time here. [`Track::creation_time`] has the time of each track.
+    pub fn read_creation_time<S: ByteSource + ?Sized>(&self, src: &S) -> Result<Option<u64>> {
+        let (moov, end) = box_at(src, self.moov_offset, src.len())?;
+        if moov.kind != b"moov" {
+            return Err(Error::NoMoov);
+        }
+        let mut offset = self.moov_offset + moov.header_len;
+        while offset + 8 <= end {
+            let (b, next) = box_at(src, offset, end)?;
+            if b.kind == b"mvhd" {
+                let payload = offset + b.header_len;
+                let times = read_range(src, payload, (next - payload).min(MAX_HEADER_TIMES))?;
+                let mut c = Cur::labeled(&times, "mvhd");
+                let (v, _) = c.full_header()?;
+                return creation_time(&mut c, v);
+            }
+            offset = next;
+        }
+        Ok(None)
+    }
     /// First track of the given kind.
     pub fn track_of_kind(&self, kind: TrackKind) -> Option<usize> {
         self.tracks.iter().position(|t| t.kind == kind)
@@ -404,6 +422,18 @@ impl Mp4File {
 /// Most of a chapter sample read for its title: its 16-bit length and far more title than is kept.
 /// A longer title is decoded from what this holds of it.
 const MAX_CHAPTER_SAMPLE_BYTES: u64 = 4098;
+
+/// Version, flags and the two 64-bit times that a version 1 `mvhd` starts with.
+const MAX_HEADER_TIMES: u64 = 20;
+
+/// The header of the box at `offset`, and where the box ends: at `limit` at the latest.
+fn box_at<S: ByteSource + ?Sized>(src: &S, offset: u64, limit: u64) -> Result<(BoxHeader, u64)> {
+    let mut buf = [0u8; BoxHeader::MAX_LEN];
+    let n = limit.saturating_sub(offset).min(buf.len() as u64) as usize;
+    src.read_at(offset, &mut buf[..n])?;
+    let h = BoxHeader::parse(&buf[..n])?;
+    Ok((h, h.size.map_or(limit, |size| offset.saturating_add(size).min(limit))))
+}
 
 fn read_range<S: ByteSource + ?Sized>(src: &S, offset: u64, size: u64) -> Result<Vec<u8>> {
     let end = offset.checked_add(size).ok_or(Error::Truncated("sample"))?;
@@ -456,7 +486,6 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         is_quicktime: true,
         timescale: 0,
         duration: 0,
-        creation_time: None,
         tracks: Vec::new(),
         metadata: Metadata::default(),
         fragmented: false,
@@ -484,11 +513,12 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
             b"mvhd" => {
                 let mut c = Cur::labeled(b.payload, "mvhd");
                 let (v, _) = c.full_header()?;
-                file.creation_time = creation_time(&mut c, v)?;
                 if v == 1 {
+                    c.skip(16)?;
                     file.timescale = c.u32()?;
                     file.duration = c.u64()?;
                 } else {
+                    c.skip(8)?;
                     file.timescale = c.u32()?;
                     file.duration = c.u32()? as u64;
                 }

@@ -212,3 +212,61 @@ fn writer_uses_co64_and_largesize_mdat_past_4_gib() {
     assert!(s[n].offset > u64::from(u32::MAX));
     assert_eq!(f.read_sample(&out, 0, n).unwrap(), b"abc");
 }
+
+/// A one-track file written with options spelled out field by field, as code outside the crate may:
+/// a new public field in [`WriterOptions`] stops this from compiling.
+fn small_file(creation_time: Option<u64>) -> Vec<u8> {
+    let opts = WriterOptions { brand: Brand::Mp4, movie_timescale: 1000, metadata: Vec::new(), chapters: Vec::new(), compatible_brands: Vec::new() };
+    let mut w = Mp4Writer::new(Cursor::new(Vec::new()), opts).unwrap();
+    w.set_creation_time(creation_time);
+    let t = w.add_track(TrackConfig::new(entry(0), 12800)).unwrap();
+    w.write_sample(t, WriteSample { data: &[1; 8], duration: 512, composition_offset: 0, is_sync: true }).unwrap();
+    w.finish().unwrap().into_inner()
+}
+
+/// Like [`WriterOptions`], an [`Mp4File`] can be built field by field outside the crate.
+#[test]
+fn a_demuxed_file_can_be_built_field_by_field() {
+    let f = open(small_file(None)).unwrap();
+    let built = Mp4File {
+        major_brand: f.major_brand,
+        minor_version: f.minor_version,
+        compatible_brands: f.compatible_brands.clone(),
+        is_quicktime: f.is_quicktime,
+        timescale: f.timescale,
+        duration: f.duration,
+        tracks: f.tracks.clone(),
+        metadata: f.metadata.clone(),
+        fragmented: f.fragmented,
+        moov_offset: f.moov_offset,
+        fragment_count: f.fragment_count,
+        chpl_chapters: f.chpl_chapters.clone(),
+    };
+    assert_eq!(built, f);
+}
+
+/// The movie, the track and its media each have a creation time. A track reports its media's
+/// (`mdhd`), and its own (`tkhd`) when the media's is 0, in 32-bit and 64-bit headers.
+#[test]
+fn a_track_reports_its_media_creation_time_else_its_own() {
+    let past_32_bits = u64::from(u32::MAX) + 1;
+    for (version, written) in [(0, None), (1, Some(past_32_bits))] {
+        for (mvhd, tkhd, mdhd, track) in
+            [(100, 200, 300, Some(300)), (100, 300, 200, Some(200)), (100, 200, 0, Some(200)), (100, 0, 300, Some(300)), (100, 0, 0, None)]
+        {
+            let mut file = small_file(written);
+            for (kind, time) in [(b"mvhd", mvhd), (b"tkhd", tkhd), (b"mdhd", mdhd)] {
+                let at = file.windows(4).position(|w| w == kind).unwrap() + 4;
+                assert_eq!(file[at], version);
+                // the creation and the modification time follow the version and flags
+                let time: &[u8] = if version == 1 { &u64::to_be_bytes(time) } else { &u32::to_be_bytes(time as u32) };
+                file[at + 4..][..2 * time.len()].copy_from_slice(&time.repeat(2));
+            }
+            let f = open(file.as_slice()).unwrap();
+            let t = &f.tracks[0];
+            assert_eq!(f.read_creation_time(&file).unwrap(), Some(mvhd));
+            assert_eq!(t.creation_time, track, "version {version}, tkhd {tkhd}, mdhd {mdhd}");
+            assert_eq!((t.id, t.timescale, t.duration), (1, 12800, 512));
+        }
+    }
+}
