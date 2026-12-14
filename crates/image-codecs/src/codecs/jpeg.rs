@@ -28,12 +28,13 @@ const EXIF_HEADER: &[u8] = b"Exif\0\0";
 const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const ICC_HEADER: &[u8] = b"ICC_PROFILE\0";
 const PHOTOSHOP_HEADER: &[u8] = b"Photoshop 3.0\0";
-/// Resource bytes per APP13 segment when a block needs several, with the identifier again on
+/// Resource bytes per APP13 segment: the most one segment holds after the identifier, so an
+/// ordinary block stays in one segment (readers that parse one APP13 segment at a time, like
+/// craft-metadata's, then see all of it). A larger block is split with the identifier again on
 /// every segment. That is the shape `scan_metadata` rejoins; it is NOT how Photoshop splits a
 /// large block, whose continuation segments repeat neither the identifier nor `8BIM` (exiv2
-/// bug #533). The size also keeps every segment inside `add_app_segment`'s 65533-byte cap even
-/// with the identifier in front.
-const PHOTOSHOP_APP13_CHUNK: usize = 2048;
+/// bug #533).
+const PHOTOSHOP_APP13_CHUNK: usize = MAX_SEGMENT - PHOTOSHOP_HEADER.len();
 /// The largest resource block the encoder writes. [`scan_metadata`] stops appending APP13
 /// payloads at 16 MiB (its `photoshop.len() < 1 << 24` guard), so a larger block would be
 /// read back silently truncated. Like the "metadata too large for its one segment is left
@@ -1159,12 +1160,20 @@ const PHOTOSHOP_RESOLUTION_INFO: u16 = 0x03ED;
 /// Photoshop resources that are document content (Color Samplers), written even without
 /// `embed_metadata`.
 const PHOTOSHOP_DOCUMENT_RESOURCES: [u16; 2] = [1038, 1073];
+/// Photoshop resources that hold a picture of the source image: the thumbnails (1033, 1036)
+/// and the EXIF copy (1058), which can carry its own thumbnail. Copied into an edited image
+/// they would keep showing it as it was before the edit, so they are never written (the EXIF
+/// segment drops its thumbnail for the same reason).
+const PHOTOSHOP_STALE_PICTURE_RESOURCES: [u16; 3] = [1033, 1036, 1058];
 
 /// The Photoshop resource block with its ResolutionInfo (1005) made to agree with `dpi`.
 /// `scan_metadata` reads 1005 before XMP, EXIF and JFIF, so a stale one would override the
 /// resolution the rest of the file records. The values are rewritten in place (units kept);
 /// with no usable `dpi`, or one a 16.16 fixed value cannot hold, the resource is dropped.
 /// Anything that does not parse as `8BIM` resources is copied through unchanged.
+///
+/// The thumbnail resources (1033, 1036) and the EXIF copy (1058) are always dropped: they show
+/// the source image, not the edited one.
 ///
 /// With `embed_metadata` false only the resources that are document content, not metadata,
 /// are kept (the Color Sampler resources 1073 and 1038); everything
@@ -1207,6 +1216,8 @@ fn photoshop_resources_with_dpi(resources: &[u8], dpi: Option<(f32, f32)>, embed
                 res[at + 8..at + 12].copy_from_slice(&fixed(y).to_be_bytes());
                 out.extend_from_slice(&res);
             }
+        } else if &header[..4] == b"8BIM" && PHOTOSHOP_STALE_PICTURE_RESOURCES.contains(&id) {
+            // A picture of the image as it was in the source file: dropped, like the EXIF thumbnail.
         } else {
             out.extend_from_slice(&resources[i..next]);
         }

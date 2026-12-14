@@ -99,15 +99,15 @@ fn app13_uses_the_photoshop_identifier() {
 #[test]
 fn a_large_block_splits_over_app13_segments_matching_scan_metadata() {
     let mut img = synth(9, 7, ChannelLayout::Rgb, SampleType::U8, 5, 0.3);
-    // 5000 bytes: over two 2048-byte chunks, under the 65519 a single segment could hold.
-    let resources = resource(1073, &vec![0x5A; 5000]);
+    // 150000 bytes: over two full 65519-byte chunks, so three segments.
+    let resources = resource(1073, &vec![0x5A; 150_000]);
     img.meta.photoshop_resources = Some(resources.clone());
     let bytes = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
     let payloads = app13_payloads(&bytes);
     assert_eq!(payloads.len(), 3);
     for p in &payloads {
         assert!(p.starts_with(b"Photoshop 3.0\0"));
-        assert!(p.len() <= 14 + 2048);
+        assert!(p.len() <= 65533);
     }
     let back = decode(&bytes).unwrap();
     assert_eq!(back.meta.photoshop_resources.as_deref(), Some(resources.as_slice()));
@@ -165,6 +165,28 @@ fn both_sampler_formats_are_kept_and_url_list_dropped_when_embed_metadata_is_off
 
     let bytes = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
     assert_eq!(decode(&bytes).unwrap().meta.photoshop_resources.as_deref(), Some(all.as_slice()));
+}
+
+/// The source file's Photoshop thumbnails (1033, 1036) and its EXIF copy (1058, which can hold
+/// its own thumbnail) show the image as it was before an edit, so they are never written, with
+/// `embed_metadata` on or off; the sampler and IPTC resources stay (IPTC only when embedding).
+#[test]
+fn stale_picture_resources_are_dropped() {
+    let mut img = synth(9, 7, ChannelLayout::Rgb, SampleType::U8, 5, 0.3);
+    let sampler = samplers(&[(3, 4)]);
+    let iptc = resource(1028, b"IPTC");
+    let marker = b"STALE-THUMBNAIL-BYTES";
+    img.meta.photoshop_resources =
+        Some([resource(1033, marker), iptc.clone(), resource(1036, marker), sampler.clone(), resource(1058, marker)].concat());
+
+    let bytes = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+    assert!(!bytes.windows(marker.len()).any(|w| w == marker));
+    let want = [iptc, sampler.clone()].concat();
+    assert_eq!(decode(&bytes).unwrap().meta.photoshop_resources.as_deref(), Some(want.as_slice()));
+
+    let bytes = encode(&img, Format::Jpeg, &EncodeOptions { embed_metadata: false, ..Default::default() }).unwrap();
+    assert!(!bytes.windows(marker.len()).any(|w| w == marker));
+    assert_eq!(decode(&bytes).unwrap().meta.photoshop_resources.as_deref(), Some(sampler.as_slice()));
 }
 
 /// A ResolutionInfo (1005) resource at `ppi` both ways, in pixels per inch.
@@ -244,12 +266,13 @@ fn marker_shaped_resource_data_survives() {
     assert_eq!(back.meta.photoshop_resources.as_deref(), Some(resources.as_slice()));
 }
 
-/// The split boundary pinned exactly at `PHOTOSHOP_APP13_CHUNK` (2048): a block of exactly
-/// 2048 resource bytes stays in one segment, one byte more splits into a full 2048-byte
-/// segment plus a 1-byte segment; both sizes decode back intact.
+/// The split boundary pinned exactly at `PHOTOSHOP_APP13_CHUNK` (65519, what one segment holds
+/// after the identifier): a block of exactly 65519 resource bytes stays in one segment, one
+/// byte more splits into a full segment plus a 1-byte segment; both sizes decode back intact.
+/// (The test keeps its old name, from when the chunk was 2048 bytes.)
 #[test]
 fn app13_split_boundary_is_exactly_2048_resource_bytes() {
-    for (total, segments) in [(2048usize, 1usize), (2049, 2)] {
+    for (total, segments) in [(65519usize, 1usize), (65520, 2)] {
         let mut img = synth(9, 7, ChannelLayout::Rgb, SampleType::U8, 5, 0.3);
         let mut resources = resource(1073, &vec![0x5A; total - 12]);
         if resources.len() != total {
@@ -263,7 +286,7 @@ fn app13_split_boundary_is_exactly_2048_resource_bytes() {
         for p in &payloads {
             assert!(p.starts_with(b"Photoshop 3.0\0"), "{total} resource bytes");
         }
-        assert_eq!(payloads[0].len(), 14 + total.min(2048), "{total} resource bytes");
+        assert_eq!(payloads[0].len(), 14 + total.min(65519), "{total} resource bytes");
         if segments == 2 {
             assert_eq!(payloads[1].len(), 14 + 1, "{total} resource bytes");
         }
@@ -288,7 +311,7 @@ fn hand_formed_split_app13_segments_decode_back_joined() {
         s.extend_from_slice(&payload);
         s
     };
-    let split = 137; // odd, and far from the encoder's 2048-byte chunk size
+    let split = 137; // odd, and far from the encoder's chunk size
     let mut i = 2;
     while (0xE0..=0xEF).contains(&base[i + 1]) {
         i += 2 + u16::from_be_bytes([base[i + 2], base[i + 3]]) as usize;
@@ -308,7 +331,7 @@ fn hand_formed_split_app13_segments_decode_back_joined() {
 /// `scan_metadata` stops collecting APP13 payloads at 16 MiB (jpeg.rs `1 << 24`), so a larger
 /// block would be read back silently truncated. Such a block is left out whole, the way
 /// metadata too large for its one EXIF/XMP segment is left out; the bound itself is written
-/// and comes back exact — 8192 full 2048-byte chunks fit inside it.
+/// and comes back exact.
 #[test]
 fn resources_past_the_scanner_bound_are_left_out_whole() {
     for (len, written) in [(1usize << 24, true), ((1usize << 24) + 1, false)] {
