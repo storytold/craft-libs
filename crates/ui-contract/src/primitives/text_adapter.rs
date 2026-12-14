@@ -85,6 +85,27 @@ struct ComposingSelection {
     anchor: usize,
 }
 
+impl ComposingSelection {
+    fn matches_draft(self, selection: (usize, usize)) -> bool {
+        (self.span.draft_at(self.caret), self.span.draft_at(self.anchor)) == selection
+    }
+
+    /// Keeps the sides of the replaced marked text distinct and drops positions inside it.
+    fn after_preedit_replacement(self, edit: Splice) -> Option<Self> {
+        let old = CompositionSpan { start: edit.start, len: edit.removed };
+        if self.span != old || edit.removed == 0 || edit.inserted == 0 {
+            return None;
+        }
+        // A range selecting only old marked characters collapses at the insertion point.
+        if self.caret != self.anchor && self.matches_draft((old.start, old.start)) {
+            return None;
+        }
+        let span = CompositionSpan { start: old.start, len: edit.inserted };
+        let move_endpoint = |at: usize| if at >= old.start + old.len { at - old.len + span.len } else { at.min(old.start) };
+        Some(Self { span, caret: move_endpoint(self.caret), anchor: move_endpoint(self.anchor) })
+    }
+}
+
 /// What the adapter keeps per text part between passes.
 #[derive(Clone, Default)]
 pub(crate) struct TextState {
@@ -538,11 +559,14 @@ pub(crate) fn apply_ime(
                 let old = state.preedit.as_ref();
                 let at = old.map_or_else(|| selection(text).1, |p| p.at);
                 if old.map_or("", |p| p.text.as_str()) != composing.as_ref() {
-                    changes.push(Splice::replacement(
-                        at.min(text.chars().count()),
-                        old.map_or(0, |p| p.text.chars().count()),
-                        composing.chars().count(),
-                    ));
+                    let change =
+                        Splice::replacement(at.min(text.chars().count()), old.map_or(0, |p| p.text.chars().count()), composing.chars().count());
+                    changes.push(change);
+                    state.composing_selection = state
+                        .composing_selection
+                        .filter(|saved| saved.matches_draft(selection(text)))
+                        .and_then(|saved| saved.after_preedit_replacement(change));
+                    text_edit::discard_display_cursor(ctx, widget);
                 }
                 state.preedit = (!composing.is_empty()).then(|| Preedit { at, text: composing.to_string() });
             }
@@ -574,17 +598,20 @@ pub(crate) fn apply_ime(
                 if gone_before + gone_after == 0 {
                     continue;
                 }
+                let saved = state.composing_selection.filter(|saved| {
+                    state.preedit.as_ref().is_some_and(|preedit| saved.span == preedit.span(text)) && saved.matches_draft((caret, anchor))
+                });
+                let first_change = changes.len();
                 // The input method deletes two stretches, not one: `[lo - gone_before, lo)` before the selection and
-                // `[hi, hi + gone_after)` after it. What lies between them is the selection itself, which the deletion
-                // leaves where it is.
+                // `[hi, hi + gone_after)` after it. The characters between the stretches remain selected.
                 let (before_from, after_to) = (lo - gone_before, hi + gone_after);
                 let end = byte_of(text, after_to);
                 text.replace_range(hi_byte..end, "");
                 let start = byte_of(text, before_from);
                 text.replace_range(start..lo_byte, "");
                 // A place in the text moves through both stretches: one before them stays, one in a stretch lands where
-                // that stretch began, and one beyond them loses the characters taken. Every place from `lo` to `hi`
-                // keeps its place, so the selection, and the marked text held at `lo`, still cover the same characters.
+                // that stretch began, and one beyond them loses the characters taken. A place from `lo` to `hi`
+                // shifts by the deletion before it, keeping the selection and marked text over the same characters.
                 let shift = |at: usize| {
                     if at <= before_from {
                         at
@@ -609,6 +636,12 @@ pub(crate) fn apply_ime(
                     let marked = state.preedit.as_ref().map_or(0, |preedit| preedit.text.chars().count());
                     changes.push(Splice::replacement(shift(hi) + marked, gone_after, 0));
                 }
+                state.composing_selection = saved.map(|mut saved| {
+                    // These splices use displayed coordinates, so endpoints inside the marked text keep their offsets.
+                    (saved.anchor, saved.caret) = Splice::selection(&changes[first_change..], saved.anchor, saved.caret);
+                    saved.span.start = shift(saved.span.start);
+                    saved
+                });
                 changed = true;
             }
             _ => {}
@@ -743,7 +776,7 @@ pub(crate) fn select_displayed(ctx: &Context, state: &mut TextState, widget: Id,
 
 fn place_composing_selection(ctx: &Context, widget: Id, display: &str, span: CompositionSpan, kept: Option<ComposingSelection>) {
     text_edit::place_display_selection(ctx, widget, display, |(caret, anchor)| {
-        let kept = kept.filter(|kept| kept.span == span && span.draft_at(kept.caret) == caret && span.draft_at(kept.anchor) == anchor);
+        let kept = kept.filter(|kept| kept.span == span && kept.matches_draft((caret, anchor)));
         kept.map_or_else(|| ((span.display_at(caret), span.display_at(anchor)), false), |kept| ((kept.caret, kept.anchor), true))
     });
 }

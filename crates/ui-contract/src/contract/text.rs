@@ -901,8 +901,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     // the whole text at once; one on the text when it is released, after the widget's own word selection ran.
     let double_released = text_press.released.is_some_and(|(released, start)| released == frame_nr && start.clicks == 2);
     if decl.options.double_click_selects_all && out.focused && ((double_press && !owns_press) || double_released) {
-        let len = state.draft.as_deref().unwrap_or(current).chars().count();
-        adapter::select(&ctx, widget, 0, len);
+        select_all_after_pointer(&ctx, state, widget, current, &mut out);
     }
     text_press.blocked = text_press
         .blocked
@@ -938,7 +937,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     }
     if state.select_on_click {
         if out.clicked && out.focused {
-            adapter::select(&ctx, widget, 0, decl.shown.chars().count());
+            select_all_after_pointer(&ctx, state, widget, current, &mut out);
             state.select_on_click = false;
         } else if !out.focused || frame.buttons.is_empty() {
             // A drag, or a press that ended elsewhere: the pointer's caret or range stays.
@@ -946,6 +945,22 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         }
     }
     PreparedText { widget, out, read_only, list_open, caret_visible, commit_now, was_focused, window_blur, menu_open: held, left_for_part }
+}
+
+fn select_all_after_pointer(ctx: &egui::Context, state: &mut TextState, widget: egui::Id, current: &str, out: &mut adapter::AdapterOut) {
+    let len = out.layout.full().chars().count();
+    adapter::select_displayed(ctx, state, widget, current, 0, len);
+    let selection = Some((len, 0));
+    if out.selection != selection {
+        // Report the applied range this pass. The widget already painted, so redraw as soon as the pass budget allows.
+        out.selection = selection;
+        use crate::runtime::egui::{repaint, sizing};
+        if sizing::discardable(ctx) {
+            sizing::request_discard(ctx, sizing::Rerun::Input("craft_ui: pointer selected all text"));
+        } else {
+            repaint::request(ctx);
+        }
+    }
 }
 
 /// Where a click that brought the focus to a `pointer_caret_on_focus` part of a scrubbing field puts its caret: the
