@@ -236,24 +236,38 @@ fn room(anchor: Rect, bounds: Rect, side: Side, rtl: bool, gap: f32) -> f32 {
 /// `offset` and clamped again, unless the shifted rect would cover `clear`, in which case the unshifted one stays. The
 /// rect is always finite and inside the bounds.
 pub fn place(request: &PlaceRequest) -> Placement {
+    place_with_horizontal_fallback(request, false)
+}
+
+/// Places an overlay with optional horizontal overlap when neither side of its anchor has room.
+/// With overlap enabled, a side-mounted layer can take up to the bounds' width in that case.
+pub fn place_with_horizontal_fallback(request: &PlaceRequest, allow_overlap: bool) -> Placement {
     let anchor = clean(request.anchor);
     let bounds = clean(request.bounds);
     let gap = finite(request.gap).max(0.0);
     let min_width = request.min_width.points(anchor.width(), request.side);
     let wanted = Vec2::new(finite(request.size.x).max(min_width).max(0.0), finite(request.size.y).max(0.0));
     let rtl = request.rtl;
-    let need = if request.side.vertical() { wanted.y } else { wanted.x };
+    let vertical = request.side.vertical();
+    let need = if vertical { wanted.y } else { wanted.x };
     let preferred = room(anchor, bounds, request.side, rtl, gap);
     let other = room(anchor, bounds, request.side.flipped(), rtl, gap);
-    let covers = request.covers_anchor && request.side.vertical();
+    let covers_vertically = request.covers_anchor && vertical;
     let side = match request.kept {
         Some(kept) => kept,
         None if preferred >= need || preferred >= other => request.side,
-        None if covers && other < need => request.side,
+        None if covers_vertically && other < need => request.side,
         None => request.side.flipped(),
     };
-    // Covering the anchor, the overlay may take the bounds' height: the shift inside them moves it over the anchor.
-    let available = if covers { bounds.height() } else { room(anchor, bounds, side, rtl, gap).max(0.0) };
+    let covers_horizontally = allow_overlap && !vertical && !side.vertical() && preferred.max(other) <= 0.0;
+    // The bounds clamp moves the overlay over the anchor when it uses room on both sides.
+    let available = if covers_vertically {
+        bounds.height()
+    } else if covers_horizontally {
+        bounds.width()
+    } else {
+        room(anchor, bounds, side, rtl, gap).max(0.0)
+    };
     let size = if side.vertical() {
         Vec2::new(wanted.x.min(bounds.width()), wanted.y.min(available).min(bounds.height()))
     } else {
@@ -340,6 +354,31 @@ mod tests {
         assert!(above.side == Side::Above && above.rect.bottom() == point.top(), "fits above: opens above the point: {above:?}");
         let without = place(&request.covers_anchor(false));
         assert!(without.side == Side::Above && without.rect.height() < 450.0, "without it: capped to the larger side: {without:?}");
+    }
+
+    #[test]
+    fn a_submenu_with_no_horizontal_room_can_overlap_its_anchor() {
+        let anchor = rect(0.0, 100.0, BOUNDS.width(), 24.0);
+        let size = Vec2::new(200.0, 100.0);
+        let beside = PlaceRequest::new(anchor, size, BOUNDS).side(Side::End);
+
+        assert_eq!(place(&beside.covers_anchor(true)).rect.width(), 0.0, "vertical overlap does not change side placement");
+        for rtl in [false, true] {
+            let placed = place_with_horizontal_fallback(&beside.rtl(rtl), true).rect;
+            assert_eq!(placed.size(), size, "the submenu keeps its content size: {placed:?}");
+            assert!(BOUNDS.contains_rect(placed), "the submenu stays within the viewport: {placed:?}");
+            assert!(anchor.intersects(placed), "the submenu may overlap the row: {placed:?}");
+        }
+    }
+
+    #[test]
+    fn a_kept_side_sizes_the_overlay_on_its_own_axis() {
+        let anchor = rect(100.0, 100.0, 200.0, 24.0);
+        let request = PlaceRequest::new(anchor, Vec2::new(250.0, 300.0), BOUNDS).side(Side::Below).kept(Some(Side::Start));
+        let placed = place(&request);
+        assert_eq!(placed.side, Side::Start);
+        assert_eq!(placed.rect.width(), anchor.left() - BOUNDS.left());
+        assert_eq!(placed.rect.height(), request.size.y);
     }
 
     #[test]

@@ -5,6 +5,8 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{MemoProps, MemoView, Show as _, ShowContainer as _, Trigger};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, pointer, trial};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// A menu with two submenu rows, Recent and Templates, the first with a submenu taller than the rows below it.
 fn open_menu() -> Fixture {
@@ -35,6 +37,34 @@ fn a_submenu_opens_as_soon_as_the_pointer_is_on_its_row() {
     let recent = fixture.by_label("Recent").expect("the menu is open").center();
     fixture.frame(vec![pointer::moved(recent)]).idle(1);
     assert!(fixture.by_label("Report.txt").is_some(), "the submenu opens without the pointer resting on its row");
+}
+
+#[trial]
+fn a_submenu_remains_clickable_when_its_parent_fills_the_window_width() {
+    let picked = Rc::new(Cell::new(false));
+    let activate = picked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Parent menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("A command label long enough to fill the window before the submenu opens").show(ui);
+            Menu::submenu_row(ui, "Recent", |ui, _| {
+                if MenuItem::new("Report.txt").show(ui).ran {
+                    activate.set(true);
+                }
+            });
+        });
+    });
+    let size = egui::vec2(190.0, 260.0);
+    fixture.window(size).settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let recent = fixture.by_label("Recent").expect("the parent menu is open").center();
+    fixture.frame(vec![pointer::moved(recent)]).idle(1);
+    let report = fixture.by_label("Report.txt").expect("the submenu remains visible");
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    assert!(report.rect.width() > 0.0 && viewport.contains_rect(report.rect), "the item fits inside the window: {report:?}");
+    fixture.click(&report).settle();
+    assert!(picked.get(), "the submenu's visible item can be selected");
 }
 
 #[trial]

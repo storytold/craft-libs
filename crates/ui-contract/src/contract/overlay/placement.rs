@@ -9,7 +9,7 @@ use crate::runtime::env::{Env, PopupRegion};
 use crate::runtime::memory::MemoryStage;
 use crate::runtime::overlay::{self};
 use craft_behavior::OwnerClass;
-use craft_behavior::overlay::{PlaceRequest, Side};
+use craft_behavior::overlay::{PlaceRequest, Side, place_with_horizontal_fallback};
 use egui::{Context, Id, Pos2, Rect};
 
 /// The anchor of `overlay` in screen space: the opener's rect through the opener's own layer, else `own` (the
@@ -265,7 +265,8 @@ pub(crate) fn content_room(overlay: &Overlay, covers: bool, bounds: Rect, kept: 
     let cap = cap(overlay, bounds, anchor, gap);
     let Place::Anchored { side, .. } = &overlay.place else { return cap.min(bounds.size()) };
     let request = PlaceRequest::new(anchor, cap, kept).side(*side).rtl(rtl).min_width(overlay.min_width).covers_anchor(covers);
-    let on = |side: Side| craft_behavior::overlay::place(&request.kept(Some(side))).rect.size();
+    let menu = overlay.keys == OwnerClass::Menu;
+    let on = |side: Side| place_with_horizontal_fallback(&request.kept(Some(side)), menu).rect.size();
     let (vertical, other) = match side {
         Side::Below => (true, Side::Above),
         Side::Above => (true, Side::Below),
@@ -331,10 +332,11 @@ pub(super) fn placement(
                 .covers_anchor(covers)
                 .offset(*offset)
                 .clear(*clear);
-            let placed = craft_behavior::overlay::place(&request);
+            let menu = layer.overlay.keys == OwnerClass::Menu;
+            let placed = place_with_horizontal_fallback(&request, menu);
             // The room is what the side the layer took leaves for a body as large as the cap, or for a layer that covers
             // its anchor, what the bounds leave.
-            let room = craft_behavior::overlay::place(&request.kept(Some(placed.side)).size(cap)).rect.size();
+            let room = place_with_horizontal_fallback(&request.kept(Some(placed.side)).size(cap), menu).rect.size();
             Placed { at: placed.rect.min, side: Some(placed.side), asked: Some(*side), room }
         }
         Place::Float(float) => {
