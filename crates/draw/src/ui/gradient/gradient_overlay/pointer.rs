@@ -181,7 +181,16 @@ impl GradientOverlay<'_> {
         let base = &held.base;
         let mut out = Dragged { value: base.clone(), selected: None, torn: false };
         if held.on_radius {
-            out.value.line.end = radial_endpoint(base.line, view.to_screen(base.line.start), view.to_screen(base.line.end), origin, pointer);
+            let end = radial_endpoint(base.line, view.to_screen(base.line.start), view.to_screen(base.line.end), origin, pointer);
+            out.value.line.end = match snap {
+                // The snapped end goes back onto the axis, so snapping changes the radius and never the angle.
+                Some(_) => {
+                    let (axis, to) = (base.line.end - base.line.start, snapped(snap, end, mods) - base.line.start);
+                    let length = axis.hypot2();
+                    if length == 0.0 { end } else { base.line.start + axis * (to.dot(axis) / length).max(0.0) }
+                }
+                None => end,
+            };
             return out;
         }
         let part = if self.style == GradientStyle::Radial && held.part == LinePart::Start { LinePart::Line } else { held.part };
