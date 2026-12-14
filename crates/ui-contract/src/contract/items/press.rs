@@ -81,10 +81,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // the row under the release takes the pick and the activation a click on it would make, and the layer it is
         // in closes on that activation. A press that began on the collection reports a phase of its own, and a
         // normal click takes the paths below; an `ActivateOn::DoubleClick` collection still needs its two clicks.
+        // Only the popup-opening release comes here: a click on a part the collection owns (its scroll bar, edge band
+        // or header) activates the collection too, with a phase that is no press.
         if matches!(props.activate, ActivateOn::Click)
             && cx.core.activation.as_ref().is_some_and(|activation| !activation.by_key)
+            // Anywhere: the activation already says the release ended over the collection.
+            && crate::runtime::overlay::released_inside(&ctx, Rect::EVERYTHING)
             && !cx.core.press.phase.is_press()
             && let Some(pos) = crate::runtime::pointer::frame_raw(&ctx).pos
+            && local(pos).y >= 0.0
             && let Some(at) = layout
                 .hit(local(pos), offset)
                 .filter(|&at| self.source.enabled(at) && layout.shown(at) && !(self.source.is_section(at) && !self.source.section_stop(at)))

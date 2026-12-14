@@ -430,6 +430,25 @@ fn a_long_list_in_a_short_window_opens_on_the_roomier_side_with_the_pick_in_view
     assert_eq!(*fixture.data().value("value", HELD), HELD, "the lead the list opened on is the held entry");
 }
 
+/// A click on the scroll bar of a long list, once the press that opened the list is over, is the bar's own: it picks
+/// no option beside it.
+#[trial]
+fn a_click_on_the_scroll_bar_of_a_long_list_picks_no_option() {
+    use craft_ui::testing::pointer::{moved, press, release};
+    let mut fixture = Fixture::story(&Story::new("select_long", long));
+    fixture.room(Vec2::new(400.0, 240.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    let list = fixture.by_role(Role::LIST_BOX).first().expect("Alt+Down opens the list").rect;
+    let bar = egui::pos2(list.right() - 2.0, list.bottom() - 8.0);
+    fixture.frame(vec![moved(bar)]);
+    fixture.frame(vec![press(bar)]);
+    fixture.frame(vec![release(bar)]);
+    fixture.settle();
+    assert_eq!(*fixture.data().value("value", HELD), HELD, "the click on the scroll bar picks nothing");
+}
+
 /// The pointer over a row of an open list moves the lead only: the held value stays the selected option in every
 /// frame, and Enter then chooses the row the pointer is on.
 #[trial]
