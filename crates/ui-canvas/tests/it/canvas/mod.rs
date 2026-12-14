@@ -9,6 +9,8 @@ pub(crate) mod editor;
 
 pub(crate) mod focus_on_show;
 
+pub(crate) mod hand_pan_limit;
+
 pub(crate) mod list_reveal;
 
 pub(crate) mod modal_wheel;
@@ -64,6 +66,8 @@ pub(crate) mod tool_keys;
 pub(crate) mod tool_story;
 
 pub(crate) mod tools;
+
+pub(crate) mod wheel_shift_page;
 
 pub(crate) mod wheel_turn;
 
