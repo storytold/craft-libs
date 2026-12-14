@@ -5,14 +5,12 @@ use std::hash::Hash;
 use craft_behavior::nav::NavShape;
 use craft_behavior::{Flow, IconId, Metrics, PartKey, PartRef, PressPhase, PressState, Roving, Sense};
 use craft_theme::{Opacity, Srgba};
-use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     Access, Animate as _, Common, Component, ContextMenuRequest, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx,
     Pointer as _, Props, Remember as _, Role,
 };
 use craft_ui::display::Lamp;
 use craft_ui::primitives::{IconSpec, PaintShape, StrokeWidth, TextRun, Wrap};
-use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
@@ -25,6 +23,9 @@ use super::pads::momentary::{Momentary, MomentaryEvent};
 const SCENE: PartKey = PartKey::new("scene");
 /// A clip slot: `SLOT.at(position × scenes + c)` ([`slot_part`]), so its automation key is `<key>.<track>.slot<c>`.
 const SLOT: PartKey = PartKey::new("slot");
+/// A track's stop button: `STOP.at(position)`, `position` the track's place in `tracks`, so its automation key is
+/// `<key>.<track>.stop`.
+const STOP: PartKey = PartKey::new("stop");
 
 /// How long one on-and-off of a queued slot's edge takes, in seconds: three blinks a second, as production's.
 const BLINK: f64 = 1.0 / 3.0;
@@ -57,7 +58,7 @@ pub struct ClipLauncherStyle {
     head: f32,
     /// The scene row's height and the stop button's side: a control's height.
     control: f32,
-    /// The lamp's side and the scene key's glyph.
+    /// The lamp's side and the scene key's and stop button's glyph.
     glyph: f32,
     /// How far a slot's text and ring stand in from its edges.
     inset: f32,
@@ -81,7 +82,8 @@ pub struct ClipLauncherStyle {
 }
 
 /// A composite of parts: a scene row of launch keys, a header per track (a stop button, a playing lamp, the name) and a
-/// slot per track and scene, a clip or a hole. The slots are one Tab stop with spatial arrow navigation. Keys are
+/// slot per track and scene, a clip or a hole. The slots are one Tab stop with spatial arrow navigation. The scene keys
+/// and stop buttons are parts too, each a focus stop with its own access node. Keys are
 /// `<key>.scene<c>`, `<key>.<track>.stop` and `<key>.<track>.slot<c>`, `<track>` the track's `id`. A slot presses on the
 /// press that began on it and releases when the pointer lets go.
 #[must_use = "show the launcher"]
@@ -342,6 +344,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for ClipLauncher<'_
         for (column, (scene, key)) in self.scenes.iter().zip(&laid.scenes).enumerate() {
             cx.part(SCENE.at(column as u64), *key).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(scene.hint.clone());
         }
+        for (position, (track, head)) in self.tracks.iter().zip(&laid.heads).enumerate() {
+            cx.part(STOP.at(position as u64), head.stop).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(track.stop_hint.clone());
+        }
         // A hole builds no part, so the spatial walk crosses it to the nearest clip beyond.
         for (laid, slot) in laid.clips() {
             cx.part(laid.part, laid.rect)
@@ -358,6 +363,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for ClipLauncher<'_
         for column in 0..laid.scenes.len() {
             if cx.part_activated(SCENE.at(column as u64)).is_some() {
                 events.push(LauncherEvent::Scene(column));
+            }
+        }
+        for (position, track) in self.tracks.iter().enumerate() {
+            if cx.part_activated(STOP.at(position as u64)).is_some() {
+                events.push(LauncherEvent::StopTrack(track.id));
             }
         }
         // The press is the one open on a slot: the slot it began on holds it however far the pointer goes.
@@ -420,6 +430,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for ClipLauncher<'_
             node.description = Some(scene.hint.as_str().to_owned());
             node.automation_key(&format!("scene{column}"));
         }
+        // An icon-only button: the host's hint is its name.
+        for (position, track) in self.tracks.iter().enumerate() {
+            let node = access.node(STOP.at(position as u64), Role::BUTTON);
+            node.name = Name::Text(track.stop_hint.as_str().to_owned());
+            node.automation_key(&format!("{}.stop", track.id));
+        }
         let laid = self.laid(cx.rect, cx.flow.is_rtl(), cx.style);
         for (laid, slot) in laid.clips() {
             let Some(track) = self.tracks.get(laid.position) else { continue };
@@ -434,28 +450,22 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for ClipLauncher<'_
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
-        // The header's controls are children: the stop button a focus stop of its own, the lamp a status.
-        let owner = self.automation_key_ref().map(str::to_owned);
-        let mut stopped = Vec::new();
-        {
-            let laid = self.laid(cx.rect, cx.flow.is_rtl(), style);
-            for (track, head) in self.tracks.iter().zip(&laid.heads) {
-                // An icon-only button: the host's hint is its name and its tooltip.
-                let mut stop = IconButton::new(IconId::new("square")).label(track.stop_hint.clone()).tooltip(track.stop_hint.clone());
-                if let Some(owner) = &owner {
-                    stop = stop.automation_key(part_key(owner, &format!("{}.stop", track.id)));
-                }
-                if ui.child(("stop", track.id), head.stop, stop).clicked() {
-                    stopped.push(track.id);
-                }
-                ui.child(("lamp", track.id), head.lamp, Lamp::new(track.name.clone(), if track.playing { 1.0 } else { 0.0 }));
-            }
-        }
-        self.events.extend(stopped.into_iter().map(LauncherEvent::StopTrack));
-
+        // The lamp is a child status; the stop buttons are parts of the launcher (`parts`), drawn here.
         let laid = self.laid(cx.rect, cx.flow.is_rtl(), style);
-        let draw = ui.draw();
         for (track, head) in self.tracks.iter().zip(&laid.heads) {
+            ui.child(("lamp", track.id), head.lamp, Lamp::new(track.name.clone(), if track.playing { 1.0 } else { 0.0 }));
+        }
+        let draw = ui.draw();
+        for (position, (track, head)) in self.tracks.iter().zip(&laid.heads).enumerate() {
+            // A flat icon button: its face shows while the pointer is over it or presses it.
+            let state = cx.part_if_declared(STOP.at(position as u64));
+            if state.is_some_and(|result| result.hovered || result.press.phase.is_press()) {
+                let shape = PaintShape::Rect(head.stop, style.radius);
+                draw.fill(&shape, style.key_fill);
+                draw.stroke(&shape, StrokeWidth::Thin, style.edge);
+            }
+            let glyph = Rect::from_center_size(head.stop.center(), Vec2::splat(style.glyph));
+            draw.icon(glyph, &IconSpec::from(IconId::new("square")));
             let run = TextRun::new(track.name.as_str()).role(TypeRole::Body).color(style.ink).wrap(Wrap::Elide);
             draw.text_on_centre_line(head.name, &run);
         }

@@ -1,12 +1,13 @@
-//! Trials of the clip launcher: a sparse grid is one Tab stop whose arrows cross its holes.
+//! Trials of the clip launcher: a sparse grid is one Tab stop whose arrows cross its holes, and an agent reaches a
+//! track's stop button by its key.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_audio::ui::launcher::{ClipLauncher, LauncherScene, LauncherSlot, LauncherTrack, SlotState};
+use craft_audio::ui::launcher::{ClipLauncher, LauncherEvent, LauncherScene, LauncherSlot, LauncherTrack, SlotState};
 use craft_behavior::{PartKey, PartRef};
 use craft_theme::Srgba;
-use craft_ui::contract::Show as _;
+use craft_ui::contract::{Props as _, Role, Show as _};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Key, Modifiers, vec2};
@@ -80,5 +81,36 @@ fn a_sparse_launcher_is_one_tab_stop_whose_arrows_skip_holes() {
 
     fixture.key(Key::Tab, Modifiers::NONE);
     fixture.idle(2);
-    assert_eq!(focused_part(&fixture, launcher), None, "one Tab leaves the grid: {:?}", fixture.focused_stop());
+    // The scene keys and stop buttons are the launcher's own stops, so the Tab may land on one of them.
+    let on_slot = focused_part(&fixture, launcher).is_some_and(|part| part.key == SLOT);
+    assert!(!on_slot, "one Tab leaves the grid: {:?}", fixture.focused_stop());
+}
+
+/// A track's stop button is a button in the access tree under `<key>.<track>.stop`, so an agent finds it by key, and an
+/// AccessKit Click on it stops that track and no other.
+#[trial]
+fn an_agent_finds_and_clicks_a_track_stop_button_by_its_key() {
+    let stopped = Rc::new(RefCell::new(Vec::new()));
+    let seen = stopped.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let scenes = [LauncherScene { name: "Bar 1".into(), hint: "Scene 1".into() }];
+        let first = [clip(0, "A")];
+        let third = [clip(2, "A")];
+        let tracks = [
+            LauncherTrack { id: 0, name: "Track 1".into(), playing: true, stop_hint: "Stop Track 1".into(), slots: &first },
+            LauncherTrack { id: 2, name: "Track 3".into(), playing: true, stop_hint: "Stop Track 3".into(), slots: &third },
+        ];
+        let out = ClipLauncher::new("Clips", &scenes, &tracks).automation_key("perform").show(ui);
+        seen.borrow_mut().extend(out.events.into_iter().filter_map(|event| match event {
+            LauncherEvent::StopTrack(track) => Some(track),
+            _ => None,
+        }));
+    });
+    fixture.room(vec2(640.0, 320.0)).settle();
+    let nodes = fixture.tree().find_key("perform.0.stop");
+    let node = *nodes.first().expect("track 0's stop button has an access node under its key");
+    let target = fixture.target(node).expect("the stop button is a target");
+    assert_eq!(fixture.tree().role_of(node), Some(Role::BUTTON), "the stop button is a button");
+    fixture.access(AccessActionKind::Click, &target).settle();
+    assert_eq!(*stopped.borrow(), vec![0], "the click stops track 0 alone");
 }
