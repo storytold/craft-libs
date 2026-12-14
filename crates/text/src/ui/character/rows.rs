@@ -95,30 +95,32 @@ impl Lengths<'_> {
     /// never for an arrow, wheel or scrub step). The row itself shows nothing for the clamp: it hands the report
     /// to the host to word as an alert. `decimals` writes the field's number at up to that many decimals, without
     /// trailing zeros ([`NumberField::max_decimals`]: "12 pt", "0.01 pt"), and the report names its range's ends at
-    /// exactly that many; `None` keeps the unit's own display. The field fills its grid cell.
+    /// exactly that many; `None` keeps the unit's own display. The field fills its grid cell. It is an options bar's
+    /// field: only its side label scrubs, and a drag on the field selects its text (photocraft#16814).
     pub(crate) fn row_with_alert(
         &self,
         ui: &mut Ui,
         spec: LengthRow<'_>,
         decimals: Option<usize>,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
-        self.row_keyed_alert(ui, spec, None, decimals)
+        self.row_keyed_alert(ui, spec, None, decimals, true)
     }
 
     /// As [`row`](Self::row), the field carrying the document `key` a host focuses it by.
     pub(crate) fn row_keyed(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
-        let (events, picked, _) = self.row_keyed_alert(ui, spec, key, None);
+        let (events, picked, _) = self.row_keyed_alert(ui, spec, key, None, false);
         (events, picked)
     }
 
     /// Both knobs: the field carries `key` and, with `decimals`, writes up to that many decimals and reports the
-    /// clamped out-of-range value with its ends at exactly that many.
+    /// clamped out-of-range value with its ends at exactly that many. With `bar`, only the side label scrubs.
     fn row_keyed_alert(
         &self,
         ui: &mut Ui,
         spec: LengthRow<'_>,
         key: Option<DocKey>,
         decimals: Option<usize>,
+        bar: bool,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value))));
@@ -129,6 +131,7 @@ impl Lengths<'_> {
                 .mixed_word(true)
                 .sizing(Sizing::FillWidth);
             let field = self.targeted(field);
+            let field = if bar { field.label_scrub_only() } else { field };
             let field = match key {
                 Some(key) => field.doc_key(key),
                 None => field,
