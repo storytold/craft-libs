@@ -145,13 +145,13 @@ pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &P
     Ok(index)
 }
 
-pub(super) fn rtf(_state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+pub(super) fn rtf(_state: &mut State, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
     read_registered(RTF_FORMAT, limit)
 }
 
 /// A clipboard block can be larger than the bytes put in it, so the block is read as
 /// [`read_padded`] says.
-pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
     let name = match mime {
         SVG => SVG_FORMAT,
         PNG => PNG_FORMAT,
