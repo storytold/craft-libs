@@ -35,6 +35,20 @@ fn select(held: bool) -> (Fixture, Rc<Cell<u8>>) {
     (fixture, value)
 }
 
+/// A select whose face wheel never picks or previews an entry, while keeping the ordinary list popup.
+fn no_wheel_picking_select() -> (Fixture, Rc<Cell<u8>>) {
+    let value = Rc::new(Cell::new(2u8));
+    let seen = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four"), Entry::new(5u8, "Five")];
+        let mut shown = seen.get();
+        Select::new("Pick", Bind::bound(&mut shown), &entries).no_wheel_picking().show(ui);
+        seen.set(shown);
+    });
+    fixture.settle();
+    (fixture, value)
+}
+
 /// One notch down and one up over the field, each run left to end, as the value after each.
 fn notches(fixture: &mut Fixture, value: &Cell<u8>) -> (u8, u8) {
     let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
@@ -102,4 +116,57 @@ fn a_plain_focused_select_still_steps_on_the_wheel() {
     let before = value.get();
     let (down, _) = notches(&mut fixture, &value);
     assert!(down > before, "a select without the switch keeps stepping with focus");
+}
+
+#[trial]
+fn no_wheel_picking_holds_closed_and_open_face_and_keeps_keyboard_selection() {
+    let (mut fixture, value) = no_wheel_picking_select();
+    let before = value.get();
+    let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+    fixture.frame(vec![moved(face.center())]);
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(value.get(), before, "a notch over the closed face does not pick");
+
+    click_field(&mut fixture);
+    fixture.frame(vec![moved(face.center())]);
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(value.get(), before, "a notch over the open face does not preview or pick");
+    assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "the open list remains open");
+
+    let three = fixture.by_label("Three").expect("the Three option is visible");
+    fixture.click(&three).settle();
+    assert_eq!(value.get(), 3, "pointer selection remains available");
+
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(value.get(), 4, "keyboard selection remains available");
+}
+
+#[trial]
+fn no_wheel_picking_keeps_popup_wheel_scrolling_the_list() {
+    use craft_ui::testing::pointer::moved;
+
+    let value = Rc::new(Cell::new(40u8));
+    let seen = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries: Vec<Entry<u8>> = (0..60u8).map(|at| Entry::new(at, format!("Item {at}"))).collect();
+        let mut shown = seen.get();
+        Select::new("Pick", Bind::bound(&mut shown), &entries).no_wheel_picking().show(ui);
+        seen.set(shown);
+    });
+    fixture.room(egui::Vec2::new(400.0, 240.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    let list = fixture.by_role(Role::LIST_BOX).first().expect("Alt+Down opens the list").rect;
+    let before = fixture.by_label("Item 40").expect("the held row is visible").rect.top();
+    fixture.frame(vec![moved(list.center()), wheel_lines(-2.0)]);
+    fixture.settle();
+    let after = fixture.by_label("Item 40").expect("the held row remains in the list").rect.top();
+    assert_eq!(value.get(), 40, "popup scrolling does not change the selected value");
+    assert_ne!(after, before, "the popup's own wheel path scrolls its rows");
 }
