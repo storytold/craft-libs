@@ -954,10 +954,13 @@ impl BodyHooks<'_> {
         if !stage.is_peek() && MemoryStage::peek_session::<ScrollState>(ctx, sub(id, "scroll")).reset_pending {
             pass_state::with::<Jumps, _>(ctx, |jumps| jumps.0.retain(|(owner, ..)| *owner != id));
             let state = stage.session::<ScrollState>(sub(id, "scroll"));
-            *state = ScrollState { follow_end: Some(false), extent: state.extent, ..ScrollState::default() };
-            sizing::request_discard(ctx, sizing::Rerun::HeldUpdate);
-            if !ctx.will_discard() {
-                repaint::request(ctx);
+            let reset_pending = !self.open_at_read || crate::runtime::overlay::drawing_exiting(ctx);
+            *state = ScrollState { reset_pending, follow_end: Some(false), extent: state.extent, ..ScrollState::default() };
+            if !reset_pending {
+                sizing::request_discard(ctx, sizing::Rerun::HeldUpdate);
+                if !ctx.will_discard() {
+                    repaint::request(ctx);
+                }
             }
         }
     }
@@ -1058,7 +1061,9 @@ impl BodyHooks<'_> {
         if opening && bound_scroll.is_none() && !state.reset_pending {
             *state = ScrollState::default();
         }
-        state.reset_pending = false;
+        if state.reset_pending && self.open && !crate::runtime::overlay::drawing_exiting(&ctx) {
+            state.reset_pending = false;
+        }
         self.last_extent = state.extent;
         self.scroll_bound = bound_scroll.is_some();
         let held = match bound_scroll {

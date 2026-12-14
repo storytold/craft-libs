@@ -2,17 +2,18 @@
 
 use craft_behavior::ScrollPos;
 use craft_ui::contract::{
-    ContainerProps, Lazy, MemoProps, MemoView, Mount, Overlay, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, reset_scroll,
-    scroll_position, scroll_step,
+    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Lazy, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Scroll, Show as _,
+    ShowContainer as _, Sizing, reset_scroll, scroll_position, scroll_step,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
+use craft_ui::style::StyleCx;
 use craft_ui::testing::contract::take_reveal;
 use craft_ui::testing::focus::{AccessActionKind, access_request};
 use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, MemoRun, input, is_measuring, last_frame_memo_runs, pointer, trial};
 use craft_ui_test_kit::body::Slab;
-use craft_ui_test_kit::contract::{Probe, Seen};
-use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, ViewportId, vec2};
+use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
+use egui::{Id, Key, Modifiers, Pos2, Rect, Response, Ui, ViewportId, vec2};
 use std::cell::{Cell, RefCell};
 
 fn body(ui: &mut Ui, id: Id) {
@@ -78,8 +79,11 @@ fn resetting_before_body_layout_cancels_its_pending_wheel_share() {
     assert!(reset.get().is_none(), "the frame invoked the reset");
     assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "the pending wheel share cannot scroll past the reset");
 
+    frames.frame(vec![pointer::moved(Pos2::new(400.0, 100.0)), pointer::wheel(-80.0)], &mut show);
+    assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "the old gesture cannot scroll the reset body from outside");
+
     reset.set(Some(other));
-    frames.frame(vec![pointer::wheel(-80.0)], &mut show);
+    frames.frame(vec![pointer::moved(Pos2::new(100.0, 100.0)), pointer::wheel(-80.0)], &mut show);
     assert!(scroll_position(&frames.ctx, owner).y > 0.0, "resetting another owner preserves the later wheel event");
 }
 
@@ -178,6 +182,74 @@ fn resetting_before_opening_an_end_anchored_layer_starts_it_at_the_top() {
             assert!(offset.y > 0.0, "the layer follows the end when there is no reset");
         }
     }
+}
+
+#[derive(Component)]
+#[component(container)]
+struct ScrollLayer<'a> {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    open: Bind<'a, bool>,
+}
+
+impl Component for ScrollLayer<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: ScrollLayerStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for ScrollLayer<'_> {
+    fn open(&mut self) -> Option<BindMut<'_, bool>> {
+        Some(self.open.reborrow())
+    }
+}
+
+#[trial]
+fn resetting_an_exiting_end_anchored_layer_starts_it_at_the_top_when_reopened() {
+    let mut frames = Frames::new();
+    let id = Id::unique("reset exiting end-anchored layer");
+    let bounds = Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0));
+    let open = Cell::new(true);
+    let exiting = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        let props = ContainerProps::new()
+            .mount(Mount::Layer(Overlay::floating().bounds(bounds)))
+            .sizing(Sizing::Content)
+            .scroll(Scroll::vertical().anchored_end());
+        ScrollLayer { common: Common::new(), props, open: Bind::given(open.get()) }.id(id).show(ui, |ui, _| {
+            if !ui.is_sizing_pass() {
+                exiting.set(!open.get());
+            }
+            Block::new(vec2(100.0, 800.0)).show(ui);
+        });
+    };
+    frames.idle(3, &mut show);
+    frames.advance(1.0);
+    frames.idle(1, &mut show);
+    assert!(scroll_position(&frames.ctx, id).y > 0.0, "the layer starts by following the end");
+    frames.still_clock();
+    open.set(false);
+    frames.idle(1, &mut show);
+    assert!(exiting.get(), "the layer body runs during its exit animation");
+    reset_scroll(&frames.ctx, id);
+    exiting.set(false);
+    frames.idle(1, &mut show);
+    assert!(exiting.get(), "the exiting body runs after the reset");
+
+    open.set(true);
+    frames.idle(3, &mut show);
+    assert!(!exiting.get(), "the layer reopened");
+    assert_eq!(scroll_position(&frames.ctx, id), ScrollPos::default(), "the reopened layer starts at the reset offset");
 }
 
 #[trial]

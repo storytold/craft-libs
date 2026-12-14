@@ -708,9 +708,18 @@ pub(crate) fn take(ctx: &Context, id: Id) -> Option<Wheel> {
     })
 }
 
-/// Drops the wheel input already routed to `id` in any viewport.
-pub(crate) fn discard_share(ctx: &Context, id: Id) {
-    PerViewport::<State>::each(ctx, |state| state.shares.retain(|(owner, _)| *owner != id));
+/// Drops the wheel input routed to a reset scroll owner in any viewport and releases its gesture.
+pub(crate) fn reset_scroll_owner(ctx: &Context, id: Id) {
+    PerViewport::<State>::each(ctx, |state| {
+        state.shares.retain(|(owner, _)| *owner != id);
+        state.eases.remove(&id);
+        state.device_ended = state.device_ended.filter(|ended| ended.owner != id);
+        state.stand_in = state.stand_in.filter(|(owner, child)| *owner != id && *child != id);
+        if state.gesture.owner == Some(id) {
+            state.gesture.end(f64::INFINITY);
+            state.clear_claim(Claim::default());
+        }
+    });
 }
 
 /// `wheel`, a share `id` took, as whole notches of the value control `id` ([`WheelCarry::carry`]): the part notch an
