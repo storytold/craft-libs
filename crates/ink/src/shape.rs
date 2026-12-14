@@ -158,28 +158,35 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     let fits = corners.len() >= 3 && corners.len() <= MAX_CORNERS && p.iter().all(|q| polygon_distance(&corners, *q) <= 0.08 * diag);
     // A thin upright quadrilateral must pass the outline segment and lap checks too: a displaced
     // midpoint or a long retrace hides inside the polygon fit even though every sample is near a
-    // side. Rejecting it as a Rectangle must not return the same box corners as a Polygon.
-    let thin_clean = if corners.len() == 4 && upright(&corners) {
-        let [x, y, w, h] = bbox(&corners);
-        if w.min(h) <= 0.1 * w.hypot(h) {
-            let tol = (0.25 * w.min(h)).max(1.5);
+    // side. Check the fitted quad in its own frame; the axis-aligned box decides whether the
+    // result is the axis-aligned Rectangle or a rotated four-corner Polygon.
+    let (fitted_clean, box_clean) = if corners.len() == 4 && upright(&corners) {
+        let sides: Vec<f32> = (0..4).map(|i| dist(corners[i], corners[(i + 1) % 4])).collect();
+        let min_side = sides.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_side = sides.iter().copied().fold(0.0f32, f32::max);
+        if min_side * 10.0 <= max_side {
+            let [x, y, w, h] = bbox(&corners);
+            let tol_box = (0.25 * w.min(h)).max(1.5);
             let ring = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
-            p.windows(2).all(|pair| segment_within_box(pair[0], pair[1], [x, y, w, h], tol)) && perimeter_covered(&p, &ring, tol)
+            let boxed = p.windows(2).all(|pair| segment_within_box(pair[0], pair[1], [x, y, w, h], tol_box)) && perimeter_covered(&p, &ring, tol_box);
+            (fitted_quad_clean(&p, &corners, (0.25 * min_side).max(1.5)), boxed)
         } else {
-            true
+            (true, true)
         }
     } else {
-        true
+        (true, true)
     };
     let polygonal = fits && is_proper_ring(&corners) && straight_sides(&p, &corners);
     if polygonal {
         if corners.len() == 4 && upright(&corners) {
-            if !thin_clean {
+            if !fitted_clean {
                 return None;
             }
-            let [x, y, w, h] = bbox(&corners);
-            let (x, y, w, h) = snap_square(x, y, w, h);
-            return Some(InkShape::Rectangle { x, y, w, h });
+            if box_clean {
+                let [x, y, w, h] = bbox(&corners);
+                let (x, y, w, h) = snap_square(x, y, w, h);
+                return Some(InkShape::Rectangle { x, y, w, h });
+            }
         }
         if corners.len() <= MAX_CORNERS {
             return Some(InkShape::Polygon(corners));
@@ -191,7 +198,7 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
         let (x, y, w, h) = snap_square(x0, y0, w, h);
         return Some(InkShape::Ellipse { x, y, w, h });
     }
-    if fits && is_proper_ring(&corners) && corners.len() <= MAX_CORNERS && thin_clean {
+    if fits && is_proper_ring(&corners) && corners.len() <= MAX_CORNERS && fitted_clean {
         return Some(InkShape::Polygon(corners));
     }
     // A wobbly round stroke is still an ellipse.
@@ -611,6 +618,37 @@ fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
         }
     }
     ring
+}
+
+/// Whether the stroke stays on and makes one lap around the quadrilateral through `corners`,
+/// measured in the quad's own frame: a thin rectangle rotated a degree or two does not follow its
+/// axis-aligned bounding box.
+fn fitted_quad_clean(p: &[[f32; 2]], corners: &[[f32; 2]], tol: f32) -> bool {
+    let Some(&a) = corners.first() else { return false };
+    let Some((from, to)) = (0..4).map(|i| (corners[i], corners[(i + 1) % 4])).max_by(|x, y| dist(x.0, x.1).total_cmp(&dist(y.0, y.1))) else {
+        return false;
+    };
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    let len = dx.hypot(dy);
+    if len <= 0.0 {
+        return false;
+    }
+    // Orthonormal frame along the longest side: a slightly skewed hand-drawn quad and an exactly
+    // rotated rectangle both become an axis-aligned box here.
+    let (ux, uy) = (dx / len, dy / len);
+    let (vx, vy) = (-uy, ux);
+    let to_local = |q: [f32; 2]| {
+        let (x, y) = (q[0] - a[0], q[1] - a[1]);
+        [x * ux + y * uy, x * vx + y * vy]
+    };
+    let local_corners: Vec<[f32; 2]> = corners.iter().map(|q| to_local(*q)).collect();
+    let [x0, y0, w, h] = bbox(&local_corners);
+    if w <= 0.0 || h <= 0.0 {
+        return false;
+    }
+    let local_points: Vec<[f32; 2]> = p.iter().map(|q| to_local(*q)).collect();
+    let ring = [[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h]];
+    local_points.windows(2).all(|pair| segment_within_box(pair[0], pair[1], [x0, y0, w, h], tol)) && perimeter_covered(&local_points, &ring, tol)
 }
 
 /// Whether the original stroke has a sharp turn that the simplified `ring` dropped by more than
@@ -1567,6 +1605,18 @@ mod tests {
         // 208, but net progress is only 200, so the outline is incomplete.
         let gapped = [[8.0, 0.0], [16.0, 0.0], [8.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0]];
         assert!(!matches!(recognise(&gapped), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&gapped));
+    }
+
+    #[test]
+    fn a_thin_rotated_quadrilateral_is_checked_in_its_own_frame() {
+        // A 100 x 4 rectangle rotated about 1.15 degrees still passes `upright`, but its stroke does
+        // not follow the axis-aligned bounding box. Valid in its fitted frame, it stays a Polygon;
+        // when the fitted outline is crossed or retraced it stays ink.
+        let rotated = [[0.0, 0.0], [100.0, 2.0], [99.92, 6.0], [-0.08, 4.0], [0.0, 0.0]];
+        let Some(InkShape::Polygon(c)) = recognise(&rotated) else { panic!("{:?}", recognise(&rotated)) };
+        assert_eq!(c.len(), 4, "{c:?}");
+        let clean = [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0]];
+        assert!(matches!(recognise(&clean), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&clean));
     }
 
     #[test]

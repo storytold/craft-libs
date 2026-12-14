@@ -96,7 +96,15 @@ impl Lasso {
                 let rs = dy / span;
                 if rs != 0.0 && rs.is_finite() && !rs.is_subnormal() { width * rs } else { (width * dy) / span }
             };
-            if (a[1] > y) != (b[1] > y) && x < near[0] + along {
+            let crosses = if along != 0.0 || dy == 0.0 || width == 0.0 {
+                x < near[0] + along
+            } else {
+                // The true offset is nonzero but below the smallest subnormal, so its sign is the
+                // only thing it can contribute; `x - near[0]` is either zero or at least as large.
+                let lhs = x - near[0];
+                lhs < 0.0 || (lhs == 0.0 && width > 0.0)
+            };
+            if (a[1] > y) != (b[1] > y) && crosses {
                 inside = !inside;
             }
         }
@@ -214,6 +222,15 @@ mod tests {
         for polygon in [tiny, tiny_rev] {
             let lasso = Lasso::new(&polygon).expect("a triangle");
             assert!(lasso.contains([0.0, f64::from_bits(1)]), "{polygon:?}");
+        }
+        // Normal slopes with an offset below the smallest subnormal: the point is strictly inside
+        // even though the crossing offsets ±m/2 cannot be represented.
+        let m = f64::from_bits(1);
+        let subnormal = [[0.0, 0.0], [m, 16.0 * m], [-m, 16.0 * m]];
+        let subnormal_rev = [[-m, 16.0 * m], [m, 16.0 * m], [0.0, 0.0]];
+        for polygon in [subnormal, subnormal_rev] {
+            let lasso = Lasso::new(&polygon).expect("a triangle");
+            assert!(lasso.contains([0.0, 8.0 * m]), "{polygon:?}");
         }
     }
 
