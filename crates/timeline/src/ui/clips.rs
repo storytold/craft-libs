@@ -2055,9 +2055,15 @@ impl Lane<'_> {
             }
             Grab::Edge { clip, edge, kind, .. } => Some(ClipEdit::Trim { clip, edge, kind, delta: Tick::ZERO, linked: pressed.linked }),
             // The host fills the clips a Track Select drag moves from the press time it was told.
-            Grab::Track => {
-                Some(ClipEdit::Move { clips: Vec::new(), delta: Tick::ZERO, track_delta: 0, new_track: false, copy: false, insert: false })
-            }
+            Grab::Track => Some(ClipEdit::Move {
+                clips: Vec::new(),
+                delta: Tick::ZERO,
+                track_delta: 0,
+                new_track: false,
+                copy: false,
+                insert: false,
+                grabbed: None,
+            }),
             Grab::Body(clip) => match self.tool {
                 TimelineTool::Slip => Some(ClipEdit::Slip { clip, delta: Tick::ZERO }),
                 TimelineTool::Slide => Some(ClipEdit::Slide { clip, delta: Tick::ZERO }),
@@ -2068,6 +2074,7 @@ impl Lane<'_> {
                     new_track: false,
                     copy: false,
                     insert: false,
+                    grabbed: Some(clip),
                 }),
                 _ => None,
             },
@@ -2099,6 +2106,7 @@ impl Lane<'_> {
                     new_track: false,
                     copy: mods.alt,
                     insert: mods.cmd,
+                    grabbed: None,
                 };
                 Some((edit, None))
             }
@@ -2128,8 +2136,15 @@ impl Lane<'_> {
                     };
                     // Shift moves to another track only: the clips keep their time, and nothing snaps.
                     let (delta, hit) = if mods.shift { (Tick::ZERO, None) } else { (offset.max(-first), hit) };
-                    let edit =
-                        ClipEdit::Move { clips: pressed.moving.clone(), delta, track_delta: 0, new_track: false, copy: mods.alt, insert: mods.cmd };
+                    let edit = ClipEdit::Move {
+                        clips: pressed.moving.clone(),
+                        delta,
+                        track_delta: 0,
+                        new_track: false,
+                        copy: mods.alt,
+                        insert: mods.cmd,
+                        grabbed: Some(clip),
+                    };
                     Some((edit, hit))
                 }
                 _ => None,

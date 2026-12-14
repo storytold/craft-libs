@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: a clip move names the clip it was pressed on
+
+- `ClipEdit::Move` has a `grabbed` field: the clip the drag was pressed on, one of `clips`, or none for a Track
+  Select drag. `track_delta` counts tracks of that clip's kind, so an app that moves linked video and audio together
+  can tell which clips follow the pointer across tracks and keep the ones of the other kind on their own tracks
+  (storytold/filmcraft#1484).
+
 ### craft-ui-widgets: semibold document tab titles can use the regular-width face
 
 - `TabTitleWidth`, an env value an app sets at its root, picks the face of a standard-size document tab's title under
