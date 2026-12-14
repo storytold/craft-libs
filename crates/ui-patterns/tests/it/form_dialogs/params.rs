@@ -2752,8 +2752,13 @@ fn a_hosted_popup_range_forwards_dialog_step_keys() {
         let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 51.0, SliderScale::Linear)).step(1.0).decimals(0).popup_slider();
         let opacity = if opted_in { opacity.dialog_step_keys() } else { opacity };
         let host = Rc::new(RefCell::new(DialogHost::new()));
-        let id = host.borrow_mut().open(HostedParamDialog::new(ParamDialog::new("dialog-step-keys", "Layer", vec![opacity])));
-        let mut fixture = Fixture::new(dialogs(host.clone()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "dialog-step-keys", DialogFields::new(), move |fields| {
+            ParamDialog::new("dialog-step-keys", "Layer", vec![opacity.clone()]).values(Bind::bound(fields))
+        }));
+        fixture.settle();
         let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the actual hosted field");
         fixture.click(&field).key(Key::ArrowUp, Modifiers::SHIFT).settle();
         let number = || host.borrow().get_by_id::<HostedParamDialog>(id).expect("the form remains open").fields().number("opacity");
