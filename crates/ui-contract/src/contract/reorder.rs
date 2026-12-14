@@ -11,12 +11,17 @@ use egui::{Context, Pos2, Rect};
 /// Rows per second the view scrolls at when the pointer is a full edge band beyond the view's edge.
 pub(crate) const EDGE_ROWS_PER_SECOND: f32 = 4.0;
 
+/// The widest edge band, in points, of a drag of files from the OS: past it the pointer is away from the true edge.
+pub(crate) const OS_EDGE_BAND: f32 = 48.0;
+
 /// The signed scroll step, in the view's units, of a drag whose pointer is `at` from the view's top edge in a `view`
 /// tall view of `row` tall rows: the band is `row.min(view / 2.0)`, the step grows with the depth into it (past the
 /// edge it is the full rate), and `dt` is the frame's time. Zero outside both bands, and linear in `dt`, so a step of
-/// `dt = 1.0` tells whether the pointer is in a band.
-pub(crate) fn edge_step(view: f32, row: f32, at: f32, dt: f32) -> f32 {
-    let band = row.min(view / 2.0);
+/// `dt = 1.0` tells whether the pointer is in a band. A drag of files from the OS (`os_files`) has bands of at most
+/// `OS_EDGE_BAND` and a quarter of the view each, so its middle half rests: a pointer the OS holds still over a short
+/// view of tall rows scrolls nothing, while one held at an edge still reaches the rows past it.
+pub(crate) fn edge_step(view: f32, row: f32, at: f32, dt: f32, os_files: bool) -> f32 {
+    let band = if os_files { row.min(view / 4.0).min(OS_EDGE_BAND) } else { row.min(view / 2.0) };
     if band <= 0.0 {
         return 0.0;
     }

@@ -181,10 +181,9 @@ fn a_drag_held_at_a_scroll_bodys_edge_scrolls_it_once_per_frame() {
     assert!((lines[1].get() - rest.0).abs() < 0.5, "the panel around the table does not step too: {} -> {}", rest.0, lines[1].get());
 }
 
-/// Files from the OS hovering at a scroll body's edge scroll nothing under a still pointer: the OS holds that pointer,
-/// not the app, so the gap they hover stays where it is.
-#[trial]
-fn os_files_held_at_a_scroll_bodys_edge_scroll_nothing() {
+/// Hovers files from the OS at `y` below the top of a 200 pt scroll body of 20 pt rows with a gap-taking list in it,
+/// holds them there for `HELD` frames, and gives how far the body scrolled and the gaps the hover named.
+fn hold_os_files_at(y: f32) -> (f32, Vec<Option<PendingDrop<usize>>>) {
     let line = Cell::new(0.0f32);
     let gaps = RefCell::new(Vec::new());
     let mut frames = Frames::new();
@@ -206,13 +205,27 @@ fn os_files_held_at_a_scroll_bodys_edge_scroll_nothing() {
     };
     frames.idle(3, &mut show);
     let rest = line.get();
-    let at = Pos2::new(ORIGIN.x + PANEL.x / 2.0, ORIGIN.y + PANEL.y - 5.0);
     frames.hover_files(&["a.png"]);
-    frames.frame(vec![pointer::moved(at)], &mut show);
+    frames.frame(vec![pointer::moved(Pos2::new(ORIGIN.x + PANEL.x / 2.0, ORIGIN.y + y))], &mut show);
     gaps.borrow_mut().clear();
     frames.idle(HELD, &mut show);
-    assert!((line.get() - rest).abs() < 0.5, "the body scrolls under files from the OS: {rest} -> {}", line.get());
-    let gaps = gaps.borrow();
+    (rest - line.get(), gaps.take())
+}
+
+/// Files from the OS held at a scroll body's edge scroll it, so a gap past the visible rows can be reached.
+#[trial]
+fn os_files_held_at_a_scroll_bodys_edge_scroll_it() {
+    let (moved, gaps) = hold_os_files_at(PANEL.y - 5.0);
+    assert!(moved > 1.0, "the body scrolls under files from the OS held at its edge: {moved}");
+    assert!(gaps.iter().any(Option::is_some), "the files hover a gap: {gaps:?}");
+}
+
+/// Files from the OS held in the middle of a scroll body, away from its edges, scroll nothing under a still pointer:
+/// the gap they hover stays where it is.
+#[trial]
+fn os_files_held_away_from_a_scroll_bodys_edges_scroll_nothing() {
+    let (moved, gaps) = hold_os_files_at(PANEL.y / 2.0 + 10.0);
+    assert!(moved.abs() < 0.5, "the body scrolls under files from the OS held in its middle: {moved}");
     assert!(gaps.first().is_some_and(Option::is_some), "the files hover a gap: {gaps:?}");
     assert!(gaps.iter().all(|seen| *seen == gaps[0]), "the gap under the still pointer changes: {gaps:?}");
 }

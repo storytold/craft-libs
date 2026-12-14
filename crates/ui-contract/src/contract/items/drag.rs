@@ -402,18 +402,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Scrolls the rows while the pointer, `y` below the rows' top edge, is within a row of an edge of the `view`,
     /// faster the further past it, up to `EDGE_ROWS_PER_SECOND` a full band in or beyond the edge: the rate of a row
     /// drag or a marquee near the edge of a scroll region. It asks for the next frame only while the pointer is in or
-    /// past a band, so a drag held over the middle rests. Files dragged in from the OS scroll nothing: the OS holds
-    /// that pointer, not the app.
+    /// past a band, so a drag held over the middle rests. Files dragged in from the OS have narrower bands
+    /// (`reorder::edge_step`), so a short view rests under a still pointer away from its edge.
     ///
     /// The step is the frame's time, taken once: a pass that repeats a frame carries no input and scrolls nothing, as
     /// the body's scroll strips do (`body/scroll.rs`, `scroll_input`).
     pub(super) fn edge_scroll(&mut self, cx: &Cx<'_, C>, layout: &C::ItemLayout, view: f32, y: f32) {
-        if !self.scrolls || self.source.is_empty() || drag::carries_os_files(&cx.core.ctx) {
+        if !self.scrolls || self.source.is_empty() {
             return;
         }
         let row = layout.rect(0, ScrollPos::default()).height();
         // The step is linear in the frame's time, so the rate for one second says whether the pointer is in a band.
-        let rate = reorder::edge_step(view, row, y, 1.0);
+        let rate = reorder::edge_step(view, row, y, 1.0, drag::carries_os_files(&cx.core.ctx));
         if rate == 0.0 {
             return;
         }
