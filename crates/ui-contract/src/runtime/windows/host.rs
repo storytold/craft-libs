@@ -488,6 +488,15 @@ impl WindowHost {
     /// Returns the clamped size even when no size command goes out, or `None` if `size` was omitted.
     #[doc(hidden)]
     pub fn keep_merged(&self, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> Option<Vec2> {
+        self.keep_merged_with_status(viewport, pos, size).1
+    }
+
+    /// Like [`Self::keep_merged`], returning whether all requested geometry was accepted alongside the clamped size.
+    /// An unknown or held window returns false. A request for a supported value the window already has succeeds
+    /// without a command. On a backend without window positions, a position request returns false and any requested
+    /// size is handled independently.
+    #[doc(hidden)]
+    pub fn keep_merged_with_status(&self, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> (bool, Option<Vec2>) {
         super::viewport::keep_merged(&self.ctx, viewport, pos, size)
     }
 

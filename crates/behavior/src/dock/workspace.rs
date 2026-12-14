@@ -4,7 +4,7 @@
 //! Storage, file names and size caps stay with the application. A file that does not parse or
 //! validate, or comes from a newer version, should be kept on disk and not overwritten.
 
-use std::{collections::HashSet, hash::Hash};
+use std::{collections::HashSet, hash::Hash, sync::Arc};
 
 use craft_tracked::{Revision, Tracked};
 
@@ -119,6 +119,23 @@ impl<P> Workspace<P> {
     /// The generation of this live workspace: it moves with every [`replace`](Self::replace) and nothing else.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Installs an edited workspace, acknowledging native placement reports before a snapshot can restore it.
+    /// Use this when installing a candidate assembled by replaying dock actions.
+    pub fn install(current: &mut Arc<Self>, next: Arc<Self>) {
+        let previous = std::mem::replace(current, next);
+        previous.acknowledge_native_changes(current);
+    }
+
+    /// Acknowledges native reports superseded by a successful write through a live binding.
+    #[doc(hidden)]
+    pub fn acknowledge_native_changes(&self, next: &Self) {
+        for window in &self.layout.floating {
+            if !next.layout.floating.iter().any(|after| after.id == window.id && after.native_source.same_as(&window.native_source)) {
+                window.native_source.supersede();
+            }
+        }
     }
 
     /// The workspace with its arrangement replaced by `layout`, for a stored set whose saved arrangement is kept apart.

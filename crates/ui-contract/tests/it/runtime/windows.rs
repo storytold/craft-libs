@@ -6664,12 +6664,14 @@ fn a_position_only_merge_keeps_the_latest_native_resize() {
         let pending_checked = Cell::new(false);
         let frame = |content: Vec2, resize: bool| {
             windows.frame(vec![], vec![], |ui| {
+                let root_frame = WindowHost::of(ui.ctx()).root_frame();
                 let overlay = Overlay::floating().placed(Rect::from_min_size(at.min, content));
                 let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
                 Palette { common: Common::new(), props }.label("tool").id_salt("tool").show(ui, |ui, _| {
                     ui.allocate_exact_size(content, egui::Sense::hover());
                     let host = WindowHost::of(ui.ctx());
                     if host.current() != ViewportId::ROOT && !ui.is_sizing_pass() {
+                        assert_eq!(host.root_frame(), root_frame, "the child shares the root frame number");
                         viewport.set(Some(host.current()));
                         if resize {
                             let place = host.placement(host.current(), None).expect("the pending placement");
@@ -6681,6 +6683,14 @@ fn a_position_only_merge_keeps_the_latest_native_resize() {
                 if resize {
                     let host = WindowHost::of(ui.ctx());
                     let viewport = viewport.get().expect("the palette opened");
+                    let original = host.observed_placement(viewport, None).expect("the observed geometry");
+                    assert_eq!(original.normal.size, [410.0, 310.0], "the OS report is available beside the pending mount size");
+                    assert_eq!(host.keep_merged(viewport, Some(at.min + Vec2::splat(10.0)), None), None);
+                    assert_eq!(
+                        host.observed_placement(viewport, None).expect("the observed geometry").normal.size,
+                        original.normal.size,
+                        "a position correction leaves the observed size available"
+                    );
                     let size = Vec2::new(320.0, 240.0);
                     let position = host.placement(viewport, None).expect("the position before resizing").position();
                     assert!(host.act(viewport, WindowAction::SetInnerSize(size)));
@@ -6689,7 +6699,7 @@ fn a_position_only_merge_keeps_the_latest_native_resize() {
                         position,
                         "{os:?}: resizing keeps the pending position rather than the lagging report"
                     );
-                    host.keep_merged(viewport, Some(at.min + Vec2::splat(20.0)), None);
+                    assert_eq!(host.keep_merged_with_status(viewport, Some(at.min + Vec2::splat(20.0)), None), (true, None));
                     assert_eq!(
                         host.placement(viewport, None).expect("the placement").normal.size,
                         [size.x, size.y],
@@ -6700,10 +6710,80 @@ fn a_position_only_merge_keeps_the_latest_native_resize() {
         };
         frame(Vec2::new(200.0, 100.0), false);
         frame(Vec2::new(200.0, 100.0), false);
-        windows.child_info(report(at.translate(Vec2::splat(10.0))));
+        windows.child_info(report(Rect::from_min_size(at.min + Vec2::splat(10.0), at.size() + Vec2::splat(10.0))));
         frame(Vec2::new(250.0, 120.0), true);
         assert!(pending_checked.get(), "the actual child pass checked the pending placement");
     }
+}
+
+/// A host can mount a viewport without accepting geometry commands.
+#[trial]
+fn a_merge_reports_rejected_geometry_and_accepts_an_already_placed_window() {
+    let shell = ShellInfo::default().os(Os::Linux).caps(Caps::VIEWPORTS);
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0));
+    windows.child_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    let viewport = Cell::new(None);
+    let frame = |check| {
+        windows.frame(vec![], vec![], |ui| {
+            let overlay = Overlay::floating().placed(at);
+            let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+            Palette { common: Common::new(), props }.label("tool").id_salt("tool").show(ui, |ui, _| {
+                let host = WindowHost::of(ui.ctx());
+                if host.current() != ViewportId::ROOT && !ui.is_sizing_pass() {
+                    viewport.set(Some(host.current()));
+                }
+            });
+            if check {
+                let host = WindowHost::of(ui.ctx());
+                let viewport = viewport.get().expect("the host opened the viewport");
+                assert_eq!(host.keep_merged_with_status(viewport, Some(at.min), Some(at.size())), (true, Some(at.size())));
+                let moved = at.min + Vec2::splat(20.0);
+                let grown = at.size() + Vec2::splat(20.0);
+                assert_eq!(host.keep_merged_with_status(viewport, Some(moved), None), (false, None));
+                assert_eq!(host.keep_merged_with_status(viewport, None, Some(grown)), (false, Some(grown)));
+                let legacy_size: Option<Vec2> = host.keep_merged(viewport, None, Some(grown));
+                assert_eq!(legacy_size, Some(grown), "the size-only API reports the size even when a command is rejected");
+                assert_eq!(host.keep_merged_with_status(viewport, Some(moved), Some(grown)), (false, Some(grown)));
+                assert_eq!(host.keep_merged_with_status(viewport, Some(at.min), Some(at.size())), (true, Some(at.size())));
+            }
+        })
+    };
+    frame(false);
+    let out = frame(true);
+    assert!(!out.commands.iter().any(|(_, command)| matches!(command, ViewportCommand::OuterPosition(_) | ViewportCommand::InnerSize(_))));
+}
+
+/// A backend without desktop positions can still accept a size in the same request as an unsupported move.
+#[trial]
+fn a_positionless_merge_rejects_the_move_and_applies_the_size() {
+    let shell = ShellInfo::default().os(Os::Linux).backend(Backend::Wayland).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let at = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    windows.child_info(ViewportInfo { inner_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    let show = |ui: &mut egui::Ui| {
+        let overlay = Overlay::floating().placed(at);
+        let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+        Palette { common: Common::new(), props }.label("Positionless").id_salt("positionless").show(ui, |_, _| {});
+    };
+    let opened = windows.frame(vec![], vec![], show);
+    let viewport = builder_titled(&opened, "Positionless").0;
+    let grown = at.size() + Vec2::splat(20.0);
+    let out = windows.frame(vec![], vec![], |ui| {
+        show(ui);
+        let host = WindowHost::of(ui.ctx());
+        assert_eq!(host.keep_merged_with_status(viewport, None, Some(at.size())), (true, Some(at.size())));
+        assert_eq!(host.keep_merged_with_status(viewport, Some(at.min), None), (false, None), "the content origin is not a desktop position");
+        let moved = at.min + Vec2::splat(20.0);
+        assert_eq!(host.keep_merged_with_status(viewport, Some(moved), Some(grown)), (false, Some(grown)));
+        assert_eq!(host.keep_merged_with_status(viewport, None, Some(grown)), (true, Some(grown)));
+    });
+    let geometry: Vec<_> = out
+        .commands
+        .into_iter()
+        .filter(|(id, command)| *id == viewport && matches!(command, ViewportCommand::OuterPosition(_) | ViewportCommand::InnerSize(_)))
+        .collect();
+    assert_eq!(geometry, vec![(viewport, ViewportCommand::InnerSize(grown))]);
 }
 
 /// Commands stay pending across root passes. After their frame ends, a report may update one geometry axis while

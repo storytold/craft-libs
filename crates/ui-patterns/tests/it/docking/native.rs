@@ -2,15 +2,16 @@
 //! docking the whole window by dragging its title row. A context menu opened in a palette places its popup window as
 //! it places the menu in the main window; the palette's own menus keep their place and take the arrow keys in theirs.
 
-use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, Workspace};
+use craft_behavior::dock::{Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Node, Permissions, SplitSize, Target, Workspace};
 use craft_behavior::placement::Placement;
-use craft_behavior::{Intent, Monitor, MonitorKey};
+use craft_behavior::value::{EditEvent, Mixed};
+use craft_behavior::{Axis, Intent, Monitor, MonitorKey};
 use craft_host::target::{Backend, Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
 use craft_ui::contract::Role;
 use craft_ui::contract::{Bind, BodyCx, DropMark, Entry, PlainData, Show as _, ShowContainer as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
-use craft_ui::docking::{DockConfig, DockGrid, DockPanels, GroupAt, PanelSpec, PanelSpecs, native};
+use craft_ui::docking::{DividerKind, DockConfig, DockGrid, DockPanels, GroupAt, PanelSpec, PanelSpecs, SourceKind, native};
 use craft_ui::menu::{GroupItem, Menu, MenuItem, PanelRow};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::pickers::Select;
@@ -19,6 +20,7 @@ use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandSet as _, EditCommands, FirePhase, Scope};
 use craft_ui::runtime::env::{RootEnv, Scale};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::runtime::windows::ResizeEdge;
 use craft_ui::runtime::{drag, keys};
 use craft_ui::testing::access::{AccessTree, focused_key};
 use craft_ui::testing::focus::key_release;
@@ -612,6 +614,110 @@ fn a_native_palette_records_its_place_once_its_move_ends_and_not_in_each_pass_of
     assert!(after >= 1, "the place the window was let go at is recorded once the move ends");
     let placed = dock.workspace.layout().floating[0].native.as_ref().and_then(Placement::position);
     assert_eq!(placed.map(Pos2::from), Some(window.min), "the workspace holds where the window was let go");
+}
+
+/// App resizes on the first and a later title-row move pass wait until release and keep the release position.
+#[trial]
+fn a_native_palette_keeps_an_app_width_edited_during_a_title_row_move() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Linux, Arc::clone(&system));
+    let mut window = FLOAT_AT;
+    let mut desktop = window.min + ROW_AT.to_vec2();
+    system.set_pointer(Some([desktop.x, desktop.y]));
+    for events in [vec![moved(ROW_AT)], vec![press(ROW_AT)]] {
+        dock.frame(events);
+    }
+    let width = window.width() + 100.0;
+    for pass in 0..4 {
+        desktop += Vec2::new(40.0, 25.0);
+        system.set_pointer(Some([desktop.x, desktop.y]));
+        if pass == 0 {
+            dock.widen = Some(width - 25.0);
+        } else if pass == 3 {
+            dock.widen = Some(width);
+        }
+        let commands = dock.frame(vec![moved(desktop - window.min.to_vec2())]).1;
+        window = placed_by(&commands, window);
+        dock.windows.child_info(info(true, window));
+        assert_eq!(window.width(), FLOAT_AT.width(), "the palette receives no width edit on move pass {pass}: {commands:?}");
+    }
+    assert_ne!(window.min, FLOAT_AT.min, "the title row moved the window");
+    desktop += Vec2::new(40.0, 25.0);
+    system.set_pointer(Some([desktop.x, desktop.y]));
+    for events in [vec![release(desktop - window.min.to_vec2())], vec![], vec![]] {
+        window = placed_by(&dock.frame(events).1, window);
+        dock.windows.child_info(info(true, window));
+    }
+    let expected = Rect::from_min_size(desktop - ROW_AT.to_vec2(), Vec2::new(width, FLOAT_AT.height()));
+    assert_eq!(window, expected, "the edited width reaches the window at its release position");
+    let place = dock.workspace.layout().floating[0].native.as_ref().expect("the palette has a placement");
+    assert_eq!((place.position(), place.normal.size), (Some(expected.min.into()), expected.size().into()));
+}
+
+/// A minimized column still takes an app width after a title-row move, even before the host applies the dock's report.
+#[trial]
+fn a_minimized_native_palette_keeps_its_deferred_size_before_the_host_applies_the_report() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Linux, Arc::clone(&system));
+    Arc::make_mut(&mut dock.workspace).apply(Action::set_minimized(1, true), false, |_| Permissions::ALL).expect("the group minimizes");
+    let mut window = FLOAT_AT;
+    for _ in 0..3 {
+        placed_frame(&mut dock, vec![], &mut window);
+    }
+    let strip = window.size();
+    assert!(strip.y < FLOAT_AT.height(), "the window shrank to its strips");
+    let viewport = dock.palette.expect("the dock opened the palette");
+    let frame = |dock: &mut NativeDock, window: &mut Rect, events, edit: Option<Vec2>| {
+        let mut actions = Vec::new();
+        let workspace = &mut dock.workspace;
+        let out = dock.windows.frame(vec![], events, |ui| {
+            if let Some(size) = edit {
+                let mut place = native::native_place(ui.ctx(), &workspace.layout().floating[0], viewport).expect("the dock showed the palette");
+                place.normal.size = size.into();
+                Arc::make_mut(workspace).apply(Action::set_native(1, Some(place)), false, |_| Permissions::ALL).expect("the app edits the size");
+            }
+            actions =
+                DockArea::new("Native dock", Bind::given(Arc::clone(workspace)), &dock.specs, &mut Palettes, DockConfig::default()).show(ui).actions;
+        });
+        let commands: Vec<_> = out.commands.into_iter().filter(|(id, _)| *id == viewport).map(|(_, command)| command).collect();
+        *window = placed_by(&commands, *window);
+        dock.windows.child_info(info(true, *window));
+        actions
+    };
+    let mut desktop = window.min + ROW_AT.to_vec2();
+    system.set_pointer(Some([desktop.x, desktop.y]));
+    for events in [vec![moved(ROW_AT)], vec![press(ROW_AT)]] {
+        frame(&mut dock, &mut window, events, None);
+    }
+    let size = FLOAT_AT.size() + Vec2::new(100.0, 30.0);
+    for step in 0..4 {
+        desktop += Vec2::new(40.0, 25.0);
+        system.set_pointer(Some([desktop.x, desktop.y]));
+        let at = desktop - window.min.to_vec2();
+        frame(&mut dock, &mut window, vec![moved(at)], (step == 0).then_some(size));
+        assert_eq!(window.size(), strip, "the app size waits while the title row moves");
+    }
+    assert_ne!(window.min, FLOAT_AT.min, "the title row moved the window");
+    let release_at = desktop - window.min.to_vec2();
+    let expected_pos = window.min;
+    frame(&mut dock, &mut window, vec![release(release_at)], None);
+    let expected_strip = Rect::from_min_size(expected_pos, Vec2::new(size.x, strip.y));
+    let mut actions = Vec::new();
+    for _ in 0..3 {
+        actions = frame(&mut dock, &mut window, vec![], None);
+        assert_eq!(window, expected_strip, "the strip takes the edited width");
+        assert!(
+            actions.iter().any(|action| matches!(action, Action::SetNative { placement: Some(place), .. }
+                if place.normal.size == <[f32; 2]>::from(size) && place.position() == Some(expected_pos.into()))),
+            "each unapplied report keeps the expanded size at the release position: {actions:?}"
+        );
+    }
+    for action in actions {
+        Arc::make_mut(&mut dock.workspace).apply(action, false, |_| Permissions::ALL).expect("the host applies the report");
+    }
+    Arc::make_mut(&mut dock.workspace).apply(Action::set_minimized(1, false), false, |_| Permissions::ALL).expect("the group restores");
+    placed_frame(&mut dock, vec![], &mut window);
+    assert_eq!(window, Rect::from_min_size(expected_pos, size), "restoring takes the reported expanded height");
 }
 
 /// Where the OS moves windows and the app reads the system pointer and button meanwhile (macOS): the title row's press
@@ -1520,6 +1626,25 @@ fn an_app_change_of_a_native_floats_place_moves_its_window_once() {
     }
 }
 
+#[trial]
+fn an_app_placement_before_the_first_native_geometry_report_reaches_the_window() {
+    let mut dock = NativeDock::unopened(Os::Linux, Arc::new(FakeSystem::new()), float(), false, 0);
+    dock.frame(vec![]);
+    assert!(dock.palette.is_some(), "the viewport is registered");
+    assert!(dock.workspace.layout().floating[0].native.is_none(), "the window has not reported geometry");
+    let target = Rect::from_min_size(Pos2::new(1100.0, 230.0), Vec2::new(340.0, 270.0));
+    let mut placement = Placement::new(target.size().into(), 1.0);
+    placement.position_px = Some([target.min.x as i32, target.min.y as i32]);
+    Arc::make_mut(&mut dock.workspace).apply(Action::set_native(1, Some(placement)), false, |_| Permissions::ALL).expect("set the placement");
+    dock.windows.child_info(info(true, FLOAT_AT));
+    dock.windows.child_listed(Some(ViewportInfo::default()));
+    let (_, commands) = dock.frame(vec![]);
+    assert_eq!(placed_by(&commands, FLOAT_AT), target, "the window takes the placement set before its first report");
+    let place = dock.workspace.layout().floating[0].native.as_ref().expect("the workspace retains the placement");
+    assert_eq!(place.position(), Some(target.min.into()));
+    assert_eq!(Vec2::from(place.normal.size), target.size());
+}
+
 /// The OS moves a native palette and changes its height, and in the frame that reports it the app gives the palette a
 /// width of its own before the dock draws, keeping the rest of the place `native::native_place` reads. Only the
 /// palette's own pass sees the move: the root input still lists the old place, as eframe's listing of a child window
@@ -1565,9 +1690,8 @@ fn an_app_width_above_a_native_palettes_limit_is_clamped_in_the_model() {
     assert_eq!(recorded.normal.size, [expected.x, expected.y], "the model records the clamped width and the OS height");
 }
 
-/// The OS moves a native palette and resizes it to the width the app gives it in the same frame, at a new height. The
-/// size the dock sends before the palette's pass sees the resize has the old height, and a later size in that frame
-/// puts back the height the OS gave the window.
+/// The OS moves a native palette and resizes it to the width the app gives it in the same frame, at a new height.
+/// The dock resolves the edit against the geometry the child reports and keeps its new height.
 #[trial]
 fn an_app_width_that_matches_the_os_width_keeps_the_os_height() {
     let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
@@ -1603,6 +1727,19 @@ fn an_app_reads_the_native_place_before_applying_the_docks_report() {
         assert_eq!(place.position(), Some(moved.min.into()), "the host reads the new position before applying the report");
     });
     dock.windows.child_listed(None);
+    for _ in 0..2 {
+        let out = dock.windows.frame(vec![], vec![], |ui| {
+            let ctx = ui.ctx().clone();
+            let read = || native::native_place(&ctx, window, viewport).expect("the dock showed the palette");
+            assert_eq!(read().position(), Some(moved.min.into()), "the report remains readable in the next frame");
+            DockArea::new("Native dock", Bind::given(Arc::clone(&dock.workspace)), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+            assert_eq!(read().position(), Some(moved.min.into()), "drawing still reads the OS position");
+        });
+        assert!(
+            !out.commands.iter().any(|(id, cmd)| *id == viewport && matches!(cmd, ViewportCommand::OuterPosition(_))),
+            "an unapplied report cannot send the palette back"
+        );
+    }
 }
 
 /// The app puts a native palette back at the place it had before the OS last moved it, as an undo does, in the frame in
@@ -1756,17 +1893,37 @@ fn an_app_resize_keeps_the_os_window_state_in_the_native_placement() {
     }
 }
 
-/// The app gives a native palette the OS minimized a width of its own: the dock sends the window no place or size until
-/// the OS restores it.
+/// Native geometry edits wait for the OS to restore a held palette.
 #[trial]
-fn an_app_width_for_an_os_minimized_palette_sends_no_geometry() {
-    let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
-    dock.windows.child_info(ViewportInfo { minimized: Some(true), ..info(false, FLOAT_AT) });
-    dock.frame(vec![]);
-    dock.windows.child_listed(Some(info(true, FLOAT_AT)));
-    dock.widen = Some(FLOAT_AT.width() + 100.0);
-    let commands = dock.frame(vec![]).1;
-    assert!(placing(&commands).is_empty(), "the minimized window receives no geometry: {commands:?}");
+fn an_app_width_for_an_os_held_palette_is_sent_on_restore() {
+    for (minimized, maximized, fullscreen) in [(true, false, false), (false, true, false), (false, false, true)] {
+        let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
+        dock.windows.child_info(ViewportInfo {
+            minimized: Some(minimized),
+            maximized: Some(maximized),
+            fullscreen: Some(fullscreen),
+            ..info(false, FLOAT_AT)
+        });
+        dock.frame(vec![]);
+        dock.windows.child_listed(Some(info(true, FLOAT_AT)));
+        let width = FLOAT_AT.width() + 100.0;
+        dock.widen = Some(width);
+        for _ in 0..2 {
+            let commands = dock.frame(vec![]).1;
+            assert!(placing(&commands).is_empty(), "the held window receives no geometry: {commands:?}");
+        }
+
+        let restored = Rect::from_min_size(FLOAT_AT.min + Vec2::new(80.0, 45.0), FLOAT_AT.size() + Vec2::new(20.0, 40.0));
+        dock.windows.child_info(info(true, restored));
+        let (actions, commands) = dock.frame(vec![]);
+        let expected = Rect::from_min_size(restored.min, Vec2::new(width, restored.height()));
+        assert_eq!(placed_by(&commands, restored), expected, "the edit keeps the unedited restore geometry");
+        let place = dock.workspace.layout().floating[0].native.as_ref().expect("the palette has a placement");
+        assert_eq!((place.position(), place.normal.size), (Some(expected.min.into()), expected.size().into()));
+        assert!(actions.iter().any(|action| matches!(action, Action::SetNative { .. })));
+        dock.windows.child_info(info(true, expected));
+        assert!(placing(&dock.frame(vec![]).1).is_empty(), "an acknowledged edit sends no further commands");
+    }
 }
 
 /// The size and place an OS window takes from `commands`, starting at `at`.
@@ -2475,6 +2632,53 @@ fn a_float_shows_and_moves_in_the_app_window_while_the_main_window_is_full_scree
         "the drag moved the float with the pointer: {moved_to:?} from {:?}",
         start.min
     );
+}
+
+#[trial]
+fn an_in_app_resize_commits_when_a_tab_becomes_the_window_anchor() {
+    let windows = Windows::new();
+    windows.root_info(info(true, MAIN_AT));
+    let palette = float();
+    let (id, start) = (palette.id, palette.rect);
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![2], 0)), vec![palette])));
+    let run = |workspace: &mut Arc<Workspace<u32>>, events| {
+        let mut result = None;
+        windows.frame(events, vec![], |ui| {
+            let config = DockConfig::default().native_windows(false);
+            result = Some(DockArea::new("Dock", Bind::bound(workspace), &Specs::with(Permissions::ALL), &mut Palettes, config).show(ui));
+        });
+        result.expect("the dock draws")
+    };
+    run(&mut workspace, vec![]);
+    let out = run(&mut workspace, vec![]);
+    let grip = out
+        .sources
+        .iter()
+        .find(|source| matches!(source.kind, SourceKind::WindowResize(1, ResizeEdge::Right)))
+        .expect("the window has a right resize grip")
+        .rect
+        .center();
+    let end = grip + Vec2::new(48.0, 0.0);
+    run(&mut workspace, vec![moved(grip)]);
+    run(&mut workspace, vec![press(grip)]);
+    run(&mut workspace, vec![moved(grip.lerp(end, 0.5))]);
+    run(&mut workspace, vec![moved(end)]);
+    assert!(workspace.layout().floating[0].rect.width() > start.width(), "the resize is in progress");
+    Arc::make_mut(&mut workspace)
+        .apply(Action::move_panel(2, Target::at(1, DockPlacement::tab(Some(1)))), false, |_| Permissions::ALL)
+        .expect("a new tab joins the window first");
+    let window = &workspace.layout().floating[0];
+    assert_eq!(window.id, id);
+    assert_eq!(window.panels().next(), Some(&2));
+    let released = run(&mut workspace, vec![release(end)]);
+    let commit = released.edit.iter().find_map(|event| match event {
+        EditEvent::Commit { before: Mixed::Same(before), after, .. } => Some((before, after)),
+        _ => None,
+    });
+    let (before, after) = commit.expect("releasing the resize commits the gesture");
+    assert_eq!(before.layout().floating[0].rect, start, "undo restores the starting geometry");
+    assert_eq!(before.layout().floating[0].panels().next(), Some(&2), "undo keeps the inserted tab");
+    assert!(after.layout().floating[0].rect.width() > start.width(), "the commit keeps the resized width");
 }
 
 /// Palettes whose body is a veil over the window: a target inside the window that takes dropped files.
@@ -3547,6 +3751,283 @@ fn a_same_frame_native_undo_is_distinct_from_an_unapplied_report() {
     });
 }
 
+/// An applied report can be undone by restoring the original workspace before another dock draw.
+#[trial]
+fn restoring_a_native_workspace_snapshot_moves_the_palette_back() {
+    for bound in [false, true] {
+        let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
+        let viewport = dock.palette.expect("the palette opened");
+        let snapshot = Arc::clone(&dock.workspace);
+        let moved = FLOAT_AT.translate(Vec2::new(150.0, 110.0));
+        dock.windows.child_info(info(true, moved));
+        if bound {
+            dock.frame(vec![]);
+        } else {
+            dock.windows.frame(vec![], vec![], |ui| {
+                let out = DockArea::new("Native dock", Bind::given(Arc::clone(&dock.workspace)), &dock.specs, &mut Palettes, DockConfig::default())
+                    .show(ui);
+                let mut candidate = dock.workspace.as_ref().clone();
+                candidate.apply_all(out.actions, false, |_| Permissions::ALL).expect("apply the report");
+                Workspace::install(&mut dock.workspace, Arc::new(candidate));
+            });
+        }
+        let position = |workspace: &Workspace<u32>| workspace.layout().floating[0].native.as_ref().and_then(Placement::position);
+        assert_eq!(position(&dock.workspace), Some(moved.min.into()), "the host applied the report");
+        dock.workspace = snapshot;
+        let mut read = None;
+        let out = dock.windows.frame(vec![], vec![], |ui| {
+            read = native::native_place(ui.ctx(), &dock.workspace.layout().floating[0], viewport);
+            DockArea::new("Native dock", Bind::bound(&mut dock.workspace), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+        });
+        let commands: Vec<_> = out.commands.into_iter().filter_map(|(id, command)| (id == viewport).then_some(command)).collect();
+        assert_eq!(placed_by(&commands, moved), FLOAT_AT, "the window returns to the snapshot with bound={bound}");
+        assert_eq!(read.and_then(|place| place.position()), Some(FLOAT_AT.min.into()), "the restored placement is readable before the draw");
+        assert_eq!(position(&dock.workspace), Some(FLOAT_AT.min.into()), "the model keeps the snapshot");
+    }
+}
+
+/// A divider edit and a native report can both land in one pass.
+#[trial]
+fn installing_a_dock_pass_keeps_the_split_resize_and_native_move() {
+    let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
+    let original_size = SplitSize::Ratio(0.5);
+    let root = Node::split(Axis::X, original_size, Node::tabs(vec![2], 0), Node::tabs(vec![3], 0));
+    dock.workspace = Arc::new(Workspace::new(Layout::new(Some(root), dock.workspace.layout().floating.clone())));
+    let show = |ui: &mut Ui, workspace: &Arc<Workspace<u32>>| {
+        DockArea::new("Native dock", Bind::given(Arc::clone(workspace)), &dock.specs, &mut Palettes, DockConfig::default()).show(ui)
+    };
+    let mut divider = None;
+    for _ in 0..2 {
+        dock.windows.frame(vec![], vec![], |ui| {
+            divider = show(ui, &dock.workspace)
+                .sources
+                .iter()
+                .find(|source| matches!(source.kind, SourceKind::Divider(DividerKind::Split(_))))
+                .map(|source| source.rect.center());
+        });
+    }
+    let divider = divider.expect("the dock drew its split divider");
+    dock.windows.frame(vec![moved(divider), press(divider)], vec![], |ui| {
+        show(ui, &dock.workspace);
+    });
+
+    let desktop = FLOAT_AT.translate(Vec2::new(150.0, 110.0));
+    dock.windows.child_info(info(true, desktop));
+    dock.windows.frame(vec![moved(divider + Vec2::new(75.0, 0.0))], vec![], |ui| {
+        let out = show(ui, &dock.workspace);
+        let resized = out.actions.iter().find_map(|action| match action {
+            Action::ResizeSplit { size, .. } => Some(*size),
+            _ => None,
+        });
+        let resized = resized.expect("the pass reports a split resize");
+        assert_ne!(resized, original_size);
+        assert!(out.actions.iter().any(|action| matches!(action, Action::SetNative { .. })), "the pass reports the native move");
+        assert!(out.install_edit(&mut dock.workspace));
+        assert!(matches!(dock.workspace.layout().root, Some(Node::Split { size, .. }) if size == resized), "the installed edit keeps the resize");
+        assert_eq!(dock.workspace.layout().floating[0].native.as_ref().and_then(Placement::position), Some(desktop.min.into()));
+    });
+}
+
+#[trial]
+fn undoing_a_dock_pass_that_moved_and_closed_a_native_palette_restores_its_position() {
+    let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
+    let viewport = dock.palette.expect("the palette opened");
+    let snapshot = Arc::clone(&dock.workspace);
+    let desktop = FLOAT_AT.translate(Vec2::new(150.0, 110.0));
+    dock.windows.child_info(ViewportInfo { events: vec![ViewportEvent::Close], ..info(true, desktop) });
+    dock.windows.frame(vec![], vec![], |ui| {
+        let out = DockArea::new("Native dock", Bind::given(Arc::clone(&dock.workspace)), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+        let native = out.actions.iter().position(|action| matches!(action, Action::SetNative { .. })).expect("the dock reports the move");
+        let closed = out.actions.iter().position(|action| matches!(action, Action::CloseWindow { .. })).expect("the dock reports the close");
+        assert!(native < closed);
+        assert!(out.install_edit(&mut dock.workspace));
+        assert!(dock.workspace.layout().floating.is_empty(), "the installed workspace closes the palette");
+    });
+    dock.workspace = snapshot;
+    dock.windows.child_info(info(true, desktop));
+    let out = dock.windows.frame(vec![], vec![], |ui| {
+        let place = native::native_place(ui.ctx(), &dock.workspace.layout().floating[0], viewport).expect("the palette is still known");
+        assert_eq!(place.position(), Some(FLOAT_AT.min.into()), "undo restores the placement before the dock draws");
+        DockArea::new("Native dock", Bind::bound(&mut dock.workspace), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+    });
+    let commands: Vec<_> = out.commands.into_iter().filter_map(|(id, command)| (id == viewport).then_some(command)).collect();
+    assert_eq!(placed_by(&commands, desktop), FLOAT_AT, "the window takes the restored placement");
+}
+
+/// Installing a given binding's edit acknowledges the report before any subsequent dock call.
+#[trial]
+fn restoring_a_snapshot_after_installing_the_dock_edit_moves_the_palette_back() {
+    let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
+    let viewport = dock.palette.expect("the palette opened");
+    let snapshot = Arc::clone(&dock.workspace);
+    let moved = FLOAT_AT.translate(Vec2::new(150.0, 110.0));
+    dock.windows.child_info(info(true, moved));
+    dock.windows.frame(vec![], vec![], |ui| {
+        let out = DockArea::new("Native dock", Bind::given(Arc::clone(&dock.workspace)), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+        assert!(out.install_edit(&mut dock.workspace), "the host installs the returned edit");
+        assert_eq!(dock.workspace.layout().floating[0].native.as_ref().and_then(Placement::position), Some(moved.min.into()));
+    });
+    dock.workspace = snapshot;
+    let out = dock.windows.frame(vec![], vec![], |ui| {
+        let place = native::native_place(ui.ctx(), &dock.workspace.layout().floating[0], viewport).expect("the palette is known");
+        assert_eq!(place.position(), Some(FLOAT_AT.min.into()), "the restored position is readable before the draw");
+        DockArea::new("Native dock", Bind::bound(&mut dock.workspace), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+    });
+    let commands: Vec<_> = out.commands.into_iter().filter_map(|(id, command)| (id == viewport).then_some(command)).collect();
+    assert_eq!(placed_by(&commands, moved), FLOAT_AT, "the window takes the restored placement");
+}
+
+/// Installing a workspace staged with edit events lets the host undo the report before the next draw.
+#[trial]
+fn restoring_a_snapshot_after_installing_staged_dock_events_moves_the_palette_back() {
+    let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
+    let viewport = dock.palette.expect("the palette opened");
+    let snapshot = Arc::clone(&dock.workspace);
+    let moved = FLOAT_AT.translate(Vec2::new(150.0, 110.0));
+    dock.windows.child_info(info(true, moved));
+    dock.windows.frame(vec![], vec![], |ui| {
+        let out = DockArea::new("Native dock", Bind::given(Arc::clone(&dock.workspace)), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+        let mut candidate = Arc::clone(&dock.workspace);
+        for edit in &out.edit {
+            edit.apply(&mut candidate);
+        }
+        Workspace::install(&mut dock.workspace, candidate);
+        assert_eq!(dock.workspace.layout().floating[0].native.as_ref().and_then(Placement::position), Some(moved.min.into()));
+    });
+    dock.workspace = snapshot;
+    let out = dock.windows.frame(vec![], vec![], |ui| {
+        let place = native::native_place(ui.ctx(), &dock.workspace.layout().floating[0], viewport).expect("the palette is known");
+        assert_eq!(place.position(), Some(FLOAT_AT.min.into()), "the restored position is readable before the draw");
+        DockArea::new("Native dock", Bind::bound(&mut dock.workspace), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+    });
+    let commands: Vec<_> = out.commands.into_iter().filter_map(|(id, command)| (id == viewport).then_some(command)).collect();
+    assert_eq!(placed_by(&commands, moved), FLOAT_AT, "the window takes the restored placement");
+}
+
+#[trial]
+fn discarding_a_candidate_keeps_the_live_native_report_outstanding() {
+    keeps_native_report_outstanding(true);
+}
+
+#[trial]
+fn reading_a_candidate_keeps_the_live_native_report_outstanding() {
+    keeps_native_report_outstanding(false);
+}
+
+#[trial]
+fn staging_a_dock_edit_event_keeps_the_live_native_report_outstanding() {
+    let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
+    let viewport = dock.palette.expect("the palette opened");
+    let desktop = FLOAT_AT.translate(Vec2::new(150.0, 110.0));
+    dock.windows.child_info(info(true, desktop));
+    dock.windows.frame(vec![], vec![], |ui| {
+        let out = DockArea::new("Native dock", Bind::given(Arc::clone(&dock.workspace)), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+        let mut candidate = Arc::clone(&dock.workspace);
+        for edit in &out.edit {
+            edit.apply(&mut candidate);
+        }
+        assert_eq!(candidate.layout().floating[0].native.as_ref().and_then(Placement::position), Some(desktop.min.into()));
+        let place = native::native_place(ui.ctx(), &dock.workspace.layout().floating[0], viewport).expect("the palette is known");
+        assert_eq!(place.position(), Some(desktop.min.into()), "staging the edit leaves the live report outstanding");
+    });
+    let (_, commands) = dock.frame(vec![]);
+    assert_eq!(placed_by(&commands, desktop), desktop, "the next draw keeps the OS position");
+}
+
+fn keeps_native_report_outstanding(replay: bool) {
+    let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
+    let viewport = dock.palette.expect("the palette opened");
+    let moved = FLOAT_AT.translate(Vec2::new(150.0, 110.0));
+    dock.windows.child_info(info(true, moved));
+    dock.windows.frame(vec![], vec![], |ui| {
+        let out = DockArea::new("Native dock", Bind::given(Arc::clone(&dock.workspace)), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+        let read = |workspace: &Workspace<u32>| {
+            native::native_place(ui.ctx(), &workspace.layout().floating[0], viewport).expect("the palette is known").position()
+        };
+        if replay {
+            let mut candidate = dock.workspace.as_ref().clone();
+            candidate.apply_all(out.actions, false, |_| Permissions::ALL).expect("the candidate accepts the move");
+            assert_eq!(candidate.layout().floating[0].native.as_ref().and_then(Placement::position), Some(moved.min.into()));
+        } else {
+            assert_eq!(read(out.edit.landed().expect("the dock reports the move")), Some(moved.min.into()));
+        }
+        assert_eq!(read(&dock.workspace), Some(moved.min.into()), "the live workspace reads the OS position");
+    });
+    let (_, commands) = dock.frame(vec![]);
+    assert_eq!(placed_by(&commands, moved), moved, "the next draw keeps the OS position");
+}
+
+/// Reloading the same saved layout supplies a fresh source, even while the original report is still outstanding.
+#[trial]
+fn reloading_a_saved_native_placement_supersedes_an_outstanding_report() {
+    let mut dock = NativeDock::on(Os::Linux, Arc::new(FakeSystem::new()));
+    let viewport = dock.palette.expect("the palette opened");
+    let saved = serde_json::to_string(dock.workspace.as_ref()).expect("the workspace saves");
+    dock.workspace = Arc::new(serde_json::from_str(&saved).expect("the workspace loads"));
+    dock.frame(vec![]);
+    let moved = FLOAT_AT.translate(Vec2::new(150.0, 110.0));
+    dock.windows.child_info(info(true, moved));
+    dock.windows.frame(vec![], vec![], |ui| {
+        let out = DockArea::new("Native dock", Bind::given(Arc::clone(&dock.workspace)), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+        let landed = out.edit.landed().expect("the dock reports the move");
+        assert_eq!(landed.layout().floating[0].native.as_ref().and_then(Placement::position), Some(moved.min.into()));
+    });
+    dock.workspace = Arc::new(serde_json::from_str(&saved).expect("the workspace reloads"));
+    let out = dock.windows.frame(vec![], vec![], |ui| {
+        let place = native::native_place(ui.ctx(), &dock.workspace.layout().floating[0], viewport).expect("the palette is known");
+        assert_eq!(place.position(), Some(FLOAT_AT.min.into()), "the reloaded position is readable before the draw");
+        DockArea::new("Native dock", Bind::bound(&mut dock.workspace), &dock.specs, &mut Palettes, DockConfig::default()).show(ui);
+    });
+    let commands: Vec<_> = out.commands.into_iter().filter_map(|(id, command)| (id == viewport).then_some(command)).collect();
+    assert_eq!(placed_by(&commands, moved), FLOAT_AT, "the window takes the reloaded placement");
+}
+
+/// A viewport can report desktop geometry even when its host cannot send window commands.
+#[trial]
+fn a_native_palette_reports_actual_size_without_window_commands() {
+    let shell = ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux).difference(Caps::WINDOW_COMMANDS));
+    let system = Arc::new(FakeSystem::new());
+    let palette = Floating::single(101, vec![1], 0, Rect::from_min_size(Pos2::new(40.0, 40.0), FLOAT_AT.size()));
+    let mut dock = NativeDock::unopened(Os::Linux, Arc::clone(&system), palette, false, 0);
+    dock.windows = Windows::with(InstallSpec::new(shell, system));
+    dock.windows.root_info(info(true, MAIN_AT));
+    dock.windows.child_info(info(true, FLOAT_AT));
+    for _ in 0..3 {
+        dock.frame(vec![]);
+    }
+    let viewport = dock.palette.expect("the palette opened");
+    let width = FLOAT_AT.width() + 120.0;
+    dock.widen = Some(width);
+    let (actions, commands) = dock.frame(vec![]);
+    assert!(placing(&commands).is_empty(), "the host sends no geometry: {commands:?}");
+    assert!(
+        actions.iter().any(|action| matches!(action, Action::SetNative { placement: Some(place), .. }
+        if place.normal.size == <[f32; 2]>::from(FLOAT_AT.size()))),
+        "the dock reports the actual size: {actions:?}"
+    );
+    dock.windows.frame(vec![], vec![], |ui| {
+        let place = native::native_place(ui.ctx(), &dock.workspace.layout().floating[0], viewport).expect("the palette is known");
+        assert_eq!(place.normal.size, <[f32; 2]>::from(FLOAT_AT.size()), "reads keep the actual size");
+    });
+    let (actions, commands) = dock.frame(vec![]);
+    assert!(placing(&commands).is_empty(), "the host keeps sending no geometry: {commands:?}");
+    assert!(!actions.iter().any(|action| matches!(action, Action::SetNative { .. })), "the refused edit is settled: {actions:?}");
+
+    // During maximization the OS has no new normal size to report. The rejected width must stay out of that record.
+    dock.windows.child_info(ViewportInfo { maximized: Some(true), ..info(true, FLOAT_AT) });
+    dock.frame(vec![]);
+    dock.widen = Some(width);
+    let (_, commands) = dock.frame(vec![]);
+    assert!(placing(&commands).is_empty(), "the held window receives no geometry: {commands:?}");
+    let place = dock.workspace.layout().floating[0].native.as_ref().expect("the palette has a placement");
+    assert!(place.maximized, "the model retains the OS state");
+    assert_eq!(place.normal.size, <[f32; 2]>::from(FLOAT_AT.size()), "the held window keeps its last known normal size");
+
+    dock.windows.child_info(info(true, FLOAT_AT));
+    let (_, commands) = dock.frame(vec![]);
+    assert!(placing(&commands).is_empty(), "restore does not retry the refused width: {commands:?}");
+}
+
 /// A direct host command changes the placement the app reads before a size edit. A newer child report supplies
 /// the unedited position, rather than comparing that position with the previous draw.
 #[trial]
@@ -3558,12 +4039,14 @@ fn a_native_size_edit_uses_the_placement_last_read_by_the_app() {
         let moved = Rect::from_min_size(FLOAT_AT.min + Vec2::new(200.0, 70.0), FLOAT_AT.size() + Vec2::new(30.0, 40.0));
         dock.windows.child_info(info(true, moved));
         dock.windows.child_listed(Some(info(true, FLOAT_AT)));
+        let mut expected = moved.size();
         let out = dock.windows.frame(vec![], vec![], |ui| {
             let host = craft_ui::runtime::windows::WindowHost::of(ui.ctx());
             assert!(host.act(viewport, craft_ui::runtime::windows::WindowAction::SetOuterPosition(commanded)));
             let mut place = native::native_place(ui.ctx(), &dock.workspace.layout().floating[0], viewport).expect("the palette is known");
             assert_eq!(place.position(), Some(commanded.into()), "the app reads the direct command");
             place.normal.size[axis] += 100.0;
+            expected[axis] = place.normal.size[axis];
             Arc::make_mut(&mut dock.workspace)
                 .apply(Action::set_native(1, Some(place)), false, |_| Permissions::ALL)
                 .expect("edit only one size axis");
@@ -3574,8 +4057,7 @@ fn a_native_size_edit_uses_the_placement_last_read_by_the_app() {
         let commands: Vec<_> = out.commands.into_iter().filter(|(id, _)| *id == viewport).map(|(_, command)| command).collect();
         let actual = dock.workspace.layout().floating[0].native.as_ref().expect("the placement");
         assert_eq!(actual.position(), Some(moved.min.into()), "{os:?}, axis {axis}: the size edit keeps the new OS position");
-        assert!(actual.normal.size[axis] > moved.size()[axis], "the app's size survives");
-        assert_eq!(actual.normal.size[1 - axis], moved.size()[1 - axis], "the unedited size comes from the OS");
-        assert_eq!(placed_by(&commands, moved).min, moved.min, "{os:?}: the final commands agree with the model");
+        assert_eq!(actual.normal.size, <[f32; 2]>::from(expected), "the model keeps the requested and OS-reported axes");
+        assert_eq!(placed_by(&commands, moved), Rect::from_min_size(moved.min, expected), "{os:?}: the final commands agree with the model");
     }
 }

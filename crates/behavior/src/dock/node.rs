@@ -1,5 +1,10 @@
 //! The docked tree, its leaves and the floating windows.
 
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicBool, Ordering},
+};
+
 use emath::Rect;
 
 use crate::{flow::Axis, placement::Placement};
@@ -91,11 +96,55 @@ pub struct Floating<P> {
     pub native: Option<Placement>,
     /// Successful native placement actions, including a same-frame restore. Not saved or compared as layout.
     pub(super) native_revision: u64,
+    /// Identity of this placement across clones, with the outstanding report from it.
+    pub(super) native_source: NativeSource,
     /// The edge of the float area, in reading order, the window keeps to, as the area decided it from where the strip
     /// of the collapsed column was dropped ([`Action::MoveFloating`](super::Action::MoveFloating),
     /// [`Target::Float`](super::Target::Float)): the collapsed column shows against that edge of `rect`. `None`: the edge nearer `rect`, which the area takes. Collapsing
     /// the column clears it, so the strip hangs from the edge the expanded window showed.
     pub edge: Option<DockEdge>,
+}
+
+/// The identity of a native placement and the receipt for a report based on it.
+#[derive(Clone, Debug, Default)]
+#[doc(hidden)]
+pub struct NativeSource(Arc<Mutex<Weak<AtomicBool>>>);
+
+impl NativeSource {
+    /// Whether both values identify the same placement in the same workspace history.
+    pub fn same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Starts watching for the host to supersede this placement. Repeated reports share the receipt until accepted.
+    pub fn watch(&self) -> NativeReceipt {
+        let mut slot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let accepted = slot.upgrade().unwrap_or_else(|| {
+            let accepted = Arc::new(AtomicBool::new(false));
+            *slot = Arc::downgrade(&accepted);
+            accepted
+        });
+        NativeReceipt(accepted)
+    }
+
+    pub(super) fn supersede(&self) {
+        let mut slot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(accepted) = std::mem::take(&mut *slot).upgrade() {
+            accepted.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// A receipt for a native placement report.
+#[derive(Clone, Debug)]
+#[doc(hidden)]
+pub struct NativeReceipt(Arc<AtomicBool>);
+
+impl NativeReceipt {
+    /// Whether the observed source placement was superseded by a workspace edit.
+    pub fn accepted(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 impl<P: PartialEq> PartialEq for Floating<P> {
@@ -133,13 +182,19 @@ impl<P> Floating<P> {
     /// from [`Layout::fresh_window_id`](super::Layout::fresh_window_id). The same id is the same window, and the same
     /// OS window, on every frame.
     pub fn new(id: u64, column: Column<P>, rect: Rect) -> Self {
-        Self { id, column, rect, native: None, native_revision: 0, edge: None }
+        Self { id, column, rect, native: None, native_revision: 0, native_source: NativeSource::default(), edge: None }
     }
 
     /// The revision of native placement actions applied to this window. Direct edits to [`Self::native`] do not
     /// advance it. It is transient and does not affect layout equality or serialization.
     pub fn native_revision(&self) -> u64 {
         self.native_revision
+    }
+
+    /// Identifies this placement across workspace clones.
+    #[doc(hidden)]
+    pub fn native_source(&self) -> NativeSource {
+        self.native_source.clone()
     }
 
     /// The window `id` with one group.
@@ -366,7 +421,7 @@ pub(super) mod floating_serde {
             let mut id = id;
             Ok(columns
                 .into_iter()
-                .map(|(column, rect)| (id.take(), Floating { id: 0, column, rect, native: native.clone(), native_revision: 0, edge }))
+                .map(|(column, rect)| (id.take(), Floating { native: native.clone(), edge, ..Floating::new(0, column, rect) }))
                 .collect())
         }
     }

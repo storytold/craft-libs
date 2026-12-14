@@ -681,33 +681,27 @@ fn note_seen(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
 /// root's input lists for a child window can be passes older than the window's own pass; sending a maximized window its
 /// normal place on their word moved it, and winit on Windows takes a window that is moved out of the maximized state
 /// (wordcraft#8838).
-fn keep_placed(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) {
+fn keep_placed(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> bool {
     let (known, held) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let state = record.facts.is_some_and(|facts| facts.minimized || facts.maximized || facts.fullscreen);
         (record.queued_geometry(), state || record.known_held || record.moved_pointer.is_some())
     });
-    let Some(known) = known.filter(|_| !held) else { return };
-    PerViewport::<Record>::with(ctx, viewport, |record| record.known = Some(known));
-    // Where the platform tells no window position, the known corner is no position, and none is sent.
-    let shell = base_shell(ctx);
-    let pos = pos.filter(|pos| shell.window_positions() && differs(ctx, viewport, *pos - known.min));
-    if let Some(pos) = pos {
-        let _ = act(ctx, viewport, WindowAction::SetOuterPosition(pos));
-    }
-    let size = size.filter(|size| differs(ctx, viewport, *size - known.size()));
-    if let Some(size) = size {
-        let _ = act(ctx, viewport, WindowAction::SetInnerSize(size));
-    }
+    let Some(known) = known.filter(|_| !held) else { return false };
+    let placed = pos.is_none_or(|pos| {
+        base_shell(ctx).window_positions() && (!differs(ctx, viewport, pos - known.min) || act(ctx, viewport, WindowAction::SetOuterPosition(pos)))
+    });
+    let sized =
+        size.filter(|size| differs(ctx, viewport, *size - known.size())).is_none_or(|size| act(ctx, viewport, WindowAction::SetInnerSize(size)));
+    placed && sized
 }
 
 /// After the window's pass, sends it to position `pos` and inner size `size`, within its size limits, where they differ
 /// from where it goes: its known place with the latest position and size sent in this root frame ([`keep_placed`]).
-/// Returns the clamped size even when no size command goes out, or `None` if `size` was omitted.
-pub(super) fn keep_merged(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> Option<Vec2> {
+/// Returns whether all requested geometry could be applied and the clamped size, if given.
+pub(super) fn keep_merged(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> (bool, Option<Vec2>) {
     let (min, max) = PerViewport::<Record>::with(ctx, viewport, |record| (record.min_size, record.max_size));
     let size = size.map(|size| size.min(max.unwrap_or(Vec2::INFINITY)).max(min.unwrap_or(Vec2::ZERO)));
-    keep_placed(ctx, viewport, pos, size);
-    size
+    (keep_placed(ctx, viewport, pos, size), size)
 }
 
 /// `facts` with the window at its known place, where it has one: the place its caller records.

@@ -11,10 +11,10 @@ use super::{DockConfig, FloatingGroupOutput, PanelSpec, WindowColumn};
 use crate::runtime::frame::{PerViewport, Stored};
 use crate::runtime::windows::{WindowAction, WindowHost, WindowSpec};
 use crate::runtime::{drag, memory, overlay, pointer};
-use craft_behavior::dock::{Action, Floating};
+use craft_behavior::dock::{Action, Floating, NativeReceipt, NativeSource};
 use craft_behavior::placement::{Defaults, Placement, monitor_of, place};
 use craft_behavior::{Buttons, GesturePhase, Monitor, MonitorKey};
-use craft_host::target::{Os, WindowKind};
+use craft_host::target::{Caps, Os, WindowKind};
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 
 /// How far the OS-reported size of a window may differ from the one the dock model keeps before the difference is a
@@ -200,8 +200,8 @@ fn restored<P>(
 
 /// How `window` shows: in an OS window where `config`, the platform and its panels allow one, else in the app window
 /// at its own rect. `specs` are its panels' specs; `group` is the id of the group that shows it. A window that opens
-/// opens at its [`restore`]d rect; an open window stays at the placement the dock model recorded for it, so the
-/// monitor fit of `restore` never sends back a place the user gave it.
+/// opens at its [`restore`]d rect. An open window uses the dock model's placement or the runtime geometry while a
+/// report or edit is pending. The monitor fit of `restore` never sends back a place the user gave an open window.
 ///
 /// A window opens no OS window while a drag moves it in the app window: the OS gives an OS window no press that went
 /// down in another window, so the drag would end. `continues` says that the window takes over the held press in this
@@ -238,16 +238,26 @@ pub fn rewrapped<P>(
     if !allowed(ctx, config, specs) {
         return layer;
     }
-    let open = WindowHost::of(ctx).viewport_of(group).is_some();
-    if !open {
+    let host = WindowHost::of(ctx);
+    let viewport = host.viewport_of(group);
+    if viewport.is_none() {
         let takes_over = continues && window.native.is_none() && pointer::frame(ctx).buttons.contains(Buttons::PRIMARY);
         if takes_over || pointer::pressed_part(ctx, group).is_some() || drag::sourced_by(ctx, group) {
             return Opening { waits: true, ..layer };
         }
     }
-    let recorded = window.native.as_ref().filter(|_| open).and_then(|native| {
-        let at = native.position()?;
-        Some(Rect::from_min_size(Pos2::from(at), Vec2::from(native.normal.size)))
+    let recorded = viewport.and_then(|viewport| {
+        let rect_of = |native: &Placement| Some(Rect::from_min_size(Pos2::from(native.position()?), native.normal.size.into()));
+        // The child's pass can start a move. Keep the mount at the runtime place until recorded can apply app edits.
+        if let Some(drawn) = last_draw(ctx, viewport).filter(|drawn| {
+            !host.shell().caps.contains(Caps::WINDOW_COMMANDS)
+                || drawn.edited(window)
+                || drawn.outstanding(window)
+                || drawn.pending != Edits::default()
+        }) {
+            return Some(drawn.placement(ctx, viewport, drawn.after.clone()).as_ref().and_then(rect_of).unwrap_or(drawn.rect));
+        }
+        window.native.as_ref().and_then(rect_of)
     });
     let (rect, room, scale) = match recorded {
         Some(rect) => {
@@ -281,8 +291,12 @@ pub fn waited(ctx: &Context, opening: &Opening, output: &FloatingGroupOutput) {
 /// window at rest costs no action. A caller skips it while the window's move runs ([`FloatingGroupOutput::moving`]).
 #[doc(hidden)]
 pub fn reported<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, kept: impl FnOnce(Rect) -> Rect) -> Option<Action<P>> {
-    let panel = window.panels().next()?;
     let next = keeping(WindowHost::of(ctx).placement(viewport, window.native.clone())?, kept);
+    report_placement(window, next)
+}
+
+fn report_placement<P: Clone>(window: &Floating<P>, next: Placement) -> Option<Action<P>> {
+    let panel = window.panels().next()?;
     let settled = window.native.as_ref().is_some_and(|saved| {
         let near = (0..2).all(|i| (saved.normal.size[i] - next.normal.size[i]).abs() <= SETTLED);
         let mut next = next.clone();
@@ -314,18 +328,20 @@ struct Drawn {
     rect: Rect,
     chrome: f32,
     rtl: bool,
-    /// The root frame in which the pass runs.
-    frame: u64,
     /// The placement the dock model holds at the start of the pass.
     before: Option<Placement>,
-    /// Native action revision before the pass and after its report is applied.
-    revisions: (u64, u64),
+    /// The identity of the placement that the dock read, shared by clones of that snapshot.
+    source: NativeSource,
+    /// The receipt of the report that carried `after`, if the dock sent one.
+    report: Option<NativeReceipt>,
     /// The most recent runtime placement returned before the app's pending edit, used as its baseline.
     read: Option<Placement>,
     /// The placement the dock model holds for the window once the pass's actions are applied.
     after: Option<Placement>,
     /// The runtime placement immediately after the pass, used as an edit baseline until the app reads its placement.
     seen: Option<Placement>,
+    /// Geometry the app changed while the host could not place the window.
+    pending: Edits,
 }
 
 impl Drawn {
@@ -334,13 +350,84 @@ impl Drawn {
         self.column.kept(shown, self.rect, self.chrome, self.rtl)
     }
 
-    /// Whether the app changed the placement the dock model holds for `window`, read in root frame `frame`: the model
-    /// holds neither the placement and revision the pass recorded nor, in the frame of the pass, the ones it held
-    /// before the pass (a host that has not applied the report). Applied actions distinguish an undo from that host.
-    fn edited<P>(&self, window: &Floating<P>, frame: u64) -> bool {
-        window.native.is_some()
-            && (window.native != self.after || window.native_revision() != self.revisions.1)
-            && (frame != self.frame || window.native != self.before || window.native_revision() != self.revisions.0)
+    /// An outstanding report only covers the exact source placement that the dock read.
+    fn outstanding<P>(&self, window: &Floating<P>) -> bool {
+        self.report.as_ref().is_some_and(|report| !report.accepted()) && window.native == self.before && self.source.same_as(&window.native_source())
+    }
+
+    /// Whether the host supplied a placement outside the report and its outstanding source.
+    fn edited<P>(&self, window: &Floating<P>) -> bool {
+        if self.report.is_some() {
+            return window.native.is_some() && window.native != self.after && !self.outstanding(window);
+        }
+        window.native.is_some() && (window.native != self.before || !self.source.same_as(&window.native_source()))
+    }
+
+    /// The runtime geometry with the expanded size of a content-sized window.
+    fn placement(&self, ctx: &Context, viewport: ViewportId, previous: Option<Placement>) -> Option<Placement> {
+        WindowHost::of(ctx).placement(viewport, previous).map(|place| keeping(place, |shown| self.kept(shown)))
+    }
+}
+
+/// App edits on individual axes, retained until the host can apply them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Edits {
+    pos: [Option<f32>; 2],
+    clear_pos: bool,
+    size: [Option<f32>; 2],
+}
+
+impl Edits {
+    fn update(&mut self, app: &Placement, base: Option<&Placement>) {
+        let Some(base) = base else {
+            // Before the first geometry report, every axis supplied by the app is pending.
+            *self = Self { pos: app.position().map_or([None; 2], |pos| pos.map(Some)), clear_pos: false, size: app.normal.size.map(Some) };
+            return;
+        };
+        // A change of more than half a physical pixel, as the window host sends one.
+        let scale = app.scale.max(1.0);
+        let changed = |a: f32, b: f32| (a - b).abs() * scale > SETTLED;
+        match (app.position(), base.position()) {
+            (Some(app), Some(base)) => {
+                for i in 0..2 {
+                    if changed(app[i], base[i]) {
+                        self.pos[i] = Some(app[i]);
+                        self.clear_pos = false;
+                    }
+                }
+            }
+            (Some(app), None) => {
+                self.pos = app.map(Some);
+                self.clear_pos = false;
+            }
+            (None, Some(_)) => {
+                self.pos = [None; 2];
+                self.clear_pos = true;
+            }
+            (None, None) => {}
+        }
+        for i in 0..2 {
+            if changed(app.normal.size[i], base.normal.size[i]) {
+                self.size[i] = Some(app.normal.size[i]);
+            }
+        }
+    }
+
+    fn apply(self, next: &mut Placement, app: &Placement) {
+        if self.clear_pos {
+            next.position_px = None;
+        } else if self.pos != [None; 2]
+            && let Some(at) = next.position().or_else(|| app.position())
+        {
+            let at = std::array::from_fn(|i| self.pos[i].unwrap_or(at[i]));
+            next.normal.pos = at;
+            next.position_px = Some(at.map(|v| (v * next.scale).round() as i32));
+        }
+        for i in 0..2 {
+            if let Some(size) = self.size[i] {
+                next.normal.size[i] = size;
+            }
+        }
     }
 }
 
@@ -354,8 +441,8 @@ impl Stored for NativePlacement {}
 /// keeps its rect, with the window's `rect`, title row height and reading direction, as [`WindowColumn::kept`] takes
 /// them. `None` while the window's move runs (`moving`). An app that changed part of the window's placement in
 /// [`Floating::native`] since the dock last drew did so before the window's pass saw the latest move or resize of the
-/// OS: the window keeps what the app changed and takes the rest from its latest known placement, updated by changed
-/// OS reports, and is sent there.
+/// OS. The window keeps what the app changed and takes the other geometry from the latest OS reports. If the window
+/// is moving or the OS holds it away from its normal rect, those edits wait until geometry can be applied.
 #[doc(hidden)]
 pub fn recorded<P: Clone>(
     ctx: &Context,
@@ -365,74 +452,81 @@ pub fn recorded<P: Clone>(
     (rect, chrome, rtl): (Rect, f32, bool),
     moving: bool,
 ) -> Option<Action<P>> {
-    let last = PerViewport::<NativePlacement>::with(ctx, viewport, |kept| kept.0.take());
-    let frame = WindowHost::of(ctx).root_frame();
-    let revision = window.native_revision();
+    let last = last_draw(ctx, viewport);
+    let can_place = WindowHost::of(ctx).shell().caps.contains(Caps::WINDOW_COMMANDS);
+    // While maximized or full screen, the OS leaves the normal geometry to the previous placement.
+    let observed = last.as_ref().and_then(|last| last.seen.as_ref());
+    let previous = if can_place { window.native.as_ref() } else { observed.or(window.native.as_ref()) };
     let mut drawn = Drawn {
         column,
         rect,
         chrome,
         rtl,
-        frame,
         before: window.native.clone(),
         after: window.native.clone(),
         seen: None,
-        revisions: (revision, revision),
+        source: window.native_source(),
+        report: None,
         read: None,
+        pending: Edits::default(),
     };
+    let edited = last.as_ref().is_some_and(|last| last.edited(window));
+    if can_place && let (Some(last), Some(app)) = (&last, &window.native) {
+        drawn.pending = last.pending;
+        if edited {
+            drawn.pending.update(app, last.read.as_ref().or(last.seen.as_ref()).or(last.after.as_ref()));
+        }
+    }
     let action = if moving {
         None
-    } else if let Some(base) = last.filter(|last| last.edited(window, frame)).and_then(|last| last.read.or(last.seen).or(last.after)) {
-        merged(ctx, window, viewport, &drawn, &base)
+    } else if can_place && (edited || drawn.pending != Edits::default()) {
+        merged(ctx, window, viewport, &mut drawn)
     } else {
-        reported(ctx, window, viewport, |shown| drawn.kept(shown))
+        drawn.placement(ctx, viewport, previous.cloned()).and_then(|next| report_placement(window, next))
     };
     if let Some(Action::SetNative { placement, .. }) = &action {
         drawn.after.clone_from(placement);
-        drawn.revisions.1 = revision.wrapping_add(1);
+        drawn.report = Some(drawn.source.watch());
     }
-    drawn.seen = WindowHost::of(ctx).placement(viewport, drawn.after.clone()).map(|seen| keeping(seen, |shown| drawn.kept(shown)));
+    drawn.seen = drawn.placement(ctx, viewport, previous.cloned());
+    if let (Some(seen), Some(app)) = (&mut drawn.seen, &window.native) {
+        drawn.pending.apply(seen, app);
+    }
     PerViewport::<NativePlacement>::with(ctx, viewport, |kept| kept.0 = Some(drawn));
     action
 }
 
-/// Records the geometry the app changed from `base`, with the host's latest geometry on the other axes and window
-/// state from the OS ([`reported`]). The window is sent to the merged position. When it shows at its rect, the window and the model
-/// use the merged size within the window's size limits. The model records the merged expanded size for a
-/// content-sized window.
-fn merged<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, drawn: &Drawn, base: &Placement) -> Option<Action<P>> {
+/// Records the app's pending geometry, with the host's latest geometry on the other axes and window
+/// state from the OS ([`reported`]). Sends the position and the size the column takes from its rect, within the
+/// window's limits. A minimized column takes its rect's width and keeps the expanded height for the model. A
+/// collapsed or fitted column sets its own shown size.
+fn merged<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, drawn: &mut Drawn) -> Option<Action<P>> {
     let panel = window.panels().next()?;
     let app = window.native.as_ref()?;
     let host = WindowHost::of(ctx);
     let mut next = keeping(host.observed_placement(viewport, window.native.clone())?, |shown| drawn.kept(shown));
-    // A change of more than half a physical pixel, as the window host sends one.
-    let scale = app.scale.max(1.0);
-    let changed = |a: f32, b: f32| (a - b).abs() * scale > SETTLED;
-    let mut at = next.position();
-    match (app.position(), base.position(), at.as_mut()) {
-        (Some(app_at), Some(base_at), Some(at)) => (0..2).filter(|&i| changed(app_at[i], base_at[i])).for_each(|i| at[i] = app_at[i]),
-        (app_at, base_at, _) if app_at != base_at => at = app_at,
-        _ => {}
-    }
-    for i in 0..2 {
-        if changed(app.normal.size[i], base.normal.size[i]) {
-            next.normal.size[i] = app.normal.size[i];
-        }
-    }
-    if let Some(at) = at {
-        next.normal.pos = at;
-    }
-    next.position_px = at.map(|at| at.map(|v| (v * next.scale).round() as i32));
-    // A window whose content sets its size (collapsed, minimized or a column with steps) keeps the size it shows at.
+    drawn.pending.apply(&mut next, app);
     let column = drawn.column;
-    let shows_rect = column.held.is_none() && column.collapsed.is_none() && column.fitted.is_none();
-    let size = Vec2::from(next.normal.size);
-    let pos = at.map(|at| {
-        let rect = Rect::from_min_size(Pos2::from(at), size);
-        column.shown(rect, drawn.chrome, drawn.rtl).unwrap_or(rect).min
-    });
-    if let Some(size) = host.keep_merged(viewport, pos, shows_rect.then_some(size)) {
-        next.normal.size = size.into();
+    let at = next.position().map(Pos2::from);
+    let rect = Rect::from_min_size(at.unwrap_or(Pos2::ZERO), next.normal.size.into());
+    let shown = column.shown(rect, drawn.chrome, drawn.rtl);
+    let pos = at.map(|_| shown.unwrap_or(rect).min);
+    let size = match shown {
+        Some(strip) if column.collapsed.is_none() && drawn.pending.size[0].is_some() => Some(strip.size()),
+        None if column.fitted.is_none() => Some(rect.size()),
+        _ => None,
+    };
+    let (applied, size) = host.keep_merged_with_status(viewport, pos, size);
+    if applied {
+        drawn.pending = Edits::default();
+        if let Some(size) = size {
+            next.normal.size[0] = size.x;
+            if shown.is_none() {
+                next.normal.size[1] = size.y;
+            }
+        }
+        // Keep the expanded size available to the next mount even when the app has yet to apply this report.
+        drawn.rect = Rect::from_min_size(drawn.rect.min, next.normal.size.into());
     }
     (Some(&next) != window.native.as_ref()).then(|| Action::set_native(panel.clone(), Some(next)))
 }
@@ -442,24 +536,31 @@ fn merged<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, d
 /// last saw itself or the dock last sent it, with the expanded size of a collapsed or minimized window. A report
 /// reaches [`Floating::native`] only through the actions of the pass that reads it, so an app that changes part of a
 /// native window's place (its width alone) takes the rest from here. The dock keeps the app's changes to position and
-/// size and takes changed OS reports for the other geometry. The OS controls whether the window is maximized or full screen.
-/// Apply placement changes through [`Action::SetNative`] so a same-frame restore can be distinguished from an
-/// unapplied report. Returns `None` before the dock shows the window in `viewport` and after the runtime drops it.
+/// size, including edits still waiting to be sent, and takes changed OS reports for the other geometry. The OS
+/// controls whether the window is maximized or full screen. A host without window commands reads the runtime
+/// geometry, keeping the last known normal geometry while the OS holds the window. Returns `None` before the dock
+/// shows the window in `viewport` and after the runtime drops it.
 pub fn native_place<P>(ctx: &Context, window: &Floating<P>, viewport: ViewportId) -> Option<Placement> {
-    let drawn = PerViewport::<NativePlacement>::with_existing(ctx, viewport, |kept| kept.0.clone()).flatten()?;
-    if drawn.edited(window, WindowHost::of(ctx).root_frame()) {
+    let drawn = last_draw(ctx, viewport)?;
+    let can_place = WindowHost::of(ctx).shell().caps.contains(Caps::WINDOW_COMMANDS);
+    if drawn.edited(window) && can_place {
         return window.native.clone();
     }
-    let next = WindowHost::of(ctx)
-        .placement(viewport, window.native.clone())
-        .map(|next| keeping(next, |shown| drawn.kept(shown)))
-        .or_else(|| window.native.clone());
+    let previous = if can_place { window.native.as_ref() } else { drawn.seen.as_ref().or(window.native.as_ref()) };
+    let mut next = drawn.placement(ctx, viewport, previous.cloned()).or_else(|| previous.cloned());
+    if can_place && let (Some(next), Some(app)) = (&mut next, &window.native) {
+        drawn.pending.apply(next, app);
+    }
     let _ = PerViewport::<NativePlacement>::with_existing(ctx, viewport, |kept| {
         if let Some(drawn) = &mut kept.0 {
             drawn.read.clone_from(&next);
         }
     });
     next
+}
+
+fn last_draw(ctx: &Context, viewport: ViewportId) -> Option<Drawn> {
+    PerViewport::<NativePlacement>::with_existing(ctx, viewport, |kept| kept.0.clone()).flatten()
 }
 
 /// The action that records the place a drop in the main window moves the native window `window` to: `rect`, the

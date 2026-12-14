@@ -7,6 +7,7 @@ use craft_behavior::dock::{
     node_at,
 };
 use emath::{Rect, pos2, vec2};
+use std::sync::Arc;
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
@@ -994,14 +995,24 @@ fn native_actions_record_restores_but_failed_transactions_keep_the_revision() {
     let mut layout = Layout::new(None, vec![Floating::single(101, vec![1u32], 0, window())]);
     let before = layout.clone();
     let revision = layout.floating[0].native_revision();
+    let receipt = before.floating[0].native_source().watch();
     layout.apply(Action::set_native(1, Some(Placement::new([300.0, 400.0], 1.0)))).unwrap();
+    assert!(!receipt.accepted(), "a layout action leaves reports outstanding until installation");
+    let mut live = Arc::new(Workspace::new(before.clone()));
+    Workspace::install(&mut live, Arc::new(Workspace::new(layout.clone())));
+    assert!(receipt.accepted(), "a snapshot observes the replacement when the workspace is installed");
     layout.apply(Action::set_native(1, None)).unwrap();
     assert_eq!(layout, before, "a restore preserves layout equality");
     assert_ne!(layout.floating[0].native_revision(), revision, "actions remain distinguishable after a restore");
+    let snapshot = layout.clone();
+    let receipt = snapshot.floating[0].native_source().watch();
+    assert!(layout.apply_all([Action::set_native(1, None), Action::set_native(999, None)], |_| Permissions::ALL).is_err());
+    assert!(!receipt.accepted(), "a rejected layout batch leaves the snapshot untouched");
     let mut workspace = Workspace::new(layout);
     let revision = workspace.layout().floating[0].native_revision();
     assert!(workspace.apply_all([Action::set_native(1, None), Action::set_native(999, None)], false, |_| Permissions::ALL).is_err());
     assert_eq!(workspace.layout().floating[0].native_revision(), revision, "a failed batch acknowledges no actions");
+    assert!(!receipt.accepted(), "a rejected workspace batch leaves the snapshot untouched");
     let saved = serde_json::to_string(&workspace).unwrap();
     let loaded: Workspace<u32> = serde_json::from_str(&saved).unwrap();
     assert_eq!(loaded, workspace, "the transient revision changes no saved layout");

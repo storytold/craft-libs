@@ -139,25 +139,25 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
         WindowAction::SetOuterPosition(pos) => {
             viewports::command(ctx, viewport, egui::ViewportCommand::OuterPosition(pos));
             PerViewport::<Record>::with(ctx, viewport, |record| {
-                record.known = record.queued_geometry().map(|known| Rect::from_min_size(pos, known.size()));
+                record.known = record.known.map(|known| Rect::from_min_size(pos, known.size()));
                 record.queued_place.0 = Some(pos);
             });
         }
         WindowAction::SetInnerSize(size) => {
             viewports::command(ctx, viewport, egui::ViewportCommand::InnerSize(size));
-            let known = PerViewport::<Record>::with(ctx, viewport, |record| {
-                record.known = record.queued_geometry().map(|known| Rect::from_min_size(known.min, size));
+            let pos = PerViewport::<Record>::with(ctx, viewport, |record| {
+                record.known = record.known.map(|known| Rect::from_min_size(known.min, size));
                 record.queued_place.1 = Some(size);
-                record.known
+                record.queued_geometry().map(|known| known.min)
             });
             // AppKit keeps a window's bottom-left corner when its size changes (`setContentSize`), so a new height
             // moves its top edge: the window goes back to the top-left corner its caller knows it at, which a position
             // sent before the size has already set.
             if base.os == Os::Mac
-                && let Some(known) = known
+                && let Some(pos) = pos
             {
-                viewports::command(ctx, viewport, egui::ViewportCommand::OuterPosition(known.min));
-                PerViewport::<Record>::with(ctx, viewport, |record| record.queued_place.0 = Some(known.min));
+                viewports::command(ctx, viewport, egui::ViewportCommand::OuterPosition(pos));
+                PerViewport::<Record>::with(ctx, viewport, |record| record.queued_place.0 = Some(pos));
             }
         }
         WindowAction::Restore => viewports::command(ctx, viewport, egui::ViewportCommand::Minimized(false)),
