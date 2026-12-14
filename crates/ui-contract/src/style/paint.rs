@@ -255,6 +255,8 @@ pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: s
     if (kind, size) == (ScrollBarKind::Docked, super::ScrollBarSize::Slim) {
         let thickness = (tokens.size.icon.sm + tokens.size.icon.md) / 2.0;
         look = ScrollBarLook { thickness, thumb_width: Stateful::new(thickness), ..look };
+    } else if (kind, size) == (ScrollBarKind::Docked, super::ScrollBarSize::ThinThumb) {
+        look.thumb_width = Stateful::new(tokens.size.handle.md);
     }
     match (kind, rest) {
         (ScrollBarKind::Docked, super::ScrollBarRest::Solid) => ScrollBarLook { track: solid_track(tokens), ..look },
