@@ -437,28 +437,44 @@ impl GlobalHotkeys {
         }
     }
 
-    /// Registers the entries of `new` at the positions `at` with the system, and replaces each one
-    /// the system refuses with its error. On X11 they go to the key-grab thread in one request; it
-    /// handles one request every 50 ms. When that request fails, the batch is unregistered and
-    /// registered again one by one. No entry of the batch grabs a key that another entry grabs
-    /// ([`new_entries`]), so unregistering the batch leaves the other entries' grabs in place.
+    /// Releases a partial X11 batch by physical slot under the current layout. A new layout
+    /// can map the same keysym onto a slot the batch never owned.
+    fn rollback_batch(
+        &mut self,
+        new: &[Result<Entry, GlobalError>],
+        at: &[usize],
+        hotkeys: &[HotKey],
+        held: &mut Vec<u64>,
+    ) -> Result<KeyMap, GlobalError> {
+        let keys = KeyMap::read(&self.session);
+        let grabs = at.iter().filter_map(|&i| new[i].as_ref().ok()).map(|entry| (entry.hotkey, entry.slot));
+        let releases = batch_releases(keys.as_ref().ok(), grabs, held);
+        let _ = self.release(keys.as_ref().ok(), releases);
+        held.retain(|slot| self.entries.iter().any(|entry| !entry.retired && entry.slot == *slot));
+        shared().queue.lock().unwrap_or_else(PoisonError::into_inner).discard_rolled_back(hotkeys, &self.entries);
+        keys.and_then(|_| KeyMap::read(&self.session))
+    }
+
+    /// Registers the entries of `new` at the positions `at` and reports the system's refusals.
+    /// On X11 a failed request can leave some grabs. Roll those back before retrying the entries
+    /// one by one under the current mapping.
     fn register_many(&mut self, new: &mut [Result<Entry, GlobalError>], at: &[usize], held: &mut Vec<u64>) {
         let hotkeys: Vec<HotKey> = at.iter().filter_map(|&i| new[i].as_ref().ok().map(|e| e.hotkey)).collect();
         if hotkeys.is_empty() {
             return;
         }
         if !(BATCH && self.manager.register_all(&hotkeys).is_ok()) {
-            if BATCH {
-                // Which chord failed is not reported, so the batch is undone and registered one by one.
-                let _ = self.manager.unregister_all(&hotkeys);
-                shared().queue.lock().unwrap_or_else(PoisonError::into_inner).discard_rolled_back(&hotkeys, &self.entries);
-            }
+            let retry_keys = BATCH.then(|| self.rollback_batch(new, at, &hotkeys, held));
             for &i in at {
                 let result = &mut new[i];
-                let (hotkey, chord) = match result {
-                    Ok(entry) => (entry.hotkey, entry.chord),
-                    Err(_) => continue,
-                };
+                let Ok(entry) = result else { continue };
+                let (hotkey, chord) = (entry.hotkey, entry.chord);
+                if let Some(keys) = &retry_keys
+                    && let Err(error) = confirm_registration(keys.as_ref().map_err(Clone::clone), (hotkey, entry.slot), chord)
+                {
+                    *result = Err(error);
+                    continue;
+                }
                 if let Err(error) = self.manager.register(hotkey) {
                     *result = Err(os_error(error, chord));
                 }
@@ -961,6 +977,13 @@ fn registration_grabs(keys: Option<&KeyMap>, grab: Grab) -> Vec<Grab> {
 
 fn registration_releases(keys: Option<&KeyMap>, grab: Grab, held: &[u64]) -> Vec<Grab> {
     registration_grabs(keys, grab).into_iter().filter(|(_, slot)| !held.contains(slot)).collect()
+}
+
+fn batch_releases(keys: Option<&KeyMap>, grabs: impl IntoIterator<Item = Grab>, held: &[u64]) -> Vec<Grab> {
+    let mut releases: Vec<Grab> = grabs.into_iter().flat_map(|grab| registration_releases(keys, grab, held)).collect();
+    releases.sort_by_key(|&(_, slot)| slot);
+    releases.dedup_by_key(|&mut (_, slot)| slot);
+    releases
 }
 
 fn release_result(grab: Grab, stuck: &[Grab], chord: Chord) -> Result<(), GlobalError> {
@@ -2128,6 +2151,22 @@ mod tests {
         let symbols = key_map(&[(59, [0x3b, 0x2e, 0x3b, 0x2e, 0, 0])]);
         let period = grab(&symbols, "Ctrl+.").unwrap();
         assert_eq!(confirm_registration(Ok(&symbols), period, chord("Ctrl+.")), Ok(()));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn x11_partial_batch_rollback_leaves_a_surviving_physical_key_grabbed() {
+        let original = key_map(&[(24, [0x71, 0x51, 0x71, 0x51, 0, 0]), (38, [0x61, 0x41, 0x61, 0x41, 0, 0]), (40, [0x64, 0x44, 0x64, 0x44, 0, 0])]);
+        let remapped = key_map(&[(24, [0x61, 0x41, 0x61, 0x41, 0, 0]), (38, [0x71, 0x51, 0x71, 0x51, 0, 0]), (40, [0x64, 0x44, 0x64, 0x44, 0, 0])]);
+        let q = grab(&original, "Ctrl+Q").unwrap();
+        let d = grab(&original, "Ctrl+D").unwrap();
+        let surviving = grab(&original, "Ctrl+A").unwrap();
+        assert_eq!(remapped.lands(q.0), Some(surviving.1), "unregistering the original keysym would release the surviving grab");
+        let releases = batch_releases(Some(&remapped), [q, d], &[surviving.1]);
+        let (keys, _, stuck) = to_release(Some(&remapped), Vec::new(), releases, &[surviving.1]);
+        let released_slots = keys.into_iter().filter_map(|key| remapped.lands(key)).collect::<Vec<_>>();
+        assert_eq!(released_slots, [q.1, d.1], "only the failed batch's physical keys are released");
+        assert!(stuck.is_empty());
     }
 
     #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
