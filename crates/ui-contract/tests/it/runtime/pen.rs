@@ -956,6 +956,7 @@ fn a_later_step_of_one_request_keeps_its_identity_after_control_click_remapping(
     let source = PenSource::default();
     let mut frames = Frames::uninstalled();
     craft_ui::install(&frames.ctx, InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)).pen(source.clone())).unwrap();
+    craft_ui::testing::windows::set_os(&frames.ctx, Os::Mac);
     frames.idle(2, |_| {});
     let at = Pos2::new(20.0, 10.0);
     let host = WindowHost::of(&frames.ctx);
