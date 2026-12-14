@@ -47,11 +47,9 @@ Only hashes and provenance are committed here. Raw Khmer data remains outside
 repositories. Runtime installation of these custom source kinds is pending
 craft-libs#223, so craft-i18n keeps the pack hidden from published indexes.
 
-The existing proofing workflow has a separate Khmer job that fetches the same pinned raw
-sources and licence, verifies their SHA256 hashes, and runs all `craft-khmer`
-tests plus `craft-proof`'s Khmer integration tests with `CRAFT_KHMER_REQUIRED=1`.
-It does not rely on the optional pack being present in the general proofing job.
-
-That explicit-data job will reject the pending Download-only pack until the
-maintainer-approved classification changes; it must not be reported as a green
-release gate while this provenance decision remains open.
+CI tests `craft-khmer` and `craft-proof` without Khmer data, in the Workspace gate; changes
+here also run the Proofing workflow. No CI job builds with the data while embedding is
+disabled, because the build script would reject it. When the classification is approved, add
+a job to the Proofing workflow that fetches the pinned sources and licence, verifies their
+SHA256 hashes, and runs `craft-khmer`'s tests and `craft-proof`'s Khmer tests with
+`CRAFT_KHMER_REQUIRED=1`.
