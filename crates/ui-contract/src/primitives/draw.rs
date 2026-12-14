@@ -494,14 +494,10 @@ impl<'a> Draw<'a> {
             record.elided = Some(layout.full().to_owned());
         }
         drop(record);
+        super::text::note_painted(self.painter.ctx(), self.painter.layer_id(), layout);
         // A run cut to nothing (an elided label in no room) has no glyphs, and egui gives it NaN bounds.
         if !layout.galley.mesh_bounds.is_finite() {
             return;
-        }
-        // The fixture pairs each noted cut run with a painted text shape, so a run the painter records as nothing (a
-        // zero opacity or a fade to transparent) is not noted.
-        if self.painter.opacity() > 0.0 && self.painter.is_visible() {
-            super::text::note_painted(self.painter.ctx(), layout);
         }
         let ink = ink_color(self.env.tokens, self.env.ink);
         // On a zoomed layer the text is laid out at the size it shows at and shrunk back, so it stays sharp.

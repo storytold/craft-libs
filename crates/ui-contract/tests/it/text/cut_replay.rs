@@ -43,34 +43,6 @@ impl Component for Cut {
     }
 }
 
-/// Paints `text` cut at its end in its rect at zero opacity: the painter records nothing for it.
-#[derive(craft_ui::contract::Component)]
-struct Hidden {
-    #[common]
-    common: Common,
-    text: &'static str,
-}
-
-impl Component for Hidden {
-    const ROLE: Role = Role::LABEL;
-    type Style = PlainStyle;
-    type Output = Response;
-
-    fn style(_: &StyleCx<'_>, _: HiddenStyleKey) -> PlainStyle {
-        PlainStyle::default()
-    }
-
-    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        ui.draw().faded(0.0, |draw| {
-            draw.text(cx.rect, &TextRun::new(self.text).wrap(Wrap::Elide));
-        });
-    }
-
-    fn finish(self, cx: Cx<'_, Self>) -> Response {
-        cx.response.clone()
-    }
-}
-
 /// A memoized view of the cut name.
 #[derive(MemoProps)]
 struct CutName {}
@@ -113,19 +85,34 @@ fn a_replayed_view_reports_its_cut_run_as_the_text_it_was_cut_from() {
     assert_eq!(reads(&frames), ran, "a replay reports the cut name as its run did");
 }
 
-/// A cut run painted at zero opacity records nothing, so a visible run cut to the same text reads as its own full text.
+/// A view replayed on a Foreground layer and a live run under it on the background cut to the same text: each reads as
+/// its own full text, though the replay notes its run before the live run is painted.
 #[trial]
-fn a_cut_run_painted_at_zero_opacity_lends_its_text_to_no_visible_run() {
+fn a_replayed_foreground_cut_run_keeps_its_text_apart_from_a_background_run() {
     // Both names cut to the same few characters in `ROOM`, so the two runs share one galley.
-    const HIDDEN: &str = "Pathfinder and Transform";
-    const SHOWN: &str = "Pathfinder and Navigator";
+    const UNDER: &str = "Pathfinder and Navigator";
     let mut frames = Frames::new();
+    audit_replays(&frames.ctx, false);
     let mut show = |ui: &mut Ui| {
-        let at = Rect::from_min_size(ui.cursor().min, ROOM);
-        Hidden { common: Common::new(), text: HIDDEN }.id_salt("hidden").show_at(ui, at);
-        let at = Rect::from_min_size(at.left_bottom(), ROOM);
-        Cut { common: Common::new(), text: SHOWN }.id_salt("shown").show_at(ui, at);
+        let origin = ui.cursor().min;
+        let over = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("cut-over"));
+        ui.scope_builder(egui::UiBuilder::new().layer_id(over), |ui| {
+            MemoView::new("cut", CutName {}, cut_name).show(ui);
+        });
+        let at = Rect::from_min_size(origin + Vec2::new(0.0, 2.0 * ROOM.y), ROOM);
+        Cut { common: Common::new(), text: UNDER }.id_salt("under").show_at(ui, at);
     };
+    // The painted texts from the top down: the view's run first, then the run under it.
+    let top_down = |frames: &Frames| {
+        let mut read: Vec<_> = frames.texts().iter().map(|text| (text.rect.top(), text.text.clone(), text.elided)).collect();
+        read.sort_by(|a, b| a.0.total_cmp(&b.0));
+        read.into_iter().map(|(_, text, elided)| (text, elided)).collect::<Vec<_>>()
+    };
+    let expected = vec![(NAME.to_owned(), true), (UNDER.to_owned(), true)];
     frames.frame(Vec::new(), &mut show);
-    assert_eq!(reads(&frames), vec![(SHOWN.to_owned(), true)], "only the visible run is read, as the text it was cut from");
+    frames.frame(Vec::new(), &mut show);
+    assert_eq!(top_down(&frames), expected, "each cut run reads as the text it was cut from");
+    frames.idle(3, &mut show);
+    assert_eq!(runs(&frames), vec![MemoRun::Replayed], "the view replays at rest");
+    assert_eq!(top_down(&frames), expected, "the replayed run and the live run under it keep their own texts");
 }

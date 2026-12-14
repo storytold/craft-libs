@@ -94,7 +94,7 @@ impl PaintUi<'_> {
                 record.elided = Some(layout.full().to_owned());
             }
         }
-        crate::primitives::text::note_painted(self.ui.ctx(), &layout);
+        crate::primitives::text::note_painted(self.ui.ctx(), self.ui.layer_id(), &layout);
         let widget = super::text::selection_id(self.id, part);
         let ink = crate::style::ink_color(&self.env.tokens, self.ink);
         let can_activate = self.enabled && !self.read_only;
