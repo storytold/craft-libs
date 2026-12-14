@@ -1,7 +1,7 @@
 //! Drag and drop: what a reorder of the list means for layers, effects and Smart Filters, the
 //! payload that footer buttons accept, and the stacking commands.
 
-use craft_behavior::{Cursor, DropOperation, EditEvent, IconId, Mixed, PaintedCursor};
+use craft_behavior::{Cursor, DisplayOrder, DropOperation, EditEvent, IconId, Mixed, PaintedCursor};
 use craft_keymap::Mods;
 use craft_ui::contract::{DropAt, ListDrag, ReorderMove};
 use std::sync::Arc;
@@ -67,6 +67,11 @@ fn sub_row_group<K>(key: &LayerRowKey<K>) -> Option<SubRowGroup> {
     }
 }
 
+/// The layer whose effects or Smart Filter row `key` is, unless `moved` carries that layer.
+fn sub_row_owner<'k, K: Clone + PartialEq>(key: Option<&'k LayerRowKey<K>>, moved: &[LayerRowKey<K>]) -> Option<&'k K> {
+    key.filter(|key| sub_row_group(key).is_some()).map(LayerRowKey::layer).filter(|owner| !moved.contains(&LayerRowKey::Layer((*owner).clone())))
+}
+
 /// The rows of `order` that stay once the rows `mv` moves are taken out, and the position `mv` lands at among them.
 fn landing<'o, K: PartialEq>(order: &'o [LayerRowKey<K>], mv: &ReorderMove<LayerRowKey<K>>) -> (Vec<&'o LayerRowKey<K>>, usize) {
     let remaining: Vec<&LayerRowKey<K>> = order.iter().filter(|key| !mv.keys.contains(key)).collect();
@@ -85,20 +90,33 @@ pub(super) fn host_place<K: Clone + PartialEq>(
 ) -> Option<(K, LayerPosition)> {
     let (remaining, to) = landing(order, mv);
     let parent = mv.parent.as_ref().map(|key| key.layer().clone());
-    // A place beside a layer's effects or Smart Filter rows is below that layer. The list lays those rows under the
-    // layer as its children, so the place has the layer as `parent` when it is above or between them.
-    let sub_row_owner = [to.checked_sub(1).and_then(|at| remaining.get(at)), remaining.get(to)]
-        .into_iter()
-        .flatten()
-        .find(|key| sub_row_group(key).is_some())
-        .map(|key| key.layer());
-    if let Some(owner) = sub_row_owner
-        .filter(|owner| (parent.as_ref() == Some(*owner) || parent == parent_of(owner)) && !mv.keys.contains(&LayerRowKey::Layer((*owner).clone())))
-    {
-        return Some((owner.clone(), LayerPosition::After));
-    }
-    if let Some(group) = parent.clone().filter(|group| to > 0 && matches!(remaining[to - 1], LayerRowKey::Layer(id) if id == group)) {
+    let (above, below) = (to.checked_sub(1).and_then(|at| remaining.get(at)).copied(), remaining.get(to).copied());
+    let sub_row_owner = |key| sub_row_owner(key, &mv.keys);
+    // Into a group at its first slot: right below its row (a drop onto a closed group), or below its effects rows when
+    // its layers follow them.
+    let first_slot = |group: &K| match above {
+        Some(LayerRowKey::Layer(id)) => id == group,
+        Some(key) => {
+            sub_row_owner(Some(key)) == Some(group) && matches!(below, Some(LayerRowKey::Layer(next)) if parent_of(next).as_ref() == Some(group))
+        }
+        None => false,
+    };
+    if let Some(group) = parent.clone().filter(first_slot) {
         return Some((group, LayerPosition::Into));
+    }
+    // A gap among a layer's effects or Smart Filter rows that is in that layer (a stacking key moving up past them
+    // reports it; `accepts_drop` refuses it to a pointer) is the place before the layer.
+    if let Some(owner) = sub_row_owner(below).filter(|owner| parent.as_ref() == Some(*owner) && sub_row_owner(above) == Some(*owner)) {
+        return Some((owner.clone(), LayerPosition::Before));
+    }
+    // No layer lands above or among a layer's effects or Smart Filter rows: they belong to it.
+    if sub_row_owner(below).is_some() {
+        return None;
+    }
+    // The place below them is below that layer. The list lays those rows under the layer as its children, so the place
+    // has the layer as `parent` when its indent reaches them.
+    if let Some(owner) = sub_row_owner(above).filter(|owner| parent.as_ref() == Some(*owner) || parent == parent_of(owner)) {
+        return Some((owner.clone(), LayerPosition::After));
     }
     let fits = |id: &K| relaxed || parent_of(id) == parent;
     let next = remaining.get(to).copied().and_then(|key| match key {
@@ -133,8 +151,8 @@ pub(super) fn host_drop_place<K: Clone + PartialEq>(
 }
 
 /// What a reorder of the displayed rows means. `order` is the display order the move was made in and
-/// `parent_of` the tree's parent of a layer. A filtered view shows every layer at the top level, so
-/// it matches the landing place by neighbours alone (`relaxed`).
+/// `parent_of` the tree's parent of a layer. A filtered view that lists the layers a left-out group holds at that group's
+/// depth matches the landing place by neighbors alone (`relaxed`).
 pub(super) fn layer_drop<K: Clone + PartialEq>(
     mv: &ReorderMove<LayerRowKey<K>>,
     order: &[LayerRowKey<K>],
@@ -175,25 +193,49 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
     (slot != *from || mv.copy).then(|| LayerDrop::SubRows(SubRowMove { layer: owner.clone(), group, from: *from, to: slot, copy: mv.copy }))
 }
 
-/// Whether the dragged rows may land before position `insert` of the display order, with the
-/// modifiers held during the hover (Alt copies, as the list's reorder rule does).
+/// Whether dragged rows may land before position `insert` of `order`, the keys of the displayed `rows`. A pointer
+/// lands above or among a layer's effects or Smart Filter rows only over that layer's own row, which goes into it.
+/// A stacking key redirected from the top level to the owner's first slot also sets `over` to that row. Otherwise
+/// (`over` is `None`), it may land right below the owner's row only when it has children and is open; a gap among its
+/// later effects or Smart Filter rows lands before the owner (see `host_place`).
+pub(super) fn accepts_gap<K: Clone + PartialEq>(
+    drag: &ListDrag<LayerRowKey<K>>,
+    rows: &dyn DisplayOrder<LayerRowKey<K>>,
+    order: &[LayerRowKey<K>],
+    (over, insert): (Option<&LayerRowKey<K>>, usize),
+) -> bool {
+    let owner = sub_row_owner(order.get(insert), &drag.keys).filter(|_| drag.keys.iter().all(LayerRowKey::is_layer));
+    owner.is_none_or(|owner| match over {
+        Some(over) => *over == LayerRowKey::Layer(owner.clone()),
+        None => insert.checked_sub(1).is_some_and(|row| {
+            sub_row_owner(order.get(row), &drag.keys) == Some(owner)
+                || (order[row] == LayerRowKey::Layer(owner.clone()) && rows.has_children(row) && rows.open(row))
+        }),
+    })
+}
+
+/// Whether the tree takes the drop the list would report as `mv`, with the modifiers held during the hover. The tree is
+/// asked about the layer drop `mv` means ([`layer_drop`], with the same `order` and `relaxed`), in the group it lands in.
 pub(super) fn accepts_drop<T: LayerTree>(
     tree: &T,
-    drag: &ListDrag<LayerRowKey<T::Id>>,
+    mv: &ReorderMove<LayerRowKey<T::Id>>,
     order: &[LayerRowKey<T::Id>],
-    insert: usize,
+    relaxed: bool,
     mods: Mods,
 ) -> bool {
-    let moved_before = order[..insert.min(order.len())].iter().filter(|key| drag.keys.contains(key)).count();
-    let mv = ReorderMove::new(drag.grabbed.clone(), drag.keys.clone(), insert.saturating_sub(moved_before), mods.alt);
     let parent_of = |id: &T::Id| tree.parent(id);
-    match layer_drop(&mv, order, &parent_of, true) {
+    match layer_drop(mv, order, &parent_of, relaxed) {
         Some(LayerDrop::Layers(layers)) => {
             let parent = match layers.position {
-                LayerPosition::Into => Some(layers.target.clone()),
+                LayerPosition::Into => Some(layers.target),
                 LayerPosition::Before | LayerPosition::After => tree.parent(&layers.target),
             };
-            tree.accepts_drop(&mv.in_group(parent.map(LayerRowKey::Layer)), mods)
+            // Check the resolved parent even when a flattened view matches neighbors alone: a drop beside a top-level
+            // layer must still obey the tree's top-level restriction, as must a gap below its effects.
+            if parent.is_none() && !tree.top_level_takes(&mv.keys) {
+                return false;
+            }
+            tree.accepts_drop(&mv.clone().in_group(parent.map(LayerRowKey::Layer)), mods)
         }
         // Smart Filters go only onto a smart object; Photoshop takes no others.
         Some(LayerDrop::Transfer(transfer)) => {

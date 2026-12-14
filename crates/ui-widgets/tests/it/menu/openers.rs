@@ -418,3 +418,60 @@ fn return_in_a_pointer_opened_menu_whose_first_row_opens_a_submenu() {
     assert_eq!(ran.get(), Some("Reset"), "Return runs the row the pointer lit");
     assert!(fixture.by_label("Clear All").is_none(), "and the run closes the menu");
 }
+
+/// A non-absorbing popover splits two absorbing menu chains. A press in the popover
+/// outside the inner menu dismisses only that inner chain, not its ancestors.
+fn nested_absorbing_menus() -> Fixture {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open outer menu").show(ui);
+        Menu::new("Outer menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            let opener = Button::new("Open nested popover").show(ui);
+            Popover::new("Nested popover", Bind::kept()).overlay(|overlay| overlay.opened_by(&opener, Trigger::Click)).show(ui, |ui, _| {
+                let opener = Button::new("Open inner menu").show(ui);
+                ui.add_space(140.0);
+                Button::new("Inside popover").show(ui);
+                Menu::new("Inner menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("Nested action").show(ui);
+                });
+            });
+        });
+        Button::new("Outside all layers").show_at(ui, Rect::from_min_max(pos2(600.0, 400.0), pos2(780.0, 440.0)));
+    });
+    fixture.settle();
+    for label in ["Open outer menu", "Open nested popover", "Open inner menu"] {
+        let opener = fixture.by_label(label).expect("the next layer's opener is shown");
+        fixture.click(&opener).settle();
+    }
+    assert_eq!(nested_menu_states(&fixture), (true, true, true), "all three real widget layers opened");
+    fixture
+}
+
+fn nested_menu_states(fixture: &Fixture) -> (bool, bool, bool) {
+    (fixture.by_label("Open nested popover").is_some(), fixture.by_label("Inside popover").is_some(), fixture.by_label("Nested action").is_some())
+}
+
+#[trial]
+fn a_press_in_a_nested_popover_closes_only_its_inner_menu() {
+    let mut fixture = nested_absorbing_menus();
+    let at = fixture.by_label("Inside popover").expect("the popover control").center();
+    let popover = fixture.by_role(Role::DIALOG).first().expect("the popover layer").rect;
+    let action = fixture.by_label("Nested action").expect("the inner menu row").center();
+    let menu = fixture.by_role(Role::MENU).into_iter().find(|menu| menu.rect.contains(action)).expect("the inner menu layer").rect;
+    let anchor = fixture.by_label("Open inner menu").expect("the inner menu anchor").rect;
+    assert!(popover.contains(at) && !menu.contains(at) && !anchor.contains(at), "press is inside B but outside C and C's anchor");
+    fixture.frame(vec![pointer::moved(at), pointer::press(at)]).settle();
+    let states = nested_menu_states(&fixture);
+    eprintln!("inside B outside C: A={}, B={}, C={}", states.0, states.1, states.2);
+    assert_eq!(states, (true, true, false), "only the inner absorbing menu closes");
+}
+
+#[trial]
+fn a_press_outside_nested_menu_chains_closes_the_whole_family() {
+    let mut fixture = nested_absorbing_menus();
+    let at = fixture.by_label("Outside all layers").expect("the outside control").center();
+    assert!(fixture.by_role(Role::MENU).iter().chain(fixture.by_role(Role::DIALOG).iter()).all(|layer| !layer.rect.contains(at)));
+    fixture.frame(vec![pointer::moved(at), pointer::press(at)]).settle();
+    let states = nested_menu_states(&fixture);
+    eprintln!("outside all three: A={}, B={}, C={}", states.0, states.1, states.2);
+    assert_eq!(states, (false, false, false), "both absorbing menus and their popover family close");
+}

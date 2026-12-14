@@ -57,9 +57,28 @@ pub trait Codec {
         false
     }
 
+    /// Whether `text` holds nothing the user typed: a text part whose emptied draft does not apply as typed puts back
+    /// the value from before the typing. A codec that writes a unit or a `#` into the text counts that alone as empty.
+    fn is_blank(&self, text: &str) -> bool {
+        text.trim().is_empty()
+    }
+
+    /// Whether a rewrite (`TypingRun::rewrite`: a Tab or a press that holds the draft) writes `text` in its normal
+    /// form. A draft the commit has more to say about, such as a number past a range it is clamped to, stays as typed.
+    fn rewrites(&self, _text: &str) -> bool {
+        true
+    }
+
     /// Whether the codec takes `c` as typed.
     fn filter(&self, _c: char) -> bool {
         true
+    }
+
+    /// Filters a complete draft, dropping characters without reordering or adding them. The default applies
+    /// [`filter`](Self::filter) to every character. A codec with fixed formatting may retain that syntax here
+    /// while still refusing those characters when they are newly inserted.
+    fn filter_draft(&self, text: &str) -> String {
+        text.chars().filter(|c| self.filter(*c)).collect()
     }
 
     /// The rule a typed key meets on top of [`filter`](Self::filter) in a part that refuses keys
@@ -117,8 +136,20 @@ impl<C: Codec + ?Sized> Codec for &C {
         (**self).applies_as_typed(text)
     }
 
+    fn is_blank(&self, text: &str) -> bool {
+        (**self).is_blank(text)
+    }
+
+    fn rewrites(&self, text: &str) -> bool {
+        (**self).rewrites(text)
+    }
+
     fn filter(&self, c: char) -> bool {
         (**self).filter(c)
+    }
+
+    fn filter_draft(&self, text: &str) -> String {
+        (**self).filter_draft(text)
     }
 
     fn key_rule(&self, c: char) -> bool {
@@ -181,6 +212,7 @@ pub struct NumberCodec {
     decimals: usize,
     /// Every decimal place is written, trailing zeros included.
     fixed: bool,
+    truncate_display: Option<usize>,
     /// The fewest decimal places written, trailing zeros included up to them ([`NumberCodec::at_least`]).
     least: Option<usize>,
     custom: Option<Custom>,
@@ -196,9 +228,11 @@ pub struct NumberCodec {
     round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
+    /// Only decimal digits, the locale decimal mark and a minus may be inserted.
+    numeric_only: bool,
     /// A leading plus is an absolute sign when reading typed values.
     absolute_plus: bool,
-    /// Typed keys take only digits, `-` and `%` ([`NumberCodec::whole_percent_typing`]).
+    /// Whole-percent typed keys, plus `+` when the reader explicitly treats it as an absolute sign.
     whole_percent: bool,
 }
 
@@ -208,12 +242,14 @@ impl fmt::Debug for NumberCodec {
             .field("reader", &self.reader)
             .field("decimals", &self.decimals)
             .field("fixed", &self.fixed)
+            .field("truncate_display", &self.truncate_display)
             .field("least", &self.least)
             .field("zoom", &self.zoom)
             .field("share", &self.share)
             .field("signed_zoom", &self.signed_zoom)
             .field("colon_ratio", &self.colon_ratio)
             .field("round_trip_f32", &self.round_trip_f32)
+            .field("numeric_only", &self.numeric_only)
             .field("plus", &self.plus)
             .field("absolute_plus", &self.absolute_plus)
             .field("whole_percent", &self.whole_percent)
@@ -238,12 +274,14 @@ impl PartialEq for NumberCodec {
         self.reader == other.reader
             && self.decimals == other.decimals
             && self.fixed == other.fixed
+            && self.truncate_display == other.truncate_display
             && self.least == other.least
             && self.zoom == other.zoom
             && self.share == other.share
             && self.signed_zoom == other.signed_zoom
             && self.colon_ratio == other.colon_ratio
             && self.round_trip_f32 == other.round_trip_f32
+            && self.numeric_only == other.numeric_only
             && self.plus == other.plus
             && self.absolute_plus == other.absolute_plus
             && self.whole_percent == other.whole_percent
@@ -295,6 +333,7 @@ impl NumberCodec {
             reader,
             decimals,
             fixed: false,
+            truncate_display: None,
             least: None,
             custom: None,
             primary: None,
@@ -304,6 +343,7 @@ impl NumberCodec {
             colon_ratio: false,
             round_trip_f32: false,
             plus: false,
+            numeric_only: false,
             absolute_plus: false,
             whole_percent: false,
         }
@@ -339,6 +379,27 @@ impl NumberCodec {
         self
     }
 
+    /// Cuts the written value toward zero at `places`. The codec's normal precision, parser and round-trip f32 writing stay unchanged.
+    #[must_use]
+    pub fn truncate_display(mut self, places: usize) -> Self {
+        self.truncate_display = Some(places.min(12));
+        self
+    }
+
+    /// Limits inserted text to supported decimal digits, the reader's decimal mark and minus.
+    /// Parsing itself still accepts expressions and units for callers that set values directly.
+    #[must_use]
+    pub fn numeric_only(mut self) -> Self {
+        self.numeric_only = true;
+        self
+    }
+
+    /// Whether inserted characters use the numeric-only alphabet.
+    #[must_use]
+    pub const fn is_numeric_only(&self) -> bool {
+        self.numeric_only
+    }
+
     /// The same codec writing at least `decimals` decimal places (at most its own), trailing zeros up to them included,
     /// and the places past them only where the number has them: "100" and "23.98" at none to two, "0.0" at one to
     /// three. A drag number's decimals, which show the step it moves by and any finer value it holds.
@@ -361,7 +422,8 @@ impl NumberCodec {
 
     /// The same codec with the typing rules of a whole-percent field: only digits, `-` and `%` go in as typed keys, so
     /// a typed letter or decimal separator never reaches the text ("a7b" types as "7", "5.5" as "55"). Pasted and
-    /// composed text and reading are unchanged ([`Codec::takes_key`]).
+    /// composed text and reading are unchanged ([`Codec::takes_key`]). With [`Self::leading_plus_absolute`]
+    /// enabled, the absolute `+` sign is admitted too.
     pub fn whole_percent_typing(mut self) -> Self {
         self.whole_percent = true;
         self
@@ -474,18 +536,19 @@ impl NumberCodec {
     /// the last decimal inside it ("100" and "99.9" over 0 to 100 at one decimal), so a field over the range is sized
     /// for any value it shows in it.
     pub fn widest(&self, range: &RangeInclusive<f64>) -> String {
-        let (low, high) = (*range.start(), *range.end());
-        let place = 10f64.powi(-i32::try_from(self.decimals).unwrap_or(i32::MAX));
-        let inside = |end: f64, other: f64| (self.decimals > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
-        [Some(low), Some(high), inside(low, high), inside(high, low)]
-            .into_iter()
-            .flatten()
-            .map(|number| self.format(&Some(number)))
-            .max_by_key(|text| text.chars().count())
-            .unwrap_or_default()
+        self.range_samples(range).max_by_key(|text| text.chars().count()).unwrap_or_default()
     }
 
-    /// The most decimal places the codec writes.
+    /// The formatted candidates for sizing a range. Callers can measure these in the field's own font.
+    pub fn range_samples(&self, range: &RangeInclusive<f64>) -> impl Iterator<Item = String> + '_ {
+        let (low, high) = (*range.start(), *range.end());
+        let decimals = if self.round_trip_f32 { self.decimals } else { self.truncate_display.unwrap_or(self.decimals) };
+        let place = 10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
+        let inside = |end: f64, other: f64| (decimals > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
+        [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten().map(move |number| self.format(&Some(number)))
+    }
+
+    /// The codec's normal precision, before any display-only truncation.
     pub fn decimals(&self) -> usize {
         self.decimals
     }
@@ -521,8 +584,22 @@ impl Codec for NumberCodec {
             let shown = number.to_string().replace('.', &self.reader.decimal_separator().to_string());
             return if self.plus && number > 0.0 { format!("+{shown}") } else { shown };
         }
-        let written = format!("{number:.*}", self.decimals);
-        // A value that rounds to zero at these decimals carries no sign.
+        let truncate = self.truncate_display.filter(|_| number.is_finite());
+        let places = truncate.unwrap_or(self.decimals);
+        let written = if truncate.is_some() {
+            // Cut the shortest decimal spelling so binary scaling cannot turn 0.29 into 0.28.
+            let plain = number.to_string();
+            let (integer, fraction) = plain.split_once('.').unwrap_or((&plain, ""));
+            if places == 0 {
+                integer.to_owned()
+            } else {
+                let fraction = &fraction[..fraction.len().min(places)];
+                format!("{integer}.{fraction:0<places$}")
+            }
+        } else {
+            format!("{number:.places$}")
+        };
+        // A value that displays as zero at these decimals carries no sign.
         let fixed = match written.strip_prefix('-') {
             Some(digits) if digits.bytes().all(|byte| matches!(byte, b'0' | b'.')) => digits,
             _ => &written,
@@ -531,7 +608,7 @@ impl Codec for NumberCodec {
             fixed
         } else if let Some(point) = fixed.find('.') {
             // Trailing zeros go down to the least places the codec writes, and the mark with them when that is none.
-            let least = self.least.unwrap_or(0).min(self.decimals);
+            let least = self.least.unwrap_or(0).min(places);
             let kept = point + 1 + least;
             let cut = fixed[kept..].trim_end_matches('0').len();
             let end = kept + cut;
@@ -573,6 +650,9 @@ impl Codec for NumberCodec {
     /// Zoom typing takes digits of any script the reader reads, `/` (and `:` with [`NumberCodec::colon_ratio`]) and the
     /// decimal separator, with an optional minus; other fields take every character.
     fn filter(&self, c: char) -> bool {
+        if self.numeric_only {
+            return crate::quantity::digit(c).is_some() || c == '-' || c == self.reader.decimal_separator();
+        }
         !self.zoom
             || crate::quantity::digit(c).is_some()
             || (self.signed_zoom && c == '-')
@@ -582,9 +662,10 @@ impl Codec for NumberCodec {
     }
 
     /// A whole-percent field takes typed digits of any script the reader reads, `-` and `%`, of what
-    /// [`filter`](Codec::filter) takes; a pasted or composed decimal keeps its separator and reads as on any field.
+    /// [`filter`](Codec::filter) takes, and `+` only for the absolute-leading-plus reader opt-in. A pasted or composed
+    /// decimal keeps its separator and reads as on any field.
     fn key_rule(&self, c: char) -> bool {
-        !self.whole_percent || crate::quantity::digit(c).is_some() || c == '-' || c == '%'
+        !self.whole_percent || crate::quantity::digit(c).is_some() || c == '-' || c == '%' || (c == '+' && self.reader.leading_plus_is_absolute())
     }
 
     fn sample(&self, _current: &Option<f64>) -> Cow<'_, str> {
@@ -595,6 +676,50 @@ impl Codec for NumberCodec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_percent_plus_requires_the_absolute_reader_opt_in() {
+        let whole = NumberCodec::default().whole_percent_typing();
+        let absolute = whole.clone().leading_plus_absolute(true);
+        assert!(!whole.takes_key('+'), "default whole-percent typing remains unchanged");
+        assert!(absolute.takes_key('+'), "an absolute sign reaches the opted-in parser");
+        assert!(NumberCodec::default().leading_plus_absolute(true).whole_percent_typing().takes_key('+'));
+        assert!(NumberCodec::new(Reader::new().leading_plus_absolute(true), 2).whole_percent_typing().takes_key('+'));
+        assert!(!absolute.clone().leading_plus_absolute(false).takes_key('+'), "turning the opt-in off restores the gate");
+        assert!(!whole.clone().explicit_plus().takes_key('+'), "written signs are not the reader opt-in");
+        for c in ['7', '\u{0664}', '-', '%'] {
+            assert!(whole.takes_key(c) && absolute.takes_key(c), "existing admitted key {c:?}");
+        }
+        for c in ['.', ',', '/', '*', 'x', 'a'] {
+            assert!(!whole.takes_key(c) && !absolute.takes_key(c), "existing refused key {c:?}");
+        }
+        assert!(NumberCodec::default().takes_key('+'), "unrestricted fields keep their relative-plus input");
+        assert!(
+            !NumberCodec::default().zoom_typing().leading_plus_absolute(true).whole_percent_typing().takes_key('+'),
+            "the codec's own filter still applies"
+        );
+    }
+
+    #[test]
+    fn whole_percent_absolute_plus_keeps_percent_fraction_and_relative_parsing() {
+        let plain = NumberCodec::new(Reader::new().unit("%", 1.0), 2);
+        let whole = plain.clone().whole_percent_typing();
+        let absolute = whole.clone().leading_plus_absolute(true);
+        let start = Some(25.0);
+        assert_eq!(whole.parse("+7", &start), Ok(Some(32.0)), "the non-opted-in parser stays relative");
+        assert_eq!(absolute.parse("+7", &start), Ok(Some(7.0)));
+        assert_eq!(absolute.parse("+7%", &start), Ok(Some(7.0)));
+        for (text, expected) in [("50%", 50.0), ("1/2", 0.5), ("5.5", 5.5), ("50%/2", 25.0), ("*2", 50.0), ("/2", 12.5), ("1+2", 3.0)] {
+            assert_eq!(plain.parse(text, &start), Ok(Some(expected)), "the reference grammar accepts {text:?}");
+            assert_eq!(whole.parse(text, &start), plain.parse(text, &start), "whole typing does not change reading {text:?}");
+            assert_eq!(absolute.parse(text, &start), plain.parse(text, &start), "the sign opt-in keeps the remaining grammar {text:?}");
+        }
+        for c in ['+', '.', '/', '%'] {
+            assert_eq!(whole.filter(c), plain.filter(c), "paste and composition filtering remain unchanged");
+            assert_eq!(absolute.filter(c), plain.filter(c));
+        }
+        assert_eq!(absolute.format(&Some(12.5)), plain.format(&Some(12.5)), "typing a sign does not change formatting");
+    }
 
     /// A codec with a floor writes its least places in full and the places past them only where the number has them.
     #[test]
@@ -607,8 +732,32 @@ mod tests {
         assert_eq!(NumberCodec::new(Reader::new(), 2).format(&Some(1.5)), "1.5", "without a floor the codec trims as before");
     }
 
-    /// A step kept as an `f32` (a model's 0.1 dB) carries its float noise into `f64`; it still needs only the places it
-    /// was written with, and a tiny step still needs all of its own.
+    /// Display truncation changes the formatted value and width samples while leaving the written input readable at full precision.
+    #[test]
+    fn truncating_the_display_keeps_decimal_boundaries_and_leaves_parsing_alone() {
+        let whole = NumberCodec::new(Reader::new(), 3).truncate_display(0);
+        let two = NumberCodec::new(Reader::new(), 3).truncate_display(2);
+        assert_eq!(whole.decimals(), 3, "the written precision does not replace the normal codec precision");
+        assert_eq!(whole.format(&Some(7.68)), "7");
+        assert_eq!(two.format(&Some(0.5296)), "0.52");
+        assert_eq!(two.format(&Some(-0.5296)), "-0.52");
+        assert_eq!(two.format(&Some(0.29)), "0.29");
+        assert_eq!(two.clone().fixed().format(&Some(0.5)), "0.50");
+        assert_eq!(two.parse("0.5296", &None), Ok(Some(0.5296)));
+
+        let one = NumberCodec::new(Reader::new(), 1);
+        let three = one.clone().truncate_display(3);
+        assert_eq!(three.decimals(), 1);
+        assert_eq!(three.format(&Some(0.123)), "0.123");
+        assert_eq!(three.widest(&(0.0..=10.0)), "9.999");
+        assert_eq!(one.widest(&(0.0..=10.0)), "9.9");
+
+        let signed = three.explicit_plus();
+        let samples: Vec<_> = signed.range_samples(&(-0.001..=0.001)).collect();
+        assert_eq!(samples, ["-0.001", "+0.001", "0", "0"]);
+        assert_eq!(signed.format(&Some(-0.0009)), "0");
+    }
+
     #[test]
     fn a_single_precision_step_needs_the_places_it_was_written_with() {
         let tenth = f64::from(0.1_f32);

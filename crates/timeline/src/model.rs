@@ -329,7 +329,10 @@ pub trait TimelineModel {
         Vec::new()
     }
 
-    /// Mark In and Mark Out.
+    /// Mark In and Mark Out. Each names a frame, and both frames are in the marked span, so the span ends one frame
+    /// after the Out mark, at the [`format`](Self::format)'s frame rate: return the Out mark itself, not the span's
+    /// end. The ruler shades the span, the lanes wash it while both marks are set, and snapping lands on In and on the
+    /// span's end.
     fn in_out(&self) -> (Option<Tick>, Option<Tick>) {
         (None, None)
     }

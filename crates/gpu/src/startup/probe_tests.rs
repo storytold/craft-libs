@@ -1,9 +1,10 @@
 use super::probe::*;
 use super::*;
 use egui_wgpu::WgpuSetup;
+use std::io::{self, Write as _};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Instant;
 
 const WINDOWS: &[Mode] = &[Mode::Default, Mode::Dx12, Mode::Software];
 const LINUX: &[Mode] = &[Mode::Default, Mode::Software];
@@ -107,23 +108,57 @@ fn a_test_starts_last_lines_count_however_late_they_arrive() {
     assert!(matches!(&failed, Outcome::Failed(r) if r.error.as_deref() == Some("no adapter")), "{failed:?}");
 }
 
-/// A command that runs for `secs` seconds without writing anything.
-fn hangs_for(secs: u32) -> Command {
-    let mut cmd = if cfg!(windows) { Command::new("ping") } else { Command::new("sleep") };
-    if cfg!(windows) {
-        cmd.args(["-n", &(secs + 1).to_string(), "127.0.0.1"]);
-    } else {
-        cmd.arg(secs.to_string());
+/// The port the hung test start below connects to, set only for that child process.
+const HUNG_CHILD_PORT: &str = "CRAFT_GPU_TEST_HUNG_CHILD_PORT";
+
+/// The hung test start of `a_test_start_that_hangs_is_ended_after_the_timeout`, run by that test
+/// as a child process of this test binary. It connects to the test's port, writes no stage line,
+/// and echoes every byte it reads until the test closes the connection.
+#[test]
+#[ignore = "a child process of a_test_start_that_hangs_is_ended_after_the_timeout"]
+fn a_hung_test_start() {
+    let Some(port) = std::env::var(HUNG_CHILD_PORT).ok().and_then(|p| p.parse::<u16>().ok()) else { return };
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect to the test");
+    let mut byte = [0u8; 1];
+    while matches!(stream.read(&mut byte), Ok(1)) {
+        if stream.write_all(&byte).is_err() {
+            break;
+        }
     }
-    cmd
 }
 
 #[test]
 fn a_test_start_that_hangs_is_ended_after_the_timeout() {
-    let began = Instant::now();
-    let outcome = run_test(hangs_for(30), Duration::from_secs(1));
-    assert!(matches!(outcome, Outcome::Hung(_, 1)), "{outcome:?}");
-    assert!(began.elapsed() < Duration::from_secs(15), "ended, not waited for: {:?}", began.elapsed());
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let exe = std::env::current_exe().unwrap();
+    // The child has to connect before the timeout ends it, so a run where it did not gets twice the timeout.
+    let mut timeout = Duration::from_secs(1);
+    let mut connection = None;
+    for _ in 0..6 {
+        let mut child = Command::new(&exe);
+        child.args(["startup::probe_tests::a_hung_test_start", "--exact", "--ignored"]).env(HUNG_CHILD_PORT, &port);
+        let outcome = run_test(child, timeout);
+        assert!(matches!(outcome, Outcome::Hung(_, secs) if secs == timeout.as_secs()), "{outcome:?}");
+        match listener.accept() {
+            Ok((stream, _)) => {
+                connection = Some(stream);
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => timeout *= 2,
+            Err(e) => panic!("can't accept the hung test start: {e}"),
+        }
+    }
+    let mut connection = connection.expect("the hung test start never connected");
+    connection.set_nonblocking(false).unwrap();
+    // The child does not exit while this connection is open, so a `run_test` that waited for it to
+    // exit would not have returned. A child that is still running echoes the byte; an ended one
+    // closed its end of the connection, and the read finds the end or an error.
+    let _ = connection.write_all(b"x");
+    let mut byte = [0u8; 1];
+    let read = connection.read(&mut byte);
+    assert!(!matches!(read, Ok(1)), "the hung test start still runs after run_test returned: {read:?}");
 }
 
 #[test]

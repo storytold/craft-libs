@@ -271,7 +271,7 @@ fn zooming_out_stops_where_the_whole_span_is_in_view() {
         let width = keys.area().width();
         let mut direct = TimeView::new(Tick::ZERO, 40.0);
         for _ in 0..STEPS {
-            direct.zoom_about(0.5, Tick::ZERO, width, end);
+            direct.zoom_about_within(0.5, Tick::ZERO, width, end);
         }
         stops.push(("zoom_about", direct.points_per_second));
 
@@ -322,6 +322,10 @@ fn a_modified_wheel_scrolls_time_or_zooms_and_the_wheel_option_swaps_plain_and_c
         let before = rig.shown().points_per_second;
         rig.turn(over_area, DOWN, Modifiers::ALT);
         assert!(rig.shown().points_per_second < before, "{option:?}: Alt+wheel zooms");
+        let (before, row) = (rig.shown().points_per_second, rig.row_top(ROW));
+        rig.turn(over_pane, -DOWN, Modifiers::ALT);
+        assert!(rig.shown().points_per_second > before, "{option:?}: Alt+wheel zooms over the pane too");
+        assert_eq!(rig.row_top(ROW), row, "{option:?}: Alt+wheel scrolls no pane");
     }
 }
 

@@ -43,8 +43,9 @@ impl Body<'_> {
         }
     }
 
-    /// The proxy with its warnings beside it, then the rows. The warnings sit in the proxy's own height, so the
-    /// layout under them holds still when one appears.
+    /// The proxy with its warnings beside it, then the rows. The warnings sit in the proxy's own height, and their
+    /// column keeps a chip's width without one, so neither the layout under them nor the rows beside them move when
+    /// one appears.
     fn top(&mut self, ui: &mut Ui, hidden: bool) {
         let enabled = self.enabled();
         let shown = self.inputs.shown;
@@ -133,7 +134,7 @@ impl Body<'_> {
     }
 
     /// The Spectrum ramp (gray in Grayscale) with a tooltip naming the shown mode, at least as tall as its square end
-    /// boxes. A Cmd or Ctrl click recolors and picks nothing; a Shift click moves to the next mode.
+    /// boxes and at most four times that, so the rows under it stay next to it in a tall panel. A Cmd or Ctrl click recolors and picks nothing; a Shift click moves to the next mode.
     fn spectrum(&mut self, ui: &mut Ui) {
         let mode = self.shown_mode();
         let kind = if mode == ColorPanelMode::GrayscaleSlider { RampKind::Grayscale } else { RampKind::Spectrum };
@@ -165,12 +166,23 @@ impl Body<'_> {
             return;
         };
         Text::new(self.words.recent_colors.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
-        if recent.is_empty() {
+        let room = self.inputs.recent_room;
+        if recent.is_empty() && room == 0 {
             return;
         }
-        let swatches: Vec<(Label, Srgba)> = recent.iter().map(|color| (Label::from(color.to_hex()), *color)).collect();
+        let labels = self.inputs.recent_labels;
+        let swatches: Vec<(Label, Srgba)> = recent
+            .iter()
+            .enumerate()
+            .map(|(at, color)| (labels.get(at).cloned().flatten().unwrap_or_else(|| Label::from(color.to_hex())), *color))
+            .collect();
         let mut current = self.color();
-        let mut palette = SwatchPalette::new(self.words.recent_colors.clone(), Bind::bound(&mut current), &swatches).spacing(SwatchSpacing::Spaced);
+        // Small cells that wrap under the panel's controls: each applied color adds a cell, not panel width.
+        let mut palette = SwatchPalette::new(self.words.recent_colors.clone(), Bind::bound(&mut current), &swatches)
+            .spacing(SwatchSpacing::Spaced)
+            .wells(false)
+            .follow_width(true)
+            .room_for(room);
         if let Some(setup) = self.inputs.recent_setup {
             palette = setup(palette);
         }
