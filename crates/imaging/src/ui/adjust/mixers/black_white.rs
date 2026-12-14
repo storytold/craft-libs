@@ -183,11 +183,18 @@ impl<'a> BlackWhiteEditor<'a> {
                 ui,
                 |scope| scope.enabled = Some(now.tint),
                 |ui| {
-                    run.slider_row_targeted(ui, cx, &hue, f64::from(hsb.h).round().clamp(0.0, 359.0), egui::Id::new(memory.hue_target), |now, h| {
-                        chosen_hue.set(Some(h as f32));
-                        let hsb = now.tint_color.to_hsb();
-                        BlackWhite { tint_color: Srgba::from_hsb(Hsb { h: h as f32, ..hsb }).with_alpha(now.tint_color.a), ..*now }
-                    });
+                    run.slider_row_targeted(
+                        ui,
+                        cx,
+                        &hue,
+                        f64::from(hsb.h).round().clamp(0.0, 359.0),
+                        egui::Id::unique(memory.hue_target),
+                        |now, h| {
+                            chosen_hue.set(Some(h as f32));
+                            let hsb = now.tint_color.to_hsb();
+                            BlackWhite { tint_color: Srgba::from_hsb(Hsb { h: h as f32, ..hsb }).with_alpha(now.tint_color.a), ..*now }
+                        },
+                    );
                     run.slider_row(ui, cx, &saturation, f64::from(hsb.s * 100.0).round(), |now, s| {
                         let hsb = now.tint_color.to_hsb();
                         let h = chosen_hue.get().or(memory.hue).unwrap_or(hsb.h);
