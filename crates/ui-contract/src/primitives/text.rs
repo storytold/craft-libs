@@ -129,7 +129,7 @@ impl<'a> TextRun<'a> {
         self.role = role;
         if role.letter_case() == LetterCase::Upper {
             for span in &mut self.spans {
-                span.text = Cow::Owned(span.text.to_uppercase());
+                span.text = Cow::Owned(craft_i18n::to_display_upper(&span.text));
             }
         }
         self
@@ -909,7 +909,7 @@ pub struct LayoutRun {
 }
 
 /// Records that the galley of `layout` was painted on `layer`, and its full text when the layout cut text.
-pub(crate) fn note_painted(ctx: &Context, layer: egui::LayerId, layout: &TextLayout) {
+pub(crate) fn note_painted(ctx: &Context, layer: crate::runtime::egui::LayerId, layout: &TextLayout) {
     if layout.elided {
         crate::runtime::egui::painted::note_elided(ctx, layer, &layout.galley, layout.full());
     }
