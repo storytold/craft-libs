@@ -324,15 +324,15 @@ fn revealing_a_visible_default_preserves_an_unrelated_collapsed_group() {
         shared.km.assign(&CommandRef::from("file.save"), Binding::parse("F12").unwrap(), Policy::Steal).unwrap();
     }
     rig.pass();
-    let group = rig.named("Object", Role::ROW);
+    let group = rig.named("Object", Role::HEADING);
     rig.fixture.access(craft_ui::testing::focus::AccessActionKind::Collapse, &group).settle();
-    let group = rig.named("Object", Role::ROW);
+    let group = rig.named("Object", Role::HEADING);
     assert_eq!(rig.fixture.tree().expanded_of(group.node), Some(false), "the unrelated group is actually collapsed");
     select(&mut rig, "file.save");
     rig.click("Use Default");
     let recorder = rig.named("Save: press keys", Role::BUTTON);
     assert_eq!(rig.fixture.tree().focused_key(), recorder.node);
-    let group = rig.named("Object", Role::ROW);
+    let group = rig.named("Object", Role::HEADING);
     assert_eq!(rig.fixture.tree().expanded_of(group.node), Some(false), "revealing Save never expands Object");
     assert!(rig.names_with(Role::ROW, "Bring to Front").is_empty());
 }
