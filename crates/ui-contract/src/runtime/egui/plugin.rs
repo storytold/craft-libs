@@ -19,8 +19,11 @@ impl Plugin for RuntimePlugin {
     fn input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
         #[cfg(target_arch = "wasm32")]
         self.access.input(input);
-        crate::runtime::egui::input_filter::input_hook(ctx, input);
-        frame::input_hook(ctx, input);
+        // The input of a window that shows a layer above the palettes goes to the layer's own window, ahead of the
+        // filter: the window-input policy and an open platform menu treat it as that window's own.
+        let lifted = crate::runtime::windows::lifted_input(ctx, input);
+        let admitted = crate::runtime::egui::input_filter::input_hook(ctx, input);
+        frame::input_hook(ctx, input, (lifted, admitted));
     }
 
     fn on_begin_pass(&mut self, ui: &mut Ui) {

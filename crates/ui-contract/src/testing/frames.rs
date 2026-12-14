@@ -233,7 +233,7 @@ impl Frames {
     pub fn frame_shapes(&mut self, mut ui: impl FnMut(&mut Ui)) -> Vec<egui::Shape> {
         set_input(&self.ctx, self.input());
         self.tick();
-        fixture::run_frame_shapes(&self.ctx, self.time, self.screen, &mut ui)
+        fixture::run_frame_shapes(&self.ctx, self.time, self.screen, self.pixels_per_point, &mut ui)
     }
 
     /// The modifiers held in every following frame.

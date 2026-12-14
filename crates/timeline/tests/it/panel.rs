@@ -12,7 +12,9 @@ use craft_timeline::ui::{
     ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool, TrackSwitch,
 };
 use craft_timeline::ui::{HeaderLayout, SwitchFaces, stack};
-use craft_timeline::{ActionId, ActionKind, ClipEdge, ClipEdit, ClipId, ClipInfo, MasterVolume, SourcePatch, TimeRange, TimelineModel, TrackAction};
+use craft_timeline::{
+    ActionId, ActionKind, ClipEdge, ClipEdit, ClipId, ClipInfo, EditPointInfo, MasterVolume, SourcePatch, TimeRange, TimelineModel, TrackAction,
+};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, TrackId, TrackInfo, TrackKind, TrackPane, TrimKind};
 use craft_ui::buttons::{Button, IconButton, SwitchTones, ToggleButton};
 use craft_ui::contract::{DragPreview, OsFiles, Props as _, Role, Show as _};
@@ -54,12 +56,17 @@ struct Item(&'static str);
 /// The clip faces a `ClipContent` was handed, by clip.
 type Faces = Rc<RefCell<Vec<(ClipId, ClipFace)>>>;
 
+/// The transitions a `TransitionContent` was handed, with where each stands.
+type Places = Rc<RefCell<Vec<(craft_timeline::ui::TransitionPlace, craft_timeline::ui::TransitionInfo)>>>;
+
 struct Sequence {
     tracks: Vec<(TrackId, TrackKind, String)>,
     master: Option<f32>,
     view: TimeView,
     playhead: Tick,
     selection: Vec<ClipId>,
+    /// The selected edit points.
+    picked: Vec<EditPointInfo>,
     /// The clips that are switched off.
     disabled: Vec<ClipId>,
     edits: Vec<TimelineEdit>,
@@ -91,6 +98,8 @@ struct Sequence {
     span_drops: bool,
     /// Where the panel's content painter records the faces it is handed.
     faces: Option<Faces>,
+    /// Where the panel's transition painter records what it is handed; `None` leaves the panel's own boxes.
+    places: Option<Places>,
     /// The host's own automation parts for switch columns (`Timeline::switch_parts`).
     switch_parts: Vec<(ColumnKey, &'static str)>,
     /// The rows and the axis of the latest pass that ran the panel's body.
@@ -108,6 +117,8 @@ struct Sequence {
     through_edits: Vec<ClipId>,
     /// Mark In and Mark Out.
     in_out: (Option<Tick>, Option<Tick>),
+    /// A second header line under each track's name.
+    detail: Option<&'static str>,
     /// Whether snapping is on.
     snap: bool,
 }
@@ -127,6 +138,10 @@ impl TimelineModel for Sequence {
 
     fn markers(&self) -> &[craft_timeline::Marker] {
         &self.markers
+    }
+
+    fn edit_point_selection(&self) -> Vec<EditPointInfo> {
+        self.picked.clone()
     }
 
     fn in_out(&self) -> (Option<Tick>, Option<Tick>) {
@@ -163,7 +178,7 @@ impl TimelineModel for Sequence {
                 solo: (*kind == TrackKind::Audio).then_some(false),
                 source_patch: (self.source_patch == Some(*id)).then(|| SourcePatch::new(PATCHED_SOURCE, true)),
                 actions: self.actions.iter().find(|(track, _)| track == id).map(|(_, actions)| *actions).unwrap_or(&[]),
-                detail: None,
+                detail: self.detail,
             })
             .collect()
     }
@@ -219,7 +234,7 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
             .show(ui);
     }
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
-    let switch_parts = sequence.switch_parts.clone();
+    let (switch_parts, places) = (sequence.switch_parts.clone(), sequence.places.clone());
     let (lead, span_drops, snap) = (sequence.lead, sequence.span_drops, sequence.snap);
     // Keyed as a host keys it, so each track row carries its track key.
     let mut timeline = Timeline::new("Timeline", &mut *sequence)
@@ -230,6 +245,9 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
         .switch_parts(switch_parts);
     if let Some(faces) = faces {
         timeline = timeline.content(move |_, face, _, clip| faces.borrow_mut().push((clip.id, face.clone())));
+    }
+    if let Some(places) = places {
+        timeline = timeline.transition_content(move |_, place, info| places.borrow_mut().push((*place, info.clone())));
     }
     if lead {
         timeline = timeline.toolbar_lead(|ui: &mut Ui| vec![Button::new("Nest").automation_key("timeline.nest").show(ui).response]);
@@ -304,6 +322,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         edits: Vec::new(),
         clips: vec![(ClipId(1), V1, span(CLIP_START_SECONDS, 6.0)), (ClipId(2), A1, span(CLIP_START_SECONDS, 6.0))],
         media: Vec::new(),
+        picked: Vec::new(),
         locked: Vec::new(),
         height: None,
         heights: Vec::new(),
@@ -317,6 +336,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         drops: false,
         span_drops: false,
         faces: None,
+        places: None,
         switch_parts: Vec::new(),
         rows: Vec::new(),
         axis: None,
@@ -327,6 +347,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         transitions: Vec::new(),
         through_edits: Vec::new(),
         in_out: (None, None),
+        detail: None,
         snap: false,
     }));
     let shown = sequence.clone();
@@ -867,6 +888,53 @@ const PLAIN_ACTIONS: &[TrackAction<'static>] = &[TrackAction::new(KEYFRAMES, "ke
 /// A header button whose secondary click opens one entry.
 const MENU_ACTIONS: &[TrackAction<'static>] = &[TrackAction::new(VOICEOVER, "mic", VOICEOVER_LABEL).menu(VOICEOVER_MENU)];
 
+/// On a two-line row under the labelled header the switches beside the name stand on the upper line, and the name's
+/// press area (the name and the detail line under the switches) leaves them their clicks.
+#[trial]
+fn a_click_on_a_switch_of_a_two_line_row_toggles_it() {
+    let mut panel = panel();
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
+    panel.fixture.root_value(craft_timeline::ui::HeaderLayout::LabelTarget);
+    panel.set(|sequence| {
+        sequence.height = Some(60.0);
+        sequence.detail = Some("Video 1");
+    });
+    panel.fixture.settle();
+    let (v1, a1) = (panel.row("V1"), panel.row("A1"));
+    let line = [(v1, "Toggle track targeting"), (v1, "Toggle Track Lock"), (v1, "Toggle Track Output"), (a1, "Mute Track"), (a1, "Solo Track")];
+    for (row, switch) in line {
+        let cell = panel.in_row(switch, row);
+        panel.clear();
+        // targeting and lock stand the row's height; the others are drawn on the upper line
+        let upper = !matches!(switch, "Toggle track targeting" | "Toggle Track Lock");
+        let at = if upper { Pos2::new(cell.center().x, cell.center().y - 8.0) } else { cell.center() };
+        panel.fixture.click_at(at);
+        assert_eq!(panel.switches(), 1, "a click on {switch} at {at:?} toggles it");
+    }
+}
+
+/// The detail line under the switches is still the header's: a double click there toggles the track's height.
+#[trial]
+fn a_double_click_on_the_detail_line_toggles_the_tracks_height() {
+    let mut panel = panel();
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
+    panel.fixture.root_value(craft_timeline::ui::HeaderLayout::LabelTarget);
+    panel.set(|sequence| {
+        sequence.height = Some(60.0);
+        sequence.detail = Some("Video 1");
+    });
+    panel.fixture.settle();
+    let v1 = panel.row("V1");
+    let output = panel.in_row("Toggle Track Output", v1);
+    panel.clear();
+    let at = Pos2::new(output.center().x, output.center().y + 8.0);
+    panel.fixture.click_at(at);
+    panel.fixture.click_at(at);
+    panel.fixture.settle();
+    assert!(panel.edits().iter().any(|edit| matches!(edit, TimelineEdit::TrackHeight { .. })), "{:?}", panel.edits());
+    assert_eq!(panel.switches(), 0, "the detail line toggles no switch");
+}
+
 /// A hovering drop that previews a transition's span reports the span as a node keyed under the timeline's key and
 /// named by its label, as a band's part is, inside the tracks; it goes once the drag drops.
 #[trial]
@@ -1062,6 +1130,37 @@ fn edge_clicks_pick_edit_points_and_gap_clicks_pick_the_gap() {
         "the click between the clips picks V1's gap there: {gaps:?}"
     );
     assert!(panel.selection().is_empty(), "the gap click clears the clip selection");
+
+    // With no clip selected, the click still clears: an edit point may be.
+    panel.set(|sequence| {
+        sequence.picked = vec![EditPointInfo::new(ClipId(1), ClipEdge::Out, TrimKind::Trim)];
+        sequence.edits.clear();
+    });
+    panel.fixture.click_at(between);
+    assert!(panel.edits().iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Clear, .. })), "it clears the edit point");
+}
+
+/// A double click on an edge opens its edit point, not the clip; one on the clip's body opens the clip.
+#[trial]
+fn a_double_click_on_an_edge_opens_its_edit_point() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0))]);
+    let opened = |panel: &mut Panel, at: Pos2| -> Vec<String> {
+        panel.clear();
+        panel.fixture.click_at(at);
+        panel.fixture.click_at(at);
+        let edits = panel.edits().into_iter();
+        edits
+            .filter_map(|edit| match edit {
+                TimelineEdit::OpenEditPoint(point) => Some(format!("{:?} of {:?}", point.edge, point.clip)),
+                TimelineEdit::OpenClip(clip) => Some(format!("{clip:?}")),
+                _ => None,
+            })
+            .collect()
+    };
+    let (edge, body) = (panel.at(V1, 6.0) - Vec2::new(EDGE_INSET, 0.0), panel.at(V1, 4.0));
+    assert_eq!(opened(&mut panel, edge), vec!["Out of ClipId(1)"]);
+    assert_eq!(opened(&mut panel, body), vec!["ClipId(1)"]);
 }
 
 /// The target of a secondary click at `at`.
@@ -1543,6 +1642,66 @@ fn a_transition_ends_resize_cursor_holds_through_its_drag_and_goes_on_release() 
     panel.fixture.release_at(to);
     panel.fixture.frame(Vec::new());
     assert_ne!(panel.fixture.cursor_icon(), resize, "the cursor goes with the button");
+}
+
+/// An app's transition painter draws each transition in place of the panel's own box, where a drag shows it, and is told
+/// the whole span of one that runs out of view.
+#[trial]
+fn an_apps_transition_painter_replaces_the_panels_box() {
+    let mut panel = panel();
+    let transition = craft_timeline::ui::TransitionInfo::new(1, span(4.0, 8.0), secs(6.0)).name("Dissolve").selected(true);
+    panel.set(|sequence| sequence.transitions = vec![transition]);
+    let named = |panel: &Panel| panel.fixture.texts().iter().any(|text| text.text.contains("Dissolve"));
+    assert!(named(&panel), "premise: the panel's own box shows the name");
+
+    let places = Places::default();
+    panel.set(|sequence| sequence.places = Some(places.clone()));
+    let last = || places.borrow().last().cloned().expect("the painter runs");
+    let node = keyed_target(&panel.fixture, "timeline.transition.1");
+    let (place, info) = last();
+    assert!(!named(&panel), "nothing of the panel's own box is left");
+    assert!(info.selected, "the painter is handed the transition as it is");
+    assert!((place.span.left() - node.rect.left()).abs() < 0.5 && (place.span.right() - node.rect.right()).abs() < 0.5, "{place:?}");
+    assert_eq!(place.visible, place.span, "all of it is in view");
+    assert!((place.cut - place.span.center().x).abs() < 0.5, "the cut is in the middle: {place:?}");
+
+    let end = keyed_target(&panel.fixture, "timeline.transition.1.out").rect.center();
+    let by = Vec2::new(-place.span.width() / 4.0, 0.0);
+    panel.fixture.drag_hold_at(end, by);
+    let dragged = last().0;
+    assert!((dragged.span.left() - place.span.left()).abs() < 0.5, "the other end stays");
+    assert!(dragged.span.right() < place.span.right() - 1.0, "the end follows the drag: {dragged:?}");
+    panel.escape();
+    panel.fixture.release_at(end + by);
+
+    let zoom = panel.sequence.borrow().view.points_per_second;
+    panel.set(|sequence| sequence.view = TimeView::new(secs(5.5), zoom));
+    panel.fixture.settle();
+    let cut_off = last().0;
+    assert!(cut_off.span.left() < cut_off.visible.left(), "it runs out of view: {cut_off:?}");
+    assert!((cut_off.span.width() - place.span.width()).abs() < 0.5, "and keeps its whole span");
+}
+
+/// A host can apply roll updates to its model while the pointer is still held.
+#[trial]
+fn a_transition_roll_preview_tracks_the_pointer_after_host_feedback() {
+    let mut panel = panel();
+    let places = Places::default();
+    panel.set(|sequence| {
+        sequence.transitions = vec![craft_timeline::ui::TransitionInfo::new(1, span(4.0, 8.0), secs(6.0))];
+        sequence.places = Some(places.clone());
+    });
+    let grip = keyed_target(&panel.fixture, "timeline.transition.1.cut").rect.center();
+    let zoom = panel.sequence.borrow().view.points_per_second;
+    let by = Vec2::new(zoom as f32, 0.0);
+    panel.fixture.drag_hold_at(grip, by);
+    let (_, preview) = places.borrow().last().unwrap().clone();
+    assert!(preview.cut > secs(6.9) && preview.cut < secs(7.1));
+    panel.set(|sequence| sequence.transitions[0] = preview.clone());
+    let (place, shown) = places.borrow().last().unwrap().clone();
+    assert_eq!((shown.cut, shown.span), (preview.cut, preview.span));
+    assert!((place.cut - (grip.x + by.x)).abs() < 1.0);
+    panel.fixture.release_at(grip + by);
 }
 
 /// A held move reports an update when it changes, not in every frame it rests: a host that redraws on each update
