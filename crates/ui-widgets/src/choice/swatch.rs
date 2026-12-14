@@ -795,7 +795,6 @@ impl Face<'_> {
         }
         painter.with_draw(|draw| {
             if let Some(caption) = self.caption.filter(|caption| !caption.is_empty()) {
-
                 let [r, g, b, a] = style.contrast_base(self.caption_backdrop()).0;
                 let ink = DataColor::new(Color32::from_rgba_unmultiplied(r, g, b, a));
                 let run = TextRun::new(caption).role(TypeRole::SectionCaption).align(HAlign::Center).elide().data_color(ink);

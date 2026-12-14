@@ -305,8 +305,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         let grid_id = ui.scope_id().with("icons");
         let (query, search_changed) = match search {
             IconPickerSearch::Field | IconPickerSearch::KeepsQuery => {
-                let field =
-                    TextField::search(words.icon_search.clone(), query.reborrowed()).placeholder(words.icon_search.clone()).drives(grid_id);
+                let field = TextField::search(words.icon_search.clone(), query.reborrowed()).placeholder(words.icon_search.clone()).drives(grid_id);
                 let field = if search == IconPickerSearch::KeepsQuery { field.keeps_on_escape() } else { field };
                 let field = field.show(ui);
                 let query = match &field.shown {

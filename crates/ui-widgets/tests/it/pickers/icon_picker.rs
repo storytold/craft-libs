@@ -338,10 +338,8 @@ fn a_lamp_tile_keeps_its_lamp_clear_of_its_wide_text() {
     const GLYPH: &str = "1. 2. 3.";
     let check = |direction: Direction| {
         let mut fixture = Fixture::new(move |ui| {
-            let groups = [IconPickerGroup::new(
-                "",
-                vec![IconPickerItem::new(1u8, "Sequence").glyph(GLYPH).glyph_layout(GlyphLayout::Wide).lamp(Tone::Good)],
-            )];
+            let groups =
+                [IconPickerGroup::new("", vec![IconPickerItem::new(1u8, "Sequence").glyph(GLYPH).glyph_layout(GlyphLayout::Wide).lamp(Tone::Good)])];
             IconPicker::new("Sequences", Bind::given(None), &groups).search(IconPickerSearch::None).show(ui);
         });
         fixture.direction(direction).room(Vec2::new(600.0, 400.0)).settle();

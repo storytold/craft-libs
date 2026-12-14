@@ -5,12 +5,12 @@ use super::{
     ThumbSize, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart,
 };
 use crate::contract::{SetPosition, Show as _, ShowContainer as _, measure_item, show_item, show_item_in_flow};
-use craft_behavior::Proposal;
 use crate::layout_components::Stack;
 use crate::primitives::{ContentPainterCx, IconSpec, Span, StrokeWidth};
 use crate::runtime::env::{Env, with_env};
 use crate::style::{Corners, DataColor, SurfaceKind};
 use crate::testing::{Drive, StoryData, StoryOutput, show_as_only_item, show_as_only_item_across, story};
+use craft_behavior::Proposal;
 use craft_behavior::{ColumnKey, IconId};
 use craft_theme::variant::Tone;
 use egui::{Color32, Pos2, Rangef, Rect, Ui};

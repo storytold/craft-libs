@@ -142,7 +142,10 @@ fn icon_picker_wide_lamps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         IconPickerItem::new(key, name).glyph(name).glyph_layout(GlyphLayout::Wide).lamp(lamp).keywords(vec![vendor.to_owned()])
     };
     let groups = vec![
-        IconPickerGroup::new("Instruments", vec![item(1, "Sampler", "Northfield Audio", Tone::Good), item(2, "Wavetable", "Northfield Audio", Tone::Good)]),
+        IconPickerGroup::new(
+            "Instruments",
+            vec![item(1, "Sampler", "Northfield Audio", Tone::Good), item(2, "Wavetable", "Northfield Audio", Tone::Good)],
+        ),
         IconPickerGroup::new("Effects", vec![item(3, "Delay", "Harbour Labs", Tone::Accent), item(4, "Reverb", "Harbour Labs", Tone::Accent)]),
     ];
     IconPicker::new("Plugins", data.bind("plugin", None), &groups).automation_key("picker").show(ui).into()

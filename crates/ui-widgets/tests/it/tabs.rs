@@ -2261,7 +2261,8 @@ fn large_text_tabs_have_bigger_labels_and_a_wider_gap() {
 }
 
 /// The icon trials' tabs: each tab's name and its icon.
-const ICON_TABS: [(&str, &str); 5] = [("Folders", "folder"), ("Images", "image"), ("Search", "search"), ("Layers", "layers"), ("Settings", "settings")];
+const ICON_TABS: [(&str, &str); 5] =
+    [("Folders", "folder"), ("Images", "image"), ("Search", "search"), ("Layers", "layers"), ("Settings", "settings")];
 
 /// A strip of the five icon tabs in a room `width` wide that shows the tab a click picks.
 fn icon_rig(width: f32) -> Fixture {
