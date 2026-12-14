@@ -574,6 +574,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn float_all(&mut self, area: Rect, size: Vec2, step: f32)`. Every document into its own floating window, cascaded from `area`'s top left.
   - `pub fn consolidate(&mut self, active: Option<&D>)`. Every document back into one docked group, the active one shown.
   - `pub fn consolidate_in_pane_order(&mut self, active: Option<&D>)`. Join whole panes with the active pane first.
+  - `pub fn split_out_from_end(&mut self, arrangement: Arrangement, active: Option<&D>) -> bool`. Split one tab strip for an n-up `arrangement` as the reference application does.
   - `pub fn split_into(&mut self, n: usize)`. Split the docked documents into `n` groups for an n-up arrangement, in order.
   - `pub fn new_window_for(&mut self, document: &D, rect: Rect) -> u64`. A second view of `document`: the same document id in a new window; the app keeps one view state per (document, window).
   - `pub fn close_window(&mut self, id: u64) -> bool`. Closes floating window `id`.
@@ -677,7 +678,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn delete(&mut self, id: &str) -> Result<(), WorkspaceError>`. Delete a saved workspace; the current one can't be deleted (Photoshop greys it).
   - `pub fn reset(&mut self, live: &mut Workspace<P>) -> Result<(), WorkspaceError>`. Reset the current workspace: drop what it was left with and replace `live` with its stored layout (a built-in's code layout, or the layout it was saved with).
 - `craft_behavior::dock::ZoneSize`: `pub enum ZoneSize { Depth(f32), Fraction }`. How deep the side zones of a body are.
-- `craft_behavior::dock::arrange_rects`: `pub fn arrange_rects(arrangement: Arrangement, area: Rect, n: usize) -> Option<Vec<Rect>>`. The cells of an n-up or Tile All arrangement inside `area`, in reading order. `Tile All Vertically` gives `n` columns, `Horizontally` `n` rows, 3-up Stacked one left cell and two stacked on the right, 4-up and 6-up grids of 2×2 and 3×2.
+- `craft_behavior::dock::arrange_rects`: `pub fn arrange_rects(arrangement: Arrangement, area: Rect, n: usize) -> Option<Vec<Rect>>`. The cells of an n-up, Tile All or Tile arrangement inside `area`, in reading order except Tile's. `Tile All Vertically` gives `n` columns, `Horizontally` `n` rows, 3-up Stacked one left cell and two stacked on the right, 4-up and 6-up grids of 2×2 and 3×2. Tile gives a grid of about √n columns filled column by column, as Photoshop's does: with six documents, cells 0 and 1 make the first column, 2 and 3 the second, 4 and 5 the third.
 - `craft_behavior::dock::first_active`: `pub fn first_active<P>(root: &Node<P>) -> Option<&P>`. The shown panel of a tree's first group.
 - `craft_behavior::dock::node_at`: `pub fn node_at<'a, P>(mut node: &'a Node<P>, path: &[bool]) -> Option<&'a Node<P>>`. The node at `path` from `root`: false is a split's first child, true its second.
 - `craft_behavior::dock::tree_panels`: `pub fn tree_panels<P>(root: &Node<P>) -> Vec<&P>`. The panels of a tree in order, without recursion; at most [`MAX_PANELS`].
