@@ -344,21 +344,13 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         cx: &mut BodyCx<'_>,
         field: &AdjustField,
         value: f64,
-        target: egui::Id,
+        target: u64,
         set: impl Fn(&V, f64) -> V,
     ) {
         self.slider_row_for(ui, cx, field, value, Some(target), set);
     }
 
-    fn slider_row_for(
-        &mut self,
-        ui: &mut Ui,
-        cx: &mut BodyCx<'_>,
-        field: &AdjustField,
-        value: f64,
-        target: Option<egui::Id>,
-        set: impl Fn(&V, f64) -> V,
-    ) {
+    fn slider_row_for(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, field: &AdjustField, value: f64, target: Option<u64>, set: impl Fn(&V, f64) -> V) {
         let context = self.context;
         let row = field.slider(ui, field.clamp(value), context).id_salt(field.key);
         let row = match target {
