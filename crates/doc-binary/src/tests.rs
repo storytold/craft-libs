@@ -2155,10 +2155,150 @@ fn bookmark_over_text_keeps_its_text_across_a_paragraph_mark() {
     let (p0, p1) = (paras[0], paras[1]);
     assert_eq!(object_tags(p0), [">txt", "<txt", "#"], "p0 objects: {:?}", p0.objects);
     assert_eq!(p0.text, "\u{FFFC}a\u{FFFC}\u{FFFC}");
+    // The flushed `a` keeps its link: the run covering it carries the target,
+    // not just the `b` that field completion emits in the next paragraph.
+    let mut at = 0;
+    let mut a_link = None;
+    for run in &p0.runs {
+        if p0.text[at..at + run.len].contains('a') {
+            a_link = run.props.link.as_deref();
+        }
+        at += run.len;
+    }
+    assert_eq!(a_link, Some("http://x"));
     let ranges = bookmark_ranges(p0);
     assert_eq!(ranges.get("txt").map(String::as_str), Some("a"));
     assert_eq!(object_tags(p1), [] as [&str; 0], "p1 objects: {:?}", p1.objects);
     assert_eq!(p1.text, "b");
+}
+
+#[test]
+fn bookmark_over_cached_text_survives_a_paragraph_mark_in_a_plain_field() {
+    // A plain field whose result is `7 + picture`, then a paragraph mark, with
+    // a bookmark covering only the cached `7`: the picture is flushed into the
+    // first paragraph at the mark, but the boundaries enclose text that stays
+    // buffered, so they stay buffered too — flushed with the picture, they
+    // would form an empty bookmark there and the field object in the next
+    // paragraph would lose its bookmark.
+    let text = "\u{13}PAGE\u{14}7\u{1}\r\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let seven = cp_of("7\u{1}");
+    let pic = cp_of("\u{1}");
+    let spec = StructSpec {
+        text,
+        data_stream: pic_data_stream(),
+        chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],
+        extra_pairs: bookmark_pairs(&[("val", seven, pic)], ccp),
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 2, "paras: {:?}", paras.len());
+    let (p0, p1) = (paras[0], paras[1]);
+    assert_eq!(object_tags(p0), ["#"], "p0 objects: {:?}", p0.objects);
+    assert_eq!(object_tags(p1), [">val", "F", "<val"], "p1 objects: {:?}", p1.objects);
+}
+
+#[test]
+fn bookmark_over_only_the_picture_survives_a_paragraph_mark_in_a_plain_field() {
+    // The control case: a bookmark over only the picture (no cached text
+    // inside it) still goes with the picture when it is flushed at the mark.
+    let text = "\u{13}PAGE\u{14}\u{1}\rb\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let pic = cp_of("\u{1}");
+    let spec = StructSpec {
+        text,
+        data_stream: pic_data_stream(),
+        chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],
+        extra_pairs: bookmark_pairs(&[("obj", pic, pic + 1)], ccp),
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 2, "paras: {:?}", paras.len());
+    let (p0, p1) = (paras[0], paras[1]);
+    assert_eq!(object_tags(p0), [">obj", "#", "<obj"], "p0 objects: {:?}", p0.objects);
+    assert_eq!(object_tags(p1), ["F"], "p1 objects: {:?}", p1.objects);
+}
+
+#[test]
+fn bookmark_between_adjacent_pictures_in_a_hyperlink_result() {
+    // Two adjacent pictures with the same formatting form one run; a bookmark
+    // over only the first must close between them when the result is flushed
+    // at a paragraph mark, not after the second picture.
+    let text = "\u{13}HYPERLINK \"http://x\"\u{14}\u{1}\u{1}\rb\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let pic = cp_of("\u{1}\u{1}");
+    let spec = StructSpec {
+        text,
+        data_stream: pic_data_stream(),
+        chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],
+        extra_pairs: bookmark_pairs(&[("bm", pic, pic + 1)], ccp),
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 2, "paras: {:?}", paras.len());
+    let (p0, p1) = (paras[0], paras[1]);
+    assert_eq!(object_tags(p0), [">bm", "#", "<bm", "#"], "p0 objects: {:?}", p0.objects);
+    assert_eq!(p1.text, "b");
+}
+
+#[test]
+fn bookmark_over_only_the_leading_picture_in_a_plain_field() {
+    // A plain field whose result is `picture + b`: a bookmark over only the
+    // picture closes before the field object (which carries the cached `b`),
+    // while a bookmark covering the picture and `b` wraps the field object.
+    let text = "\u{13}PAGE\u{14}\u{1}b\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let pic = cp_of("\u{1}");
+    for (name, end, want) in [("obj", pic + 1, vec![">obj", "#", "<obj", "F"]), ("all", pic + 2, vec![">all", "#", "F", "<all"])] {
+        let spec = StructSpec {
+            text,
+            data_stream: pic_data_stream(),
+            chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],
+            extra_pairs: bookmark_pairs(&[(name, pic, end)], ccp),
+            ..structured_spec(text, ccp)
+        };
+        let doc = read(&struct_doc(&spec)).expect("opens");
+        let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
+        assert_eq!(object_tags(p0), want, "objects for {name}: {:?}", p0.objects);
+        let Some(craft_wordmodel::para::InlineObject::Field { result, .. }) =
+            p0.objects.iter().find(|o| matches!(o, craft_wordmodel::para::InlineObject::Field { .. }))
+        else {
+            panic!("no field: {:?}", p0.objects)
+        };
+        assert_eq!(result, "b");
+    }
+}
+
+#[test]
+fn hyperlink_field_still_links_after_a_paragraph_mark_before_its_separator() {
+    // A paragraph mark inside the instruction (before the separator) must not
+    // disturb the field: the target is resolved at the separator, and the
+    // result in the later paragraph is linked.
+    let text = "\u{13}HYPERLINK \"http://x\"\r\u{14}a\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let spec = StructSpec { text, ..structured_spec(text, ccp) };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let p = doc.body.iter().filter_map(|b| b.as_para()).find(|p| p.text == "a").expect("para with the result");
+    assert!(p.runs.iter().all(|r| r.props.link.as_deref() == Some("http://x")), "runs: {:?}", p.runs);
 }
 
 #[test]
@@ -3388,6 +3528,7 @@ fn a_long_hyperlink_over_a_long_result_is_one_linked_run() {
     let f = super::FieldBuild {
         depth: 1,
         instr: format!("HYPERLINK \"http://{target}\""),
+        target: None,
         sep: Some(result),
         anchor: craft_wordmodel::props::CharProps::default(),
     };
@@ -3407,6 +3548,7 @@ fn hyperlink_target_copies_are_charged_to_the_work_budget() {
     let f = super::FieldBuild {
         depth: 1,
         instr: format!("HYPERLINK \"{}\"", "u".repeat(100)),
+        target: None,
         sep: Some(result),
         anchor: craft_wordmodel::props::CharProps::default(),
     };
@@ -3548,7 +3690,7 @@ fn field_results_keep_their_text_and_runs() {
     {
         result.push(c, p);
     }
-    let f = super::FieldBuild { depth: 1, instr: "HYPERLINK \"http://x\"".into(), sep: Some(result), anchor: CharProps::default() };
+    let f = super::FieldBuild { depth: 1, instr: "HYPERLINK \"http://x\"".into(), target: None, sep: Some(result), anchor: CharProps::default() };
     let mut pb = super::ParaBuild::default();
     super::finish_field(&mut pb, f, &super::Work::new(u64::MAX));
     assert_eq!(pb.text, "a\u{e9}\u{20ac}bc");
