@@ -292,6 +292,41 @@ fn a_drag_round_the_cut_under_a_transition_trims_or_rolls_the_clips() {
     assert_eq!(grabbed(30.0), None, "farther off the press is the transition's own");
 }
 
+/// Two clips of half a frame each, meeting under a transition, cannot each keep a frame: a roll of their cut has no delta
+/// to propose, so the drag neither updates nor commits a moved cut.
+#[trial]
+fn a_roll_of_clips_shorter_than_a_frame_under_a_transition_proposes_nothing() {
+    let edits: Kept<EditEvent<ClipEdit>> = Rc::default();
+    let seen = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let half = FrameRate::FPS_24.frame_duration() / 2;
+        let clip = |id, range| ClipInfo { id: ClipId(id), track: TrackId(1), range, name: "Clip", ..Default::default() };
+        let clips =
+            [clip(1, TimeRange::from_bounds(seconds(5.0) - half, seconds(5.0))), clip(2, TimeRange::from_bounds(seconds(5.0), seconds(5.0) + half))];
+        let transitions = [TransitionInfo::new(1, TimeRange::from_bounds(seconds(4.0), seconds(6.0)), seconds(5.0)).name("Dissolve")];
+        let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+        TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0)).strip().show(ui, |ui, _| {
+            seen.borrow_mut().extend(craft_timeline::ui::ClipLane::new(&clips).cut_controls(true).transitions(&transitions).show(ui).edit);
+        });
+    });
+    fixture.room(vec2(900.0, 160.0)).settle();
+    let span = fixture.by_label("Dissolve").expect("the transition is visible").rect;
+    fixture.drag_at(pos2(span.center().x, span.bottom() - 2.0), vec2(30.0, 0.0));
+    let events = edits.borrow();
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            EditEvent::Begin { before: craft_behavior::Mixed::Same(ClipEdit::Roll { left: ClipId(1), right: ClipId(2), .. }), .. }
+        )),
+        "premise: the press on the cut grabs the pair: {events:?}"
+    );
+    assert!(!events.iter().any(|event| matches!(event, EditEvent::Update { .. })), "no roll is proposed: {events:?}");
+    assert!(
+        !events.iter().any(|event| matches!(event, EditEvent::Commit { after: ClipEdit::Roll { delta, .. }, .. } if *delta != Tick::ZERO)),
+        "no moved cut is committed: {events:?}"
+    );
+}
+
 /// With Alt held a drag on the cut under a transition trims one clip, the one under the pointer, as it does on a cut no
 /// transition covers.
 #[trial]

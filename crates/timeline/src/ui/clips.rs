@@ -2349,6 +2349,10 @@ impl Lane<'_> {
                 if let Some(source) = right.source {
                     lowest = lowest.max(source.start - right.range.start);
                 }
+                // Clips too short to keep a frame each, or media too short, leave no delta to roll by.
+                if lowest > highest {
+                    return None;
+                }
                 let delta = (target - cut).clamp(lowest, highest);
                 let hit = hit.filter(|_| delta == target - cut);
                 Some((ClipEdit::Roll { left: left.id, right: right.id, delta }, hit))
