@@ -1,5 +1,5 @@
 //! `BlendRows`: a percent field keeps its side label while the field's tooltip shows; Tab cycles between Opacity and
-//! Fill.
+//! Fill, except for a group or a locked layer.
 
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::rows::{BlendRows, LayerPropertyEdit};
@@ -78,4 +78,27 @@ fn tab_in_opacity_or_fill_moves_to_the_other_field_with_its_value_selected() {
     let props = properties.borrow();
     assert!((props.opacity - 70.0).abs() < 1e-9, "each Tab committed Opacity, and typing replaced the value: {}", props.opacity);
     assert!((props.fill - 30.0).abs() < 1e-9, "each Tab committed Fill, and typing replaced the value: {}", props.fill);
+}
+
+/// A group, or a layer with a lock on, keeps the panel's Tab order: Tab in Opacity does not jump to Fill
+/// (photocraft#19889).
+#[trial]
+fn tab_in_opacity_keeps_the_panels_order_for_a_group_or_a_locked_layer() {
+    for locked in [false, true] {
+        let modes = FakeLayers::sample().blend_modes(locked, "normal");
+        let mut properties = LayerProperties::new("normal");
+        properties.editable = true;
+        properties.group = !locked;
+        properties.locks.position = locked;
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_width(320.0);
+            let _ = BlendRows::new(Some(&properties), &modes).show(ui);
+        });
+        fixture.settle();
+        let opacity = fixture.by_label("Opacity").expect("the Opacity field shows");
+        fixture.click(&opacity).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let fill = fixture.by_label("Fill").expect("the Fill field shows").node;
+        assert!(fixture.tree().focused_key() != fill, "Tab in Opacity keeps the panel's order (locked: {locked})");
+    }
 }

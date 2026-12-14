@@ -85,8 +85,9 @@ craft_ui::words! {
 ///   a reason; the locks stay.
 /// - **Values**: the app passes its value back each pass; a field shows the value it is given.
 /// - **Keyboard**: each control is a Tab stop; the fields take arrows (with Shift by 10) and
-///   typing; Escape during a scrub cancels it. While both fields are editable and shown, Tab and Shift+Tab in
-///   Opacity or Fill commit it and move to the other field with its whole value selected.
+///   typing; Escape during a scrub cancels it. While both fields are editable and shown, and the layer is not a
+///   group and has no lock on, Tab and Shift+Tab in Opacity or Fill commit it and move to the other field with its
+///   whole value selected.
 #[must_use = "show the rows with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct BlendRows<'a> {
@@ -135,8 +136,8 @@ impl<'a> BlendRows<'a> {
         let unavailable = if live { words.background.clone() } else { no_layer.clone() };
         // Tab and Shift+Tab in Opacity or Fill move to the other of the two, its whole value selected:
         // the pair is a cycle of its own. The field that Tab leaves for is focused in the next pass, so a Tab in Fill
-        // reaches Opacity, drawn before it.
-        let cycles = editable && locks;
+        // reaches Opacity, drawn before it. A group or a layer with a lock on keeps the panel's Tab order.
+        let cycles = editable && locks && !props.group && !props.locks.any();
         let pending = ui.make_persistent_id("blendRows.percentTab");
         let next = ui.data_mut(|data| {
             let next = data.get_temp::<Percent>(pending);
