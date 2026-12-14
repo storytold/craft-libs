@@ -55,3 +55,25 @@ Equations (OMML) are read and written by `craft_math::omml`.
 
 - DrawingML (`a:`) shape fills, lines, custom geometry and colours are still read with this
   crate's own code; they move to `craft-drawingml`.
+
+## Structural bookmark boundaries
+
+Bookmarks read directly between body/header blocks, table rows or row cells keep
+source identifiers, optional column bounds and structural placement while their
+inline model markers remain at matching paragraph edges. Moving to an equivalent
+edge keeps that placement. A marker that no longer matches an eligible edge saves
+inline without its structural column bounds. An inline column range keeps its
+bounds in a table and loses them when moved into body text. Deleted markers are not recreated.
+The metadata lives in `craft_wordmodel::Document::bookmark_attrs` and is shared
+between document snapshots. Applications replacing a bookmark name must remove
+its old metadata when removing/replacing the original markers.
+
+Synthetic controls in `tests/bookmarks.rs` cover structural positions, repeated
+saves, content controls, supported/unsupported chunks, empty cells, source ID
+collisions and moved/deleted markers. Row and cell markers retain their levels inside
+nested content controls. At the table nesting limit, bookmarks stay with their text
+in the flattened paragraph. These controls do not establish native Word
+or broader document-corpus fidelity. This is the shared-library port supporting
+[WordCraft #5254](https://github.com/storytold/wordcraft/pull/5254); overlapping
+[WordCraft #4853](https://github.com/storytold/wordcraft/pull/4853) still requires
+a maintainer integration decision.

@@ -1015,8 +1015,42 @@ impl Document {
     /// [`Self::adopt`]; with `keep_styles` its content keeps its own formatting (Word's
     /// `w:matchSrc`): a style whose id we already have comes along under a new id, and its
     /// document defaults go into its base styles, which its unstyled paragraphs then use.
+    /// Bookmark names are not renamed; an existing target's bookmark metadata takes priority
+    /// over source metadata with the same name.
     pub fn adopt_with(&mut self, src: Document, keep_styles: bool) -> Fragment {
         self.adopt_in(src, keep_styles, &mut 0)
+    }
+
+    /// Follow the body and copied notes/comments through the text boxes they use.
+    /// A discarded header or unreferenced box must not claim a later chunk's name.
+    fn adopt_bookmark_attrs(&mut self, src: &Document, notes: &BTreeMap<u32, u32>) {
+        if src.bookmark_attrs.is_empty() {
+            return;
+        }
+        let target = Arc::make_mut(&mut self.bookmark_attrs);
+        let mut seen = std::collections::HashSet::new();
+        let mut stories = vec![&src.body];
+        stories.extend(notes.keys().filter_map(|id| src.parts.get(id).map(|part| &part.blocks)));
+        while let Some(blocks) = stories.pop() {
+            for block in blocks {
+                each_para(block, 0, &mut |p| {
+                    for obj in &p.objects {
+                        if let InlineObject::BookmarkStart { name } | InlineObject::BookmarkEnd { name } = obj
+                            && let Some(attrs) = src.bookmark_attrs.get(name)
+                        {
+                            target.entry(name.clone()).or_insert_with(|| attrs.clone());
+                        }
+                    }
+                    for id in box_ids(p) {
+                        if seen.insert(id)
+                            && let Some(part) = src.parts.get(&id).filter(|p| p.kind == PartKind::TextBox)
+                        {
+                            stories.push(&part.blocks);
+                        }
+                    }
+                });
+            }
+        }
     }
 
     /// [`Self::adopt_with`], its permission range ids from at least `perms` on (and past ours);
@@ -1135,6 +1169,7 @@ impl Document {
                 comments.insert(*id, new_comment);
             }
         }
+        self.adopt_bookmark_attrs(&src, &notes);
         let boxes: BTreeMap<u32, Part> = src.parts.iter().filter(|(_, p)| p.kind == PartKind::TextBox).map(|(k, p)| (*k, p.clone())).collect();
         // Its permission ranges are numbered after ours, so no end of theirs closes one of ours.
         let first_perm = perm_end(self.body.iter().chain(self.parts.values().flat_map(|p| p.blocks.iter()))).max(*perms);

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use craft_wordmodel::connector::{ConnEnd, ShapeExtra};
-use craft_wordmodel::control::{ContentControl, ControlWrap};
+use craft_wordmodel::control::ControlWrap;
 use craft_wordmodel::effects::{Glow, Shadow, ShapeEffects};
 use craft_wordmodel::graphic::{Embedded, Graphic, GraphicItem, GraphicKind};
 use craft_wordmodel::para::{AltText, Anchor, Float, FloatAlign, NoteKind, PTabAlign, PTabBase, ShapeKind, Wrap, WrapText, cap_alt};
@@ -88,10 +88,20 @@ struct FieldState {
 
 /// The last paragraph of a block list: its last block, or inside a final table the last
 /// paragraph of its last cell (nested tables to [`MAX_TABLE_DEPTH`]).
-fn last_para_mut(out: &mut Blocks, depth: usize) -> Option<&mut Paragraph> {
-    match Arc::make_mut(out.last_mut()?) {
-        Block::Para(p) => Some(p),
-        Block::Table(t) if depth < MAX_TABLE_DEPTH => last_para_mut(&mut t.rows.last_mut()?.cells.last_mut()?.blocks, depth + 1),
+fn edge_para_mut(out: &mut Blocks, last: bool, depth: usize) -> Option<(&mut Paragraph, u8)> {
+    let b = if last { out.last_mut() } else { out.first_mut() }?;
+    edge_block_para_mut(Arc::make_mut(b), last, depth)
+}
+
+/// The edge paragraph in an owned imported block, with the table depth to reach it.
+fn edge_block_para_mut(block: &mut Block, last: bool, depth: usize) -> Option<(&mut Paragraph, u8)> {
+    match block {
+        Block::Para(p) => Some((p, 0)),
+        Block::Table(t) if depth < MAX_TABLE_DEPTH => {
+            let row = if last { t.rows.last_mut() } else { t.rows.first_mut() }?;
+            let cell = if last { row.cells.last_mut() } else { row.cells.first_mut() }?;
+            edge_para_mut(&mut cell.blocks, last, depth + 1).map(|(p, tables)| (p, tables.saturating_add(1)))
+        }
         Block::Table(_) => None,
     }
 }
@@ -111,7 +121,11 @@ fn sink(sc: &mut StoryCtx) -> Option<&mut FieldState> {
 pub struct StoryCtx {
     fields: Vec<FieldState>,
     ignored_begins: usize,
-    pending: Vec<InlineObject>,
+    pending: Vec<(InlineObject, u8)>,
+    /// Block controls in the current block list (each cell starts its own list).
+    block_controls: u8,
+    /// Current table nesting, so a story-level marker can be written outside the same tables.
+    tables: u8,
     /// Text-box nesting depth.
     pub story_depth: usize,
     /// Reading a header or footer (not a text box inside one): where Word keeps its watermark.
@@ -171,38 +185,48 @@ fn children_of_choice(ac: &El) -> Option<&El> {
     ac.children("mc:Choice").find(|c| ok(c)).or_else(|| ac.child("mc:Fallback")).or_else(|| ac.child("mc:Choice"))
 }
 
-/// Gather `name` children (rows, cells), looking through content controls, custom XML and the
-/// selected alternate-content branch; each with the content controls that open before it and how
-/// many close after it. `pending` holds controls opened but not yet given to an element.
-fn collect<'a>(e: &'a El, name: &str, out: &mut Vec<(&'a El, ControlWrap)>, pending: &mut Vec<ContentControl>, depth: usize) {
+/// A row, cell or intervening bookmark in source order. A bookmark at the edge of a
+/// control attaches to the child inside that control, even if a sibling lies just outside.
+struct TableChild<'a> {
+    el: &'a El,
+    controls: ControlWrap,
+    control_depth: u8,
+    after: Option<bool>,
+}
+
+fn collect<'a>(e: &'a El, name: &str, out: &mut Vec<TableChild<'a>>, depth: usize) {
     if depth > 8 {
         return;
     }
     for k in e.els() {
-        if k.name == name {
-            out.push((k, ControlWrap { open: std::mem::take(pending), close: 0 }));
+        if k.name == name || matches!(k.name.as_str(), "w:bookmarkStart" | "w:bookmarkEnd") {
+            out.push(TableChild { el: k, controls: ControlWrap::default(), control_depth: 0, after: None });
         } else if k.name == "w:sdt" {
-            if let Some(c) = k.child("w:sdtContent") {
-                let mut ctl = super::sdt::sdt_pr(k.child("w:sdtPr"), true);
-                ctl.end_pr_xml = super::sdt::sdt_end_pr(k.child("w:sdtEndPr"));
-                let before = out.len();
-                pending.push(ctl);
-                collect(c, name, out, pending, depth + 1);
-                let grew = out.len() > before;
-                match out.last_mut() {
-                    Some((_, w)) if grew => w.close = w.close.saturating_add(1),
-                    // Nothing inside: the control goes (as before).
-                    _ => {
-                        pending.pop();
+            if let Some(content) = k.child("w:sdtContent") {
+                let first = out.len();
+                collect(content, name, out, depth + 1);
+                let children = &mut out[first..];
+                let Some(open) = children.iter().position(|c| c.el.name == name) else { continue };
+                let close = children.iter().rposition(|c| c.el.name == name).unwrap_or(open);
+                let mut control = super::sdt::sdt_pr(k.child("w:sdtPr"), true);
+                control.end_pr_xml = super::sdt::sdt_end_pr(k.child("w:sdtEndPr"));
+                children[open].controls.open.insert(0, control);
+                children[close].controls.close += 1;
+                for (i, child) in children.iter_mut().enumerate().filter(|(_, c)| c.el.name != name) {
+                    child.control_depth += 1;
+                    if i < open {
+                        child.after = Some(false);
+                    } else if i > close {
+                        child.after = Some(true);
                     }
                 }
             }
         } else if k.name == "w:customXml" {
-            collect(k, name, out, pending, depth + 1);
+            collect(k, name, out, depth + 1);
         } else if k.name == "mc:AlternateContent"
             && let Some(branch) = children_of_choice(k)
         {
-            collect(branch, name, out, pending, depth + 1);
+            collect(branch, name, out, depth + 1);
         }
     }
 }

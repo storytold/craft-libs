@@ -107,13 +107,38 @@ pub(crate) fn stacking(doc: &Document) -> (u32, BTreeMap<u32, u32>) {
     (zmap.values().last().copied().unwrap_or(FIRST_Z), zmap)
 }
 
+/// Compare XML decimal spellings without a machine integer's digit limit.
+fn decimal_id(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let digits = raw.strip_prefix(['+', '-']).unwrap_or(raw);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    Some(if digits.is_empty() {
+        "0".into()
+    } else if raw.starts_with('-') {
+        format!("-{digits}")
+    } else {
+        digits.into()
+    })
+}
+
 pub(crate) struct Writer<'d> {
     doc: &'d Document,
     /// Numbered display equations written so far (automatic numbers are written as text).
     pub(crate) eq_number: u32,
     /// Media key → file name under `word/media/`.
     media_files: BTreeMap<String, String>,
-    bookmarks: HashMap<String, u32>,
+    bookmarks: HashMap<String, String>,
+    /// Reserved decimal IDs. An imported ID is claimed only when a marker is emitted.
+    bookmark_ids: HashMap<String, bool>,
+    in_table_cell: bool,
+    next_bookmark_id: u64,
+    /// Current block and enclosing row/cell indices. Shared model blocks may occur more than once.
+    block_path: Vec<usize>,
+    /// Object indices to omit at the exact paragraph occurrence emitted structurally.
+    lifted_bookmarks: HashMap<Vec<usize>, std::collections::HashSet<usize>>,
     next_rev_id: u32,
     /// Move ranges open in the output: (revision, range `w:id`, destination?).
     open_moves: Vec<(u32, String, bool)>,
@@ -239,9 +264,29 @@ impl Writer<'_> {
         if own != 0 && self.shape_ids.insert(own) { own.to_string() } else { self.next_docpr() }
     }
 
+    /// Reuse a unique imported ID or allocate an unused numeric ID for the bookmark name.
     fn bookmark_id(&mut self, name: &str) -> String {
-        let n = self.bookmarks.len() as u32;
-        self.bookmarks.entry(name.to_string()).or_insert(n).to_string()
+        if let Some(id) = self.bookmarks.get(name) {
+            return id.clone();
+        }
+        if let Some(attrs) = self.doc.bookmark_attrs.get(name)
+            && let Some(key) = decimal_id(&attrs.id)
+            && let Some(claimed) = self.bookmark_ids.get_mut(&key)
+            && !*claimed
+        {
+            *claimed = true;
+            self.bookmarks.insert(name.to_string(), attrs.id.clone());
+            return attrs.id.clone();
+        }
+        let id = loop {
+            let id = self.next_bookmark_id.to_string();
+            self.next_bookmark_id = self.next_bookmark_id.saturating_add(1);
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.bookmark_ids.entry(id) {
+                break slot.insert_entry(true).key().clone();
+            }
+        };
+        self.bookmarks.insert(name.to_string(), id.clone());
+        id
     }
 
     fn note_id(&mut self, part: u32, foot: bool) -> String {
