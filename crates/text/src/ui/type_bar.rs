@@ -13,7 +13,7 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::form_dialogs::HostRequests;
 use craft_ui::pickers::Select;
-use craft_ui::primitives::IconSpec;
+use craft_ui::primitives::{IconSpec, MixedMark};
 use craft_ui::runtime::env::Env;
 use craft_ui::text::RangeAlert;
 use egui::{Response, Ui};
@@ -134,6 +134,12 @@ pub struct TypeBar<'a> {
     /// is clicked, and that request carries no colour, so what the host makes of the answer is the host's decision.
     #[prop(into)]
     color_placeholder: Option<IconId>,
+    /// The mark the colour well shows while the characters in hand differ in colour. Default
+    /// [`MixedMark::Dash`], the shared mixed well; a host whose picker opens such a target at white names
+    /// [`MixedMark::QuestionOnWhite`], the black question mark on white. The well still reads "Mixed" and its request
+    /// still carries no colour, whichever mark it shows. A [`color_placeholder`](Self::color_placeholder) glyph wins over it.
+    #[prop]
+    mixed_mark: MixedMark,
     /// The orientation toggle is available: the host has a text layer whose orientation can change. Default `true`,
     /// which is how the toggle has always been shown.
     #[prop]
@@ -162,6 +168,7 @@ impl<'a> TypeBar<'a> {
             anti_alias_methods: &TextAntiAlias::BAR,
             can_warp: false,
             color_placeholder: None,
+            mixed_mark: MixedMark::default(),
             can_orient: true,
             vertical_orientation_icon: None,
             #[cfg(feature = "font-picker")]
@@ -179,6 +186,7 @@ impl<'a> TypeBar<'a> {
             (self.orientation, self.anti_alias, self.anti_alias_methods, self.can_warp, self.can_orient);
         let vertical_icon = self.vertical_orientation_icon;
         let placeholder = self.color_placeholder;
+        let mixed_mark = self.mixed_mark;
         #[cfg(feature = "font-picker")]
         let mut picker = self.picker;
         let env = Env::of(ui);
@@ -274,7 +282,7 @@ impl<'a> TypeBar<'a> {
             let well = Field::new(character_words.text_color.clone()).side(side).show(ui, |ui, _| {
                 let swatch = match placeholder.as_ref() {
                     Some(icon) => Swatch::icon(character_words.text_color.clone(), icon.clone()),
-                    None => Swatch::new(character_words.text_color.clone(), color),
+                    None => Swatch::new(character_words.text_color.clone(), color).mixed_mark(mixed_mark),
                 };
                 swatch.picker(COLOR_KEY).show(ui).pick_color
             });
