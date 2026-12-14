@@ -106,6 +106,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if closes_on_enter {
             // The field has already updated this pass. Return focus and select its text on the next pass.
             cx.memory::<RestoreSliderFocus>().0 = true;
+            crate::runtime::frame::request_repaint(&cx.core.ctx);
         }
         if !restores {
             let to_field = |value: f64| V::of_number(rule.settle(value * scale) / scale);
