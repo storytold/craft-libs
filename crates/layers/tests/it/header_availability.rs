@@ -72,7 +72,7 @@ fn lock_ink(fixture: &mut Fixture) -> (Rect, Vec<Color32>) {
         .frame_shapes()
         .iter()
         .filter_map(|shape| match shape {
-            egui::Shape::Text(text) if rect.contains(text.visual_bounding_rect().center()) => {
+            egui::Shape::Text(text) if text.galley.text().trim_end_matches(':') == "Lock" && rect.contains(text.visual_bounding_rect().center()) => {
                 Some(text.galley.rows.iter().flat_map(|row| row.row.visuals.mesh.vertices.iter().map(|vertex| vertex.color)).collect::<Vec<_>>())
             }
             _ => None,
@@ -117,6 +117,16 @@ fn the_host_lock_gate_greys_the_caption_without_moving_or_disabling_fill() {
         fixture.click(&button).settle();
     }
     assert!(events.borrow().is_empty());
+    let lock = fixture.by_label("Lock all").unwrap();
+    for _ in 0..16 {
+        if craft_ui::testing::access::focused_key(fixture.tree()) == lock.node {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+    }
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), lock.node, "a disabled lock keeps its explanatory focus stop");
+    fixture.frame(vec![craft_ui::testing::pointer::moved(lock.center())]).advance(craft_ui::contract::tooltip::DELAY).settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "This control is unavailable"), "the existing disabled reason remains available");
     available.set(true);
     fixture.settle();
     assert_eq!(lock_ink(&mut fixture), (at, enabled_ink));
