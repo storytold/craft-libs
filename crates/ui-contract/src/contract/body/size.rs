@@ -39,12 +39,12 @@ pub(super) struct MeasureKey {
 }
 
 impl MeasureKey {
-    /// Whether `other` was measured under the same props, with the footer in the same orientation and at the same line
-    /// length: a content-sized column that settles wider than the line length sweeps again with its width as the line
+    /// Whether `other` was measured under the same props, use of width, footer orientation and line length.
+    /// A content-sized column that settles wider than the line length sweeps again with its width as the line
     /// (`layout::run_column`), and a container whose paragraphs or wrapping rows broke at the old line measures again
-    /// across the new one.
+    /// across the new one. A content-width record cannot serve a row that now fills its room, even at the same width.
     pub(super) fn same_layout(&self, other: &Self) -> bool {
-        self.props == other.props && self.squeezed == other.squeezed && self.env.measure == other.env.measure
+        self.props == other.props && self.wide == other.wide && self.squeezed == other.squeezed && self.env.measure == other.env.measure
     }
 }
 

@@ -11,7 +11,7 @@ use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::testing::layout::Block;
 use craft_ui::testing::pointer::moved;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, Frames, trial};
 use craft_ui::tile_grid::{Tile, TileGrid};
 use craft_ui_test_kit::contract::{Panel, Seen};
 use egui::{Pos2, Rect, Ui, Vec2};
@@ -125,4 +125,37 @@ fn a_flyout_shows_a_grid_of_any_length_up_to_the_docks_height() {
     assert!(second.top() >= first.bottom(), "the second grid starts below or at the bottom of the first: {first:?}, {second:?}");
     assert!(first_height + second_height > 0.75 * ROOM.y, "the grids fill most of the dock's height: {first:?}, {second:?}");
     assert!(first.bottom() <= ROOM.y && second.bottom() <= ROOM.y, "both grids end inside the dock: {first:?}, {second:?}");
+}
+
+/// The fallback height keeps ordinary content, explicit row limits and minimum rows intact.
+#[trial]
+fn unbounded_scrolling_grids_preserve_content_and_row_limits() {
+    let measured = |count: usize, min, max, natural| {
+        let mut frames = Frames::new();
+        let height = Cell::new(0.0);
+        frames.frame(vec![], |ui| {
+            let mut panel = Panel::new().id_salt("measured grid");
+            let size = panel.measure_in(ui, craft_behavior::Proposal::Width(WIDTH), |ui, _| {
+                let tiles: Vec<usize> = (0..count).collect();
+                let grid = TileGrid::<usize>::new("Tiles").min_rows(min).natural_height(natural);
+                let grid = if let Some(max) = max { grid.max_rows(max) } else { grid };
+                let _ = grid
+                    .show_items(ui, &keyed(&tiles, |tile| *tile), &mut |key, _| Tile::new(format!("{key}")).thumb(ThumbAspect::SQUARE, |_, _| ()));
+            });
+            height.set(size.y);
+        });
+        height.get()
+    };
+    let short = measured(2, 0, None, false);
+    assert!(short > 0.0);
+    assert_eq!(short, measured(2, 0, None, true), "short scrolling grids keep their natural height");
+    let long = measured(20_000, 0, None, false);
+    assert!(long > short && long < craft_ui::contract::MAX_EXTENT, "long grids stay measurable: {long}");
+    let capped = measured(20_000, 0, Some(2), false);
+    assert!(capped > 0.0 && capped < long, "explicit row caps still bound the grid: {capped}");
+    let minimum = measured(20_000, 80, None, false);
+    assert!(minimum > long, "minimum rows can exceed the fallback height: {minimum}");
+    assert_eq!(minimum, measured(20_000, 80, Some(80), false), "the fallback preserves the minimum rows");
+    let natural = measured(200, 0, None, true);
+    assert!(natural > long, "a grid that does not scroll keeps its taller content: {natural}");
 }
