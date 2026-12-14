@@ -1,6 +1,7 @@
 //! Byte-preserving edits of an existing XMP language-alternative container.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 
 use quick_xml::events::Event;
 
@@ -557,8 +558,12 @@ fn text(packet: &str, target: TextValue<'_>) -> Result<String, XmpError> {
     let content = packet.get(value.content..value.close).ok_or_else(|| invalid("invalid XMP text span"))?;
     // Do not use the flattened property reader: it deliberately trims text, while
     // a language-alternative edit must retain leading/trailing spaces and newlines.
-    let mut reader = quick_xml::Reader::from_reader(content.as_bytes());
-    let mut decoded = String::new();
+    // This is element content, not a complete document: leading U+FEFF is text.
+    // Consume that literal prefix ourselves so quick-xml cannot strip it as a BOM.
+    let remaining = content.trim_start_matches('\u{feff}');
+    let prefix = content.get(..content.len() - remaining.len()).ok_or_else(|| invalid("invalid XMP fragment prefix"))?;
+    let mut reader = quick_xml::Reader::from_reader(remaining.as_bytes());
+    let mut decoded = prefix.to_owned();
     loop {
         match reader.read_event().map_err(|e| XmpError::Xml(e.to_string()))? {
             Event::Text(value) => decoded.push_str(&value.xml10_content().map_err(|e| XmpError::Xml(e.to_string()))?),
@@ -570,6 +575,51 @@ fn text(packet: &str, target: TextValue<'_>) -> Result<String, XmpError> {
         }
     }
     Ok(decoded)
+}
+
+enum EditEncoding {
+    Utf8,
+    AsciiCompatible,
+}
+
+// A &str is already decoded Unicode, not arbitrary source file bytes. The known
+// ASCII-compatible declarations below are safe to retain only for ASCII source
+// packets. Do not assume that every syntactically valid EncName is compatible.
+fn edit_encoding(packet: &str) -> Result<EditEncoding, XmpError> {
+    let mut reader = quick_xml::Reader::from_reader(packet.strip_prefix('\u{feff}').unwrap_or(packet).as_bytes());
+    let declaration = match reader.read_event().map_err(|error| XmpError::Xml(error.to_string()))? {
+        Event::Decl(declaration) => declaration,
+        _ => return Ok(EditEncoding::Utf8),
+    };
+    let encoding = declaration.encoding().transpose().map_err(|error| XmpError::Xml(error.to_string()))?;
+    let Some(encoding) = encoding else { return Ok(EditEncoding::Utf8) };
+    if encoding.eq_ignore_ascii_case(b"UTF-8") {
+        return Ok(EditEncoding::Utf8);
+    }
+    if encoding.eq_ignore_ascii_case(b"US-ASCII") || encoding.eq_ignore_ascii_case(b"ISO-8859-1") {
+        if !packet.is_ascii() {
+            return Err(invalid("non-UTF-8 XMP edits require an ASCII-only serialized packet"));
+        }
+        return Ok(EditEncoding::AsciiCompatible);
+    }
+    Err(invalid("editing XMP with this declared encoding is unsupported; normalize the packet to UTF-8 first"))
+}
+
+fn escape_text(packet: &str, value: &str) -> Result<String, XmpError> {
+    let encoding = edit_encoding(packet)?;
+    let escaped = quick_xml::escape::escape(value).replace('\r', "&#13;");
+    if matches!(encoding, EditEncoding::Utf8) {
+        return Ok(escaped);
+    }
+    let mut output = String::new();
+    for character in escaped.chars() {
+        if character.is_ascii() {
+            output.push(character);
+        } else {
+            write!(output, "&#{};", u32::from(character)).map_err(|_| invalid("cannot encode an XMP character reference"))?;
+        }
+    }
+    Ok(output)
 }
 
 /// Read the explicit `x-default` text of an existing language-alternative property.
@@ -594,6 +644,9 @@ pub fn xmp_default_text(packet: &str, path: &[XmpAltStep<'_>]) -> Result<Option<
 /// to 200,000. Invalid XML characters are errors, not silently discarded. No input is
 /// mutated on failure. Creating missing properties/containers belongs to the typed
 /// writer and [`crate::merge_xmp`], not this primitive.
+/// Changed packets support absent/UTF-8 declarations, or ASCII-only source packets
+/// declaring US-ASCII/ISO-8859-1, whose new non-ASCII characters use references.
+/// Other declared encodings require normalization by the caller before editing.
 pub fn edit_xmp_default_text(packet: &str, path: &[XmpAltStep<'_>], replacement: Option<&str>) -> Result<String, XmpError> {
     if let Some(value) = replacement {
         if value.len() > MAX_TEXT {
@@ -620,7 +673,7 @@ pub fn edit_xmp_default_text(packet: &str, path: &[XmpAltStep<'_>], replacement:
             if text(packet, target)? == value {
                 return Ok(packet.into());
             }
-            let escaped = quick_xml::escape::escape(value).replace('\r', "&#13;");
+            let escaped = escape_text(packet, value)?;
             if let Some(attribute) = target.attribute {
                 (attribute.start, attribute.end, escaped.replace('\n', "&#10;").replace('\t', "&#9;"))
             } else if target.element.empty {
@@ -634,7 +687,7 @@ pub fn edit_xmp_default_text(packet: &str, path: &[XmpAltStep<'_>], replacement:
         }
         (None, Some(value)) => {
             let alt = node(&nodes, alt)?;
-            let escaped = quick_xml::escape::escape(value).replace('\r', "&#13;");
+            let escaped = escape_text(packet, value)?;
             let fresh = format!("<rdf:li xmlns:rdf=\"{RDF}\" xml:lang=\"x-default\">{escaped}</rdf:li>");
             if alt.empty {
                 let original = packet.get(alt.start..alt.end).ok_or_else(|| invalid("invalid XMP alternative span"))?;
@@ -645,6 +698,7 @@ pub fn edit_xmp_default_text(packet: &str, path: &[XmpAltStep<'_>], replacement:
             }
         }
     };
+    edit_encoding(packet)?;
     let length = packet.len().checked_sub(end.saturating_sub(start)).and_then(|n| n.checked_add(fresh.len())).ok_or(XmpError::TooComplex)?;
     if length > MAX_PACKET {
         return Err(XmpError::TooComplex);
