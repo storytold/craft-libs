@@ -838,3 +838,34 @@ fn custom_click_positive_sub_thousandth_partner_survives_confirmation() {
         assert_eq!(shape.geometry.bounds().height(), 0.0);
     }
 }
+
+/// Coupling retains the computed pair even when the partner is displayed with fewer decimals;
+/// the same invariant holds when the other side reaches the size limit.
+#[trial]
+fn custom_click_coupled_geometry_keeps_native_ratio_independent_of_display_precision() {
+    for (width, height, axis, value) in
+        [(3.0, 1.0, "width", 0.002), (1.0, 3.0, "height", 0.002), (2.7, 1.0, "height", 2000.0), (1.0, 2.7, "width", 2000.0)]
+    {
+        let ctx = egui::Context::default();
+        let mut host = DialogHost::new();
+        let options = CreateShapeOptions::initial(ShapeKind::Custom, Point::ZERO).custom_size(width, height);
+        let id = host.open(CreateShapeDialog::new(options));
+        assert_eq!(host.set_json_field(&ctx, id, "preserveProportions", json!(true)), Ok(()));
+        assert_eq!(host.set_json_field(&ctx, id, axis, json!(value)), Ok(()));
+        let shape = confirm(&mut host, &ctx).expect("the bounded coupled pair confirms");
+        assert!(!shape.empty);
+        let bounds = shape.geometry.bounds();
+        assert!(bounds.width() > 0.0 && bounds.height() > 0.0);
+        assert!(
+            (bounds.width() / bounds.height() - width / height).abs() < 1e-12,
+            "{axis}, {value}: display precision must not change geometry proportions"
+        );
+        assert!(bounds.width() <= 3000.0 && bounds.height() <= 3000.0);
+        if value < 1.0 {
+            let edited = if axis == "width" { bounds.width() } else { bounds.height() };
+            assert_eq!(edited, value, "the entered side is preserved");
+        } else {
+            assert_eq!(bounds.width().max(bounds.height()), 3000.0, "the coupled pair stays within the cap");
+        }
+    }
+}

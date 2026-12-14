@@ -471,13 +471,9 @@ fn preserve_custom_size(options: &mut CreateShapeOptions, axis: usize) {
     } else {
         (edited * ratio, edited)
     };
-    // As in set_size, a positive side below the stored rounding precision is not an empty
-    // shape. Only an explicitly zero edit should produce the empty Custom answer.
-    let rounded = |value: f64| {
-        let nearest = thousandths(value);
-        if value > 0.0 && nearest == 0.0 { value } else { nearest }
-    };
-    options.size = (rounded(width), rounded(height));
+    // These are coupled geometry values, not display text. Rounding either side independently
+    // changes the native aspect (and can erase a positive side); field formatting stays separate.
+    options.size = (width, height);
 }
 
 /// The units a shape's size is entered in: pixels, a percentage of the document and the physical lengths. Percent
