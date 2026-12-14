@@ -789,3 +789,52 @@ fn custom_click_typed_range_alert_and_escape_use_the_host_dialog_path() {
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(host.borrow_mut().take::<CreateShapeDialog>(), Some(DialogResult::Cancel));
 }
+
+/// Invalid values in the public aspect field use the documented square fallback on either edit,
+/// rather than silently leaving the other dimension at an unrelated previous value.
+#[trial]
+fn custom_click_invalid_public_aspect_uses_a_square_when_proportions_are_enabled() {
+    for aspect in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -2.0] {
+        for axis in ["width", "height"] {
+            let ctx = egui::Context::default();
+            let mut host = DialogHost::new();
+            let mut options = CreateShapeOptions::initial(ShapeKind::Custom, Point::new(10.0, 20.0));
+            options.custom_aspect = aspect;
+            let id = host.open(CreateShapeDialog::new(options));
+            assert_eq!(host.set_json_field(&ctx, id, "preserveProportions", json!(true)), Ok(()));
+            assert_eq!(host.set_json_field(&ctx, id, axis, json!(200)), Ok(()));
+            let shape = confirm(&mut host, &ctx).expect("invalid aspect has a usable square fallback");
+            assert!(!shape.empty);
+            let bounds = shape.geometry.bounds();
+            assert_eq!(bounds.width(), bounds.height(), "{axis}, aspect {aspect}: the answer is square");
+            assert_eq!(bounds.width(), 200.0);
+        }
+    }
+}
+
+/// Coupling must preserve a positive partner even below a thousandth of a pixel, through the
+/// actual geometry answer; explicit zero remains the no-shape result on both edit axes.
+#[trial]
+fn custom_click_positive_sub_thousandth_partner_survives_confirmation() {
+    for (width, height, axis) in [(3.0, 1.0, "width"), (1.0, 3.0, "height")] {
+        let ctx = egui::Context::default();
+        let mut host = DialogHost::new();
+        let options = CreateShapeOptions::initial(ShapeKind::Custom, Point::new(10.0, 20.0)).custom_size(width, height);
+        let id = host.open(CreateShapeDialog::new(options));
+        assert_eq!(host.set_json_field(&ctx, id, "preserveProportions", json!(true)), Ok(()));
+        assert_eq!(host.set_json_field(&ctx, id, axis, json!(0.001)), Ok(()));
+        let shape = confirm(&mut host, &ctx).expect("a positive coupled shape is valid");
+        assert!(!shape.empty, "{axis}: coupling must not turn a positive edit into an empty answer");
+        let bounds = shape.geometry.bounds();
+        assert!(bounds.width() > 0.0 && bounds.height() > 0.0);
+        assert!(bounds.width().min(bounds.height()) < 0.001);
+        assert!((bounds.width() / bounds.height() - width / height).abs() < 1e-8, "the geometry keeps the native ratio");
+        assert!(bounds.width() <= 3000.0 && bounds.height() <= 3000.0);
+        let id = host.open(CreateShapeDialog::new(options));
+        assert_eq!(host.set_json_field(&ctx, id, axis, json!(0)), Ok(()));
+        let shape = confirm(&mut host, &ctx).expect("explicit zero remains valid");
+        assert!(shape.empty);
+        assert_eq!(shape.geometry.bounds().width(), 0.0);
+        assert_eq!(shape.geometry.bounds().height(), 0.0);
+    }
+}

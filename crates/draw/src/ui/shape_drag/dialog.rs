@@ -456,10 +456,7 @@ fn preserve_custom_size(options: &mut CreateShapeOptions, axis: usize) {
     if options.kind != ShapeKind::Custom || !options.preserve_proportions {
         return;
     }
-    let ratio = options.custom_aspect;
-    if !ratio.is_finite() || ratio <= 0.0 {
-        return;
-    }
+    let ratio = if options.custom_aspect.is_finite() && options.custom_aspect > 0.0 { options.custom_aspect } else { 1.0 };
     let edited = if axis == 0 { options.size.0 } else { options.size.1 };
     // Invalid automation drafts still refuse OK; coupling must not make an invalid side valid.
     if !(0.0..=3000.0).contains(&edited) {
@@ -474,7 +471,13 @@ fn preserve_custom_size(options: &mut CreateShapeOptions, axis: usize) {
     } else {
         (edited * ratio, edited)
     };
-    options.size = (thousandths(width), thousandths(height));
+    // As in set_size, a positive side below the stored rounding precision is not an empty
+    // shape. Only an explicitly zero edit should produce the empty Custom answer.
+    let rounded = |value: f64| {
+        let nearest = thousandths(value);
+        if value > 0.0 && nearest == 0.0 { value } else { nearest }
+    };
+    options.size = (rounded(width), rounded(height));
 }
 
 /// The units a shape's size is entered in: pixels, a percentage of the document and the physical lengths. Percent
