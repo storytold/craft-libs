@@ -7,11 +7,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft_audio::ui::piano_keys::PianoKeys;
-use craft_audio::ui::piano_roll::{NoteEdit, NoteLevels, PianoNote, PianoRoll};
+use craft_audio::ui::piano_roll::{EditKeys, NoteEdit, NoteLevels, PianoNote, PianoRoll};
 use craft_behavior::{EditEvent, GestureId, GesturePhase, Mixed, PartKey, PartRef, SelectionChange};
 use craft_timeline::ui::{TimeKeys, TimelineView};
 use craft_timeline::{Division, FrameRate, SnapTargets, TICKS_PER_SECOND, Tick, TimeDivisions, TimeFormat, TimeRange, TimeView};
+use craft_ui::contract::CommandSet;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Stack;
+use craft_ui::runtime::commands::Commands as _;
 use craft_ui::testing::{Fixture, focus, input, trial};
 use egui::{Event, Id, Key, Modifiers, Pos2, Rect, pos2, vec2};
 
@@ -63,6 +66,8 @@ struct Setup {
     cursor: bool,
     /// The top key.
     top: f32,
+    /// Who runs the cursor's editing keys.
+    edit_keys: EditKeys,
 }
 
 /// What the host keeps and what the roll reported, pass by pass.
@@ -81,6 +86,11 @@ struct Host {
     selects: Vec<SelectionChange<u64>>,
     ghosts: Vec<u64>,
     levels: Vec<EditEvent<(u64, f32)>>,
+    /// The host's grid commands that ran.
+    commands: Vec<TrialGrid>,
+    /// The cells Enter or Insert reported on an empty cell.
+    activated: Vec<(Tick, u8)>,
+    erased: Vec<u64>,
 }
 
 /// A roll in a time view of 100 points a second, its host applying selections and its cursor binds, as an app does.
@@ -94,7 +104,31 @@ impl Roll {
         let host = Rc::new(RefCell::new(Host { top: setup.top, cursor: (Tick::ZERO, 60), ..Host::default() }));
         let held = host.clone();
         let divisions: Arc<dyn TimeDivisions> = Arc::new(FourFour);
-        let mut fixture = Fixture::new(move |ui| {
+        let mut fixture = Fixture::new(move |ui| show_roll(ui, &setup, &held, &divisions));
+        fixture.room(vec2(640.0, 520.0)).settle();
+        Roll { fixture, host }
+    }
+}
+
+/// The host's grid commands of a roll that leaves its editing keys to them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "trialGrid", scope = "trial.pianoRoll")]
+#[non_exhaustive]
+pub enum TrialGrid {
+    #[command(label = "Add note at cursor", default = "Insert")]
+    AddNote,
+    #[command(label = "Move notes right", default = "Alt+Right")]
+    MoveRight,
+    #[command(label = "Lengthen notes", default = "=")]
+    Lengthen,
+    #[command(label = "Delete notes at cursor", default = "Delete")]
+    DeleteNotes,
+}
+
+/// The roll of [`Roll::new`] in its time view, its reports kept in `held`.
+fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisions: &Arc<dyn TimeDivisions>) {
+    {
+        {
             let mut host = held.borrow_mut();
             if std::mem::take(&mut host.rerun) {
                 ui.ctx().request_discard("the trial runs this pass again");
@@ -107,30 +141,51 @@ impl Roll {
             let selection = host.selection.clone();
             let Host { view, top, cursor, anchor, .. } = &mut *host;
             let view = view.get_or_insert_with(|| TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+            let mut ran = Vec::new();
             let mut shown = TimelineView::new("Time", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), BAR * 16)
                 .divisions(Arc::clone(&divisions))
                 .time_keys(TimeKeys::Cells)
                 .show(ui, |ui, _| {
-                    let roll = PianoRoll::new("Notes", &setup.notes[..], Bind::bound(&mut *top))
-                        .ghosts(&setup.ghosts[..])
-                        .ghosts_pickable(setup.ghosts_pickable)
-                        .selection(&selection[..])
-                        .snap(&targets)
-                        .key_height(0.0);
-                    let roll = match &setup.gutter {
-                        Some(keys) => roll.keys(PianoKeys::new("Keys", keys.clone())),
-                        None => roll,
+                    let mut roll = |ui: &mut egui::Ui| {
+                        let roll = PianoRoll::new("Notes", &setup.notes[..], Bind::bound(&mut *top))
+                            .ghosts(&setup.ghosts[..])
+                            .ghosts_pickable(setup.ghosts_pickable)
+                            .selection(&selection[..])
+                            .snap(&targets)
+                            .key_height(0.0)
+                            .edit_keys(setup.edit_keys);
+                        let roll = match &setup.gutter {
+                            Some(keys) => roll.keys(PianoKeys::new("Keys", keys.clone())),
+                            None => roll,
+                        };
+                        let roll = if setup.levels { roll.levels(NoteLevels::new("Velocity", false)) } else { roll };
+                        let roll = if setup.cursor { roll.cursor(Bind::bound(&mut *cursor)).cursor_anchor(Bind::bound(&mut *anchor)) } else { roll };
+                        roll.show(ui)
                     };
-                    let roll = if setup.levels { roll.levels(NoteLevels::new("Velocity", false)) } else { roll };
-                    let roll = if setup.cursor { roll.cursor(Bind::bound(&mut *cursor)).cursor_anchor(Bind::bound(&mut *anchor)) } else { roll };
-                    roll.show(ui)
+                    if setup.edit_keys != EditKeys::Commands {
+                        return Some(roll(ui));
+                    }
+                    // The host's grid commands run in its scope around the roll, inside the time view's own scope.
+                    Stack::new()
+                        .fill()
+                        .command_scope(<TrialGrid as CommandSet>::SCOPE)
+                        .show(ui, |ui, cx| {
+                            while let Some((command, _)) = cx.take_command::<TrialGrid>() {
+                                ran.push(command);
+                            }
+                            roll(ui)
+                        })
+                        .inner
                 });
             let _ = shown.settle(|_, out| {
+                let Some(out) = out else { return };
                 host.roll = Some(out.response.id);
                 host.edits.extend(out.edit.clone());
                 host.places.extend(out.place.iter().copied());
                 host.ghosts.extend(out.ghost);
                 host.levels.extend(out.level.clone());
+                host.activated.extend(out.activate);
+                host.erased.extend(out.erase.iter().copied());
                 if let Some(change) = out.select.clone() {
                     match &change {
                         SelectionChange::Set(ids) => host.selection = ids.clone(),
@@ -146,11 +201,12 @@ impl Roll {
                     host.selects.push(change);
                 }
             });
-        });
-        fixture.room(vec2(640.0, 520.0)).settle();
-        Roll { fixture, host }
+            host.commands.extend(ran);
+        }
     }
+}
 
+impl Roll {
     /// The roll's id.
     fn id(&self) -> Id {
         self.host.borrow().roll.expect("the roll was shown")
@@ -396,6 +452,53 @@ fn a_press_places_on_the_row_under_the_pointer_while_the_rows_are_scrolled_by_pa
             assert_eq!(placed, [key], "a press at {y} in the row of {key} places there");
         }
     }
+}
+
+/// A roll that leaves its editing keys to the host takes none of them: Insert, Alt+Right, = and Delete run the host's
+/// commands in the scope around it and the roll reports no edit, while the arrows still move its cursor; a rebound
+/// command follows its new chord (LoopCraft #109: the grid keys as rebindable commands).
+#[trial]
+fn a_roll_that_leaves_its_editing_keys_to_the_host_runs_its_commands_and_keeps_the_cursor() {
+    let note = PianoNote::new(1, beats(1), beats(1), 60);
+    let mut roll = Roll::new(Setup { notes: vec![note], cursor: true, top: 62.0, edit_keys: EditKeys::Commands, ..Setup::default() });
+    let rect = roll.note(0);
+    roll.fixture.click_at(pos2(rect.right() + rect.width() * 4.5, rect.center().y));
+    roll.fixture.idle(60);
+    let reset = |roll: &Roll| {
+        let mut host = roll.host.borrow_mut();
+        host.commands.clear();
+        host.edits.clear();
+        host.activated.clear();
+        host.erased.clear();
+    };
+    reset(&roll);
+
+    for (key, modifiers) in
+        [(Key::Insert, Modifiers::NONE), (Key::ArrowRight, Modifiers::ALT), (Key::Equals, Modifiers::NONE), (Key::Delete, Modifiers::NONE)]
+    {
+        roll.fixture.key(key, modifiers);
+    }
+    {
+        let host = roll.host.borrow();
+        assert_eq!(
+            host.commands,
+            [TrialGrid::AddNote, TrialGrid::MoveRight, TrialGrid::Lengthen, TrialGrid::DeleteNotes],
+            "each key runs the host's command"
+        );
+        assert!(host.edits.is_empty() && host.activated.is_empty() && host.erased.is_empty(), "the roll reports no edit of its own");
+    }
+    let before = roll.host.borrow().cursor;
+    roll.fixture.key(Key::ArrowRight, Modifiers::NONE);
+    assert!(roll.host.borrow().cursor.0 > before.0, "a plain arrow still moves the roll's cursor");
+
+    let mut rebound = craft_keymap::Overrides::new();
+    rebound.insert(TrialGrid::MoveRight.id(), vec!["Shift+Alt+Right".to_owned()]);
+    roll.fixture.overrides(Arc::new(rebound));
+    roll.fixture.idle(2);
+    reset(&roll);
+    roll.fixture.key(Key::ArrowRight, Modifiers::ALT);
+    roll.fixture.key(Key::ArrowRight, Modifiers::ALT | Modifiers::SHIFT);
+    assert_eq!(roll.host.borrow().commands, [TrialGrid::MoveRight], "the rebound command follows its new chord only");
 }
 
 /// A key press and its release with `modifiers`, as two frames.

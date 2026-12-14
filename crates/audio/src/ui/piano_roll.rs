@@ -23,7 +23,7 @@ use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
-use craft_ui::runtime::focus::KeyUse;
+use craft_ui::runtime::focus::{ActivateKeys, KeyUse, NudgeMods};
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
@@ -143,6 +143,32 @@ impl PianoNote {
         self.key == key && self.start <= t && t < self.start + self.len.max(Tick(1))
     }
 }
+
+/// Who runs the editing keys of the cell cursor: placing or picking at the cursor (Insert, Enter), moving notes
+/// (Alt+arrows), lengthening and shortening (+, =, −) and deleting (Delete, Backspace).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EditKeys {
+    /// The roll's own chords, reported as `activate`, `select`, `edit` and `erase`.
+    #[default]
+    Own,
+    /// The host's commands: the roll takes none of these keys, so they reach the shortcut dispatcher, where the host
+    /// binds rebindable commands in its command scope around the roll and runs them at the cursor it binds. The cursor
+    /// moves and Shift selection stay the roll's.
+    Commands,
+}
+
+/// The arrow modifiers the cursor acts on when the host runs the editing keys: every combination without Alt, so
+/// Alt+arrows reach the host's commands.
+const NO_ALT: NudgeMods = NudgeMods::NONE
+    .with(Mods::NONE)
+    .with(Mods::SHIFT)
+    .with(Mods::CMD)
+    .with(Mods { shift: true, ..Mods::CMD })
+    .with(Mods { ctrl: true, ..Mods::NONE })
+    .with(Mods { ctrl: true, shift: true, ..Mods::NONE })
+    .with(Mods { ctrl: true, ..Mods::CMD })
+    .with(Mods { ctrl: true, shift: true, ..Mods::CMD });
 
 /// What a press on the roll's grid does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -424,6 +450,9 @@ pub struct PianoRoll<'a> {
     /// The tool a press on the grid uses.
     #[prop]
     tool: NoteTool,
+    /// Who runs the cell cursor's editing keys.
+    #[prop]
+    edit_keys: EditKeys,
     /// A row's height, clamped to the row tokens; the default takes the tallest.
     #[prop]
     key_height: f32,
@@ -491,6 +520,7 @@ impl<'a> PianoRoll<'a> {
             ghosts_pickable: false,
             selection: &[],
             tool: NoteTool::Draw,
+            edit_keys: EditKeys::Own,
             key_height: f32::MAX,
             scale: None,
             range: None,
@@ -987,6 +1017,11 @@ impl<'a> PianoRoll<'a> {
             }
             at = to;
         }
+        // The editing keys are the host's commands under `EditKeys::Commands`.
+        if self.edit_keys == EditKeys::Commands {
+            self.write_cursor(cx, layout, start, at, held_anchor, anchor);
+            return;
+        }
         for (chord, cell) in [(ALT_LEFT, CellMove::Prev), (ALT_RIGHT, CellMove::Next), (ALT_UP, CellMove::Up), (ALT_DOWN, CellMove::Down)] {
             if !cx.take_claimed(chord) {
                 continue;
@@ -1027,7 +1062,19 @@ impl<'a> PianoRoll<'a> {
             let before = NoteEdit::Lengthen { notes: notes.clone(), by: Tick::ZERO };
             self.out.edit = Some(EditEvent::set(Mixed::Same(before), NoteEdit::Lengthen { notes, by }, label, None));
         }
+        self.write_cursor(cx, layout, start, at, held_anchor, anchor);
+    }
 
+    /// Writes the cursor the keys moved from `start` to `at`, scrolling its row into view, and the anchor.
+    fn write_cursor(
+        &mut self,
+        cx: &mut Cx<'_, Self>,
+        layout: &Layout,
+        start: (Tick, u8),
+        at: (Tick, u8),
+        held_anchor: Option<(Tick, u8)>,
+        anchor: Option<(Tick, u8)>,
+    ) {
         if at != start {
             if let Some(cursor) = self.cursor.as_mut() {
                 let _ = cursor.reborrow().write(cx, &EditEvent::set(Mixed::Same(start), at, Arc::from(""), None));
@@ -1302,9 +1349,14 @@ impl Component for PianoRoll<'_> {
         }
     }
 
-    /// The cursor's keys only while a cursor is bound: without one the roll takes no arrows.
+    /// The cursor's keys only while a cursor is bound: without one the roll takes no arrows. With the host running the
+    /// editing keys the roll keeps only the cursor's arrows.
     fn keys(&self) -> KeyUse {
-        if self.cursor.is_some() { Self::KEYS } else { KeyUse::of(Input::Pointer) }
+        match (self.cursor.is_some(), self.edit_keys) {
+            (false, _) => KeyUse::of(Input::Pointer),
+            (true, EditKeys::Own) => Self::KEYS,
+            (true, EditKeys::Commands) => KeyUse::of(Input::Pointer).with_moves().with_activate(ActivateKeys::Neither).with_nudge_mods(NO_ALT),
+        }
     }
 
     fn fills(&self) -> Option<Axis> {
