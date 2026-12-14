@@ -138,9 +138,8 @@ impl Drop for Rc4 {
     }
 }
 
-/// `password` as UTF-16LE, cut to [`MAX_PASSWORD_CHARS`]. A UTF-8 byte becomes at most one
-/// UTF-16 unit, so the buffer is allocated at its final size and never moved, which would leave
-/// a copy in freed memory.
+/// `password` as UTF-16LE, cut to [`MAX_PASSWORD_CHARS`] units. Sized up front (a UTF-8 byte makes
+/// at most one unit) because growing would leave a copy of the password in freed memory.
 fn utf16le(password: &str) -> Zeroizing<Vec<u8>> {
     let mut pw = Zeroizing::new(Vec::with_capacity(password.len().min(MAX_PASSWORD_CHARS).saturating_mul(2)));
     pw.extend(password.encode_utf16().take(MAX_PASSWORD_CHARS).flat_map(u16::to_le_bytes));
