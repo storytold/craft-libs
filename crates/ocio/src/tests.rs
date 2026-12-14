@@ -712,6 +712,46 @@ fn paired_range_bounds_clamp_and_remap() {
 
 const CONSTANT_RANGE: &str = "min_in_value: 0, max_in_value: 1, min_out_value: 0.5, max_out_value: 0.5";
 
+fn cdl_config(body: &str) -> Config<NoFiles> {
+    let text = format!("ocio_profile_version: 2\ncolorspaces: [{{name: lin}}, {{name: test, from_reference: !<CDLTransform> {{{body}}}}}]");
+    Config::<NoFiles>::parse(&text, Path::new(".")).unwrap()
+}
+
+const CDL_SOP: &str = "slope: [2, 1.5, 1], offset: [0.1, 0, -0.05], power: [1, 1.2, 0.8]";
+
+#[test]
+fn zero_saturation_cdl_maps_forward_but_has_no_inverse() {
+    let colour = [0.2, 0.4, 0.6];
+    let cfg = cdl_config(&format!("{CDL_SOP}, sat: 0"));
+    let (lin, test) = (cfg.space("lin").unwrap(), cfg.space("test").unwrap());
+    let into = cfg.path(lin, test);
+    assert!(into.unsupported_list().is_empty());
+    let grey = into.apply(colour, false);
+    assert!(close(grey, [grey[0]; 3], 1e-12) && grey[0] > 0.0);
+    // The opposite direction expands to the inverse step, which has no chroma to recover.
+    let back = cfg.path(test, lin);
+    assert!(!back.unsupported_list().is_empty());
+    assert_eq!(back.apply(colour, false), colour);
+    assert_eq!(back.apply(grey, false), grey);
+
+    let authored = cdl_config(&format!("{CDL_SOP}, sat: 0, direction: inverse"));
+    let (lin, test) = (authored.space("lin").unwrap(), authored.space("test").unwrap());
+    let into = authored.path(lin, test);
+    assert!(!into.unsupported_list().is_empty());
+    assert_eq!(into.apply(colour, false), colour);
+    let back = authored.path(test, lin);
+    assert!(back.unsupported_list().is_empty());
+    assert!(close(back.apply(colour, false), grey, 1e-12));
+
+    let control = cdl_config(&format!("{CDL_SOP}, sat: 0.5"));
+    let (lin, test) = (control.space("lin").unwrap(), control.space("test").unwrap());
+    let (into, back) = (control.path(lin, test), control.path(test, lin));
+    assert!(into.unsupported_list().is_empty() && back.unsupported_list().is_empty());
+    let graded = into.apply(colour, false);
+    assert!(graded != colour && graded[0] != graded[2]);
+    assert!(close(back.apply(graded, false), colour, 1e-9));
+}
+
 #[test]
 fn constant_range_maps_forward_but_has_no_inverse() {
     let forward = range_path(CONSTANT_RANGE);

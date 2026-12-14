@@ -1144,6 +1144,8 @@ impl<F: FileTransform> Xf<F> {
                     log_slope[k] * log_base(lin_slope[k] * c[k] + lin_offset[k], *base) + log_offset[k]
                 }
             }),
+            // Zero saturation leaves only luma: no inverse recovers the chroma, so pass through.
+            Xf::Cdl { cdl, .. } if inverse && cdl.sat == 0.0 => c,
             Xf::Cdl { cdl, clamp } => {
                 if inverse {
                     cdl.invert(c, *clamp)
@@ -1212,6 +1214,7 @@ impl<F: FileTransform> Xf<F> {
                 out.push("inverse of a singular RGB matrix".into());
             }
             Xf::Range(r) if inverse && !r.invertible() => out.push("inverse of a constant RangeTransform".into()),
+            Xf::Cdl { cdl, .. } if inverse && cdl.sat == 0.0 => out.push("inverse of a zero-saturation CDLTransform".into()),
             Xf::File { src, xf: None, .. } => out.push(format!("FileTransform (missing `{src}`)")),
             _ => {}
         }
