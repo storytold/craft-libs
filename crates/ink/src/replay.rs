@@ -136,7 +136,9 @@ impl Replay {
             return None;
         }
         let total = timings.last().map_or(0.0, |timing| timing.start + timing.duration);
-        Some(Replay { timings, total, clock: 0.0, playing: true })
+        // A schedule with no duration (a single stroke whose clamped duration is zero) begins at
+        // its end: it must be finished and stopped, as `seek`, `play` and `tick` would leave it.
+        Some(Replay { timings, total, clock: 0.0, playing: 0.0 < total })
     }
 
     /// The schedule, in replay order.
@@ -195,7 +197,7 @@ impl Replay {
     /// Starts over from the beginning.
     pub fn restart(&mut self) {
         self.clock = 0.0;
-        self.playing = true;
+        self.playing = self.clock < self.total;
     }
 
     /// The stroke's timing, when the replay covers it.

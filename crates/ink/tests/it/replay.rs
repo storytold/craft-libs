@@ -74,3 +74,25 @@ fn a_stroke_is_revealed_along_its_path() {
     let hostile = [StrokePoint::new(f64::NAN, 0.0), StrokePoint::new(1.0, 1.0)];
     assert_eq!(path_length(&hostile), 0.0);
 }
+
+#[test]
+fn a_zero_duration_replay_stays_stopped() {
+    let strokes = [stroke(&[[0.0, 0.0], [100.0, 0.0]], 0)];
+    let stopped = Options { speed: cm_to_px(100.0), gap: 0.0, min_duration: 0.0, max_duration: 0.0, ..Options::default() };
+    let mut replay = Replay::new(&strokes, stopped).expect("a replay");
+    assert_eq!(replay.total_duration(), 0.0);
+    assert!(replay.is_finished() && !replay.is_playing(), "a zero-duration replay begins at its end");
+    replay.restart();
+    assert!(replay.is_finished() && !replay.is_playing(), "restart does not start a finished schedule");
+    replay.play();
+    assert!(!replay.is_playing());
+    replay.seek(0.0);
+    assert!(!replay.is_playing());
+    replay.tick(1.0);
+    assert_eq!(replay.clock(), 0.0);
+    // A schedule with time to run still starts, and restarts, playing.
+    let mut replay = Replay::new(&strokes, Options::default()).expect("a replay");
+    assert!(replay.is_playing());
+    replay.restart();
+    assert!(replay.is_playing());
+}

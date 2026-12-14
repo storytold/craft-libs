@@ -128,6 +128,16 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     if gap > 0.2 * size || length < 2.0 * size {
         return None;
     }
+    // A long thin rectangle whose short side is below the diagonal's RDP tolerance loses its
+    // short-side corners before the polygon test sees them. The bounds are the candidate: the
+    // stroke must go around all four sides of its box, and a long thin ellipse inscribed in the
+    // same box is left to the ellipse test below.
+    if w.min(h) <= 0.1 * diag
+        && ellipse_rms(&p, x0, y0, w, h) >= 0.06
+        && let Some((x, y, w, h)) = thin_rectangle(&p, [x0, y0, w, h])
+    {
+        return Some(InkShape::Rectangle { x, y, w, h });
+    }
     // Polygon: the corners of the closed path, if the stroke follows their straight sides. This
     // test comes before the ellipse one because a polygon's vertices lie on the inscribed ellipse
     // (an octagon's do exactly), so fitting the points alone would call a drawn polygon a circle.
@@ -340,7 +350,8 @@ fn polygon_area(p: &[[f32; 2]]) -> f32 {
 }
 
 /// Whether the stroke follows every side of `corners` straight: each point lies within
-/// [`SIDE_STRAIGHTNESS`] of a side's length from the nearest side.
+/// [`SIDE_STRAIGHTNESS`] of a side's length from that side, or within a point and a half of it
+/// when the side is too short for a fraction of its length to clear a hand's wobble.
 fn straight_sides(p: &[[f32; 2]], corners: &[[f32; 2]]) -> bool {
     let n = corners.len();
     if n < 3 {
@@ -351,10 +362,11 @@ fn straight_sides(p: &[[f32; 2]], corners: &[[f32; 2]]) -> bool {
             .filter_map(|i| {
                 let (a, b) = (corners.get(i).copied()?, corners.get((i + 1) % n).copied()?);
                 let len = dist(a, b);
-                Some(if len > 0.0 { seg_distance(a, b, *q) / len } else { 0.0 })
+                // The floor is the one the line and arrow tests use: a side a few points long
+                // in a long thin rectangle is otherwise held to a fraction below that wobble.
+                Some(seg_distance(a, b, *q) <= (SIDE_STRAIGHTNESS * len).max(1.5))
             })
-            .fold(f32::INFINITY, f32::min)
-            <= SIDE_STRAIGHTNESS
+            .any(|on_side| on_side)
     })
 }
 
@@ -447,6 +459,35 @@ fn rdp(p: &[[f32; 2]], eps: f32) -> Vec<[f32; 2]> {
         }
     }
     p.iter().zip(keep).filter(|(_, k)| *k).map(|(q, _)| *q).collect()
+}
+
+/// The bounds of a stroke that goes around its axis-aligned box, when one side is so short that
+/// the RDP tolerance would drop its corners. Every point must stay near the box's outline, and
+/// the stroke must visit all four corners in the order the sides run: a stroke down one long side
+/// and back hugs the outline but never reaches the other short side.
+fn thin_rectangle(p: &[[f32; 2]], [x0, y0, w, h]: [f32; 4]) -> Option<(f32, f32, f32, f32)> {
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    // Hand wobble is a fraction of the short side, with a point's floor: a 4-point side drawn by
+    // hand strays about as far as a longer one.
+    let tol = (0.25 * w.min(h)).max(1.5);
+    let ring = [[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h]];
+    if !p.iter().all(|q| polygon_distance(&ring, *q) <= tol) {
+        return None;
+    }
+    let mut visits = [0usize; 4];
+    for (corner, visit) in ring.iter().zip(&mut visits) {
+        let nearest = p.iter().enumerate().map(|(i, q)| (i, dist(*corner, *q))).fold((0, f32::INFINITY), |m, x| if x.1 < m.1 { x } else { m });
+        if nearest.1 > tol {
+            return None;
+        }
+        *visit = nearest.0;
+    }
+    // One descent is the wrap between the last side and the first: the stroke starts mid-side.
+    // More is a path that crosses itself instead of going around.
+    let descents = (0..4).filter(|&i| visits[i] > visits[(i + 1) % 4]).count();
+    (descents <= 1).then_some((x0, y0, w, h))
 }
 
 /// A quadrilateral whose sides run (nearly) across and down the page, alternately.
@@ -627,6 +668,29 @@ mod tests {
         // The same shape drawn by hand, 15 points deep on a 200-point diagonal.
         let long = around(&[[0.0, 0.0], [200.0, 0.0], [200.0, 15.0], [0.0, 15.0]], 12);
         assert_eq!(recognise(&long).map(|s| s.name()), Some("rectangle"), "{:?}", recognise(&long));
+    }
+
+    #[test]
+    fn a_rectangle_thinner_than_the_rdp_tolerance_is_still_a_rectangle() {
+        // The short side's corners lie 3.997 from the diagonal while the RDP tolerance is 5.004:
+        // both are dropped before the crowded-corner merge runs, so the bounds are the shape.
+        let flat = [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0]];
+        let Some(InkShape::Rectangle { x, y, w, h }) = recognise(&flat) else { panic!("{:?}", recognise(&flat)) };
+        assert_eq!((x, y, w, h), (0.0, 0.0, 100.0, 4.0));
+        // 10:1 and 15:1 drawn by hand: the short side is below a tenth of the diagonal.
+        for (w, h) in [(100.0, 4.0), (100.0, 10.0), (200.0, 15.0)] {
+            let hand = around(&[[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]], 12);
+            assert_eq!(recognise(&hand).map(|s| s.name()), Some("rectangle"), "{w}x{h}: {:?}", recognise(&hand));
+        }
+    }
+
+    #[test]
+    fn a_long_thin_ellipse_is_not_a_rectangle() {
+        // It hugs the same box, but its points sit on the inscribed ellipse: only a stroke that
+        // goes around the box's sides is a rectangle.
+        let flat: Vec<[f32; 2]> =
+            (0..=64).map(|i| i as f32 / 64.0 * std::f32::consts::TAU).map(|a| [50.0 + 50.0 * a.cos(), 2.0 + 2.0 * a.sin()]).collect();
+        assert!(!matches!(recognise(&flat), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&flat));
     }
 
     #[test]
