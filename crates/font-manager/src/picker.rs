@@ -1097,6 +1097,10 @@ pub struct FontPicker<'a> {
     /// What a click on the closed field's name does.
     #[prop]
     name_click: NameClick,
+    /// Escape that dismisses the Library popup also leaves the exact family field's key focus.
+    /// Off by default: other pickers and dialogs retain their existing focus behavior. Tab and Enter are unchanged.
+    #[prop]
+    escape_leaves: bool,
     /// Action rows after the families (the `Plain` box), reported through `FontPickerOutput::action`.
     #[prop]
     actions: &'a [Label],
@@ -1165,6 +1169,7 @@ impl<'a> FontPicker<'a> {
             filter_layout: FilterLayout::default(),
             kind: FontPickerKind::default(),
             name_click: NameClick::default(),
+            escape_leaves: false,
             actions: &[],
             shown_as: None,
             advice: MissingAdvice::default(),
@@ -1622,10 +1627,12 @@ impl Component for FontPicker<'_> {
             self.catalog.scan_in_background();
             let loading = Loading(cx.words::<FontPickerWords>().loading.clone());
             cx.text(text_key(), placed.text, &loading, &family, &options);
+            cx.text_escape_leaves(text_key(), self.escape_leaves && self.kind == FontPickerKind::Library);
             return;
         }
         let codec = self.codec(infos_of(cx.ui.ctx(), cx.id, self.catalog), &cx.env);
         cx.text(text_key(), placed.text, &codec, &family, &options);
+        cx.text_escape_leaves(text_key(), self.escape_leaves && self.kind == FontPickerKind::Library);
     }
 
     fn bind(&mut self) -> Option<craft_ui::contract::BindMut<'_, String>> {

@@ -194,6 +194,7 @@ pub(crate) struct TextPart {
     rect: Rect,
     pub shown: String,
     pub options: TextOptions,
+    escape_leaves: bool,
     caret: Caret,
     filter: Box<dyn Fn(char) -> bool>,
     filter_draft: Box<dyn Fn(&str) -> String>,
@@ -415,6 +416,15 @@ impl<C: Component> PartsCx<'_, C> {
         self.text.selections.push(SelectDecl { part, text: run.full_text(), multiline: run.wrap == Wrap::Wrap });
     }
 
+    /// Sets whether an Escape in the already registered text part leaves its key focus.
+    /// Call after `text` with the same key. The text adapter retains its normal cancellation, dialog,
+    /// disabled/read-only, open-list and IME rules; Enter and Tab are unchanged. Off by default.
+    pub fn text_escape_leaves<V>(&mut self, key: TextKey<V>, on: bool) {
+        if let Some(decl) = self.text.decl.as_mut().filter(|decl| decl.part.key == key.0) {
+            decl.part.escape_leaves = on;
+        }
+    }
+
     /// Registers the component's one text part (`INPUT = Input::Text`).
     pub fn text<K: Codec + Clone + 'static>(&mut self, key: TextKey<K::Value>, rect: Rect, codec: &K, value: &K::Value, options: &TextOptions) {
         debug_assert!(self.text.decl.is_none(), "a component registers one text part");
@@ -432,6 +442,7 @@ impl<C: Component> PartsCx<'_, C> {
                 caret: if options.select_on_focus { Caret::All } else { codec.caret_on_focus(&shown) },
                 shown,
                 options: declared,
+                escape_leaves: false,
                 filter: Box::new(move |c| filters.filter(c)),
                 filter_draft: Box::new(move |text| drafts.filter_draft(text)),
                 takes_key: Box::new(move |c| keys.takes_key(c)),
@@ -845,6 +856,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             rect: decl.rect,
             shown: &decl.shown,
             options: &decl.options,
+            escape_leaves: decl.escape_leaves,
             filter_draft: &*decl.filter_draft,
             takes_key: &*decl.takes_key,
             keys,

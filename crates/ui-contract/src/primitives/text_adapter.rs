@@ -241,6 +241,7 @@ pub(crate) struct AdapterIn<'a> {
     pub rect: Rect,
     pub shown: &'a str,
     pub options: &'a TextOptions,
+    pub escape_leaves: bool,
     pub filter_draft: &'a dyn Fn(&str) -> String,
     /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
     pub takes_key: &'a dyn Fn(char) -> bool,
@@ -884,7 +885,12 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
     // With `RootEnv::escape_leaves_fields` a field takes Escape with nothing to revert too, and gives up the focus;
     // A dialog reached by Escape keeps the field's focus, whether modal or modeless.
     let in_closing_dialog = focused_before && crate::runtime::focus::escape_reaches_dialog(ctx);
-    let leaves = !clear && !in_closing_dialog && (keep || input.options.enter_leaves || crate::runtime::env::Env::of(input.ui).escape_leaves_fields);
+    let leaves = !clear
+        && !in_closing_dialog
+        && (keep
+            || input.options.enter_leaves
+            || (input.escape_leaves && state.preedit.is_none())
+            || crate::runtime::env::Env::of(input.ui).escape_leaves_fields);
     let takes_escape =
         keep_on_escape || if clear { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
     let list_first = input.list_open && !clear;

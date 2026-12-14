@@ -450,6 +450,9 @@ pub struct FontPickerSource<'a> {
     pub host: &'a [HostFontGroup<'a>],
     /// The key of the host row shown as the field's value.
     pub current_host: Option<String>,
+    /// Escape that dismisses this family picker's Library popup also leaves its key focus.
+    /// Off by default; hosts opt in only for fields that should return shortcuts to the canvas.
+    pub escape_leaves: bool,
 }
 
 #[cfg(feature = "font-picker")]
@@ -467,7 +470,15 @@ impl<'a> FontPickerSource<'a> {
             filter_layout: FilterLayout::default(),
             host: &[],
             current_host: None,
+            escape_leaves: false,
         }
+    }
+
+    /// Gives up the family field's key focus when Escape dismisses its Library popup.
+    /// Tab traversal, Enter, normal picks and clients that do not opt in are unchanged.
+    pub fn escape_leaves(mut self, on: bool) -> Self {
+        self.escape_leaves = on;
+        self
     }
 
     /// The app's stars and recents.

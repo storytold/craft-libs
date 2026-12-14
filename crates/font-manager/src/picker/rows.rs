@@ -14,7 +14,7 @@ use craft_font_catalog::{Catalog, FaceInfo};
 use craft_theme::variant::Variant;
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Radio, RadioGroup};
-use craft_ui::contract::overlay::{Dismiss, OverlayFit, ViewportShare};
+use craft_ui::contract::overlay::{Dismiss, OpenerEscape, OverlayFit, ViewportShare};
 use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, Cx, Edit as _, Entry, LeadSource, LeastHeight, LeastWidth, Overlay, OverlayUi, Overlays as _, Props as _,
     Remember as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, WordSetCx as _, clicked,
@@ -1031,6 +1031,13 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let families = cx.id.with("families");
     let kept_room = if has_filters { kept_line + cx.style.row_gap } else { 0.0 };
     let (overlay, beyond) = menu_overlay(cx.response.ctx.content_rect().size(), kept_room);
+    // The runtime only blurs the actual registered opener after its normal Escape/capture/IME routing.
+    // Default clients retain their existing popup dismissal and focus restoration.
+    let overlay = if picker.escape_leaves && !plain {
+        overlay.dismiss(Dismiss::new().focus_left(true).opener_escape(OpenerEscape::CloseAndBlur))
+    } else {
+        overlay
+    };
     let overlay = overlay.list(families);
     let faces_at = &*cx;
     let events = ui.show(popup, overlay, |ui, _| {
