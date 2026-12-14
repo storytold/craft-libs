@@ -531,10 +531,6 @@ fn esc(s: &str) -> String {
 }
 
 impl Document {
-    fn prefix_for(&self, uri: &str) -> Option<&str> {
-        self.namespaces.iter().find(|(_, u)| u == uri).map(|(p, _)| p.as_str())
-    }
-
     /// An XML text rendition (for reading, not byte-exact source).
     pub fn to_xml(&self, max_bytes: usize) -> String {
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
@@ -586,7 +582,14 @@ impl Document {
                         out.push_str(&format!(" xmlns:{p}=\"{}\"", esc(u)));
                     }
                     for a in attributes {
-                        let p = a.namespace.as_deref().and_then(|u| self.prefix_for(u)).map(|p| format!("{p}:")).unwrap_or_default();
+                        // Use a prefix bound to this URI in the current scope; the
+                        // smallest one keeps the output deterministic.
+                        let p = a
+                            .namespace
+                            .as_deref()
+                            .and_then(|u| in_scope.iter().filter(|(_, v)| v.as_str() == u).map(|(p, _)| p.as_str()).min())
+                            .map(|p| format!("{p}:"))
+                            .unwrap_or_default();
                         out.push_str(&format!(" {p}{}=\"{}\"", a.name, esc(&a.value)));
                     }
                     out.push_str(">\n");
@@ -996,6 +999,61 @@ mod tests {
         assert!(xml.contains("<root xmlns:foo=\"http://example.com/one\">"));
         assert!(xml.contains("<child xmlns:foo=\"http://example.com/two\">"));
         assert_eq!(xml.matches("xmlns:foo=").count(), 2);
+    }
+
+    fn ns_attr(uri: &str) -> Attribute {
+        Attribute {
+            namespace: Some(uri.into()),
+            name: "k".into(),
+            resource_id: None,
+            value: "v".into(),
+            value_type: "string",
+            raw: ResValue { data_type: 0, data: 0 },
+        }
+    }
+
+    #[test]
+    fn to_xml_attribute_prefixes_come_from_the_scope_of_the_element() {
+        let u1 = "urn:1";
+        let u2 = "urn:2";
+        let start = |depth, name: &str, attributes| Node::Start { depth, name: name.into(), namespace: None, line: 0, attributes };
+        // Siblings bind different prefixes to the same URI.
+        let doc = Document {
+            nodes: vec![
+                start(0, "root", vec![]),
+                Node::Namespace { prefix: "x".into(), uri: u1.into() },
+                start(1, "a", vec![ns_attr(u1)]),
+                Node::End { depth: 1, name: "a".into() },
+                Node::Namespace { prefix: "y".into(), uri: u1.into() },
+                start(1, "b", vec![ns_attr(u1)]),
+                Node::End { depth: 1, name: "b".into() },
+                Node::End { depth: 0, name: "root".into() },
+            ],
+            namespaces: vec![("x".into(), u1.into()), ("y".into(), u1.into())],
+            ..Default::default()
+        };
+        let xml = doc.to_xml(1_000_000);
+        assert!(xml.contains("<a xmlns:x=\"urn:1\" x:k=\"v\">"), "{xml}");
+        assert!(xml.contains("<b xmlns:y=\"urn:1\" y:k=\"v\">"), "{xml}");
+
+        // A descendant swaps two prefixes.
+        let doc = Document {
+            nodes: vec![
+                Node::Namespace { prefix: "foo".into(), uri: u1.into() },
+                Node::Namespace { prefix: "bar".into(), uri: u2.into() },
+                start(0, "root", vec![ns_attr(u1), ns_attr(u2)]),
+                Node::Namespace { prefix: "foo".into(), uri: u2.into() },
+                Node::Namespace { prefix: "bar".into(), uri: u1.into() },
+                start(1, "child", vec![ns_attr(u1), ns_attr(u2)]),
+                Node::End { depth: 1, name: "child".into() },
+                Node::End { depth: 0, name: "root".into() },
+            ],
+            namespaces: vec![("foo".into(), u1.into()), ("bar".into(), u2.into())],
+            ..Default::default()
+        };
+        let xml = doc.to_xml(1_000_000);
+        assert!(xml.contains(" foo:k=\"v\" bar:k=\"v\">\n  <child"), "{xml}");
+        assert!(xml.contains("<child xmlns:foo=\"urn:2\" xmlns:bar=\"urn:1\" bar:k=\"v\" foo:k=\"v\">"), "{xml}");
     }
 
     #[test]
