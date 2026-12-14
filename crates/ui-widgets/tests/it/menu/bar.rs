@@ -237,7 +237,7 @@ fn alt_mnemonics_do_not_elide_a_boundary_fit_title_or_change_overflow() {
     fixture.hold(Modifiers::ALT).settle();
     assert!(shown_whole(&fixture), "the underlined mnemonic does not make the boundary-fit title elide");
     assert!(underlines_text(&fixture.frame_shapes()), "Alt still underlines the mnemonic");
-    assert_eq!(fixture.by_label("Type").and_then(|node| fixture.tree().access_key_of(node.node)), Some('y'));
+    assert_eq!(fixture.by_label("Type").and_then(|node| fixture.tree().access_key_of(node.node)), Some('Y'));
     assert!((natural.get() - all_titles_width).abs() < 0.5, "Alt does not change the natural title widths");
 
     fixture.hold(Modifiers::NONE).settle();
