@@ -4,11 +4,11 @@
 //! adapter, and the first tree handed over after that must still carry the text.
 
 use super::Politeness;
-use crate::runtime::egui::{access as adapter, pass, sizing};
+use crate::runtime::egui::{FullOutput, access as adapter, pass, sizing};
 use crate::runtime::env::Label;
 use crate::runtime::frame::{self, PerViewport};
 use crate::runtime::memory::global;
-use egui::{Context, FullOutput, Id, IdMap, ViewportId};
+use egui::{Context, Id, IdMap, ViewportId};
 
 /// One announcement and the time of the frame that made it.
 struct Said {
@@ -96,7 +96,7 @@ pub(crate) fn begin_pass(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
     let frame = pass::frame_nr(ctx, viewport);
     let now = pass::now(ctx);
-    let pass_limit = pass::first_of_frame(ctx).then(|| ctx.options(|options| options.max_passes.get()));
+    let pass_limit = pass::first_of_frame(ctx).then(|| sizing::pass_limit(ctx));
     PerViewport::<Announced>::with(ctx, viewport, |announced| {
         announced.pending_focus.clear();
         announced.pass_time = now;
