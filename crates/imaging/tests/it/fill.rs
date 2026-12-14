@@ -677,8 +677,10 @@ fn polygonal_fill_commits_each_bar_mode_as_one_edit() {
 #[trial]
 fn polygonal_fill_two_point_closure_releases_pending_preview() {
     let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 1000));
+    rig.fixture.host(Arc::new(craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).build()));
     rig.set("tool", serde_json::json!("polygonalLasso"));
     rig.fixture.idle(2);
+    assert!(rig.preview_jobs() > 0, "the fixture host starts the initial preview job");
     let a = rig.canvas() + vec2(-40.0, -30.0);
     let b = rig.canvas() + vec2(35.0, -30.0);
     let c = rig.canvas() + vec2(0.0, 40.0);
@@ -705,7 +707,7 @@ fn polygonal_fill_two_point_closure_releases_pending_preview() {
     assert_eq!(craft_ui::testing::access::focused_key(rig.fixture.tree()), canvas.node, "the canvas receives Enter");
     rig.fixture.key(egui::Key::Enter, NONE).idle(2);
     assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "a two-point line does not make a fill edit");
-    assert!(rig.preview_jobs() > preview_jobs_before, "two-point closure releases the pending preview");
+    assert!(rig.preview_jobs() > preview_jobs_before, "two-point closure starts the changed preview job");
 
     for at in [a, b, c] {
         rig.fixture.click_at(at);
