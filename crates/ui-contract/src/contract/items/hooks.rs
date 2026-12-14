@@ -283,7 +283,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     }
 
     fn parts(&mut self, comp: &mut C, _: Rect, pcx: &mut PartsCx<'_, C>) {
-        self.header.parts(pcx, self.offset_x as f32);
+        self.header.parts(pcx, self.offset_x as f32, self.horizontal_bar);
         self.edge_parts(comp, pcx);
         self.row_parts(pcx);
         self.notch = comp.items().wheel_notch(pcx.tokens.typography.body.line_height);
@@ -1817,12 +1817,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.layout = Some(Arc::new(layout));
         let empty = if self.source.is_empty() { comp.empty_height(width, ui, scx) } else { 0.0 };
         let rows = (self.content.y + self.lead_room).max(empty).max(floor);
-        let height = cap.map_or(rows, |cap| rows.min(cap)) + self.header.height;
+        // Space occupied by the header and scrollbar is outside the requested row count.
+        let lane = if self.scrolls && self.header.has_columns() && self.max_offset_x(width) > 0.0 {
+            bar_look(scx.tokens, env.view(), true).thickness
+        } else {
+            0.0
+        };
+        let fixed = self.header.height + lane;
+        let height = cap.map_or(rows, |cap| rows.min(cap)) + fixed;
         // In a room with no bound a collection that scrolls its rows, with no `max_rows` of its own, takes at most an
         // eighth of `MAX_EXTENT`, taller than a window, or its `min_rows`: past `MAX_EXTENT` it, or a body that stacks
         // it with others, would show nothing (`steps::guard`).
         let height = if self.scrolls && !self.in_view && cap.is_none() && !room.y.is_finite() {
-            height.min((crate::contract::MAX_EXTENT / 8.0).max(floor + self.header.height))
+            height.min((crate::contract::MAX_EXTENT / 8.0).max(floor + fixed))
         } else {
             height
         };
@@ -1845,16 +1852,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) | Sizing::RoleWidthAtMost(_) => {
                 Vec2::new(wide, if self.from_content.1 || self.capped { height.min(room.y) } else { 0.0 })
             }
-            Sizing::Content | Sizing::FillWidth => Vec2::new(wide, self.whole_rows(height, room.y)),
+            Sizing::Content | Sizing::FillWidth => Vec2::new(wide, self.whole_rows(height, room.y, fixed)),
         }
     }
 
     /// `height` within `room`: where the rows run past the room, the height down to the last row that fits whole, so
     /// the collection ends on a whole row and scrolls the rest. A room too short for the first row is taken whole.
-    fn whole_rows(&self, height: f32, room: f32) -> f32 {
+    fn whole_rows(&self, height: f32, room: f32, fixed: f32) -> f32 {
         let len = self.source.len();
         let Some(layout) = self.layout.as_deref().filter(|_| height > room && len > 0) else { return height.min(room) };
-        let rows = room - self.header.height;
+        let rows = room - fixed;
         let mut fit = 0.0;
         // From the top of the content, an inset before the first row included.
         for at in 0..len {
@@ -1864,7 +1871,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             fit = bottom;
         }
-        if fit > 0.0 { (fit + self.header.height).min(room) } else { room }
+        if fit > 0.0 { (fit + fixed).min(room) } else { room }
     }
 }
 

@@ -629,3 +629,38 @@ fn sideways_bar_moves_the_header_with_the_rows() {
         assert_eq!(sorts(&events.borrow()), [ColumnKey::new("f")]);
     }
 }
+
+#[trial]
+fn sideways_bar_adds_room_under_capped_rows_and_owns_the_track_at_a_grip() {
+    for count in [4, 100] {
+        let rows = Rows::default();
+        let mut frames = Frames::new();
+        let bottom = std::cell::Cell::new(0.);
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let columns = vec![
+                    ColumnSpec::new(ColumnKey::new("left"), "", ColumnWidth::Fixed(3. * COL)).resizable(),
+                    ColumnSpec::new(ColumnKey::new("right"), "", ColumnWidth::Fixed(5. * COL)),
+                ];
+                let mut table = Table::new(CollectionProps::new().columns(columns).header(false).max_rows(4));
+                table.props = ContainerProps::new().sizing(craft_ui::contract::Sizing::FillWidth);
+                let out = table.show_items(ui, &Count(count), &mut |key, cx| {
+                    rows.note(*key, cx.rect);
+                    Row::new()
+                });
+                bottom.set(out.response.rect.max.y);
+                assert!(!out.events.iter().any(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { .. }))));
+            });
+        };
+        frames.idle(3, &mut show);
+        let low = rows.row(3).bottom();
+        assert!(bottom.get() > low + SAME, "the lane fits below four whole rows");
+        let at = Pos2::new(ORIGIN.x + 3. * COL - 1., (low + bottom.get()) / 2.);
+        let before = rows.row(0).left();
+        frames.frame(vec![pointer::moved(at)], &mut show);
+        frames.frame(vec![pointer::press(at)], &mut show);
+        frames.frame(vec![pointer::release(at)], &mut show);
+        frames.idle(3, &mut show);
+        assert!(rows.row(0).left() < before - SAME, "the track pages even below the divider");
+    }
+}
