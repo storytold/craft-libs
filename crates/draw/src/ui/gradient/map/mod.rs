@@ -29,14 +29,26 @@ use craft_color_ui::ui::gradient::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{GradientGroup, GradientRef, palette::item_of};
+use super::{GradientGroup, GradientItem, GradientRef, palette::item_of};
 
 const MAX_STOPS: usize = 64;
 const MIN_STOPS: usize = 2;
 
-/// An explicit pick wins when two presets have the same colour stops.
-#[derive(Clone, Copy, Default)]
-struct PickedPreset(Option<GradientRef>);
+/// Keep the picked item's semantic identity, not its position in a mutable library. The library has no stable IDs:
+/// identical full items are ambiguous, and a removed item must not fall back to a different colour alias.
+#[derive(Clone, Default)]
+struct PickedPreset(Option<GradientItem>);
+
+impl PickedPreset {
+    fn resolve(&self, presets: &[GradientGroup]) -> Option<GradientRef> {
+        let picked = self.0.as_ref()?;
+        let mut matches = presets.iter().enumerate().flat_map(|(group, items)| {
+            items.items.iter().enumerate().filter_map(move |(item, candidate)| (candidate == picked).then_some(GradientRef::Item { group, item }))
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+}
 
 /// The Gradient Map adjustment's value: the gradient the image's luminance maps through, and its two options.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -106,6 +118,10 @@ craft_ui::words! {
 
 /// A library action requested by the opt-in Gradient Map picker. The host owns the library and its dialogs.
 /// A request changes neither the gradient map nor the preset library by itself.
+/// References address this pass's library. A host that delays an action for a dialog must capture the item's identity
+/// and revalidate it before applying the result; positions alone do not survive library edits.
+/// The editor identifies a picked item by its complete value, requiring a unique match. Without stable host IDs, an
+/// exact full-value replacement is indistinguishable from the original item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GradientMapPresetAction {
@@ -262,10 +278,13 @@ impl<'a> GradientMapEditor<'a> {
                 preset_colors(self.presets, key)
                     .is_some_and(|colors| colors.map(|s| s.with_tag(0)).eq(base.stops.color.iter().map(|s| s.with_tag(0))))
             };
-            let preferred = cx.keep::<PickedPreset>().0.filter(matches);
+            let picked_preset = cx.keep::<PickedPreset>();
+            let preferred = picked_preset.resolve(self.presets).filter(matches);
+            let explicitly_picked = picked_preset.0.is_some();
             let mut items =
                 self.presets.iter().enumerate().flat_map(|(group, g)| (0..g.items.len()).map(move |item| GradientRef::Item { group, item }));
-            let current = preferred.or_else(|| items.find(matches));
+            // Colour equality can name the displayed ramp, but cannot authorize a library mutation or export.
+            let current = if self.preset_menu && explicitly_picked { preferred } else { preferred.or_else(|| items.find(matches)) };
             let mut settings = cx.keep::<PickerSettings>().clone();
             let controls = PickerControls { view: Cell::new(settings.view), action: RefCell::new(None), import: Cell::new(false) };
             let (view, list_style, zoom) = settings.view.settings();
@@ -279,7 +298,7 @@ impl<'a> GradientMapEditor<'a> {
                         .field(PickerField::Name)
                         .placeholder(custom.clone());
                     let picker = if self.preset_menu {
-                        picker.toolbar(true).view(view).list_style(list_style).tools(|ui| picker_tools(ui, &words, current, &controls))
+                        picker.toolbar(true).view(view).list_style(list_style).tools(|ui| picker_tools(ui, &words, preferred, &controls))
                     } else {
                         picker
                     };
@@ -294,7 +313,7 @@ impl<'a> GradientMapEditor<'a> {
             if let Some(key) = picked
                 && let Some(colors) = preset_colors(self.presets, key)
             {
-                cx.keep::<PickedPreset>().0 = Some(key);
+                cx.keep::<PickedPreset>().0 = item_of(self.presets, key).cloned();
                 event = Some(set(GradientMap { stops: GradientStops::new(colors.collect()), ..base.clone() }));
             }
             if !self.preset_menu && clicked(&Button::new(import_label.clone()).show(ui)) {

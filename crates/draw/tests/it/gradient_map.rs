@@ -66,6 +66,7 @@ fn gradient_map_names_the_current_preset_and_shows_how_to_add_a_stop() {
 #[derive(Debug)]
 struct MenuHost {
     value: GradientMap,
+    presets: Vec<GradientGroup>,
     actions: Vec<craft_draw::ui::gradient::map::GradientMapPresetAction>,
     imports: usize,
     edits: usize,
@@ -78,6 +79,7 @@ fn menu_rig(opt_in: bool, matched: bool) -> (Fixture, Rc<RefCell<MenuHost>>) {
     let presets = [GradientGroup::new("Library", vec![GradientItem::new("Blue", stops(blue)), GradientItem::new("Blue alias", stops(blue))])];
     let host = Rc::new(RefCell::new(MenuHost {
         value: GradientMap::new(stops(if matched { blue } else { Srgba::rgb(0.0, 0.0, 0.0) }), true, false),
+        presets: presets.into(),
         actions: Vec::new(),
         imports: 0,
         edits: 0,
@@ -85,7 +87,7 @@ fn menu_rig(opt_in: bool, matched: bool) -> (Fixture, Rc<RefCell<MenuHost>>) {
     let held = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = held.borrow_mut();
-        let out = GradientMapEditor::new("Gradient Map", &host.value).presets(&presets).preset_menu(opt_in).show(ui);
+        let out = GradientMapEditor::new("Gradient Map", &host.value).presets(&host.presets).preset_menu(opt_in).show(ui);
         if let Some(event) = out.event {
             host.edits += 1;
             event.apply(&mut host.value);
@@ -209,4 +211,107 @@ fn gradient_map_picker_view_modes_change_the_display_and_keep_one_radio_without_
     assert_eq!(host.borrow().value, before);
     assert_eq!(host.borrow().edits, 0);
     assert!(host.borrow().actions.is_empty() && host.borrow().imports == 0);
+}
+
+fn alias_rig(opt_in: bool) -> (Fixture, Rc<RefCell<MenuHost>>) {
+    let (mut fixture, host) = menu_rig(opt_in, true);
+    {
+        let mut state = host.borrow_mut();
+        let stops = state.value.stops.clone();
+        state.presets = vec![GradientGroup::new("Aliases", ["A", "B", "C"].map(|name| GradientItem::new(name, stops.clone())).into())];
+    }
+    fixture.settle();
+    (fixture, host)
+}
+
+fn assert_library_actions_disabled(fixture: &mut Fixture) {
+    open_preset_menu(fixture);
+    for label in ["Rename Gradient…", "Delete Gradient…", "Export Selected Gradients…"] {
+        let row = menu_row(fixture, label);
+        assert!(fixture.tree().is_disabled_key(row.node), "{label} requires an unambiguous explicit library pick");
+    }
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+}
+
+#[trial]
+fn gradient_map_library_actions_follow_a_picked_alias_after_reorder_and_removal_before_it() {
+    use craft_draw::ui::gradient::map::GradientMapPresetAction as Action;
+    for label in ["Rename Gradient…", "Delete Gradient…", "Export Selected Gradients…"] {
+        for reorder in [false, true] {
+            let (mut fixture, host) = alias_rig(true);
+            open_presets(&mut fixture);
+            let picked = fixture.by_label("B").expect("the explicitly picked same-colour alias");
+            fixture.click(&picked).settle();
+            let before = host.borrow().value.clone();
+            let edits = host.borrow().edits;
+            open_presets(&mut fixture);
+            if reorder {
+                host.borrow_mut().presets[0].items.swap(1, 2);
+            } else {
+                host.borrow_mut().presets[0].items.remove(0);
+            }
+            fixture.settle();
+            open_preset_menu(&mut fixture);
+            let row = menu_row(&fixture, label);
+            assert!(!fixture.tree().is_disabled_key(row.node));
+            fixture.click(&row).settle();
+            let state = host.borrow();
+            let key = match state.actions.as_slice() {
+                [Action::Rename(key) | Action::Delete(key) | Action::Export(key)] => *key,
+                other => panic!("expected the requested library action, got {other:?}"),
+            };
+            let craft_draw::ui::gradient::GradientRef::Item { group, item, .. } = key else { panic!("a library item") };
+            assert_eq!(state.presets[group].items[item].name, "B", "never redirect the action to the alias now at the old index");
+            assert_eq!(state.value, before);
+            assert_eq!(state.edits, edits);
+        }
+    }
+}
+
+#[trial]
+fn gradient_map_library_actions_require_a_pick_and_reject_removed_or_ambiguous_aliases_until_reselected() {
+    let (mut fixture, host) = alias_rig(true);
+    open_presets(&mut fixture);
+    assert_library_actions_disabled(&mut fixture);
+    let picked = fixture.by_label("B").expect("the chosen alias");
+    fixture.click(&picked).settle();
+    open_presets(&mut fixture);
+    host.borrow_mut().presets[0].items.remove(1);
+    fixture.settle();
+    assert_library_actions_disabled(&mut fixture);
+    // The explicit invalid selection persists across passes; colour fallback must not silently re-enable actions.
+    fixture.settle();
+    assert_library_actions_disabled(&mut fixture);
+    let replacement = fixture.by_label("C").expect("a deliberate new pick");
+    fixture.click(&replacement).settle();
+    open_presets(&mut fixture);
+    open_preset_menu(&mut fixture);
+    let row = menu_row(&fixture, "Delete Gradient…");
+    assert!(!fixture.tree().is_disabled_key(row.node));
+    fixture.click(&row).settle();
+    assert!(matches!(host.borrow().actions.as_slice(), [craft_draw::ui::gradient::map::GradientMapPresetAction::Delete(_)]));
+
+    open_presets(&mut fixture);
+    let duplicate = host.borrow().presets[0].items[1].clone();
+    host.borrow_mut().presets[0].items.push(duplicate);
+    fixture.settle();
+    assert_library_actions_disabled(&mut fixture);
+}
+
+#[trial]
+fn gradient_map_default_picker_keeps_its_display_fallback_after_the_picked_alias_is_removed() {
+    let (mut fixture, host) = alias_rig(false);
+    open_presets(&mut fixture);
+    let alias = fixture.by_label("B").expect("the explicit same-colour alias");
+    fixture.click(&alias).settle();
+    let (before, edits) = (host.borrow().value.clone(), host.borrow().edits);
+    host.borrow_mut().presets[0].items.remove(1);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "A" && !run.elided), "the legacy field still displays a colour-matching preset");
+    assert!(!fixture.texts().iter().any(|run| run.text == "Custom"));
+    assert_eq!(host.borrow().value, before);
+    assert_eq!(host.borrow().edits, edits);
+    assert!(host.borrow().actions.is_empty());
+    open_presets(&mut fixture);
+    assert!(fixture.by_label("Gradient preset options").is_none(), "the default editor still has no library menu");
 }
