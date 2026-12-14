@@ -68,6 +68,23 @@ impl Lazy {
         }
     }
 
+    /// Marks where the next child in the flow of `ui` starts as this child, without showing one: it takes no room and
+    /// no gap, and `reveal` glides the scroll area there. It is for a jump to content that always runs, shown by the
+    /// caller after the mark. The estimate is not used, and outside a scroll area it does nothing.
+    pub fn mark(self, ui: &mut Ui) {
+        let Some(view) = Env::of(ui).view().lazy_view() else { return };
+        let ctx = ui.ctx().clone();
+        let id = self.id(ui);
+        if self.reveal {
+            crate::contract::queue_child_reveal(&ctx, view.owner, id);
+        }
+        // Only a real run places the children of its scroll area.
+        if !ui.is_sizing_pass() && !crate::runtime::measure::active(&ctx) {
+            let start = at_start(flow_region(ui), ui.layout().prefer_right_to_left(), Vec2::ZERO);
+            lazy::place(&ctx, &view, id, Rect::from_min_size(start, Vec2::ZERO));
+        }
+    }
+
     /// The id of the child in `ui`: under its scroll area, or under `ui`'s scope outside every scroll area.
     pub(super) fn id(&self, ui: &Ui) -> egui::Id {
         match Env::of(ui).view().lazy_view() {

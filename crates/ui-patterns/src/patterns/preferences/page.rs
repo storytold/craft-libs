@@ -381,10 +381,8 @@ fn show_cards<H: PreferencesModel + ?Sized>(
     let jump = !state.selected.is_empty() && state.scrolled_to != state.selected && snap.shown.iter().any(|page| page.id == state.selected);
     Stack::new().fill().scroll(Scroll::vertical()).label(words.cards_label.clone()).show(ui, |ui, _| {
         for page in &snap.shown {
-            // A contract scroll body ignores `scroll_to_rect`; a reveal marker at the card's top makes it glide there.
-            // The marker shows in a child `Ui` of its own, so it takes no room, and no gap, in the cards' flow.
-            let mut marker = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()));
-            Lazy::new(("card", page.id.as_str()), 0.0).reveal(jump && page.id == state.selected).show(&mut marker, |_| {});
+            // A contract scroll body ignores `scroll_to_rect`; a reveal mark at the card's top makes it glide there.
+            Lazy::new(("card", page.id.as_str()), 0.0).reveal(jump && page.id == state.selected).mark(ui);
             show_card(ui, host, page, snap.searching, words, units, out);
         }
     });
