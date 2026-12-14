@@ -34,7 +34,7 @@
 //!
 //! [`read`] refuses more than [`Limits::max_bytes`] of input, more than [`Limits::max_strokes`]
 //! traces, more than [`Limits::max_points`] points in the part or [`MAX_POINTS`] in one stroke,
-//! and trace groups nested deeper than [`Limits::max_depth`]. [`write`] applies the same byte,
+//! and trace groups nested deeper than [`Limits::max_depth`]. [`write()`] applies the same byte,
 //! stroke and point limits to its output, so a part it saves is one it reads back. The XML reader
 //! ([`craft_xml`]) additionally bounds nesting, node and attribute counts to budgets derived from
 //! [`Limits::max_bytes`], so raising the byte limit raises the tree budget with it. Coordinates, brush
