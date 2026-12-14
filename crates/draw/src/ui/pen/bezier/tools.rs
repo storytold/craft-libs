@@ -144,7 +144,26 @@ pub(super) fn hover_mark(tool: BezierTool, hit: BezierHit, mods: Mods, selection
 
 /// The cursor over the hit. Delete Anchor shows a minus over a shown anchor, a plus over a segment under Alt,
 /// and Direct Selection's arrow under the command modifier. Add Anchor keeps its part cursors. Precise stays a crosshair.
-pub(super) fn hover_cursor(tool: BezierTool, hit: BezierHit, mods: Mods, precise: bool, selection: &PathSelection) -> Option<Cursor> {
+pub(super) fn hover_cursor(
+    tool: BezierTool,
+    source: Option<PathTool>,
+    hit: BezierHit,
+    mods: Mods,
+    precise: bool,
+    editable: bool,
+    selection: &PathSelection,
+) -> Option<Cursor> {
+    // Pen + Alt also edits with Convert, but retains the Pen tool's own cursor policy.
+    if source == Some(PathTool::ConvertPoint) && (tool == BezierTool::Convert || (tool == BezierTool::Direct && mods.cmd)) {
+        // Match Cx::set's resolved refusal: a locked/read-only or disabled target cannot convert.
+        let shown_point = editable
+            && match hit {
+                BezierHit::Anchor { path, knot } | BezierHit::Handle { path, knot, .. } => selection.shows(path, knot.subpath),
+                _ => false,
+            };
+        let cursor = crate::ui::pen::anchor_tool::convert_point_cursor(mods, precise, shown_point);
+        return Some(Cursor::Painted(cursor));
+    }
     if tool == BezierTool::DeleteAnchor {
         let cursor = match hit {
             _ if precise => PaintedCursor::Crosshair,
