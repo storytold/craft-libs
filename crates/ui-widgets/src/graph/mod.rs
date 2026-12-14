@@ -553,7 +553,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             let toggle = cx.intents().take(Intent::TogglePick);
             space = if toggle { Some(Mods::CMD) } else { select.then_some(Mods::NONE) };
         }
-        if !cx.resolved.enabled || cx.resolved.read_only {
+        if !cx.resolved.enabled {
             return None;
         }
         enter.or(space).or_else(|| (cx.part_activated(part) == Some(FireSource::Access)).then_some(Mods::NONE))

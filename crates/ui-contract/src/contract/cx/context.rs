@@ -146,6 +146,8 @@ pub struct CxCore<'a> {
     /// The keys a session member borrowed from its arena root and the window this pass (`KeyUse::session`).
     pub(crate) lent: crate::runtime::keys::Lent,
     pub(crate) activation: Option<Activation>,
+    /// Read-only keyboard input retained for a part's selection handler, separate from edit activation.
+    pub(crate) selection_activation: Option<Activation>,
     /// The activation `Cx::activate` injected this pass, which the pipeline runs as it runs a click.
     pub(crate) injected: Option<FireSource>,
     /// The activation leaves the layer chain open (`Cx::keep_open`).
@@ -326,9 +328,19 @@ impl<C: Component> Cx<'_, C> {
         }
     }
 
-    /// Takes a declared part's keyboard activation so that the component's own activation handlers do not use it.
+    /// Takes a declared active part's keyboard activation so the component's own activation handlers do not use it.
+    /// Also accepts read-only input for selection; callers must gate edits separately. Disabled input is rejected.
     pub fn take_part_key_activation(&mut self, part: impl Into<PartRef>) -> Option<Activation> {
-        if self.part_activated(part) == Some(FireSource::Key) { self.core.activation.take() } else { None }
+        let part = part.into();
+        self.core.part_if_declared(part)?;
+        if !self.core.resolved.enabled || self.core.active_now() != Some(part) {
+            return None;
+        }
+        if self.core.activation.is_some_and(|activation| activation.by_key) {
+            self.core.activation.take()
+        } else {
+            self.core.selection_activation.take()
+        }
     }
 
     /// The part this pass's context request was made at: the part under the pointer for a secondary click, the

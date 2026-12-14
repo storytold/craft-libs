@@ -149,6 +149,7 @@ struct Rig {
     nodes: Rc<RefCell<Selection<NodeId>>>,
     wired: Rc<RefCell<Selection<u64>>>,
     enabled: Rc<Cell<bool>>,
+    read_only: Rc<Cell<bool>>,
 }
 
 /// How a rig's graph is shown.
@@ -195,6 +196,8 @@ fn rig(setup: Setup) -> Rig {
     let wired = Rc::new(RefCell::new(Selection::default()));
     let enabled = Rc::new(Cell::new(true));
     let enabled_in = enabled.clone();
+    let read_only = Rc::new(Cell::new(false));
+    let read_only_in = read_only.clone();
     let (events_in, wires_in, nodes_in, wired_in) = (events.clone(), wire_events.clone(), nodes.clone(), wired.clone());
     let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, bounds, on_pull, kept_wires, deletable } = setup;
     let mut rects: Vec<Rect> = places.iter().zip(&sizes).map(|(place, size)| Rect::from_min_size(*place, *size)).collect();
@@ -207,6 +210,7 @@ fn rig(setup: Setup) -> Rig {
             let graph = NodeGraph::new(&rects, &shown, &wires)
                 .label("Graph")
                 .enabled(enabled_in.get())
+                .read_only(read_only_in.get())
                 .tooltip(TooltipSpec::new("Graph editor").disabled_text("Graph unavailable"))
                 .deletable(deletable)
                 .selection(Bind::bound(&mut *nodes))
@@ -230,7 +234,7 @@ fn rig(setup: Setup) -> Rig {
         }
     });
     fixture.room(Vec2::new(400.0, 300.0)).settle();
-    Rig { fixture, events, wire_events, nodes, wired, enabled }
+    Rig { fixture, events, wire_events, nodes, wired, enabled, read_only }
 }
 
 impl Rig {
@@ -723,6 +727,60 @@ fn keyboard_focus_can_move_between_and_select_visible_wires() {
         rig.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(keys) if keys.as_slice() == [NodeId::new(0)])),
         "Delete on a node requests deletion of that node"
     );
+}
+
+/// Read-only prevents edits, while selection through each wire input remains available.
+/// Full frame passes exercise four input routes across the enabled/read-only state combinations.
+#[trial]
+fn wire_selection_stays_available_in_read_only_graphs() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+    let places = vec![Pos2::new(40.0, 40.0), Pos2::new(240.0, 40.0)];
+    let wires = vec![Wire::new(11, port(0, 1), port(1, 0))];
+    let mut rig = rig(Setup { wires, ..Setup::cards(kinds, places) });
+    let part = craft_behavior::PartKey::new("wire").at(11);
+    for _ in 0..8 {
+        if rig.fixture.focused_stop().is_some_and(|(_, focused)| focused == Some(part)) {
+            break;
+        }
+        rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
+    }
+    assert_eq!(rig.fixture.focused_stop().and_then(|(_, focused)| focused), Some(part));
+    for read_only in [false, true] {
+        rig.read_only.set(read_only);
+        for enabled in [true, false] {
+            rig.enabled.set(enabled);
+            for action in 0..4 {
+                *rig.nodes.borrow_mut() = Selection::single(NodeId::new(0));
+                *rig.wired.borrow_mut() = Selection::default();
+                rig.fixture.settle();
+                rig.events.borrow_mut().clear();
+                match action {
+                    0 => {
+                        rig.fixture.key(Key::Enter, Modifiers::NONE);
+                    }
+                    1 => {
+                        rig.fixture.key(Key::Space, Modifiers::NONE);
+                    }
+                    2 => {
+                        rig.fixture.key(Key::Space, Modifiers::COMMAND);
+                    }
+                    _ => {
+                        let target = rig.fixture.by_label("Wire from A out to B in").expect("the wire node");
+                        rig.fixture.access(AccessActionKind::Click, &target);
+                    }
+                }
+                rig.fixture.settle();
+                assert_eq!(rig.wires_selected(), if enabled { vec![11] } else { vec![] }, "input {action}, read_only {read_only}, enabled {enabled}");
+                let keeps_nodes = !enabled || action == 2;
+                assert_eq!(rig.nodes.borrow().contains(&NodeId::new(0)), keeps_nodes, "only a plain enabled selection clears nodes");
+                assert!(!rig.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(_))), "wire input never activates a node");
+                if action == 2 && enabled {
+                    rig.fixture.key(Key::Space, Modifiers::COMMAND).settle();
+                    assert!(rig.wires_selected().is_empty(), "toggle removes an already selected wire");
+                }
+            }
+        }
+    }
 }
 
 /// A press on a wire that moves past the slop reports `Pulled` once; a node the app inserts and selects in that pass
