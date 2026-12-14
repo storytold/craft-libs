@@ -851,6 +851,9 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         }
         if let Some(request) = &self.reported.menu {
             cx.memory::<MenuAsked>().0 = Some(request.at);
+            // The next pass must run the group, so its `update` opens the menu: a host whose columns are memoized on
+            // their panels' versions would otherwise replay the group and keep the request unread.
+            crate::runtime::frame::request_repaint(&cx.core.ctx);
         }
         let grip = cx.part_if_declared(GRIP).map(|grip| (grip.rect, crate::runtime::access::sub_node_id(cx.core.id, GRIP.into())));
         let Reported {
