@@ -22,7 +22,7 @@ pub const MAX_BRUSH_CM: f32 = 100.0;
 pub const MAX_ANCHOR: f32 = 1_000_000.0;
 /// Largest texture scale accepted.
 pub const MAX_SCALE: f32 = 1_000.0;
-/// Largest pressure value the format stores (a signed 16-bit channel).
+/// Largest pressure value in the default device range (a signed 16-bit channel).
 pub const MAX_PRESSURE: u16 = 32_767;
 /// Trace units per centimetre: InkML channel values are integers in 1/1000 cm.
 pub const TRACE_UNITS_PER_CM: f64 = 1000.0;
@@ -315,7 +315,7 @@ pub struct StrokePoint {
     pub x: f64,
     /// Y in centimetres.
     pub y: f64,
-    /// Pen pressure, `0..=`[`MAX_PRESSURE`]; `None` when the device recorded none.
+    /// Pen pressure, `0..=`[`Stroke::pressure_max`]; `None` when the device recorded none.
     pub pressure: Option<u16>,
 }
 
@@ -354,11 +354,15 @@ pub struct Stroke {
     /// belongs to the drawing's content part, not to the InkML part, so the codec neither reads
     /// nor writes it; a host that maps a document keeps it here.
     pub creation_id: Option<String>,
+    /// The declared maximum of the pressure channel's device range. New strokes use
+    /// [`MAX_PRESSURE`]; ink imported with another declared device range keeps it so a save writes
+    /// the same samples and channel maximum back.
+    pub pressure_max: u16,
 }
 
 impl Default for Stroke {
     fn default() -> Self {
-        Stroke { points: Vec::new(), brush: Brush::default(), color: Color::BLACK, order: 0, creation_id: None }
+        Stroke { points: Vec::new(), brush: Brush::default(), color: Color::BLACK, order: 0, creation_id: None, pressure_max: MAX_PRESSURE }
     }
 }
 
@@ -390,8 +394,11 @@ impl Stroke {
         if !self.points.iter().all(StrokePoint::is_valid) {
             return Some("a point is not finite or is outside the format's range");
         }
-        if self.points.iter().any(|p| p.pressure.is_some_and(|v| v > MAX_PRESSURE)) {
-            return Some("a pressure is above the format's maximum");
+        if self.pressure_max == 0 {
+            return Some("the pressure range has no positive maximum");
+        }
+        if self.points.iter().any(|p| p.pressure.is_some_and(|v| v > self.pressure_max)) {
+            return Some("a pressure is above the channel's maximum");
         }
         let has_pressure = self.points[0].pressure.is_some();
         if self.points.iter().any(|p| p.pressure.is_some() != has_pressure) {

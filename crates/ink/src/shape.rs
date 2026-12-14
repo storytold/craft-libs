@@ -156,7 +156,7 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     // Gate the expensive fit on the simplified corner count: a 4,000-point scribble would otherwise
     // scan millions of segment distances before the eight-corner limit rejects it.
     let fits = corners.len() >= 3 && corners.len() <= MAX_CORNERS && p.iter().all(|q| polygon_distance(&corners, *q) <= 0.08 * diag);
-    // A thin rectangular candidate must pass the outline segment and lap checks too: a displaced
+    // A rectangular candidate must pass the outline segment and lap checks too: a displaced
     // midpoint or a long retrace hides inside the polygon fit even though every sample is near a
     // side. Check the fitted quad itself at any orientation; `upright` and the axis-aligned box
     // decide whether a valid fit can return the axis-aligned Rectangle or stays a Polygon.
@@ -166,6 +166,7 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
         let sides: Vec<f32> = (0..4).map(|i| dist(corners[i], corners[(i + 1) % 4])).collect();
         let min_side = sides.iter().copied().fold(f32::INFINITY, f32::min);
         let max_side = sides.iter().copied().fold(0.0f32, f32::max);
+        let fitted = fitted_quad_clean(&p, &corners, (0.25 * min_side).max(1.5));
         if w.min(h) <= 0.1 * w.hypot(h) || min_side * 10.0 <= max_side {
             let tol_box = (0.25 * w.min(h)).max(1.5);
             let ring = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
@@ -173,9 +174,9 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
                 && p.iter().all(|q| polygon_distance(&ring, *q) <= tol_box)
                 && p.windows(2).all(|pair| segment_within_box(pair[0], pair[1], [x, y, w, h], tol_box))
                 && perimeter_covered(&p, &ring, tol_box);
-            (fitted_quad_clean(&p, &corners, (0.25 * min_side).max(1.5)), boxed)
+            (fitted, boxed)
         } else {
-            (true, true)
+            (fitted, true)
         }
     } else {
         (true, true)
@@ -234,6 +235,7 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     let mut trough = f32::INFINITY;
     let mut last_peak: Option<(usize, f32)> = None;
     let mut reserved: Vec<(usize, f32, bool)> = Vec::new();
+    let mut excursion = 0.0f32;
     for (i, q) in p.iter().enumerate() {
         let d = dist(tail, *q);
         if d >= before && p.get(i + 1).is_none_or(|after| d > dist(tail, *after)) {
@@ -250,9 +252,16 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
                 && reserved.last().is_none_or(|prev| prev.0 != pi)
             {
                 let off = seg_distance(tail, p[pi], *q);
+                // The deepest off-axis excursion so far separates a barb from shaft jitter: the
+                // first point of a real barb is that depth, while return jitter after it is a
+                // shallower off-line wobble near the tip even when it crosses the plain
+                // shaft-jitter threshold.
+                let deeper = excursion;
+                excursion = excursion.max(off);
                 let far_off = off > 0.03 * pd;
+                let small_return = !far_off || (deeper > 0.0 && off <= 0.75 * deeper);
                 if far_off || ((pd - d) > 0.02 * pd && off > 0.005 * pd) {
-                    reserved.push((pi, pd, !far_off));
+                    reserved.push((pi, pd, small_return));
                 }
             }
         }
@@ -560,8 +569,8 @@ fn is_proper_ring(corners: &[[f32; 2]]) -> bool {
     polygon_area(corners) > 0.0 && !self_intersecting(corners)
 }
 
-/// The area the closed path through `p` encloses (shoelace, absolute). Cross products are taken
-/// relative to the first vertex in `f64`, so a small shape far from the origin keeps its area
+/// The area the closed path through `p` encloses (shoelace, absolute). Vertices are widened to
+/// `f64` before subtracting the first vertex, so a small shape far from the origin keeps its area
 /// instead of cancelling.
 fn polygon_area(p: &[[f32; 2]]) -> f32 {
     let n = p.len();
@@ -572,8 +581,8 @@ fn polygon_area(p: &[[f32; 2]]) -> f32 {
     let twice: f64 = (1..n - 1)
         .map(|i| {
             let (a, b) = (p[i], p[i + 1]);
-            let (ax, ay) = (f64::from(a[0] - origin[0]), f64::from(a[1] - origin[1]));
-            let (bx, by) = (f64::from(b[0] - origin[0]), f64::from(b[1] - origin[1]));
+            let (ax, ay) = (f64::from(a[0]) - f64::from(origin[0]), f64::from(a[1]) - f64::from(origin[1]));
+            let (bx, by) = (f64::from(b[0]) - f64::from(origin[0]), f64::from(b[1]) - f64::from(origin[1]));
             ax * by - bx * ay
         })
         .sum();
@@ -826,7 +835,8 @@ fn perimeter_traversal(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> bool
     let progress = forward - backward;
     let lap = 0.95 * std::f32::consts::TAU;
     let wobble = 0.1 * std::f32::consts::TAU;
-    (progress >= lap && backward <= wobble) || (-progress >= lap && forward <= wobble)
+    let max_lap = std::f32::consts::TAU + 0.1 * std::f32::consts::TAU;
+    (progress >= lap && progress <= max_lap && backward <= wobble) || (-progress >= lap && -progress <= max_lap && forward <= wobble)
 }
 
 /// How far the path turns at `b` coming from `a` and going on to `c`, degrees (0 = straight on).
@@ -996,7 +1006,8 @@ fn perimeter_covered(p: &[[f32; 2]], ring: &[[f32; 2]; 4], tol: f32) -> bool {
         return false;
     }
     let mut previous = perimeter_position(p[0], ring).0;
-    let (mut forward, mut backward) = (0.0f32, 0.0f32);
+    let (mut position, mut max_position, mut min_position) = (0.0f32, 0.0f32, 0.0f32);
+    let (mut max_backward, mut max_forward) = (0.0f32, 0.0f32);
     for q in &p[1..] {
         let s = perimeter_position(*q, ring).0;
         let mut delta = s - previous;
@@ -1005,19 +1016,23 @@ fn perimeter_covered(p: &[[f32; 2]], ring: &[[f32; 2]; 4], tol: f32) -> bool {
         } else if delta < -0.5 * perimeter {
             delta += perimeter;
         }
-        if delta >= 0.0 {
-            forward += delta;
-        } else {
-            backward -= delta;
-        }
+        position += delta;
+        max_position = max_position.max(position);
+        min_position = min_position.min(position);
+        max_backward = max_backward.max(max_position - position);
+        max_forward = max_forward.max(position - min_position);
         previous = s;
     }
     // One direction must make a lap; the other must stay within small pen reversals. A large
-    // retrace that later completes the lap still adds a large backward displacement.
+    // retrace that later completes the lap still draws down far from the furthest progress, while
+    // dense pen wobble only backs up by a fraction of a point at a time. More than one lap is
+    // rejected, with a small overlap allowed where the stroke closes.
     let gap_allow = tol.min(0.25 * min_side);
     let reversal_allow = (0.05 * perimeter).max(4.0 * tol).min(0.15 * perimeter);
-    let net = forward - backward;
-    (net >= perimeter - gap_allow && backward <= reversal_allow) || (-net >= perimeter - gap_allow && forward <= reversal_allow)
+    let max_lap = perimeter + 0.1 * perimeter;
+    let net = position;
+    (net >= perimeter - gap_allow && net <= max_lap && max_backward <= reversal_allow)
+        || (-net >= perimeter - gap_allow && -net <= max_lap && max_forward <= reversal_allow)
 }
 
 /// A quadrilateral whose sides run (nearly) across and down the page, alternately.
@@ -1194,6 +1209,15 @@ mod tests {
         repeated.extend([[20.4, 0.0], [19.7, 1.0]]);
         let Some(InkShape::Arrow { b, .. }) = recognise(&repeated) else { panic!("{:?}", recognise(&repeated)) };
         assert_eq!(b, [20.0, 0.0]);
+        // Off-axis return jitter deeper than the shaft-jitter threshold still belongs to the
+        // barb excursion that opened it, so nine repeats cannot displace the true tip.
+        let mut off_axis_return = vec![[0.0, 0.0], [18.0, 0.0], [17.9, 0.0], [20.0, 0.0], [17.4, -9.6]];
+        for _ in 0..9 {
+            off_axis_return.extend([[20.2, 0.0], [19.793, 0.7]]);
+        }
+        off_axis_return.extend([[20.4, 0.0], [17.4, 9.6]]);
+        let Some(InkShape::Arrow { b, .. }) = recognise(&off_axis_return) else { panic!("{:?}", recognise(&off_axis_return)) };
+        assert_eq!(b, [20.0, 0.0]);
         // A shaft-jitter transition close in reach to the actual tip stays a separate reservation.
         let nearby = [[0.0, 0.0], [19.8, 0.0], [19.7, 0.7], [20.0, 0.0], [19.7, -1.0], [20.1, 0.0], [20.05, 0.0], [20.2, 0.0], [19.7, 1.0]];
         let Some(InkShape::Arrow { b, .. }) = recognise(&nearby) else { panic!("{:?}", recognise(&nearby)) };
@@ -1244,6 +1268,17 @@ mod tests {
         let square = [[524_288.0, 524_288.0], [524_296.0, 524_288.0], [524_296.0, 524_296.0], [524_288.0, 524_296.0], [524_288.0, 524_288.0]];
         let Some(InkShape::Rectangle { w, h, .. }) = recognise(&square) else { panic!("{:?}", recognise(&square)) };
         assert!((w - 8.0).abs() < 1e-3 && (h - 8.0).abs() < 1e-3, "{w} {h}");
+    }
+
+    #[test]
+    fn a_tiny_triangle_far_from_the_origin_keeps_its_area() {
+        // Subtracting in f32 rounds both translated vertices together; widening first keeps the
+        // 0.0625-point height and the enclosed area positive.
+        let tiny = [[-900_000.0, -900_000.0], [900_000.0, 900_000.0], [900_000.0, 900_000.0 + 0.0625], [-900_000.0, -900_000.0]];
+        let area = polygon_area(&tiny);
+        assert!((area - 56_250.0).abs() < 1e-3, "{area}");
+        assert!(matches!(recognise(&tiny), Some(InkShape::Polygon(c)) if c.len() == 3), "{:?}", recognise(&tiny));
+        assert_eq!(polygon_area(&[[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]]), 0.0);
     }
 
     #[test]
@@ -1727,6 +1762,47 @@ mod tests {
         stroke.reverse();
         let b = tip_of(&stroke);
         assert!(b.is_some_and(|b| dist(b, tip) < 1.0), "overshoot head first: {b:?}");
+    }
+
+    #[test]
+    fn a_non_thin_rectangle_that_retraces_a_side_is_not_a_rectangle() {
+        let retraced = [[0.0, 0.0], [80.0, 0.0], [20.0, 0.0], [100.0, 0.0], [100.0, 60.0], [0.0, 60.0], [0.0, 0.0]];
+        assert_eq!(recognise(&retraced), None, "{:?}", recognise(&retraced));
+        let clean = [[0.0, 0.0], [100.0, 0.0], [100.0, 60.0], [0.0, 60.0], [0.0, 0.0]];
+        assert!(matches!(recognise(&clean), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&clean));
+        // A one-point pen reversal stays within the lap allowance.
+        let jitter = [[0.0, 0.0], [50.0, 0.0], [49.0, 0.0], [100.0, 0.0], [100.0, 60.0], [0.0, 60.0], [0.0, 0.0]];
+        assert!(matches!(recognise(&jitter), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&jitter));
+    }
+
+    #[test]
+    fn two_lap_outlines_stay_ink() {
+        // Two exact laps around a thin rectangle cover the outline but travel twice its perimeter.
+        let mut twice_rect = [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0]].to_vec();
+        twice_rect.extend([[100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0]]);
+        assert_eq!(recognise(&twice_rect), None, "{:?}", recognise(&twice_rect));
+        // Two clockwise laps of a 100 x 4 ellipse subdivide every 5 degrees.
+        let twice_ellipse: Vec<[f32; 2]> = (0..=144)
+            .map(|i| {
+                let a = (i as f32 * 5.0).to_radians();
+                [50.0 + 50.0 * a.cos(), 2.0 + 2.0 * a.sin()]
+            })
+            .collect();
+        assert_eq!(recognise(&twice_ellipse), None, "{:?}", recognise(&twice_ellipse));
+        // One lap in either direction, with a small closing overlap, still qualifies.
+        let overlap_rect = [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0], [10.0, 0.0]];
+        for stroke in [overlap_rect.to_vec(), overlap_rect.iter().rev().copied().collect()] {
+            assert!(matches!(recognise(&stroke), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&stroke));
+        }
+        let overlap_ellipse: Vec<[f32; 2]> = (0..=74)
+            .map(|i| {
+                let a = (i as f32 * 5.0).to_radians();
+                [50.0 + 50.0 * a.cos(), 2.0 + 2.0 * a.sin()]
+            })
+            .collect();
+        for stroke in [overlap_ellipse.clone(), overlap_ellipse.iter().rev().copied().collect()] {
+            assert!(matches!(recognise(&stroke), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&stroke));
+        }
     }
 
     #[test]

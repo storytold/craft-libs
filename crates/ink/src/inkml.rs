@@ -18,8 +18,9 @@
 //!
 //! # What survives a round trip
 //!
-//! Every field the crate models: the trace's points (at 1/1000 cm), pressure, the brush's kind,
-//! width and height, colour, texture, texture phase and scale, and the draw order. Two private
+//! Every field the crate models: the trace's points (at 1/1000 cm), pressure with its declared
+//! device range, the brush's kind, width and height, colour, texture, texture phase and scale,
+//! and the draw order. Two private
 //! brush properties carry what Office cannot express: `craftTool` (the pen kinds Office does not
 //! distinguish) and `craftOrder` (draw order, for replay). Files GridCraft wrote call these
 //! `gridcraftTool` and `gridcraftOrder`; both spellings are read, only the neutral one is written,
@@ -258,7 +259,7 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Ink, Error> {
         if total > limits.max_points {
             return Err(Error::TooManyPoints { max: limits.max_points });
         }
-        strokes.push(Stroke { points, brush, color, order, creation_id: None });
+        strokes.push(Stroke { points, brush, color, order, creation_id: None, pressure_max: context.pressure_max });
     }
     Ok(Ink { strokes, timestamp })
 }
@@ -315,10 +316,17 @@ pub fn write(ink: &Ink, limits: &Limits) -> Result<String, Error> {
     if !ink.strokes.is_empty() {
         out.push_str("<inkml:definitions>");
         // One context per channel set: a trace with pressure needs the F channel, one without
-        // must not gain a zero-pressure channel it would read back as recorded.
-        out.push_str(&context_xml("ctx0", false));
-        if ink.strokes.iter().any(Stroke::has_pressure) {
-            out.push_str(&context_xml("ctx1", true));
+        // must not gain a zero-pressure channel it would read back as recorded. Each declared
+        // device range gets its own context so imported samples keep their scale on save.
+        let mut pressure_ranges: Vec<u16> = Vec::new();
+        for stroke in &ink.strokes {
+            if stroke.has_pressure() && !pressure_ranges.contains(&stroke.pressure_max) {
+                pressure_ranges.push(stroke.pressure_max);
+            }
+        }
+        out.push_str(&context_xml("ctx0", None));
+        for (i, &pressure_max) in pressure_ranges.iter().enumerate() {
+            out.push_str(&context_xml(&format!("ctx{}", i + 1), Some(pressure_max)));
         }
         for (i, stroke) in ink.strokes.iter().enumerate() {
             out.push_str(&brush_xml(&format!("br{i}"), stroke));
@@ -327,12 +335,14 @@ pub fn write(ink: &Ink, limits: &Limits) -> Result<String, Error> {
         out.push_str("</inkml:definitions>");
         within_bytes(&out, limits)?;
         for (i, stroke) in ink.strokes.iter().enumerate() {
-            let context = if stroke.has_pressure() { "ctx1" } else { "ctx0" };
+            let context = if stroke.has_pressure() {
+                pressure_ranges.iter().position(|&max| max == stroke.pressure_max).map_or(0, |index| index + 1)
+            } else {
+                0
+            };
             let trace = encode_trace(stroke);
-            out.push_str("<inkml:trace contextRef=\"#");
-            out.push_str(context);
-            out.push_str("\" brushRef=\"#br");
-            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{i}\">"));
+            out.push_str("<inkml:trace contextRef=\"#ctx");
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{context}\" brushRef=\"#br{i}\">"));
             out.push_str(&trace);
             out.push_str("</inkml:trace>");
             within_bytes(&out, limits)?;
@@ -379,6 +389,8 @@ struct Context {
     x: usize,
     y: usize,
     f: Option<usize>,
+    /// The device maximum declared by the F pressure channel, or [`MAX_PRESSURE`] when absent.
+    pressure_max: u16,
 }
 
 /// One channel of a trace format.
@@ -503,6 +515,7 @@ fn read_context(el: &El) -> Result<Context, Error> {
     }
     let mut channels: Vec<ChannelDef> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
+    let mut pressure_max = MAX_PRESSURE;
     for channel in format.children("inkml:channel") {
         only_children(&[], channel)?;
         let name = channel.attr("name").ok_or(Error::BadValue { what: "channel", value: String::new() })?;
@@ -519,8 +532,9 @@ fn read_context(el: &El) -> Result<Context, Error> {
             return Err(Error::BadValue { what: "channel count", value: (MAX_CHANNELS + 1).to_string() });
         }
         if name == "F" {
-            // The model stores pressure as a device value 0..=MAX_PRESSURE and the writer declares
-            // that same channel. A physical unit or another range would change meaning on save.
+            // Pressure is stored as a device value in 0..=the declared maximum, and that maximum is
+            // written back with the samples. A physical unit, a non-zero minimum or an empty range
+            // cannot be represented and is refused rather than silently rewritten.
             if let Some(units) = channel.attr("units")
                 && units.trim() != "dev"
             {
@@ -531,35 +545,48 @@ fn read_context(el: &El) -> Result<Context, Error> {
             {
                 return Err(Error::BadValue { what: "channel range", value: format!("min {min}") });
             }
-            if let Some(max) = channel.attr("max")
-                && max.trim().parse::<f64>().ok() != Some(f64::from(MAX_PRESSURE))
-            {
-                return Err(Error::BadValue { what: "channel range", value: format!("max {max}") });
+            if let Some(max) = channel.attr("max") {
+                let parsed = max
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && v.fract() == 0.0 && *v >= 1.0 && *v <= f64::from(u16::MAX))
+                    .ok_or_else(|| Error::BadValue { what: "channel range", value: format!("max {max}") })?;
+                pressure_max = parsed as u16;
             }
         }
-        // A resolution the part supplies must be usable and unambiguous; only an absent one takes
-        // the default, and two for one channel are refused rather than resolved by document order.
-        let mut supplied = None;
-        if let Some(properties) = properties {
-            for property in properties.children("inkml:channelProperty") {
-                if property.attr("channel") == Some(name) && property.attr("name") == Some("resolution") && supplied.replace(property).is_some() {
-                    return Err(Error::BadValue { what: "duplicate resolution", value: name.to_owned() });
-                }
-            }
-        }
-        let resolution = match supplied {
-            Some(property) => channel_resolution(property, name)?,
-            None => DEFAULT_RESOLUTION,
-        };
-        channels.push(ChannelDef { name: name.to_owned(), resolution });
+        channels.push(ChannelDef { name: name.to_owned(), resolution: DEFAULT_RESOLUTION });
     }
     if channels.is_empty() {
         return Err(Error::BadValue { what: "channel count", value: channels.len().to_string() });
     }
+    // A resolution the part supplies must target a declared channel, be usable and unambiguous;
+    // only an absent one takes the default, and two for one channel are refused rather than
+    // resolved by document order.
+    let mut supplied: Vec<Option<&El>> = vec![None; channels.len()];
+    if let Some(properties) = properties {
+        for property in properties.children("inkml:channelProperty") {
+            if property.attr("name") != Some("resolution") {
+                continue;
+            }
+            let target = property.attr("channel").ok_or(Error::BadValue { what: "channel resolution", value: String::new() })?;
+            let Some(index) = channels.iter().position(|channel| channel.name == target) else {
+                return Err(Error::BadValue { what: "channel resolution", value: target.to_owned() });
+            };
+            if supplied[index].replace(property).is_some() {
+                return Err(Error::BadValue { what: "duplicate resolution", value: target.to_owned() });
+            }
+        }
+    }
+    for (channel, property) in channels.iter_mut().zip(supplied) {
+        if let Some(property) = property {
+            channel.resolution = channel_resolution(property, &channel.name)?;
+        }
+    }
     let position = |name: &str| channels.iter().position(|c| c.name == name);
     let (x, y) = (position("X").ok_or(Error::Missing("X channel"))?, position("Y").ok_or(Error::Missing("Y channel"))?);
     let f = position("F");
-    Ok(Context { brush: el.attr("brushRef").map(str::to_owned), channels, x, y, f })
+    Ok(Context { brush: el.attr("brushRef").map(str::to_owned), channels, x, y, f, pressure_max })
 }
 
 /// A channel's resolution in values per centimetre. `units` names the length the values count:
@@ -865,7 +892,7 @@ fn decode_trace(el: &El, context: &Context, max_points: usize) -> Result<Vec<Str
                 let value = values.get(index).copied().unwrap_or(0);
                 let pressure = u16::try_from(value)
                     .ok()
-                    .filter(|v| *v <= MAX_PRESSURE)
+                    .filter(|v| *v <= context.pressure_max)
                     .ok_or_else(|| Error::BadValue { what: "trace pressure", value: value.to_string() })?;
                 Some(pressure)
             }
@@ -953,7 +980,7 @@ fn scan_value(s: &str) -> Option<(Option<char>, Option<i64>, &str)> {
 }
 
 /// One context element: its trace format and channel properties.
-fn context_xml(id: &str, with_pressure: bool) -> String {
+fn context_xml(id: &str, pressure_max: Option<u16>) -> String {
     let mut out = String::with_capacity(900);
     out.push_str("<inkml:context xml:id=\"");
     out.push_str(id);
@@ -963,14 +990,16 @@ fn context_xml(id: &str, with_pressure: bool) -> String {
     out.push_str(
         "<inkml:channel name=\"X\" type=\"integer\" min=\"-2147483647\" max=\"2147483647\" units=\"cm\"/><inkml:channel name=\"Y\" type=\"integer\" min=\"-2147483647\" max=\"2147483647\" units=\"cm\"/>",
     );
-    if with_pressure {
-        out.push_str("<inkml:channel name=\"F\" type=\"integer\" min=\"0\" max=\"32767\" units=\"dev\"/>");
+    if let Some(pressure_max) = pressure_max {
+        out.push_str("<inkml:channel name=\"F\" type=\"integer\" min=\"0\" max=\"");
+        out.push_str(&pressure_max.to_string());
+        out.push_str("\" units=\"dev\"/>");
     }
     out.push_str("</inkml:traceFormat><inkml:channelProperties>");
     out.push_str(
         "<inkml:channelProperty channel=\"X\" name=\"resolution\" value=\"1000\" units=\"1/cm\"/><inkml:channelProperty channel=\"Y\" name=\"resolution\" value=\"1000\" units=\"1/cm\"/>",
     );
-    if with_pressure {
+    if pressure_max.is_some() {
         out.push_str("<inkml:channelProperty channel=\"F\" name=\"resolution\" value=\"0\" units=\"1/dev\"/>");
     }
     out.push_str("</inkml:channelProperties></inkml:inkSource></inkml:context>");

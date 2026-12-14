@@ -39,9 +39,9 @@
 //!
 //! Everything a file can say is bounded before it is trusted: [`inkml::Limits`] caps bytes,
 //! strokes and points; a stroke holds at most [`stroke::MAX_POINTS`] points at most
-//! [`stroke::MAX_COORD_CM`] centimetres from the origin and pressure at most
-//! [`stroke::MAX_PRESSURE`]. Non-finite numbers are refused, arithmetic that could overflow is
-//! checked or saturating, and no function panics on hostile input.
+//! [`stroke::MAX_COORD_CM`] centimetres from the origin and pressure within its declared device
+//! range (default [`stroke::MAX_PRESSURE`]). Non-finite numbers are refused, arithmetic that
+//! could overflow is checked or saturating, and no function panics on hostile input.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 #![forbid(unsafe_code)]
 

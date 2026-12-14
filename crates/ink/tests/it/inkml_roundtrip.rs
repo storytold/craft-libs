@@ -42,6 +42,7 @@ fn brush_colour_thickness_pressure_and_order_round_trip() {
         color: Color::from_hex("#A12BCD").expect("a colour"),
         order: 7,
         creation_id: Some("{11111111-2222-4333-8444-555555555555}".into()),
+        pressure_max: craft_ink::stroke::MAX_PRESSURE,
     };
     let second = Stroke::new(vec![point(0.001, 0.0), point(0.0, 0.001)], Brush::new(Tool::Highlighter), Color::rgb(0xF2, 0xE3, 0x3A));
     let original = ink(vec![first, second]);
@@ -233,13 +234,36 @@ fn pressure_round_trips_through_a_second_difference_run() {
         .collect();
     let stroke = Stroke { points: points.clone(), ..Stroke::new(Vec::new(), Brush::new(Tool::Pencil), Color::BLACK) };
     let text = craft_ink::inkml::write(&ink(vec![stroke]), &Limits::default()).expect("writes");
+    assert!(text.contains(r#"<inkml:channel name="F" type="integer" min="0" max="32767" units="dev"/>"#), "{text}");
     let back = craft_ink::inkml::read(text.as_bytes(), &Limits::default()).expect("reads");
     assert_eq!(back.strokes[0].points.len(), points.len());
+    assert_eq!(back.strokes[0].pressure_max, craft_ink::stroke::MAX_PRESSURE);
     for (want, got) in points.iter().zip(&back.strokes[0].points) {
         // Coordinates are stored at 1/1000 cm, so compare at that resolution.
         assert!((want.x - got.x).abs() <= 0.0005 + 1e-12, "{} vs {}", want.x, got.x);
         assert!((want.y - got.y).abs() <= 0.0005 + 1e-12);
         assert_eq!(want.pressure, got.pressure);
+    }
+}
+
+#[test]
+fn a_declared_device_pressure_range_is_imported_and_saved() {
+    // Reduced from Microsoft's MS-ODRAWXML Ink Content Part example: F declares max="256".
+    let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="ctx0"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer" max="9600" units="cm"/><inkml:channel name="Y" type="integer" max="7200" units="cm"/><inkml:channel name="F" type="integer" max="256" units="dev"/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="X" name="resolution" value="367.8161" units="1/cm"/><inkml:channelProperty channel="Y" name="resolution" value="440.36697" units="1/cm"/><inkml:channelProperty channel="F" name="resolution" value="0" units="1/dev"/></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="br0"><inkml:brushProperty name="width" value="0.06667" units="cm"/><inkml:brushProperty name="height" value="0.06667" units="cm"/><inkml:brushProperty name="color" value="#FF0000"/></inkml:brush></inkml:definitions><inkml:trace contextRef="#ctx0" brushRef="#br0">!0 0 !43,!1000 0 !200,!2000 1000 !256</inkml:trace></inkml:ink>"##;
+    let imported = craft_ink::inkml::read(part.as_bytes(), &Limits::default()).expect("reads Microsoft's device range");
+    assert_eq!(imported.strokes[0].pressure_max, 256);
+    let pressures: Vec<Option<u16>> = imported.strokes[0].points.iter().map(|point| point.pressure).collect();
+    assert_eq!(pressures, vec![Some(43), Some(200), Some(256)]);
+    let saved = craft_ink::inkml::write(&imported, &Limits::default()).expect("writes");
+    assert!(saved.contains(r#"<inkml:channel name="F" type="integer" min="0" max="256" units="dev"/>"#), "{saved}");
+    assert!(!saved.contains(r#"max="32767""#), "{saved}");
+    let back = craft_ink::inkml::read(saved.as_bytes(), &Limits::default()).expect("reads back");
+    assert_eq!(back.strokes[0].pressure_max, 256);
+    let back_pressures: Vec<Option<u16>> = back.strokes[0].points.iter().map(|point| point.pressure).collect();
+    assert_eq!(back_pressures, pressures);
+    for (want, got) in imported.strokes[0].points.iter().zip(&back.strokes[0].points) {
+        assert!((want.x - got.x).abs() <= 0.0005 + 1e-12, "{} vs {}", want.x, got.x);
+        assert!((want.y - got.y).abs() <= 0.0005 + 1e-12, "{} vs {}", want.y, got.y);
     }
 }
 

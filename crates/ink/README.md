@@ -60,7 +60,8 @@ assert_eq!(back.strokes.len(), 1);
 
 `inkml::Limits` (16 MiB, 1,024 strokes, 20,000 points, 8 levels of `traceGroup`) is checked
 before anything is trusted; strokes are capped at `MAX_POINTS` points and `MAX_COORD_CM`
-centimetres, pressure at `MAX_PRESSURE`, brush sizes at 0.001–100 cm. XML is read by `craft-xml`,
+centimetres, pressure within the stroke's declared device range (default `MAX_PRESSURE`), brush
+sizes at 0.001–100 cm. XML is read by `craft-xml`,
 which does not process a DTD or expand entities and bounds nesting, nodes and attributes.
 Non-finite numbers are refused, arithmetic is checked or saturating, and no function panics on
 hostile input.

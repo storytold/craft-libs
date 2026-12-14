@@ -387,18 +387,26 @@ fn a_brush_that_inherits_another_brush_is_refused() {
 
 #[test]
 fn a_pressure_channel_must_use_the_device_range() {
-    // The writer declares F as `units="dev" min="0" max="32767"`; another unit or range cannot be
-    // written back without changing what the samples mean.
-    for attrs in [r#"units="g" min="0" max="256""#, r#"min="0" max="256""#, r#"units="dev" min="1" max="32767""#, r#"min="0" max="100""#] {
+    // F is a device channel with a non-zero maximum; a physical unit, a non-zero minimum or an
+    // unusable maximum cannot be represented and is refused.
+    for attrs in [r#"units="g" min="0" max="256""#, r#"units="dev" min="1" max="32767""#, r#"units="dev" max="0""#, r#"units="dev" max="NaN""#] {
         let part = pressure_part(attrs, "!0 0 !43");
         let error = read(part.as_bytes(), &Limits::default());
         assert!(matches!(error, Err(InkmlError::BadValue { .. })), "{attrs}: {error:?}");
     }
-    // The writer's own channel and a channel that declares no unit or range still read.
-    for attrs in [r#"units="dev" min="0" max="32767""#, r#"units="dev" min="00" max="032767""#, ""] {
+    // The writer's own channel, a declared device range such as Microsoft's max="256", and a
+    // channel that declares no unit or range still read and retain the range.
+    for (attrs, max) in [
+        (r#"units="dev" min="0" max="32767""#, craft_ink::stroke::MAX_PRESSURE),
+        (r#"units="dev" min="00" max="032767""#, craft_ink::stroke::MAX_PRESSURE),
+        ("", craft_ink::stroke::MAX_PRESSURE),
+        (r#"units="dev" min="0" max="256""#, 256),
+        (r#"min="0" max="256""#, 256),
+    ] {
         let part = pressure_part(attrs, "!0 0 !43");
         let ink = read(part.as_bytes(), &Limits::default()).expect("reads");
         assert_eq!(ink.strokes[0].points[0].pressure, Some(43));
+        assert_eq!(ink.strokes[0].pressure_max, max, "{attrs}");
     }
 }
 
@@ -419,6 +427,13 @@ fn hexadecimal_trace_values_are_read() {
 fn out_of_range_pressure_samples_are_refused() {
     let attrs = r#"units="dev" min="0" max="32767""#;
     for (body, ok) in [("!0 0 !0", true), ("!0 0 !32767", true), ("!0 0 !-1", false), ("!0 0 !32768", false)] {
+        let part = pressure_part(attrs, body);
+        let result = read(part.as_bytes(), &Limits::default());
+        assert_eq!(result.is_ok(), ok, "{body}: {result:?}");
+    }
+    // A narrower declared device range bounds the samples too.
+    let attrs = r#"units="dev" max="256""#;
+    for (body, ok) in [("!0 0 !0", true), ("!0 0 !256", true), ("!0 0 !257", false)] {
         let part = pressure_part(attrs, body);
         let result = read(part.as_bytes(), &Limits::default());
         assert_eq!(result.is_ok(), ok, "{body}: {result:?}");
@@ -450,6 +465,25 @@ fn a_duplicate_channel_resolution_is_refused() {
     // Two resolutions for one axis would make the import depend on document order.
     let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="X" name="resolution" value="100"/><inkml:channelProperty channel="X" name="resolution" value="1000"/><inkml:channelProperty channel="Y" name="resolution" value="1000"/></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##;
     assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { what: "duplicate resolution", .. })));
+}
+
+#[test]
+fn a_resolution_for_an_undeclared_channel_is_refused() {
+    // MS-ODRAWXML requires a resolution property to name a declared channel; a lower-case `x`
+    // cannot silently fall back to the default 1/cm and rescale the coordinates by a thousand.
+    for property in
+        [r#"<inkml:channelProperty channel="x" name="resolution" value="100"/>"#, r#"<inkml:channelProperty name="resolution" value="100"/>"#]
+    {
+        let part = format!(
+            r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat><inkml:channelProperties>{property}</inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!1000 0</inkml:trace></inkml:ink>"##
+        );
+        let error = read(part.as_bytes(), &Limits::default());
+        assert!(matches!(error, Err(InkmlError::BadValue { what: "channel resolution", .. })), "{property}: {error:?}");
+    }
+    // An axis with no resolution property still takes the default.
+    let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="Y" name="resolution" value="100" units="1/cm"/></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!1000 1000</inkml:trace></inkml:ink>"##;
+    let ink = read(part.as_bytes(), &Limits::default()).expect("reads");
+    assert_eq!((ink.strokes[0].points[0].x, ink.strokes[0].points[0].y), (1.0, 10.0));
 }
 
 #[test]
