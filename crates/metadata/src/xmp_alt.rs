@@ -420,14 +420,14 @@ fn default_item(nodes: &[Element], alt: usize) -> Result<Option<usize>, XmpError
         }
         let wrapped = item.children.first().and_then(|id| nodes.get(*id)).filter(|n| item.children.len() == 1 && n.is(RDF, "Description"));
         let parent = wrapped.unwrap_or(item);
-        let languages: Vec<_> = item
+        let item_languages: Vec<_> = item
             .language
             .as_deref()
             .into_iter()
             .chain(wrapped.and_then(|n| n.language.as_deref()))
             .chain(children(nodes, parent).filter(|(_, n)| n.is(RDF, "value")).filter_map(|(_, n)| n.language.as_deref()))
             .collect();
-        let [language] = languages.as_slice() else {
+        let [language] = item_languages.as_slice() else {
             return Err(invalid("missing or ambiguous XMP alternative language"));
         };
         if language.is_empty() {
