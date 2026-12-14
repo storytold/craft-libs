@@ -22,10 +22,8 @@ const DOCUMENT: Size = Size::new(2000.0, 1500.0);
 
 #[trial]
 fn the_preview_keeps_modifier_wheel_zoom_with_sideways_scrolling_enabled() {
-    for (os, modifiers) in [
-        (craft_host::target::Os::Mac, Modifiers::MAC_CMD | Modifiers::COMMAND),
-        (craft_host::target::Os::Windows, Modifiers::CTRL | Modifiers::COMMAND),
-    ] {
+    for os in [craft_host::target::Os::Mac, craft_host::target::Os::Windows] {
+        let modifiers = craft_keymap::Mods::CMD.to_egui(os);
         let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
         let view = Rc::new(Cell::new(CanvasView::new(canvas, Point::new(1000.0, 750.0), 1.0)));
         let shown = Rc::clone(&view);

@@ -275,6 +275,8 @@ pub struct Resolved<'p> {
     pub label: &'p str,
     /// The label as given, for `WordSetCx::label`.
     pub(crate) label_value: &'p Label,
+    /// Whether the bound command gave the label (its own label, or its state's title), the component having none.
+    pub label_from_command: bool,
     /// The resolved enabled state.
     pub enabled: bool,
     /// True when the instance or any scope says so; nothing below can make it writable.

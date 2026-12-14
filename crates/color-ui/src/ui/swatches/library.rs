@@ -582,13 +582,7 @@ impl SwatchLibrary {
 
     fn move_swatches(&mut self, names: &HashSet<&str>, to: usize, parent: Option<&SwatchKey>) -> bool {
         let Some((group, slot)) = resolve_move(&self.groups, names, to, parent) else { return false };
-        let moved = |e: &SwatchEntry| in_set(names, &e.name);
-        let mut taken = Vec::new();
-        for g in &mut self.groups {
-            let (out, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut g.entries).into_iter().partition(|e| moved(e));
-            g.entries = keep;
-            taken.extend(out);
-        }
+        let taken: Vec<_> = self.groups.iter_mut().flat_map(|g| g.entries.extract_if(.., |e| in_set(names, &e.name))).collect();
         if taken.is_empty() {
             return false;
         }
@@ -600,8 +594,7 @@ impl SwatchLibrary {
 
     fn move_groups(&mut self, names: &HashSet<&str>, to: usize) -> bool {
         let slot = group_slot(&self.groups, names, to);
-        let (taken, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.groups).into_iter().partition(|g| in_set(names, &g.name));
-        self.groups = keep;
+        let taken: Vec<_> = self.groups.extract_if(.., |g| in_set(names, &g.name)).collect();
         if taken.is_empty() {
             return false;
         }
@@ -693,6 +686,8 @@ pub enum SwatchEdit {
         /// The group's new index.
         to: usize,
     },
+    /// Moves several swatches or groups together in browser order.
+    Reorder(ReorderMove<SwatchKey>),
     /// Puts the default swatches back.
     Reset,
     /// Imports `groups`, replacing the library when `replace`.
@@ -771,6 +766,7 @@ impl SwatchLibrary {
                 self.groups.insert(slot, moved);
                 true
             }
+            SwatchEdit::Reorder(mv) => self.apply_reorder(mv),
             SwatchEdit::Reset => {
                 self.groups = crate::palette::default_swatches();
                 true
@@ -920,6 +916,52 @@ pub(crate) mod tests {
         let mut moved = library.clone();
         assert!(moved.apply_reorder(&ReorderMove::new(SwatchKey::Swatch("C".to_owned()), vec![SwatchKey::Swatch("C".to_owned())], 2, false)));
         assert_eq!(moved.find("C"), Some(SwatchAt::new(0, 2)), "C joins the ungrouped swatches, after B");
+    }
+
+    #[trial]
+    fn bulk_reorder_keeps_untouched_group_storage() {
+        let mut library = SwatchLibrary::new(vec![group("G", &["A", "B"]), group("H", &["C", "D"]), group("J", &["E"])]);
+        let original = library.groups[1].entries.as_ptr();
+        let moved = [SwatchKey::Swatch("A".into()), SwatchKey::Swatch("B".into())];
+        let reorder = ReorderMove::new(moved[0].clone(), moved.to_vec(), 6, false).in_group(Some(SwatchKey::Group("J".into())));
+        assert!(library.apply_reorder(&reorder));
+        assert_eq!(library.groups[1].entries.as_ptr(), original, "untouched group's allocation");
+        assert_eq!(library.groups[1].entries.iter().map(|swatch| swatch.name.as_str()).collect::<Vec<_>>(), ["C", "D"]);
+    }
+
+    #[trial]
+    fn opted_in_bulk_reorder_keeps_the_individual_edit_order() {
+        use super::super::menu::event_edits;
+        use craft_behavior::{EditEvent, Mixed};
+        use craft_ui::patterns::presets::PresetEvent;
+
+        let library = SwatchLibrary::new(vec![group("", &["A", "B"]), group("G", &["C", "D"]), group("H", &["E"])]);
+        let rows = RowIndex::new(&library.groups);
+        let swatch = |name: &str| SwatchKey::Swatch(name.to_owned());
+        let reorder =
+            |keys: Vec<SwatchKey>, row, copy| ReorderMove::new(keys[0].clone(), keys, row, copy).in_group(Some(SwatchKey::Group("H".into())));
+        let resolve = |mv: ReorderMove<_>, minimum| {
+            let event = PresetEvent::Reorder(EditEvent::set(Mixed::Same(mv.clone()), mv, "Reorder".into(), None));
+            event_edits(&rows, &mut SwatchesState::default(), event, Srgba::rgb(0.0, 0.0, 0.0), &SwatchesWords::default(), minimum)
+        };
+        let moved = reorder(vec![swatch("B"), swatch("C")], 4, false);
+        let individual = resolve(moved.clone(), None);
+        let bulk = resolve(moved, Some(2));
+        assert_eq!(individual.len(), 2);
+        assert!(matches!(&bulk[..], [SwatchEdit::Reorder(_)]), "one bulk edit: {bulk:?}");
+
+        let apply = |edits: &[SwatchEdit]| {
+            let mut out = library.clone();
+            for edit in edits {
+                assert!(out.apply(edit));
+            }
+            out
+        };
+        let expected = apply(&individual);
+        assert_eq!(apply(&bulk), expected);
+        assert_eq!(expected.groups[2].entries.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["B", "C", "E"]);
+        assert!(matches!(&resolve(reorder(vec![swatch("B")], 5, false), Some(2))[..], [SwatchEdit::MoveTo { .. }]));
+        assert!(resolve(reorder(vec![swatch("B"), swatch("C")], 4, true), Some(2)).is_empty());
     }
 
     /// Edits that move several items down or up give the order the browser's own reorder gives.
@@ -1210,13 +1252,13 @@ pub(crate) mod tests {
         let rows = RowIndex::new(&groups);
         let edits: Vec<_> = flat(&groups)
             .into_iter()
-            .flat_map(|key| event_edits(&rows, &mut st, PresetEvent::Delete(key), Srgba::rgb(0.0, 0.0, 0.0), &words))
+            .flat_map(|key| event_edits(&rows, &mut st, PresetEvent::Delete(key), Srgba::rgb(0.0, 0.0, 0.0), &words, None))
             .collect();
         assert_eq!(edits.len(), 2_020, "each row's Delete event deletes it");
         assert_eq!(name_reads::take(), 2_022, "names read by Delete events: one per first scan, 20 groups and 2,000 swatches for maps");
 
         let rows = RowIndex::new(&groups);
-        let edits = event_edits(&rows, &mut st, PresetEvent::Footer(PresetFooterEvent::Delete), Srgba::rgb(0.0, 0.0, 0.0), &words);
+        let edits = event_edits(&rows, &mut st, PresetEvent::Footer(PresetFooterEvent::Delete), Srgba::rgb(0.0, 0.0, 0.0), &words, None);
         let delete_groups: Vec<_> = (0..20).map(|g| SwatchEdit::DeleteGroup { group: format!("G{g}") }).collect();
         assert_eq!(edits, delete_groups, "the selected groups are deleted with their swatches");
         assert_eq!(
@@ -1227,7 +1269,7 @@ pub(crate) mod tests {
 
         let mut st = SwatchesState { selection: Selection::new(vec![SwatchKey::Swatch("S0-0".to_owned())], None, None), ..SwatchesState::default() };
         let rows = RowIndex::new(&groups);
-        let edits = event_edits(&rows, &mut st, PresetEvent::Footer(PresetFooterEvent::Delete), Srgba::rgb(0.0, 0.0, 0.0), &words);
+        let edits = event_edits(&rows, &mut st, PresetEvent::Footer(PresetFooterEvent::Delete), Srgba::rgb(0.0, 0.0, 0.0), &words, None);
         assert_eq!(edits, vec![SwatchEdit::Delete { swatch: "S0-0".to_owned() }]);
         assert_eq!(name_reads::take(), 1, "footer Delete reads only the first swatch's name when no group is selected");
     }

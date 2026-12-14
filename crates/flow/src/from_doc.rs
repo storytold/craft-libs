@@ -285,6 +285,7 @@ fn props_kind(doc: &Document, props: &ParaProps, blank: bool) -> (Kind, Option<L
             level: n.level.min(8),
             start: lv.start,
             list: n.num,
+            num: n.num,
             label: Some(super::types::Label::of_level(lv.format, &lv.text).placed(lv.indent, lv.hanging, lv.align)),
         })
     });
@@ -498,6 +499,9 @@ fn numbered_by_outline(doc: &Document, p: &Paragraph, li: &ListInfo) -> bool {
 /// numbers instead, in its first six levels.
 fn flow_list(doc: &Document, kind: Kind, list: Option<ListInfo>, p: &Paragraph, opts: FlowOpts) -> Option<ListInfo> {
     let mut li = list?;
+    if !opts.numbering {
+        li.num = 0;
+    }
     if !opts.lists {
         (li.list, li.label) = (0, None);
     } else if matches!(kind, Kind::Heading(_)) && li.level < 6 && (p.props.numbering.is_none() || numbered_by_outline(doc, p, &li)) {
@@ -720,6 +724,11 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         out.fmt_change = p.props.fmt_change.as_deref().map(|c| {
             let blank = out.inlines.is_empty();
             let (kind, mut list) = props_kind(doc, &c.old, blank);
+            if let Some(li) = &mut list
+                && !opts.numbering
+            {
+                li.num = 0;
+            }
             if !opts.lists
                 && let Some(li) = &mut list
             {
@@ -1163,13 +1172,15 @@ fn styled_cell(t: &Table, style: Option<&craft_wordmodel::styles::TableStyleProp
 
 /// `blocks` with what a table style's character and paragraph formatting changes (see
 /// [`craft_wordmodel::styles::StyleSheet::table_para_patch`]) stated on each paragraph and run.
-fn with_cell_text(doc: &Document, blocks: &Blocks, chr: &CharProps, align: Option<craft_wordmodel::Align>, para: &ParaProps) -> Blocks {
-    if chr.is_empty() && align.is_none() && para.is_empty() {
+fn with_cell_text(doc: &Document, blocks: &Blocks, styled: &StyledCell, margins: bool) -> Blocks {
+    let StyledCell { chr, align, para, .. } = styled;
+    if chr.is_empty() && align.is_none() && para.is_empty() && !margins {
         return blocks.clone();
     }
     blocks
         .iter()
-        .map(|b| match &**b {
+        .enumerate()
+        .map(|(index, b)| match &**b {
             Block::Para(p) => {
                 let mut p = p.clone();
                 let pstyle = p.props.style.clone();
@@ -1192,6 +1203,14 @@ fn with_cell_text(doc: &Document, blocks: &Blocks, chr: &CharProps, align: Optio
                     props.list_item = p.props.list_item;
                     p.props = props;
                 }
+                if margins {
+                    let resolved = doc.styles.resolve_para(&p.props);
+                    // Word suppresses automatic spacing at the first and last blocks of each cell.
+                    p.props.space_before = Some(if resolved.before_auto && index == 0 { 0.0 } else { resolved.space_before });
+                    p.props.space_after = Some(if resolved.after_auto && index + 1 == blocks.len() { 0.0 } else { resolved.space_after });
+                    // The style's or the document default's line spacing, as the margins are.
+                    p.props.line_spacing = Some(resolved.line_spacing);
+                }
                 Arc::new(Block::Para(p))
             }
             _ => b.clone(),
@@ -1203,7 +1222,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
     let mut rows = Vec::new();
     // Formats that keep cell formatting get the table style's and the table's borders cell by cell.
     let style = t.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
-    let bake = tracked.paras;
+    let bake = tracked.paras || tracked.cell_paragraph_margins;
     let ncols =
         t.rows.iter().map(|r| r.first_grid() + r.cells.iter().map(|c| c.span()).sum::<usize>() + r.grid_after()).max().unwrap_or(0).max(t.grid.len());
     for (ri, r) in t.rows.iter().enumerate() {
@@ -1229,7 +1248,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
                 }
             }
             let blocks = match &styled {
-                Some(st) => flow_blocks(doc, &with_cell_text(doc, &c.blocks, &st.chr, st.align, &st.para), depth + 1, tracked, links),
+                Some(st) => flow_blocks(doc, &with_cell_text(doc, &c.blocks, st, tracked.cell_paragraph_margins), depth + 1, tracked, links),
                 None => flow_blocks(doc, &c.blocks, depth + 1, tracked, links),
             };
             cells.push(Cell {

@@ -7,7 +7,7 @@ use crate::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use crate::primitives::{Draw, IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook};
+use crate::style::{ComponentStyle, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, UiTokens};
 use craft_behavior::{Metrics, PointerButton, PressPhase, Sense};
 use craft_i18n::Direction;
 use craft_theme::{
@@ -123,6 +123,18 @@ impl PopupMark {
     }
 }
 
+/// The shape an icon button's fill takes under the pointer and while pressed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum IconButtonShape {
+    /// A square with the control corners.
+    #[default]
+    Square,
+    /// Fully rounded corners: a circle on a square button, such as a title row's bare close x, and a capsule on a wider
+    /// one.
+    Round,
+}
+
 /// How an icon button's pointer press affects the focused control.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -154,6 +166,10 @@ pub struct IconButton<'a> {
     /// The focus policy for a pointer press.
     #[prop]
     press_focus: PressFocus,
+    /// The shape of the fill.
+    #[style_key]
+    #[prop]
+    shape: IconButtonShape,
     /// The kind of popup the button opens: AccessKit reports it, and [`popup_mark`](Self::popup_mark) shows it.
     #[prop(into)]
     popup: Option<PopupKind>,
@@ -182,6 +198,7 @@ impl<'a> IconButton<'a> {
             icon: icon.into(),
             focusable: true,
             press_focus: PressFocus::Standard,
+            shape: IconButtonShape::Square,
             popup: None,
             popup_mark: PopupMark::None,
             expanded: None,
@@ -219,7 +236,7 @@ impl Component for IconButton<'_> {
     type Style = IconButtonStyle;
     type Output = ButtonOutput;
 
-    fn style(cx: &StyleCx<'_>, _: IconButtonStyleKey) -> IconButtonStyle {
+    fn style(cx: &StyleCx<'_>, key: IconButtonStyleKey) -> IconButtonStyle {
         // PLAN: assumed face::icon_face preserves RadiusStep::Full (widgets-w2)
         let cx = &super::over_picture(cx);
         let face = face::icon_face(cx);
@@ -238,6 +255,9 @@ impl Component for IconButton<'_> {
             let (ink, fill) = super::button::side_menu_ink(cx);
             glyph.color = ink;
             surface.fill = fill;
+        }
+        if key.shape == IconButtonShape::Round {
+            surface = surface.radius(UiTokens::corner(craft_theme::Radius::Full.px()));
         }
         let group_mark_ink = glyph.color.on.as_ref().map_or(glyph.color.off.rest, |ink| ink.rest);
         let group_mark_on = States::new(group_mark_ink, group_mark_ink, group_mark_ink, group_mark_ink);

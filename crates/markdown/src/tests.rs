@@ -668,6 +668,52 @@ fn ordered_list_keeps_start_number() {
     assert_eq!(export(&import("5. a\n6. b")).trim_end(), "5. a\n6. b");
 }
 
+#[test]
+fn nested_ordered_start_survives_two_markdown_exports() {
+    for quote in ["", "> "] {
+        let blank = quote.trim_end();
+        let source = format!("{quote}4. Parent A\n{blank}\n{quote}   8. Child start\n{quote}   9. Child next\n{quote}5. Parent B\n");
+        let first = export(&import(&source));
+        let second = export(&import(&first));
+        let boundary = format!("{quote}4. Parent A\n{blank}\n{quote}    8. Child start\n{quote}    9. Child next\n{quote}5. Parent B");
+        for md in [&first, &second] {
+            assert_eq!(md.trim_end(), boundary);
+            let rows: Vec<_> = parse(md)
+                .blocks
+                .iter()
+                .map(|block| {
+                    let FBlock::Para(p) = block else { panic!("expected a list paragraph") };
+                    let list = p.list.expect("each row remains a list item");
+                    (list.ordered, list.level, list.start, p.text())
+                })
+                .collect();
+            assert_eq!(
+                rows,
+                [
+                    (true, 0, 4, "Parent A".to_string()),
+                    (true, 1, 8, "Child start".to_string()),
+                    (true, 1, 8, "Child next".to_string()),
+                    (true, 0, 4, "Parent B".to_string()),
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn ordered_list_separator_preserves_compact_lists_and_hard_breaks() {
+    for want in [
+        "4. Parent A\n    1. Child start\n    2. Child next\n5. Parent B",
+        "4.\n    8. Child start\n    9. Child next\n5. Parent B",
+        "4. Top start\n5. Top next",
+        "4. Parent A\\\n   next line\n\n    8. Child start\n    9. Child next\n5. Parent B",
+    ] {
+        let first = export(&import(want));
+        assert_eq!(first.trim_end(), want);
+        assert_eq!(export(&import(&first)).trim_end(), want);
+    }
+}
+
 /// A list inside a block quote stays in the quote: its items were imported as quoted list
 /// paragraphs but written back without `>`, so the list moved out of the quote.
 #[test]

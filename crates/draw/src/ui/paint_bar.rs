@@ -9,8 +9,8 @@ use craft_theme::Srgba;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Swatch, SwatchFill, SwatchImage};
 use craft_ui::contract::{
-    Bind, BodyCx, Entry, FieldLayout, Gap, LabelKind, PopupKind, Props as _, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger,
-    clicked,
+    Bind, BodyCx, Entry, FieldLayout, Gap, GlyphLabel, LabelKind, PopupKind, Props as _, Remember as _, Show as _, ShowContainer as _, SideLabel,
+    Trigger, clicked,
 };
 use craft_ui::display::Divider;
 use craft_ui::form::Field;
@@ -18,8 +18,8 @@ use craft_ui::layout_components::Row;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
-use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
+use craft_ui::style::TextInk;
 use craft_ui::text::{NumberField, PopupSliderEscape, RangeAlert};
 use egui::{Response, Ui};
 
@@ -571,7 +571,7 @@ impl<M: Value> Pass<'_, M> {
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
         // run's events and alerts are collected.
         let collected: RefCell<AngleCollected> = RefCell::new(AngleCollected::default());
-        let side = SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside);
+        let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("rotate_cw")))).layout(FieldLayout::Inside).scrub(true);
         let _ = Field::new(words.angle.clone()).side(side).id_salt("angle").show(ui, |ui, _| {
             let field = NumberField::new(words.angle.clone(), Bind::given(Some(current)))
                 .unit_kind(UnitKind::Degrees)
@@ -579,6 +579,7 @@ impl<M: Value> Pass<'_, M> {
                 .commit_decimals(0)
                 .whole_only(checked)
                 .tooltip(words.angle_tip.clone())
+                .handle_ink(TextInk::Normal)
                 .scrub_by_label();
             let field = if checked { field.truncate_typed().cancel_rejected_submit() } else { field }.show(ui);
             let mut sink = collected.borrow_mut();

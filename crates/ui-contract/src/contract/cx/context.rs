@@ -146,6 +146,8 @@ pub struct CxCore<'a> {
     /// The keys a session member borrowed from its arena root and the window this pass (`KeyUse::session`).
     pub(crate) lent: crate::runtime::keys::Lent,
     pub(crate) activation: Option<Activation>,
+    /// Read-only keyboard input retained for a part's selection handler, separate from edit activation.
+    pub(crate) selection_activation: Option<Activation>,
     /// The activation `Cx::activate` injected this pass, which the pipeline runs as it runs a click.
     pub(crate) injected: Option<FireSource>,
     /// The activation leaves the layer chain open (`Cx::keep_open`).
@@ -268,6 +270,12 @@ impl<C: Component> Cx<'_, C> {
         crate::runtime::access::scope::field_label(&self.core.ctx).is_some_and(|label| label.link)
     }
 
+    /// How far in this component's layer points a shape's feathered edge spans when tessellated into
+    /// [`Draw::kept_mesh`](crate::primitives::Draw::kept_mesh) (`0.0` when feathering is off).
+    pub fn feather_reach(&self) -> f32 {
+        crate::runtime::egui::areas::feather_reach(&self.core.ctx, self.core.response.layer_id)
+    }
+
     /// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set.
     pub fn open_url(&mut self, url: &str, new_tab: bool) {
         crate::runtime::open::request_open(&self.core.ctx, crate::runtime::open::OpenRequest::url(url, new_tab));
@@ -317,6 +325,21 @@ impl<C: Component> Cx<'_, C> {
             Some(FireSource::Access)
         } else {
             None
+        }
+    }
+
+    /// Takes a declared active part's keyboard activation so the component's own activation handlers do not use it.
+    /// Also accepts read-only input for selection; callers must gate edits separately. Disabled input is rejected.
+    pub fn take_part_key_activation(&mut self, part: impl Into<PartRef>) -> Option<Activation> {
+        let part = part.into();
+        self.core.part_if_declared(part)?;
+        if !self.core.resolved.enabled || self.core.active_now() != Some(part) {
+            return None;
+        }
+        if self.core.activation.is_some_and(|activation| activation.by_key) {
+            self.core.activation.take()
+        } else {
+            self.core.selection_activation.take()
         }
     }
 

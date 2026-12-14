@@ -87,6 +87,7 @@ pub fn clip(id: &str, start: i64, end: i64) -> Item {
         graphic: false,
         disabled: false,
         label: id.into(),
+        color_label: None,
         start: s(start),
         end: s(end),
         source_in: Tick::ZERO,
@@ -119,6 +120,7 @@ pub fn entry(name: &str) -> ProjectEntry {
         video: true,
         subclip: None,
         markers: Vec::new(),
+        color_label: None,
     }
 }
 

@@ -10,7 +10,7 @@ mod kind_button;
 pub(crate) mod stories;
 
 use craft_behavior::{EditEvent, IconId, Mixed, SelectionChange};
-use craft_theme::{ControlSize, LabelColor};
+use craft_theme::{ControlSize, LabelColor, Mode};
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, MemoProps, NoValue, Outcome, PlainData, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -28,6 +28,14 @@ use egui::{Response, Ui};
 
 use super::panel::LayerSelect;
 use super::tree::{LayerInfo, LayerKind, LayerPart, LayerTree};
+
+/// Only the theme's resolved mode chooses the Smart Object silhouette, never interaction state.
+pub(crate) fn smart_object_icon(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Light => "layer_kind_smart_object_light",
+        Mode::Dark => "layer_kind_smart_object",
+    }
+}
 
 /// What the Layers panel filters by: the filter bar's type select, Photoshop's types in its order
 /// (Selected waits for the feature that needs it).
@@ -797,6 +805,9 @@ pub struct LayerFilterBar<'a> {
     /// text selected, so typing replaces it.
     #[prop]
     focus_name: bool,
+    /// Whether the bar accepts input while its criteria remain visible. Defaults to true.
+    #[prop]
+    enabled: bool,
     /// The filter types the type select offers, in [`FilterBy::ALL`] order.
     types: Vec<FilterBy>,
 }
@@ -861,7 +872,7 @@ struct FindName {
 impl<'a> LayerFilterBar<'a> {
     /// The bar editing `filter`.
     pub fn new(filter: Bind<'a, LayerFilter>) -> Self {
-        Self { filter, blend_modes: &[], focus_name: false, types: FilterBy::ALL.to_vec() }
+        Self { filter, blend_modes: &[], focus_name: false, enabled: true, types: FilterBy::ALL.to_vec() }
     }
 
     /// The filter types the type select offers (default: all of [`FilterBy::ALL`]), listed in the
@@ -876,17 +887,20 @@ impl<'a> LayerFilterBar<'a> {
 
     /// Draws the bar on one row of the available width.
     pub fn show(self, ui: &mut Ui) -> LayerFilterOutput {
-        let Self { mut filter, blend_modes, focus_name, types: offered } = self;
+        let Self { mut filter, blend_modes, focus_name, enabled, types: offered } = self;
         if offered.is_empty() {
             return LayerFilterOutput { response: Row::new().show(ui, |_, _| {}).output, search_focused: false, changed: false, edit: None };
         }
-        let words = Env::of(ui).words::<LayerFilterWords>();
+        let env = Env::of(ui);
+        let words = env.words::<LayerFilterWords>();
+        let smart_icon = smart_object_icon(env.view().mode());
         let mut edit = None;
         let mut search_focused = false;
         // A filling search field needs a row as wide as the bar to fill.
         let fill = Env::of(ui).get::<ObjectsSearch>() == ObjectsSearch::Fill;
         let row = if fill { Row::new().fill_width() } else { Row::new() };
-        let row = row.show(ui, |ui, cx| {
+        let focus_name = enabled && focus_name;
+        let row = row.enabled(enabled).show(ui, |ui, cx| {
             let select_name = std::mem::replace(&mut cx.memory::<FindName>().select, focus_name);
             let Some(Mixed::Same(current)) = filter.reborrow().read(cx) else { return };
             let stored = current;
@@ -910,10 +924,10 @@ impl<'a> LayerFilterBar<'a> {
                 FilterBy::Kind => {
                     let kinds = [
                         (FilterKind::Pixel, "image", &words.pixel),
-                        (FilterKind::Adjustment, "adjustment_layer", &words.adjustment),
+                        (FilterKind::Adjustment, "layer_kind_adjustment", &words.adjustment),
                         (FilterKind::Type, "text", &words.type_layers),
-                        (FilterKind::Shape, "square", &words.shape),
-                        (FilterKind::SmartObject, "app_window", &words.smart_object),
+                        (FilterKind::Shape, "layer_kind_shape", &words.shape),
+                        (FilterKind::SmartObject, smart_icon, &words.smart_object),
                     ];
                     toggles(ui, &kinds, FilterKind::name, &mut next.kinds);
                 }
@@ -969,7 +983,7 @@ impl<'a> LayerFilterBar<'a> {
                     let kinds = [
                         (SmartKind::Linked, "link", &words.smart_linked),
                         (SmartKind::Missing, "unlink", &words.smart_missing),
-                        (SmartKind::Embedded, "file", &words.smart_embedded),
+                        (SmartKind::Embedded, smart_icon, &words.smart_embedded),
                     ];
                     toggles(ui, &kinds, smart_salt, &mut next.smart);
                 }
@@ -992,7 +1006,7 @@ impl<'a> LayerFilterBar<'a> {
                         .selected(ticked)
                         .popup(PopupKind::Menu)
                         .show(ui);
-                    let mut open = cx.memory::<FilterPopup>().open;
+                    let mut open = enabled && cx.memory::<FilterPopup>().open;
                     if craft_ui::contract::clicked(&button) {
                         open = !open;
                     }
@@ -1019,14 +1033,14 @@ impl<'a> LayerFilterBar<'a> {
                     cx.memory::<FilterPopup>().open = open;
                 }
             }
-            if next != stored {
+            if enabled && next != stored {
                 let name: std::sync::Arc<str> = std::sync::Arc::from(words.filter_type.as_str());
                 let event = EditEvent::set(Mixed::Same(stored), next, name, None);
                 filter.reborrow().write(cx, &event);
                 edit = Some(event);
             }
         });
-        LayerFilterOutput { response: row.output, search_focused, changed: edit.is_some(), edit }
+        LayerFilterOutput { response: row.output, search_focused: enabled && search_focused, changed: edit.is_some(), edit }
     }
 }
 

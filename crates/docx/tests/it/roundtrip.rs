@@ -783,6 +783,39 @@ fn custom_note_mark_stays_in_the_note() {
     }
 }
 
+/// Read back, a custom mark is plain text at the start of its note. Saving that again put an
+/// automatic number in front of it. A note cited by its number still gets one.
+#[test]
+fn custom_note_mark_gets_no_number_on_a_second_save() {
+    let mut d = Document::new();
+    let mut p = Paragraph::with_text("Text", CharProps::default());
+    for (kind, part) in [(NoteKind::Footnote, PartKind::Footnote), (NoteKind::Endnote, PartKind::Endnote)] {
+        for custom in ["*", ""] {
+            let id = d.add_part(part, vec![para_block(Paragraph::with_text(" The note.", CharProps::default()))]);
+            let mark = InlineObject::NoteRef { kind, id, custom: custom.into() };
+            if !custom.is_empty() {
+                let mut note = Paragraph::with_text(" The note.", CharProps::default());
+                note.insert_object(0, mark.clone(), &CharProps::default()).unwrap();
+                d.parts.get_mut(&id).unwrap().blocks = vec![para_block(note)];
+            }
+            let end = p.len();
+            p.insert_object(end, mark, &CharProps::default()).unwrap();
+        }
+    }
+    d.body = vec![para_block(p)];
+
+    let first = craft_docx::write(&d).expect("write");
+    let second = craft_docx::write(&craft_docx::read(&first).expect("read")).expect("write again");
+    for bytes in [first, second] {
+        for (file, mark) in [("word/footnotes.xml", "<w:footnoteRef/>"), ("word/endnotes.xml", "<w:endnoteRef/>")] {
+            let xml = part_xml(&bytes, file);
+            let (custom, numbered) = xml.split_once("The note.").expect("the custom-marked note comes first");
+            assert!(custom.contains('*') && !custom.contains(mark), "{file}: {xml}");
+            assert_eq!(numbered.matches(mark).count(), 1, "{file}: {xml}");
+        }
+    }
+}
+
 /// A note read from a Word file starts with its own number (a reference to itself, from the
 /// `w:footnoteRef` mark). Saving writes that mark back exactly once, with its character style, and
 /// never as a `w:footnoteReference`; reading the saved file gives the same note again.
@@ -2753,8 +2786,13 @@ fn assert_bibliography_parts(bytes: &[u8]) {
 
     let mut ct_xml = String::new();
     std::io::Read::read_to_string(&mut zip.by_name("[Content_Types].xml").unwrap(), &mut ct_xml).unwrap();
-    assert!(ct_xml.contains("PartName=\"/customXml/item1.xml\""), "{ct_xml}");
-    assert!(ct_xml.contains("PartName=\"/customXml/itemProps1.xml\""), "{ct_xml}");
+    assert!(ct_xml.contains(r#"<Default Extension="xml" ContentType="application/xml"/>"#), "{ct_xml}");
+    assert!(!ct_xml.contains(r#"PartName="/customXml/item1.xml""#), "{ct_xml}");
+    assert!(
+        ct_xml
+            .contains(r#"PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml""#),
+        "{ct_xml}"
+    );
 
     let mut item_xml = String::new();
     std::io::Read::read_to_string(&mut zip.by_name("customXml/item1.xml").unwrap(), &mut item_xml).unwrap();
@@ -3022,6 +3060,50 @@ fn wrap_text_sides_round_trip() {
     assert_eq!(got, sides);
     // A value outside the schema is no side (read as both sides).
     assert_eq!(WrapText::from_ooxml("middle"), None);
+}
+
+#[test]
+fn a_picture_supplies_alt_text_only_when_its_frame_has_no_accessibility_properties() {
+    // The writer normally mirrors the properties. Give the two nodes independent values
+    // in a synthetic package made with our generated PNG, and inspect the first import.
+    let mut doc = Document::new();
+    let media = doc.add_media(tiny_png(), "png");
+    let mut p = Paragraph::new();
+    let pic = InlineObject::Image {
+        media,
+        w: 30.0,
+        h: 20.0,
+        alt: String::new(),
+        float: Float::default(),
+        crop: [0.0; 4],
+        fx: Default::default(),
+        ole: None,
+    };
+    p.insert_object(0, pic, &CharProps::default()).unwrap();
+    doc.body = vec![para_block(p)];
+    let bytes = craft_docx::write(&doc).unwrap();
+    let check = |frame, picture, expected: (&str, &str, bool)| {
+        let mut xml = document_xml(&bytes);
+        for (tag, (attrs, children)) in [("wp:docPr", frame), ("pic:cNvPr", picture)] {
+            let start = xml.find(&format!("<{tag} ")).unwrap();
+            let end = start + xml[start..].find("/>").unwrap() + 2;
+            xml.replace_range(start..end, &format!(r#"<{tag} id="1" name="Picture"{attrs}>{children}</{tag}>"#));
+        }
+        let read = craft_docx::read(&replace_part(&bytes, "word/document.xml", xml.as_bytes())).unwrap();
+        let obj = &paras(&read)[0].objects[0];
+        assert_eq!((obj.alt_text(), obj.frame().unwrap().2.alt.title.as_str(), obj.is_decorative()), expected);
+    };
+    let mark = concat!(
+        r#"<a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}">"#,
+        r#"<adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst>"#,
+    );
+    let off = mark.replace(r#"val="1""#, r#"val="0""#);
+    let described = (r#" descr="Sand &amp; sea" title="Coast""#, "");
+    check(("", ""), described, ("Sand & sea", "Coast", false));
+    check(("", ""), ("", mark), ("", "", true));
+    check((r#" descr="Map""#, ""), ("", mark), ("Map", "", false));
+    check((r#" descr="""#, ""), described, ("", "", false));
+    check(("", &off), ("", mark), ("", "", false));
 }
 
 #[test]
