@@ -2,6 +2,7 @@
 //! guide layout and the export file name.
 
 pub(crate) mod about;
+pub(crate) mod access_keys;
 pub(crate) mod bug_report;
 pub(crate) mod canvas_current_unit;
 pub(crate) mod canvas_field_clamp;
