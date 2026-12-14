@@ -280,21 +280,24 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
         previous = d;
     }
     add_group_peaks(&mut candidates, group_first, group_best);
-    // Try the reserved shaft-to-barb transition peak first, then the farthest peaks: a farther
-    // sample can pass the shaft check yet leave only one barb, and the earlier tip is then the
-    // real one. The whole fitting budget stays at 64 candidates.
+    // Try the farthest peaks first: a farther sample can pass the shaft check yet leave only one
+    // barb, and the earlier tip is then the real one. The shaft-to-barb transition peak keeps a
+    // slot for itself and is appended after the ranked candidates, so a shaft-jitter peak never
+    // outranks the real tip. The whole fitting budget stays at 64 candidates.
     candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let reserved_index = reserved.map(|peak| peak.0);
+    let ranked_cap = 64 - usize::from(reserved_index.is_some());
     let mut order: Vec<(usize, f32)> = Vec::with_capacity(64);
-    if let Some(peak) = reserved {
-        order.push(peak);
-    }
     for peak in candidates {
-        if order.len() == 64 {
+        if order.len() == ranked_cap {
             break;
         }
-        if order.first().is_none_or(|first| first.0 != peak.0) {
+        if Some(peak.0) != reserved_index {
             order.push(peak);
         }
+    }
+    if let Some(peak) = reserved {
+        order.push(peak);
     }
     for &(ti, _) in &order {
         let tip = *p.get(ti)?;
@@ -1146,6 +1149,10 @@ mod tests {
         let jittered = [[0.0, 0.0], [18.0, 0.0], [17.9, 0.0], [20.0, 0.0], [19.7, -1.0], [20.1, 0.0], [20.05, 0.0], [20.2, 0.0], [19.7, 1.0]];
         let Some(InkShape::Arrow { b, .. }) = recognise(&jittered) else { panic!("{:?}", recognise(&jittered)) };
         assert_eq!(b, [20.0, 0.0]);
+        // An off-shaft shaft-jitter point must not reserve an earlier peak ahead of the real tip.
+        let early_peak = [[0.0, 0.0], [90.0, 0.0], [89.0, 3.0], [100.0, 0.0], [65.0, -35.0], [100.0, 0.0], [65.0, 35.0]];
+        let Some(InkShape::Arrow { b, .. }) = recognise(&early_peak) else { panic!("{:?}", recognise(&early_peak)) };
+        assert_eq!(b, [100.0, 0.0]);
     }
 
     #[test]
