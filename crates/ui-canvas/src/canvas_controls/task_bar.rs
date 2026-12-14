@@ -129,7 +129,7 @@ pub struct TaskBar<'a> {
     /// How far from its anchor's bounds a bar hung from document points hangs: a section gap by default.
     #[prop]
     hang_gap: TaskBarHang,
-    /// Whether the task bar has its More menu (Hide, Pin, Reset and the host's rows): on by default. Off, the bar has
+    /// Whether the task bar has its More menu (Hide, Reset, Pin and the host's rows): on by default. Off, the bar has
     /// no More button, `TaskBarCx::more_menu` places nothing, and Hide is the host's to offer elsewhere (Photoshop's
     /// Free Transform bar). The grip and the move stay. A selection or fixed bar never has the menu.
     #[prop]
