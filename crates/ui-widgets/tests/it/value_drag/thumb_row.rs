@@ -158,6 +158,66 @@ fn a_press_on_coinciding_halves_takes_the_half_on_its_side_of_the_tip() {
     }
 }
 
+/// A Blend If-style row: two split pairs, each ordered only within itself.
+struct Quad {
+    values: RefCell<[Mixed<f64>; 4]>,
+    travel: Cell<Rangef>,
+}
+
+impl Quad {
+    fn rig(values: [f64; 4]) -> (Rc<Quad>, Fixture) {
+        let quad = Rc::new(Quad { values: RefCell::new(Mixed::each(values)), travel: Cell::new(Rangef::NOTHING) });
+        let shown = Rc::clone(&quad);
+        let mut fixture = Fixture::new(move |ui| shown.show(ui));
+        fixture.motion(MotionMode::Off).settle();
+        (quad, fixture)
+    }
+
+    fn show(&self, ui: &mut egui::Ui) {
+        let ordered = |below, above| Order::between(below, above, 0.0);
+        let thumbs = [
+            Thumb::new("black low").split().order(ordered(None, Some(1))),
+            Thumb::new("black high").order(ordered(Some(0), None)),
+            Thumb::new("white low").split().order(ordered(None, Some(3))),
+            Thumb::new("white high").order(ordered(Some(2), None)),
+        ];
+        let mut values = self.values.borrow_mut();
+        let row = ThumbRow::new(Bind::bound(&mut *values), 0.0..=255.0)
+            .step(1.0)
+            .thumbs(thumbs)
+            .neighbours(Neighbours::Push)
+            .off_thumbs(OffThumbs::Nearest)
+            .label("Blend");
+        self.travel.set(row.show_at(ui, FIELD).travel);
+    }
+
+    fn at(&self, value: f64) -> Pos2 {
+        let travel = self.travel.get();
+        Pos2::new(travel.min + travel.span() * (value / 255.0) as f32, FIELD.center().y)
+    }
+
+    fn values(&self) -> [f64; 4] {
+        let values = *self.values.borrow();
+        values.map(|value| value.same().copied().unwrap_or(f64::NAN))
+    }
+}
+
+/// photocraft#23998: a black high half sitting on the white low half's level takes the press:
+/// dragging it right moves the black half (not the white one the drag-direction rule would hand
+/// the press to), and a press right of the shared tip takes the white half.
+#[trial]
+fn a_press_on_coinciding_non_partners_takes_the_half_under_the_pointer() {
+    let (quad, mut fixture) = Quad::rig([0.0, 133.0, 133.0, 255.0]);
+    drag(&mut fixture, quad.at(133.0), 30.0, false);
+    let v = quad.values();
+    assert!(v[1] > 133.0 && v[2] == 133.0, "the black high half moved right, the white low stayed: {v:?}");
+
+    let (quad, mut fixture) = Quad::rig([0.0, 133.0, 133.0, 200.0]);
+    drag(&mut fixture, quad.at(133.0) + Vec2::new(3.0, 0.0), 30.0, false);
+    let v = quad.values();
+    assert!(v[2] > 133.0 && v[1] == 133.0, "right of the tip the white low half moved: {v:?}");
+}
+
 /// A tap off the thumbs focuses the nearest thumb in a row whose presses off them take the nearest, and does nothing
 /// in a row that ignores them; neither moves a thumb.
 #[trial]
