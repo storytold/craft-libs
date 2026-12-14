@@ -581,6 +581,80 @@ fn crop_markers(image: Rect, paper: Rect, crop: PrintCrop) -> [Pos2; 4] {
     [pos2(rect.left(), paper.top()), pos2(rect.right(), paper.top()), pos2(paper.left(), rect.top()), pos2(paper.left(), rect.bottom())]
 }
 
+/// Crop controls use visible ruler lanes, without changing the physical paper or image placement.
+struct CropHandles {
+    points: [Pos2; 4],
+    half: f32,
+}
+
+fn crop_handles(image: Rect, paper: Rect, crop: PrintCrop, visible: Rect, half: f32) -> Option<CropHandles> {
+    if !visible.is_positive() || !visible.is_finite() || !half.is_finite() || half <= 0.0 {
+        return None;
+    }
+    let count = CROP_EDGES.len();
+    // Four lanes leave room for four independent controls even in a narrow clipped well.
+    let half = half.min(visible.width().min(visible.height()) / (count as f32 * 2.0));
+    let safe = visible.shrink(half);
+    let original = crop_markers(image, paper, crop);
+    let in_view = original.map(|point| safe.contains(point));
+    let mut points = original;
+    // Existing visible targets retain both their positions and the crossing-triangle rule.
+    let mut occupied = std::array::from_fn::<_, 4, _>(|edge| in_view[edge].then(|| Rect::from_center_size(original[edge], Vec2::splat(half * 2.0))));
+    for edge in 0..count {
+        if in_view[edge] {
+            continue;
+        }
+        let preferred = original[edge].clamp(safe.min, safe.max);
+        let mut best: Option<(Pos2, f32)> = None;
+        let mut consider = |point: Pos2| {
+            let bounds = Rect::from_center_size(point, Vec2::splat(half * 2.0));
+            if !occupied.iter().flatten().any(|other| other.intersect(bounds).is_positive()) {
+                let distance = point.distance_sq(preferred);
+                if best.is_none_or(|(_, before)| distance < before) {
+                    best = Some((point, distance));
+                }
+            }
+        };
+        consider(preferred);
+        // Only displaced proxies use these bounded top/left ruler lanes. In-view edges never move
+        // to make room for an offscreen one, including a visible right/top or left/bottom crossing.
+        for lane in 0..count {
+            for along in 0..count {
+                let fraction = along as f32 / (count - 1) as f32;
+                let point = if edge < 2 {
+                    pos2(safe.left() + safe.width() * fraction, safe.top() + lane as f32 * half * 2.0)
+                } else {
+                    pos2(safe.left() + lane as f32 * half * 2.0, safe.top() + safe.height() * fraction)
+                };
+                consider(point);
+            }
+        }
+        let point = best?.0;
+        points[edge] = point;
+        occupied[edge] = Some(Rect::from_center_size(point, Vec2::splat(half * 2.0)));
+    }
+    Some(CropHandles { points, half })
+}
+
+/// Only displaced controls use relative travel. In-view crop actions retain their absolute mapping.
+#[derive(Clone, Copy, Default)]
+struct CropDrag {
+    initial: Option<PrintCrop>,
+    image: Option<Rect>,
+    marker: Pos2,
+    displaced: bool,
+}
+
+impl CropDrag {
+    fn proposal(self, crop: PrintCrop, edge: usize, image: Rect, origin: Pos2, pos: Pos2) -> Option<Rect> {
+        if self.displaced {
+            crop_to_pointer(self.initial?, edge, self.image?, self.marker + (pos - origin))
+        } else {
+            crop_to_pointer(crop, edge, image, pos)
+        }
+    }
+}
+
 /// The same original triangle is used for paint and for a corner's overlapping pointer targets.
 fn crop_marker_points(at: Pos2, half: f32, edge: usize) -> [Pos2; 3] {
     if edge < 2 {
@@ -680,14 +754,15 @@ impl Component for PrintPreview<'_> {
         part.cursor(CursorIcon::Move);
         if let Some(crop) = self.sheet.crop {
             let paper = place.rect(Rect::from_min_size(Pos2::ZERO, self.sheet.paper));
-            let markers = crop_markers(place.rect(image), paper, crop);
-            let bounds = markers.map(|at| Rect::from_center_size(at, Vec2::splat(cx.style.handle * 2.0)));
+            let Some(handles) = crop_handles(place.rect(image), paper, crop, rect.intersect(cx.clip), cx.style.handle) else { return };
+            let markers = handles.points;
+            let bounds = markers.map(|at| Rect::from_center_size(at, Vec2::splat(handles.half * 2.0)));
             for (i, (key, at)) in CROP_EDGES.into_iter().zip(markers).enumerate() {
                 // Either horizontal edge can meet either vertical edge when the image overhangs.
                 // Their painted triangles retain distinct selectable portions where square hits overlap.
                 let crosses_axis = bounds.iter().enumerate().any(|(other, hit)| (other < 2) != (i < 2) && hit.intersect(bounds[i]).is_positive());
                 let shape =
-                    if crosses_axis { HitShape::Polygon(crop_marker_points(at, cx.style.handle, i).to_vec()) } else { HitShape::Rect(bounds[i]) };
+                    if crosses_axis { HitShape::Polygon(crop_marker_points(at, handles.half, i).to_vec()) } else { HitShape::Rect(bounds[i]) };
                 cx.part(key, shape)
                     .sense(Sense::DRAG)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
@@ -709,21 +784,28 @@ impl Component for PrintPreview<'_> {
                 let passed_slop = result.press.passed_slop();
                 match phase {
                     PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
-                        *cx.press_slot::<[f32; 4]>() = Some([crop.rect.min.x, crop.rect.min.y, crop.rect.max.x, crop.rect.max.y]);
-                        self.cropped = crop_to_pointer(crop, edge, place.rect(image), pos);
+                        let image = place.rect(image);
+                        let paper = place.rect(Rect::from_min_size(Pos2::ZERO, self.sheet.paper));
+                        let Some(handles) = crop_handles(image, paper, crop, cx.rect.intersect(cx.visible), cx.style.handle) else { return };
+                        let marker = crop_markers(image, paper, crop)[edge];
+                        let drag = CropDrag { initial: Some(crop), image: Some(image), marker, displaced: handles.points[edge] != marker };
+                        *cx.press_slot::<CropDrag>() = Some(drag);
+                        self.cropped = drag.proposal(crop, edge, image, start.origin, pos);
                     }
                     PressPhase::Drag { start, pos, .. } if start.button == PointerButton::Primary && passed_slop => {
-                        self.cropped = crop_to_pointer(crop, edge, place.rect(image), pos);
+                        self.cropped =
+                            cx.press_slot::<CropDrag>().as_ref().and_then(|drag| drag.proposal(crop, edge, place.rect(image), start.origin, pos));
                     }
                     PressPhase::Release { start, pos, .. } if start.button == PointerButton::Primary => {
                         if passed_slop {
-                            self.cropped = crop_to_pointer(crop, edge, place.rect(image), pos);
+                            self.cropped =
+                                cx.press_slot::<CropDrag>().as_ref().and_then(|drag| drag.proposal(crop, edge, place.rect(image), start.origin, pos));
                         }
                         // A later press can cancel before DragStart; it must not restore this completed drag.
-                        cx.press_slot::<[f32; 4]>().take();
+                        cx.press_slot::<CropDrag>().take();
                     }
                     PressPhase::Cancel { start, .. } if start.button == PointerButton::Primary => {
-                        self.cropped = cx.press_slot::<[f32; 4]>().take().map(|[x0, y0, x1, y1]| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)));
+                        self.cropped = cx.press_slot::<CropDrag>().take().and_then(|drag| drag.initial).map(|crop| crop.rect);
                     }
                     _ => continue,
                 }
@@ -862,9 +944,11 @@ impl Component for PrintPreview<'_> {
             outline(RuleKind::Grid, place.rect(*sheet_outline));
         }
         outline(RuleKind::Edge, paper);
-        if let (Some(crop), Some(image)) = (sheet.crop, displayed_image) {
-            for (i, at) in crop_markers(image, paper, crop).into_iter().enumerate() {
-                let points = crop_marker_points(at, style.handle, i);
+        if let (Some(crop), Some(image)) = (sheet.crop, displayed_image)
+            && let Some(handles) = crop_handles(image, paper, crop, cx.rect.intersect(cx.visible), style.handle)
+        {
+            for (i, at) in handles.points.into_iter().enumerate() {
+                let points = crop_marker_points(at, handles.half, i);
                 painter.data_shapes([Shape::mesh(fill_polygon(&points, style.ink.egui(), 0.0))]);
             }
         }

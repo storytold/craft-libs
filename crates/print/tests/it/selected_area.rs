@@ -329,3 +329,96 @@ fn every_overlapping_horizontal_vertical_marker_pair_has_distinct_pointer_target
         }
     }
 }
+
+const CROP_LABELS: [&str; 4] = ["Crop left edge", "Crop right edge", "Crop top edge", "Crop bottom edge"];
+
+#[trial]
+fn overhanging_image_keeps_all_four_crop_edges_visible_draggable_and_exact() {
+    let overhang = Rect::from_min_max(pos2(-300.0, -400.0), pos2(600.0, 800.0));
+    let full = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    for room in [vec2(1000.0, 850.0), vec2(1400.0, 1050.0)] {
+        for (edge, label) in CROP_LABELS.into_iter().enumerate() {
+            let CropFixture { fixture: mut f, crop, moves, texture, .. } = rig_with(true, overhang, full, None);
+            f.room(room).settle();
+            let preview = f.by_label("Print preview image").unwrap().rect;
+            let texture = texture.get().unwrap();
+            let before = texture_bounds(&mut f, texture);
+            let scale = before.width() / 300.0; // The full overhang covers the physical paper.
+            let targets = CROP_LABELS.map(|name| f.by_label(name).unwrap());
+            for target in &targets {
+                assert!(preview.contains_rect(target.rect), "the entire marker stays in the preview");
+                painted_marker(&mut f, texture, target.rect);
+            }
+            let target = f.by_label(label).unwrap();
+            let delta = if edge < 2 { vec2(if edge == 0 { 12.0 } else { -12.0 }, 0.0) } else { vec2(0.0, if edge == 2 { 12.0 } else { -12.0 }) };
+            f.drag(&target, delta).settle();
+            let mut expected = full;
+            match edge {
+                0 => expected.min.x += delta.x / (overhang.width() * scale),
+                1 => expected.max.x += delta.x / (overhang.width() * scale),
+                2 => expected.min.y += delta.y / (overhang.height() * scale),
+                3 => expected.max.y += delta.y / (overhang.height() * scale),
+                _ => unreachable!(),
+            }
+            assert!(
+                (crop.get().min - expected.min).length() < 1e-5 && (crop.get().max - expected.max).length() < 1e-5,
+                "edge {edge} travels from its original normalized value without jumping to the visible ruler: {:?} != {expected:?}",
+                crop.get()
+            );
+            assert_eq!(moves.get(), 0);
+            assert_eq!(texture_bounds(&mut f, texture), before, "this small crop remains beyond the paper; print placement is unchanged");
+        }
+    }
+}
+
+#[trial]
+fn same_boundary_offscreen_edges_have_distinct_hits_and_cancel_their_own_drag() {
+    let full = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    let outside = Rect::from_min_max(pos2(600.0, 800.0), pos2(1200.0, 1600.0));
+    for (edge, label) in CROP_LABELS.into_iter().enumerate() {
+        let CropFixture { fixture: mut f, crop, moves, .. } = rig_with(true, outside, full, None);
+        let preview = f.by_label("Print preview image").unwrap().rect;
+        let targets = CROP_LABELS.map(|name| f.by_label(name).unwrap());
+        for target in &targets {
+            assert!(preview.contains_rect(target.rect));
+        }
+        assert!(!targets[0].rect.intersect(targets[1].rect).is_positive());
+        assert!(!targets[2].rect.intersect(targets[3].rect).is_positive());
+        let target = f.by_label(label).unwrap();
+        let delta = if edge < 2 { vec2(if edge == 0 { 10.0 } else { -10.0 }, 0.0) } else { vec2(0.0, if edge == 2 { 10.0 } else { -10.0 }) };
+        f.drag_hold_at(target.center(), delta).settle();
+        assert_ne!(crop.get(), full, "edge {edge} is actually reachable");
+        assert_eq!(moves.get(), 0);
+        f.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(crop.get(), full);
+        f.release_at(target.center() + delta).settle();
+        let target = f.by_label(label).unwrap();
+        f.drag(&target, delta).settle();
+        let committed = crop.get();
+        assert_ne!(committed, full);
+        let target = f.by_label(label).unwrap();
+        f.press(&target).key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(crop.get(), committed, "the completed displaced crop has no stale rollback");
+    }
+}
+
+#[trial]
+fn ordinary_in_view_markers_keep_their_absolute_geometry_and_mapping() {
+    let CropFixture { fixture: mut f, crop, texture, .. } = rig(true);
+    let texture = texture.get().unwrap();
+    let selected = texture_bounds(&mut f, texture);
+    let image = f.by_label("Image box").unwrap().rect;
+    let left = f.by_label(CROP_LABELS[0]).unwrap();
+    let right = f.by_label(CROP_LABELS[1]).unwrap();
+    let top = f.by_label(CROP_LABELS[2]).unwrap();
+    let bottom = f.by_label(CROP_LABELS[3]).unwrap();
+    assert!((left.center().x - selected.left()).abs() < 0.05);
+    assert!((right.center().x - selected.right()).abs() < 0.05);
+    assert!((top.center().y - selected.top()).abs() < 0.05);
+    assert!((bottom.center().y - selected.bottom()).abs() < 0.05);
+    let by = vec2(image.width() * 0.1, 0.0);
+    f.drag(&left, by).settle();
+    assert!((crop.get().left() - initial().left() - 0.1).abs() < 1e-5);
+    assert_eq!(crop.get().max, initial().max);
+    assert_eq!(crop.get().top(), initial().top());
+}
