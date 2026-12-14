@@ -24,6 +24,21 @@ fn format() -> TimeFormat {
     TimeFormat::timecode(FrameRate::FPS_24)
 }
 
+/// Thousands of clips of changing colours on one track give no more runs than the overview has pixel columns, and a
+/// long clip after a burst of short ones keeps its own colour over its length.
+#[trial]
+fn many_clips_give_at_most_a_run_per_pixel_column() {
+    const WIDTH: f32 = 300.0;
+    let palette = LabelPalette::default().0;
+    let mut clips: Vec<_> = (0..3000).map(|n| OverviewClip::new(TimeRange::new(seconds(n as f64 * 0.01), seconds(0.005)), palette[n % 2])).collect();
+    let long = OverviewClip::new(TimeRange::new(seconds(30.0), seconds(30.0)), palette[2]);
+    clips.push(long);
+    let runs = overview_runs(&[clips], seconds(60.0), WIDTH);
+    assert!(runs.runs.len() as f32 <= WIDTH + 1.0, "{} runs over {WIDTH} columns", runs.runs.len());
+    let last = runs.runs.last().expect("the track has runs");
+    assert!(last.color == palette[2] && last.span.max >= WIDTH - 1.0, "the long clip keeps its colour to its end: {last:?}");
+}
+
 /// Every track gets a row inside the overview, however tall the room it is shown in.
 #[trial]
 fn every_track_has_a_row_inside_the_overview() {

@@ -92,7 +92,9 @@ pub struct OverviewRuns {
 /// `span`: the whole length the caller shows, its content's end and whatever room it keeps past it. Each clip is at
 /// least one point wide, and neighbours of one colour and one muted state that touch or overlap merge into one run,
 /// which covers exactly the same pixels in the same order (a drum edit holds tens of thousands of clips under a point
-/// wide). The app caches the result per document revision and width.
+/// wide). A clip that starts in the pixel column its open run starts in joins that run whatever its colour, and the
+/// run takes the look of the clip that reaches furthest: a pixel shows one colour, so a track has at most one run per
+/// pixel column however many clips it holds. The app caches the result per document revision and width.
 // soundcraft: crates/ui-egui/src/edit_window/universe.rs:15 `universe_runs`.
 pub fn overview_runs(tracks: &[Vec<OverviewClip>], span: Tick, width: f32) -> OverviewRuns {
     let total = span.0.max(1) as f32;
@@ -106,6 +108,9 @@ pub fn overview_runs(tracks: &[Vec<OverviewClip>], span: Tick, width: f32) -> Ov
             run = match run {
                 Some((a, b, held, held_muted)) if held == color && held_muted == muted && from >= a && from <= b => {
                     Some((a, b.max(to), held, held_muted))
+                }
+                Some((a, b, held, held_muted)) if from >= a && from.floor() <= a.floor() => {
+                    Some(if to > b { (a, to, color, muted) } else { (a, b, held, held_muted) })
                 }
                 Some(open) => {
                     runs.push(block(open));
