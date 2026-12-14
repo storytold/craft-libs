@@ -766,8 +766,15 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 // anchor belongs to this paragraph too — one at the anchor's end
                 // closes over that object — so flush those boundaries alongside
                 // their object; later boundaries stay buffered with the text.
-                if let Some(result) = field.as_mut().and_then(|f| f.sep.as_mut()) {
-                    flush_early_objects(&mut pb, result);
+                // A HYPERLINK result is the exception: its text becomes this
+                // paragraph's own linked runs, so the whole buffered prefix — text,
+                // boundaries, and objects in encounter order — is emitted here and
+                // the field stays open for later paragraphs. Flushing only the
+                // objects would strand a boundary pair whose text stayed buffered:
+                // a bookmark covering only `a` beside a flushed picture would
+                // collapse to an empty pair before the picture.
+                if let Some(f) = field.as_mut() {
+                    flush_field_at_paragraph_mark(&mut pb, f, ctx.work);
                 }
                 let done = std::mem::take(&mut pb);
                 out.push(ParaOut {
@@ -981,6 +988,23 @@ fn flush_rest(pb: &mut ParaBuild, marks: Vec<(usize, InlineObject)>, objects: Ve
     }
 }
 
+/// Flush an open field result's paragraph-local content at a paragraph mark:
+/// a HYPERLINK result emits its whole buffered prefix (text, boundaries, and
+/// objects in encounter order) and stays open; any other result flushes only
+/// its buffered objects, whose cached text must stay whole until the field ends.
+fn flush_field_at_paragraph_mark(pb: &mut ParaBuild, field: &mut FieldBuild, work: &Work) {
+    let target = hyperlink_target(field.instr.trim());
+    if let Some(result) = field.sep.as_mut() {
+        match target {
+            Some(target) => {
+                let buffered = std::mem::take(result);
+                emit_hyperlink_result(pb, buffered, &target, work);
+            }
+            None => flush_early_objects(pb, result),
+        }
+    }
+}
+
 /// Flush a field result's buffered objects into `pb` at a paragraph mark, before the
 /// paragraph is committed: the objects belong to the paragraph they were anchored in,
 /// not the one where the field ends. Their anchor offsets are recorded in
@@ -1029,6 +1053,90 @@ fn anchor_props(ctx: &WalkCtx<'_>, cp: u32) -> CharProps {
     props
 }
 
+/// Emit a hyperlink field's result into `pb`: the result text as linked runs,
+/// with its buffered bookmark boundaries and inline objects in encounter order.
+/// Called by `finish_field` with the whole result, and by the paragraph-mark
+/// flush with the buffered prefix of a result that crosses the mark (the field
+/// itself stays open for the text of later paragraphs).
+fn emit_hyperlink_result(pb: &mut ParaBuild, result: FieldResult, target: &str, work: &Work) {
+    let cost = target.len() as u64;
+    let mut chars = result.text.chars();
+    let mut byte_pos = 0usize;
+    let mut marks = result.marks.into_iter().peekable();
+    let mut objects = result.objects.into_iter().peekable();
+    let mut early = result.early.into_iter().peekable();
+    for (len, props) in result.runs {
+        while marks.peek().is_some_and(|&(off, _)| off <= byte_pos) {
+            if let Some((_, obj)) = marks.next() {
+                pb.push_mark(obj);
+            }
+        }
+        let run_end = byte_pos.saturating_add(len);
+        let has_mid = marks.peek().is_some_and(|&(off, _)| off < run_end)
+            || objects.peek().is_some_and(|&(off, ..)| off < run_end)
+            || early.peek().is_some_and(|&off| off < run_end);
+        let mut props = Some(props);
+        let mut left = len;
+        let mut need_push = true;
+        while left > 0 {
+            if has_mid {
+                while marks.peek().is_some_and(|&(off, _)| off <= byte_pos) {
+                    if let Some((_, obj)) = marks.next() {
+                        pb.push_mark(obj);
+                        need_push = true;
+                    }
+                }
+                // An object anchored here is emitted with its own anchor properties,
+                // not the link's; its anchor character is skipped in the result text.
+                // The loop stops when this run's bytes are spent: an adjacent object
+                // belongs to its own run, whose formatting it must keep.
+                let mut consumed_object = false;
+                while left > 0 && objects.peek().is_some_and(|&(off, ..)| off == byte_pos) {
+                    let Some((_, oprops, obj)) = objects.next() else { break };
+                    pb.push_object(obj, oprops);
+                    let clen = chars.next().map_or(3, |c| c.len_utf8());
+                    byte_pos += clen;
+                    left = left.saturating_sub(clen);
+                    need_push = true;
+                    consumed_object = true;
+                }
+                if left == 0 {
+                    break;
+                }
+                // After an object (or an anchor whose object an earlier paragraph
+                // already took), marks at the new byte_pos are re-checked before
+                // another character is consumed, so a boundary at the object's end
+                // is not emitted after the following text.
+                if consumed_object {
+                    continue;
+                }
+                if early.peek().is_some_and(|&off| off == byte_pos) {
+                    early.next();
+                    let clen = chars.next().map_or(3, |c| c.len_utf8());
+                    byte_pos += clen;
+                    left = left.saturating_sub(clen);
+                    continue;
+                }
+            }
+            let Some(c) = chars.next() else { break };
+            if need_push {
+                let mut linked = if has_mid { props.as_ref().cloned().unwrap_or_default() } else { props.take().unwrap_or_default() };
+                if work.charge(cost, Cost::LinkTarget) {
+                    linked.link = Some(target.to_string());
+                }
+                pb.push(c, linked);
+                need_push = false;
+            } else {
+                pb.extend(c);
+            }
+            let clen = c.len_utf8();
+            byte_pos += clen;
+            left = left.saturating_sub(clen);
+        }
+    }
+    flush_rest(pb, marks.collect(), objects.collect());
+}
+
 /// Emit a finished field: HYPERLINK keeps its result text as a linked run; every other
 /// field becomes one inline object with its cached result.
 ///
@@ -1039,82 +1147,7 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
     let instr = f.instr.trim().to_string();
     let result = f.sep.unwrap_or_default();
     if let Some(target) = hyperlink_target(&instr) {
-        let cost = target.len() as u64;
-        let mut chars = result.text.chars();
-        let mut byte_pos = 0usize;
-        let mut marks = result.marks.into_iter().peekable();
-        let mut objects = result.objects.into_iter().peekable();
-        let mut early = result.early.into_iter().peekable();
-        for (len, props) in result.runs {
-            while marks.peek().is_some_and(|&(off, _)| off <= byte_pos) {
-                if let Some((_, obj)) = marks.next() {
-                    pb.push_mark(obj);
-                }
-            }
-            let run_end = byte_pos.saturating_add(len);
-            let has_mid = marks.peek().is_some_and(|&(off, _)| off < run_end)
-                || objects.peek().is_some_and(|&(off, ..)| off < run_end)
-                || early.peek().is_some_and(|&off| off < run_end);
-            let mut props = Some(props);
-            let mut left = len;
-            let mut need_push = true;
-            while left > 0 {
-                if has_mid {
-                    while marks.peek().is_some_and(|&(off, _)| off <= byte_pos) {
-                        if let Some((_, obj)) = marks.next() {
-                            pb.push_mark(obj);
-                            need_push = true;
-                        }
-                    }
-                    // An object anchored here is emitted with its own anchor properties,
-                    // not the link's; its anchor character is skipped in the result text.
-                    // The loop stops when this run's bytes are spent: an adjacent object
-                    // belongs to its own run, whose formatting it must keep.
-                    let mut consumed_object = false;
-                    while left > 0 && objects.peek().is_some_and(|&(off, ..)| off == byte_pos) {
-                        let Some((_, oprops, obj)) = objects.next() else { break };
-                        pb.push_object(obj, oprops);
-                        let clen = chars.next().map_or(3, |c| c.len_utf8());
-                        byte_pos += clen;
-                        left = left.saturating_sub(clen);
-                        need_push = true;
-                        consumed_object = true;
-                    }
-                    if left == 0 {
-                        break;
-                    }
-                    // After an object (or an anchor whose object an earlier paragraph
-                    // already took), marks at the new byte_pos are re-checked before
-                    // another character is consumed, so a boundary at the object's end
-                    // is not emitted after the following text.
-                    if consumed_object {
-                        continue;
-                    }
-                    if early.peek().is_some_and(|&off| off == byte_pos) {
-                        early.next();
-                        let clen = chars.next().map_or(3, |c| c.len_utf8());
-                        byte_pos += clen;
-                        left = left.saturating_sub(clen);
-                        continue;
-                    }
-                }
-                let Some(c) = chars.next() else { break };
-                if need_push {
-                    let mut linked = if has_mid { props.as_ref().cloned().unwrap_or_default() } else { props.take().unwrap_or_default() };
-                    if work.charge(cost, Cost::LinkTarget) {
-                        linked.link = Some(target.clone());
-                    }
-                    pb.push(c, linked);
-                    need_push = false;
-                } else {
-                    pb.extend(c);
-                }
-                let clen = c.len_utf8();
-                byte_pos += clen;
-                left = left.saturating_sub(clen);
-            }
-        }
-        flush_rest(pb, marks.collect(), objects.collect());
+        emit_hyperlink_result(pb, result, &target, work);
         return;
     }
     let mut marks = result.marks;
