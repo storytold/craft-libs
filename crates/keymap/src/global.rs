@@ -10,7 +10,7 @@
 //! thread, which must run a message loop (the UI thread of a winit or eframe app does). On macOS it
 //! must be the main thread. On X11 any thread works.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
@@ -228,9 +228,8 @@ pub struct GlobalHotkeys {
     /// Grabs (hotkey and slot) of entries that left the set while no key of the current layout
     /// led global-hotkey to their key code ([`KeyMap::release`]). Each later change tries again.
     stuck: Vec<(HotKey, u64)>,
-    /// Hotkey ids of entries that left the set while held, whose release the system still sends
-    /// ([`STALE_RELEASES`]). The first release of each id after that is dropped.
-    stale: Vec<u32>,
+    /// Outstanding system releases already delivered for each hotkey.
+    stale: BTreeMap<u32, usize>,
 }
 
 impl GlobalHotkeys {
@@ -259,7 +258,7 @@ impl GlobalHotkeys {
                 pending: Vec::new(),
                 session,
                 stuck: Vec::new(),
-                stale: Vec::new(),
+                stale: BTreeMap::new(),
             }),
             Err(e) => {
                 OPEN.store(false, Ordering::Release);
@@ -645,7 +644,7 @@ impl GlobalHotkeys {
     /// Moves the system's events into `pending`, matched to the current entries.
     fn flush(&mut self) {
         let queue = take_queue();
-        drain(&mut self.entries, &mut self.stale, queue, &mut self.pending);
+        drain(&mut self.entries, &mut self.stale, queue, &mut self.pending, self.platform);
     }
 
     /// Gives `entry`, which has left the set, its release when it is held.
@@ -653,10 +652,7 @@ impl GlobalHotkeys {
         if entry.down {
             push_pending(&mut self.pending, GlobalEvent { command: entry.command.clone(), chord: entry.chord, state: KeyState::Released });
             if STALE_RELEASES {
-                if self.stale.len() >= MAX_GLOBAL {
-                    self.stale.remove(0);
-                }
-                self.stale.push(entry.hotkey.id());
+                mark_stale(&mut self.stale, entry.hotkey.id());
             }
         }
     }
@@ -1165,7 +1161,7 @@ fn os_error(error: global_hotkey::Error, chord: Chord) -> GlobalError {
 /// Matches a drained queue to `entries` and appends the result to `out`. After an overflow, every
 /// chord that was down is released first, since its release may be among the dropped events, and
 /// `stale` is emptied for the same reason.
-fn drain(entries: &mut [Entry], stale: &mut Vec<u32>, queue: Queue, out: &mut Vec<GlobalEvent>) {
+fn drain(entries: &mut [Entry], stale: &mut BTreeMap<u32, usize>, queue: Queue, out: &mut Vec<GlobalEvent>, platform: Platform) {
     if queue.overflowed {
         stale.clear();
         for entry in entries.iter_mut().filter(|e| e.down) {
@@ -1174,10 +1170,26 @@ fn drain(entries: &mut [Entry], stale: &mut Vec<u32>, queue: Queue, out: &mut Ve
         }
     }
     for event in queue.events {
+        if platform == Platform::Windows
+            && event.state == HotKeyState::Pressed
+            && let Some(entry) = entries.iter_mut().find(|e| !e.retired && e.down && e.hotkey.id() == event.id)
+        {
+            // Windows registers with MOD_NOREPEAT. A second press proves this key was released
+            // even if global-hotkey's release poll missed the gap. Its delayed release will
+            // still arrive, so end the previous hold and ignore one later release for this id.
+            entry.down = false;
+            mark_stale(stale, event.id);
+            push_pending(out, GlobalEvent { command: entry.command.clone(), chord: entry.chord, state: KeyState::Released });
+        }
         if let Some(event) = translate(entries, stale, event) {
             push_pending(out, event);
         }
     }
+}
+
+fn mark_stale(stale: &mut BTreeMap<u32, usize>, id: u32) {
+    let releases = stale.entry(id).or_default();
+    *releases = releases.saturating_add(1);
 }
 
 /// Appends to the events waiting for [`GlobalHotkeys::poll`]. Beyond [`MAX_QUEUED`] it drops the
@@ -1209,14 +1221,16 @@ fn oldest_pair(pending: &[GlobalEvent]) -> Option<(usize, usize)> {
 }
 
 /// Matches one event from the system to the entry it belongs to, and drops repeated presses and
-/// releases without a press. A release whose id is in `stale` belongs to an entry that left the
-/// set while held: it is dropped, so it cannot end a hold of a newer entry with the same id. A
-/// retired entry gets no event ([`retire`]).
-fn translate(entries: &mut [Entry], stale: &mut Vec<u32>, event: GlobalHotKeyEvent) -> Option<GlobalEvent> {
+/// releases without a press. Drop a release already delivered for an earlier hold of the same id.
+/// A retired entry gets no event ([`retire`]).
+fn translate(entries: &mut [Entry], stale: &mut BTreeMap<u32, usize>, event: GlobalHotKeyEvent) -> Option<GlobalEvent> {
     if event.state == HotKeyState::Released
-        && let Some(i) = stale.iter().position(|&id| id == event.id)
+        && let std::collections::btree_map::Entry::Occupied(mut pending) = stale.entry(event.id)
     {
-        stale.remove(i);
+        *pending.get_mut() -= 1;
+        if *pending.get() == 0 {
+            pending.remove();
+        }
         return None;
     }
     let entry = entries.iter_mut().find(|e| !e.retired && e.hotkey.id() == event.id)?;
@@ -1578,7 +1592,7 @@ mod tests {
         push_bounded(&mut queue, event(&retried, HotKeyState::Pressed));
         let mut entries = [retried, kept];
         let mut delivered = Vec::new();
-        drain(&mut entries, &mut Vec::new(), queue, &mut delivered);
+        drain(&mut entries, &mut BTreeMap::new(), queue, &mut delivered, Platform::Linux);
         let commands = delivered.iter().map(|e| (e.command.key(), e.state)).collect::<Vec<_>>();
         assert_eq!(commands, [("mic.mute".to_owned(), KeyState::Pressed), ("record.toggle".to_owned(), KeyState::Pressed)]);
     }
@@ -1596,7 +1610,7 @@ mod tests {
         assert_eq!(queue.events[0].id, kept.hotkey.id());
         let mut entries = [rejected, kept];
         let mut pending = Vec::new();
-        drain(&mut entries, &mut Vec::new(), queue, &mut pending);
+        drain(&mut entries, &mut BTreeMap::new(), queue, &mut pending, Platform::Linux);
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].command.key(), "mic.mute");
         assert!(!entries[0].down);
@@ -1622,7 +1636,7 @@ mod tests {
     #[test]
     fn rejected_registration_keeps_a_release_that_clears_a_stale_id() {
         let rejected = entry("Ctrl+F9", "record.toggle");
-        let mut stale = vec![rejected.hotkey.id()];
+        let mut stale = BTreeMap::from([(rejected.hotkey.id(), 1)]);
         let mut queue = Queue::default();
         push_bounded(&mut queue, event(&rejected, HotKeyState::Pressed));
         push_bounded(&mut queue, event(&rejected, HotKeyState::Released));
@@ -1630,7 +1644,7 @@ mod tests {
         assert_eq!(queue.events.len(), 1);
         assert_eq!(queue.events[0].state, HotKeyState::Released);
         let mut pending = Vec::new();
-        drain(&mut [], &mut stale, queue, &mut pending);
+        drain(&mut [], &mut stale, queue, &mut pending, Platform::Linux);
         assert!(stale.is_empty());
         assert!(pending.is_empty());
         let mut entries = [rejected];
@@ -1648,7 +1662,7 @@ mod tests {
         let mute = event(&entries[1], HotKeyState::Pressed);
         let states: Vec<_> = [record_up, record, record, mute, record_up, record_up]
             .into_iter()
-            .filter_map(|e| translate(&mut entries, &mut Vec::new(), e))
+            .filter_map(|e| translate(&mut entries, &mut BTreeMap::new(), e))
             .map(|e| (e.command.key(), e.state))
             .collect();
         assert_eq!(
@@ -1770,18 +1784,58 @@ mod tests {
     }
 
     #[test]
+    fn windows_rapid_repress_delivers_two_holds_when_release_polling_misses_the_gap() {
+        let mut entries = vec![entry("Ctrl+Shift+F9", "mic.talk")];
+        let press = event(&entries[0], HotKeyState::Pressed);
+        let release = event(&entries[0], HotKeyState::Released);
+        let mut stale = BTreeMap::new();
+        let mut out = Vec::new();
+        let drain_windows = |entries: &mut [Entry], stale: &mut BTreeMap<u32, usize>, out: &mut Vec<GlobalEvent>, events| {
+            drain(entries, stale, Queue { events, overflowed: false }, out, Platform::Windows);
+        };
+        drain_windows(&mut entries, &mut stale, &mut out, VecDeque::from([press, press]));
+        assert_eq!(out.iter().map(|e| e.state).collect::<Vec<_>>(), [KeyState::Pressed, KeyState::Released, KeyState::Pressed]);
+        drain_windows(&mut entries, &mut stale, &mut out, VecDeque::from([release]));
+        assert!(entries[0].down, "a delayed release must not end the new hold");
+        drain_windows(&mut entries, &mut stale, &mut out, VecDeque::from([release]));
+        assert_eq!(out.iter().map(|e| e.state).collect::<Vec<_>>(), [KeyState::Pressed, KeyState::Released, KeyState::Pressed, KeyState::Released]);
+        assert!(!entries[0].down);
+        assert!(stale.is_empty());
+    }
+
+    #[test]
+    fn windows_rapid_repress_tracks_more_delayed_releases_than_registered_chords() {
+        let mut entries = vec![entry("Ctrl+F9", "mic.talk")];
+        let press = event(&entries[0], HotKeyState::Pressed);
+        let release = event(&entries[0], HotKeyState::Released);
+        let mut stale = Default::default();
+        let mut out = Vec::new();
+        let events = std::iter::repeat_n(press, MAX_GLOBAL + 2).collect();
+        drain(&mut entries, &mut stale, Queue { events, overflowed: false }, &mut out, Platform::Windows);
+        out.clear();
+
+        let events = std::iter::repeat_n(release, MAX_GLOBAL + 1).collect();
+        drain(&mut entries, &mut stale, Queue { events, overflowed: false }, &mut out, Platform::Windows);
+        assert!(out.is_empty(), "all releases from the earlier holds are accounted for");
+        assert!(entries[0].down);
+        let events = VecDeque::from([release]);
+        drain(&mut entries, &mut stale, Queue { events, overflowed: false }, &mut out, Platform::Windows);
+        assert_eq!(out.iter().map(|e| e.state).collect::<Vec<_>>(), [KeyState::Released]);
+    }
+
+    #[test]
     fn events_for_other_ids_are_ignored() {
         let mut entries = vec![entry("Ctrl+F9", "record.toggle")];
         let other = hk("Ctrl+F10", Platform::Windows);
-        assert_eq!(translate(&mut entries, &mut Vec::new(), GlobalHotKeyEvent { id: other.id(), state: HotKeyState::Pressed }), None);
-        assert_eq!(translate(&mut [], &mut Vec::new(), GlobalHotKeyEvent { id: other.id(), state: HotKeyState::Released }), None);
+        assert_eq!(translate(&mut entries, &mut BTreeMap::new(), GlobalHotKeyEvent { id: other.id(), state: HotKeyState::Pressed }), None);
+        assert_eq!(translate(&mut [], &mut BTreeMap::new(), GlobalHotKeyEvent { id: other.id(), state: HotKeyState::Released }), None);
     }
 
     #[test]
     fn a_release_of_an_entry_that_left_while_held_does_not_end_a_newer_hold() {
         // `Ctrl+F9` was held when it moved to another command; the old press's release comes late.
         let mut entries = vec![entry("Ctrl+F9", "mic.talk")];
-        let mut stale = vec![entries[0].hotkey.id()];
+        let mut stale = BTreeMap::from([(entries[0].hotkey.id(), 1)]);
         let press = event(&entries[0], HotKeyState::Pressed);
         let release = event(&entries[0], HotKeyState::Released);
         let states: Vec<_> = [press, release, release]
@@ -1792,13 +1846,13 @@ mod tests {
         assert_eq!(states, [("mic.talk".to_string(), KeyState::Pressed), ("mic.talk".to_string(), KeyState::Released)]);
         assert!(stale.is_empty());
         // A stale release that comes before the next press is dropped as well, and the press counts.
-        let mut stale = vec![entries[0].hotkey.id()];
+        let mut stale = BTreeMap::from([(entries[0].hotkey.id(), 1)]);
         let states: Vec<_> = [release, press].into_iter().filter_map(|e| translate(&mut entries, &mut stale, e)).map(|e| e.state).collect();
         assert_eq!(states, [KeyState::Pressed]);
         assert!(stale.is_empty());
         // After an overflow nothing is known of the late releases.
-        let mut stale = vec![entries[0].hotkey.id()];
-        drain(&mut entries, &mut stale, Queue { events: VecDeque::new(), overflowed: true }, &mut Vec::new());
+        let mut stale = BTreeMap::from([(entries[0].hotkey.id(), 1)]);
+        drain(&mut entries, &mut stale, Queue { events: VecDeque::new(), overflowed: true }, &mut Vec::new(), Platform::Linux);
         assert!(stale.is_empty());
     }
 
@@ -1817,7 +1871,7 @@ mod tests {
         let press = event(&entries[1], HotKeyState::Pressed);
         let release = event(&entries[1], HotKeyState::Released);
         let mut out = Vec::new();
-        drain(&mut entries, &mut Vec::new(), Queue { events: VecDeque::from([press, release]), overflowed: false }, &mut out);
+        drain(&mut entries, &mut BTreeMap::new(), Queue { events: VecDeque::from([press, release]), overflowed: false }, &mut out, Platform::Linux);
         let states: Vec<_> = out.iter().map(|e| (e.command.key(), e.state)).collect();
         assert_eq!(states, [("select.all".to_string(), KeyState::Pressed), ("select.all".to_string(), KeyState::Released)]);
         assert!(!entries[0].down);
@@ -1860,11 +1914,11 @@ mod tests {
         let mut entries = vec![entry("Ctrl+F9", "record.toggle"), entry("Ctrl+F10", "mic.mute")];
         let mut out = Vec::new();
         let press = event(&entries[0], HotKeyState::Pressed);
-        drain(&mut entries, &mut Vec::new(), Queue { events: VecDeque::from([press]), overflowed: false }, &mut out);
+        drain(&mut entries, &mut BTreeMap::new(), Queue { events: VecDeque::from([press]), overflowed: false }, &mut out, Platform::Linux);
         assert_eq!(out.len(), 1);
         // The release was among the dropped events; the next press of the chord still counts.
         let mute = event(&entries[1], HotKeyState::Pressed);
-        drain(&mut entries, &mut Vec::new(), Queue { events: VecDeque::from([mute, press]), overflowed: true }, &mut out);
+        drain(&mut entries, &mut BTreeMap::new(), Queue { events: VecDeque::from([mute, press]), overflowed: true }, &mut out, Platform::Linux);
         let states: Vec<_> = out.iter().map(|e| (e.command.key(), e.state)).collect();
         assert_eq!(
             states,
