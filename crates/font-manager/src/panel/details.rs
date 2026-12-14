@@ -123,7 +123,7 @@ craft_ui::words! {
         couldnt_update_system_fonts: "fontDetails.couldntUpdateSystemFonts" = "Couldn't update system fonts";
         retry: "fontDetails.retry" = "Retry";
         system_fonts_note: "fontDetails.systemFontsNote" = "System fonts are removed with your system's own font tools.";
-        system_fonts_removal: "fontDetails.systemFontsRemoval" = "Removed with your system's font tools";
+        system_fonts_removal: "fontDetails.systemFontsRemoval" = "Remove it with your system's font tools";
         source: "fontDetails.source" = "Source";
         designer: "fontDetails.designer" = "Designer";
         licence: "fontDetails.licence" = "Licence";

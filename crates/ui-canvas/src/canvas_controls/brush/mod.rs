@@ -30,7 +30,7 @@ pub(crate) mod source_marker;
 pub(crate) mod stories;
 mod tip;
 pub(crate) mod trail;
-#[cfg(feature = "testing")]
+#[cfg(feature = "suite")]
 pub(crate) mod trials;
 
 pub use cursor::{BrushCursor, BrushCursorOptions, PaintingCursor, TipCell, TipCellStyle};

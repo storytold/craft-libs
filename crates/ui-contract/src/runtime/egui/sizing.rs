@@ -37,6 +37,8 @@ impl Rerun {
 struct Asked {
     pass: u64,
     reasons: Vec<Rerun>,
+    /// Whether egui was also asked for the discard directly, with a reason none of `reasons` gives (`note_foreign`).
+    foreign: bool,
 }
 
 fn asked_id(ctx: &Context) -> egui::Id {
@@ -55,15 +57,51 @@ pub(crate) fn request_discard(ctx: &Context, rerun: Rerun) {
     log::debug!(target: RERUN_LOG, "pass {} asks for a rerun: {rerun:?}", running_pass(ctx));
     let (id, pass) = (asked_id(ctx), running_pass(ctx));
     super::memory::locked(ctx, |data| {
-        let asked = data.get_temp_mut_or(id, Asked { pass, reasons: Vec::new() });
+        let asked = data.get_temp_mut_or(id, Asked { pass, reasons: Vec::new(), foreign: false });
         if asked.pass != pass {
-            *asked = Asked { pass, reasons: Vec::new() };
+            *asked = Asked { pass, reasons: Vec::new(), foreign: false };
         }
         if !asked.reasons.contains(&rerun) {
             asked.reasons.push(rerun);
         }
     });
     ctx.request_discard(rerun.reason());
+}
+
+/// The pass whose discard reasons `note_foreign_output` checks, noted at the end of the pass.
+#[derive(Clone, Copy)]
+struct PendingNote {
+    id: egui::Id,
+    pass: u64,
+}
+
+fn pending_note_id() -> egui::Id {
+    egui::Id::NULL.with("craft_ui::discard_note")
+}
+
+/// At the end of the running pass, notes whether egui was asked for a discard directly, with a reason the pass's own
+/// asks (`request_discard`) do not give, and notes the pass for `note_foreign_output`.
+pub(crate) fn note_foreign(ctx: &Context) {
+    let note = PendingNote { id: asked_id(ctx), pass: running_pass(ctx) };
+    let reasons = ctx.output(|output| output.request_discard_reasons.iter().map(|cause| cause.reason.clone()).collect::<Vec<_>>());
+    mark_foreign(ctx, note, reasons.iter().map(|reason| reason.as_ref()));
+    super::memory::put(ctx, pending_note_id(), note);
+}
+
+/// From the output of the pass `note_foreign` noted, notes the direct discard asks of plugins whose end hooks run after
+/// the runtime's.
+pub(crate) fn note_foreign_output(ctx: &Context, output: &egui::FullOutput) {
+    let Some(note) = super::memory::take::<PendingNote>(ctx, pending_note_id()) else { return };
+    mark_foreign(ctx, note, output.platform_output.request_discard_reasons.iter().map(|cause| cause.reason.as_ref()));
+}
+
+fn mark_foreign<'a>(ctx: &Context, PendingNote { id, pass }: PendingNote, mut reasons: impl Iterator<Item = &'a str>) {
+    let asked = super::memory::peek_clone::<Asked>(ctx, id).filter(|asked| asked.pass == pass);
+    let Some(asked) = asked else { return };
+    let craft = |reason: &str| asked.reasons.iter().any(|rerun| reason == rerun.reason());
+    if reasons.any(|reason| !craft(reason)) {
+        super::memory::locked(ctx, |data| data.get_temp_mut_or(id, asked.clone()).foreign = true);
+    }
 }
 
 /// Why the running pass runs again: `None` in a frame's first pass, else the reasons the discarded pass asked for
@@ -75,6 +113,12 @@ pub(crate) fn rerun_reasons(ctx: &Context) -> Option<Vec<Rerun>> {
     let (id, pass) = (asked_id(ctx), running_pass(ctx));
     let asked = super::memory::peek_clone::<Asked>(ctx, id);
     Some(asked.filter(|asked| asked.pass + 1 == pass).map(|asked| asked.reasons).unwrap_or_default())
+}
+
+/// Whether the pass the running one reruns also asked egui for its discard directly (`note_foreign`).
+pub(crate) fn rerun_has_foreign(ctx: &Context) -> bool {
+    let (id, pass) = (asked_id(ctx), running_pass(ctx));
+    super::memory::peek_clone::<Asked>(ctx, id).is_some_and(|asked| asked.pass + 1 == pass && asked.foreign)
 }
 
 /// Whether a discard requested in the running pass would be honoured: egui runs at most `Options::max_passes` passes a

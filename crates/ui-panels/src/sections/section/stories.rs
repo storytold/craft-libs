@@ -47,6 +47,13 @@ fn section_subheading(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     shown.output.into()
 }
 
+/// A section on a filled band: its title in capitals on the band, its disclosure at the band's start.
+#[story(Section<'static>, covers = [], drive = Drive::Never)]
+fn section_band(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = Section::new("Parameters").strength(HeaderStrength::Band).open(data.bind("open", true)).show(ui, |ui, _| body(ui));
+    shown.output.into()
+}
+
 /// A sub-heading of an app that sets `QuietTitleRow::Text` at its root: a text row high over its controls, not a
 /// control high.
 #[story(Section<'static>, covers = [], drive = Drive::Never)]

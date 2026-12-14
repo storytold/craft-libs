@@ -16,7 +16,7 @@ use super::keyboard::KeyboardState;
 use super::pages::TabSet;
 use super::rows::{self, AreaEntry, AreaId, Built, Filter, RowCache, View};
 use super::words::{Say, around_chord};
-use super::{ConflictMode, HoldSetting, JSON_FORMAT, Layout, Options, Outcome, summary};
+use super::{CellEdit, ConflictMode, HoldSetting, JSON_FORMAT, Layout, Options, Outcome, summary};
 
 /// What the dialog edits this frame.
 pub(crate) struct Env<'e> {
@@ -27,9 +27,23 @@ pub(crate) struct Env<'e> {
     pub text: &'e Say,
     /// The app's Hold Shortcuts setting; `None`: the dialog has no hold parts.
     pub holds: Option<&'e mut HoldSetting>,
+    /// The dialog's automation key, which its parts are keyed under (`<key>.search`, `<key>.import`).
+    pub key: Option<std::sync::Arc<str>>,
+    /// The app's own controls under the set row ([`ShortcutsDialog::under_sets`](super::ShortcutsDialog::under_sets)).
+    pub under_sets: Option<&'e mut dyn FnMut(&mut egui::Ui)>,
+}
+
+/// `draw` with the closure's lifetime cut to the borrow: `Env` is invariant in its lifetime.
+pub(crate) fn shorten_draw<'s, 'a: 's>(draw: &'s mut (dyn FnMut(&mut egui::Ui) + 'a)) -> &'s mut (dyn FnMut(&mut egui::Ui) + 's) {
+    draw
 }
 
 impl Env<'_> {
+    /// The automation key of the dialog's part `part`, when the dialog has a key.
+    pub(crate) fn part_key(&self, part: &str) -> Option<std::sync::Arc<str>> {
+        self.key.as_deref().map(|key| craft_ui::runtime::access::part_key(key, part))
+    }
+
     pub(crate) fn has_app_tab(&self, id: Option<&str>) -> bool {
         id.is_some_and(|id| self.tabs.as_ref().is_some_and(|tabs| (0..tabs.len()).any(|i| tabs.describe(i).is_some_and(|(tab, _)| tab == id))))
     }
@@ -48,7 +62,7 @@ impl Env<'_> {
         for h in holders {
             let label = self.label(&h.command);
             let s = match &h.binding.scope {
-                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.segment(scope.as_str()))),
+                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.panel_name(self.keymap.scopes(), scope.as_str()))),
                 None => label,
             };
             if !out.contains(&s) {
@@ -72,7 +86,8 @@ impl Env<'_> {
 /// Where a recording goes.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Target {
-    /// A row's shortcut cell: replaces `old`, or adds when `None`. Commits at once.
+    /// A row's shortcut cell: replaces `old`, or adds when `None`. Commits at once, or with [`CellEdit::Pending`]
+    /// waits in the cell as [`PendingCell`].
     Cell { command: CommandRef, old: Option<Binding> },
     /// A row's hold cell: the chord recorded becomes a hold that replaces the hold `old`, or adds one when `None`.
     /// Commits at once.
@@ -119,6 +134,20 @@ pub(crate) struct Recording {
     pub waiting: Option<(Trigger, f64)>,
     /// The recorder field has been shown since the recording began, so it took key focus.
     pub started: bool,
+}
+
+/// [`CellEdit::Pending`]: the chord pressed into a row's shortcut cell, waiting there to be committed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PendingCell {
+    /// The cell it was pressed into: a [`Target::Cell`].
+    pub target: Target,
+    pub binding: Binding,
+    /// The commands that hold the chord now: committing takes it from them.
+    pub holders: Vec<Holder>,
+    /// The warning shown while it waits: who holds it, or the app's note on a free chord.
+    pub text: Option<String>,
+    /// The chord's text, as the cell shows it.
+    pub chord: String,
 }
 
 /// The New Shortcut field's chord, waiting for Assign.
@@ -180,7 +209,7 @@ pub(crate) struct Message {
     pub refused: bool,
     /// Offers Go to Conflict.
     pub goto: Option<CommandRef>,
-    /// Offers Undo.
+    /// Offers Undo (where the footer has none under `Options::single_undo`).
     pub undo: bool,
     /// The chord text inside `text`, which stays where it is when the text around it changes sides.
     pub chord: Option<String>,
@@ -277,6 +306,13 @@ struct Opened {
     holds: Option<HoldSetting>,
 }
 
+/// Which way [`UndoButtons::Toggle`](super::UndoButtons::Toggle)'s button steps the last change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Toggle {
+    Undo,
+    Redo,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     New,
@@ -298,10 +334,16 @@ pub struct DialogState {
     pub(crate) area: AreaId,
     pub(crate) filter: Filter,
     pub(crate) query: String,
+    /// Match Case is ticked ([`Options::match_case`]).
+    pub(crate) match_case: bool,
+    /// The query is a chord recorded by Search by key, so it finds bindings even with Match Case ticked.
+    pub(crate) query_by_key: bool,
     pub(crate) collapsed: BTreeSet<String>,
     /// The detail pane's Context: `None` is the command's home scope.
     pub(crate) context: Option<Scope>,
     pub(crate) recording: Option<Recording>,
+    /// [`CellEdit::Pending`]: the chord waiting in a shortcut cell.
+    pub(crate) pending: Option<PendingCell>,
     pub(crate) field: Option<FieldChord>,
     pub(crate) conflict: Option<ConflictBar>,
     conflict_revision: u64,
@@ -311,6 +353,9 @@ pub struct DialogState {
     rows: RowCache,
     changed: bool,
     outcome: Option<Outcome>,
+    /// [`UndoButtons::Toggle`](super::UndoButtons::Toggle): which way its button steps the last change, `None` while
+    /// there is no change it may step.
+    last_change: Option<Toggle>,
     // ---- The view's own state ----
     /// The chip of the selected row that Enter and Delete act on.
     pub(crate) chip: usize,
@@ -329,6 +374,9 @@ pub struct DialogState {
     pub(crate) set: Option<String>,
     /// The app gave the dialog its hold setting as of the last frame.
     pub(crate) holds_shown: bool,
+    /// A press still waiting in a shortcut cell was refused when the cell was left (focus moved away, another row was
+    /// selected): the next OK stays open to show why. A new recording drops it.
+    pub(crate) left_refused: bool,
 }
 
 impl Default for DialogState {
@@ -351,9 +399,12 @@ impl DialogState {
             area: AreaId::All,
             filter: Filter::All,
             query: String::new(),
+            match_case: false,
+            query_by_key: false,
             collapsed: BTreeSet::new(),
             context: None,
             recording: None,
+            pending: None,
             field: None,
             conflict: None,
             conflict_revision: 0,
@@ -363,6 +414,7 @@ impl DialogState {
             rows: RowCache::default(),
             changed: false,
             outcome: None,
+            last_change: None,
             chip: 0,
             keys_pick: None,
             typing: None,
@@ -373,6 +425,7 @@ impl DialogState {
             tab: None,
             set: None,
             holds_shown: false,
+            left_refused: false,
         }
     }
 
@@ -399,6 +452,7 @@ impl DialogState {
     pub(crate) fn set_tab(&mut self, tab: Option<&'static str>) {
         if self.tab != tab {
             self.stop_recording();
+            self.pending = None;
             self.tab = tab;
         }
     }
@@ -485,7 +539,13 @@ impl DialogState {
 
     /// The table's lines for the current view.
     pub(crate) fn lines(&mut self, env: &Env) -> &Built {
-        let view = View { query: &self.query, area: &self.area, filter: self.filter, collapsed: &self.collapsed };
+        let view = View {
+            query: &self.query,
+            match_case: self.match_case && env.options.match_case && !self.query_by_key,
+            area: &self.area,
+            filter: self.filter,
+            collapsed: &self.collapsed,
+        };
         self.rows.get(env.keymap, env.options, env.text, &view)
     }
 
@@ -514,6 +574,11 @@ impl DialogState {
 
     pub(crate) fn set_query(&mut self, query: String) {
         self.query = query;
+        self.query_by_key = false;
+    }
+
+    pub(crate) fn set_match_case(&mut self, on: bool) {
+        self.match_case = on;
     }
 
     pub(crate) fn toggle_group(&mut self, name: &str) {
@@ -529,6 +594,7 @@ impl DialogState {
         self.keys_pick = None;
         self.area = env.keymap.bindable(command).map_or(AreaId::All, |b| rows::area_of(&self.areas, b, env.options));
         self.query.clear();
+        self.query_by_key = false;
         self.filter = Filter::All;
         self.collapsed.clear();
         self.reveal = true;
@@ -558,15 +624,32 @@ impl DialogState {
 
     // ---- Recording ----
 
-    /// Starts recording; drops the conflict bar and any message.
-    pub(crate) fn record(&mut self, env: &Env, target: Target) {
+    /// Starts recording; drops the conflict bar and any message. A chord waiting in another cell is committed first
+    /// (when that is refused, the refusal shows and nothing records); recording again into its own cell keeps it. When
+    /// that commit took the chord of the clicked chip away, the recording adds a chord instead of replacing one.
+    pub(crate) fn record(&mut self, env: &mut Env, mut target: Target) {
         if !env.options.editable && target != Target::Search {
             return;
         }
         self.conflict = None;
         self.message = None;
+        if self.pending.as_ref().is_some_and(|p| p.target != target) {
+            self.stop_pending_recording(env);
+            if self.commit_pending(env) && self.message.as_ref().is_some_and(|m| m.refused) {
+                return;
+            }
+            if let Target::Cell { command, old } | Target::HoldCell { command, old } = &mut target
+                && old.as_ref().is_some_and(|b| !env.keymap.bindings(command).contains(b))
+            {
+                *old = None;
+            }
+        }
+        // The new recording moves on from a refusal the cell just left showed.
+        self.left_refused = false;
         self.recorder.reset();
         if let Some(command) = target.command() {
+            // A new edit begins: the toggling undo button no longer reaches the change before it.
+            self.last_change = None;
             self.select_row(command);
         }
         self.recording = Some(Recording { target, waiting: None, started: false });
@@ -581,6 +664,7 @@ impl DialogState {
     pub(crate) fn tick(&mut self, env: &mut Env, now: f64) {
         if !env.options.editable {
             self.conflict = None;
+            self.pending = None;
             if self.recording.as_ref().is_some_and(|r| r.target.command().is_some()) {
                 self.stop_recording();
             }
@@ -607,6 +691,22 @@ impl DialogState {
         for &chord in chords {
             self.tick(env, now);
             let Some(rec) = &mut self.recording else { return };
+            // A cell with pending edits takes Enter and Escape, with or without modifiers, as commit and revert.
+            if env.options.cell_edit == CellEdit::Pending
+                && matches!(rec.target, Target::Cell { .. })
+                && matches!(chord.key, Key::Enter | Key::Escape)
+            {
+                if let Some((trigger, _)) = rec.waiting.take() {
+                    self.commit_recorded(env, trigger);
+                }
+                self.end_cell_recording();
+                if chord.key == Key::Enter {
+                    self.commit_pending(env);
+                } else {
+                    self.pending = None;
+                }
+                continue;
+            }
             if env.options.backspace_clears && chord.mods.is_none() && matches!(chord.key, Key::Backspace | Key::Delete) {
                 let target = rec.target.clone();
                 self.stop_recording();
@@ -632,7 +732,11 @@ impl DialogState {
         let Some(rec) = self.recording.take() else { return };
         self.recorder.reset();
         match rec.target {
-            Target::Search => self.query = env.chord_text(&trigger),
+            Target::Search => {
+                self.query = env.chord_text(&trigger);
+                self.query_by_key = true;
+            }
+            Target::Cell { command, old } if env.options.cell_edit == CellEdit::Pending => self.hold_pending(env, command, old, trigger),
             Target::Cell { command, old } => self.commit_cell(env, &command, old, trigger),
             // A double press held is the same hold: the cell takes the chord alone.
             Target::HoldCell { command, old } => self.commit_cell(env, &command, old, Trigger::hold(trigger.chord)),
@@ -650,6 +754,121 @@ impl DialogState {
                     self.commit_cell(env, &command, Some(old), trigger);
                 }
             }
+        }
+    }
+
+    /// [`CellEdit::Pending`]: puts `trigger` into the cell, in the scope of the binding it replaces, and keeps the cell
+    /// recording so the next chord replaces it. A chord the command can never take is refused at once.
+    fn hold_pending(&mut self, env: &mut Env, command: CommandRef, old: Option<Binding>, trigger: Trigger) {
+        let binding = match old.as_ref().and_then(|o| o.scope.clone()) {
+            Some(scope) => Binding::in_scope(trigger, scope),
+            None => Binding::new(trigger),
+        };
+        let chord = env.chord_text(&binding.trigger);
+        self.message = None;
+        self.pending = None;
+        if env.keymap.is_reserved(&binding.trigger.chord) {
+            self.refuse_chord(fill!(env, chord_is_reserved_by_the_system, ("chord", &chord)), chord);
+            return;
+        }
+        if let (Some(accept), Some(b)) = (&env.options.accept, env.keymap.bindable(&command))
+            && let Err(text) = accept(b, &binding)
+        {
+            self.refuse(text);
+            return;
+        }
+        let holders = editor::holders(env.keymap, &command, &binding);
+        let text = if holders.is_empty() {
+            env.options.pending_note.as_ref().zip(env.keymap.bindable(&command)).and_then(|(note, b)| note(b, &binding))
+        } else if env.options.conflicts == ConflictMode::Keep {
+            // Accept keeps the chord where it is too (`commit_pending`).
+            Some(fill!(env, chord_is_used_by_label_accept_keeps_both, ("chord", &chord), ("label", &env.holder_labels(&holders))))
+        } else {
+            Some(fill!(env, chord_is_used_by_label_accept_takes_it, ("chord", &chord), ("label", &env.holder_labels(&holders))))
+        };
+        let target = Target::Cell { command, old };
+        self.recording = Some(Recording { target: target.clone(), waiting: None, started: true });
+        self.pending = Some(PendingCell { target, binding, holders, text, chord });
+    }
+
+    /// Whether a shortcut cell is being edited: it records, or a chord waits in it.
+    pub(crate) fn cell_open(&self) -> bool {
+        self.pending.is_some() || self.recording.as_ref().is_some_and(|r| matches!(r.target, Target::Cell { .. }))
+    }
+
+    /// The cell holding a pending chord records again, as when the user went back to it.
+    pub(crate) fn reopen_pending(&mut self) {
+        if self.recording.is_none()
+            && let Some(p) = &self.pending
+        {
+            self.recording = Some(Recording { target: p.target.clone(), waiting: None, started: true });
+        }
+    }
+
+    /// Ends a recording into a shortcut cell; a chord waiting there stays. A single press still waiting out the
+    /// double-press window becomes the cell's chord first, as Enter makes it: the cell already shows it. True when
+    /// that press was refused (the refusal shows, and no chord waits any more).
+    pub(crate) fn stop_pending_recording(&mut self, env: &mut Env) -> bool {
+        let mut refused = false;
+        if env.options.cell_edit == CellEdit::Pending
+            && let Some(rec) = self.recording.as_mut().filter(|r| matches!(r.target, Target::Cell { .. }))
+            && let Some((trigger, _)) = rec.waiting.take()
+        {
+            self.commit_recorded(env, trigger);
+            refused = self.message.as_ref().is_some_and(|m| m.refused);
+            self.left_refused |= refused;
+        }
+        self.end_cell_recording();
+        refused
+    }
+
+    /// Ends a recording into a shortcut cell, dropping a press still waiting there.
+    fn end_cell_recording(&mut self) {
+        if self.recording.as_ref().is_some_and(|r| matches!(r.target, Target::Cell { .. })) {
+            self.stop_recording();
+        }
+    }
+
+    /// Commits the chord waiting in a shortcut cell, taking it from its holders (keeping both with
+    /// [`ConflictMode::Keep`]), and says what it did. False when no chord waited.
+    pub(crate) fn commit_pending(&mut self, env: &mut Env) -> bool {
+        let Some(PendingCell { target: Target::Cell { command, old }, binding, .. }) = self.pending.take() else { return false };
+        if !env.options.editable {
+            return false;
+        }
+        let mode = if env.options.conflicts == ConflictMode::Keep { ConflictMode::Keep } else { ConflictMode::Steal };
+        self.commit_with(env, &command, old, binding, mode);
+        true
+    }
+
+    /// Accept: ends the cell's recording and commits the chord waiting in it.
+    pub(crate) fn accept_pending(&mut self, env: &mut Env) {
+        self.stop_pending_recording(env);
+        self.commit_pending(env);
+    }
+
+    /// Accept and Go to Conflict on a pending chord: commits it, then selects the first command it was taken from.
+    /// The action names the waiting chord's holder, so it commits that chord: a newer press still waiting out the
+    /// double-press window is not what the notice offers, and is dropped.
+    pub(crate) fn accept_pending_and_go(&mut self, env: &mut Env) {
+        let Some(first) = self.pending.as_ref().and_then(|p| p.holders.first()).map(|h| h.command.clone()) else { return };
+        self.end_cell_recording();
+        if self.commit_pending(env) && !self.message.as_ref().is_some_and(|m| m.refused) {
+            self.go_to(env, &first);
+        }
+    }
+
+    /// Undo Changes on a pending chord: the cell goes back to its key.
+    pub(crate) fn drop_pending(&mut self) {
+        self.end_cell_recording();
+        self.pending = None;
+    }
+
+    /// Moving the selection to `command` commits a chord waiting in another row's cell.
+    pub(crate) fn leave_for(&mut self, env: &mut Env, command: &CommandRef) {
+        if self.pending.as_ref().and_then(|p| p.target.command()).is_some_and(|c| c != command) {
+            self.stop_pending_recording(env);
+            self.commit_pending(env);
         }
     }
 
@@ -744,7 +963,9 @@ impl DialogState {
             };
             let label = env.label(command);
             let target = match env.keymap.bindable(command) {
-                Some(entry) => fill!(env, label_scope, ("label", &label), ("scope", &env.text.scope_name(old.scope_or(&entry.scope)))),
+                Some(entry) => {
+                    fill!(env, label_scope, ("label", &label), ("scope", &env.text.scope_name(env.keymap.scopes(), old.scope_or(&entry.scope))))
+                }
                 None => label,
             };
             conflict.text = fill!(
@@ -818,12 +1039,11 @@ impl DialogState {
 
     fn apply(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, policy: Policy) -> Option<Assigned> {
         let chord = env.chord_text(&binding.trigger);
-        let km = &mut *env.keymap;
-        let session = self.session.get_or_insert_with(|| EditSession::begin(km));
-        let result = match &old {
+        let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
+        let result = of_command(env, command, |km| match &old {
             Some(o) => session.replace(km, command, o, binding, policy),
             None => session.assign(km, command, binding, policy),
-        };
+        });
         match result {
             Ok(a) => {
                 self.edited(env);
@@ -841,7 +1061,7 @@ impl DialogState {
         }
     }
 
-    /// Applies with Steal or Keep and says what it did, with Go to Conflict (and Undo for Steal).
+    /// Applies with Steal or Keep and says what it did, with Go to Conflict (and Undo for Steal, unless the footer's is the one Undo).
     fn apply_and_say(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, policy: Policy) -> bool {
         let chord = env.chord_text(&binding.trigger);
         let Some(a) = self.apply(env, command, old, binding, policy) else { return false };
@@ -925,6 +1145,9 @@ impl DialogState {
     /// After any edit: drop the conflict bar, refresh the field's holders, report Changed.
     fn edited(&mut self, env: &Env) {
         self.changed = true;
+        // Another edit puts a cell with a pending chord back to its key.
+        self.pending = None;
+        self.last_change = Some(Toggle::Undo);
         // The picked row is a position among the command's keys, which the edit may have moved.
         self.keys_pick = None;
         self.conflict = None;
@@ -944,11 +1167,22 @@ impl DialogState {
         done
     }
 
+    /// Runs one session edit of `command` alone, with the app's rule for it; true when it changed something.
+    fn edit_command(&mut self, env: &mut Env, command: &CommandRef, f: impl FnOnce(&mut EditSession, &mut Keymap) -> bool) -> bool {
+        self.message = None;
+        let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
+        let done = of_command(env, command, |km| f(session, km));
+        if done {
+            self.edited(env);
+        }
+        done
+    }
+
     /// × on a chip, or Remove.
     pub(crate) fn remove(&mut self, env: &mut Env, command: &CommandRef, binding: &Binding) {
         self.message = None;
-        let km = &mut *env.keymap;
-        let result = self.session.get_or_insert_with(|| EditSession::begin(km)).edit(km, |km| km.try_remove(command, binding));
+        let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
+        let result = of_command(env, command, |km| session.edit(km, |km| km.try_remove(command, binding)));
         match result {
             Ok(true) => self.edited(env),
             Ok(false) => {}
@@ -966,12 +1200,12 @@ impl DialogState {
 
     /// Clear: no shortcut.
     pub(crate) fn clear(&mut self, env: &mut Env, command: &CommandRef) {
-        self.edit(env, |s, km| s.clear(km, command));
+        self.edit_command(env, command, |s, km| s.clear(km, command));
     }
 
     /// Use Default, ↺.
     pub(crate) fn use_default(&mut self, env: &mut Env, command: &CommandRef) {
-        self.edit(env, |s, km| s.reset(km, command));
+        self.edit_command(env, command, |s, km| s.reset(km, command));
     }
 
     /// Whether Use Default does anything.
@@ -993,11 +1227,38 @@ impl DialogState {
     }
 
     pub(crate) fn undo(&mut self, env: &mut Env) {
-        self.edit(env, |s, km| s.undo(km));
+        if self.edit(env, |s, km| s.undo(km)) {
+            self.last_change = Some(Toggle::Redo);
+        }
     }
 
     pub(crate) fn redo(&mut self, env: &mut Env) {
-        self.edit(env, |s, km| s.redo(km));
+        if self.edit(env, |s, km| s.redo(km)) {
+            self.last_change = Some(Toggle::Undo);
+        }
+    }
+
+    /// [`UndoButtons::Toggle`](super::UndoButtons::Toggle)'s button: undoes the last change, or redoes it after that.
+    pub(crate) fn toggle(&mut self, env: &mut Env) {
+        match self.last_change {
+            Some(Toggle::Undo) => self.undo(env),
+            Some(Toggle::Redo) => self.redo(env),
+            None => {}
+        }
+    }
+
+    /// Whether the toggling button has a change to step.
+    pub(crate) fn can_toggle(&self) -> bool {
+        match self.last_change {
+            Some(Toggle::Undo) => self.can_undo(),
+            Some(Toggle::Redo) => self.can_redo(),
+            None => false,
+        }
+    }
+
+    /// Whether the toggling button reads Redo: its last step undid the change.
+    pub(crate) fn toggle_redoes(&self) -> bool {
+        self.last_change == Some(Toggle::Redo)
     }
 
     pub(crate) fn can_undo(&self) -> bool {
@@ -1049,6 +1310,14 @@ impl DialogState {
 
     /// OK: with sets, stores the overrides (a built-in's edits become a copy), then closes.
     pub(crate) fn ok(&mut self, env: &mut Env) {
+        // A chord waiting in a shortcut cell is committed first; when it is refused, the dialog stays open to say why.
+        let refused = self.stop_pending_recording(env);
+        if std::mem::take(&mut self.left_refused) || refused {
+            return;
+        }
+        if self.commit_pending(env) && self.message.as_ref().is_some_and(|m| m.refused) {
+            return;
+        }
         if let Err(e) = self.store(env) {
             let text = profile_error(env, &e);
             self.refuse(text);
@@ -1087,6 +1356,7 @@ impl DialogState {
     fn close(&mut self, outcome: Outcome) {
         self.phase = Phase::Closed;
         self.recording = None;
+        self.pending = None;
         self.conflict = None;
         self.prompt = None;
         // Ok and Cancel cover every edit.
@@ -1099,6 +1369,8 @@ impl DialogState {
     pub(crate) fn escape(&mut self, env: &mut Env) {
         if self.recording.is_some() {
             self.stop_recording();
+        } else if self.pending.is_some() {
+            self.pending = None;
         } else if self.visible_conflict(env).is_some() {
             self.conflict = None;
         } else if self.prompt.is_some() {
@@ -1153,7 +1425,9 @@ impl DialogState {
             env.keymap.set_overrides(p.active_overrides(b).clone());
         }
         self.session = Some(EditSession::begin(env.keymap));
+        self.last_change = None;
         self.recording = None;
+        self.pending = None;
         self.conflict = None;
         self.field = None;
         self.prompt = None;
@@ -1163,6 +1437,12 @@ impl DialogState {
     /// A prompt or the import review is open: the set row, the table and the edit actions wait.
     pub(crate) fn modal(&self) -> bool {
         self.prompt.is_some() || self.review.is_some()
+    }
+
+    /// Whether the user could edit a shortcut now: the dialog is editable and shown, no prompt, review or
+    /// recording is open, and the shortcuts page is on screen rather than an app tab.
+    pub(crate) fn can_edit(&self, env: &Env) -> bool {
+        env.options.editable && self.is_showing() && !self.modal() && !self.is_recording() && !env.has_app_tab(self.tab)
     }
 
     fn report(&mut self, env: &Env, result: Result<(), ProfileError>) {
@@ -1468,6 +1748,19 @@ impl DialogState {
     pub(crate) fn close_review(&mut self) {
         self.review = None;
     }
+}
+
+/// Runs `f`, an edit of `command` alone, then the app's rule for such an edit ([`Options::after_edit`]) when the edit
+/// changed the keymap. The rule's change joins the edit's undo step: an undo step holds the overrides from before
+/// the edit, and the redo step the overrides undo leaves.
+fn of_command<R>(env: &mut Env, command: &CommandRef, f: impl FnOnce(&mut Keymap) -> R) -> R {
+    let Some(rule) = &env.options.after_edit else { return f(env.keymap) };
+    let before = env.keymap.clone();
+    let out = f(env.keymap);
+    if env.keymap.overrides() != before.overrides() {
+        rule(env.keymap, command, &before);
+    }
+    out
 }
 
 fn assign_error(env: &Env, e: &AssignError) -> String {

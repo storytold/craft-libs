@@ -318,6 +318,16 @@ impl SampleEntry {
         b.u16(v.depth);
         b.i16(-1);
         write_video_codec_config(b, &self.codec);
+        // Right after the codec configuration, before `colr` and the other descriptive boxes, where
+        // an iPhone recording has it.
+        if let Some(dv) = &v.dolby_vision {
+            b.leaf(&dv.box_kind().0, dv.record());
+        }
+        // After the codec configuration and before the optional boxes such as `pasp` and `clap`,
+        // as the Spherical Video V2 RFC places it: a version 0, flags 0 FullBox.
+        if let Some(mode) = v.stereo_mode {
+            b.leaf(b"st3d", &[0, 0, 0, 0, mode]);
+        }
         write_video_descriptive_boxes(b, v);
         if let Some(br) = self.bitrate {
             write_btrt(b, br);

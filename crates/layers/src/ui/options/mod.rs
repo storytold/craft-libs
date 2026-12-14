@@ -43,8 +43,11 @@ impl Default for LayersSettings {
 #[serde(default)]
 #[non_exhaustive]
 pub struct LayersOptions {
-    /// Thumbnail Size: [`ThumbSize::None`], `Small`, `Medium` (default) or `Large`; the row
-    /// height follows the size's `size.thumb.*` token.
+    /// Thumbnail Size: [`ThumbSize::None`], `Small` (default), `Medium` or `Large`, whose row
+    /// height follows the size's `size.thumb.*` token, or [`ThumbSize::Custom`], a row height
+    /// the app sets in whole points (see [`ThumbPoints`](craft_ui::list::ThumbPoints) for the
+    /// range). The dialog's radio group offers the named sizes; it keeps a custom size while none
+    /// of them is picked.
     pub thumbnail_size: ThumbSize,
     /// Thumbnail Contents: Layer Bounds or Entire Document (default). The panel menu's Clip
     /// Thumbnails to Layer Bounds is the same setting; it is part of every
@@ -68,10 +71,10 @@ pub struct LayersOptions {
 }
 
 impl Default for LayersOptions {
-    /// Photoshop's defaults: Medium, Entire Document, the first four switches on, badges off.
+    /// The reference application's defaults: Small, Entire Document, the first four switches on, badges off.
     fn default() -> Self {
         Self {
-            thumbnail_size: ThumbSize::Medium,
+            thumbnail_size: ThumbSize::Small,
             thumbnail_contents: ThumbContents::EntireDocument,
             use_default_masks_on_fill_layers: true,
             expand_new_effects: true,

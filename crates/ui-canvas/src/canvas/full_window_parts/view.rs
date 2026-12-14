@@ -1,7 +1,7 @@
 //! `FullWindowView`: the view of a full-window canvas as plain data. The canvas view commands
 //! ([`ViewCommands`](crate::canvas::ViewCommands)) act on it.
 
-use crate::canvas::{ViewCommands, ViewTarget};
+use crate::canvas::{ViewCommands, ViewFit, ViewTarget};
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, PixelSize, ZoomScheme};
@@ -14,7 +14,7 @@ const SAME: f64 = 1e-9;
 /// The highest device zoom a fitted view reaches: a small image is magnified up to 400 % to fill the canvas.
 const FIT_MAX: f64 = 4.0;
 
-/// How a full-window canvas shows its image: fitted, or a zoom and a centre the user chose.
+/// The fitted view of a canvas whose fit follows its size, or a zoom and centre the user chose.
 ///
 /// Plain data the workspace keeps beside its session, never in its undo history: Undo never moves the view. A new
 /// view is fitted. The canvas settles it on its rect each pass (so a window resize refits a fitted view) and reports
@@ -26,9 +26,12 @@ const FIT_MAX: f64 = 4.0;
 ///   by the user ends the fit; [`ViewCommands::FitOnScreen`] returns to it.
 /// - Zooms stay inside the zoom scheme's range for the image's size; the scheme is the one the canvas last settled the
 ///   view with.
+/// - The fit policy is [`ViewFit::Editor`] (the theme's fit inset around the image) unless the host names another with
+///   [`fitting`](Self::fitting): a video monitor fits its picture [`ViewFit::EdgeToEdge`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FullWindowView {
     fit: bool,
+    policy: ViewFit,
     view: CanvasView,
     size: Size,
     pixels_per_point: f32,
@@ -46,11 +49,19 @@ impl FullWindowView {
     pub fn new() -> Self {
         Self {
             fit: true,
+            policy: ViewFit::Editor,
             view: CanvasView::new(Rect::ZERO, Point::ZERO, 1.0),
             size: Size::ZERO,
             pixels_per_point: 1.0,
             scheme: ZoomScheme::PHOTOSHOP,
         }
+    }
+
+    /// The same view, fitted by `policy` (initial fitting and Fit on Screen).
+    #[must_use]
+    pub fn fitting(mut self, policy: ViewFit) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Whether the view fits the image: until the user zooms or pans, and after `ViewCommands::FitOnScreen`.
@@ -79,38 +90,31 @@ impl FullWindowView {
         self.scheme.percent(self.device_zoom())
     }
 
-    /// The view on `rect` for an image of `size` pixels at `pixels_per_point`, zooming by `scheme`: fitted while
-    /// [`is_fit`](Self::is_fit), else the zoom and centre kept. Records `size`, `scheme` and, while fitted, the zoom it
-    /// fitted to.
+    /// Records the rect, image size, pixel scale and zoom scheme. The canvas fits the view when `is_fit` is true.
     #[must_use]
     pub fn settled(mut self, rect: Rect, size: PixelSize, pixels_per_point: f32, scheme: &ZoomScheme) -> Self {
         self.size = Size::new(f64::from(size.width), f64::from(size.height));
         self.pixels_per_point = pixels_per_point;
         self.scheme = *scheme;
         self.view.rect = rect;
-        self.refit();
         self
     }
 
-    /// What the view commands act on: the image, fitted up to [`FIT_MAX`].
-    fn target(&self) -> ViewTarget {
-        ViewTarget::new(self.size).fit_ceiling(FIT_MAX)
-    }
-
-    /// Fits the view to the rect and image size the value holds, while it is fitted.
-    fn refit(&mut self) {
-        if self.fit && self.size.width > 0.0 && self.size.height > 0.0 {
-            let target = self.target();
-            ViewCommands::FitOnScreen.apply(&mut self.view, &target, None, self.pixels_per_point, &self.scheme);
-        }
+    /// What the view commands act on: the image, fitted by the view's policy (an editor fit up to 4×, `FIT_MAX`).
+    pub fn target(&self) -> ViewTarget {
+        ViewTarget::new(self.size).fit_ceiling(FIT_MAX).fit(self.policy)
     }
 
     /// The view after the canvas reported `next` this pass (a wheel zoom, a pan, a tool); a change of the zoom or the
     /// centre ends the fit.
     #[must_use]
     pub fn took(mut self, next: CanvasView) -> Self {
-        if next.zoom != self.view.zoom || next.center != self.view.center {
-            self.fit = false;
+        if self.fit {
+            let mut fitted = next;
+            ViewCommands::FitOnScreen.apply(&mut fitted, &self.target(), None, self.pixels_per_point, &self.scheme);
+            self.fit = (next.zoom - fitted.zoom).abs() < SAME
+                && (next.center.x - fitted.center.x).abs() < SAME
+                && (next.center.y - fitted.center.y).abs() < SAME;
         }
         self.view = next;
         self
@@ -148,7 +152,8 @@ impl FullWindowView {
             ViewCommands::FitOnScreen => {
                 let before = *self;
                 self.fit = true;
-                self.refit();
+                let target = self.target();
+                ViewCommands::FitOnScreen.apply(&mut self.view, &target, None, self.pixels_per_point, &self.scheme);
                 *self != before
             }
             ViewCommands::ActualPixels => {

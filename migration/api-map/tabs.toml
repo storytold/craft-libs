@@ -19,7 +19,7 @@ name = "DocumentTabs"
 old = "craft_ui::docking::document_tabs::DocumentTabs"
 new = "craft_ui::tabs::DocumentTabs"
 status = "moved"
-note = "A pattern over `TabStrip`: `DocumentTabs::new(label, &[DocumentTab<D>])` and `show(ui)`; no group number and no global memory, drops between groups come through the drag session."
+note = "A pattern over `TabStrip`: `DocumentTabs::new(label, &[DocumentTab<D>])` and `show(ui)`; no group number and no global memory, drops between groups come through the drag session. `wheel_selects(on)` lets the wheel step the shown tab (whole notches, not with Cmd/Ctrl), in place of a host's own wheel handling. `automation_key(key)` keys the strip: its overflow button is `<key>.more`, a tab's overflow entry `<key>.list.<list key>` (`DocumentTab::list_key`), and a tab without a key of its own `<key>.<index>`; `DocumentTab::key(key)` is a tab's whole key, its close button `<tab key>.close`."
 
 # One entry per renamed, removed or reshaped setter or constructor.
 

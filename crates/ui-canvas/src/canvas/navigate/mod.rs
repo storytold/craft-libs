@@ -8,16 +8,20 @@
 
 pub(crate) mod autoscroll;
 pub(crate) mod bar;
+mod birds_eye;
 mod keys;
 mod options;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+mod turn;
 mod wheel;
 
 pub(crate) use autoscroll::{MiddleAutoscroll, paint_mark};
 pub use bar::{NavigateBar, NavigateBarOutput};
+pub use birds_eye::BirdsEyeView;
 pub use keys::PageKey;
 pub use options::{MiddleAutoscrollFeel, MiddleButton, NavigationOptions, WheelScheme};
+pub use turn::{TurnAxis, wheel_turn};
 pub use wheel::{WheelAction, WheelInput, WheelNavigation};
 
 use super::frame_step;
@@ -31,6 +35,79 @@ pub fn pan(view: &mut CanvasView, delta: Vec2) {
     let d = view.unmap_vec(delta);
     if d.x.is_finite() && d.y.is_finite() {
         view.center -= d;
+    }
+}
+
+/// `delta` screen points as the nearest whole number of device pixels at `pixels_per_point` device pixels a point, in
+/// points. A pan by it moves the picture by whole device pixels, so a host that keeps the last frame can shift it
+/// instead of drawing the whole frame again. `delta` is returned as it is when it or `pixels_per_point` is not finite,
+/// or `pixels_per_point` is not above zero.
+pub(crate) fn whole_device_pixels(delta: Vec2, pixels_per_point: f32) -> Vec2 {
+    if !(delta.is_finite() && pixels_per_point.is_finite() && pixels_per_point > 0.0) {
+        return delta;
+    }
+    Vec2::new((delta.x * pixels_per_point).round() / pixels_per_point, (delta.y * pixels_per_point).round() / pixels_per_point)
+}
+
+/// The part of a device pixel that whole-pixel pans ([`pan`](Self::pan)) have not moved yet. Each step moves the view
+/// by whole device pixels and keeps the rest for the next step, so steps under half a pixel (a glide slowing down, an
+/// eased wheel line, a trackpad) still add up. The rest is dropped when anything but the view's center changed since
+/// the last step (a zoom, a turn, a resize) or the device pixels a point did, and along a screen axis the center moved
+/// along since (a scroll limit, a view the app placed).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PanRest {
+    /// Device pixels along the screen's axes, at most half a pixel each.
+    owed: Vec2,
+    /// The view the last step left, and the device pixels a point it ran at.
+    after: Option<(CanvasView, f32)>,
+}
+
+impl PanRest {
+    /// Moves `view` by `delta` screen points plus the rest the last step left, in whole device pixels at
+    /// `pixels_per_point`, and keeps what is left of a pixel. Without a usable `pixels_per_point` the view moves by
+    /// `delta` as it is. Returns the step taken, in points: zero while the rest is under half a pixel.
+    pub(crate) fn pan(&mut self, view: &mut CanvasView, delta: Vec2, pixels_per_point: f32) -> Vec2 {
+        let step = self.take(view, delta, pixels_per_point);
+        pan(view, step);
+        self.left(view, pixels_per_point);
+        step
+    }
+
+    /// The whole-device-pixel step, in points, for `delta` screen points on `view` with the rest owed to it; keeps the
+    /// new rest. Call [`left`](Self::left) with the view after the move.
+    pub(crate) fn take(&mut self, view: &CanvasView, delta: Vec2, pixels_per_point: f32) -> Vec2 {
+        if !(delta.is_finite() && pixels_per_point.is_finite() && pixels_per_point > 0.0) {
+            *self = Self::default();
+            return delta;
+        }
+        let owed = self.owed_on(view, pixels_per_point);
+        let total = owed + delta * pixels_per_point;
+        // Exactly half a pixel waits: rounding it away from zero would leave half a pixel the other way, and an axis
+        // with no new input would step back and forth.
+        let nearest = |t: f32| t.signum() * (t.abs() - 0.5).ceil().max(0.0);
+        let whole = Vec2::new(nearest(total.x), nearest(total.y));
+        self.owed = total - whole;
+        self.after = None;
+        whole / pixels_per_point
+    }
+
+    /// The rest still owed to `view` at `pixels_per_point`: none when anything but the center changed since the last
+    /// step, and none along a screen axis the center moved along since (a scroll limit stopped that axis).
+    fn owed_on(&self, view: &CanvasView, pixels_per_point: f32) -> Vec2 {
+        let Some((after, at)) = self.after else { return Vec2::ZERO };
+        let mut moved_only = after;
+        moved_only.center = view.center;
+        if at != pixels_per_point || moved_only != *view {
+            return Vec2::ZERO;
+        }
+        let shift = after.map_vec(view.center - after.center) * pixels_per_point;
+        let kept = |owed: f32, shift: f32| if shift.abs() < 1e-3 { owed } else { 0.0 };
+        Vec2::new(kept(self.owed.x, shift.x), kept(self.owed.y, shift.y))
+    }
+
+    /// Records `view` as the view the last step left, at `pixels_per_point`.
+    pub(crate) fn left(&mut self, view: &CanvasView, pixels_per_point: f32) {
+        self.after = Some((*view, pixels_per_point));
     }
 }
 
@@ -163,6 +240,7 @@ impl TouchpadGlide {
 
     /// Stops a glide (the view hit a limit, a press, a key move, a zoom, a view command).
     pub(crate) fn stop(&mut self) {
+        self.samples.clear();
         self.velocity = Vec2::ZERO;
     }
 
@@ -204,7 +282,7 @@ impl TouchpadGlide {
     /// Reads the pass's wheel share at `now`; any wheel input stops a glide, a touchpad gesture's end may start one.
     /// `glide` is false where the view must not glide this pass (Touchpad Glide off, a zoom, a dialog).
     pub(crate) fn read(&mut self, wheel: &Wheel, now: f64, glide: bool) {
-        self.stop();
+        self.velocity = Vec2::ZERO;
         // Zooming, a mouse wheel and sideways Shift scrolling never glide.
         if wheel.unit != WheelUnit::Point || wheel.mods.cmd || wheel.mods.ctrl || wheel.mods.shift || wheel.zoom != 1.0 {
             self.samples.clear();
@@ -288,10 +366,15 @@ impl Autoscroll {
     /// view already past a limit is not pulled back). Returns the move in document units, or `None` when the view did
     /// not move.
     pub fn scroll(view: &mut CanvasView, step: Vec2, size: Size) -> Option<DocVec> {
+        Self::scroll_in(view, step, DocRect::new(0.0, 0.0, size.width, size.height))
+    }
+
+    /// [`scroll`](Self::scroll) for a document that covers `document`, which may start anywhere.
+    pub fn scroll_in(view: &mut CanvasView, step: Vec2, document: DocRect) -> Option<DocVec> {
         if !step.is_finite() || step == Vec2::ZERO || !view.zoom.is_finite() || view.zoom <= 0.0 {
             return None;
         }
-        let image = document_bounds(view, size)?;
+        let image = document_bounds(view, document)?;
         let canvas = view.rect;
         // Screen axes are compared before unrotating: a document axis that fits before rotation may be clipped
         // afterwards, and a vertical screen drag stays vertical at any angle.
@@ -318,11 +401,37 @@ impl Autoscroll {
 }
 
 /// The document's bounds on screen as `view` draws it (the bounding box of the turned quad).
-fn document_bounds(view: &CanvasView, size: Size) -> Option<Rect> {
-    if !(size.width > 0.0 && size.height > 0.0) {
+fn document_bounds(view: &CanvasView, document: DocRect) -> Option<Rect> {
+    if !(document.width() > 0.0 && document.height() > 0.0) {
         return None;
     }
-    let quad = view.quad(DocRect::new(0.0, 0.0, size.width, size.height));
+    let quad = view.quad(document);
     let bounds = quad.iter().skip(1).fold(Rect::from_min_max(quad[0], quad[0]), |r, &p| r.union(Rect::from_min_max(p, p)));
     (bounds.is_finite() && view.rect.is_finite()).then_some(bounds)
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod trials {
+    use super::TouchpadGlide;
+    use crate::testing::trial;
+    use egui::Vec2;
+
+    /// One sample of a touchpad swipe upward, in points: the glide's input, not a size of anything drawn.
+    const SWIPE: Vec2 = Vec2::new(0.0, -30.0);
+
+    #[trial]
+    fn stopping_a_touchpad_glide_clears_its_lift_samples() {
+        let mut glide = TouchpadGlide::default();
+        glide.push(0.0, SWIPE);
+        glide.push(0.01, SWIPE);
+        assert_ne!(glide.lift_velocity(0.02), Vec2::ZERO);
+        glide.velocity = glide.lift_velocity(0.02);
+
+        glide.stop();
+
+        assert!(!glide.gliding());
+        assert!(glide.samples.is_empty());
+        glide.push(0.03, Vec2::new(0.0, -1.0));
+        assert_eq!(glide.lift_velocity(0.04), Vec2::ZERO);
+    }
 }

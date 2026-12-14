@@ -1,8 +1,9 @@
-//! `CommandPalette` (24.4): a search over the app's commands, in one centred modal box or in place under a search box.
+//! `CommandPalette` (24.4): a search over the app's commands, in one modal box near the window's top or in place under a
+//! search box.
 
 use super::words::PanelWords;
 
-use crate::contract::overlay::{Dismiss, Outside, OverlayFit, ViewportShare};
+use crate::contract::overlay::{Dismiss, FloatPlace, Outside, OverlayFit, Place, ViewportShare};
 use crate::contract::{
     Bind, BodyCx, CollectionEvent, LeastWidth, Overlay, Pattern, Politeness, Props, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
     announce, clicked,
@@ -22,6 +23,7 @@ use crate::runtime::words::common::CommonWords;
 use crate::style::{FieldLook, TypeRole};
 use crate::text::TextField;
 use callout::Pointed;
+use craft_behavior::overlay::MinWidth;
 use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection};
 use egui::{Id, Rect, Response, Ui};
 use std::borrow::Cow;
@@ -44,14 +46,27 @@ pub const RESULTS: usize = 50;
 /// The box's widest share of the window; its height is capped at the same share of the window's height.
 const SHARE: ViewportShare = ViewportShare::new(0.6, 0.7);
 
-/// What the palette keeps in its container's memory while it is open: the query, the active row, the number of
-/// results last announced and the stamp of the query the list was last built for.
+/// The query and selection shared by a palette and its host through an optional binding.
+/// Without a binding, the palette keeps its own state.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct PaletteState {
+    /// The palette's search query.
+    pub query: String,
+    /// The selected navigable displayed row, counted from zero without headings or dividers; disabled rows and
+    /// the fallback count. `None` starts at the first row, an oversized ordinal clamps to the last, and no rows
+    /// normalizes to `None`.
+    pub selected: Option<usize>,
+}
+
+/// Announcement and ranking metadata. Query and selection live only in `PaletteState`, bound by the host or kept
+/// in the container for an unbound face.
 #[derive(Clone, Default)]
 struct Session {
-    query: String,
-    selection: Selection<Line>,
     announced: Option<usize>,
     stamp: u64,
+    /// The unbound list's entry identity keeps a result at the cap when ranking moves it down.
+    active: Option<Line>,
 }
 
 /// The key of a row of the list: the suggested heading, a command by its position in the app's entries, the line that
@@ -127,6 +142,8 @@ impl crate::contract::Outcome for PaletteOutput {
 ///   `label`, closed and open; the dialog face's field, inside a box named `label`, keeps the generic search name.
 /// - Width (dialog face): at least `least_width` ([`LeastWidth::Palette`] by default), so the box keeps its width as
 ///   the query changes its rows; at most 60% of the window's width, where a row wider than the box shortens its label.
+/// - Place (dialog face): centered across the window, with its top 15% of the window's height down, so the field stays
+///   put while the query changes the rows; the box grows and shrinks downward, at most 70% of the window's height.
 /// - Empty query: with `suggested`, its heading and those commands; else the commands last run, newest first (the
 ///   `recents` binding), else the first entries.
 /// - Fallback: with `fallback`, a last row follows the matches of a query, or stands alone when nothing matches. Picking
@@ -147,6 +164,10 @@ pub struct CommandPalette<'a> {
     entries: &'a [HelpEntry],
     index: &'a SearchIndex,
     open: Bind<'a, bool>,
+    /// The query and selection shared with the host: the bound state is the palette's query and selection authority,
+    /// read and written each pass. Without this binding, the palette keeps its own state.
+    #[prop]
+    state: Option<Bind<'a, PaletteState>>,
     /// The pick counts that rank the results, 0 for a command never picked.
     #[prop]
     uses: Option<&'a dyn Fn(&CommandRef) -> u32>,
@@ -173,6 +194,11 @@ pub struct CommandPalette<'a> {
     /// The least width of the dialog face's content, from a size role; the box stays within its share of the window.
     #[prop]
     least_width: LeastWidth,
+    /// The least width of the in-place face's result list, in points. The list is as wide as the search field, or this
+    /// when the field is narrower, so a narrow field keeps each row's path and shortcut. Unset, the list is the
+    /// field's width.
+    #[prop(quantity = "least width of the in-place result list, in points")]
+    popup_min_width: Option<f32>,
 }
 
 impl<'a> CommandPalette<'a> {
@@ -184,6 +210,7 @@ impl<'a> CommandPalette<'a> {
             entries,
             index,
             open,
+            state: None,
             uses: None,
             recents: Bind::kept(),
             face: PaletteFace::default(),
@@ -192,6 +219,7 @@ impl<'a> CommandPalette<'a> {
             suggested: None,
             fallback: None,
             least_width: LeastWidth::Palette,
+            popup_min_width: None,
         }
     }
 
@@ -211,7 +239,10 @@ impl<'a> CommandPalette<'a> {
     }
 
     fn show_dialog(self, ui: &mut Ui) -> PaletteOutput {
-        let CommandPalette { label, entries, index, open, uses, mut recents, placeholder, suggested, fallback, least_width, .. } = self;
+        let CommandPalette { label, entries, index, open, state, uses, mut recents, placeholder, suggested, fallback, least_width, .. } = self;
+        let bound = RefCell::new(state);
+        let shared = RefCell::new(None::<PaletteState>);
+        let initial = RefCell::new(None::<PaletteState>);
         let ctx = ui.ctx().clone();
         let env = Env::of(ui);
         let words = env.words::<PanelWords>();
@@ -226,7 +257,11 @@ impl<'a> CommandPalette<'a> {
             .collection_body()
             .least_width(least_width)
             .overlay(|_| {
-                let mut overlay = Overlay::modal().dismiss(Dismiss::new().outside(Outside::Close));
+                // The box's top stays where a box of its whole capped height would sit centered, so the field holds
+                // still while the rows under it come and go.
+                let mut overlay = Overlay::modal()
+                    .dismiss(Dismiss::new().outside(Outside::Close))
+                    .place(Place::Float(FloatPlace::top_centered((1.0 - SHARE.y) / 2.0)));
                 overlay.fit = OverlayFit::ContentCapped(SHARE);
                 overlay
             })
@@ -246,15 +281,26 @@ impl<'a> CommandPalette<'a> {
                     .fill_width()
                     .least_width(least_width)
                     .header(|ui, stack| {
-                        let state = stack.memory::<Session>();
-                        if opening {
-                            *state = Session::default();
+                        let mut incoming = bound
+                            .borrow_mut()
+                            .as_mut()
+                            .map(|bind| bind.reborrow().read(stack).and_then(|value| value.same().cloned()).unwrap_or_default())
+                            .unwrap_or_else(|| stack.memory::<PaletteState>().clone());
+                        *initial.borrow_mut() = Some(incoming.clone());
+                        if opening && bound.borrow().is_none() {
+                            *stack.memory::<Session>() = Session::default();
+                            incoming = PaletteState::default();
                         }
-                        TextField::search(words.palette_search.clone(), Bind::bound(&mut state.query))
+                        let before = incoming.query.clone();
+                        TextField::search(words.palette_search.clone(), Bind::bound(&mut incoming.query))
                             .placeholder(hint.clone())
                             .drives(list_id)
                             .sizing(Sizing::FillWidth)
                             .show(ui);
+                        if incoming.query != before {
+                            incoming.selected = None;
+                        }
+                        *shared.borrow_mut() = Some(incoming);
                     })
                     .footer(|ui, stack| {
                         let format = stack.env.format();
@@ -287,9 +333,18 @@ impl<'a> CommandPalette<'a> {
                             fill: true,
                             callout: Some(palette_rect),
                         };
-                        let (picks, said) = show_rows(ui, &input, state, &cx.env);
+                        let before = initial.borrow().clone();
+                        let mut value = shared.borrow().clone().unwrap_or_default();
+                        let (picks, said) = show_rows(ui, &input, state, &cx.env, &mut value, bound.borrow().is_some());
                         chosen = picks;
                         *status.borrow_mut() = said;
+                        if let Some(bind) = bound.borrow_mut().as_mut() {
+                            if let Some(before) = before {
+                                write_state(bind, stack, &label, before, value);
+                            }
+                        } else {
+                            *stack.memory::<PaletteState>() = value;
+                        }
                     });
                 conclude(cx, &ctx, &chosen, &label, recent, &mut recents);
             });
@@ -298,7 +353,21 @@ impl<'a> CommandPalette<'a> {
     }
 
     fn show_in_place(self, ui: &mut Ui) -> PaletteOutput {
-        let CommandPalette { label, entries, index, mut open, uses, mut recents, look, placeholder, suggested, fallback, .. } = self;
+        let CommandPalette {
+            label,
+            entries,
+            index,
+            mut open,
+            state: mut bound,
+            uses,
+            mut recents,
+            look,
+            placeholder,
+            suggested,
+            fallback,
+            popup_min_width,
+            ..
+        } = self;
         let ctx = ui.ctx().clone();
         let env = Env::of(ui);
         let words = env.words::<PanelWords>();
@@ -338,18 +407,35 @@ impl<'a> CommandPalette<'a> {
             // The container's memory is kept by its id across a close, so each opening starts a fresh session: an
             // empty query and no active row.
             Row::new().show(ui, |ui, inner| {
+                let mut shared = bound
+                    .as_mut()
+                    .map(|bind| bind.reborrow().read(inner).and_then(|value| value.same().cloned()).unwrap_or_default())
+                    .unwrap_or_else(|| inner.memory::<PaletteState>().clone());
+                let before = shared.clone();
                 if opening {
-                    *inner.memory::<Session>() = Session::default();
+                    if bound.is_none() {
+                        *inner.memory::<Session>() = Session::default();
+                        shared = PaletteState::default();
+                    }
                     focus::request(&ctx, FocusTarget::Id(field_id));
                 }
                 let session = inner.memory::<Session>();
-                let field = TextField::search(label.clone(), Bind::bound(&mut session.query))
+                let query_before = shared.query.clone();
+                let field = TextField::search(label.clone(), Bind::bound(&mut shared.query))
                     .look(look)
                     .placeholder(face_hint.clone())
                     .id(field_id)
                     .show(ui)
                     .response;
-                let popup = PopupList::new(label.clone(), open.reborrowed()).opened_by(&field).list(list_id).show(ui, |ui, popup| {
+                if shared.query != query_before {
+                    shared.selected = None;
+                }
+                let mut list = PopupList::new(label.clone(), open.reborrowed()).opened_by(&field).list(list_id);
+                if let Some(least) = popup_min_width {
+                    let width = field.rect.width().max(least);
+                    list = list.overlay(|overlay| overlay.min_width(MinWidth::Points(width)));
+                }
+                let popup = list.show(ui, |ui, popup| {
                     let recent = recent_of(&mut recents, popup);
                     let input = RowsInput {
                         ctx: &ctx,
@@ -364,10 +450,15 @@ impl<'a> CommandPalette<'a> {
                         fill: false,
                         callout: None,
                     };
-                    chosen = show_rows(ui, &input, session, &popup.env).0;
+                    chosen = show_rows(ui, &input, session, &popup.env, &mut shared, bound.is_some()).0;
                     conclude(popup, &ctx, &chosen, &label, recent, &mut recents);
                 });
                 closed = popup.output.closed;
+                if let Some(bind) = bound.as_mut() {
+                    write_state(bind, inner, &label, before, shared);
+                } else {
+                    *inner.memory::<PaletteState>() = shared;
+                }
             });
         });
         PaletteOutput { response: shown.output, picked: chosen.picked, closed, fallback: chosen.fallback, refused: chosen.refused }
@@ -409,55 +500,89 @@ fn recent_of(recents: &mut Bind<'_, Vec<CommandRef>>, cx: &mut BodyCx<'_>) -> Ve
     recents.reborrow().read(cx).and_then(|held| held.same().cloned()).unwrap_or_default()
 }
 
-/// Shows the list of `state`'s query and reports what the user picked in it, and what the dialog's footer says.
-fn show_rows(ui: &mut Ui, input: &RowsInput<'_>, state: &mut Session, env: &crate::runtime::env::EnvView<'_>) -> (Chosen, Status) {
-    let found = state.query.trim().to_owned();
-    let stamp = stamp_of(&state.query);
+fn write_state(bind: &mut Bind<'_, PaletteState>, cx: &mut BodyCx<'_>, label: &Label, before: PaletteState, after: PaletteState) {
+    if before != after {
+        let _ = bind.reborrow().write(cx, &EditEvent::set(Mixed::Same(before), after, Arc::from(label.as_str()), None));
+    }
+}
+
+/// Shows `value`'s query and applies only this pass's field/list input. A second layout pass reads the value already
+/// written by the first without turning its selected row into another navigation event.
+fn show_rows(
+    ui: &mut Ui,
+    input: &RowsInput<'_>,
+    state: &mut Session,
+    env: &crate::runtime::env::EnvView<'_>,
+    value: &mut PaletteState,
+    bound: bool,
+) -> (Chosen, Status) {
+    let query = value.query.as_str();
+    let found = query.trim().to_owned();
+    let stamp = stamp_of(query);
     // A new query lists from the top; under the same one the active result keeps its row.
-    let active_before = match state.selection.lead {
+    let active_before = match state.active.filter(|_| !bound) {
         Some(Line::Entry(at)) if state.stamp == stamp => Some(at),
         _ => None,
     };
     let fresh = state.stamp != stamp;
     state.stamp = stamp;
     let suggested = input.suggested.map(|(_, commands)| commands.as_slice());
-    let listed = layout(input, &state.query, suggested, active_before);
+    let listed = layout(input, query, suggested, active_before);
     // A new query's active row is its first match, enabled or not: Enter on a disabled one runs nothing, and the footer
     // says why, rather than Enter running the next match.
-    if fresh {
-        state.selection.lead = listed.keys.iter().copied().find(|key| matches!(key, Line::Entry(_)));
+    if fresh && !bound {
+        value.selected = None;
     }
+    // For [Heading, Entry(A), Entry(B), Separator, Fallback], host indices 0, 1, 2
+    // name A, B, Fallback. Disabled commands stay navigable so their refusal can be explained.
+    let mut selection = Selection::default();
+    selection.lead = if !bound && !fresh {
+        state.active.filter(|key| listed.keys.contains(key)).or_else(|| listed.lead(value.selected))
+    } else {
+        listed.lead(value.selected)
+    };
     let heading = input.suggested.map(|(label, _)| env.resolve(label).as_str().to_owned()).unwrap_or_default();
     let fallback_text = input.fallback.map(|template| template.fill(&[("text", found.as_str())])).unwrap_or_default();
     let rows = row_data(input.ctx, input.entries, &listed.keys, &heading, &fallback_text, env);
     let source = Listed { keys: &listed.keys, rows: &rows };
+    let mut lead = selection.lead;
     let mut list = List::options(input.words.palette_list.clone())
         .id(input.list_id)
         .arrows_wrap(true)
-        .selection(Bind::bound(&mut state.selection))
+        .selection(Bind::bound(&mut selection))
         .rows_stamp(stamp)
         .sizing(if input.fill { Sizing::Fill } else { Sizing::FillWidth });
+    if bound {
+        // PLAN: assumed List::keyboard_lead(Bind<'_, Option<Line>>) -> Self (panels-w12)
+        list = list.keyboard_lead(Bind::bound(&mut lead));
+    }
     if input.callout.is_none() {
         list = list.empty(input.words.palette_empty.clone());
     }
     let events = list.show_items(ui, &source, &mut |key, _| rows[position(&listed.keys, *key)].row()).events;
+    if bound {
+        selection.lead = lead;
+    }
     let mut chosen = Chosen::default();
     let command = |at: usize| input.entries.get(at).map(|entry| entry.command().clone());
     for event in events {
         match event {
+            CollectionEvent::LeadMoved { key, .. } => selection.lead = Some(key),
             CollectionEvent::Activate(Line::Entry(at)) => chosen.picked = command(at),
             CollectionEvent::Activate(Line::Fallback) => chosen.fallback = Some(found.clone()),
             CollectionEvent::Refused(Line::Entry(at)) => chosen.refused = command(at),
             _ => {}
         }
     }
-    let status = status_of(ui, input, &listed, &rows, state.selection.lead, found.is_empty(), env);
+    let status = status_of(ui, input, &listed, &rows, selection.lead, found.is_empty(), env);
     let results = listed.results();
     if state.announced != Some(results) && !found.is_empty() {
         let n = results as u64;
         announce(input.ctx, input.words.palette_results.text(n, &env.format().integer(n)), Politeness::Polite);
     }
     state.announced = Some(results);
+    value.selected = selection.lead.and_then(|lead| listed.navigable().position(|key| key == lead));
+    state.active = (!bound).then_some(selection.lead).flatten();
     (chosen, status)
 }
 
@@ -526,6 +651,15 @@ struct Listing {
 }
 
 impl Listing {
+    fn navigable(&self) -> impl Iterator<Item = Line> + '_ {
+        self.keys.iter().copied().filter(|key| matches!(key, Line::Entry(_) | Line::Fallback))
+    }
+
+    /// Host ordinals count only navigable rows; a missing ordinal starts at the first and an oversized one ends at
+    /// the last. An empty list has no lead.
+    fn lead(&self, selected: Option<usize>) -> Option<Line> {
+        self.navigable().nth(selected.unwrap_or(0).min(self.navigable().count().saturating_sub(1)))
+    }
     /// The commands listed: every row but the heading and the fallback.
     fn results(&self) -> usize {
         self.keys.iter().filter(|key| matches!(key, Line::Entry(_))).count()

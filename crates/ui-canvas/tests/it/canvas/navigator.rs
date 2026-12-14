@@ -21,6 +21,40 @@ use std::sync::Arc;
 const DOCUMENT: Size = Size::new(2000.0, 1500.0);
 
 #[trial]
+fn the_preview_keeps_modifier_wheel_zoom_with_sideways_scrolling_enabled() {
+    for (os, modifiers) in [
+        (craft_host::target::Os::Mac, Modifiers::MAC_CMD | Modifiers::COMMAND),
+        (craft_host::target::Os::Windows, Modifiers::CTRL | Modifiers::COMMAND),
+    ] {
+        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let view = Rc::new(Cell::new(CanvasView::new(canvas, Point::new(1000.0, 750.0), 1.0)));
+        let shown = Rc::clone(&view);
+        let mut navigation = NavigationOptions::default();
+        navigation.ctrl_wheel_sideways = true;
+        let mut fixture = Fixture::new(move |ui| {
+            let mut given = shown.get();
+            let _ = Navigator::new("Navigator", Bind::bound(&mut given), DOCUMENT).navigation(navigation).show(ui);
+            shown.set(given);
+        });
+        fixture.os(os);
+        fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::COMMAND);
+        fixture.settle();
+        let preview = fixture.by_label("Navigator").expect("the preview is visible");
+        fixture.frame(vec![pointer::moved(preview.center())]);
+        let before = view.get();
+        fixture.frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        assert!(view.get().zoom > before.zoom, "{os:?}: the preview's Cmd/Ctrl wheel still zooms");
+        assert_eq!(view.get().center, before.center, "{os:?}: the preview zooms about the view center");
+    }
+}
+
+#[trial]
 fn home_on_the_focused_preview_centres_the_document_and_end_leaves_the_view() {
     let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
     let view = Rc::new(Cell::new(CanvasView::new(canvas, Point::new(400.0, 300.0), 1.0)));

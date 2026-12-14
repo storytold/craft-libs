@@ -15,3 +15,11 @@ rule = "raw-colour/const"
 path = "crates/ui-contract/src/primitives/icon.rs"
 reason = "A fixed layer keeps the colours it is drawn in: a white tint leaves them unchanged."
 count = 1
+
+[[exception]]
+name = "pointer-art-monochrome-ink"
+kind = "marker"
+rule = "raw-colour/const"
+path = "crates/ui-contract/src/primitives/pointer_art.rs"
+reason = "The monochrome drawing cursor and a brush ring toned by its backdrop use fixed black and white to contrast with arbitrary artwork."
+count = 3

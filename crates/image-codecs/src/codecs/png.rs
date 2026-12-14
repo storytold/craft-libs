@@ -383,6 +383,12 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
         PngHeader { width: self.width, height: u32::try_from(self.height).unwrap_or(u32::MAX), layout: self.layout, sample: self.sample }
     }
 
+    /// The decoder returns the ICC profile read before the image data. The profile is borrowed,
+    /// and this method does not decode pixels or trailing metadata.
+    pub fn icc_profile(&self) -> Option<&[u8]> {
+        self.reader.info().icc_profile.as_deref()
+    }
+
     /// The image's width and height in pixels.
     pub fn size(&self) -> (u32, u32) {
         (self.width, u32::try_from(self.height).unwrap_or(u32::MAX))
@@ -1212,27 +1218,59 @@ impl Write for FallibleOutput<'_> {
     }
 }
 
+/// Encodes the planned PNG, reusing owned converted pixels for the endian step.
 pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
     let img = src.converted(plan.layout, plan.sample);
     let (w, h) = img.dimensions();
-    // Big-endian sample bytes.
-    let mut data = std::borrow::Cow::Borrowed(img.data());
-    if img.sample_type() == SampleType::U16 {
-        to_big_endian(data.to_mut());
+    let (layout, sample) = (img.layout(), img.sample_type());
+    let bpp = layout.channels() * sample.bytes();
+    let mut out = Vec::new();
+    {
+        let mut output = FallibleOutput(&mut out);
+        let writer = start(&mut output, (w, h), (layout, sample), img.icc.as_ref(), img.cicp, &img.meta, opts)?;
+        // Header and metadata are written before the converted image is consumed.
+        let mut data = png_pixels(img);
+        if sample == SampleType::U16 {
+            to_big_endian(data.to_mut());
+        }
+        write_data(writer, &data, (w, h), bpp, opts)?;
     }
-    encode_data(
-        RawPng {
-            width: w,
-            height: h,
-            layout: img.layout(),
-            sample: img.sample_type(),
-            icc: img.icc.as_ref(),
-            cicp: img.cicp,
-            meta: &img.meta,
-            data: &data,
-        },
-        opts,
-    )
+    Ok(out)
+}
+
+/// Encode directly to a caller-owned writer, retaining a bounded band for a scanline image.
+pub(crate) fn encode_to<W: Write>(out: W, src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<(), CodecError> {
+    if opts.png_interlaced {
+        let img = src.converted(plan.layout, plan.sample);
+        let (w, h) = img.dimensions();
+        let writer = start(out, (w, h), (plan.layout, plan.sample), img.icc.as_ref(), img.cicp, &img.meta, opts)?;
+        let mut data = png_pixels(img);
+        if plan.sample == SampleType::U16 {
+            to_big_endian(data.to_mut());
+        }
+        return write_data(writer, &data, (w, h), plan.layout.channels() * plan.sample.bytes(), opts);
+    }
+    let stride = src.data().len() / src.height() as usize;
+    // Feed several bands together so the parallel deflater stays busy, bounded to 4 MiB of input bands.
+    let rows_per_band = band_rows(stride.max(src.width() as usize * plan.layout.channels() * plan.sample.bytes())) * encode_threads().min(8);
+    let mut stream = PngRows::new(out, src, src.height(), opts)?;
+    for chunk in src.data().chunks(rows_per_band.saturating_mul(stride)) {
+        if (src.layout(), src.sample_type()) == (plan.layout, plan.sample) {
+            stream.push_rows(chunk)?;
+        } else {
+            let band = Image::from_raw(src.width(), (chunk.len() / stride) as u32, src.layout(), src.sample_type(), chunk.to_vec())?;
+            stream.push(&band)?;
+        }
+    }
+    stream.finish()
+}
+
+/// Moves owned converted storage; a caller's unchanged image stays borrowed until endian swapping.
+fn png_pixels(img: std::borrow::Cow<'_, Image>) -> std::borrow::Cow<'_, [u8]> {
+    match img {
+        std::borrow::Cow::Borrowed(image) => std::borrow::Cow::Borrowed(image.data()),
+        std::borrow::Cow::Owned(image) => std::borrow::Cow::Owned(image.into_data()),
+    }
 }
 
 struct RawPng<'a> {
@@ -1252,18 +1290,23 @@ fn encode_data(raw: RawPng<'_>, opts: &EncodeOptions) -> Result<Vec<u8>, CodecEr
     let mut out = Vec::new();
     {
         let mut output = FallibleOutput(&mut out);
-        let mut writer = start(&mut output, (w, h), (layout, sample), icc, cicp, meta, opts)?;
-        if opts.png_interlaced {
-            let idat = adam7_idat(data, w as usize, h as usize, bpp, opts.png_compression)?;
-            write_idat(&mut writer, &idat, MAX_IDAT)?;
-        } else if let Some(idat) = parallel_idat(data, w as usize, h as usize, bpp, opts.png_compression) {
-            write_idat(&mut writer, &idat, MAX_IDAT)?;
-        } else {
-            writer.write_image_data(data).map_err(|e| CodecError::encode(F, e))?;
-        }
-        writer.finish().map_err(|e| CodecError::encode(F, e))?;
+        let writer = start(&mut output, (w, h), (layout, sample), icc, cicp, meta, opts)?;
+        write_data(writer, data, (w, h), bpp, opts)?;
     }
     Ok(out)
+}
+
+/// The shared data/finish path, after either entry point has written its existing header.
+fn write_data<W: Write>(mut writer: png::Writer<W>, data: &[u8], (w, h): (u32, u32), bpp: usize, opts: &EncodeOptions) -> Result<(), CodecError> {
+    if opts.png_interlaced {
+        let idat = adam7_idat(data, w as usize, h as usize, bpp, opts.png_compression)?;
+        write_idat(&mut writer, &idat, MAX_IDAT)?;
+    } else if let Some(idat) = parallel_idat(data, w as usize, h as usize, bpp, opts.png_compression) {
+        write_idat(&mut writer, &idat, MAX_IDAT)?;
+    } else {
+        writer.write_image_data(data).map_err(|e| CodecError::encode(F, e))?;
+    }
+    writer.finish().map_err(|e| CodecError::encode(F, e))
 }
 
 /// Encodes interleaved 8-bit RGBA pixels, row-major with no row padding, as a PNG without
@@ -1504,7 +1547,16 @@ impl<W: Write> PngRows<W> {
             return Err(CodecError::InvalidImage("cannot encode an empty image".into()));
         }
         let plan = crate::fidelity::plan(first, F, opts);
-        let writer = start(out, (width, height), (plan.layout, plan.sample), first.icc.as_ref(), first.cicp, &first.meta, opts)?;
+        let same_model = plan.layout.same_model(first.layout());
+        let writer = start(
+            out,
+            (width, height),
+            (plan.layout, plan.sample),
+            first.icc.as_ref().filter(|_| same_model),
+            first.cicp.filter(|_| same_model),
+            &first.meta,
+            opts,
+        )?;
         Ok(Self {
             writer,
             plan,
@@ -1525,14 +1577,26 @@ impl<W: Write> PngRows<W> {
         if band.width() != self.width {
             return Err(CodecError::InvalidImage(format!("a {} px wide band for a {} px wide image", band.width(), self.width)));
         }
-        let rows = self.rows.checked_add(band.height()).filter(|&r| r <= self.height);
+        if band.height() > self.height - self.rows {
+            return Err(CodecError::InvalidImage(format!("more than the image's {} rows", self.height)));
+        }
+        let img = band.converted(self.plan.layout, self.plan.sample);
+        self.push_rows(img.data())
+    }
+
+    /// Append complete native-endian rows in this stream's selected PNG layout and precision.
+    fn push_rows(&mut self, data: &[u8]) -> Result<(), CodecError> {
+        let stride = self.width as usize * self.plan.layout.channels() * self.plan.sample.bytes();
+        if !data.len().is_multiple_of(stride) {
+            return Err(CodecError::InvalidImage("incomplete PNG row".into()));
+        }
+        let rows = u32::try_from(data.len() / stride).ok().and_then(|n| self.rows.checked_add(n)).filter(|&r| r <= self.height);
         let Some(rows) = rows else {
             return Err(CodecError::InvalidImage(format!("more than the image's {} rows", self.height)));
         };
-        let img = band.converted(self.plan.layout, self.plan.sample);
         let at = self.pending.len();
-        self.pending.try_reserve(img.data().len()).map_err(|_| CodecError::encode(F, "not enough memory for a band of rows"))?;
-        self.pending.extend_from_slice(img.data());
+        self.pending.try_reserve(data.len()).map_err(|_| CodecError::encode(F, "not enough memory for a band of rows"))?;
+        self.pending.extend_from_slice(data);
         if self.plan.sample == SampleType::U16 {
             to_big_endian(self.pending.get_mut(at..).unwrap_or_default());
         }
@@ -1897,6 +1961,81 @@ pub fn encode_indexed(
         writer.finish().map_err(|e| CodecError::encode(F, e))?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod profile_header_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn encoded(profile: Option<Vec<u8>>) -> (Vec<u8>, Vec<u8>) {
+        let samples: Vec<_> = (0..48).map(|value| value * 5).collect();
+        let mut image = Image::from_raw(8, 2, ChannelLayout::Rgb, SampleType::U8, samples.clone()).unwrap();
+        image.icc = profile;
+        let bytes = encode(&image, Plan { layout: ChannelLayout::Rgb, sample: SampleType::U8 }, &EncodeOptions::default()).unwrap();
+        (bytes, samples)
+    }
+
+    fn assert_header_profile(bounded: bool) {
+        let profile = b"generated header profile".to_vec();
+        let (mut bytes, samples) = encoded(Some(profile.clone()));
+        let mut compressed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        compressed.write_all(&vec![b'x'; 1 << 20]).unwrap();
+        let mut data = b"tail\0\0".to_vec();
+        data.extend(compressed.finish().unwrap());
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(b"zTXt");
+        chunk.extend_from_slice(&data);
+        let mut crc = flate2::Crc::new();
+        crc.update(b"zTXt");
+        crc.update(&data);
+        chunk.extend_from_slice(&crc.sum().to_be_bytes());
+        let before_end = bytes.len() - 12;
+        bytes.splice(before_end..before_end, chunk);
+        let limits = Limits { max_alloc: 64 << 10, ..Limits::default() };
+        let mut decoder = if bounded {
+            PngDecodeRows::new_bounded_streaming(&bytes, &limits).unwrap()
+        } else {
+            PngDecodeRows::new_streaming(&bytes, &limits).unwrap()
+        };
+        assert_eq!(decoder.icc_profile(), Some(profile.as_slice()));
+        assert_eq!(decoder.progress(), 0.0);
+        let address = decoder.icc_profile().unwrap().as_ptr();
+        assert_eq!(decoder.icc_profile().unwrap().as_ptr(), address);
+        let mut rows = Vec::new();
+        for _ in 0..decoder.header().height {
+            let extras = decoder
+                .step_stream::<CodecError>(1, &mut || false, &mut |_at, row| {
+                    rows.extend_from_slice(row);
+                    Ok(())
+                })
+                .unwrap();
+            assert!(extras.is_none());
+        }
+        assert_eq!(rows, samples);
+        assert!(!decoder.done);
+        assert!(decoder.text.compressed.is_empty());
+        assert_eq!(decoder.icc_profile(), Some(profile.as_slice()));
+    }
+
+    #[test]
+    fn streaming_profile_is_available_before_pixels_without_reading_the_text_tail() {
+        assert_header_profile(false);
+    }
+
+    #[test]
+    fn bounded_streaming_profile_is_available_before_pixels_without_reading_the_text_tail() {
+        assert_header_profile(true);
+    }
+
+    #[test]
+    fn a_stream_without_a_profile_returns_none() {
+        let (bytes, _) = encoded(None);
+        let decoder = PngDecodeRows::new_streaming(&bytes, &Limits::default()).unwrap();
+        assert!(decoder.icc_profile().is_none());
+        assert_eq!(decoder.progress(), 0.0);
+    }
 }
 
 #[cfg(test)]
@@ -2315,6 +2454,82 @@ mod parallel_tests {
                 let o = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap();
                 assert_eq!((o.width(), o.height()), (w, h));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod conversion_tests {
+    use super::*;
+
+    /// Converting for export must give the same file as borrowed U16 pixels, without
+    /// changing the caller's native samples or losing the converted image's metadata.
+    #[test]
+    fn converted_u16_matches_borrowed_pixels_and_metadata() {
+        for layout in [ChannelLayout::Gray, ChannelLayout::GrayA, ChannelLayout::Rgb, ChannelLayout::Rgba] {
+            for sample in [SampleType::F16, SampleType::F32] {
+                let raw = (0..3 * 2 * layout.channels())
+                    .flat_map(|i| match sample {
+                        SampleType::F16 => [0u16, 0x8000, 0x3800, 0x3c00, 0xbc00, 0x7c00, 0x7e01][i % 7].to_ne_bytes().to_vec(),
+                        _ => [0.0f32, -0.0, 0.5, 1.0, -1.0, f32::INFINITY, f32::NAN][i % 7].to_ne_bytes().to_vec(),
+                    })
+                    .collect();
+                let mut img = Image::from_raw(3, 2, layout, sample, raw).unwrap();
+                img.icc = Some((0..600u32).map(|i| (i % 251) as u8).collect());
+                img.meta.dpi = Some((300.0, 144.0));
+                img.meta.text.push(("Title".into(), "Converted PNG".into()));
+                img.meta.xmp = Some("<x:xmpmeta>PNG metadata</x:xmpmeta>".into());
+                let before = img.clone();
+                let converted = img.convert(layout, SampleType::U16);
+                for png_interlaced in [false, true] {
+                    for png_compression in [PngCompression::None, PngCompression::Default] {
+                        let opts = EncodeOptions { png_interlaced, png_compression, ..Default::default() };
+                        let bytes = crate::encode(&img, F, &opts).unwrap();
+                        assert_eq!(bytes, crate::encode(&converted, F, &opts).unwrap());
+                        let decoded = decode(&bytes, &Limits::default()).unwrap();
+                        assert_eq!(decoded.data(), converted.data());
+                        assert_eq!(decoded.icc, img.icc);
+                        assert!(decoded.meta.text.contains(&("Title".into(), "Converted PNG".into())));
+                        assert_eq!(img, before);
+                    }
+                }
+            }
+        }
+    }
+    /// A revert to copying the converted data changes this address even if every PNG byte is equal.
+    #[test]
+    fn converted_u16_pixel_storage_is_handed_off_without_a_copy() {
+        for layout in [ChannelLayout::Gray, ChannelLayout::GrayA, ChannelLayout::Rgb, ChannelLayout::Rgba] {
+            for sample in [SampleType::F16, SampleType::F32] {
+                let source = Image::new(3, 2, layout, sample).unwrap();
+                let converted = source.converted(layout, SampleType::U16);
+                assert!(matches!(converted, std::borrow::Cow::Owned(_)));
+                let at = converted.data().as_ptr();
+                let mut data = png_pixels(converted);
+                assert!(matches!(data, std::borrow::Cow::Owned(_)));
+                assert_eq!(data.as_ptr(), at, "the converted allocation is moved, not cloned");
+                to_big_endian(data.to_mut());
+                assert_eq!(data.as_ptr(), at, "endian conversion keeps the same allocation");
+            }
+        }
+    }
+
+    /// Borrowed U16 pixels still copy before byte swapping, leaving the caller's native bytes intact.
+    #[test]
+    fn borrowed_u16_pixel_storage_is_copied_only_for_endian_swapping() {
+        for layout in [ChannelLayout::Gray, ChannelLayout::GrayA, ChannelLayout::Rgb, ChannelLayout::Rgba] {
+            let raw = (0..3 * 2 * layout.channels()).flat_map(|i| (0x1234u16 + i as u16).to_ne_bytes()).collect();
+            let source = Image::from_raw(3, 2, layout, SampleType::U16, raw).unwrap();
+            let before = source.clone();
+            let converted = source.converted(layout, SampleType::U16);
+            assert!(matches!(converted, std::borrow::Cow::Borrowed(_)));
+            let mut data = png_pixels(converted);
+            assert!(matches!(data, std::borrow::Cow::Borrowed(_)));
+            assert_eq!(data.as_ptr(), source.data().as_ptr());
+            to_big_endian(data.to_mut());
+            assert!(matches!(data, std::borrow::Cow::Owned(_)));
+            assert_ne!(data.as_ptr(), source.data().as_ptr());
+            assert_eq!(source, before);
         }
     }
 }

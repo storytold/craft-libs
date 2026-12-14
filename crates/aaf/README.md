@@ -9,9 +9,19 @@ composition model.
 | `aaf` | `read`, `write`, `sniff`: AAF Edit Protocol in structured storage (`craft-cfb`). |
 | `omf` | `read`, `write`, `sniff`: OMF Interchange 2.0 in a Bento container. Sound only. |
 
-No file I/O: documents are bytes and media references are strings. An application maps its own
+The caller supplies the input bytes or a seekable AAF reader. Media references are strings. An application maps its own
 timeline onto `model` once and gets both formats. Embedded audio is PCM in the model; the WAVE and
 AIFF wrappers the formats use come from `craft-audio`.
+
+For large embedded AAFs, open `aaf::preview::Preview` with a seekable input and inspect
+`document()` for compositions, tracks and edits. Follow nested composition references to the
+file source. `is_embedded(source)` identifies deferred media and `pcm(source)` describes
+supported packed PCM. `copy_pcm(source, first_frame, frame_count, sink)` streams the selected
+interleaved file frames before editorial processing. Keep the input stable while using the preview.
+
+## External audio turnovers
+
+`aaf::turnover::read(bytes, composition_urn)` reads the selected composition without opening media. It uses the same structured-storage reader, data definitions and package-UMID conversion as the general composition reader. Its strict audio profile returns cuts and filler timing as rational seconds, follows master slots to physical files, and keeps the file-package UMID and source slot alongside the original locator. A clip that references no source reads as silence, with a warning. The composition URN matches in any letter case. Embedded audio is refused without reading its data. Unsupported audio structures produce a diagnostic. Hosts own folder permissions, media lookup, decoding and offline session behaviour.
 
 ## Specifications
 
@@ -25,7 +35,7 @@ read off files it exports.
 | AAF | AMWA *AAF Object Specification* | v1.1 (2005) | classes, properties, mob / slot / segment model, sequences and transitions, operation groups, parameters, definitions, descriptors, locators, essence data |
 | AAF | AMWA *AAF Low-Level Container Specification* | v1.0.1 | objects as structured storages, `properties` streams, stored forms, strong / weak reference collections and their index streams, `referenced properties` |
 | AAF | AMWA *AAF Edit Protocol* | v1.0 (AMWA AS-01) | top-level composition, mob chains (composition → master → file → physical source), operation definitions, usage codes |
-| AAF | SMPTE RP 224 / RP 210 registers | — | data definition, class and type labels |
+| AAF | SMPTE registers: Labels (ST 400 / RP 224), Elements (ST 335 / RP 210), Groups (ST 395), Types (ST 2003) | as published 2026-11-02 | data definition, class and type labels; the class model in the meta-dictionary (classes, parents, properties, local tags, types) |
 | AAF | Microsoft [MS-CFB] | rev. 10.0 | the container, see `craft-cfb` |
 | OMF | Avid *OMF Interchange Specification* | Version 2.0 (1997) | classes (`HEAD`, `CMOB`, `MMOB`, `SMOB`, `MSLT`, `TRKD`, `SEQU`, `SCLP`, `FILL`, `TRAN`, `EFFE`, `ESLT`, `CVAL`, `VVAL`, `TCCP`, `WAVD`, `AIFD`, `WAVE`, `AIFC`, locators), property and type names |
 | OMF | Apple *Bento Specification* | revision 1.0d5 | container label, TOC encoding, objects / properties / types, references |
@@ -65,3 +75,7 @@ cover them.
 
 Moved from FilmCraft's `filmcraft-interchange` (`aaf`, `omf`, the model types of `comp`). The
 mapping between the model and an application's project stays in the application.
+
+## Linked file identities
+
+`aaf::read_with_file_references` returns the edit document plus its referenced file-package UMIDs and AAF slots, keyed by source index. This metadata is available with the media offline. `Source::key` still groups sources editorially. For a mono OP-Atom reference, compare the full file-package UMID in SMPTE byte order and require one stored sound track. Preserve the AAF slot independently of the track ID observed in the MXF. Catalog verification of competing copies is a separate step.
