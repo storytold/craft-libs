@@ -194,6 +194,7 @@ pub(crate) struct TextPart {
     rect: Rect,
     pub shown: String,
     pub options: TextOptions,
+    arrow_only_step_separator: bool,
     caret: Caret,
     filter: Box<dyn Fn(char) -> bool>,
     filter_draft: Box<dyn Fn(&str) -> String>,
@@ -417,6 +418,31 @@ impl<C: Component> PartsCx<'_, C> {
 
     /// Registers the component's one text part (`INPUT = Input::Text`).
     pub fn text<K: Codec + Clone + 'static>(&mut self, key: TextKey<K::Value>, rect: Rect, codec: &K, value: &K::Value, options: &TextOptions) {
+        self.register_text(key, rect, codec, value, options, false);
+    }
+
+    /// Registers a value text part whose pending draft separates on routed Up/Down alone, rather than raw Page
+    /// presses. Key routing still comes from `TextOptions`; pointer, wheel and accessibility policies are unchanged.
+    pub fn text_with_arrow_step_separator<K: Codec + Clone + 'static>(
+        &mut self,
+        key: TextKey<K::Value>,
+        rect: Rect,
+        codec: &K,
+        value: &K::Value,
+        options: &TextOptions,
+    ) {
+        self.register_text(key, rect, codec, value, options, true);
+    }
+
+    fn register_text<K: Codec + Clone + 'static>(
+        &mut self,
+        key: TextKey<K::Value>,
+        rect: Rect,
+        codec: &K,
+        value: &K::Value,
+        options: &TextOptions,
+        arrow_only_step_separator: bool,
+    ) {
         debug_assert!(self.text.decl.is_none(), "a component registers one text part");
         let shown = if options.mixed { String::new() } else { codec.format(value) };
         let reads = codec.clone();
@@ -432,6 +458,7 @@ impl<C: Component> PartsCx<'_, C> {
                 caret: if options.select_on_focus { Caret::All } else { codec.caret_on_focus(&shown) },
                 shown,
                 options: declared,
+                arrow_only_step_separator,
                 filter: Box::new(move |c| filters.filter(c)),
                 filter_draft: Box::new(move |text| drafts.filter_draft(text)),
                 takes_key: Box::new(move |c| keys.takes_key(c)),
@@ -845,6 +872,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             rect: decl.rect,
             shown: &decl.shown,
             options: &decl.options,
+            arrow_only_step_separator: decl.arrow_only_step_separator,
             filter_draft: &*decl.filter_draft,
             takes_key: &*decl.takes_key,
             keys,

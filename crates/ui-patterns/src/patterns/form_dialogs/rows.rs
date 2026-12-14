@@ -1181,6 +1181,9 @@ impl<'p> Pass<'p> {
                 if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
                     field = field.step(step).snap_typed(set_step.is_some());
                 }
+                if line.param.option().dialog_step_keys {
+                    field = field.dialog_step_keys();
+                }
                 if line.param.option().step_from_typed {
                     field = field.step_from_typed();
                 }

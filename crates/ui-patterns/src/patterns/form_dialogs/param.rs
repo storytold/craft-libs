@@ -617,6 +617,7 @@ pub(crate) struct RowOptions {
     pub(crate) popup_slider: bool,
     /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
     pub(crate) step_from_typed: bool,
+    pub(crate) dialog_step_keys: bool,
     randomize: bool,
     eyedropper: bool,
     eyedropper_armed: bool,
@@ -1681,6 +1682,13 @@ impl Param {
     #[must_use]
     pub fn step_from_typed(mut self) -> Self {
         self.options.get_or_insert_default().step_from_typed = true;
+        self
+    }
+
+    /// Popup-range number rows use additive arrow steps (Shift ten, Alt/Ctrl one), no Page stepping, and
+    /// Alt+Down steps instead of opening the popup. Other row kinds and existing callers are unchanged.
+    pub fn dialog_step_keys(mut self) -> Self {
+        self.options.get_or_insert_default().dialog_step_keys = true;
         self
     }
 
