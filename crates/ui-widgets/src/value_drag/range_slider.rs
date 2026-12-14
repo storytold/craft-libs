@@ -411,6 +411,10 @@ impl Component for RangeSlider<'_> {
                         }
                     }
                     cx.begin();
+                    // The pass that starts the drag already follows the pointer, as each `Drag` pass does.
+                    if let Some(next) = picked.and_then(|picked| moved(&from, picked, &press, true)) {
+                        cx.propose(next);
+                    }
                 }
                 PressPhase::Drag { .. } => {
                     if let Some((from, picked)) = cx.memory::<Held>().drag
