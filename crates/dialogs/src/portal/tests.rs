@@ -31,7 +31,7 @@ fn a_portal_answer_falls_back_only_when_it_failed() {
 #[trial]
 fn the_save_options_carry_the_accept_label() {
     let label = |dialog: FileDialog| {
-        let req = SaveRequest::new(&dialog, String::new());
+        let req = SaveRequest::new(&dialog, SaveHint::default(), String::new());
         options(&req, "t").get("accept_label").and_then(|value| match value {
             Value::Str(text) => Some(text.as_str().to_owned()),
             _ => None,
