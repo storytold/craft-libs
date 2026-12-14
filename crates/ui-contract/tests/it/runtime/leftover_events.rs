@@ -114,6 +114,54 @@ fn an_unclaimed_event_reaches_the_host_whatever_has_focus_and_a_claimed_one_does
     assert!(focused.get(), "the field kept the focus through it all");
 }
 
+/// A key the app plays this frame wins over a bare shortcut on it: the press fires nothing and reaches the app with its
+/// physical key, while the same chord with a modifier, a key the app does not play, and a frame without the claim run
+/// their commands (LoopCraft #134: Colemak prints L, a mode switch, on the U position that plays B6).
+#[trial]
+fn a_played_key_wins_over_a_bare_shortcut_and_leaves_modified_chords_to_their_commands() {
+    use craft_ui::runtime::commands::PlayedKeys;
+    let mut frames = Frames::new();
+    let mode = CommandDef::new("playedTrial.mode", "Mode", Scope::app()).with_default(Binding::parse("L").expect("the trial's chord parses"));
+    let shifted = CommandDef::new("playedTrial.shifted", "Shifted", Scope::app()).with_default(Binding::parse("Shift+L").expect("parses"));
+    let catalog = AppCatalog::new(vec![mode, shifted], 1).expect("the trial's catalog is valid");
+    // The piano is played by position: the key at the U position plays, whatever the layout types on it.
+    let piano = PlayedKeys::new(|_typed, physical| physical == Some(Key::U));
+    let unclaimed = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| unclaimed.borrow_mut().extend(unclaimed_events(ui.ctx()));
+    let at = |key: Key, physical: Key, modifiers: Modifiers, pressed: bool| Event::Key {
+        key,
+        physical_key: Some(physical),
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    let fired = |frames: &Frames| take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id.to_string()).collect::<Vec<_>>();
+    frames.commands(CommandInput::new().catalog(catalog.clone()).played_keys(piano.clone()));
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx);
+    unclaimed.borrow_mut().clear();
+
+    frames.frame(vec![at(Key::L, Key::U, Modifiers::NONE, true)], &mut show);
+    frames.frame(vec![at(Key::L, Key::U, Modifiers::NONE, false)], &mut show);
+    assert!(fired(&frames).is_empty(), "the bare L at the played position runs no shortcut");
+    let played: Vec<_> = unclaimed
+        .take()
+        .into_iter()
+        .filter_map(|event| if let Event::Key { physical_key, pressed, .. } = event { Some((physical_key, pressed)) } else { None })
+        .collect();
+    assert_eq!(played, [(Some(Key::U), true), (Some(Key::U), false)], "the app plays the press and release by position");
+
+    frames.frame(vec![at(Key::L, Key::U, Modifiers::SHIFT, true), at(Key::L, Key::U, Modifiers::SHIFT, false)], &mut show);
+    assert_eq!(fired(&frames), ["playedTrial.shifted"], "a chord with a modifier on the played key runs its command");
+    frames.frame(vec![at(Key::L, Key::L, Modifiers::NONE, true), at(Key::L, Key::L, Modifiers::NONE, false)], &mut show);
+    assert_eq!(fired(&frames), ["playedTrial.mode"], "L at its own position, which the app does not play, runs the shortcut");
+
+    frames.commands(CommandInput::new().catalog(catalog));
+    unclaimed.borrow_mut().clear();
+    frames.frame(vec![at(Key::L, Key::U, Modifiers::NONE, true), at(Key::L, Key::U, Modifiers::NONE, false)], &mut show);
+    assert_eq!(fired(&frames), ["playedTrial.mode"], "a frame that plays no keys runs the bare shortcut");
+}
+
 /// With nothing focused and nothing bound, both pastes of a pass are the host's: the second one reaches it as the first
 /// does, though its chord is the shortcut the first one made.
 #[trial]

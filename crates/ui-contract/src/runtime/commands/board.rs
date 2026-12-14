@@ -3,7 +3,7 @@
 
 use super::{
     AppCatalog, CommandChain, CommandGate, CommandInput, CommandScope, CommandSet, CommandState, EditCommands, FirePhase, FireSource, Fired,
-    GateDecision, QuitCommand, ResolvedCommand, Scope, ToolWindowCommand, WindowShortcut, registry, yields_default,
+    GateDecision, PlayedKeys, QuitCommand, ResolvedCommand, Scope, ToolWindowCommand, WindowShortcut, registry, yields_default,
 };
 use crate::contract::Revision;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
@@ -177,6 +177,8 @@ pub(crate) struct Board {
     pending_pastes: HashMap<ViewportId, Fired>,
     /// The app's `CommandInput::paste_reads_clipboard`.
     paste_reads_clipboard: bool,
+    /// The app's `CommandInput::played_keys` for this frame.
+    played: Option<PlayedKeys>,
     /// App-scope commands a key pressed while only their own state disabled them, for the next `FrameOutput`.
     declined: Vec<Fired>,
     /// The commands instances took since the last `FrameOutput`, in order.
@@ -1248,6 +1250,7 @@ pub(crate) fn set_input(ctx: &Context, input: &CommandInput) {
             board.hold_wait = None;
         }
         board.paste_reads_clipboard = input.paste_reads_clipboard;
+        board.played = input.played.clone();
         let stale = board.keymap.as_ref().is_none_or(|cache| {
             cache.platform != platform
                 || cache.generation != generation
@@ -2486,10 +2489,18 @@ pub(crate) fn begin(ctx: &Context) {
         pasted: None,
         paste_at: None,
     };
-    let (delay, mut wait) = with(ctx, |board| {
+    let (delay, mut wait, played) = with(ctx, |board| {
         let wait = if board.hold_wait.as_ref().is_some_and(|wait| wait.viewport == viewport) { board.hold_wait.take() } else { None };
-        (board.hold_delay, wait)
+        (board.hold_delay, wait, board.played.clone())
     });
+    // A bare press of a key the app plays this frame is the app's input (`CommandInput::played_keys`), not a shortcut.
+    let played = |input: &craft_keymap::KeyInput| {
+        let craft_keymap::Mods { cmd, ctrl, alt, shift, .. } = input.mods;
+        !(cmd || ctrl || alt || shift)
+            && played.as_ref().is_some_and(|played| {
+                input.typed.or(input.physical).is_some_and(|typed| played.plays(typed.to_egui(), input.physical.map(craft_keymap::Key::to_egui)))
+            })
+    };
     // A modal layer or a text field that has the keys ends the wait without firing: the key is no longer the shortcut's.
     // PLAN: a tool claim or an IME composition on the key also ends it; the claim stage (kb.C11c, shortcuts-w2) gives the board no signal for either yet.
     if modal_at_start || shortcuts.typing {
@@ -2567,6 +2578,9 @@ pub(crate) fn begin(ctx: &Context) {
         // When the key event arrived: a frame may run it later, and a double press and a hold read the key's own times.
         let time = shortcut.at.unwrap_or(now);
         let key = shortcut.input.physical.or(shortcut.input.typed);
+        if shortcut.phase != FirePhase::Release && played(&shortcut.input) {
+            continue;
+        }
         match shortcut.phase {
             FirePhase::Release => {
                 if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) {
