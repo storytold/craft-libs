@@ -70,7 +70,7 @@ impl Mods {
     /// cmd and ctrl both set `ctrl` and `command`, as egui-winit reports the Ctrl key.
     /// [`Mods::from_egui`] reads the result back as these modifiers, with ctrl folded into cmd off
     /// macOS.
-    pub fn to_egui(self, platform: Platform) -> Modifiers {
+    pub const fn to_egui(self, platform: Platform) -> Modifiers {
         let mods = self.effective(platform);
         let mac = platform.is_mac();
         Modifiers { alt: mods.alt, ctrl: if mac { mods.ctrl } else { mods.cmd }, shift: mods.shift, mac_cmd: mac && mods.cmd, command: mods.cmd }
