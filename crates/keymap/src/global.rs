@@ -326,11 +326,11 @@ impl GlobalHotkeys {
             return Err(GlobalError::TooMany);
         }
         let hotkey = hotkey(chord, self.platform)?;
-        let keys = KeyMap::read(&self.session)?;
-        let (hotkey, slot) = keys.grab(hotkey, chord)?;
-        let _ = self.release(Some(&keys), [], ReleaseMode::Batch);
-        // global-hotkey reports each event with the id of the hotkey registered: an entry on another
-        // key with the same id (after a layout change) would take this chord's events.
+        let keys = registration_mapping(self.platform, [chord], || KeyMap::read(&self.session));
+        let (hotkey, slot) = registration_grab(self.platform, mapping_ref(&keys), hotkey, chord)?;
+        let _ = self.release(keys.as_ref().ok().and_then(Option::as_ref), [], ReleaseMode::Batch);
+        // With chord-derived event IDs, a layout change can put the same ID on different slots.
+        // With Windows registration IDs, a layout change can move a chord to a different slot.
         registration_available(&self.entries, &self.stuck, (hotkey, slot), chord, self.platform)?;
         if self.platform != Platform::Windows {
             inbox().queue.discard_before_registration(&[hotkey]);
@@ -340,9 +340,9 @@ impl GlobalHotkeys {
                 self.discard_rejected(hotkey.id());
             }
         })?;
-        let keys = KeyMap::read(&self.session);
-        if let Err(error) = confirm_registration(keys.as_ref().map_err(Clone::clone), (hotkey, slot), chord) {
-            self.rollback_registration(keys.as_ref().ok(), (hotkey, slot));
+        let keys = registration_mapping(self.platform, [chord], || KeyMap::read(&self.session));
+        if let Err(error) = confirm_registration(self.platform, mapping_ref(&keys), (hotkey, slot), chord) {
+            self.rollback_registration(keys.as_ref().ok().and_then(Option::as_ref), (hotkey, slot));
             if self.platform != Platform::Windows {
                 self.discard_rejected(hotkey.id());
             }
@@ -384,18 +384,22 @@ impl GlobalHotkeys {
 
     /// Replaces the registered chords with `bindings`, and returns those that were refused. A
     /// binding that was already registered for the same command stays registered, so a chord held
-    /// down through the change is not released. If the initial keyboard mapping read fails, every
-    /// binding is refused and the set stays as it is, except that an empty `bindings` still clears
-    /// it. On X11 those grabs stay until a later change can release them.
+    /// down through the change is not released. If the initial keyboard mapping read fails,
+    /// affected bindings are refused. If there are independent Windows bindings to apply, the
+    /// old grabs matching the effective Windows chords refused by the read failure stay registered
+    /// with their old commands, and omitted chords are released. Otherwise the set stays as it is.
+    /// An empty list always clears the set. On X11 an unreadable mapping defers native releases
+    /// until a later change.
     pub fn replace(&mut self, bindings: impl IntoIterator<Item = (CommandRef, Chord)>) -> Vec<Refused> {
-        let keys = KeyMap::read(&self.session);
-        let (wanted, mut refused) = match resolve(bindings.into_iter().collect(), &keys, self.platform) {
+        let bindings: Vec<_> = bindings.into_iter().collect();
+        let keys = registration_mapping(self.platform, bindings.iter().map(|&(_, chord)| chord), || KeyMap::read(&self.session));
+        let (wanted, mut refused) = match resolve(bindings, &keys, self.platform, &self.entries) {
             Ok(resolved) => resolved,
             Err(refused) => return refused,
         };
         let keep = kept(&self.entries, &wanted);
         let gone: Vec<(HotKey, u64)> = self.entries.iter().zip(&keep).filter(|(_, kept)| kept.is_none()).map(|(e, _)| (e.hotkey, e.slot)).collect();
-        let _ = self.release(keys.as_ref().ok(), gone, ReleaseMode::Batch);
+        let _ = self.release(keys.as_ref().ok().and_then(Option::as_ref), gone, ReleaseMode::Batch);
         // Matched again: an entry may have left the set ([`GlobalHotkeys::regrab`]).
         let keep = kept(&self.entries, &wanted);
         // Events the system sent for these chords until they were unregistered go to the
@@ -519,8 +523,9 @@ impl GlobalHotkeys {
                 let Ok(entry) = result else { continue };
                 let (hotkey, chord) = (entry.hotkey, entry.chord);
                 if let Some(keys) = &retry_keys
-                    && let Err(error) = confirm_registration(keys.as_ref().map_err(Clone::clone), (hotkey, entry.slot), chord)
-                        .and_then(|()| registration_available(&self.entries, &self.stuck, (hotkey, entry.slot), chord, self.platform))
+                    && let Err(error) =
+                        confirm_registration(self.platform, keys.as_ref().map(Some).map_err(Clone::clone), (hotkey, entry.slot), chord)
+                            .and_then(|()| registration_available(&self.entries, &self.stuck, (hotkey, entry.slot), chord, self.platform))
                 {
                     *result = Err(error);
                     continue;
@@ -532,11 +537,12 @@ impl GlobalHotkeys {
             }
         }
         held.extend(at.iter().filter_map(|&i| new[i].as_ref().ok().map(|entry| entry.slot)));
-        let keys = KeyMap::read(&self.session);
+        let registered_chords = at.iter().filter_map(|&i| new[i].as_ref().ok().map(|entry| entry.chord));
+        let keys = registration_mapping(self.platform, registered_chords, || KeyMap::read(&self.session));
         let mut rejected = Vec::new();
         for &i in at {
             if let Ok(entry) = &new[i] {
-                if let Err(error) = confirm_registration(keys.as_ref().map_err(Clone::clone), (entry.hotkey, entry.slot), entry.chord) {
+                if let Err(error) = confirm_registration(self.platform, mapping_ref(&keys), (entry.hotkey, entry.slot), entry.chord) {
                     rejected.push((entry.hotkey, entry.slot));
                     held.retain(|&slot| slot != entry.slot);
                     new[i] = Err(error);
@@ -546,7 +552,7 @@ impl GlobalHotkeys {
             }
         }
         for grab in rejected {
-            self.rollback_registration(keys.as_ref().ok(), grab);
+            self.rollback_registration(keys.as_ref().ok().and_then(Option::as_ref), grab);
         }
         if self.platform != Platform::Windows {
             for hotkey in hotkeys {
@@ -885,8 +891,8 @@ impl KeyMap {
     }
 }
 
-/// On these systems one slot corresponds to each hotkey ID. Windows resolves punctuation across
-/// the installed layouts before assigning that ID.
+/// On Windows, the resolved key and modifiers identify the slot, and the native registration
+/// gets a separate ID. On other non-X11 platforms the hotkey ID identifies the slot.
 #[cfg(not(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
 #[derive(PartialEq)]
 struct KeyMap(#[cfg(windows)] craft_win32::keyboard::Layouts);
@@ -902,8 +908,8 @@ impl KeyMap {
 
     fn grab(&self, hotkey: HotKey, _chord: Chord) -> Result<(HotKey, u64), GlobalError> {
         #[cfg(windows)]
-        let hotkey = match _chord.key.name().as_bytes() {
-            [symbol] if symbol.is_ascii_punctuation() => windows_punctuation(_chord, hotkey, self.0.character(u16::from(*symbol)))?,
+        let hotkey = match punctuation_symbol(_chord.key) {
+            Some(symbol) => windows_punctuation(_chord, hotkey, self.0.character(symbol))?,
             _ => hotkey,
         };
         Ok((hotkey, u64::from(hotkey.id())))
@@ -915,6 +921,14 @@ impl KeyMap {
 
     fn lands(&self, hotkey: HotKey) -> Option<u64> {
         Some(u64::from(HotKey::new(Some(hotkey.mods), hotkey.key).id()))
+    }
+}
+
+/// The character of a punctuation key. IntlBackslash is named by its physical position.
+fn punctuation_symbol(key: Key) -> Option<u16> {
+    match key.name().as_bytes() {
+        [symbol] if symbol.is_ascii_punctuation() => Some(u16::from(*symbol)),
+        _ => None,
     }
 }
 
@@ -1112,17 +1126,41 @@ fn has_stuck_grab(stuck: &[Grab], grab: Grab, platform: Platform) -> bool {
     }
 }
 
-fn confirm_registration(keys: Result<&KeyMap, GlobalError>, grab: Grab, chord: Chord) -> Result<(), GlobalError> {
-    keys.and_then(|keys| {
-        if hotkey(chord, Platform::current())
-            .and_then(|hotkey| keys.grab(hotkey, chord))
-            .is_ok_and(|(hotkey, slot)| slot == grab.1 && hotkey.key == grab.0.key && hotkey.mods == grab.0.mods)
-        {
-            Ok(())
-        } else {
-            Err(GlobalError::Os(format!("the keyboard mapping changed while registering {chord}")))
-        }
-    })
+fn needs_registration_mapping(platform: Platform, chord: Chord) -> bool {
+    platform != Platform::Windows || punctuation_symbol(chord.key).is_some()
+}
+
+fn registration_mapping(
+    platform: Platform,
+    chords: impl IntoIterator<Item = Chord>,
+    read: impl FnOnce() -> Result<KeyMap, GlobalError>,
+) -> Result<Option<KeyMap>, GlobalError> {
+    (platform != Platform::Windows || chords.into_iter().any(|chord| needs_registration_mapping(platform, chord) && hotkey(chord, platform).is_ok()))
+        .then(read)
+        .transpose()
+}
+
+fn mapping_ref(keys: &Result<Option<KeyMap>, GlobalError>) -> Result<Option<&KeyMap>, GlobalError> {
+    keys.as_ref().map(Option::as_ref).map_err(Clone::clone)
+}
+
+fn registration_grab(platform: Platform, keys: Result<Option<&KeyMap>, GlobalError>, hotkey: HotKey, chord: Chord) -> Result<Grab, GlobalError> {
+    if !needs_registration_mapping(platform, chord) {
+        return Ok((hotkey, u64::from(hotkey.id())));
+    }
+    keys?.ok_or(GlobalError::Unbindable(chord))?.grab(hotkey, chord)
+}
+
+fn confirm_registration(platform: Platform, keys: Result<Option<&KeyMap>, GlobalError>, grab: Grab, chord: Chord) -> Result<(), GlobalError> {
+    if !needs_registration_mapping(platform, chord) {
+        return Ok(());
+    }
+    let mapped = keys?.and_then(|keys| hotkey(chord, platform).and_then(|hotkey| keys.grab(hotkey, chord)).ok());
+    if mapped.is_some_and(|(hotkey, slot)| slot == grab.1 && hotkey.key == grab.0.key && hotkey.mods == grab.0.mods) {
+        Ok(())
+    } else {
+        Err(GlobalError::Os(format!("the keyboard mapping changed while registering {chord}")))
+    }
 }
 
 fn registration_grabs(keys: Option<&KeyMap>, grab: Grab) -> Vec<Grab> {
@@ -1190,15 +1228,16 @@ fn release_windows(
     result
 }
 
-/// Splits `bindings` into those `keys` can grab and the refused ones. When the keyboard mapping
-/// could not be read, `Err` holds every binding as refused, and the set is to stay as it is; an
-/// empty `bindings` still clears it.
+/// Returns the bindings to apply and any refusals. When applying independent Windows bindings
+/// after a failed mapping read, keep existing entries for the effective chords that failed that read.
 fn resolve(
     bindings: Vec<(CommandRef, Chord)>,
-    keys: &Result<KeyMap, GlobalError>,
+    keys: &Result<Option<KeyMap>, GlobalError>,
     platform: Platform,
+    entries: &[Entry],
 ) -> Result<(Vec<Wanted>, Vec<Refused>), Vec<Refused>> {
     if let Err(error) = keys
+        && platform != Platform::Windows
         && !bindings.is_empty()
     {
         return Err(bindings.into_iter().map(|(command, chord)| Refused { command, chord, error: error.clone() }).collect());
@@ -1206,10 +1245,27 @@ fn resolve(
     let mut wanted = Vec::new();
     let mut refused = Vec::new();
     for (command, chord) in bindings {
-        match hotkey(chord, platform).and_then(|hotkey| keys.as_ref().map_err(Clone::clone)?.grab(hotkey, chord)) {
+        match hotkey(chord, platform).and_then(|hotkey| registration_grab(platform, mapping_ref(keys), hotkey, chord)) {
             Ok((hotkey, slot)) => wanted.push((command, chord, hotkey, slot)),
             Err(error) => refused.push(Refused { command, chord, error }),
         }
+    }
+    if let Err(error) = keys
+        && platform == Platform::Windows
+        && !refused.is_empty()
+    {
+        if wanted.is_empty() {
+            return Err(refused);
+        }
+        wanted.extend(
+            entries
+                .iter()
+                .filter(|entry| {
+                    let chord = entry.chord.effective(platform);
+                    refused.iter().any(|item| &item.error == error && item.chord.effective(platform) == chord)
+                })
+                .map(|entry| (entry.command.clone(), entry.chord, entry.hotkey, entry.slot)),
+        );
     }
     Ok((wanted, refused))
 }
@@ -1964,19 +2020,114 @@ mod tests {
     }
 
     #[test]
+    fn windows_registration_reads_layouts_only_for_supported_punctuation() {
+        let error = GlobalError::Os("could not read the keyboard layouts".to_string());
+        let independent = [chord("Ctrl+F9"), chord("Ctrl+A"), chord("Ctrl+IntlBackslash"), chord("Ctrl+Alt+;")];
+        assert!(matches!(registration_mapping(Platform::Windows, [], || panic!("empty replacement")), Ok(None)));
+        assert!(matches!(registration_mapping(Platform::Windows, independent, || panic!("no punctuation mapping needed")), Ok(None)));
+        let punctuation = chord("Ctrl+;");
+        assert!(matches!(
+            registration_mapping(Platform::Windows, [independent[0], punctuation], || Err(error.clone())),
+            Err(actual) if actual == error
+        ));
+        assert!(matches!(
+            registration_mapping(Platform::Linux, [independent[0]], || Err(error.clone())),
+            Err(actual) if actual == error
+        ));
+    }
+
+    #[test]
+    fn windows_initial_grab_checks_layout_errors_only_for_punctuation() {
+        let error = GlobalError::Os("could not read the keyboard layouts".to_string());
+        let function = chord("Ctrl+F9");
+        let hotkey = hk("Ctrl+F9", Platform::Windows);
+        let grab = (hotkey, u64::from(hotkey.id()));
+        for keys in [Ok(None), Err(error.clone())] {
+            assert_eq!(registration_grab(Platform::Windows, keys, hotkey, function), Ok(grab));
+        }
+
+        let punctuation = chord("Ctrl+;");
+        let hotkey = hk("Ctrl+;", Platform::Windows);
+        assert_eq!(registration_grab(Platform::Windows, Err(error.clone()), hotkey, punctuation), Err(error));
+        assert_eq!(registration_grab(Platform::Windows, Ok(None), hotkey, punctuation), Err(GlobalError::Unbindable(punctuation)));
+    }
+
+    #[test]
+    fn windows_confirmation_checks_layout_errors_only_for_punctuation() {
+        let error = GlobalError::Os("could not read the keyboard layouts".to_string());
+        let mut inbox = Inbox::default();
+        let f9 = windows_entry(&mut inbox, "Ctrl+F9", "record.toggle");
+        let punctuation = windows_entry(&mut inbox, "Ctrl+;", "mic.mute");
+        for keys in [Ok(None), Err(error.clone())] {
+            assert_eq!(confirm_registration(Platform::Windows, keys, (f9.hotkey, f9.slot), f9.chord), Ok(()));
+        }
+        let grab = (punctuation.hotkey, punctuation.slot);
+        let punctuation = punctuation.chord;
+        assert_eq!(confirm_registration(Platform::Windows, Err(error.clone()), grab, punctuation), Err(error));
+        assert!(confirm_registration(Platform::Windows, Ok(None), grab, punctuation).is_err());
+    }
+
+    #[test]
+    fn windows_replace_applies_independent_bindings_when_a_punctuation_read_fails() {
+        let mut inbox = Inbox::default();
+        let existing = [
+            windows_entry(&mut inbox, "Ctrl+/", "old"),
+            windows_entry(&mut inbox, "Ctrl+;", "omit.punctuation"),
+            windows_entry(&mut inbox, "Ctrl+F10", "omit.function"),
+        ];
+        let punctuation = (CommandRef::from("new"), chord("Ctrl+/"));
+        let independent = ("record.toggle".into(), chord("Ctrl+F9"));
+        let error = GlobalError::Os("could not read the keyboard layouts".to_string());
+        let failed = Err(error.clone());
+        let Ok((wanted, refused)) = resolve(vec![punctuation.clone(), independent], &failed, Platform::Windows, &existing) else {
+            panic!("the function key should still be applied");
+        };
+        assert_eq!(wanted[0].1, chord("Ctrl+F9"));
+        assert_eq!(kept(&existing, &wanted), [Some(1), None, None]);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].command, punctuation.0);
+        assert_eq!(refused[0].chord, punctuation.1);
+        assert_eq!(refused[0].error, error);
+
+        assert!(matches!(resolve(vec![punctuation], &failed, Platform::Windows, &existing), Err(refused) if refused.len() == 1));
+        assert!(
+            matches!(resolve(Vec::new(), &Ok(None), Platform::Windows, &existing), Ok((wanted, refused)) if wanted.is_empty() && refused.is_empty())
+        );
+    }
+
+    #[test]
+    fn windows_replace_preserves_a_punctuation_alias_when_the_layout_read_fails() {
+        let mut inbox = Inbox::default();
+        let existing = [windows_entry(&mut inbox, "Cmd+/", "old"), windows_entry(&mut inbox, "Cmd+Shift+/", "omit")];
+        let requested = chord("Ctrl+/");
+        let independent = chord("Ctrl+F9");
+        let error = GlobalError::Os("could not read the keyboard layouts".to_string());
+        let Ok((wanted, refused)) =
+            resolve(vec![("new".into(), requested), ("record.toggle".into(), independent)], &Err(error.clone()), Platform::Windows, &existing)
+        else {
+            panic!("the function key should still be applied");
+        };
+
+        assert_eq!(wanted[0].1, independent);
+        assert_eq!(kept(&existing, &wanted), [Some(1), None]);
+        let old = &existing[0];
+        assert_eq!(wanted[1], (old.command.clone(), old.chord, old.hotkey, old.slot));
+        assert_eq!(refused, [Refused { command: "new".into(), chord: requested, error }]);
+    }
+
+    #[test]
     fn windows_rollback_releases_recorded_ids_after_confirmation_read_fails() {
         let error = GlobalError::Os("could not read the keyboard layouts".to_string());
         let keys = Err(error.clone());
         let requested = chord("Ctrl+;");
         let mapped = hk("Ctrl+Shift+,", Platform::Windows);
-        let f9 = hk("Ctrl+F9", Platform::Windows);
         let mut inbox = Inbox::default();
-        let grabs = [mapped, f9].map(|hotkey| (inbox.register_windows(hotkey).unwrap(), u64::from(hotkey.id())));
+        let grabs = std::array::from_fn::<_, 2, _>(|_| (inbox.register_windows(mapped).unwrap(), u64::from(mapped.id())));
         let mut stuck = Vec::new();
         let mut released = Vec::new();
         for grab in grabs {
-            assert_eq!(confirm_registration(keys.as_ref().map_err(Clone::clone), grab, requested), Err(error.clone()));
-            let releases = registration_releases(keys.as_ref().ok(), grab, &[]);
+            assert_eq!(confirm_registration(Platform::Windows, mapping_ref(&keys), grab, requested), Err(error.clone()));
+            let releases = registration_releases(None, grab, &[]);
             release_windows(&mut stuck, releases, |hotkey| {
                 released.push(hotkey);
                 Ok(())
@@ -2319,9 +2470,9 @@ mod tests {
 
     #[test]
     fn replace_leaves_the_set_alone_when_the_keyboard_mapping_cannot_be_read() {
-        let failed: Result<KeyMap, GlobalError> = Err(GlobalError::Os("cannot read the keyboard mapping".to_string()));
+        let failed: Result<Option<KeyMap>, GlobalError> = Err(GlobalError::Os("cannot read the keyboard mapping".to_string()));
         let bindings = vec![(CommandRef::from("record.toggle"), chord("Ctrl+F9")), (CommandRef::from("mic.mute"), chord("Ctrl+F10"))];
-        match resolve(bindings, &failed, Platform::Linux) {
+        match resolve(bindings, &failed, Platform::Linux, &[]) {
             Err(refused) => {
                 let chords: Vec<_> = refused.iter().map(|r| (r.chord, r.error.clone())).collect();
                 let error = GlobalError::Os("cannot read the keyboard mapping".to_string());
@@ -2330,7 +2481,7 @@ mod tests {
             Ok(_) => panic!("bindings were resolved without a keyboard mapping"),
         }
         // An empty replacement clears the set without the mapping.
-        assert!(matches!(resolve(Vec::new(), &failed, Platform::Linux), Ok((wanted, refused)) if wanted.is_empty() && refused.is_empty()));
+        assert!(matches!(resolve(Vec::new(), &failed, Platform::Linux, &[]), Ok((wanted, refused)) if wanted.is_empty() && refused.is_empty()));
     }
 
     #[test]
@@ -2669,10 +2820,12 @@ mod tests {
         let us = key_map(&[(24, [0x71, 0x51, 0x71, 0x51, 0, 0]), (38, [0x61, 0x41, 0x61, 0x41, 0, 0])]);
         let fr = key_map(&[(24, [0x61, 0x41, 0x61, 0x41, 0, 0]), (38, [0x71, 0x51, 0x71, 0x51, 0, 0])]);
         let wanted =
-            resolve(vec![("record.toggle".into(), chord("Ctrl+Q")), ("select.all".into(), chord("Ctrl+A"))], &Ok(us), Platform::Linux).unwrap().0;
+            resolve(vec![("record.toggle".into(), chord("Ctrl+Q")), ("select.all".into(), chord("Ctrl+A"))], &Ok(Some(us)), Platform::Linux, &[])
+                .unwrap()
+                .0;
         let (new, _) = new_entries(&[None, None], &wanted, Platform::Linux);
         for entry in new.iter().map(|e| e.as_ref().unwrap()) {
-            assert!(matches!(confirm_registration(Ok(&fr), (entry.hotkey, entry.slot), entry.chord), Err(GlobalError::Os(_))));
+            assert!(matches!(confirm_registration(Platform::Linux, Ok(Some(&fr)), (entry.hotkey, entry.slot), entry.chord), Err(GlobalError::Os(_))));
             let grabs = registration_grabs(Some(&fr), (entry.hotkey, entry.slot));
             let (released, sent, stuck) = to_release(Some(&fr), Vec::new(), grabs.clone(), &[]);
             assert_eq!(sent, grabs);
@@ -2683,22 +2836,22 @@ mod tests {
             assert_ne!(fr.lands(entry.hotkey), Some(entry.slot));
         }
         let q = grab(&fr, "Ctrl+Q").unwrap();
-        assert_eq!(confirm_registration(Ok(&fr), q, chord("Ctrl+Q")), Ok(()));
+        assert_eq!(confirm_registration(Platform::Linux, Ok(Some(&fr)), q, chord("Ctrl+Q")), Ok(()));
         let native = Inbox::default().register_windows(q.0).unwrap();
-        assert_eq!(confirm_registration(Ok(&fr), (native, q.1), chord("Ctrl+Q")), Ok(()));
+        assert_eq!(confirm_registration(Platform::Linux, Ok(Some(&fr)), (native, q.1), chord("Ctrl+Q")), Ok(()));
         assert_eq!(registration_grabs(Some(&fr), q), [q]);
         let empty = key_map(&[]);
-        assert!(confirm_registration(Ok(&empty), q, chord("Ctrl+Q")).is_err());
+        assert!(confirm_registration(Platform::Linux, Ok(Some(&empty)), q, chord("Ctrl+Q")).is_err());
         let (released, sent, stuck) = to_release(Some(&empty), Vec::new(), registration_grabs(Some(&empty), q), &[]);
         assert!(released.is_empty());
         assert!(sent.is_empty());
         assert_eq!(stuck, [q]);
         let error = GlobalError::Os("cannot read the keyboard mapping".into());
-        assert_eq!(confirm_registration(Err(error.clone()), q, chord("Ctrl+Q")), Err(error));
+        assert_eq!(confirm_registration(Platform::Linux, Err(error.clone()), q, chord("Ctrl+Q")), Err(error));
         assert_eq!(to_release(None, Vec::new(), registration_grabs(None, q), &[]).2, [q]);
         let symbols = key_map(&[(59, [0x3b, 0x2e, 0x3b, 0x2e, 0, 0])]);
         let period = grab(&symbols, "Ctrl+.").unwrap();
-        assert_eq!(confirm_registration(Ok(&symbols), period, chord("Ctrl+.")), Ok(()));
+        assert_eq!(confirm_registration(Platform::Linux, Ok(Some(&symbols)), period, chord("Ctrl+.")), Ok(()));
     }
 
     #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
@@ -2711,7 +2864,7 @@ mod tests {
         (kept.hotkey, kept.slot) = grab(&us, "Ctrl+A").unwrap();
         kept.hotkey = fr.release(kept.hotkey, kept.slot).unwrap();
         assert_ne!(kept.slot, q.1);
-        assert_eq!(confirm_registration(Ok(&us), q, chord("Ctrl+Q")), Ok(()));
+        assert_eq!(confirm_registration(Platform::Linux, Ok(Some(&us)), q, chord("Ctrl+Q")), Ok(()));
         assert_eq!(
             registration_available(std::slice::from_ref(&kept), &[], q, chord("Ctrl+Q"), Platform::Linux),
             Err(GlobalError::Duplicate(chord("Ctrl+Q")))
@@ -2788,7 +2941,7 @@ mod tests {
         let a = grab(&us, "Ctrl+A").unwrap();
         assert_eq!(actual.1, a.1);
         for (held, expected) in [(a.1, q), (q.1, actual)] {
-            assert!(matches!(confirm_registration(Ok(&fr), q, chord("Ctrl+Q")), Err(GlobalError::Os(_))));
+            assert!(matches!(confirm_registration(Platform::Linux, Ok(Some(&fr)), q, chord("Ctrl+Q")), Err(GlobalError::Os(_))));
             let grabs = registration_releases(Some(&fr), q, &[held]);
             assert_eq!(grabs, [expected]);
             let (released, sent, stuck) = to_release(Some(&fr), Vec::new(), grabs, &[held]);
@@ -2812,7 +2965,7 @@ mod tests {
         let mut select = entry("Ctrl+A", "select.all");
         (select.hotkey, select.slot) = a;
         let entries = [select];
-        assert!(matches!(confirm_registration(Ok(&fr), q, chord("Ctrl+Q")), Err(GlobalError::Os(_))));
+        assert!(matches!(confirm_registration(Platform::Linux, Ok(Some(&fr)), q, chord("Ctrl+Q")), Err(GlobalError::Os(_))));
         let grabs = registration_releases(Some(&fr), q, &[a.1]);
         assert_eq!(grabs, [q]);
         let (released, sent, stuck) = to_release(Some(&fr), Vec::new(), grabs, &[a.1]);
@@ -2830,7 +2983,7 @@ mod tests {
         let us_fr = key_map(&[(24, [0x71, 0x51, 0x61, 0x41, 0, 0])]);
         let q = grab(&us, "Ctrl+Q").unwrap();
         assert_eq!(us_fr.lands(q.0), Some(q.1));
-        assert!(matches!(confirm_registration(Ok(&us_fr), q, chord("Ctrl+Q")), Err(GlobalError::Os(_))));
+        assert!(matches!(confirm_registration(Platform::Linux, Ok(Some(&us_fr)), q, chord("Ctrl+Q")), Err(GlobalError::Os(_))));
         let (released, sent, stuck) = to_release(Some(&us_fr), Vec::new(), registration_grabs(Some(&us_fr), q), &[]);
         assert_eq!(released, [q.0]);
         assert_eq!(sent, [q]);
