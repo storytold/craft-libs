@@ -9,7 +9,7 @@ use super::text::{TextEnv, TextLayout, TextRun};
 use crate::fonts::document::DocumentFaces;
 use crate::fonts::stack_facts;
 use crate::fonts::{FaceBytes, FaceState, FontRef};
-use crate::runtime::egui::memory;
+use crate::runtime::egui::{areas, memory};
 use crate::style::{Corners, DataColor, Ink, StyleColor, SurfaceKind, SurfaceStyle, TypeRole, UiTokens, ink_color, rule_look, surface_style};
 use craft_i18n::Direction;
 use craft_theme::Srgba;
@@ -475,6 +475,11 @@ impl<'a> Draw<'a> {
         run.layout(self.painter.ctx(), &self.text_env(), max_width)
     }
 
+    /// The width of `run` at its readable least ([`TextRun::READABLE_CHARACTERS`]).
+    pub(crate) fn least_width(&self, run: &TextRun<'_>) -> f32 {
+        run.least_width(self.painter.ctx(), &self.text_env())
+    }
+
     /// Records that the face dropped its label, so the component's tooltip text does not count it.
     pub fn drop_label(&self) {
         self.record.borrow_mut().label_dropped = true;
@@ -489,7 +494,7 @@ impl<'a> Draw<'a> {
             record.elided = Some(layout.full().to_owned());
         }
         drop(record);
-        super::text::note_painted(self.painter.ctx(), layout);
+        super::text::note_painted(self.painter.ctx(), self.painter.layer_id(), layout);
         // A run cut to nothing (an elided label in no room) has no glyphs, and egui gives it NaN bounds.
         if !layout.galley.mesh_bounds.is_finite() {
             return;
@@ -1048,10 +1053,15 @@ impl<'a> Draw<'a> {
         }
     }
 
+    /// How far in this painter's layer points a shape's feathered edge spans when tessellated into
+    /// [`kept_mesh`](Self::kept_mesh) (`0.0` when feathering is off).
+    pub fn feather_reach(&self) -> f32 {
+        areas::feather_reach(self.painter.ctx(), self.painter.layer_id())
+    }
+
     /// How much the context scales this painter's layer, 1 for a layer it does not transform.
     fn layer_scale(&self) -> f32 {
-        let transform = self.painter.ctx().layer_transform_to_global(self.painter.layer_id());
-        transform.map(|transform| transform.scaling).filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(1.0)
+        areas::layer_scale(self.painter.ctx(), self.painter.layer_id())
     }
 }
 

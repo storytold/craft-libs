@@ -462,6 +462,10 @@ pub struct ListRow<'a> {
     /// The line under the row's label: `Solid` underlines the label span, `Dashed` draws a dashed line under it.
     #[prop]
     pub(super) underline: LabelUnderline,
+    /// A label too long for its row is cut in the middle, keeping its start and its end (a layer name), instead of at
+    /// its end.
+    #[prop]
+    pub(super) elide_middle: bool,
     /// A filled right triangle in the row's trailing top corner, in the label's ink: it marks the list's current row
     /// and mirrors.
     #[prop]
@@ -742,6 +746,7 @@ impl<'a> ListRow<'a> {
             divider_below: true,
             italic: false,
             underline: LabelUnderline::None,
+            elide_middle: false,
             corner_mark: false,
             thumbnails_only: false,
             stripe: None,
@@ -1101,7 +1106,10 @@ impl<'a> ListRow<'a> {
             !self.trailing.iter().any(|held| matches!(&held.item, TrailingItem::Part { part: have, .. } if *have == part)),
             "trailing part {part:?} is already in the row"
         );
-        self.trailing.push(Trailing { item: TrailingItem::Part { part, face, name: name.into(), enabled: true, revealed: false }, optional: false });
+        self.trailing.push(Trailing {
+            item: TrailingItem::Part { part, face, name: name.into(), enabled: true, revealed: false, on: false },
+            optional: false,
+        });
         self
     }
 
@@ -1210,6 +1218,20 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// Sets whether the trailing `part` added earlier shows a state that holds (a layer's lock): its icon rests in the
+    /// row's full ink rather than the faint ink of a rail action, so it does not read as disabled.
+    #[must_use]
+    pub fn part_on(mut self, part: TrailingPart, on: bool) -> Self {
+        for trailing in &mut self.trailing {
+            if let TrailingItem::Part { part: held, on: value, .. } = &mut trailing.item
+                && *held == part
+            {
+                *value = on;
+            }
+        }
+        self
+    }
+
     /// A drag that starts on `spot` drags `payload` through the drag session, with a ghost as large as the part, and
     /// reports [`RowEvent::PartDrag`]; the row does not drag.
     ///
@@ -1232,8 +1254,13 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// The payload of the drag that starts on `spot`, if it drags.
+    /// The payload of the drag that starts on `spot`, if it drags. A disabled trailing part is no drag handle.
     pub(super) fn drag_at(&self, spot: RowDragSpot) -> Option<&ThumbPayload> {
+        if let RowDragSpot::Trailing(part) = spot
+            && self.trailing.iter().any(|held| matches!(&held.item, TrailingItem::Part { part: have, enabled: false, .. } if *have == part))
+        {
+            return None;
+        }
         self.drags.iter().find(|(held, _)| *held == spot).map(|(_, payload)| payload)
     }
 }

@@ -103,6 +103,15 @@ fn only_the_current_item_with_a_language_shows_its_label() {
     }
 }
 
+/// Not in Dictionary and Change To share one label column: their fields start at one edge.
+#[trial]
+fn the_two_word_fields_start_at_one_edge() {
+    let (fixture, _) = shown_dialog(CheckSpellingDialog::new(items()));
+    let start = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect.min.x;
+    let (word, change_to) = (start("Not in Dictionary:"), start("Change To:"));
+    assert!((word - change_to).abs() <= 0.5, "Not in Dictionary starts at {word}, Change To at {change_to}");
+}
+
 #[trial]
 fn ignore_reports_its_item_and_restart_shows_the_first_item() {
     let dialog = Rc::new(RefCell::new(CheckSpellingDialog::new(items())));

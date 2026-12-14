@@ -749,9 +749,12 @@ impl BodyHooks<'_> {
             _ => Some(GesturePhase::Commit),
         };
         if let Some(ended) = ended {
-            if ended == GesturePhase::Cancel && !moving.from_press {
-                windows::act(&ctx, viewport, WindowAction::SetOuterPosition(moving.start.min));
-                moving.at = moving.start;
+            if ended == GesturePhase::Cancel {
+                crate::runtime::drag::cancel_from(&ctx, core.id, craft_behavior::CancelReason::Escape);
+                if !moving.from_press {
+                    windows::act(&ctx, viewport, WindowAction::SetOuterPosition(moving.start.min));
+                    moving.at = moving.start;
+                }
             } else if moving.tracked && moving.begun {
                 moving.at = outer;
             } else if moving.begun
@@ -776,6 +779,7 @@ impl BodyHooks<'_> {
                 self.reports.push(change(moving.at, ended));
             }
             windows::note_moved_pointer(&ctx, viewport, None);
+            windows::end_tracked_move(&ctx, viewport);
             self.mode.moving = None;
             return;
         }
@@ -906,11 +910,11 @@ impl BodyHooks<'_> {
                 crate::primitives::sensing::hand_over_press(&ctx, at.id, MOVE_BAND.into(), rect.min + grab);
             }
         }
-        let edges = match &props.mount {
-            _ if own_full_window => ResizeEdges::ALL,
-            Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => overlay.resize.edges,
-            Mount::Window { resize } => resize.edges,
-            _ => ResizeEdges::NONE,
+        let (edges, corners_only) = match &props.mount {
+            _ if own_full_window => (ResizeEdges::ALL, false),
+            Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => (overlay.resize.edges, overlay.resize.corners_only),
+            Mount::Window { resize } => (resize.edges, resize.corners_only),
+            _ => (ResizeEdges::NONE, false),
         };
         if edges == ResizeEdges::NONE || !stands.grips {
             return;
@@ -927,7 +931,9 @@ impl BodyHooks<'_> {
         let caller_sizes = overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller);
         let grip_name = props.resize_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
         for (index, (dx, dy, cursor)) in GRIPS.into_iter().enumerate() {
-            if held != Some(index) && !grip_stands(edges, pinned, dx, dy) {
+            // With `corners_only` the edge grips step aside, so only the corners between the edges resize.
+            let edge_grip = dx == 0 || dy == 0;
+            if held != Some(index) && (!grip_stands(edges, pinned, dx, dy) || (corners_only && edge_grip)) {
                 continue;
             }
             let span = |edge: i8, low: f32, high: f32, deep: f32| match edge {
