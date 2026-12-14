@@ -530,6 +530,50 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// The prefix bindings in scope while rendering, indexed both by prefix and by
+/// URI so an attribute's prefix is found without scanning every binding.
+#[derive(Default)]
+struct Scope {
+    by_prefix: HashMap<String, String>,
+    by_uri: HashMap<String, std::collections::BTreeSet<String>>,
+}
+
+impl Scope {
+    fn get(&self, prefix: &str) -> Option<&String> {
+        self.by_prefix.get(prefix)
+    }
+
+    /// Binds `prefix` to `uri` and returns the URI it was bound to before.
+    fn bind(&mut self, prefix: String, uri: String) -> Option<String> {
+        let old = self.by_prefix.insert(prefix.clone(), uri.clone());
+        if let Some(o) = &old {
+            self.forget(o, &prefix);
+        }
+        self.by_uri.entry(uri).or_default().insert(prefix);
+        old
+    }
+
+    fn unbind(&mut self, prefix: &str) {
+        if let Some(o) = self.by_prefix.remove(prefix) {
+            self.forget(&o, prefix);
+        }
+    }
+
+    fn forget(&mut self, uri: &str, prefix: &str) {
+        if let Some(set) = self.by_uri.get_mut(uri) {
+            set.remove(prefix);
+            if set.is_empty() {
+                self.by_uri.remove(uri);
+            }
+        }
+    }
+
+    /// The smallest prefix bound to `uri`, which keeps the output deterministic.
+    fn prefix_for(&self, uri: &str) -> Option<&str> {
+        self.by_uri.get(uri).and_then(|s| s.iter().next()).map(String::as_str)
+    }
+}
+
 impl Document {
     /// An XML text rendition (for reading, not byte-exact source).
     pub fn to_xml(&self, max_bytes: usize) -> String {
@@ -539,7 +583,7 @@ impl Document {
         // since the last start element, and `undo` records, per open element,
         // what to restore when it closes. Each element therefore costs only
         // the namespace events that belong to it.
-        let mut in_scope: HashMap<String, String> = HashMap::new();
+        let mut in_scope = Scope::default();
         let mut pending: Vec<(String, String)> = Vec::new();
         let mut undo: Vec<Vec<(String, Option<String>)>> = Vec::new();
         for n in &self.nodes {
@@ -570,7 +614,7 @@ impl Document {
                     let mut restore: Vec<(String, Option<String>)> = Vec::new();
                     for (p, u) in opened {
                         if in_scope.get(&p) != Some(&u) {
-                            let old = in_scope.insert(p.clone(), u.clone());
+                            let old = in_scope.bind(p.clone(), u.clone());
                             restore.push((p.clone(), old));
                             to_declare.push((p, u));
                         }
@@ -584,12 +628,7 @@ impl Document {
                     for a in attributes {
                         // Use a prefix bound to this URI in the current scope; the
                         // smallest one keeps the output deterministic.
-                        let p = a
-                            .namespace
-                            .as_deref()
-                            .and_then(|u| in_scope.iter().filter(|(_, v)| v.as_str() == u).map(|(p, _)| p.as_str()).min())
-                            .map(|p| format!("{p}:"))
-                            .unwrap_or_default();
+                        let p = a.namespace.as_deref().and_then(|u| in_scope.prefix_for(u)).map(|p| format!("{p}:")).unwrap_or_default();
                         out.push_str(&format!(" {p}{}=\"{}\"", a.name, esc(&a.value)));
                     }
                     out.push_str(">\n");
@@ -601,11 +640,9 @@ impl Document {
                     for (p, old) in undo.pop().unwrap_or_default().into_iter().rev() {
                         match old {
                             Some(u) => {
-                                in_scope.insert(p, u);
+                                in_scope.bind(p, u);
                             }
-                            None => {
-                                in_scope.remove(&p);
-                            }
+                            None => in_scope.unbind(&p),
                         }
                     }
                     out.push_str(&"  ".repeat((*depth).min(64)));
@@ -1054,6 +1091,28 @@ mod tests {
         let xml = doc.to_xml(1_000_000);
         assert!(xml.contains(" foo:k=\"v\" bar:k=\"v\">\n  <child"), "{xml}");
         assert!(xml.contains("<child xmlns:foo=\"urn:2\" xmlns:bar=\"urn:1\" bar:k=\"v\" foo:k=\"v\">"), "{xml}");
+    }
+
+    #[test]
+    fn to_xml_attribute_lookup_does_not_scan_every_binding() {
+        let mut nodes = Vec::new();
+        for i in 0..20_000 {
+            nodes.push(Node::Namespace { prefix: format!("p{i}"), uri: format!("urn:{i}") });
+        }
+        let attributes = (0..20_000)
+            .map(|i| {
+                let mut a = ns_attr(&format!("urn:{}", 19_999 - i));
+                a.name = format!("k{i}");
+                a
+            })
+            .collect();
+        nodes.push(Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes });
+        nodes.push(Node::End { depth: 0, name: "root".into() });
+        let doc = Document { nodes, ..Default::default() };
+        let started = std::time::Instant::now();
+        let xml = doc.to_xml(usize::MAX);
+        assert!(xml.contains(" p19999:k0=\"v\" p19998:k1=\"v\""));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]
