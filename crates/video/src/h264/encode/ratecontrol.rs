@@ -115,16 +115,33 @@ pub struct RateControl {
     inter_n: u64,
     /// Lowest QPY constant quality may reach: 0, or -QpBdOffset above 8 bits.
     pub qp_min: f64,
+    /// Average rate-model term of the frames coded in about the last second (all types).
+    recent_s: f64,
+    recent_n: f64,
+    /// Type and measured `bits · qscale / cplx` of the frame coded last.
+    last_c: Option<(usize, f64)>,
+    /// Predicted sizes of the frames that have a QP and are not coded yet (the rest of a batch of B-frames).
+    vbv_pending: std::collections::VecDeque<f64>,
+    /// Complexity of the frame each type's coefficient was last measured on.
+    coef_cplx: [f64; 3],
 }
 
+/// The rate-model coefficients (I, P, B) before any frame is measured.
+const START_COEF: [f64; 3] = [1.6, 1.4, 1.2];
+
 impl RateControl {
+    /// Whether the coefficient of frame type `ti` was measured on a picture several times simpler than `cplx`.
+    fn stale(&self, ti: usize, cplx: f64) -> bool {
+        self.coef_n[ti] > 0 && cplx > 4.0 * self.coef_cplx[ti]
+    }
+
     pub fn new(kind: RcKind, fps: f64, vbv_maxrate_kbps: Option<u32>, vbv_buf_kbits: Option<u32>) -> Self {
         let max = vbv_maxrate_kbps.map_or(0.0, |k| k as f64 * 1000.0 / fps);
         let size = vbv_buf_kbits.map_or(0.0, |k| k as f64 * 1000.0);
         RateControl {
             kind,
             fps,
-            coef: [1.6, 1.4, 1.2],
+            coef: START_COEF,
             coef_n: [0; 3],
             total_bits: 0.0,
             frames: 0,
@@ -140,6 +157,11 @@ impl RateControl {
             inter_s: 0.0,
             inter_n: 0,
             qp_min: 0.0,
+            recent_s: 0.0,
+            recent_n: 0.0,
+            last_c: None,
+            vbv_pending: std::collections::VecDeque::new(),
+            coef_cplx: [0.0; 3],
         }
     }
 
@@ -221,6 +243,17 @@ impl RateControl {
                 let abr_buffer = (bpf * self.fps.max(1.0) * 0.25).max(bpf);
                 let overflow = (1.0 + (self.total_bits - bpf * self.frames as f64) / abr_buffer).clamp(0.5, 2.0);
                 rf *= overflow;
+                // With a maximum rate the average may not be chased past it: far under the average (after a long
+                // stretch of empty picture) the terms above ask for many times the maximum, the VBV buffer runs
+                // empty and stays empty, and every frame gets whatever one frame interval refills, an I frame no
+                // more than a B frame. So a frame like the recent ones costs at most the maximum rate's share while
+                // the buffer is half full or fuller, and down to half of that as it empties, which settles the
+                // buffer at half full with the stream at the maximum rate. Not before a full second is coded: until
+                // then the first I frame dominates the recent average, which would hold every clip's opening back.
+                if self.vbv_max_bits_per_frame > 0.0 && self.vbv_size > 0.0 && self.recent_n >= self.fps.max(1.0) {
+                    let share = (0.5 + self.vbv_fill / self.vbv_size).min(1.0);
+                    rf = rf.max(self.recent_s / (self.vbv_max_bits_per_frame * share));
+                }
                 let q = rf * cplx.powf(1.0 - QCOMP) * type_factor(t);
                 qscale2qp(q)
             }
@@ -245,14 +278,38 @@ impl RateControl {
         let mut qp = qp.clamp(1.0, 51.0);
         // VBV: make sure the predicted frame size fits in the buffer.
         if self.vbv_size > 0.0 {
-            let fill = self.vbv_fill;
-            for _ in 0..60 {
-                let pred = self.coef[ti] * cplx / qp2qscale(qp);
-                if pred <= fill * 0.8 || qp >= 51.0 {
-                    break;
-                }
-                qp += 0.5;
+            // What the frames of this batch that already have a QP will take is not in `vbv_fill` yet.
+            let fill = (self.vbv_fill - self.vbv_pending.iter().sum::<f64>()).max(0.0);
+            // The coefficient of this frame type, or the one the last frame measured if that is higher: when the
+            // picture changes (empty to busy), a type not coded since still carries the old picture's coefficient
+            // and predicts a fraction of the real size.
+            const TYPE_RATIO: [f64; 3] = [1.2, 1.0, 0.85];
+            let borrowed = self.last_c.map(|(last, c)| c * TYPE_RATIO[ti] / TYPE_RATIO[last]).filter(|c| *c > self.coef[ti]);
+            let mut coef = borrowed.unwrap_or(self.coef[ti]);
+            // A coefficient measured on a far simpler picture (an empty one) says nothing about this one, and the
+            // last frame's is no better until a frame of the new picture is coded, or was measured at a QP far below
+            // the one this frame needs. The first frames of the new picture are sized like the first frames of a
+            // clip: with no less than the coefficient the encoder starts from.
+            let stale = self.stale(ti, cplx);
+            if stale {
+                coef = coef.max(START_COEF[ti]);
             }
+            // A borrowed or starting coefficient is a rougher guess (it was measured on another frame type at
+            // another QP, or not at all), so the frame may plan on half of the buffer instead of 80% of it.
+            let mut room = fill * if borrowed.is_some() || stale { 0.5 } else { 0.8 };
+            // A P or B frame is one of many: let it take what a quarter second of them would share, so a full
+            // buffer is spent over several frames at a QP that rises with each, and not in a handful of frames at
+            // the lowest QP followed by frames at the highest. The coefficient follows the QP (a frame costs more
+            // than `1 / qscale` says as the QP rises), so a slow rise is also what keeps the predictions right.
+            if ti != 0 {
+                room = room.min(fill / (self.fps * 0.25).max(1.25));
+            }
+            // Up to QP 51 from wherever the rate model put it: a limit on the number of steps stops short of the QP
+            // that fits when the model asks for the lowest one.
+            while qp < 51.0 && coef * cplx / qp2qscale(qp) > room {
+                qp = (qp + 0.5).min(51.0);
+            }
+            self.vbv_pending.push_back(coef * cplx / qp2qscale(qp));
         }
         self.last_q = qp;
         qp
@@ -265,7 +322,10 @@ impl RateControl {
         let q = qp2qscale(qp);
         let c = bits as f64 * q / cplx;
         let n = self.coef_n[ti];
-        let w = if n == 0 { 1.0 } else { 0.35f64.max(1.0 / (n + 1) as f64) };
+        // The first measurement on a far busier picture replaces the coefficient: averaged with the one from the
+        // empty picture it would predict a fraction of the next frame's size.
+        let w = if n == 0 || self.stale(ti, cplx) { 1.0 } else { 0.35f64.max(1.0 / (n + 1) as f64) };
+        self.coef_cplx[ti] = cplx;
         self.coef[ti] = self.coef[ti] * (1.0 - w) + c * w;
         self.coef_n[ti] += 1;
         // If a type has never been observed, keep it proportional to observed ones.
@@ -280,6 +340,11 @@ impl RateControl {
             self.inter_s += s_frame;
             self.inter_n += 1;
         }
+        let window = self.fps.max(1.0);
+        self.recent_n = (self.recent_n + 1.0).min(window);
+        self.recent_s += (s_frame - self.recent_s) / self.recent_n;
+        self.last_c = Some((ti, c));
+        self.vbv_pending.pop_front();
         self.total_bits += bits as f64;
         if let Some(p) = self.inflight.pop_front() {
             self.model_done += p;
@@ -323,6 +388,30 @@ mod tests {
             assert!((remaining_bits[i] - planned_bits[i..].iter().sum::<f64>()).abs() < f64::EPSILON);
         }
         assert_eq!(remaining_bits[planned_bits.len()], 0.0);
+    }
+
+    #[test]
+    fn busy_picture_after_empty_picture_does_not_underflow_the_vbv_buffer() {
+        // Ten seconds of empty picture teach the model a coefficient a hundredth of what the busy picture after
+        // it costs. The busy frames cost `cplx / qscale` bits here, less than the model's own starting guess.
+        let (fps, max_kbps, buf_kbits) = (24.0, 20_000u32, 40_000u32);
+        let mut rc = RateControl::new(RcKind::Abr { kbps: 16_000 }, fps, Some(max_kbps), Some(buf_kbits));
+        let kind = |i: usize| if i % 48 == 0 { SliceType::I } else { SliceType::P };
+        let (empty, busy) = (65_280.0, 35_000_000.0);
+        for i in 0..240 {
+            let qp = rc.frame_qp(kind(i), empty, i);
+            rc.update(kind(i), qp, empty, (0.01 * empty / qp2qscale(qp)) as u64);
+        }
+        // The decoder's buffer, full after the empty stretch, tracked here and not by the encoder.
+        let (size, refill) = (f64::from(buf_kbits) * 1000.0, f64::from(max_kbps) * 1000.0 / fps);
+        let mut fill = size;
+        for i in 240..264 {
+            let qp = rc.frame_qp(kind(i), busy, i);
+            let bits = busy / qp2qscale(qp);
+            assert!(bits <= fill, "busy frame {} takes {:.1} Mbit of the {:.1} Mbit in the buffer", i - 240, bits / 1e6, fill / 1e6);
+            rc.update(kind(i), qp, busy, bits as u64);
+            fill = (fill - bits + refill).min(size);
+        }
     }
 
     #[test]
