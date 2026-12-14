@@ -218,7 +218,7 @@ pub struct TwoPass {
     suffix: Vec<Vec<f64>>,
     /// Decaying weighted sums of the fit of y = ln(bits / bits1) to x = ln(qscale1 / qscale): w, wx, wy, wxx, wxy.
     fit: [f64; 5],
-    /// Frames planned and not yet coded: index and predicted size.
+    /// Frames planned and not yet coded: index and predicted size at the quantiser they will be coded at.
     inflight: std::collections::VecDeque<(usize, f64)>,
 }
 
@@ -251,6 +251,12 @@ impl TwoPass {
         let t = ((alpha - lo) / (hi - lo)).clamp(0.0, 1.0);
         let (a, b) = (self.suffix[g - 1].get(i).copied().unwrap_or(0.0), self.suffix[g].get(i).copied().unwrap_or(0.0));
         if a > 0.0 && b > 0.0 { (a.ln() * (1.0 - t) + b.ln() * t).exp() } else { a * (1.0 - t) + b * t }
+    }
+
+    /// The size the fitted model expects frame `i` to take at qscale `q`.
+    fn predicted(&self, i: usize, q: f64) -> f64 {
+        let (a, alpha) = self.model();
+        self.bits1.get(i).zip(self.q1.get(i)).map_or(0.0, |(b1, q1)| a.exp() * b1 * (q1 / q).powf(alpha))
     }
 
     /// Learn from frame `i`, coded at qscale `q` in `bits`. A frame weighs as much as the larger of its two sizes: the
@@ -535,10 +541,6 @@ impl RateControl {
                 let pad = bpf * (self.fps * 0.1).max(1.0);
                 let f = ((remaining + pad) / (budget + pad)).powf(1.0 / alpha).clamp(0.25, 4.0);
                 let q = tp.plan.get(i).map_or(1.0, |p| p * f);
-                let predicted = a.exp() * tp.bits1.get(i).zip(tp.q1.get(i)).map_or(0.0, |(b, q1)| b * (q1 / q).powf(alpha));
-                if let RcKind::TwoPass(tp) = &mut self.kind {
-                    tp.inflight.push_back((i, predicted));
-                }
                 qscale2qp(q)
             }
         };
@@ -553,6 +555,14 @@ impl RateControl {
                 }
                 qp += 0.5;
             }
+        }
+        // The second pass sets aside what the frame is expected to take until it is coded: at the quantiser it is coded at,
+        // which the buffer (and the quantiser's range) may have moved away from the plan's. Reserved at the plan's, a frame
+        // the buffer made coarser kept bits from the frames planned with it that it would not take.
+        if let RcKind::TwoPass(tp) = &mut self.kind {
+            let i = index_in_coding_order.min(tp.plan.len().saturating_sub(1));
+            let predicted = tp.predicted(i, qp2qscale(qp));
+            tp.inflight.push_back((i, predicted));
         }
         self.last_q = qp;
         qp
@@ -710,6 +720,34 @@ mod tests {
         }
         let (a, alpha) = tp.model();
         assert!((alpha - 3.0).abs() < 0.3 && a.abs() < 0.1, "a {a:.3} alpha {alpha:.3}");
+    }
+
+    /// Frames planned together, before the first is coded, get the quantisers they would get one after the other, each
+    /// coded at the size expected of it: what is set aside for a frame still to be coded is its size at the quantiser it
+    /// is coded at, also when the buffer made that one coarser than its plan.
+    #[test]
+    fn a_frame_queued_behind_one_the_buffer_made_coarser_is_planned_as_if_that_one_were_coded() {
+        // a B-frame of half the clip's bits and seven small ones, at about the target rate
+        let frame = |bits: u64| FrameStat { slice_type: SliceType::B, qscale: 10.0, bits, cplx: 1.0 };
+        let stats = PassStats { fps: 24.0, frames: [vec![frame(700_000)], vec![frame(100_000); 7]].concat() };
+        let plan = || RateControl::plan_two_pass(&stats, 4_200, TypeFactors::new(true));
+        // the complexity whose size, as the rate model prices it, is the frame's first-pass one
+        let cplx = |i: usize| stats.frames[i].bits as f64 * stats.frames[i].qscale / INITIAL_COEF[2];
+        let qps = |vbv_kbits: Option<u32>, queued: bool| {
+            let mut rc = RateControl::new(plan(), stats.fps, vbv_kbits.map(|_| 8_000), vbv_kbits, 24, 2, TypeFactors::new(true));
+            let first = rc.frame_qp(SliceType::B, false, 1.0, cplx(0), 0, 1.0);
+            if !queued {
+                let bits = stats.frames[0].bits as f64 * stats.frames[0].qscale / qp2qscale(first);
+                rc.update(SliceType::B, false, first, cplx(0), bits as u64, 1.0);
+            }
+            (first, rc.frame_qp(SliceType::B, false, 1.0, cplx(1), 1, 1.0))
+        };
+        let planned = qps(None, true);
+        let (held, queued) = qps(Some(500), true);
+        let (_, coded) = qps(Some(500), false);
+        assert!(held > planned.0 + 3.0, "the buffer makes the first frame coarser: QP {held:.2}, planned {:.2}", planned.0);
+        assert!((queued - coded).abs() < 0.1, "QP {queued:.2} behind the queued first frame, {coded:.2} once it is coded");
+        assert!(queued < planned.1 - 1.0, "QP {queued:.2} with what the first frame left, {:.2} when it took its plan", planned.1);
     }
 
     #[test]
