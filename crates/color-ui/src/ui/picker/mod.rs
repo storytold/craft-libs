@@ -845,5 +845,22 @@ fn same_color(rules: &Rules<'_>, a: Srgba, b: Srgba) -> bool {
     if rules.exact_rgb.is_some() {
         return rules.same(a, b) && a.a == b.a;
     }
-    [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a].iter().all(|step| step.abs() <= SAME_AS_EMITTED)
+    rules.same(a, b) && [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a].iter().all(|step| step.abs() <= SAME_AS_EMITTED)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use craft_ui::testing::trial;
+
+    #[trial]
+    fn a_close_host_color_in_a_different_rgb8_bucket_does_not_reuse_the_picker_color() {
+        let rules = Rules { web: false, constrain: None, exact_rgb: None };
+        let original = Srgba::rgb(0.50004, 0.25, 0.8);
+        let rounded_trip = Srgba::rgb(0.50005, 0.25, 0.8);
+        let host_changed = Srgba::rgb(0.49996, 0.25, 0.8);
+        assert!(same_color(&rules, original, rounded_trip));
+        assert!(!original.same_rgb8(host_changed));
+        assert!(!same_color(&rules, original, host_changed));
+    }
 }
