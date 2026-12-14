@@ -4,3 +4,5 @@ mod common;
 mod egui_fork;
 mod families;
 mod features;
+#[cfg(all(feature = "docx", feature = "odf-text", feature = "xml"))]
+mod odf_keep_next;

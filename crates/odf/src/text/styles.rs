@@ -496,6 +496,8 @@ pub(super) struct NamedStyle {
     pub(super) name: String,
     pub(super) parent: Parent,
     pub(super) look: ParaLook,
+    /// The style's own setting. Absent inherits, while "auto" can undo a parent's "always".
+    pub(super) keep_next: Option<bool>,
     /// What it turns off, which a style it is based on may turn on: bold, italic, underline,
     /// strike-through (`fo:font-weight="normal"`…).
     pub(super) off: [bool; 4],
@@ -1716,7 +1718,6 @@ impl Styles {
         }
         let look = ParaLook {
             align: s.align,
-            keep_next: s.keep_next == Some(true),
             fmt,
             spacing: s.spacing,
             tabs: s.tabs.clone(),
@@ -1729,7 +1730,7 @@ impl Styles {
         let name = s.display.clone().unwrap_or_else(|| odt.replace("_20_", " "));
         let off = [s.fmt.bold, s.fmt.italic, s.fmt.underline, s.fmt.strike].map(|v| v == Some(false));
         let outline = s.outline.filter(|o| (1..=10).contains(o));
-        Some(NamedStyle { name: name.chars().take(craft_flow::MAX_FONT_NAME).collect(), parent, look, off, outline })
+        Some(NamedStyle { name: name.chars().take(craft_flow::MAX_FONT_NAME).collect(), parent, look, keep_next: s.keep_next, off, outline })
     }
 
     pub(super) fn para(&self, name: &str) -> ParaLook {

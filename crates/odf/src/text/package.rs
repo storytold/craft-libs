@@ -150,8 +150,8 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
             ..Default::default()
         });
         attrs.push_str(align_attr(pp.align));
-        if pp.keep_next == Some(true) {
-            attrs.push_str(" fo:keep-with-next=\"always\"");
+        if let Some(keep_next) = pp.keep_next {
+            attrs.push_str(if keep_next { " fo:keep-with-next=\"always\"" } else { " fo:keep-with-next=\"auto\"" });
         }
         if let Some(c) = pp.contextual_spacing {
             attrs.push_str(&format!(" style:contextual-spacing=\"{c}\""));
