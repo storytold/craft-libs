@@ -2744,3 +2744,21 @@ fn choice_enter_policy_preserves_popup_escape_and_defers_closed_enter() {
     // The new activation policy must preserve the form row's existing Escape writeback semantics.
     assert_eq!(cancelled[0], cancelled[1]);
 }
+
+/// The actual hosted range row forwards the dialog-only keyboard choice without changing sibling rows.
+#[trial]
+fn a_hosted_popup_range_forwards_dialog_step_keys() {
+    for opted_in in [false, true] {
+        let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 51.0, SliderScale::Linear)).step(1.0).decimals(0).popup_slider();
+        let opacity = if opted_in { opacity.dialog_step_keys() } else { opacity };
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let id = host.borrow_mut().open(HostedParamDialog::new(ParamDialog::new("dialog-step-keys", "Layer", vec![opacity])));
+        let mut fixture = Fixture::new(dialogs(host.clone()));
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the actual hosted field");
+        fixture.click(&field).key(Key::ArrowUp, Modifiers::SHIFT).settle();
+        let number = || host.borrow().get_by_id::<HostedParamDialog>(id).expect("the form remains open").fields().number("opacity");
+        assert_eq!(number(), Some(if opted_in { 61.0 } else { 60.0 }));
+        fixture.key(Key::PageUp, Modifiers::NONE).settle();
+        assert_eq!(number(), Some(if opted_in { 61.0 } else { 70.0 }));
+    }
+}
