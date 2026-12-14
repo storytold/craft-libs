@@ -155,6 +155,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                                 self.events.push(CollectionEvent::Activate(key));
                             }
                         }
+                        // As a plain pointer click does (`press.rs`), the click also asks for the row's menu under
+                        // `menu_on_click` when the source allows it for that row.
+                        if props.menu_on_click && self.source.menu_on_click(at) {
+                            self.menu_by_access(cx, layout, place, at, None);
+                        }
                     }
                 }
                 AccessAction::ShowContextMenu => self.menu_by_access(cx, layout, place, at, None),

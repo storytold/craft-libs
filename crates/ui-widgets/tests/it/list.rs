@@ -1290,11 +1290,19 @@ fn a_plain_click_opens_the_row_menu_at_the_pointer_under_menu_on_click() {
 }
 
 /// Under `menu_on_click` a source that turns the option off for some rows (`ItemSource::menu_on_click`) keeps their
-/// plain click to activating: only the last row's click opens the host's menu, as a rack's empty effect slot does.
+/// plain click to activating: only the last row's click opens the host's menu, as a rack's empty effect slot does. An
+/// AccessKit Click on a row does the same as the pointer's, so an agent can open the slot's menu.
 #[trial]
 fn a_plain_click_opens_the_menu_only_on_the_rows_the_source_allows() {
+    for by_access in [false, true] {
+        a_plain_click_opens_the_menu_only_on_allowed_rows(by_access);
+    }
+}
+
+fn a_plain_click_opens_the_menu_only_on_allowed_rows(by_access: bool) {
     use craft_ui::contract::{ActivateOn, Entry, Role};
     use craft_ui::menu::Menu;
+    use craft_ui::testing::focus::AccessActionKind;
     let clicked = |row: usize| {
         let reported = Rc::new(RefCell::new(None::<usize>));
         let seen = Rc::new(RefCell::new(Vec::new()));
@@ -1315,19 +1323,23 @@ fn a_plain_click_opens_the_menu_only_on_the_rows_the_source_allows() {
         });
         fixture.room(Vec2::new(400.0, 300.0));
         fixture.settle();
-        let at = fixture.by_label(NAMES[row]).expect("the row shows").rect.center();
-        fixture.click_at(at).settle();
+        let target = fixture.by_label(NAMES[row]).expect("the row shows");
+        if by_access {
+            fixture.access(AccessActionKind::Click, &target).settle();
+        } else {
+            fixture.click_at(target.rect.center()).settle();
+        }
         let menu = !fixture.by_role(Role::MENU).is_empty();
         let key = *reported.borrow();
         let activated = seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(key) if *key == row));
         (menu, key, activated)
     };
     let (menu, key, _) = clicked(2);
-    assert!(menu && key == Some(2), "the allowed row's click opens its menu: {menu} {key:?}");
+    assert!(menu && key == Some(2), "the allowed row's click (by access: {by_access}) opens its menu: {menu} {key:?}");
     for row in [0, 1] {
         let (menu, key, activated) = clicked(row);
-        assert!(!menu && key.is_none(), "row {row}'s click opens no menu: {menu} {key:?}");
-        assert!(activated, "row {row}'s click still activates it");
+        assert!(!menu && key.is_none(), "row {row}'s click (by access: {by_access}) opens no menu: {menu} {key:?}");
+        assert!(activated, "row {row}'s click (by access: {by_access}) still activates it");
     }
 }
 
