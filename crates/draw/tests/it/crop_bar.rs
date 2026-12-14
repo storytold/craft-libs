@@ -23,8 +23,7 @@ fn strict_size_fields_report_the_committing_field_and_its_own_unit_range() {
         recovered: Option<craft_draw::ui::crop::CropBarInvalidDecimalSeparator>,
     }
 
-    let mut settings = CropSettings::default();
-    settings.ratio = CropRatio::Size;
+    let mut settings = CropSettings { ratio: CropRatio::Size, ..CropSettings::default() };
     settings.size.width = Some(CropLength::new(10.0, UnitKind::Pixels));
     settings.size.height = Some(CropLength::new(1.0, UnitKind::Inches));
     let host = Rc::new(RefCell::new(Host { settings, recovered: None }));
