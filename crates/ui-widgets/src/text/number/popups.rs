@@ -7,6 +7,7 @@ use crate::contract::{
     Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Show as _, ShowCollection as _, WordSetCx as _,
 };
 use crate::list::{List, ListRow};
+use crate::pickers::hover_preview;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
 use crate::value_drag::Slider;
@@ -30,27 +31,35 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let name = cx.label();
         let list = cx.id.with("presets");
         let heading = cx.env.get::<crate::pickers::PickListHeading>();
-        let events = ui.show(popup, Overlay::dropdown().list(list), |ui, _| {
+        let reports_hover = self.preview_presets && cx.resolved.enabled && !cx.resolved.read_only;
+        let shown = ui.show(popup, Overlay::dropdown().list(list), |ui, _| {
             let selection = marked.map_or_else(Selection::default, |at| Selection::new(vec![at], Some(at), Some(at)));
             let source = Presets { rows, labels: &labels };
-            List::<usize>::options(name.clone())
-                .id(list)
-                .selection(Bind::given(selection))
-                .show_items(ui, &source, &mut |at, _| {
-                    if rows[*at].is_separator() {
-                        ListRow::separator()
-                    } else if rows[*at].is_heading() {
-                        heading.row(labels[*at].clone())
-                    } else {
-                        ListRow::new(labels[*at].clone()).enabled(rows[*at].is_enabled()).option().check(marked == Some(*at))
-                    }
-                })
-                .events
+            let shown = List::<usize>::options(name.clone()).id(list).selection(Bind::given(selection)).show_items(ui, &source, &mut |at, _| {
+                if rows[*at].is_separator() {
+                    ListRow::separator()
+                } else if rows[*at].is_heading() {
+                    heading.row(labels[*at].clone())
+                } else {
+                    ListRow::new(labels[*at].clone()).enabled(rows[*at].is_enabled()).option().check(marked == Some(*at))
+                }
+            });
+            let hovered = reports_hover.then(|| shown.shown.iter().find(|row| row.hovered).map(|row| row.key)).flatten();
+            (shown.events, hovered)
         });
-        let picked = events.into_iter().flatten().find_map(|event| match event {
-            CollectionEvent::Activate(at) => rows[at].value().copied(),
+        let (events, hovered) = shown.unwrap_or_default();
+        let picked = events.into_iter().find_map(|event| match event {
+            CollectionEvent::Activate(at) => rows.get(at).and_then(Entry::value).copied(),
             _ => None,
         });
+        let preview = hovered
+            .filter(|_| picked.is_none() && ui.closing(popup).is_none() && popup.is_open(cx))
+            .and_then(|at| rows.get(at))
+            .filter(|row| row.is_item() && row.is_enabled())
+            .and_then(Entry::value)
+            .copied()
+            .and_then(|pick| self.checked_preset_preview(pick));
+        self.preset_preview = hover_preview::follow(cx, preview);
         if let Some(pick) = picked {
             match pick {
                 NumberPick::Number(value) => cx.set(V::of_number(self.settle_stored(value))),
@@ -62,6 +71,22 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             }
             self.picked = Some(pick);
         }
+    }
+
+    pub(super) fn end_preset_preview(&mut self, cx: &mut Cx<'_, Self>) {
+        self.preset_preview = hover_preview::follow(cx, None::<NumberPick>);
+    }
+
+    fn checked_preset_preview(&mut self, pick: NumberPick) -> Option<NumberPick> {
+        let value = match pick {
+            NumberPick::Number(value) => V::of_number(self.settle_stored(value)),
+            NumberPick::Choice(id) => match V::from_name(id) {
+                Some(value) => value,
+                None => return Some(pick),
+            },
+        };
+        let value = hover_preview::accepted(&mut self.value, value)?;
+        value.named().map(NumberPick::Choice).or_else(|| value.number().filter(|value| value.is_finite()).map(NumberPick::Number))
     }
 
     pub(super) fn show_slider(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>, range: &RangeInclusive<f64>) {
