@@ -965,19 +965,6 @@ fn should_follow_end(end_anchor: bool, reset_scroll_on_open: bool, from_end: Opt
     end_anchor && !reset_scroll_on_open && from_end.map_or(!left, |distance| distance <= AT_END)
 }
 
-#[cfg(test)]
-mod scroll_open_tests {
-    use super::{AT_END, should_follow_end};
-
-    #[test]
-    fn opening_reset_suppresses_inherited_end_follow_for_unbound_scroll() {
-        assert!(!should_follow_end(true, true, None, false));
-        assert!(should_follow_end(true, false, None, false));
-        assert!(!should_follow_end(true, false, None, true));
-        assert!(should_follow_end(true, false, Some(AT_END), true));
-    }
-}
-
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// A drag of an end of the scroll bar's thumb zooms the rows (`CollectionProps::bar_zooms`): reports how much taller
     /// than at the press they are to be, and gives the offset that keeps the edge of the view at the thumb's other end

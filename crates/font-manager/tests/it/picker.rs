@@ -2215,8 +2215,10 @@ fn assert_library_reopens_at_recents(with_host_row: bool) {
     let banner = fx.by_label("Font preview: Inter").expect("the preview above the rows").rect;
     let rows = clipped_names_below_banner(&mut fx, banner.bottom());
     assert!(rows.iter().any(|(name, _)| name == "Hack"), "the recent row starts in view below the banner");
-    let inter = rows.iter().find(|(name, _)| name == "Inter").expect("an initially visible family row").1;
-    fx.frame(vec![moved(inter.center())]);
+    let recent = rows.iter().find(|(name, _)| name == "Hack").expect("the visible recent row").1;
+    // The optional host action and recent section can put the first regular family below this fixture's viewport.
+    // Scroll from a row the picker actually paints instead of assuming Inter is initially visible.
+    fx.frame(vec![moved(recent.center())]);
     for _ in 0..5 {
         fx.frame(vec![wheel_lines(-6.0)]);
     }

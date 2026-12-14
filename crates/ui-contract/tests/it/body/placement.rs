@@ -8,18 +8,20 @@ use craft_theme::{Contrast, Mode};
 use craft_ui::contract::overlay::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, PlacementChange, PlacementKind};
 use craft_ui::contract::{
     BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Scroll,
-    Show as _, ShowContainer as _, Sizing,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft_ui::layout::BodyLayout;
 use craft_ui::runtime::commands::{self, CommandSet, FireSource, WindowCommand};
 use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
-use craft_ui::testing::layout::allocate;
+use craft_ui::testing::layout::{allocate, in_region};
 use craft_ui::testing::{Frames, MemoRun, audit_replays, last_frame_memo_runs, pointer, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use egui::{Align2, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
 use std::cell::{Cell, RefCell};
+
+use super::super::collection::kit::{Count, List, Row};
 
 const SLACK: f32 = 1.5;
 const MOVE: Vec2 = Vec2::new(40.0, 30.0);
@@ -61,6 +63,63 @@ impl Container for Pane<'_> {
     fn placement_changed(&mut self, change: &PlacementChange) {
         self.log.borrow_mut().push(*change);
     }
+}
+
+/// Resetting an unbound end-anchored list on layer open starts at its leading row; after the user returns to the end,
+/// ordinary end-follow resumes as new rows arrive.
+#[trial]
+fn a_reset_end_anchored_list_opens_at_its_start_and_follows_again_at_its_end() {
+    use craft_ui::contract::{ContentAlign, ScrollAnchor, SelectMode};
+
+    let open = Cell::new(true);
+    let count = Cell::new(40);
+    let shown = RefCell::new(Vec::<(usize, Rect)>::new());
+    let rect = Cell::new(Rect::NOTHING);
+    let log = RefCell::new(Vec::new());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        if !open.get() {
+            return;
+        }
+        let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating().placed_at(START.min))).sizing(Sizing::Content);
+        Pane { common: Common::new(), props, log: &log }.id_salt("reset end list").show(ui, |ui, _| {
+            in_region(ui, Rect::from_min_size(START.min, Vec2::new(200.0, 120.0)), |ui| {
+                let list = List::new(SelectMode::None)
+                    .placed(ScrollAnchor::End, ContentAlign::Start, false)
+                    .rows(0, Some(4))
+                    .reset_scroll_on_open(true)
+                    .id_salt("rows");
+                let out = list.show_items(ui, &Count(count.get()), &mut |_, _| Row::new());
+                rect.set(out.response.rect);
+                *shown.borrow_mut() = out.shown.iter().map(|row| (row.key, row.rect)).collect();
+            });
+        });
+    };
+    let contains = |key| shown.borrow().iter().any(|(shown, _)| *shown == key);
+
+    frames.idle(3, &mut show);
+    assert!(contains(0), "reset-on-open shows the leading row instead of following the inherited end");
+
+    frames.frame(vec![pointer::moved(rect.get().center())], &mut show);
+    for _ in 0..3 {
+        frames.frame(vec![pointer::wheel(-100_000.0)], &mut show);
+    }
+    assert!(contains(39), "the unbound list still scrolls to its end");
+
+    open.set(false);
+    frames.idle(2, &mut show);
+    open.set(true);
+    frames.idle(3, &mut show);
+    assert!(contains(0), "reopening resets the list to its leading row");
+
+    frames.frame(vec![pointer::moved(rect.get().center())], &mut show);
+    for _ in 0..3 {
+        frames.frame(vec![pointer::wheel(-100_000.0)], &mut show);
+    }
+    assert!(contains(39), "the user can return to the end after the reset");
+    count.set(44);
+    frames.idle(2, &mut show);
+    assert!(contains(43), "the list follows newly added rows after the user returns to its end");
 }
 
 /// The caller of a `Pane`: it places the layer at the rect of the last change it was told of.
