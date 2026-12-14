@@ -142,7 +142,9 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     // test comes before the ellipse one because a polygon's vertices lie on the inscribed ellipse
     // (an octagon's do exactly), so fitting the points alone would call a drawn polygon a circle.
     let corners = corners(&p, diag);
-    let fits = corners.len() >= 3 && p.iter().all(|q| polygon_distance(&corners, *q) <= 0.08 * diag);
+    // Gate the expensive fit on the simplified corner count: a 4,000-point scribble would otherwise
+    // scan millions of segment distances before the eight-corner limit rejects it.
+    let fits = corners.len() >= 3 && corners.len() <= MAX_CORNERS && p.iter().all(|q| polygon_distance(&corners, *q) <= 0.08 * diag);
     let polygonal = fits && is_proper_ring(&corners) && straight_sides(&p, &corners);
     if polygonal {
         if corners.len() == 4 && upright(&corners) {
@@ -312,6 +314,43 @@ fn ellipse_rms(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> f32 {
 /// from each side by at least a tenth of its length, whatever the sampling.
 const SIDE_STRAIGHTNESS: f32 = 0.05;
 
+/// Whether any two non-adjacent edges of the closed ring through `corners` cross: a self-crossing
+/// ring encloses area but is not a single polygon.
+fn self_intersecting(corners: &[[f32; 2]]) -> bool {
+    let n = corners.len();
+    if n < 4 {
+        return false;
+    }
+    for i in 0..n {
+        let a = corners[i];
+        let b = corners[(i + 1) % n];
+        for j in (i + 2)..n {
+            if j == i || (j + 1) % n == i {
+                continue;
+            }
+            let c = corners[j];
+            let d = corners[(j + 1) % n];
+            // Adjacent edges share a vertex: skip.
+            if (j + 1) % n == i || i == j {
+                continue;
+            }
+            if segments_cross(a, b, c, d) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether the open segments a-b and c-d cross in their interiors.
+fn segments_cross(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
+    let o1 = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let o2 = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
+    let o3 = (d[0] - c[0]) * (a[1] - c[1]) - (d[1] - c[1]) * (a[0] - c[0]);
+    let o4 = (d[0] - c[0]) * (b[1] - c[1]) - (d[1] - c[1]) * (b[0] - c[0]);
+    (o1 > 0.0) != (o2 > 0.0) && (o3 > 0.0) != (o4 > 0.0)
+}
+
 /// Whether `corners` is a proper ring: at least three distinct corners, no repeated corner, no
 /// zero-length side, and an area it encloses. A stroke that retraces an L returns corners that
 /// repeat a point and enclose nothing, which no polygon should report.
@@ -326,7 +365,7 @@ fn is_proper_ring(corners: &[[f32; 2]]) -> bool {
     if (0..n).any(|i| (i + 1..n).any(|j| corners.get(i) == corners.get(j))) {
         return false;
     }
-    polygon_area(corners) > 0.0
+    polygon_area(corners) > 0.0 && !self_intersecting(corners)
 }
 
 /// The area the closed path through `p` encloses (shoelace, absolute). Cross products are taken
@@ -357,14 +396,19 @@ fn straight_sides(p: &[[f32; 2]], corners: &[[f32; 2]]) -> bool {
     if n < 3 {
         return false;
     }
+    let narrow_rect = n == 4 && upright(corners) && {
+        let sides: Vec<f32> = (0..n).map(|i| dist(corners[i], corners[(i + 1) % n])).collect();
+        let min = sides.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = sides.iter().copied().fold(0.0f32, f32::max);
+        min * 10.0 <= max
+    };
     p.iter().all(|q| {
         (0..n)
             .filter_map(|i| {
                 let (a, b) = (corners.get(i).copied()?, corners.get((i + 1) % n).copied()?);
                 let len = dist(a, b);
-                // The floor is the one the line and arrow tests use: a side a few points long
-                // in a long thin rectangle is otherwise held to a fraction below that wobble.
-                Some(seg_distance(a, b, *q) <= (SIDE_STRAIGHTNESS * len).max(1.5))
+                let tol = if narrow_rect { (SIDE_STRAIGHTNESS * len).max(1.5) } else { SIDE_STRAIGHTNESS * len };
+                Some(seg_distance(a, b, *q) <= tol)
             })
             .any(|on_side| on_side)
     })
@@ -384,6 +428,9 @@ fn snap_square(x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
 /// at the point farthest from the start), then corners that barely turn or crowd a neighbour
 /// merged away.
 fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
+    if p.len() > 2048 {
+        return Vec::new();
+    }
     let eps = 0.05 * diag;
     let Some(&start) = p.first() else { return Vec::new() };
     let far = p.iter().enumerate().fold((0, 0.0), |best, (i, q)| if dist(start, *q) > best.1 { (i, dist(start, *q)) } else { best }).0;
@@ -447,9 +494,20 @@ fn rdp(p: &[[f32; 2]], eps: f32) -> Vec<[f32; 2]> {
         *l = true;
     }
     let mut stack = vec![(0usize, n - 1)];
+    let mut budget: usize = 200000;
     while let Some((a, b)) = stack.pop() {
+        if budget == 0 {
+            break;
+        }
         let (Some(&pa), Some(&pb)) = (p.get(a), p.get(b)) else { continue };
-        let far = (a + 1..b).filter_map(|i| Some((i, seg_distance(pa, pb, *p.get(i)?)))).fold((a, 0.0), |m, x| if x.1 > m.1 { x } else { m });
+        let mut evals = 0usize;
+        let far = (a + 1..b)
+            .filter_map(|i| {
+                evals += 1;
+                Some((i, seg_distance(pa, pb, *p.get(i)?)))
+            })
+            .fold((a, 0.0), |m, x| if x.1 > m.1 { x } else { m });
+        budget = budget.saturating_sub(evals);
         if far.1 > eps
             && let Some(k) = keep.get_mut(far.0)
         {
@@ -484,10 +542,16 @@ fn thin_rectangle(p: &[[f32; 2]], [x0, y0, w, h]: [f32; 4]) -> Option<(f32, f32,
         }
         *visit = nearest.0;
     }
+    // The four corners must be four distinct samples: one sample standing in for two corners is
+    // a retrace, not a rectangle.
+    if (0..4).any(|i| (i + 1..4).any(|j| visits[i] == visits[j])) {
+        return None;
+    }
     // One descent is the wrap between the last side and the first: the stroke starts mid-side.
-    // More is a path that crosses itself instead of going around.
+    // A forward traversal has at most one; a reversed one has at least three. Either direction
+    // around the box is a rectangle.
     let descents = (0..4).filter(|&i| visits[i] > visits[(i + 1) % 4]).count();
-    (descents <= 1).then_some((x0, y0, w, h))
+    (descents <= 1 || descents >= 3).then_some((x0, y0, w, h))
 }
 
 /// A quadrilateral whose sides run (nearly) across and down the page, alternately.
