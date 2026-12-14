@@ -573,7 +573,7 @@ impl StandardPrompt {
             })
             .collect();
         if self.preserve_button_order {
-            footer = footer.into_iter().zip(0..).map(|(button, place)| button.fixed_place(place)).collect();
+            footer = footer.into_iter().zip(0..).map(|(button, place)| button.fixed_place(place).start_place(place)).collect();
         }
         // The reply's own role, not `PromptChoice::role`: a kind's Proceed reply can be Destructive, and the prompt
         // finds the escape answer by its button's role.
