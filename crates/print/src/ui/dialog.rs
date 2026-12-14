@@ -206,6 +206,8 @@ impl PrintCrop {
 pub struct PrintSheet {
     /// The paper's size.
     pub paper: egui::Vec2,
+    /// The paper behind the image or pages, in the document preview's colors.
+    paper_color: Option<Color32>,
     /// The printable area of the paper, when the printer says.
     pub printable: Option<egui::Rect>,
     /// The marks to draw, around the image box or the pages.
@@ -250,6 +252,7 @@ impl PrintSheet {
     fn of(paper: Vec2, content: SheetContent, readout: Label) -> Self {
         PrintSheet {
             paper,
+            paper_color: None,
             printable: None,
             marks: PrintMarks::default(),
             readout,
@@ -289,6 +292,13 @@ impl PrintSheet {
     #[must_use]
     pub fn cuts(mut self, cuts: Vec<[Pos2; 2]>) -> Self {
         self.cuts = cuts;
+        self
+    }
+
+    /// Sets the physical paper color, behind the image or pages. The default is white in every theme.
+    #[must_use]
+    pub fn paper_color(mut self, color: Color32) -> Self {
+        self.paper_color = Some(color);
         self
     }
 
@@ -762,7 +772,7 @@ impl Component for PrintPreview<'_> {
         {
             let painter = ui.content_painter(cx);
             painter.surface(cx.rect, SurfaceKind::Well, Corners::None);
-            // Paper is white in every theme: the pages' own pictures are white pages, and the gaps between them are paper.
+            // Physical paper keeps its color in the selected area; the surrounding paper is dimmed.
             let bright = self
                 .sheet
                 .crop
@@ -773,7 +783,7 @@ impl Component for PrintPreview<'_> {
             }
             if bright.is_positive() {
                 // design: allow[raw-colour/const](the colour of printed paper, not of the interface)
-                painter.data_shapes([Shape::rect_filled(bright, 0.0, Color32::WHITE)]);
+                painter.data_shapes([Shape::rect_filled(bright, 0.0, sheet.paper_color.unwrap_or(Color32::WHITE))]);
             }
         }
         // The box the marks stand around: the image box, or the pages' extent.
