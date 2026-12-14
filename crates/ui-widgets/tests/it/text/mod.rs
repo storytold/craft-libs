@@ -21,6 +21,7 @@ pub(crate) mod number_derived;
 pub(crate) mod number_dialog_steps;
 pub(crate) mod number_length;
 pub(crate) mod number_look;
+pub(crate) mod number_on_commit;
 pub(crate) mod number_plus;
 pub(crate) mod number_put_back;
 pub(crate) mod number_scrub_step;

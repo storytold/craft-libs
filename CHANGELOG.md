@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior, craft-ui-widgets, craft-ui-patterns, craft-layers: number fields that refuse a typed letter
+
+- `NumberCodec::refuse_letters_but_units()` refuses a typed or pasted letter as `refuse_letters()` does, but keeps the
+  characters of the reader's unit spellings and spaces, so "12 cm" still types while `q` never reaches the text.
+  `Reader::spells_unit_with(c)` tells whether a registered unit spelling has the character.
+- A `NumberField` whose codec refuses letters takes a refused key out before it reaches the text, so it neither
+  replaces the selection nor moves the caret (`TextOptions::refuse_keys`).
+- `UnitSelect::refuse_letters(true)` turns this on for the number field. Image Size's Width, Height and Resolution use
+  it; Canvas Size does not.
+- The Layers panel's Opacity and Fill fields refuse a typed letter (photocraft#19862). Typed arithmetic still reads.
+
 ### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
 
 - A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole
@@ -135,6 +146,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Round wells drawn smaller or larger than their full size keep corners of half their drawn side.
 - A `ToolRail` with `footer_scrolls` measures a footer item whose height follows its width, as this pair's does, at the
   width the rail gives it.
+
+### craft-layers: a Selected filter type
+
+- `FilterBy::Selected`, after Smart Object in `FilterBy::ALL` and the filter bar's type select ("Selected", no
+  controls), lists the selected layers without the artboards and groups that hold them, also inside closed groups. It
+  is always active, so with nothing selected it lists no row. `LayerFilter::lists` reads the current selection; an app
+  that keeps the set selected when the type was picked answers from it in `LayerTree::listed`. `FilterBy::ALL` is now
+  an array of 11, and a bar or panel that offers the default types now offers Selected too.
 
 ### X11 tool windows stay off the taskbar
 

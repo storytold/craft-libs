@@ -997,8 +997,10 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
                 std::iter::from_fn(|| intents.take_keyed_move()).any(|(mv, _, keyed)| !keyed && matches!(mv, NavMove::Forward | NavMove::Back))
             })
     };
+    // A field that steps its draft itself (`steps_draft`) keeps the draft unapplied under every step source.
     let stepped = shown.focused
         && !input.read_only
+        && !input.options.steps_draft
         && !input.options.multiline()
         && state.preedit.is_none()
         && state.draft.is_some()
