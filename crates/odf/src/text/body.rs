@@ -48,6 +48,9 @@ pub(super) struct Body<'a> {
     /// connectors glued to them.
     pub(super) conn_ids: HashMap<String, u32>,
     pub(super) shape_places: HashMap<u32, (craft_wordmodel::para::ShapeKind, [f32; 4], craft_wordmodel::para::Float, usize)>,
+    /// The drawing ids of those shapes in the text box being read, the only ones a connector there
+    /// is glued to: each text box starts with none (see [`OpenNote::story_shapes`]).
+    pub(super) story_shapes: std::collections::HashSet<u32>,
     /// Paragraphs started so far: which paragraph a shape is in.
     pub(super) para_seq: usize,
     /// Index entries over text whose end hasn't come (in the paragraph being read): their id,
@@ -219,6 +222,16 @@ pub(super) struct Body<'a> {
     next_comment: u32,
 }
 
+/// `p`, read as a list's paragraph, as one the list doesn't number (a list item's second paragraph,
+/// a list header's): a paragraph of its own at the level's text indent.
+fn unnumbered(p: &mut Para) {
+    let Some(li) = p.list.take() else { return };
+    let indent = li.label.and_then(|l| l.indent).map_or((f32::from(li.level) + 1.0) * 36.0, |i| f32::from(i) / 20.0);
+    p.spacing.left = p.spacing.left.or(Some(indent));
+    p.spacing.first = p.spacing.first.or(Some(0.0));
+    p.item = Some(li.level.min(8));
+}
+
 impl<'a> Body<'a> {
     pub(super) fn new(styles: &'a Styles, pages: &'a Pages, zip: &'a mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Self {
         let page = pages.first.clone().unwrap_or_default();
@@ -236,6 +249,7 @@ impl<'a> Body<'a> {
             index_marks: Vec::new(),
             conn_ids: HashMap::new(),
             shape_places: HashMap::new(),
+            story_shapes: std::collections::HashSet::new(),
             para_seq: 0,
             manifest: None,
             containers: vec![Vec::new()],
@@ -416,6 +430,14 @@ impl<'a> Body<'a> {
                         && let Some(FBlock::Para(p)) = blocks.get_mut(k.done)
                     {
                         p.index = Some(Box::new((std::sync::Arc::from(xml), n)));
+                    }
+                    // The list kept whole or not, an unnumbered paragraph's markup is only for it.
+                    for b in blocks.iter_mut().skip(k.done) {
+                        if let FBlock::Para(p) = b
+                            && p.list.is_none()
+                        {
+                            p.kept = None;
+                        }
                     }
                 }
                 None
@@ -755,7 +777,7 @@ impl<'a> Body<'a> {
     pub(super) fn take_blocks(&mut self) -> Vec<FBlock> {
         // What truncated XML left open: a field, a note or comment (its paragraph goes on).
         self.end_field();
-        if self.note.is_some() {
+        while self.note.is_some() {
             self.end_note();
         }
         self.end_para();
@@ -962,7 +984,7 @@ impl Body<'_> {
             let style = self.lists.iter().rev().find_map(|l| l.0.clone());
             let level = style.and_then(|s| self.styles.lists.get(&s)).and_then(|v| v.get(lv.min(9)).copied()).unwrap_or_default();
             let start = self.item_start.take().unwrap_or(level.start);
-            p.list = Some(ListInfo { ordered: level.ordered, level: lv.min(8) as u8, start, list: self.list_id, label: level.label });
+            p.list = Some(ListInfo { ordered: level.ordered, level: lv.min(8) as u8, start, list: self.list_id, num: 0, label: level.label });
             self.para_cont = self.item_used.last().copied().unwrap_or(false);
             if let Some(u) = self.item_used.last_mut() {
                 *u = true;
@@ -1057,21 +1079,15 @@ impl Body<'_> {
             }
         }
         self.paras_done += 1;
-        let cont = std::mem::take(&mut self.para_cont);
-        let level = p.list.map(|l| l.level);
-        let c = self.container();
-        if cont
-            && let Some(FBlock::Para(prev)) = c.last_mut()
-            && prev.list.is_some()
-            && prev.list.map(|l| l.level) == level
-        {
-            prev.push_text("\n", &Fmt::default());
-            prev.inlines.extend(p.inlines);
-            // Two elements made one paragraph: neither's markup is it.
-            prev.kept = None;
-            return;
+        if std::mem::take(&mut self.para_cont) {
+            unnumbered(&mut p);
+            // Its markup means nothing outside its list: only a list kept whole may keep it, and
+            // that is seen when the list ends.
+            if self.kept_list.is_none() {
+                p.kept = None;
+            }
         }
-        c.push(FBlock::Para(p));
+        self.container().push(FBlock::Para(p));
     }
 
     fn push_text(&mut self, t: &str) {
@@ -1254,9 +1270,9 @@ impl Body<'_> {
             "note" | "annotation" | "text-box" | "sequence-decls" | "forms" | "variable-decls" | "user-field-decls" | "index-title-template" => {
                 self.skip = 1;
             }
-            // Drawing shapes (ODF 1.3 §10.3) anchored in the text, with their text.
+            // Drawing shapes (ODF 1.3 §10.3) anchored in the text or a text box's, with their text.
             "rect" | "ellipse" | "circle" | "line" | "custom-shape" | "polygon" | "polyline" | "path" | "regular-polygon" | "connector"
-                if q.starts_with("draw:") && self.frame.is_none() && self.note.is_none() && self.del.is_none() && !self.in_tc =>
+                if q.starts_with("draw:") && self.frame.is_none() && self.shape_room() && self.del.is_none() && !self.in_tc =>
             {
                 self.start_shape(q, a);
             }
@@ -1268,13 +1284,15 @@ impl Body<'_> {
                     self.group = Some(OpenGroup {
                         anchor: get(a, "text:anchor-type").map(String::from),
                         page: get(a, "text:anchor-page-number").map(String::from),
+                        z: crate::text::frames::z_of(a),
                         style: get(a, "draw:style-name").map(String::from),
                         members: Vec::new(),
                     });
                 }
             }
             // Connectors, captions and measures, and shapes where none is read (in a note, a
-            // comment, a shape's text or deleted text), are left out with their text.
+            // comment, a shape's text, a group in a text box or deleted text), are left out with
+            // their text.
             "rect" | "line" | "polyline" | "polygon" | "regular-polygon" | "path" | "circle" | "ellipse" | "connector" | "caption" | "measure"
             | "custom-shape"
                 if q.starts_with("draw:") =>
@@ -1417,8 +1435,12 @@ impl Body<'_> {
         // keeps it; else its part of the text width.
         let room = width.filter(|_| align.is_some() && rel.is_none()).or_else(|| width_pct.map(|p| self.sec.text_width() * p / 100.0));
         let contained = !self.tables.is_empty() || self.containers.len() > 1 || self.sec.columns.count > 1;
+        let rtl = self.styles.table_rtl(get(a, "table:style-name"));
+        // ODF's `table:align` is the page's side (§20.300); the model's is the table's own (left
+        // is where a right-to-left table starts, at the right).
+        let align = align.map(|al| al.visual(rtl));
         let extra =
-            model::TableExtra { align, width: None, width_pct, heights: Vec::new(), keep_rows: Vec::new(), fixed: true, space, header_rows: 0 };
+            model::TableExtra { align, width: None, width_pct, heights: Vec::new(), keep_rows: Vec::new(), fixed: true, space, header_rows: 0, rtl };
         let background = get(a, "table:style-name").and_then(|s| self.styles.table_background(s));
         self.tables.push(TableB {
             rows: Vec::new(),
@@ -1751,6 +1773,7 @@ impl Body<'_> {
                 }
             }
             "list-item" | "list-header" => {
+                let header = local(q) == "list-header";
                 // An item restarting the numbering begins a list of its own from there.
                 if let Some(v) = get(a, "text:start-value").and_then(|v| v.trim().parse::<u32>().ok()) {
                     self.list_id = self.new_list_id();
@@ -1760,8 +1783,9 @@ impl Body<'_> {
                 if let Some(l) = self.lists.last_mut() {
                     l.1 = true;
                 }
+                // A list header's paragraphs have no number (§5.3.3), as an item's after its first.
                 if let Some(u) = self.item_used.last_mut() {
-                    *u = false;
+                    *u = header;
                 }
             }
             _ => return false,
@@ -1825,7 +1849,7 @@ impl Body<'_> {
         }
         if q == "office:text" {
             self.end_field();
-            if self.note.is_some() {
+            while self.note.is_some() {
                 self.end_note();
             }
             if self.del.is_some() {
