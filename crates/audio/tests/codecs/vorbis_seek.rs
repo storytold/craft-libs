@@ -1,11 +1,14 @@
-//! `Decoder::seek` in Ogg Vorbis: the audio after a seek is the audio a decode from the start has
-//! at the frame the seek returns, bit for bit. Streams come from this crate's encoder (long blocks
-//! only; one on a timeline that starts after 0) and from libvorbis through ffmpeg (short blocks at
-//! the start and around clicks; skipped without ffmpeg).
+//! `Decoder::seek` in Vorbis in Matroska and WebM: the audio after a seek is the audio a decode from
+//! the start has at the frame the seek returns, bit for bit. At 32 kHz every block gives a whole
+//! number of milliseconds, the unit of Matroska's timestamps, so nothing is rounded. Streams come
+//! from this crate's encoder (long blocks only) and from libvorbis through ffmpeg (short blocks at
+//! the start and around clicks; skipped without ffmpeg). Ogg Vorbis is in `vorbis_stream.rs`.
 
-use craft_audio::craft_media::ogg::PageWriter;
+use craft_audio::craft_media::matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
+use craft_audio::craft_media::xiph_lace;
 use craft_audio::vorbis::encoder::{Encoder, EncoderConfig};
-use craft_audio::{AudioBuffer, DecodeOptions, Decoder, OggVorbisOptions, decode, encode_ogg_vorbis};
+use craft_audio::{AudioBuffer, DecodeOptions, Decoder, decode};
+use std::io::Cursor;
 use std::process::Command;
 
 /// Frames compared after each seek: several blocks, so audio from another place cannot match.
@@ -31,28 +34,30 @@ fn tones_and_noise(rate: u32, frames: usize) -> AudioBuffer {
     AudioBuffer { sample_rate: rate, channels }
 }
 
-/// `buf` as Ogg Vorbis on a timeline that starts `start` frames after 0: every granule position is
-/// `start` higher, as in a recording joined partway through a stream (Vorbis I §A.2).
-fn ogg_vorbis_starting_at(buf: &AudioBuffer, start: i64) -> Vec<u8> {
+/// `buf` as Vorbis in Matroska on a timeline that starts `start_ms` after 0, each packet at the time
+/// its audio starts. This crate's encoder gives this audio long blocks of 2048 frames only; `block`
+/// declares another size for them, so that each packet decodes to `block / 2` frames.
+fn matroska_vorbis(buf: &AudioBuffer, start_ms: i64, block: u32) -> Vec<u8> {
     let mut enc = Encoder::new(EncoderConfig::new(buf.sample_rate, buf.channels.len(), 3.0)).unwrap();
-    let mut pages = PageWriter::new(1);
+    let mut identification = enc.identification();
+    // The exponents of the long and the short block (Vorbis I §4.2.2).
+    identification[28] = (block.ilog2() as u8) << 4 | identification[28] & 15;
     // A comment header with no vendor and no comments (§5.2.1).
     let comment = [&[3u8][..], b"vorbis", &[0; 8], &[1]].concat();
-    let mut out = pages.header(&enc.identification());
-    out.extend(pages.header(&comment));
-    out.extend(pages.header(&enc.setup()));
+    let mut track = TrackSpec::new(TrackKind::Audio, "A_VORBIS");
+    track.codec_private = xiph_lace(&[identification, comment, enc.setup()]).unwrap();
+    track.audio = Some((f64::from(buf.sample_rate), buf.channels.len() as u64, None));
+    let mut mkv = MkvWriter::new(Cursor::new(Vec::new()), vec![track], MuxOptions::default()).unwrap();
     let planar: Vec<&[f32]> = buf.channels.iter().map(Vec::as_slice).collect();
     let mut packets = enc.encode(&planar).unwrap();
     packets.extend(enc.finish().unwrap());
-    for (i, (packet, granule)) in packets.iter().enumerate() {
-        out.extend(pages.packet(packet, granule + start));
-        // The first packet, which gives no audio, on a page of its own, as `encode_ogg_vorbis` writes it.
-        if i == 0 {
-            out.extend(pages.flush());
-        }
+    let packet_ms = i64::from(block / 2) * 1000 / i64::from(buf.sample_rate);
+    for (i, (packet, _)) in packets.iter().enumerate() {
+        // The first packet gives no audio, so the second starts where it does.
+        let ms = start_ms + (i as i64 - 1).max(0) * packet_ms;
+        mkv.write_frame(0, ms * 1_000_000, true, packet, None).unwrap();
     }
-    out.extend(pages.finish(None));
-    out
+    mkv.finish().unwrap().into_inner()
 }
 
 /// After `seek(target)`, the next `COMPARED` frames (or the rest of the stream) are those `decode`
@@ -79,30 +84,30 @@ fn assert_seeks_land(name: &str, bytes: &[u8], targets: impl FnOnce(usize) -> Ve
 }
 
 #[test]
-fn a_seek_in_ogg_vorbis_is_followed_by_the_audio_at_its_frame() {
-    // This crate's encoder: long blocks (2048) only.
-    let audio = tones_and_noise(48_000, 72_000);
-    let ogg = encode_ogg_vorbis(&audio, &OggVorbisOptions::new(3.0)).unwrap();
-    assert_seeks_land("ours", &ogg, |n| vec![1, 700, 3000, 20_000, 20_517, 45_000, n - 1500, n - 1]);
-    // The same on a timeline that starts after 0: frames count from the first one decoded.
-    let late = ogg_vorbis_starting_at(&audio, 5000);
-    assert_seeks_land("ours, starting at 5000", &late, |n| vec![0, 1, 700, 3000, 6000, 20_000, n - 1]);
+fn a_seek_in_matroska_vorbis_is_followed_by_the_audio_at_its_frame() {
+    let audio = tones_and_noise(32_000, 72_000);
+    let targets = |n: usize| vec![0, 1, 700, 3000, 6000, 20_000, 20_517, 45_000, n - 1500, n - 1];
+    assert_seeks_land("ours", &matroska_vorbis(&audio, 0, 2048), targets);
+    // A track that starts after 0, as audio that joins a video late: frames count from its start.
+    assert_seeks_land("ours, starting at 5 s", &matroska_vorbis(&audio, 5000, 2048), targets);
+    // The longest block Vorbis allows: the most audio lost with the first packet after a seek.
+    assert_seeks_land("ours, blocks of 8192", &matroska_vorbis(&audio, 0, 8192), targets);
 
     // libvorbis: short blocks (256) at the start and around a click every half second.
     let Some(ff) = super::testkit::ffmpeg_or_skip("vorbis seek") else { return };
-    let out = super::testkit::fixtures_dir("vorbis-seek").join("clicks.ogg");
+    let out = super::testkit::fixtures_dir("vorbis-seek").join("clicks-32k.webm");
     let made = super::testkit::fixtures::generate(&out, |tmp| {
-        let source = "aevalsrc=0.05*sin(2*PI*440*t)+if(lt(mod(t\\,0.5)\\,0.001)\\,0.9\\,0)|0.05*sin(2*PI*660*t):s=48000:d=2";
+        let source = "aevalsrc=0.05*sin(2*PI*440*t)+if(lt(mod(t\\,0.5)\\,0.001)\\,0.9\\,0)|0.05*sin(2*PI*660*t):s=32000:d=2";
         Command::new(&ff)
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", source, "-c:a", "libvorbis", "-f", "ogg"])
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", source, "-c:a", "libvorbis", "-f", "webm"])
             .arg(tmp)
             .output()
             .is_ok_and(|o| o.status.success())
     });
     let Some(path) = made.or_else(|| craft_media_testkit::skip("vorbis seek: this ffmpeg cannot write libvorbis")) else { return };
-    let ogg = std::fs::read(path).unwrap();
-    assert_seeks_land("libvorbis", &ogg, |n| {
-        let click = 24_000;
+    let webm = std::fs::read(path).unwrap();
+    assert_seeks_land("libvorbis", &webm, |n| {
+        let click = 16_000;
         let mut targets = vec![1, 100, 700, 2000, 12_345, n - 1000, n - 1];
         // Into the short blocks around the first click, and on past them while a seek decodes
         // from before them.
