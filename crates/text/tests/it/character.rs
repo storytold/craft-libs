@@ -751,6 +751,79 @@ fn character_submit_dialog_diagnostic(round_trip: bool, valid_only: bool) {
     }
 }
 
+/// Compare the ordinary numeric default route with Character's unchanged decimal-point route.
+#[trial]
+fn ordinary_number_field_valid_enter_reaches_the_same_dialog_default() {
+    character_dialog_default_parity(false);
+}
+
+#[trial]
+fn decimal_point_character_valid_enter_reaches_the_same_dialog_default() {
+    character_dialog_default_parity(true);
+}
+
+fn character_dialog_default_parity(character: bool) {
+    use craft_host::{AppInfo, Host};
+    use craft_text::ui::character::CharacterChange;
+    use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+    use craft_ui::dialog::Dialog;
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::sections::{DialogRole, FooterButton};
+    use craft_ui::text::{NumberEnter, NumberField};
+    use egui::{Key, Modifiers};
+    use std::{cell::Cell, rc::Rc, sync::Arc};
+
+    let open = Rc::new(Cell::new(true));
+    let value = Rc::new(Cell::new(30.0_f32));
+    let picked = Rc::new(Cell::new(None));
+    let (shown, held, answer) = (open.clone(), value.clone(), picked.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let out = Dialog::new("Type settings")
+            .opened(Bind::bound(&mut now))
+            .buttons([FooterButton::new("Apply", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                if character {
+                    let values = CharacterValues { size: Some(held.get()), ..Default::default() };
+                    let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+                    for event in out.edits {
+                        if let Some(CharacterChange::Size(size)) = event.landed() {
+                            held.set(*size);
+                        }
+                    }
+                } else {
+                    let out = NumberField::new("Font size", Bind::given(Some(f64::from(held.get())))).show(ui);
+                    if let Some(size) = out.value().copied().flatten() {
+                        held.set(size as f32);
+                    }
+                }
+            });
+        if out.picked.is_some() {
+            answer.set(out.picked);
+        }
+        shown.set(now);
+    });
+    let mut root = RootEnv::new();
+    root.values.set(NumberEnter::DefaultAction);
+    let (i18n, problems) = craft_i18n::I18n::from_owned([], &[]);
+    assert!(problems.is_empty());
+    i18n.set_format(craft_i18n::Format::from_tag("en"));
+    let host = Host::builder(AppInfo { id: "character-submit-parity", name: "Character", version: "0" }).i18n(Arc::new(i18n)).build();
+    fixture.host(Arc::new(host)).root(root).room(vec2(700.0, 1400.0)).settle();
+    let field = fixture.by_label("Font size").unwrap();
+    fixture.click(&field).settle();
+    let focus = fixture.focused_stop();
+    assert!(focus.is_some(), "the clicked numeric field owns focus");
+    fixture.key(Key::A, Modifiers::COMMAND);
+    for ch in "12.5".chars() {
+        fixture.type_text(&ch.to_string()).settle();
+    }
+    assert_eq!(fixture.focused_stop(), focus, "typing stays in the clicked numeric field");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), 12.5, "character={character}: actual valid size commits");
+    assert_eq!((open.get(), picked.get()), (false, Some(0)), "character={character}: default numeric Enter commits and activates Apply");
+}
+
 /// A refused deferred draft must not undo the successful wheel edit that immediately preceded it.
 #[trial]
 fn character_rejected_typing_preserves_the_preceding_wheel_edit() {
