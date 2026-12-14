@@ -28,13 +28,14 @@ use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 mod popups;
 mod rule;
 mod value;
 
 pub use rule::NumberStepper;
-use rule::{Rule, Ruled, in_f32_range, key_scale, round_to, truncate_to};
+use rule::{Rule, Ruled, in_f32_range, key_scale, round_to, truncate_toward};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
 /// The step of an arrow press, the wheel and a scrub when the field sets none.
@@ -273,9 +274,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and -2.5 is -2. The range alert still reports the number as typed.
     #[prop(flag)]
     truncate_typed: bool,
-    /// A scrubbed value is cut toward zero to the scrub's decimals instead of rounded, so a fine (Alt) scrub that moved
-    /// half a step leaves the value where it was rather than rounding it up a step. Applies to the field, label and
-    /// popup-slider scrubs; the default rounds.
+    /// A scrubbed value is cut toward the value the scrub started from, to the scrub's decimals, instead of rounded, so a
+    /// fine (Alt) scrub that moved half a step leaves the value where it was rather than moving it a step, whichever
+    /// way it was dragged and whatever the sign of the values. Applies to the field, label and popup-slider scrubs;
+    /// the default rounds.
     #[prop(flag)]
     truncate_scrubbed: bool,
     /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
@@ -1160,18 +1162,20 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let truncate = self.truncate_scrubbed;
         let range = self.range.clone();
         let fallback = if exact { in_f32_range(0.0, range.as_ref())? } else { 0.0 };
-        let mut scrub = Scrub::new(
-            drag,
-            move |value: &V| value.number().unwrap_or(0.0) * scale,
-            move |number| {
-                V::of_number(if exact {
-                    in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
-                } else {
-                    rule.settle(if truncate { truncate_to(number, decimals) } else { round_to(number, decimals) }) / scale
-                })
-            },
-        )
-        .on_field();
+        // The cut goes toward where the scrub started, so a fine drag away from the start in either direction, from a
+        // positive or a negative value, drops the fraction of a step instead of moving a whole one.
+        let write = move |start: f64, number: f64| {
+            V::of_number(if exact {
+                in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
+            } else {
+                rule.settle(if truncate { truncate_toward(start, number, decimals) } else { round_to(number, decimals) }) / scale
+            })
+        };
+        let write = Arc::new(write);
+        let plain = Arc::clone(&write);
+        let mut scrub = Scrub::new(drag, move |value: &V| value.number().unwrap_or(0.0) * scale, move |number| plain(number, number))
+            .write_from_start(move |start, number| write(start, number))
+            .on_field();
         if self.scrub {
             scrub = scrub.by_label();
         }

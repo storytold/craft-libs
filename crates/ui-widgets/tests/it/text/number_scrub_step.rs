@@ -89,12 +89,17 @@ fn an_omitted_or_invalid_scrub_rate_uses_the_field_step() {
 
 /// An opacity field from 20, one step per point, whose caption scrubs it; `truncate` turns on `truncate_scrubbed`.
 fn opacity_field(truncate: bool) -> (Fixture, Rc<Cell<Option<f64>>>) {
-    let value = Rc::new(Cell::new(Some(20.0)));
+    opacity_field_from(20.0, 0.0..=100.0, truncate)
+}
+
+/// The same field from `start`, in `range`.
+fn opacity_field_from(start: f64, range: std::ops::RangeInclusive<f64>, truncate: bool) -> (Fixture, Rc<Cell<Option<f64>>>) {
+    let value = Rc::new(Cell::new(Some(start)));
     let shown = Rc::clone(&value);
     let mut fixture = Fixture::new(move |ui| {
         Field::new("Opacity").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
             let mut current = shown.get();
-            let field = NumberField::new("Opacity", Bind::bound(&mut current)).range(0.0..=100.0).step(1.0).fixed_decimals(0).scrub_by_label();
+            let field = NumberField::new("Opacity", Bind::bound(&mut current)).range(range.clone()).step(1.0).fixed_decimals(0).scrub_by_label();
             if truncate { field.truncate_scrubbed() } else { field }.show(ui);
             shown.set(current);
         });
@@ -139,6 +144,23 @@ fn a_truncating_scrub_drops_the_fine_fraction_instead_of_rounding_it_up() {
     let (mut fixture, value) = opacity_field(true);
     let truncated = scrub_segments(&mut fixture, &value, &alt_then_plain);
     assert_eq!(truncated, rounded - 1.0, "the fine segment's half step is not rounded into the plain one: {truncated} vs {rounded}");
+}
+
+/// A truncating scrub cuts toward where it started, not toward zero: an Alt drag of 5 points either way keeps 20, and
+/// keeps -20 in a field whose range is below zero, while a whole step of Alt travel still moves a whole step.
+#[trial]
+fn a_truncating_scrub_cuts_toward_the_start_in_either_direction_and_sign() {
+    for (start, range) in [(20.0, 0.0..=100.0), (-20.0, -100.0..=0.0)] {
+        for by in [5.0, -5.0] {
+            let (mut fixture, value) = opacity_field_from(start, range.clone(), true);
+            assert_eq!(scrub_segments(&mut fixture, &value, &[(Modifiers::ALT, by)]), start, "Alt {by:+} points from {start} keeps it");
+        }
+        let (mut fixture, value) = opacity_field_from(start, range.clone(), true);
+        let right = scrub_segments(&mut fixture, &value, &[(Modifiers::ALT, 15.0)]);
+        let (mut fixture, value) = opacity_field_from(start, range.clone(), true);
+        let left = scrub_segments(&mut fixture, &value, &[(Modifiers::ALT, -15.0)]);
+        assert_eq!(right - start, start - left, "a longer Alt drag moves the same either way from {start}: {left} {right}");
+    }
 }
 
 /// Presses the caption of `fixture`, drags it right by `by` points with no modifier in one move, which starts the

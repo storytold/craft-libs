@@ -324,7 +324,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             let shift = scrub_warp(core, &drag, pos);
             let segments = &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
             if let Some(next) = drag.value_segmented(start, &press, rtl, shift, segments) {
-                v.scrub_to(next);
+                v.scrub_to(start, next);
             }
         }
         PressPhase::Release { .. } if running => v.commit(),
