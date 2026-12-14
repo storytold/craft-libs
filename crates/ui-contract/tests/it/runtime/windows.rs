@@ -26,7 +26,7 @@ use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, press, release, wheel};
 use craft_ui::testing::windows::{FakeSystem, NoWindows};
-use craft_ui::testing::{Fixture, forget_measurements, trial};
+use craft_ui::testing::{Fixture, Frames, forget_measurements, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use craft_ui_test_kit::windows::{FilesOver, Out, Windows};
 use craft_window::policy::{Decision, Desktop, DesktopKind, Frame, MacInset, Runtime, TitleBarPref};
@@ -6674,4 +6674,112 @@ fn an_absorbed_physical_press_leaves_pen_readings_for_the_next_physical_pass() {
         });
     });
     assert_eq!(pressure, Some(0.7), "only the next delivered physical input consumes the pen batch");
+}
+
+/// A real contract part publishes its caption rect to the native hit sink without an OS window.
+#[derive(craft_ui::contract::Component)]
+struct CaptionOriginProbe<'a> {
+    #[common]
+    common: Common,
+    clicks: &'a Cell<usize>,
+}
+
+const CAPTION_ORIGIN_PART: craft_behavior::PartKey = craft_behavior::PartKey::new("origin-caption");
+
+impl Component for CaptionOriginProbe<'_> {
+    const ROLE: Role = Role::None;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: CaptionOriginProbeStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(80.0, 40.0))
+    }
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        cx.part(CAPTION_ORIGIN_PART, rect)
+            .sense(Sense::CLICK)
+            .exclusive(craft_ui::runtime::windows::WindowHit::Caption(craft_window::Button::Maximize));
+    }
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        use craft_ui::contract::Pointer as _;
+        if matches!(cx.part(CAPTION_ORIGIN_PART).press.phase, craft_behavior::PressPhase::Release { click: true, .. }) {
+            self.clicks.set(self.clicks.get() + 1);
+        }
+    }
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+fn caption_origin_probe(ui: &mut egui::Ui, clicks: &Cell<usize>) {
+    CaptionOriginProbe { common: Common::new(), clicks }.show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(80.0, 40.0)));
+}
+
+fn caption_origin_fixture() -> (Frames, craft_ui::runtime::pen::PenSource, craft_ui::runtime::windows::HitSink) {
+    let source = craft_ui::runtime::pen::PenSource::default();
+    let frames = Frames::uninstalled();
+    let os = Os::Windows;
+    let shell = ShellInfo::default().os(os).caps(Caps::native(os)).window(WindowInfo::new(WindowKind::Main).chrome(WindowChrome::Integrated));
+    craft_ui::install(&frames.ctx, InstallSpec::new(shell, Arc::new(NoWindows)).pen(source.clone())).unwrap();
+    let sink = WindowHost::of(&frames.ctx).install_hit_sink(ViewportId::ROOT);
+    (frames, source, sink)
+}
+
+#[trial]
+fn caption_cancel_ends_the_press_without_consuming_a_physical_origin() {
+    use craft_behavior::PointerKind;
+    use craft_ui::runtime::pointer::with_pass_pointer;
+    use craft_window::native::{CaptionEvent, Hits};
+    let (mut frames, source, sink) = caption_origin_fixture();
+    let clicks = Cell::new(0);
+    frames.idle(2, |ui| caption_origin_probe(ui, &clicks));
+    assert!(matches!(sink.answer(Pos2::new(60.0, 40.0)), Some(craft_ui::runtime::windows::WindowHit::Caption(_))));
+    for event in [CaptionEvent::Hover(craft_window::Button::Maximize), CaptionEvent::Press(craft_window::Button::Maximize)] {
+        source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+        sink.caption(event);
+        frames.frame(vec![], |ui| {
+            caption_origin_probe(ui, &clicks);
+            with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, Some(PointerKind::Mouse)));
+        });
+    }
+    source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+    sink.caption(CaptionEvent::Cancel);
+    frames.frame(vec![], |ui| {
+        caption_origin_probe(ui, &clicks);
+        assert!(!ui.ctx().input(|input| input.pointer.any_down()));
+        with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, None));
+    });
+    frames.frame(vec![moved(Pos2::new(130.0, 80.0))], |ui| {
+        caption_origin_probe(ui, &clicks);
+        with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, Some(PointerKind::Mouse)));
+    });
+    frames.idle(2, |ui| caption_origin_probe(ui, &clicks));
+    assert_eq!(clicks.get(), 0, "Cancel cleanup never activates the caption");
+}
+
+#[trial]
+fn client_leave_rewritten_to_a_caption_move_consumes_only_its_real_origin() {
+    use craft_behavior::PointerKind;
+    use craft_ui::runtime::pointer::with_pass_pointer;
+    use craft_window::native::{CaptionEvent, Hits};
+    for hover in [false, true] {
+        let (mut frames, source, sink) = caption_origin_fixture();
+        let clicks = Cell::new(0);
+        frames.idle(2, |ui| caption_origin_probe(ui, &clicks));
+        if hover {
+            sink.caption(CaptionEvent::Hover(craft_window::Button::Maximize));
+            frames.frame(vec![], |ui| caption_origin_probe(ui, &clicks));
+        }
+        source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+        frames.frame(vec![Event::PointerGone], |ui| {
+            caption_origin_probe(ui, &clicks);
+            with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, hover.then_some(PointerKind::Mouse)));
+        });
+        frames.frame(vec![moved(Pos2::new(130.0, 80.0))], |ui| {
+            caption_origin_probe(ui, &clicks);
+            with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, (!hover).then_some(PointerKind::Mouse)));
+        });
+    }
 }

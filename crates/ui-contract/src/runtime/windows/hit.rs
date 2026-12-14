@@ -225,7 +225,10 @@ pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: 
         moves.iter().any(|rect| rect.contains(at)).then_some(at)
     };
     let mut replay = Vec::new();
+    let mut pointed = false;
     for event in events {
+        let synthetic = matches!(&event, CaptionEvent::Cancel);
+        let before = replay.len();
         match event {
             CaptionEvent::Hover(caption) => replay.extend(center(caption).map(egui::Event::PointerMoved)),
             CaptionEvent::Press(caption) => {
@@ -252,17 +255,21 @@ pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: 
             }
             _ => {}
         }
+        // Cancellation ends the press but is not evidence of physical pointer delivery.
+        if !synthetic {
+            pointed |= replay.iter().skip(before).any(|event| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }));
+        }
     }
     if let Some(at) = over.and_then(center) {
         for event in &mut input.events {
             if matches!(event, egui::Event::PointerGone) {
                 *event = egui::Event::PointerMoved(at);
+                pointed = true;
             }
         }
     }
     // Before the events winit delivered in the same frame: a pointer that moved on from the button to the client
     // area is the later fact.
-    let pointed = replay.iter().any(|event| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }));
     input.events.splice(0..0, replay);
     ctx.request_repaint_of(viewport);
     pointed
