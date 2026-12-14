@@ -3,10 +3,12 @@
 //!
 //! WordCraft's RTF reader and writer.
 //!
-//! Export: font and colour tables, a small stylesheet (headings with outline levels, Title,
-//! Quote, Code), list tables (`\listtable` / `\listoverridetable` with `\listtext` labels for
-//! older readers), document info, page setup, paragraph formatting (`\pard`, alignment, page
-//! break before), character formatting (`\b \i \ul \strike \super \sub \f \fs \cf \chcbpat`),
+//! Export: font and colour tables, the document's paragraph styles when it has its own (fonts,
+//! sizes, colours, spacing, indents, alignment) and otherwise a small fixed stylesheet (headings
+//! with outline levels, Title, Quote, Code), list tables (`\listtable` / `\listoverridetable`
+//! with `\listtext` labels for older readers), document info, page setup, paragraph formatting
+//! (`\pard`, spacing and indents, alignment, page break before, keep with next and lines),
+//! character formatting (`\b \i \ul \strike \super \sub \f \fs \cf \chcbpat`),
 //! hyperlinks as `HYPERLINK` fields, bookmarks, pictures (`\pngblip` / `\jpegblip`), tables
 //! (`\trowd … \cellx … \cell … \row`, header rows, vertical merges, shading), footnotes and
 //! endnotes (`{\super\chftn}{\footnote[\ftnalt] …}`) and comments (`{\*\atrfstart n}` …
