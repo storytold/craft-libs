@@ -282,6 +282,9 @@ pub struct PreviewPane<'a> {
     /// Whether a click centres the view on the point clicked.
     #[prop]
     click_centres: bool,
+    /// Snaps only the painted picture origin to the device-pixel grid; the stored, bounded view stays unchanged.
+    #[prop]
+    pixel_aligned_origin: bool,
     /// The well's width over its height: the pane is as tall as its width over this. Without one, the height is the
     /// one its container gives, at least the plot height.
     #[prop(quantity = "aspect ratio")]
@@ -349,6 +352,7 @@ impl PreviewPane<'_> {
             view: view.clone(),
             fit_below_min_zoom: false,
             click_centres: true,
+            pixel_aligned_origin: false,
             aspect: None,
             thumbnail: false,
             thumbnail_width: None,
@@ -640,6 +644,8 @@ impl Component for PreviewPane<'_> {
                     let view = self.shown(cx.rect.size());
                     let size = texture.size * view.scale;
                     let picture = Rect::from_center_size(cx.rect.center() + view.offset, size);
+                    let picture =
+                        if self.pixel_aligned_origin { align_picture_origin(picture, inside, ui.ctx().pixels_per_point()) } else { picture };
                     let visible = picture.intersect(inside);
                     if size.x > 0.0 && size.y > 0.0 && visible.width() > 0.0 && visible.height() > 0.0 {
                         painter.checker(visible);
@@ -703,6 +709,56 @@ impl Component for PreviewPane<'_> {
             clicked: self.clicked,
             pressed: self.pressed,
         }
+    }
+}
+
+/// Snaps the painted picture to the physical-pixel grid without changing the view transform. At a settled pan edge,
+/// bias the snap away from the clip edge so rounding cannot expose a background seam.
+fn align_picture_origin(picture: Rect, clip: Rect, pixels_per_point: f32) -> Rect {
+    let snap = |origin: f32, size: f32, min: f32, max: f32| {
+        let right = origin + size;
+        let nearest = (origin * pixels_per_point).round() / pixels_per_point;
+        if size > max - min && origin <= min && nearest > min {
+            // Rounding would newly uncover the leading edge; bias outwards only in that case.
+            (origin * pixels_per_point).floor() / pixels_per_point
+        } else if size > max - min && right >= max && nearest + size < max {
+            // Rounding would newly uncover the trailing edge; bias outwards only in that case.
+            (origin * pixels_per_point).ceil() / pixels_per_point
+        } else {
+            nearest
+        }
+    };
+    let origin =
+        egui::pos2(snap(picture.min.x, picture.width(), clip.min.x, clip.max.x), snap(picture.min.y, picture.height(), clip.min.y, clip.max.y));
+    Rect::from_min_size(origin, picture.size())
+}
+
+#[cfg(test)]
+mod pixel_alignment_tests {
+    use super::align_picture_origin;
+    use egui::{Rect, pos2, vec2};
+
+    #[test]
+    fn aligns_the_fit_axis_and_keeps_the_trailing_clip_edge_covered() {
+        let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.3, 50.0));
+        let picture = Rect::from_min_size(pos2(-0.3, 10.1), vec2(100.6, 20.0));
+        let aligned = align_picture_origin(picture, clip, 2.0);
+
+        assert_eq!(aligned.min.x, 0.0, "rounding would uncover the trailing clip edge, so snap outwards");
+        assert!(aligned.max.x >= clip.max.x);
+        assert_eq!(aligned.min.y, 10.0, "the axis that fits still aligns to the device-pixel grid");
+        assert_eq!(aligned.size(), picture.size(), "snapping does not change zoom or the source-to-UV scale");
+    }
+
+    #[test]
+    fn keeps_the_leading_clip_edge_covered_when_rounding_would_expose_it() {
+        let clip = Rect::from_min_max(pos2(0.3, 0.0), pos2(100.6, 50.0));
+        let picture = Rect::from_min_size(pos2(0.4, 10.1), vec2(100.6, 20.0));
+        let aligned = align_picture_origin(picture, clip, 2.0);
+
+        assert_eq!(aligned.min.x, 0.0, "rounding would uncover the leading clip edge, so snap outwards");
+        assert!(aligned.min.x <= clip.min.x);
+        assert_eq!(aligned.min.y, 10.0, "the fit axis remains pixel aligned");
     }
 }
 

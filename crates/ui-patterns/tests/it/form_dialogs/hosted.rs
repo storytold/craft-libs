@@ -13,7 +13,7 @@ use craft_ui::patterns::form_dialogs::{
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::measure;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -485,7 +485,19 @@ fn export_as_writes_one_file_per_scale_all_row_and_only_from_its_button() {
         [ScaleRow::default(), ScaleRow::new(ScaleSize::X0_5, "@0.5x"), ScaleRow::new(ScaleSize::X0_75, "@0.75x")],
         "+ adds the next sizes"
     );
-    let third = fixture.by_label("Remove size 3").expect("the third row's trash button");
+    if fixture.visible(&fixture.by_label("Remove size 3").expect("the third row's trash button")).is_none() {
+        // The resizable form can put the last Scale All row below the body viewport. Scroll that actual section
+        // until the button is visible before clicking; a locator's full rect alone is not a reachable target.
+        for _ in 0..8 {
+            if fixture.visible(&fixture.by_label("Remove size 3").expect("the third row's trash button")).is_some() {
+                break;
+            }
+            let scale_all = fixture.by_label("Scale All").expect("the Scale All section");
+            fixture.frame(vec![pointer::moved(scale_all.center()), pointer::wheel(-120.0)]).settle();
+        }
+    }
+    let third = fixture.by_label("Remove size 3").expect("the third row's trash button after scrolling");
+    assert!(fixture.visible(&third).is_some(), "the third row is visible before its button is clicked");
     fixture.click(&third).idle(4);
     assert_eq!(options(&host).scale_all.len(), 2);
 

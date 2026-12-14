@@ -109,7 +109,7 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
     fixture.room(Vec2::new(1440.0, 1000.0)).pixels_per_point(2.0);
-    let source = PixelSize::new(6000, 4000);
+    let source = PixelSize::new(6000, 400);
     host.borrow_mut().open(HostedExportAs::new("Poster", source, ExportOptions::default()));
     fixture.settle();
     let take_preview_request = || host.borrow_mut().get_mut::<HostedExportAs>().unwrap().wanted_preview();
@@ -163,6 +163,31 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     let visible_texels = uv.width() * output_size.x;
     let device_pixels = onscreen.width() * fixture.ctx().pixels_per_point();
     assert!((device_pixels - visible_texels).abs() < 1.0, "Actual Pixels should give each texel one device pixel");
+    assert!(uv.width() < 0.99 && uv.height() > 0.99, "the test image overflows horizontally and fits vertically: {uv:?}");
+    let painted_origin = |fixture: &mut Fixture| {
+        let (onscreen, uv) = painted(fixture);
+        let pixels_per_point = fixture.ctx().pixels_per_point();
+        let uv_offset = Vec2::new(uv.min.x * output_size.x, uv.min.y * output_size.y);
+        let origin = onscreen.min - uv_offset / pixels_per_point;
+        assert!((origin.x * pixels_per_point - (origin.x * pixels_per_point).round()).abs() < 0.01, "x origin is pixel aligned: {origin:?}");
+        assert!((origin.y * pixels_per_point - (origin.y * pixels_per_point).round()).abs() < 0.01, "y origin is pixel aligned: {origin:?}");
+        origin.to_vec2()
+    };
+    let _ = painted_origin(&mut fixture);
+    fixture.room(Vec2::new(1320.0, 920.0)).settle();
+    let before_pan = painted_origin(&mut fixture);
+    let preview = fixture.by_label("Preview").expect("the resized preview well");
+    fixture.drag_at(preview.center(), Vec2::new(8.25, 0.25)).idle(4);
+    let after_pan = painted_origin(&mut fixture);
+    assert!((after_pan.x - before_pan.x).abs() > 4.0, "a real pan moves the image origin: {before_pan:?} -> {after_pan:?}");
+
+    let preview = fixture.by_label("Preview").expect("the preview well");
+    fixture.drag_at(preview.center(), Vec2::new(5000.25, 0.0)).idle(4);
+    let at_limit = painted_origin(&mut fixture);
+    let preview = fixture.by_label("Preview").expect("the preview well at the pan limit");
+    fixture.drag_at(preview.center(), Vec2::new(1000.25, 0.0)).idle(4);
+    let beyond_limit = painted_origin(&mut fixture);
+    assert!((beyond_limit.x - at_limit.x).abs() < 0.01, "panning remains bounded at the edge: {at_limit:?} -> {beyond_limit:?}");
     let fit = fixture.by_label("Fit").expect("the return to fit");
     fixture.click(&fit).settle();
     assert_whole_picture(&mut fixture);

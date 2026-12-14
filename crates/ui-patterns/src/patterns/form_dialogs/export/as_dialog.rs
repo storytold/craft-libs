@@ -126,6 +126,8 @@ struct Held {
     revisions: Revisions<ExportOptions>,
     shown: Option<ExportPreview>,
     view: PreviewView,
+    /// Actual Pixels keeps its image origin on a device-pixel boundary while the pane is panned or resized.
+    actual_pixels: bool,
     error: Option<SizeError>,
     /// The last size edit was rounded to whole pixels or held to the limits: the warning shows until the next exact
     /// edit.
@@ -143,6 +145,7 @@ impl Default for Held {
             revisions: Revisions::default(),
             shown: None,
             view: PreviewView::fitting(),
+            actual_pixels: false,
             error: None,
             inexact: false,
             size_seen: None,
@@ -1066,8 +1069,12 @@ impl Pass<'_> {
         let words = self.words;
         let state = held.shown.as_ref().map_or(PreviewState::Pending(None), |shown| shown.state.clone());
         let ready = matches!(&state, PreviewState::Ready(_));
-        let pane =
-            PreviewPane::state(words.preview.clone(), state, &held.view).fit_below_min_zoom().click_centres(true).sizing(Sizing::Fill).show(ui);
+        let pane = PreviewPane::state(words.preview.clone(), state, &held.view)
+            .fit_below_min_zoom()
+            .click_centres(true)
+            .pixel_aligned_origin(held.actual_pixels)
+            .sizing(Sizing::Fill)
+            .show(ui);
         held.view = pane.view.unwrap_or(pane.shown);
         if ready {
             let exact = held.shown.as_ref().is_some_and(|shown| {
@@ -1081,12 +1088,22 @@ impl Pass<'_> {
                     false
                 }
             });
+            if !exact {
+                held.actual_pixels = false;
+            }
+            let actual_scale = ui.ctx().pixels_per_point().recip();
+            if held.actual_pixels && (held.view.transform.scale - actual_scale).abs() > f32::EPSILON * actual_scale {
+                // A wheel zoom or a display-scale change leaves the special one-device-pixel view.
+                held.actual_pixels = false;
+            }
             Row::new().show(ui, |ui, _| {
                 if clicked(&Button::new(words.fit_preview.clone()).show(ui)) {
+                    held.actual_pixels = false;
                     held.view = PreviewView::fitting();
                 }
                 if exact && clicked(&Button::new(words.actual_pixels.clone()).show(ui)) {
                     held.view = held.view.zoomed_to(ui.ctx().pixels_per_point().recip());
+                    held.actual_pixels = true;
                 }
             });
         }
