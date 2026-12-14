@@ -551,3 +551,47 @@ fn disabling_crop_during_a_drag_cannot_cancel_a_later_provider_rectangle() {
     assert_eq!(updates.borrow().len(), events_before, "Cancel before a new drag emits no stale crop event");
     assert_eq!(moves.get(), 0, "neither crop gesture moves the image");
 }
+
+#[trial]
+fn crop_scrim_overlays_tinted_physical_paper_and_leaves_uncropped_paper_unveiled() {
+    let tint = Color32::from_rgb(190, 140, 80);
+    for enabled in [false, true] {
+        let CropFixture { fixture: mut f, texture, .. } = rig_with(enabled, IMAGE, initial(), Some(tint));
+        let texture = texture.get().unwrap();
+        let shapes = f.frame_shapes();
+        let picture = shapes
+            .iter()
+            .find_map(|shape| if let Shape::Mesh(mesh) = shape { (mesh.texture_id == texture).then(|| mesh.calc_bounds()) } else { None })
+            .unwrap();
+        let (base_index, paper) = shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, shape)| {
+                if let Shape::Rect(rect) = shape {
+                    (rect.fill == tint && rect.rect.contains_rect(picture)).then_some((index, rect.rect))
+                } else {
+                    None
+                }
+            })
+            .max_by(|(_, a), (_, b)| a.area().total_cmp(&b.area()))
+            .expect("the actual tinted paper base is painted");
+        let veil = shapes.iter().enumerate().find_map(|(index, shape)| {
+            if let Shape::Rect(rect) = shape {
+                (rect.fill.a() > 0
+                    && rect.fill.a() < 255
+                    && (rect.rect.min - paper.min).length() < 0.05
+                    && (rect.rect.max - paper.max).length() < 0.05)
+                    .then_some(index)
+            } else {
+                None
+            }
+        });
+        if enabled {
+            assert!(veil.is_some_and(|index| index > base_index), "the theme veil composites after the tinted physical paper base");
+            assert!(paper.area() > picture.area());
+            assert_eq!(bright_area(&mut f, tint, picture), picture, "the selected area retains the original paper tint");
+        } else {
+            assert!(veil.is_none(), "uncropped paper has no crop veil");
+        }
+    }
+}

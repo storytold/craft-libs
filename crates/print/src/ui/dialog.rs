@@ -521,6 +521,8 @@ pub(super) struct PrintPreviewStyle {
     metrics: Metrics,
     /// The fill of a page with no picture.
     stand_in: StyleColor,
+    /// The crop-only veil, composited over the actual physical paper color.
+    crop_scrim: StyleColor,
     /// A stand-in's number and the message shown instead of a sheet.
     ink: StyleColor,
     /// The crop triangle half-size, from the small icon token.
@@ -852,6 +854,7 @@ impl Component for PrintPreview<'_> {
         PrintPreviewStyle {
             metrics: Metrics::new(),
             stand_in: cx.color(tokens.color.surface.sunken),
+            crop_scrim: cx.color(tokens.color.surface.scrim),
             ink: cx.color(tokens.color.text.muted),
             handle: tokens.size.icon.sm / 2.0,
         }
@@ -1097,7 +1100,12 @@ impl Component for PrintPreview<'_> {
             // Physical paper keeps its color in the selected area; the surrounding paper is dimmed.
             let bright = sheet.crop.zip(displayed_image).map(|(crop, image)| crop_on_image(image, crop)).map_or(paper, |crop| crop.intersect(paper));
             if self.sheet.crop.is_some() && self.sheet.image_box().is_some() {
-                painter.data_shapes([Shape::rect_filled(paper, 0.0, style.stand_in.egui())]);
+                // The well can be white in a light theme. Shade the real paper instead of
+                // reusing that missing-picture fill, preserving a host's tinted paper underneath.
+                painter.data_shapes([
+                    Shape::rect_filled(paper, 0.0, sheet.paper_color.unwrap_or(Color32::WHITE)),
+                    Shape::rect_filled(paper, 0.0, style.crop_scrim.egui()),
+                ]);
             }
             if bright.is_positive() {
                 // design: allow[raw-colour/const](the colour of printed paper, not of the interface)
