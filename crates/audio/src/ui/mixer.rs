@@ -18,6 +18,8 @@ use craft_ui::runtime::env::{Env, Label, with_env};
 use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind};
 use egui::{CornerRadius, Rect, Response, Ui, Vec2, pos2};
 
+use super::built_apart;
+
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
@@ -144,9 +146,8 @@ impl<'a> ChannelStrip<'a> {
         let role = self.width.role();
         let sizing = if self.kind == StripKind::Track { Sizing::RoleWidth(role) } else { Sizing::RoleWidthAtMost(role) };
         let mut head = None;
-        let response = Row::new()
-            .sizing(Sizing::FillHeight)
-            .gap(Gap::None)
+        let strip = built_apart(|| Row::new().sizing(Sizing::FillHeight).gap(Gap::None));
+        let response = strip
             .show(ui, |ui, _| {
                 match self.layout {
                     StripLayout::Console => self.console(ui, sizing),
@@ -173,13 +174,14 @@ impl<'a> ChannelStrip<'a> {
             }
             Divider::horizontal().show(ui);
             // The track's tag and its name are two words apart, as a bar's neighbouring items.
-            Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
+            built_apart(|| Row::new().fill_width().gap(Gap::Item)).show(ui, |ui, _| {
                 Text::new(label.clone()).show(ui);
                 Text::new(name.clone()).elide(Elide::End).tooltip(name.clone()).show(ui);
             });
         };
-        let column = Stack::new().label(self.label.clone()).sizing(sizing);
-        column.surface(SurfaceKind::Raised).gap(Gap::Tight).footer(footer).show(ui, |ui, _| {
+        let column_label = self.label.clone();
+        let column = built_apart(|| Stack::new().label(column_label).sizing(sizing).surface(SurfaceKind::Raised).gap(Gap::Tight).footer(footer));
+        column.show(ui, |ui, _| {
             if track {
                 // The inserts and sends are a rack of dense rows: their buttons stand a caption line high.
                 with_env(
@@ -203,7 +205,7 @@ impl<'a> ChannelStrip<'a> {
             if let Some(region) = self.switches.as_mut() {
                 let align = if track { RowAlign::Center } else { RowAlign::Start };
                 let mut switches = |ui: &mut Ui, _: &mut BodyCx<'_>| {
-                    Row::new().fill_width().align(align).show(ui, |ui, cx| region(ui, cx));
+                    built_apart(|| Row::new().fill_width().align(align)).show(ui, |ui, cx| region(ui, cx));
                 };
                 section(ui, "switches", Some(&mut switches));
             }
@@ -217,10 +219,15 @@ impl<'a> ChannelStrip<'a> {
     fn desk(&mut self, ui: &mut Ui, sizing: Sizing, head: &mut Option<HeadOutput>) {
         let (name, selected, turn, key) = (self.name.clone(), self.selected, self.name_turn, self.key.clone());
         let track = self.kind == StripKind::Track;
-        let mut column = Stack::new().label(self.label.clone()).sizing(sizing).surface(SurfaceKind::Raised).gap(Gap::Tight);
-        if let Some(routing) = self.routing.as_mut() {
-            column = column.footer(move |ui, cx| routing(ui, cx));
-        }
+        let column_label = self.label.clone();
+        let routing = self.routing.as_mut();
+        let column = built_apart(|| {
+            let column = Stack::new().label(column_label).sizing(sizing).surface(SurfaceKind::Raised).gap(Gap::Tight);
+            match routing {
+                Some(routing) => column.footer(move |ui, cx| routing(ui, cx)),
+                None => column,
+            }
+        });
         column.show(ui, |ui, _| {
             let mut head_section = |ui: &mut Ui, _: &mut BodyCx<'_>| {
                 let shown = StripHead::new(name.clone(), selected, key.as_deref()).show(ui, |ui, cx| {
@@ -234,7 +241,7 @@ impl<'a> ChannelStrip<'a> {
             section(ui, "head", Some(&mut head_section));
             if let Some(region) = self.switches.as_mut() {
                 let mut switches = |ui: &mut Ui, _: &mut BodyCx<'_>| {
-                    Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, cx| region(ui, cx));
+                    built_apart(|| Row::new().fill_width().align(RowAlign::Center)).show(ui, |ui, cx| region(ui, cx));
                 };
                 section(ui, "switches", Some(&mut switches));
             }
@@ -345,13 +352,16 @@ pub struct StripRowOutput {
 /// pan) keeps its room and the sections under it line up across the row. An absent region takes no room.
 fn section<F: FnMut(&mut Ui, &mut BodyCx<'_>) + ?Sized>(ui: &mut Ui, name: &'static str, region: Option<&mut F>) {
     let Some(region) = region else { return };
-    let row = Row::new().fill_width().gap(Gap::None);
-    let row = match SectionGroup::height(ui, name) {
-        Some(least) => row.least_height(LeastHeight::Points(least)),
-        None => row,
-    };
+    let least = SectionGroup::height(ui, name);
+    let row = built_apart(|| {
+        let row = Row::new().fill_width().gap(Gap::None);
+        match least {
+            Some(least) => row.least_height(LeastHeight::Points(least)),
+            None => row,
+        }
+    });
     row.show(ui, |ui, _| {
-        let shown = Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, cx| region(ui, cx)).output;
+        let shown = built_apart(|| Stack::new().fill_width().gap(Gap::Tight)).show(ui, |ui, cx| region(ui, cx)).output;
         SectionGroup::report_shown(ui, name, &shown);
     });
 }
@@ -364,7 +374,7 @@ fn fader_section<F: FnMut(&mut Ui, &mut BodyCx<'_>) + ?Sized>(ui: &mut Ui, regio
     let Some(region) = region else { return };
     let env = Env::of(ui);
     let least = if track { env.tokens.size.fader.least } else { env.tokens.size.control.md };
-    Row::new().fill().gap(Gap::None).least_height(LeastHeight::Points(least)).show(ui, |ui, cx| region(ui, cx));
+    built_apart(|| Row::new().fill().gap(Gap::None).least_height(LeastHeight::Points(least))).show(ui, |ui, cx| region(ui, cx));
 }
 
 /// What kind of channel a strip is.
@@ -387,7 +397,7 @@ pub enum StripKind {
 // around it, counted in no room, where the bridge takes its full width and runs past a surround strip's edge.
 pub fn fader_meter<'a>(mut fader: impl FnMut(&mut Ui) + 'a, mut bridge: impl FnMut(&mut Ui) + 'a) -> impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a {
     move |ui: &mut Ui, _cx: &mut BodyCx<'_>| {
-        Row::new().sizing(Sizing::Fill).gap(Gap::Tight).show(ui, |ui, _| {
+        built_apart(|| Row::new().sizing(Sizing::Fill).gap(Gap::Tight)).show(ui, |ui, _| {
             fader(ui);
             bridge(ui);
         });
@@ -485,7 +495,7 @@ impl Container for StripHead {}
 fn strip_name(ui: &mut Ui, name: &Label, turn: NameTurn, key: Option<&str>) {
     match turn {
         NameTurn::Upward => {
-            Row::new().fill_width().align(RowAlign::Center).gap(Gap::None).show(ui, |ui, _| {
+            built_apart(|| Row::new().fill_width().align(RowAlign::Center).gap(Gap::None)).show(ui, |ui, _| {
                 StripName::new(name, turn, key).show(ui);
             });
         }
@@ -652,12 +662,12 @@ impl StripRow {
         let mut view = None;
         let mut owner = None;
         // The strips stand over the band of the routes' rails, which the column has only when the row has routes.
-        let column = Stack::new().gap(Gap::None).sizing(sizing);
+        let column = built_apart(|| Stack::new().gap(Gap::None).sizing(sizing));
         let shown = column.show(ui, |ui, cx| {
             placed.iter_mut().for_each(|rect| *rect = None);
             view = None;
             let scroll_owner = cx.id.with("strips");
-            let row = Row::new().label(label.clone()).gap(Gap::Tight).sizing(sizing);
+            let row = built_apart(|| Row::new().label(label.clone()).gap(Gap::Tight).sizing(sizing));
             let strips_row = row.show(ui, |ui, _| {
                 // The strips share each section's height, so their faders start level whatever sections a strip lacks.
                 SectionGroup::scope(ui, "sections", |ui| {
@@ -676,12 +686,15 @@ impl StripRow {
                     for (index, id) in ids[..fixed].iter().enumerate() {
                         placed[index] = run(ui, index, Lazy::new(id, estimate));
                     }
-                    let mut scroller = Stack::new().fill().gap(Gap::None).scroll(Scroll::horizontal()).id(scroll_owner);
-                    if let Some(key) = &key {
-                        scroller = scroller.automation_key(part_key(key, "scroll"));
-                    }
+                    let scroller = built_apart(|| {
+                        let scroller = Stack::new().fill().gap(Gap::None).scroll(Scroll::horizontal()).id(scroll_owner);
+                        match &key {
+                            Some(key) => scroller.automation_key(part_key(key, "scroll")),
+                            None => scroller,
+                        }
+                    });
                     let scrolled = scroller.show(ui, |ui, _| {
-                        let inner = Row::new().gap(Gap::Tight).sizing(if share { Sizing::Fill } else { Sizing::FillHeight });
+                        let inner = built_apart(|| Row::new().gap(Gap::Tight).sizing(if share { Sizing::Fill } else { Sizing::FillHeight }));
                         inner.show(ui, |ui, _| {
                             for (index, id) in ids.iter().enumerate().skip(fixed) {
                                 placed[index] = run(ui, index, Lazy::new(id, estimate).reveal(reveal == Some(*id)));

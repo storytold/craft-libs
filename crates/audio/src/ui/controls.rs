@@ -17,6 +17,8 @@ use craft_ui::text::{FieldLook, NumberField};
 use craft_ui::value_drag::{AngleDial, DialDrag, Slider, SliderScale, SliderThumb};
 use egui::Ui;
 
+use super::built_apart;
+
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
@@ -111,10 +113,10 @@ impl<'a> Fader<'a> {
             slider.show(ui)
         };
         let Some(unit) = self.unit.clone() else { return slider(ui) };
-        let stack = Stack::new().sizing(Sizing::FillHeight).gap(Gap::None).show(ui, |ui, _| {
+        let stack = built_apart(|| Stack::new().sizing(Sizing::FillHeight).gap(Gap::None)).show(ui, |ui, _| {
             Text::new(unit.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             // The slider takes the height under the caption.
-            Row::new().sizing(Sizing::FillHeight).gap(Gap::None).show(ui, |ui, _| slider(ui)).inner
+            built_apart(|| Row::new().sizing(Sizing::FillHeight).gap(Gap::None)).show(ui, |ui, _| slider(ui)).inner
         });
         stack.inner.flatten().unwrap_or_else(|| EditResponse::lifted(stack.output, Default::default(), None))
     }
@@ -149,7 +151,7 @@ impl<'a> ParamCell<'a> {
     /// Draws the cell and reports the edit; a `Steps` edit is reported as its index.
     pub fn show(self, ui: &mut Ui) -> EditResponse<f64> {
         let ParamCell { label, mut control, key, value_text } = self;
-        let stack = Stack::new().gap(Gap::None).show(ui, |ui, _| {
+        let stack = built_apart(|| Stack::new().gap(Gap::None)).show(ui, |ui, _| {
             centred(ui, |ui| {
                 Text::new(label.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             });
@@ -181,7 +183,7 @@ impl<'a> ParamCell<'a> {
 /// Shows `content` centred across the cell's width.
 fn centred<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
     let mut content = Some(content);
-    Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| content.take().map(|content| content(ui))).inner.flatten()
+    built_apart(|| Row::new().fill_width().align(RowAlign::Center)).show(ui, |ui, _| content.take().map(|content| content(ui))).inner.flatten()
 }
 
 /// The choice after `at` among `count` (`forward`) or before it, wrapping at both ends; `None` with no choices.
@@ -306,7 +308,7 @@ impl<'a> PanKnob<'a> {
         let word = shown.map(|value| env.format().number(value, decimals));
         // The knob and its value stand centred over each other, as a strip's pan readout sits under its knob.
         let stack = Stack::new().show(ui, |ui, _| {
-            let row = Row::new().ltr_axis().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+            let row = built_apart(|| Row::new().ltr_axis().fill_width().align(RowAlign::Center)).show(ui, |ui, _| {
                 caption(self.captions.0.clone(), self.captions_tone).show(ui);
                 let mut dial = AngleDial::new(value.reborrowed().reset(0.0))
                     .label(self.label.clone())
