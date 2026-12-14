@@ -2,10 +2,9 @@
 
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, ZoomScheme};
-use egui::{Pos2, Rect, Vec2};
-
 use craft_ui::canvas::ZoomDrag;
 use craft_ui::testing::trial;
+use egui::{Pos2, Rect, Vec2};
 
 const SCHEME: ZoomScheme = ZoomScheme::PHOTOSHOP;
 const SIZE: Size = Size::new(800.0, 600.0);

@@ -33,6 +33,24 @@ pub trait NumberValue: Value {
     fn from_name(id: u32) -> Option<Self>;
 }
 
+impl NumberValue for f64 {
+    fn number(&self) -> Option<f64> {
+        Some(*self)
+    }
+    fn of_number(number: f64) -> Self {
+        number
+    }
+    fn blank() -> Option<Self> {
+        None
+    }
+    fn named(&self) -> Option<u32> {
+        None
+    }
+    fn from_name(_: u32) -> Option<Self> {
+        None
+    }
+}
+
 impl NumberValue for f32 {
     fn number(&self) -> Option<f64> {
         Some(f64::from(*self))
@@ -143,8 +161,14 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     /// wrote the range's end into its value either way, so a host that applies only in-range keystrokes as they are
     /// typed leaves its own value where the last in-range keystroke left it.
     pub live_out_of_range: Option<RangeAlert>,
+    /// Empty text replaced a number and committed (Enter, Tab, focus loss), in that pass: the alert words the field's
+    /// range, with `typed` and `kept` the number the field held before. The field's value is blank now; a host that
+    /// keeps the number instead may say so.
+    pub emptied: Option<RangeAlert>,
     /// The committed text held more than the codec reads, in the pass it committed.
     pub cut: bool,
+    /// Enter committed text that is not a number, in that pass; the value and the draft stay and the host may say so.
+    pub rejected: bool,
     /// The field's link label was clicked in this pass (`Cx::link_activated`); false unless its side label is a link.
     pub link: bool,
 }

@@ -12,8 +12,11 @@ pub const MAX_DOCUMENT_SIDE: f64 = 300_000.0;
 const PPI_RANGE: RangeInclusive<f64> = 1.0..=30_000.0;
 /// The resolution of a document whose dialog names none, in pixels per inch.
 const DEFAULT_RESOLUTION: f64 = 72.0;
-/// The greatest scale of an export, in percent.
+/// The greatest scale of [`resize_from_scale`], in percent.
 const MAX_SCALE: f64 = 1000.0;
+/// The greatest scale of Export As, in percent: Scale, Width and Height all stop at 7500 percent of the source, as
+/// measured in the reference application. The 300,000 pixel side limit still applies on top.
+pub const EXPORT_MAX_SCALE: f64 = 7500.0;
 /// The least scale of an export, in percent.
 const MIN_SCALE: f64 = 1.0;
 const PERCENT: f64 = 100.0;
@@ -30,7 +33,7 @@ fn pixels_along(size: PixelSize, field: Side) -> f64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SizeError {
-    /// The scale is not within 1 to 1000 percent.
+    /// The scale is not within 1 percent and the greatest scale of the dialog.
     Scale,
     /// A side is not within 1 to 300,000 pixels, or is not a number.
     Pixels,
@@ -40,7 +43,12 @@ pub enum SizeError {
 /// (a source side under 1 counts as 1). A scale outside the range is [`SizeError::Scale`]; a side over 300,000 pixels
 /// is [`SizeError::Pixels`].
 pub fn resize_from_scale(source: PixelSize, scale: f64) -> Result<PixelSize, SizeError> {
-    if !scale.is_finite() || !(MIN_SCALE..=MAX_SCALE).contains(&scale) {
+    resize_from_scale_up_to(source, scale, MAX_SCALE)
+}
+
+/// [`resize_from_scale`] with `max_scale` as the greatest scale, in percent: Export As takes [`EXPORT_MAX_SCALE`].
+pub fn resize_from_scale_up_to(source: PixelSize, scale: f64, max_scale: f64) -> Result<PixelSize, SizeError> {
+    if !scale.is_finite() || !(MIN_SCALE..=max_scale).contains(&scale) {
         return Err(SizeError::Scale);
     }
     let side = |source: u32| (f64::from(source.max(1)) * scale / PERCENT).round().max(1.0);
@@ -139,6 +147,8 @@ pub struct LinkedSize {
     /// Whether the width shows Columns while the height keeps `unit`. Only ever on with `columns` set.
     width_in_columns: bool,
     typed: Option<Typed>,
+    /// The paper's width and height in inches that the pixel size was rounded from.
+    paper: Option<[f64; 2]>,
 }
 
 impl LinkedSize {
@@ -203,7 +213,32 @@ impl LinkedSize {
             columns: None,
             width_in_columns: false,
             typed: None,
+            paper: None,
         }
+    }
+
+    /// The paper, `[width, height]` in inches, that the pixel size was rounded from (an ISO page given in
+    /// millimetres). While a side's pixels are its paper side rounded at the current resolution, its field shows the
+    /// paper side in a physical unit, so A3 at 300 ppi reads 297 mm rather than its 3508 pixels' 297.01 mm.
+    #[must_use]
+    pub fn paper(mut self, inches: Option<[f64; 2]>) -> Self {
+        self.paper = inches;
+        self
+    }
+
+    /// The paper the pixel size was rounded from, while a side still rounds from it at the current resolution.
+    pub fn paper_size(&self) -> Option<[f64; 2]> {
+        self.paper.filter(|_| self.paper_side(Side::Width).is_some() || self.paper_side(Side::Height).is_some())
+    }
+
+    /// The paper's length along `side` in inches, when the pixels along it are that length rounded.
+    fn paper_side(&self, side: Side) -> Option<f64> {
+        let [width, height] = self.paper?;
+        let inches = match side {
+            Side::Width => width,
+            Side::Height => height,
+        };
+        ((inches * self.ppi).round() == pixels_along(self.current, side)).then_some(inches)
     }
 
     /// The resolution the document opens with, in pixels per inch, limited to `PPI_RANGE`. A value that is not a
@@ -402,7 +437,8 @@ impl LinkedSize {
     }
 
     /// Sets the resolution as typing `value` in its field does, in the current resolution unit. With Resample on and
-    /// a physical unit the print size stays and the pixels follow the resolution; otherwise the pixel count stays.
+    /// a physical unit the print size stays and the pixels follow the resolution (a side still on its paper is rounded
+    /// from the paper); otherwise the pixel count stays.
     pub fn set_resolution(&mut self, value: f64) {
         if !value.is_finite() {
             return;
@@ -410,8 +446,10 @@ impl LinkedSize {
         let ppi = (value * self.resolution_factor()).clamp(*PPI_RANGE.start(), *PPI_RANGE.end());
         let old = self.ppi;
         if self.resampling && !is_pixel_unit(self.unit) && old > 0.0 {
-            self.current.width = clamp_pixels(f64::from(self.current.width) * ppi / old, self.current.width);
-            self.current.height = clamp_pixels(f64::from(self.current.height) * ppi / old, self.current.height);
+            let pixels = |side: Side| self.paper_side(side).map_or(pixels_along(self.current, side) * ppi / old, |inches| inches * ppi);
+            let (width, height) = (pixels(Side::Width), pixels(Side::Height));
+            self.current.width = clamp_pixels(width, self.current.width);
+            self.current.height = clamp_pixels(height, self.current.height);
         }
         self.ppi = ppi;
     }
@@ -423,6 +461,12 @@ impl LinkedSize {
     fn range(&self, side: Side) -> RangeInclusive<f64> {
         let original = pixels_along(self.original, side);
         if self.relative {
+            if is_pixel_unit(self.side_unit(side)) {
+                // The field holds a delta. Bound the resulting size, using the opening side as the percent basis.
+                let min = self.unit_value(side, 1.0 - original, original, true);
+                let max = self.unit_value(side, MAX_DOCUMENT_SIDE - original, original, true);
+                return min..=max;
+            }
             let limit = self.unit_value(side, MAX_DOCUMENT_SIDE, original, true);
             -limit..=limit
         } else {
@@ -460,6 +504,13 @@ impl LinkedSize {
             && typed.ppi == self.ppi
         {
             return typed.value;
+        }
+        if !self.relative
+            && self.column_conversion(side).is_none()
+            && let Some(inches) = self.paper_side(side)
+            && let Some(per_inch) = self.unit.per_inch(self.points_per_inch)
+        {
+            return inches * per_inch;
         }
         let (current, original) = (pixels_along(self.current, side), pixels_along(self.original, side));
         self.unit_value(side, if self.relative { current - original } else { current }, original, self.relative)

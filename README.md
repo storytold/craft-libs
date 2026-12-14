@@ -68,7 +68,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-pdn`](crates/pdn/README.md): Paint.NET documents (`.pdn`, PDN3), read: the layer list, blend modes and chunked gzip pixel blocks, with a data-only MS-NRBF (.NET binary serialization) reader. From PhotoCraft.
 - [`craft-aaf`](crates/aaf/README.md): clean-room AAF (Edit Protocol, structured storage) and OMF Interchange 2.0 (Bento) readers and writers over one mob-style composition model with exact times, clip gain, markers, nested compositions and embedded PCM essence. From FilmCraft.
 - [`craft-avid-media-composer`](crates/avid-media-composer/README.md): read-only reader for Media Composer bins (`.avb`): object indexing and decoding of the supported identity, attribute, descriptor, location, timeline and effect objects, with unknown objects kept raw. From FilmCraft.
-- [`craft-prproj`](crates/prproj/README.md): reader for Premiere project files (`.prproj`), derived from an MIT-licensed parser, gzip or plain XML, into an app-free document: bins and project items, sequences, tracks, clips with exact ticks, links, transitions, markers, captions and the clip controls it understands (Motion, intrinsic audio, Lumetri scalars). Bounded against hostile input. From FilmCraft.
+- [`craft-prproj`](crates/prproj/README.md): reader for Premiere project files (`.prproj`), derived from an MIT-licensed parser, gzip or plain XML, into an app-free document: bins and project items, sequences, tracks, clips with exact ticks, links, transitions, markers, captions and the clip controls it understands (Motion, intrinsic audio, Lumetri scalars); `import` maps it onto craft-timeline's shared interchange project. Bounded against hostile input. From FilmCraft.
 - [`craft-assuan`](crates/assuan/README.md): the Assuan protocol and gpg-agent's operations (key lookup, signing a digest, decrypting a session key) over any `Read + Write` stream, with a bounded canonical S-expression reader. No sockets; everything the agent sends is capped.
 - [`craft-affinity`](crates/affinity/README.md): bounded reader for native Affinity documents (`.af`, `.afdesign`, `.afphoto`, `.afpub`): archive, object stream and a neutral document model with layers, artboards, vectors, text, tables, images and masks. Read only; mapping onto an app's document stays in the app.
 
@@ -184,7 +184,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-exr`](crates/exr/src/lib.rs): OpenEXR pieces shared by PhotoCraft and EffectCraft: layer
   and channel names, the channels that make a colour picture, and Cryptomatte IDs, metadata keys,
   manifests and rank channels. The optional `decode` feature adds bounded part listing, flat
-  decoding (scan lines, tiles, every compression of the `exr` crate) and writing.
+  decoding (scan lines, tiles, every compression of the `exr` crate) and writing; `parallel` adds
+  decompression on a thread pool.
 - [`craft-flags`](crates/flags/README.md): Feature flags shared by the Craft apps and the ArtCraft Launcher: one per-user `ArtCraft/flags.toml`, a `CRAFT_FLAGS` override, every flag off by default (`AI-MCP`, `AI-MODELS`).
 - [`craft-flow`](crates/flow/README.md): the flow model every text format maps to (paragraphs with a kind, lists and formatted spans; tables; pictures, fields, notes, equations), converted to and from a craft-wordmodel `Document`.
 - [`craft-imaging`](crates/imaging/README.md): raster image editing; the scope counting (every
@@ -364,6 +365,13 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   header fields, MIME parts and multiparts, encoded-words, RFC 2231 parameters, base64 and
   quoted-printable, character sets, address lists, dates, mbox files and the `multipart/related`
   lookups of MHT web archives. What a message means (body, attachments, flags) stays in each app.
+- [`craft-naming`](crates/naming/README.md): file-name templates: `{name}`, `{num}`, `{seq:3}`,
+  `{date:%Y%m%d}`, folder and photo-metadata tokens and typed text, expanded into a name every file
+  system can hold, and safe folder levels. The caller fills the input; no I/O. From LightCraft.
+- [`craft-nest`](crates/nest/README.md): nesting, packing shapes onto a sheet or roll: the bottom-left
+  box skyline, and the voxel skyline for concave shapes. No I/O and no units of its own; which
+  shapes, which rotations and what to do with one that does not fit stay in the apps. From
+  VectorCraft and StencilCraft.
 - [`craft-openpgp`](crates/openpgp/README.md): OpenPGP as mail carries it: PGP/MIME and cleartext
   Digital signatures checked, attached Public keys and `Autocrypt:` headers read, a secret key
   file inspected without using it. Built on rPGP; no I/O, and every size and count is capped.
@@ -475,9 +483,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   dropped (best effort). Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
   strategies and geometry assertions (Hausdorff closeness); that feature alone pulls in `craft-geom`,
   `kurbo` and `proptest`, and the kernel crates take it from integration tests only. Not published.
-- [`craft-text`](crates/text/README.md): text processing below the composer. Its `hyphen` module finds
-  hyphenation points, with a bundled US English dictionary and patterns and optional hypher patterns
-  for 47 more languages (one cargo feature each). With `ui`, the canvas text editor, Character and
+- [`craft-text`](crates/text/README.md): text processing below the composer: line breaking, bidi and
+  segmentation (hyphenation is craft-proof's). With `ui`, the canvas text editor, Character and
   Paragraph controls, text style panels and Check Spelling dialog, and the paged-text controls
   (ruler, Tabs, Paragraph, Columns and Hyperlink dialogs, notes editor, find); `spell` and `find`
   (regex) are features.

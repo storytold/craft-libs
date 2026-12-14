@@ -1078,9 +1078,17 @@ fn outline_edges(arr: &Arrangement, shapes: &[Shape], precision: f64) -> Vec<Sha
             for i in 0..sp.segment_count() {
                 let c = sp.segment(i);
                 let line = sp.segment_is_line(i);
+                // The ordinary line test also accepts very short handles. They must still
+                // participate in the cubic check, as they did before.
+                let exact_line = c.p0 == c.p1 && c.p2 == c.p3 && c.p0.is_finite() && c.p3.is_finite();
                 // A point within `reach` of the curve is within `reach` of its control box (the
                 // curve stays inside its control points' hull), so the other junctions can't match.
-                let b = kurbo::Shape::bounding_box(&c).union(kurbo::Rect::from_points(c.p1, c.p2)).inflate(reach, reach);
+                let bounds = if exact_line {
+                    kurbo::Rect::from_points(c.p0, c.p3)
+                } else {
+                    kurbo::Shape::bounding_box(&c).union(kurbo::Rect::from_points(c.p1, c.p2))
+                };
+                let b = bounds.inflate(reach, reach);
                 let lo = junctions.partition_point(|j| j.x < b.x0);
                 let mut ts: Vec<f64> = junctions
                     .get(lo..)
@@ -1089,6 +1097,16 @@ fn outline_edges(arr: &Arrangement, shapes: &[Shape], precision: f64) -> Vec<Sha
                     .take_while(|j| j.x <= b.x1)
                     .filter(|j| j.y >= b.y0 && j.y <= b.y1)
                     .filter_map(|&j| {
+                        // At a straight edge's own endpoint, its parameter is already known.
+                        // Interior junctions keep the same cubic parameter and resulting coordinates.
+                        if exact_line {
+                            if j == c.p0 {
+                                return Some(0.0);
+                            }
+                            if j == c.p3 {
+                                return Some(1.0);
+                            }
+                        }
                         let nr = c.nearest(j, 1e-9);
                         (nr.distance_sq.sqrt() <= reach).then_some(nr.t)
                     })

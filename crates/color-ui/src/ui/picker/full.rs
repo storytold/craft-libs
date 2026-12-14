@@ -10,7 +10,7 @@ use craft_ui::layout::{CellAlign, GridFit, RowAlign, empty_cell};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::focus::{self, FocusTarget};
-use craft_ui::text::{HexField, NumberField, UnitPlacement};
+use craft_ui::text::{HexField, HexPrefix, NumberField, UnitPlacement};
 use egui::Ui;
 
 use super::channel::{ChannelRule, ChannelUnit, channel_name};
@@ -122,7 +122,13 @@ impl<'a> Body<'a> {
                 self.model_rows(ui, pass, *model, choice, got);
             }
             if hex {
-                Text::new(Label::from(HexField::HASH)).shade(Shade::Muted).show(ui);
+                // The # stands in the letter column, unless the scope's hex fields write it in their text.
+                match Env::of(ui).get::<HexPrefix>() {
+                    HexPrefix::None => {
+                        Text::new(Label::from(HexField::HASH)).shade(Shade::Muted).show(ui);
+                    }
+                    _ => empty_cell(ui),
+                }
                 // Six digits wide from the letter column on; the content-sized row keeps it from stretching to the cell.
                 Row::new().show(ui, |ui, _| self.hex_field(ui, pass, choice.words, Some(Sizing::Content), got));
             }
@@ -158,7 +164,7 @@ impl<'a> Body<'a> {
             }
             let letter = words.grid_label.fill(&[("label", channel.label)]);
             let letter: &str = &letter;
-            let rule = ChannelRule::in_model(model, channel);
+            let rule = ChannelRule::in_scope(ui, model, channel);
             let value = f64::from(values.values[i]);
             let step = rule.step;
             // The unit is the field's kind (typed units, decimals) and its text stands after the field.
@@ -179,11 +185,15 @@ impl<'a> Body<'a> {
                         .round_trip_f32(rule.round_trip_f32)
                         .step(rule.step)
                         .stepper(move |from: f64, notches: i32, scale: f64| from + f64::from(notches) * step * scale)
-                        .snap_typed(true)
-                        .commit_decimals(usize::from(rule.decimals))
-                        .fixed_decimals(usize::from(rule.decimals))
                         .unit_placement(UnitPlacement::After)
                         .sizing(Sizing::Content);
+                    let field = match rule.kept_decimals() {
+                        Some(decimals) => field.commit_typed(true).whole_steps().commit_decimals(decimals).max_decimals(decimals),
+                        None => {
+                            let decimals = usize::from(rule.decimals);
+                            field.snap_typed(true).commit_decimals(decimals).fixed_decimals(decimals)
+                        }
+                    };
                     let field = match kind {
                         Some(kind) => field.unit_kind(kind),
                         None => field,

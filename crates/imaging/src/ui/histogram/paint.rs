@@ -2,7 +2,7 @@
 //! band and the markers. [`paint_bins`] is the one paint path of the bins: the histogram plot calls it, and a curve
 //! graph calls it with [`HistogramLook::Backdrop`] behind its curve.
 
-use super::data::{Blend, ChannelColor, HistogramData, HistogramLook, HistogramScale, LevelRange, Plot, color32};
+use super::data::{Blend, ChannelColor, HistogramAxis, HistogramData, HistogramLook, HistogramScale, LevelRange, Plot, color32};
 use craft_theme::Stroke as StrokeStep;
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::style::StyleCx;
@@ -124,10 +124,31 @@ pub fn paint_edge(painter: &ContentPainterCx<'_>, rect: Rect, frame: &PlotFrame)
     painter.painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(width, frame.edge), StrokeKind::Inside);
 }
 
-/// Draws `data` in `look` into `rect`: no frame, no layout, no interaction, nothing in the AccessKit tree. `data` that
-/// doesn't fit the look (RGB data in the tone look) and a degenerate `rect` draw nothing. The bins are data.
-pub fn paint_bins(painter: &ContentPainterCx<'_>, rect: Rect, data: &HistogramData, look: HistogramLook, inks: &HistogramInks) {
-    painter.data_shapes(plot_shapes(rect, data, look, inks));
+/// The bin axis and ink multiplier.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct PlotOrientation {
+    /// Direction in which bin levels increase.
+    pub axis: HistogramAxis,
+    /// Multiplier applied to the bin ink.
+    pub gain: f32,
+}
+impl Default for PlotOrientation {
+    fn default() -> Self {
+        Self { axis: HistogramAxis::LevelsAcross, gain: 1.0 }
+    }
+}
+
+/// Draws the bins without a frame, layout, interaction, or accessibility nodes.
+pub fn paint_bins(
+    painter: &ContentPainterCx<'_>,
+    rect: Rect,
+    data: &HistogramData,
+    look: HistogramLook,
+    inks: &HistogramInks,
+    orientation: PlotOrientation,
+) {
+    painter.data_shapes(plot_shapes(rect, data, look, inks, orientation));
 }
 
 /// Whether `rect` is a finite rectangle with room to draw in.
@@ -171,23 +192,28 @@ impl Blend {
 }
 
 /// The shapes of `data` in `look` inside `rect`.
-pub fn plot_shapes(rect: Rect, data: &HistogramData, look: HistogramLook, inks: &HistogramInks) -> Vec<Shape> {
+pub fn plot_shapes(rect: Rect, data: &HistogramData, look: HistogramLook, inks: &HistogramInks, orientation: PlotOrientation) -> Vec<Shape> {
+    let mut inks = *inks;
+    let gain = if orientation.gain.is_finite() { orientation.gain.max(0.0) } else { 0.0 };
+    inks.tones = inks.tones.map(|c| c.gamma_multiply(gain));
+    inks.inks = inks.inks.map(|c| c.gamma_multiply(gain));
+    let axis = orientation.axis;
     if !usable(rect) {
         return Vec::new();
     }
     match (&data.plot, look) {
         (Plot::Tone { bins, channel }, HistogramLook::Tone | HistogramLook::Backdrop) => {
             let color = if look == HistogramLook::Backdrop { inks.backdrop } else { inks.tone(*channel) };
-            vec![Shape::mesh(tone_mesh(rect, &tone_heights(bins, data.scale), color))]
+            vec![Shape::mesh(tone_mesh(rect, &tone_heights(bins, data.scale), color, axis))]
         }
         (Plot::Channels { channels, blend }, HistogramLook::Rgb) => {
             let colors: Vec<Color32> = channels.iter().map(|(_, channel)| inks.ink(*channel)).collect();
             let bins: Vec<Vec<f32>> = channels.iter().map(|(bins, _)| bins.clone()).collect();
             let heights = rgb_heights(&bins, data.scale);
-            let mut shapes = vec![Shape::mesh(rgb_mesh(rect, &heights, &colors, *blend))];
+            let mut shapes = vec![Shape::mesh(rgb_mesh(rect, &heights, &colors, *blend, axis))];
             for (values, color) in heights.iter().zip(colors) {
                 if values.iter().any(|&v| v > 0.0) {
-                    shapes.push(Shape::line(outline(rect, values), Stroke::new(inks.line, color)));
+                    shapes.push(Shape::line(outline(rect, values, axis), Stroke::new(inks.line, color)));
                 }
             }
             shapes
@@ -198,23 +224,35 @@ pub fn plot_shapes(rect: Rect, data: &HistogramData, look: HistogramLook, inks: 
 
 /// The marker tick of `width` by `height` at bin position `level`, standing on the bottom of `rect`, snapped to whole
 /// points and clipped to `rect`.
-pub fn marker_shapes(rect: Rect, bins: usize, level: f32, (width, height): (f32, f32), color: Color32) -> Vec<Shape> {
+pub fn marker_shapes(rect: Rect, bins: usize, level: f32, (width, height): (f32, f32), color: Color32, axis: HistogramAxis) -> Vec<Shape> {
     if !usable(rect) || bins == 0 || !level.is_finite() {
         return Vec::new();
     }
-    let left = (level_x(rect, bins, level) - width / 2.0).round();
-    let band = Rect::from_min_max(pos2(left, rect.bottom() - height), pos2(left + width, rect.bottom())).intersect(rect);
+    let at = (level_x(rect, bins, level, axis) - width / 2.0).round();
+    let band = match axis {
+        HistogramAxis::LevelsAcross => Rect::from_min_max(pos2(at, rect.bottom() - height), pos2(at + width, rect.bottom())),
+        HistogramAxis::LevelsUp => Rect::from_min_max(pos2(rect.left(), at), pos2(rect.left() + height, at + width)),
+    }
+    .intersect(rect);
     vec![Shape::rect_filled(band, 0.0, color)]
 }
 
-/// The x of bin position `level`, clamped to the plot.
-pub fn level_x(rect: Rect, bins: usize, level: f32) -> f32 {
-    rect.left() + ((level + 0.5) / bins.max(1) as f32).clamp(0.0, 1.0) * rect.width()
+/// The coordinate of bin position `level`, clamped to the plot along `axis`.
+pub fn level_x(rect: Rect, bins: usize, level: f32, axis: HistogramAxis) -> f32 {
+    let fraction = ((level + 0.5) / bins.max(1) as f32).clamp(0.0, 1.0);
+    match axis {
+        HistogramAxis::LevelsAcross => rect.left() + fraction * rect.width(),
+        HistogramAxis::LevelsUp => rect.bottom() - fraction * rect.height(),
+    }
 }
 
-/// The whole bin position under `x`, clamped to the bins. A bin owns the whole slot it is centred in.
-pub fn level_at(rect: Rect, bins: usize, x: f32) -> f32 {
-    ((x - rect.left()) / rect.width() * bins as f32 - 0.5).round().clamp(0.0, bins.saturating_sub(1) as f32)
+/// The whole bin position under `coordinate`, clamped to the bins. A bin owns its whole slot.
+pub fn level_at(rect: Rect, bins: usize, coordinate: f32, axis: HistogramAxis) -> f32 {
+    let fraction = match axis {
+        HistogramAxis::LevelsAcross => (coordinate - rect.left()) / rect.width(),
+        HistogramAxis::LevelsUp => (rect.bottom() - coordinate) / rect.height(),
+    };
+    (fraction * bins as f32 - 0.5).round().clamp(0.0, bins.saturating_sub(1) as f32)
 }
 
 /// The whole bin slots of `range`, from the first bin's left edge to the last bin's right edge, so a one-bin range has
@@ -246,16 +284,36 @@ pub(super) fn paint_outside(painter: &ContentPainterCx<'_>, rect: Rect, bins: us
             OutsideFill::Scrim(color) => {
                 painter.painter.rect_filled(side, CornerRadius::ZERO, color);
             }
-            // A pitch that is not positive would never reach the right edge.
-            OutsideFill::Hatch { pitch, .. } if pitch.is_nan() || pitch <= 0.0 => {}
+            OutsideFill::Hatch { pitch, .. } if !pitch.is_finite() || pitch <= 0.0 => {}
             OutsideFill::Hatch { ink, pitch } => {
-                let stroke = Stroke::new(StrokeStep::W1.width(painter.pixels_per_point()), ink);
-                let clipped = painter.painter.with_clip_rect(side.intersect(painter.painter.clip_rect()));
-                let rise = side.height();
-                let mut x = side.left() - rise;
-                while x < side.right() {
-                    clipped.line_segment([pos2(x, side.bottom()), pos2(x + rise, side.top())], stroke);
-                    x += pitch;
+                let clip = side.intersect(painter.painter.clip_rect());
+                if !usable(clip) {
+                    continue;
+                }
+                let pixel = StrokeStep::W1.width(painter.pixels_per_point());
+                let stroke = Stroke::new(pixel, ink);
+                let clipped = painter.painter.with_clip_rect(clip);
+                // Compute the visible intercepts at the clip's bottom. Keep the diagonals on the original
+                // grid even when scrolling. A pixel is the finest useful pitch and a finite limit bounds
+                // the shape output even on an unusually large canvas.
+                const MAX_LINES: usize = 16_384;
+                let rise = f64::from(clip.height());
+                let clip_left = f64::from(clip.left());
+                let left = clip_left - rise;
+                let right = f64::from(clip.right());
+                let bottom = f64::from(clip.bottom());
+                let phase = f64::from(side.left()) - (bottom - f64::from(side.top()));
+                let pitch = f64::from(pitch.max(pixel).max(f32::MIN_POSITIVE)).max((right - left) / MAX_LINES as f64);
+                let start = left + (phase - left).rem_euclid(pitch);
+                for i in 0..MAX_LINES {
+                    let x = start + i as f64 * pitch;
+                    if x >= right {
+                        break;
+                    }
+                    let from = x.max(clip_left);
+                    let to = (x + rise).min(right);
+                    let point = |on: f64| pos2(on as f32, (bottom - (on - x)) as f32);
+                    clipped.line_segment([point(from), point(to)], stroke);
                 }
             }
         }
@@ -301,7 +359,14 @@ pub fn selection_shapes(rect: Rect, bins: usize, range: LevelRange, width: f32, 
 
 /// The outline of `bins` over `data`: in the tone look on the plot's scale, so a taller outline runs off the top; in
 /// the RGB look on its own.
-pub fn outline_shapes(rect: Rect, data: &HistogramData, bins: &[f32], channel: ChannelColor, inks: &HistogramInks) -> Vec<Shape> {
+pub fn outline_shapes(
+    rect: Rect,
+    data: &HistogramData,
+    bins: &[f32],
+    channel: ChannelColor,
+    inks: &HistogramInks,
+    axis: HistogramAxis,
+) -> Vec<Shape> {
     if !usable(rect) {
         return Vec::new();
     }
@@ -310,9 +375,12 @@ pub fn outline_shapes(rect: Rect, data: &HistogramData, bins: &[f32], channel: C
             normalized(bins, tone_top(current, data.scale), data.scale),
             if channel == ChannelColor::Neutral { inks.outline_neutral } else { inks.tone(channel) },
         ),
-        Plot::Channels { .. } => (tone_heights(bins, data.scale), inks.ink(channel)),
+        Plot::Channels { .. } => {
+            let scale = if data.scale == HistogramScale::ClipSpikes { HistogramScale::Peak } else { data.scale };
+            (tone_heights(bins, scale), inks.ink(channel))
+        }
     };
-    vec![Shape::line(outline(rect, &heights), Stroke::new(inks.line, color))]
+    vec![Shape::line(outline(rect, &heights, axis), Stroke::new(inks.line, color))]
 }
 
 /// `v / top` clamped to 1 for every bin, its square root in [`HistogramScale::Sqrt`].
@@ -345,7 +413,22 @@ pub fn tone_heights(bins: &[f32], scale: HistogramScale) -> Vec<f32> {
 
 /// The count at the top of the plot for one channel's bins.
 fn tone_top(bins: &[f32], scale: HistogramScale) -> f32 {
-    let tallest = bins.iter().copied().fold(0.0f32, f32::max);
+    let tallest = if scale == HistogramScale::ClipSpikes {
+        // Keep the six tallest bins, but use the peak when the distribution only occupies six
+        // bins or fewer: tiny bars in sparse histograms stay proportional to their counts.
+        let mut peaks = [0.0_f32; 6];
+        let mut occupied = 0usize;
+        for &bin in bins {
+            occupied += usize::from(bin > 0.0);
+            if bin > peaks[0] {
+                peaks[0] = bin;
+                peaks.sort_unstable_by(f32::total_cmp);
+            }
+        }
+        if occupied > peaks.len() { peaks[0] } else { peaks[5] }
+    } else {
+        bins.iter().copied().fold(0.0f32, f32::max)
+    };
     let mut top = tallest.max(1.0) * 1.1;
     if scale == HistogramScale::Typical {
         let typical = typical(interior(bins).iter().copied());
@@ -393,26 +476,35 @@ pub fn rgb_heights(channels: &[Vec<f32>], scale: HistogramScale) -> Vec<Vec<f32>
     curves.iter().map(|c| normalized(c, top, scale)).collect()
 }
 
-/// The top edge of a plot: flat from the left to the first bin's centre, straight between centres, flat from the last
-/// to the right.
-pub fn outline(rect: Rect, heights: &[f32]) -> Vec<Pos2> {
+fn point(rect: Rect, level: f32, height: f32, axis: HistogramAxis) -> Pos2 {
+    match axis {
+        HistogramAxis::LevelsAcross => pos2(rect.left() + level * rect.width(), rect.bottom() - height * rect.height()),
+        HistogramAxis::LevelsUp => pos2(rect.left() + height * rect.width(), rect.bottom() - level * rect.height()),
+    }
+}
+
+/// The top edge of a plot, flat at its ends and straight between bin centres.
+pub fn outline(rect: Rect, heights: &[f32], axis: HistogramAxis) -> Vec<Pos2> {
     let n = heights.len();
-    let y = |h: f32| rect.bottom() - h * rect.height();
     let mut points = Vec::with_capacity(n + 2);
     let (Some(&first), Some(&last)) = (heights.first(), heights.last()) else { return points };
-    points.push(pos2(rect.left(), y(first)));
-    points.extend(heights.iter().enumerate().map(|(i, &h)| pos2(rect.left() + (i as f32 + 0.5) / n as f32 * rect.width(), y(h))));
-    points.push(pos2(rect.right(), y(last)));
+    points.push(point(rect, 0.0, first, axis));
+    points.extend(heights.iter().enumerate().map(|(i, &h)| point(rect, (i as f32 + 0.5) / n as f32, h, axis)));
+    points.push(point(rect, 1.0, last, axis));
     points
 }
 
-/// One mesh of vertical strips under `heights`: no anti-aliasing feather, so no seams between bins.
-pub fn tone_mesh(rect: Rect, heights: &[f32], color: Color32) -> Mesh {
+/// One mesh of strips under `heights`.
+pub fn tone_mesh(rect: Rect, heights: &[f32], color: Color32, axis: HistogramAxis) -> Mesh {
     let mut mesh = Mesh::default();
-    for pair in outline(rect, heights).windows(2) {
+    for pair in outline(rect, heights, axis).windows(2) {
         let (a, b) = (pair[0], pair[1]);
+        let base = |p: Pos2| match axis {
+            HistogramAxis::LevelsAcross => pos2(p.x, rect.bottom()),
+            HistogramAxis::LevelsUp => pos2(rect.left(), p.y),
+        };
         let i = mesh.vertices.len() as u32;
-        for p in [pos2(a.x, rect.bottom()), a, b, pos2(b.x, rect.bottom())] {
+        for p in [base(a), a, b, base(b)] {
             mesh.colored_vertex(p, color);
         }
         mesh.add_triangle(i, i + 1, i + 2);
@@ -421,10 +513,10 @@ pub fn tone_mesh(rect: Rect, heights: &[f32], color: Color32) -> Mesh {
     mesh
 }
 
-fn quad(mesh: &mut Mesh, rect: Rect, x: [f32; 2], bottom: [f32; 2], top: [f32; 2], color: Color32) {
+fn quad(mesh: &mut Mesh, rect: Rect, x: [f32; 2], bottom: [f32; 2], top: [f32; 2], color: Color32, axis: HistogramAxis) {
     let i = mesh.vertices.len() as u32;
     for (x, height) in [(x[0], bottom[0]), (x[0], top[0]), (x[1], top[1]), (x[1], bottom[1])] {
-        mesh.colored_vertex(pos2(x, rect.bottom() - height * rect.height()), color);
+        mesh.colored_vertex(point(rect, x, height, axis), color);
     }
     mesh.add_triangle(i, i + 1, i + 2);
     mesh.add_triangle(i, i + 2, i + 3);
@@ -433,7 +525,7 @@ fn quad(mesh: &mut Mesh, rect: Rect, x: [f32; 2], bottom: [f32; 2], top: [f32; 2
 /// One span between two bin centres, split where two channels' edges cross so each piece has a fixed channel order:
 /// the band under k channels is drawn once, in their overlap colour, so the result doesn't depend on drawing order and
 /// has no cracks.
-fn span(mesh: &mut Mesh, rect: Rect, x: [f32; 2], a: &[f32], b: &[f32], fill: &dyn Fn(u32) -> Color32) {
+fn span(mesh: &mut Mesh, rect: Rect, x: [f32; 2], a: &[f32], b: &[f32], fill: &dyn Fn(u32) -> Color32, axis: HistogramAxis) {
     let mut cuts = vec![0.0f32, 1.0];
     for (i, (ai, bi)) in a.iter().zip(b).enumerate() {
         for (aj, bj) in a.iter().zip(b).skip(i + 1) {
@@ -463,7 +555,7 @@ fn span(mesh: &mut Mesh, rect: Rect, x: [f32; 2], a: &[f32], b: &[f32], fill: &d
         for channel in order {
             let top = [left[channel], right[channel]];
             if top[0] > floor[0] || top[1] > floor[1] {
-                quad(mesh, rect, x, floor, top, fill(mask));
+                quad(mesh, rect, x, floor, top, fill(mask), axis);
             }
             floor = top;
             mask &= !(1 << channel);
@@ -472,7 +564,7 @@ fn span(mesh: &mut Mesh, rect: Rect, x: [f32; 2], a: &[f32], b: &[f32], fill: &d
 }
 
 /// The ribbons' fills.
-pub fn rgb_mesh(rect: Rect, heights: &[Vec<f32>], colors: &[Color32], blend: Blend) -> Mesh {
+pub fn rgb_mesh(rect: Rect, heights: &[Vec<f32>], colors: &[Color32], blend: Blend, axis: HistogramAxis) -> Mesh {
     let mut mesh = Mesh::default();
     let n = heights.first().map_or(0, Vec::len);
     if n == 0 || heights.iter().any(|h| h.len() != n) || colors.len() != heights.len() {
@@ -480,15 +572,48 @@ pub fn rgb_mesh(rect: Rect, heights: &[Vec<f32>], colors: &[Color32], blend: Ble
     }
     let fill = |mask: u32| blend.color(colors, mask);
     let at = |i: usize| heights.iter().map(|h| h[i]).collect::<Vec<f32>>();
-    let mut previous_x = rect.left();
+    let mut previous_x = 0.0;
     let mut previous = at(0);
     for i in 0..n {
-        let x = rect.left() + (i as f32 + 0.5) / n as f32 * rect.width();
+        let x = (i as f32 + 0.5) / n as f32;
         let next = at(i);
-        span(&mut mesh, rect, [previous_x, x], &previous, &next, &fill);
+        span(&mut mesh, rect, [previous_x, x], &previous, &next, &fill, axis);
         previous_x = x;
         previous = next;
     }
-    span(&mut mesh, rect, [previous_x, rect.right()], &previous, &previous, &fill);
+    span(&mut mesh, rect, [previous_x, 1.0], &previous, &previous, &fill, axis);
     mesh
+}
+
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod tests {
+    use super::{LevelRange, OutsideFill, paint_outside};
+    use craft_ui::primitives::ContentPainterCx;
+    use craft_ui::runtime::env::Env;
+    use craft_ui::style::Ink;
+    use craft_ui::testing::{Frames, trial};
+    use egui::{Color32, Rect, Shape, pos2};
+
+    #[trial]
+    fn a_partly_visible_histogram_emits_only_hatches_that_can_reach_its_clip() {
+        let mut frames = Frames::new();
+        let plot = Rect::from_min_max(pos2(0.0, 20.0), pos2(6000.0, 60.0));
+        let clip = Rect::from_min_max(pos2(100.0, 25.0), pos2(200.0, 55.0));
+        let ink = Color32::LIGHT_GREEN;
+        let shapes = frames.frame_shapes(|ui| {
+            let env = Env::of(ui);
+            let painter = ContentPainterCx::new(ui.painter().with_clip_rect(clip), &env, Ink::default());
+            paint_outside(&painter, plot, 256, LevelRange::new(224.0, 255.0), OutsideFill::Hatch { ink, pitch: 5.0 });
+        });
+        let lines: Vec<_> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::LineSegment { points, stroke } if stroke.color == ink => Some(points),
+                _ => None,
+            })
+            .collect();
+        assert!(!lines.is_empty(), "the visible unused bins are hatched");
+        assert!(lines.len() < 40, "the narrow clip needs far fewer segments than the full plot: {}", lines.len());
+        assert!(lines.iter().all(|[from, to]| from.x < clip.right() && to.x >= clip.left()), "every line reaches the visible horizontal span");
+    }
 }

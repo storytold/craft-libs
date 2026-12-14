@@ -13,7 +13,7 @@ use std::sync::Arc;
 use craft_i18n::{I18n, Lang, Words};
 
 pub use files::{
-    FileError, FileFilter, Files, NoPickFiles, PendingPick, PickAnswer, PickId, PickKind, PickRequest, Picked, ScriptedFiles, WriteIntent,
+    FileError, FileFilter, FileHandle, Files, NoPickFiles, PendingPick, PickAnswer, PickId, PickKind, PickRequest, Picked, ScriptedFiles, WriteIntent,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::ThreadJobs;
@@ -311,6 +311,19 @@ mod tests {
 
     const APP: AppInfo = AppInfo { id: "test", name: "Test", version: "1.0" };
 
+    #[test]
+    fn scripted_non_save_picks_return_the_path_from_a_save_answer() {
+        let files = ScriptedFiles::held();
+        let path = std::path::PathBuf::from("/docs/chosen");
+        for request in [PickRequest::open("import"), PickRequest::open_many("import"), PickRequest::folder("import")] {
+            let id = files.pick(request);
+            assert_eq!(files.answer_next(Picked::Saved { path: path.clone(), file_type: Some(0) }), Ok(()));
+            assert_eq!(files.take_answer(id), Some(Picked::Paths(vec![path.clone()])));
+        }
+        assert!(files.written().is_empty(), "non-save picks write nothing");
+        assert!(files.file(&path).is_none());
+    }
+
     /// A write to a path set with `failing_writes` returns the refused-write error and keeps what the path held; every
     /// other path writes: a refusal that wrote anyway, or that refused every path, would test a failed save on the
     /// wrong path.
@@ -353,20 +366,16 @@ mod tests {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let dir = std::env::temp_dir().join(format!("craft-host-exists-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
+            let scratch = craft_testkit::TempDir::new("craft-host-exists").unwrap();
+            let dir = scratch.path();
             let on_disk = dir.join("present.pdf");
             let absent = dir.join("absent.pdf");
-            let _ = std::fs::remove_file(&on_disk);
-            let _ = std::fs::remove_file(&absent);
             let disk = NoPickFiles::default();
             assert!(!disk.exists(&on_disk));
             assert!(!disk.exists(&absent));
             assert_eq!(disk.write(&on_disk, b"data", WriteIntent::SaveAs), Ok(false));
             assert!(disk.exists(&on_disk), "NoPickFiles reports a written file on disk");
             assert!(!disk.exists(&absent), "NoPickFiles reports a missing path as absent");
-            let _ = std::fs::remove_file(&on_disk);
-            let _ = std::fs::remove_dir(&dir);
         }
     }
 
@@ -378,5 +387,32 @@ mod tests {
         Host::builder(APP).lang(Lang::PSEUDO).install(&ctx);
         ctx.memory_mut(|m| *m = Default::default());
         assert_eq!(Host::try_of_ctx(&ctx).map(|h| h.lang()), Some(Lang::PSEUDO));
+    }
+
+    /// `Picked` keeps the variants apps match without a wildcard: a match over these compiles only while no other
+    /// answer exists.
+    #[test]
+    fn a_pick_answer_matches_exhaustively_over_its_variants() {
+        let named = |picked: &Picked| match picked {
+            Picked::Cancelled => "cancelled",
+            Picked::Paths(_) => "paths",
+            Picked::Saved { .. } => "saved",
+            Picked::Contents(_) => "contents",
+            Picked::Unavailable(_) => "unavailable",
+            Picked::Failed(_) => "failed",
+            Picked::Downloaded(_) => "downloaded",
+        };
+        assert_eq!(named(&Picked::Contents(vec![("a.png".into(), Vec::new())])), "contents");
+        assert_eq!(Picked::Contents(vec![("a.png".into(), Vec::new())]).paths(), [std::path::PathBuf::from("a.png")]);
+    }
+
+    /// A service that never answers by reference keeps `take_handles` at `None`, a by-reference request included: its
+    /// answer comes from `take_answer` as any pick's does.
+    #[test]
+    fn a_service_without_handles_answers_a_by_reference_pick_in_take_answer() {
+        let files = NoPickFiles::default();
+        let id = files.pick(PickRequest::open("import").by_reference());
+        assert_eq!(files.take_handles(id), None);
+        assert_eq!(files.take_answer(id), Some(Picked::Cancelled));
     }
 }

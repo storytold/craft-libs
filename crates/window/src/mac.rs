@@ -207,6 +207,27 @@ pub fn set_movable(movable: bool, applied: &mut Option<bool>) {
     let _ = (movable, applied);
 }
 
+/// Orders every visible or minimised app window to the front without activating the app. Returns whether it did: on
+/// macOS with `appkit`, on the main thread; `false` off the main thread and elsewhere.
+pub fn order_front_without_activating() -> bool {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSApplication;
+        let Some(mtm) = MainThreadMarker::new() else { return false };
+        for window in NSApplication::sharedApplication(mtm).windows().iter() {
+            if window.isVisible() || window.isMiniaturized() {
+                window.orderFrontRegardless();
+            }
+        }
+        true
+    }
+    #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+    {
+        false
+    }
+}
+
 /// Sets the opacity (1 is opaque) of the AppKit windows titled `title`. egui has no viewport command for it, so this
 /// goes to AppKit, which fades content, corners and shadow together. A window's native handle is a raw
 /// `NSView` pointer and turning that into an `NSWindow` needs `unsafe`, so the window is found by title; two

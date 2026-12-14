@@ -26,8 +26,46 @@ pub(crate) const fn class(xx: u8) -> Auid {
 
 /// The root object's class (the storage class of the file's root).
 pub(crate) const ROOT: Auid = guid(0xB3B398A5, 0x1C90, 0x11D4, [0x80, 0x53, 0x08, 0x00, 0x36, 0x21, 0x08, 0x04]);
+/// The root object's Header property (`pid::ROOT_HEADER`) as a label: the first step of a weak
+/// reference type's target path, which runs from the root object through properties to the
+/// target set (AAF Object Specification v1.1 §27.19). No published register lists it; this is
+/// the label in files that other AAF writers produce.
+pub(crate) const ROOT_HEADER_PROPERTY: Auid = ul([0x06, 0x0E, 0x2B, 0x34, 0x01, 0x01, 0x01, 0x02, 0x0D, 0x01, 0x03, 0x01, 0x01, 0x02, 0x01, 0x00]);
+/// The root object's MetaDictionary property (`pid::ROOT_META_DICTIONARY`) as a label: the first
+/// step of a target path into the meta-dictionary. Like [`ROOT_HEADER_PROPERTY`], from files
+/// that other AAF writers produce.
+pub(crate) const ROOT_META_DICTIONARY_PROPERTY: Auid =
+    ul([0x06, 0x0E, 0x2B, 0x34, 0x01, 0x01, 0x01, 0x02, 0x0D, 0x01, 0x03, 0x01, 0x01, 0x01, 0x01, 0x00]);
 /// The meta-dictionary (class 0x25 of the meta-model, 06.0E.2B.34.02.06.01.01.0D.01.01.01.02.25.00.00).
-pub(crate) const META_DICTIONARY: Auid = ul([0x06, 0x0E, 0x2B, 0x34, 0x02, 0x06, 0x01, 0x01, 0x0D, 0x01, 0x01, 0x01, 0x02, 0x25, 0x00, 0x00]);
+pub(crate) const META_DICTIONARY: Auid = meta_class(0x25);
+
+/// Meta-model class AUID: SMPTE label 06.0E.2B.34.02.06.01.01.0D.01.01.01.02.xx.00.00.
+pub(crate) const fn meta_class(xx: u8) -> Auid {
+    ul([0x06, 0x0E, 0x2B, 0x34, 0x02, 0x06, 0x01, 0x01, 0x0D, 0x01, 0x01, 0x01, 0x02, xx, 0x00, 0x00])
+}
+
+/// Classes of the definitions in the meta-dictionary.
+pub(crate) mod meta {
+    use super::meta_class;
+    use crate::aaf::store::Auid;
+    pub const CLASS_DEFINITION: Auid = meta_class(0x01);
+    pub const TYPE_DEFINITION: Auid = meta_class(0x03);
+    pub const PROPERTY_DEFINITION: Auid = meta_class(0x02);
+    pub const TYPE_INTEGER: Auid = meta_class(0x04);
+    pub const TYPE_STRONG_REFERENCE: Auid = meta_class(0x05);
+    pub const TYPE_WEAK_REFERENCE: Auid = meta_class(0x06);
+    pub const TYPE_ENUMERATION: Auid = meta_class(0x07);
+    pub const TYPE_FIXED_ARRAY: Auid = meta_class(0x08);
+    pub const TYPE_VARIABLE_ARRAY: Auid = meta_class(0x09);
+    pub const TYPE_SET: Auid = meta_class(0x0A);
+    pub const TYPE_STRING: Auid = meta_class(0x0B);
+    pub const TYPE_STREAM: Auid = meta_class(0x0C);
+    pub const TYPE_RECORD: Auid = meta_class(0x0D);
+    pub const TYPE_RENAME: Auid = meta_class(0x0E);
+    pub const TYPE_EXTENDIBLE_ENUMERATION: Auid = meta_class(0x20);
+    pub const TYPE_INDIRECT: Auid = meta_class(0x21);
+    pub const TYPE_CHARACTER: Auid = meta_class(0x23);
+}
 
 #[allow(dead_code)]
 pub(crate) mod cls {
@@ -86,6 +124,34 @@ pub(crate) mod pid {
     pub const META_CLASS_DEFINITIONS: u16 = 0x0003;
     pub const META_TYPE_DEFINITIONS: u16 = 0x0004;
     pub const META_IDENTIFICATION: u16 = 0x0005;
+    pub const META_NAME: u16 = 0x0006;
+    // ClassDefinition, PropertyDefinition
+    pub const CLASS_PARENT: u16 = 0x0008;
+    pub const CLASS_PROPERTIES: u16 = 0x0009;
+    pub const CLASS_IS_CONCRETE: u16 = 0x000A;
+    pub const PROPERTY_TYPE: u16 = 0x000B;
+    pub const PROPERTY_IS_OPTIONAL: u16 = 0x000C;
+    pub const PROPERTY_LOCAL_ID: u16 = 0x000D;
+    pub const PROPERTY_IS_UNIQUE: u16 = 0x000E;
+    // TypeDefinition subclasses
+    pub const INTEGER_SIZE: u16 = 0x000F;
+    pub const INTEGER_IS_SIGNED: u16 = 0x0010;
+    pub const STRONG_REFERENCED_TYPE: u16 = 0x0011;
+    pub const WEAK_REFERENCED_TYPE: u16 = 0x0012;
+    pub const WEAK_TARGET_SET: u16 = 0x0013;
+    pub const ENUMERATION_ELEMENT_TYPE: u16 = 0x0014;
+    pub const ENUMERATION_NAMES: u16 = 0x0015;
+    pub const ENUMERATION_VALUES: u16 = 0x0016;
+    pub const FIXED_ARRAY_ELEMENT_TYPE: u16 = 0x0017;
+    pub const FIXED_ARRAY_COUNT: u16 = 0x0018;
+    pub const VARIABLE_ARRAY_ELEMENT_TYPE: u16 = 0x0019;
+    pub const SET_ELEMENT_TYPE: u16 = 0x001A;
+    pub const STRING_ELEMENT_TYPE: u16 = 0x001B;
+    pub const RECORD_MEMBER_TYPES: u16 = 0x001C;
+    pub const RECORD_MEMBER_NAMES: u16 = 0x001D;
+    pub const RENAMED_TYPE: u16 = 0x001E;
+    pub const EXTENDIBLE_ENUMERATION_NAMES: u16 = 0x001F;
+    pub const EXTENDIBLE_ENUMERATION_VALUES: u16 = 0x0020;
     // Header
     pub const BYTE_ORDER: u16 = 0x3B01;
     pub const LAST_MODIFIED: u16 = 0x3B02;
@@ -122,6 +188,7 @@ pub(crate) mod pid {
     pub const OPDEF_NUMBER_INPUTS: u16 = 0x1E07;
     pub const OPDEF_PARAMETERS_DEFINED: u16 = 0x1E09;
     // ParameterDefinition
+    pub const PARAMDEF_TYPE: u16 = 0x1F01;
     pub const PARAMDEF_DISPLAY_UNITS: u16 = 0x1F03;
     // Mob
     pub const MOB_ID: u16 = 0x4401;
@@ -167,6 +234,8 @@ pub(crate) mod pid {
     pub const INPUT_SEGMENTS: u16 = 0x0B02;
     pub const PARAMETERS: u16 = 0x0B03;
     // Selector / NestedScope
+    pub const RELATIVE_SCOPE: u16 = 0x0E01;
+    pub const RELATIVE_SLOT: u16 = 0x0E02;
     pub const SELECTED: u16 = 0x0F01;
     pub const NESTED_SLOTS: u16 = 0x0C01;
     // Parameter / ConstantValue / VaryingValue / ControlPoint
@@ -199,6 +268,9 @@ pub(crate) mod pid {
     pub const CHANNELS: u16 = 0x3D07;
     pub const AVERAGE_BPS: u16 = 0x3D09;
     pub const BLOCK_ALIGN: u16 = 0x3D0A;
+    // AIFCDescriptor / WAVEDescriptor: the media file's own header
+    pub const AIFC_SUMMARY: u16 = 0x3101;
+    pub const WAVE_SUMMARY: u16 = 0x3801;
     // NetworkLocator
     pub const URL_STRING: u16 = 0x4001;
     // EssenceData
@@ -229,6 +301,13 @@ pub(crate) mod def {
     pub const VIDEO_FADE_TO_BLACK: Auid = guid(0x0C3BEA40, 0xFC05, 0x11D2, AV);
     pub const SMPTE_VIDEO_WIPE: Auid = guid(0x0C3BEA43, 0xFC05, 0x11D2, AV);
     pub const MONO_AUDIO_DISSOLVE: Auid = guid(0x0C3BEA44, 0xFC05, 0x11D2, AV);
+    const SUITE: [u8; 8] = [0x80, 0xdf, 0x00, 0x60, 0x08, 0x14, 0x3e, 0x6f];
+    pub const MULTIBAND_EQ: Auid = guid(0xf1db0f23, 0x8d64, 0x11d3, SUITE);
+    pub const AUDIO_SUITE: Auid = guid(0xf1db0f24, 0x8d64, 0x11d3, SUITE);
+    pub const TRACK_EFFECTS: Auid = guid(0x63424df9, 0x5ab5, 0x49b4, [0xab, 0xdd, 0x87, 0x89, 0x83, 0x8e, 0xb1, 0x36]);
+    pub const CHANNEL_COMBINER: Auid = guid(0x6b46dd7a, 0x132d, 0x4856, [0xab, 0x21, 0x8b, 0x75, 0x1d, 0x84, 0x62, 0xec]);
+
+    pub const AVID_DISSOLVE: Auid = guid(0x0c3bea41, 0xfc05, 0x11d2, [0x8a, 0x29, 0x00, 0x50, 0x04, 0x0e, 0xf7, 0xd2]);
     const AG: [u8; 8] = [0x8A, 0x38, 0x00, 0x50, 0x04, 0x0E, 0xF7, 0xD2];
     pub const MONO_AUDIO_PAN: Auid = guid(0x9D2EA893, 0x0968, 0x11D3, AG);
     pub const MONO_AUDIO_GAIN: Auid = guid(0x9D2EA894, 0x0968, 0x11D3, AG);
@@ -263,4 +342,6 @@ pub(crate) mod path {
     pub const PARAMETER_DEFS: [u16; 3] = [pid::ROOT_HEADER, pid::DICTIONARY, pid::PARAMETER_DEFINITIONS];
     pub const INTERPOLATION_DEFS: [u16; 3] = [pid::ROOT_HEADER, pid::DICTIONARY, pid::INTERPOLATION_DEFINITIONS];
     pub const CONTAINER_DEFS: [u16; 3] = [pid::ROOT_HEADER, pid::DICTIONARY, pid::CONTAINER_DEFINITIONS];
+    pub const META_CLASSES: [u16; 2] = [pid::ROOT_META_DICTIONARY, pid::META_CLASS_DEFINITIONS];
+    pub const META_TYPES: [u16; 2] = [pid::ROOT_META_DICTIONARY, pid::META_TYPE_DEFINITIONS];
 }

@@ -173,6 +173,36 @@ fn inside_area(scene: &Scene) -> bool {
     scene.area.expand(SLACK).contains_rect(scene.rect)
 }
 
+#[trial]
+fn a_wrapped_task_bar_hides_when_the_canvas_is_too_short() {
+    let height = Rc::new(Cell::new(280.0));
+    let canvas_height = Rc::clone(&height);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = on_canvas(ui, |ui, mut area, _| {
+            area.set_width(160.0);
+            area.set_height(canvas_height.get());
+            TaskBar::at_edge("Test tools", Align::Start).show(ui, area, |ui, _| {
+                for label in ["Rotate", "Horizontal flip", "Show overlay", "Finish"] {
+                    let _ = Button::new(label).show(ui);
+                }
+            })
+        });
+    });
+    fixture.room(Vec2::new(1120.0, 720.0));
+    fixture.settle();
+    let first = fixture.by_label("Rotate").expect("the first action shows");
+    let last = fixture.by_label("Finish").expect("the last action shows");
+    assert!(last.rect.top() > first.rect.bottom(), "the actions wrap onto another row");
+
+    height.set((last.rect.bottom() - first.rect.top()) / 2.0);
+    fixture.settle();
+    assert!(fixture.by_label("Finish").is_none(), "the wrapped bar keeps the area below the canvas clear");
+
+    height.set(280.0);
+    fixture.settle();
+    assert!(fixture.by_label("Finish").is_some(), "the bar returns when its rows fit");
+}
+
 /// Opens the More menu and runs its row `row`.
 fn pick(fixture: &mut Fixture, row: &str) {
     let more = fixture.by_label("More options").expect("the bar has its More button");
@@ -605,6 +635,26 @@ fn a_bar_clear_of_the_handles_hangs_farther_below_its_anchor() {
     let (default, clear) = (below(|bar| bar), below(|bar| bar.hang_gap(TaskBarHang::ClearOfHandles)));
     assert!(default > 0.0, "the bar hangs below its anchor: {default}");
     assert!(clear > default + 2.0 * SLACK, "the bar clear of the handles hangs farther below: {clear} against {default}");
+}
+
+/// storytold/photocraft#16756: a task bar without its More menu (Photoshop's Free Transform bar) shows no More button,
+/// even where the body places it, and keeps its grip and its move. The default bar keeps the menu.
+#[trial]
+fn a_task_bar_without_its_more_menu_keeps_its_grip_and_move() {
+    let bare = scene();
+    let mut fixture = fixture_with(&bare, |bar| bar.more_menu(false));
+    fixture.settle();
+    let shown = seen(&bare);
+    assert!(shown.rect.is_positive(), "the bar shows: {:?}", shown.rect);
+    assert!(fixture.by_label("More options").is_none(), "no More menu");
+    assert!(fixture.by_label("Done").is_some(), "the members show");
+    let grip = fixture.by_label("Move bar").expect("the grip stays");
+    fixture.drag(&grip, Vec2::new(-120.0, 60.0)).settle();
+    assert!(seen(&bare).place.offset.is_some(), "the bar still moves: {:?}", seen(&bare).place);
+
+    let mut fixture = fixture_with(&scene(), |bar| bar);
+    fixture.settle();
+    assert!(fixture.by_label("More options").is_some(), "the default bar has its More menu");
 }
 
 /// The outlines painted around `rect` among `shapes`: each one's colour and corners.

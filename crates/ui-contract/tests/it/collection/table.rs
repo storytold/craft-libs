@@ -110,6 +110,36 @@ fn sorts(events: &[CollectionEvent<usize, Dismissed>]) -> Vec<ColumnKey> {
         .collect()
 }
 
+/// Collection, header, grip and row keys identify their corresponding accessibility nodes; a column with an
+/// automation part keys its header and grip by that part, and a header cell offers the header menu.
+#[trial]
+fn a_collections_header_cells_grip_and_items_take_keys_under_its_key() {
+    use craft_ui::contract::ToggleColumn;
+    use craft_ui::testing::Fixture;
+    for keyed in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let columns = vec![
+                ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(COL)).resizable(),
+                ColumnSpec::toggle(ColumnKey::new("mark"), "Mark", ToggleColumn::default()),
+                ColumnSpec::new(ColumnKey::new("size"), "Size", ColumnWidth::Fixed(COL)).resizable().automation_part("Size"),
+            ];
+            let table = Table::new(CollectionProps::new().columns(columns)).id_salt("table");
+            let table = if keyed { table.automation_key("k") } else { table };
+            table.show_items(ui, &Count(1), &mut |_, _| {
+                let row = Row::new();
+                if keyed { row.automation_key("row") } else { row }
+            });
+        });
+        fixture.settle();
+        for key in ["k.header.name", "k.resize.name", "k.header.Size", "k.resize.Size", "row", "row.mark"] {
+            assert_eq!(fixture.tree().find_key(key).len(), usize::from(keyed), "key {key}");
+        }
+        for header in fixture.tree().find_key("k.header.name") {
+            assert!(fixture.tree().declares_key(header, craft_ui::runtime::egui::access::Declared::ContextMenu), "the header cell offers its menu");
+        }
+    }
+}
+
 fn press(frames: &mut Frames, key: Key, mods: Modifiers, show: &mut impl FnMut(&mut Ui)) {
     frames.frame(vec![input::key_press(key, mods)], &mut *show);
     frames.frame(vec![craft_ui::testing::focus::key_release(key, mods)], &mut *show);
@@ -388,4 +418,178 @@ fn a_bound_column_layout_is_restored_and_receives_changes() {
     let layout = saved.borrow().clone();
     assert_eq!(layout.widths, vec![(NAME, width)], "the binding holds the new width");
     assert_eq!((layout.order, layout.hidden), (vec![SIZE, NAME, DATE], vec![DATE]), "the resize keeps the bound order and hidden column");
+}
+
+/// A secondary drag on a resize grip leaves the width alone; a primary drag changes it.
+#[trial]
+fn only_the_primary_button_resizes_a_column() {
+    let (rows, source) = (Rows::default(), Count(4));
+    let events = RefCell::new(Vec::new());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let props = CollectionProps::new().columns(vec![ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(COL)).resizable()]);
+            let out = Table::new(props).show_items(ui, &source, &mut |key, cx| {
+                rows.note(*key, cx.rect);
+                Row::new()
+            });
+            events.borrow_mut().extend(out.events);
+        });
+    };
+    frames.idle(3, &mut show);
+    let edge = Pos2::new(ORIGIN.x + COL - 1.0, rows.header_y());
+    let end = edge + Vec2::new(40.0, 0.0);
+    frames.frame(vec![pointer::moved(edge)], &mut show);
+    frames.frame(vec![pointer::secondary(edge, true)], &mut show);
+    frames.frame(vec![pointer::moved(end)], &mut show);
+    frames.frame(vec![pointer::secondary(end, false)], &mut show);
+    assert!(!events.borrow().iter().any(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { .. }))));
+    pointer::drag(&mut frames, edge, end - edge, &mut show);
+    assert!(events.borrow().iter().any(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { .. }))));
+}
+
+/// With the header row off, a resizable column keeps its grip: a drag at its end edge over the rows resizes it with
+/// the same events, the widened column shows wider, and an unkeyed collection keys the grip by the column's
+/// automation part alone (a list/lane divider's own key).
+#[trial]
+fn a_headless_column_keeps_its_full_height_grip() {
+    let (rows, source) = (Rows::default(), Count(4));
+    let events = RefCell::new(Vec::new());
+    let width = std::cell::Cell::new(COL);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let columns = vec![
+                ColumnSpec::new(ColumnKey::new("list"), "", ColumnWidth::Fixed(width.get())).resizable().automation_part("host.divider"),
+                ColumnSpec::new(ColumnKey::new("lane"), "", ColumnWidth::fill(1.0)),
+            ];
+            let out = Table::new(CollectionProps::new().columns(columns).header(false)).show_items(ui, &source, &mut |key, cx| {
+                rows.note(*key, cx.rect);
+                Row::new()
+            });
+            for event in &out.events {
+                if let CollectionEvent::Column(ColumnEvent::Resized { width: next, .. }) = event {
+                    width.set(*next);
+                }
+            }
+            events.borrow_mut().extend(out.events);
+        });
+    };
+    frames.idle(3, &mut show);
+    assert!(rows.row(0).min.y < ORIGIN.y + 1.0, "no header row stands above the rows");
+    let low = rows.row(3).center().y;
+    let edge = Pos2::new(ORIGIN.x + COL - 1.0, low);
+    let end = edge + Vec2::new(40.0, 0.0);
+    frames.frame(vec![pointer::moved(edge)], &mut show);
+    frames.frame(vec![pointer::press(edge)], &mut show);
+    frames.frame(vec![pointer::moved(end)], &mut show);
+    frames.frame(vec![pointer::release(end)], &mut show);
+    let settled = events.borrow().iter().filter(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { settled: true, .. }))).count();
+    assert_eq!(settled, 1, "the release settles the drag once: {:?}", events.borrow());
+    assert!(width.get() > COL + 30.0, "the column widened by the drag: {}", width.get());
+
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let columns = vec![
+            ColumnSpec::new(ColumnKey::new("list"), "", ColumnWidth::Fixed(COL)).resizable().automation_part("host.divider"),
+            ColumnSpec::new(ColumnKey::new("lane"), "", ColumnWidth::fill(1.0)),
+        ];
+        Table::new(CollectionProps::new().columns(columns).header(false)).id_salt("table").show_items(ui, &Count(2), &mut |_, _| Row::new());
+    });
+    fixture.settle();
+    let grips = fixture.tree().find_key("host.divider");
+    assert_eq!(grips.len(), 1, "the grip carries the host's key");
+    let name = grips.first().and_then(|grip| fixture.tree().name_of(*grip)).unwrap_or_default();
+    assert!(!name.is_empty(), "the grip of a column with no header text still has a name");
+}
+
+/// A host that keeps only the settled widths, and rebuilds its columns from them every pass, gets the width the drag
+/// reached at the release, not the width it showed before the drag.
+#[trial]
+fn the_release_settles_the_width_the_drag_reached() {
+    let (rows, source) = (Rows::default(), Count(4));
+    let stored = std::cell::Cell::new(COL);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let props =
+                CollectionProps::new().columns(vec![ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(stored.get())).resizable()]);
+            let out = Table::new(props).show_items(ui, &source, &mut |key, cx| {
+                rows.note(*key, cx.rect);
+                Row::new()
+            });
+            for event in &out.events {
+                if let CollectionEvent::Column(ColumnEvent::Resized { width, settled: true, .. }) = event {
+                    stored.set(*width);
+                }
+            }
+        });
+    };
+    frames.idle(3, &mut show);
+    let edge = Pos2::new(ORIGIN.x + COL - 1.0, rows.header_y());
+    let end = edge + Vec2::new(40.0, 0.0);
+    frames.frame(vec![pointer::moved(edge)], &mut show);
+    frames.frame(vec![pointer::press(edge)], &mut show);
+    frames.frame(vec![pointer::moved(edge + Vec2::new(20.0, 0.0))], &mut show);
+    frames.frame(vec![pointer::moved(end)], &mut show);
+    frames.frame(vec![pointer::release(end)], &mut show);
+    assert!(stored.get() > COL + 30.0, "the stored width is the one the drag reached: {}", stored.get());
+}
+
+/// A resize reports intermediate widths separately from its final save point.
+#[trial]
+fn a_resize_drag_reports_settled_once_at_release() {
+    let (rows, source) = (Rows::default(), Count(4));
+    let events = RefCell::new(Vec::new());
+    let width = std::cell::Cell::new(COL);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let props =
+                CollectionProps::new().columns(vec![ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(width.get())).resizable()]);
+            let out = Table::new(props).show_items(ui, &source, &mut |key, cx| {
+                rows.note(*key, cx.rect);
+                Row::new()
+            });
+            for event in &out.events {
+                if let CollectionEvent::Column(ColumnEvent::Resized { width: next, .. }) = event {
+                    width.set(*next);
+                }
+            }
+            events.borrow_mut().extend(out.events);
+        });
+    };
+    frames.idle(3, &mut show);
+    let edge = Pos2::new(ORIGIN.x + COL - 1.0, rows.header_y());
+    let end = edge + Vec2::new(40.0, 0.0);
+    frames.frame(vec![pointer::moved(edge)], &mut show);
+    frames.frame(vec![pointer::press(edge)], &mut show);
+    frames.frame(vec![pointer::moved(end)], &mut show);
+    assert!(events.borrow().iter().any(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { settled: false, .. }))));
+    assert!(!events.borrow().iter().any(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { settled: true, .. }))));
+    frames.frame(vec![pointer::release(end)], &mut show);
+    assert_eq!(events.borrow().iter().filter(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { settled: true, .. }))).count(), 1);
+    assert!(events.borrow().iter().any(
+        |e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { width: final_width, settled: true, .. }) if *final_width == width.get())
+    ));
+
+    // A new drag returning to its starting width still ends with a save point.
+    frames.idle(60, &mut show);
+    events.borrow_mut().clear();
+    let edge = Pos2::new(ORIGIN.x + width.get() - 1.0, rows.header_y());
+    frames.frame(vec![pointer::moved(edge)], &mut show);
+    frames.frame(vec![pointer::press(edge)], &mut show);
+    frames.frame(vec![pointer::moved(edge + Vec2::new(25.0, 0.0))], &mut show);
+    frames.frame(vec![pointer::moved(edge)], &mut show);
+    frames.frame(vec![pointer::release(edge)], &mut show);
+    assert_eq!(events.borrow().iter().filter(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { settled: true, .. }))).count(), 1);
+
+    frames.idle(60, &mut show);
+    events.borrow_mut().clear();
+    let original = width.get();
+    frames.frame(vec![pointer::moved(edge)], &mut show);
+    frames.frame(vec![pointer::press(edge)], &mut show);
+    frames.frame(vec![pointer::moved(edge + Vec2::new(25.0, 0.0))], &mut show);
+    frames.frame(vec![input::key_press(Key::Escape, Modifiers::NONE)], &mut show);
+    assert_eq!(events.borrow().iter().filter(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { settled: true, .. }))).count(), 1);
+    assert_eq!(width.get(), original, "cancel restores the original width");
 }
