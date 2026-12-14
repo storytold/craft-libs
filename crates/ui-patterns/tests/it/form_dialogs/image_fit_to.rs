@@ -221,3 +221,75 @@ fn image_fit_to_rounding_does_not_relax_ordinary_paper_validation() {
     ordinary.set_resolution(600.0);
     assert_eq!(ordinary.pixels(), PixelSize::new(3862, 6600), "the Fit To anchor does not change New Document's ordinary paper path");
 }
+
+#[trial]
+fn image_fit_to_unlinked_edits_preserve_the_other_sides_exact_paper_size() {
+    for (original, label, entered, untouched, paper, expected) in [
+        (ORIGINAL, "Width", "8.6", "height", 6.375, PixelSize::new(5160, 3825)),
+        (PixelSize::new(117, 200), "Height", "11.1", "width", 6.435, PixelSize::new(3861, 6660)),
+    ] {
+        let (mut fixture, host) = rig_size(original, true);
+        set(&fixture, &host, "fitTo", json!("letter"));
+        set(&fixture, &host, "constrain", json!(false));
+        fixture.settle();
+        assert!((fields(&host)[untouched].as_f64().unwrap() - paper).abs() < 1e-12);
+        let side = fixture.by_label(label).unwrap();
+        fixture.click(&side).key(Key::A, Modifiers::COMMAND).type_text(entered).key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(fields(&host)["constrain"], json!(false));
+        assert!((fields(&host)[untouched].as_f64().unwrap() - paper).abs() < 1e-12, "editing {label} leaves the other physical side untouched");
+        let resolution = fixture.by_label("Resolution").unwrap();
+        fixture.click(&resolution).key(Key::A, Modifiers::COMMAND).type_text("600").key(Key::Tab, Modifiers::NONE).settle();
+        let result = host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap();
+        assert_eq!(result.size, expected, "{label}: resolution uses the retained unrounded pixels only for the untouched side");
+        assert!((fields(&host)[untouched].as_f64().unwrap() - paper).abs() < 1e-12);
+    }
+}
+
+#[trial]
+fn image_fit_to_equal_unlinked_edits_keep_both_retained_sides() {
+    for (field, value) in [("width", 8.5), ("height", 6.375)] {
+        let (mut fixture, host) = rig(true);
+        set(&fixture, &host, "fitTo", json!("letter"));
+        set(&fixture, &host, "constrain", json!(false));
+        set(&fixture, &host, field, json!(value));
+        set(&fixture, &host, "resolution", json!(600));
+        fixture.settle();
+        let result = host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap();
+        assert_eq!(result.size, PixelSize::new(5100, 3825), "equal {field} input invalidates neither fitted side");
+        assert_eq!(fields(&host)["width"], json!(8.5));
+        assert_eq!(fields(&host)["height"], json!(6.375));
+    }
+}
+
+#[trial]
+fn image_fit_to_two_manual_sides_return_to_ordinary_linked_edit_behavior() {
+    use craft_ui::patterns::form_dialogs::LinkedSize;
+    for edits in [[("width", 8.6), ("height", 6.4)], [("height", 6.4), ("width", 8.6)]] {
+        let (mut fixture, host) = rig(true);
+        set(&fixture, &host, "fitTo", json!("letter"));
+        set(&fixture, &host, "constrain", json!(false));
+        let mut ordinary = LinkedSize::new(ORIGINAL).opening_resolution(300.0);
+        assert!(ordinary.set_unit(UnitKind::Inches));
+        ordinary.lock(false);
+        for (field, value) in edits {
+            set(&fixture, &host, field, json!(value));
+            if field == "width" {
+                ordinary.set_width(value);
+            } else {
+                ordinary.set_height(value);
+            }
+        }
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, PixelSize::new(2580, 1920));
+        set(&fixture, &host, "constrain", json!(true));
+        ordinary.lock(true);
+        // No fitted axis remains: reapplying the current width follows the ordinary linked size policy.
+        set(&fixture, &host, "width", json!(8.6));
+        ordinary.set_width(8.6);
+        assert_eq!(ordinary.pixels(), PixelSize::new(2580, 1935));
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, ordinary.pixels());
+        set(&fixture, &host, "resolution", json!(600));
+        ordinary.set_resolution(600.0);
+        fixture.settle();
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, ordinary.pixels());
+    }
+}

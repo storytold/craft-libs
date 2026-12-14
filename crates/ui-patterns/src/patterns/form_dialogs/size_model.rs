@@ -150,7 +150,7 @@ pub struct LinkedSize {
     /// The paper's width and height in inches that the pixel size was rounded from.
     paper: Option<[f64; 2]>,
     /// Only Fit To retains its unrounded pixels and fitting resolution, before dividing into inches.
-    fitted_paper: Option<([f64; 2], f64)>,
+    fitted_paper: Option<([Option<f64>; 2], f64)>,
 }
 
 impl LinkedSize {
@@ -236,7 +236,7 @@ impl LinkedSize {
             return self.paper(None);
         }
         self.paper = Some([pixels[0] / self.ppi, pixels[1] / self.ppi]);
-        self.fitted_paper = Some((pixels, self.ppi));
+        self.fitted_paper = Some(([Some(pixels[0]), Some(pixels[1])], self.ppi));
         self
     }
 
@@ -263,7 +263,13 @@ impl LinkedSize {
             Side::Height => height,
         };
         Some(match self.fitted_paper {
-            Some((pixels, fitted_ppi)) => along(pixels) * (ppi / fitted_ppi),
+            Some((pixels, fitted_ppi)) => {
+                let retained = match side {
+                    Side::Width => pixels[0],
+                    Side::Height => pixels[1],
+                }?;
+                retained * (ppi / fitted_ppi)
+            }
             None => along(paper) * ppi,
         })
     }
@@ -579,9 +585,20 @@ impl LinkedSize {
                 self.remember(side, value);
                 return;
             }
-            // A genuine numeric edit owns its physical size; it must not inherit a former Fit To paper anchor.
-            self.paper = None;
-            self.fitted_paper = None;
+            // A genuine edit owns the side it changes. Unlinked edits leave the other side's exact fit intact.
+            if self.sides_scale_together() || !self.resampling {
+                self.paper = None;
+                self.fitted_paper = None;
+            } else if let Some((pixels, _)) = &mut self.fitted_paper {
+                match side {
+                    Side::Width => pixels[0] = None,
+                    Side::Height => pixels[1] = None,
+                }
+                if pixels.iter().all(Option::is_none) {
+                    self.paper = None;
+                    self.fitted_paper = None;
+                }
+            }
         }
         self.typed = None;
         if !self.resampling {
