@@ -168,7 +168,8 @@ pub(super) fn show_body<T: LayerTree>(
     };
     let selection_changed = out.events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. }));
     let list_events = out.events;
-    map_events(cx, order, &parent_of, relaxed, lock_name, session, list_events, &mut events);
+    let primary_click = ui.ctx().input(|input| input.pointer.primary_pressed() || input.pointer.primary_released());
+    map_events(cx, order, &parent_of, relaxed, lock_name, session, list_events, primary_click, &mut events);
     if selection_changed {
         let mut layers: Vec<T::Id> = Vec::new();
         for key in &selection.items {
