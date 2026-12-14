@@ -1037,13 +1037,21 @@ impl<'p> Pass<'p> {
             work.set(line.key, shown.clone());
             std::mem::replace(&mut self.work, work)
         });
+        // Help from a descendant shown by this row wins over the parent's enclosing Field.
+        // Isolate this call so a later independent hovered row can still replace an earlier report.
+        let previous_help = self.hovered_help.take();
         param.with_draft_owner(ui, |ui| self.show_row(ui, &line));
-        if let Some(target) = line.hover_target.get()
-            && let Some(tooltip) = param.tooltip_text()
-        {
-            let spec = tooltip.spec();
-            let text = if line.enabled { &spec.text } else { spec.disabled_text.as_ref().unwrap_or(&spec.text) };
-            self.hovered_help = Some((line.key.to_owned(), target, text.clone()));
+        if self.hovered_help.is_none() {
+            self.hovered_help = line
+                .hover_target
+                .get()
+                .zip(param.tooltip_text())
+                .map(|(target, tooltip)| {
+                    let spec = tooltip.spec();
+                    let text = if line.enabled { &spec.text } else { spec.disabled_text.as_ref().unwrap_or(&spec.text) };
+                    (line.key.to_owned(), target, text.clone())
+                })
+                .or(previous_help);
         }
         if let Some(own) = own {
             self.work = own;
@@ -1167,6 +1175,12 @@ impl<'p> Pass<'p> {
             }
             let shown = line.explained(slider).show(ui);
             line.observe(shown.response());
+            if line.report_hover_help
+                && !crate::runtime::measure::active(ui.ctx())
+                && let Some(target) = shown.hovered_child
+            {
+                line.hover_target.set(Some(target));
+            }
             let value = shown.edit.events.landed().copied();
             self.unparsed |= shown.edit.unparsed;
             self.note(&shown.edit.events, |v| Some(rounded(v, places)));
@@ -1701,7 +1715,8 @@ impl<'p> Pass<'p> {
                         match line.param.option_description_text(id) {
                             Some(text) => {
                                 let side = SideLabel::new().layout(FieldLayout::After).detail(text.clone());
-                                cx.labelled(ui, id.as_str(), label.clone(), side, radio);
+                                let shown = cx.labelled(ui, id.as_str(), label.clone(), side, radio);
+                                line.observe(shown.response());
                             }
                             None if beside => {
                                 let least = LeastWidth::Points(widest.ceil().clamp(0.0, f32::from(u16::MAX)) as u16);
@@ -1718,7 +1733,8 @@ impl<'p> Pass<'p> {
                                 });
                             }
                             None => {
-                                radio.label(label.clone()).show(ui);
+                                let shown = radio.label(label.clone()).show(ui);
+                                line.observe(shown.response());
                             }
                         }
                         self.under(ui, nested, id, in_row || beside);

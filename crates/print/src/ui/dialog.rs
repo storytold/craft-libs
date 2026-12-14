@@ -1408,6 +1408,7 @@ impl<'a> PrintDialog<'a> {
                                                 let mut host_rows = |ui: &mut Ui| {
                                                     for section in sections.iter().filter(|section| section.in_setup) {
                                                         param_rows(ui, requests, &section.title, &section.params, values, help);
+                                                        section.show_description(ui, shown_help.as_ref());
                                                     }
                                                 };
                                                 let panel = PrintPanel::new(settings.reborrowed(), printers)
@@ -1484,6 +1485,7 @@ impl<'a> PrintDialog<'a> {
                                     }
                                     let panel = PrintPanel::new(settings.reborrowed(), printers)
                                         .layout(PrintPanelLayout::PrinterOnly)
+                                        .descriptions(descriptions)
                                         .driver(driver)
                                         .discovering(discovering)
                                         .busy(busy)

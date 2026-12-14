@@ -1082,3 +1082,155 @@ fn print_hover_description_does_not_retain_a_hidden_source() {
     fixture.frame(vec![pointer::moved(extra.center())]);
     assert!(!description_paints(&fixture, "Explain the currently visible extra setting."));
 }
+
+fn description_layout_rig(layout: PrintLayout, sections: Vec<PrintSection>) -> Fixture {
+    let mut settings = Settings::default();
+    settings.destination = Destination::Printer("Office".into());
+    let mut fields = DialogFields::default();
+    let printers = vec![Printer::new("Office")];
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into());
+        let _ = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields))
+            .sections(&sections)
+            .layout(layout)
+            .sheet(&sheet)
+            .driver(DriverControls::Properties)
+            .show(ui);
+    });
+    fixture.room(vec2(1600.0, 1400.0)).settle();
+    fixture
+}
+
+#[trial]
+fn print_hover_description_can_stand_only_in_printer_setup() {
+    let section =
+        PrintSection::new("Placement", vec![Param::number("scale", "Scale", 100.0, 1.0, 0).tooltip(HOVER_SCALE)]).in_printer_setup().description();
+    let mut fixture = description_layout_rig(PrintLayout::Panes, vec![section]);
+    assert!(fixture.by_label("Description").is_some(), "an in-setup-only section still has its Description area");
+    let scale = fixture
+        .by_role(craft_ui::contract::Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Scale"))
+        .unwrap();
+    fixture.frame(vec![pointer::moved(scale.center())]);
+    assert!(description_paints(&fixture, HOVER_SCALE));
+    fixture.frame(vec![pointer::moved(egui::Pos2::ZERO)]);
+    assert!(!description_paints(&fixture, HOVER_SCALE));
+}
+
+#[trial]
+fn print_hover_description_reports_the_sections_printer_controls() {
+    let section = PrintSection::new("Placement", vec![Param::number("scale", "Scale", 100.0, 1.0, 0)]).description();
+    let mut fixture = description_layout_rig(PrintLayout::Sections, vec![section]);
+    for (label, help) in [
+        ("Printer", "Choose the printer that receives this job."),
+        ("Refresh", "Look for available printers again."),
+        ("Properties…", "Open the selected printer's own settings."),
+    ] {
+        let role = if label == "Printer" { craft_ui::contract::Role::COMBO_BOX } else { craft_ui::contract::Role::BUTTON };
+        let target = fixture
+            .by_role(role)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some(label))
+            .expect("the Sections printer control");
+        fixture.frame(vec![pointer::moved(target.center())]);
+        assert!(description_paints(&fixture, help), "Sections reports {label}");
+        fixture.frame(vec![pointer::moved(egui::Pos2::ZERO)]);
+        assert!(!description_paints(&fixture, help), "leaving {label} clears its help");
+    }
+}
+
+#[trial]
+fn print_hover_description_prefers_a_nested_number_then_the_next_independent_row() {
+    let parent = "Choose the sizing method for this sheet.";
+    let child = "Set the custom sizing amount.";
+    let later = "Include a separate page marker.";
+    let section = PrintSection::new(
+        "Placement",
+        vec![
+            Param::new("method", "Sizing method", ParamKind::radio(vec![("custom".into(), "Custom sizing".into())], Some("custom".into())))
+                .tooltip(parent),
+            Param::number("amount", "Custom amount", 10.0, 1.0, 0).under_option("custom").tooltip(child),
+            Param::new("marker", "Separate marker", ParamKind::bool(false)).tooltip(later),
+        ],
+    )
+    .description();
+    let mut fixture = description_layout_rig(PrintLayout::Panes, vec![section]);
+    let amount = fixture
+        .by_role(craft_ui::contract::Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Custom amount"))
+        .unwrap();
+    fixture.frame(vec![pointer::moved(amount.center())]);
+    assert!(description_paints(&fixture, child), "the nested number owns its current help");
+    assert!(!description_paints(&fixture, parent), "the enclosing radio row cannot replace the descendant");
+    let marker = fixture.by_label("Separate marker").unwrap();
+    fixture.frame(vec![pointer::moved(marker.center())]);
+    assert!(description_paints(&fixture, later), "a later independent hover still replaces the earlier report");
+    assert!(!description_paints(&fixture, child));
+    fixture.frame(vec![pointer::moved(egui::Pos2::ZERO)]);
+    assert!(!description_paints(&fixture, later));
+}
+
+#[trial]
+fn print_hover_description_reports_plain_and_described_document_radio_options() {
+    let help = "Choose how this sheet fits the document.";
+    let section = PrintSection::new(
+        "Placement",
+        vec![
+            Param::new(
+                "fit",
+                "Fit method",
+                ParamKind::radio(vec![("plain".into(), "Natural size".into()), ("detail".into(), "Fit page".into())], Some("plain".into())),
+            )
+            .option_description("detail", "Keep the image inside the paper edges.")
+            .tooltip(help),
+        ],
+    )
+    .description();
+    let mut fixture = description_layout_rig(PrintLayout::Document, vec![section]);
+    for label in ["Natural size", "Fit page"] {
+        let option = fixture
+            .by_role(craft_ui::contract::Role::RADIO_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some(label))
+            .unwrap();
+        fixture.frame(vec![pointer::moved(option.center())]);
+        assert!(description_paints(&fixture, help), "the inline {label} option reports its row's help");
+        fixture.frame(vec![pointer::moved(egui::Pos2::ZERO)]);
+        assert!(!description_paints(&fixture, help));
+    }
+}
+
+#[trial]
+fn print_hover_description_keeps_range_help_over_the_actual_field_and_track_then_clears() {
+    let range_help = "Adjust the image scale without changing the source pixels.";
+    let plain_help = "Include a separate page marker.";
+    let section = PrintSection::new(
+        "Placement",
+        vec![
+            Param::new("scale", "Image scale", ParamKind::range(0.0, 200.0, 100.0, craft_ui::value_drag::SliderScale::Linear)).tooltip(range_help),
+            Param::new("marker", "Separate marker", ParamKind::bool(false)).tooltip(plain_help),
+        ],
+    )
+    .description();
+    let mut fixture = description_layout_rig(PrintLayout::Panes, vec![section]);
+    for role in [craft_ui::contract::Role::SPIN_BUTTON, craft_ui::contract::Role::SLIDER] {
+        let target = fixture
+            .by_role(role)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Image scale"))
+            .expect("the actual range child");
+        let before = fixture.tree().value_of(target.node).map(str::to_owned);
+        fixture.frame(vec![pointer::moved(target.center())]);
+        fixture.idle(3);
+        assert!(description_paints(&fixture, range_help), "hover help remains over the actual {role:?} child");
+        assert_eq!(fixture.tree().value_of(target.node), before.as_deref(), "hover does not edit the range");
+        fixture.frame(vec![pointer::moved(egui::Pos2::ZERO)]);
+        assert!(!description_paints(&fixture, range_help), "leaving the child clears its help");
+    }
+    let marker = fixture.by_label("Separate marker").unwrap();
+    fixture.frame(vec![pointer::moved(marker.center())]);
+    assert!(description_paints(&fixture, plain_help), "plain rows keep their current help matching");
+    assert!(!description_paints(&fixture, range_help));
+}
