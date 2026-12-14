@@ -1946,6 +1946,131 @@ fn hyperlink_bookmarks_keep_multibyte_formatting() {
     assert_eq!(bold_linked, "\u{20ac}llo");
 }
 
+/// A Data stream holding one PNG picture at offset 0 (PICF header + PNG bytes).
+fn pic_data_stream() -> Vec<u8> {
+    let png: Vec<u8> = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0u8; 16]].concat();
+    let mut picf = vec![0u8; 0x44];
+    let lcb = (0x44 + png.len()) as u32;
+    picf[0..4].copy_from_slice(&lcb.to_le_bytes());
+    picf[4..6].copy_from_slice(&0x44u16.to_le_bytes());
+    picf[28..30].copy_from_slice(&1440i16.to_le_bytes()); // dxaGoal
+    picf[30..32].copy_from_slice(&720i16.to_le_bytes()); // dyaGoal
+    picf[32..34].copy_from_slice(&1000u16.to_le_bytes()); // mx = 100%
+    picf[34..36].copy_from_slice(&1000u16.to_le_bytes()); // my = 100%
+    [picf, png].concat()
+}
+
+/// The paragraph's objects as short tags, for order assertions: `>name` opens a bookmark,
+/// `<name` closes one, `#` is a picture, `n` a note reference, `F` a field.
+fn object_tags(p: &craft_wordmodel::Paragraph) -> Vec<String> {
+    use craft_wordmodel::para::InlineObject as O;
+    p.objects
+        .iter()
+        .map(|o| match o {
+            O::BookmarkStart { name } => format!(">{name}"),
+            O::BookmarkEnd { name } => format!("<{name}"),
+            O::Image { .. } => "#".to_string(),
+            O::NoteRef { .. } => "n".to_string(),
+            O::Field { .. } => "F".to_string(),
+            _ => "?".to_string(),
+        })
+        .collect()
+}
+
+#[test]
+fn bookmark_wraps_picture_only_hyperlink_result() {
+    // A HYPERLINK whose whole result is one picture. "inner" starts at the picture's CP
+    // and ends at the field end, so both boundaries are buffered with the result; they
+    // must still come out around the picture, not after it. "wrap" covers the whole field
+    // from outside.
+    let text = "\u{13}HYPERLINK \"http://x\"\u{14}\u{1}\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let pic = cp_of("\u{1}");
+    let end = cp_of("\u{15}");
+    let para_end = cp_of("\r");
+    let spec = StructSpec {
+        text,
+        data_stream: pic_data_stream(),
+        chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],
+        extra_pairs: bookmark_pairs(&[("wrap", 0, para_end), ("inner", pic, end)], ccp),
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
+    assert_eq!(object_tags(p0), [">wrap", ">inner", "#", "<inner", "<wrap"]);
+    assert_eq!(p0.text, "\u{FFFC}\u{FFFC}\u{FFFC}\u{FFFC}\u{FFFC}");
+    let ranges = bookmark_ranges(p0);
+    assert_eq!(ranges.get("inner").map(String::as_str), Some(""));
+    assert_eq!(ranges.get("wrap").map(String::as_str), Some(""));
+}
+
+#[test]
+fn bookmark_spans_picture_inside_hyperlink_result() {
+    // Text on both sides of a picture inside the result; the bookmark spans the whole
+    // result, so its boundaries wrap the text and the picture in order.
+    let text = "\u{13}HYPERLINK \"http://x\"\u{14}ab\u{1}cd\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let res = cp_of("ab");
+    let end = cp_of("\u{15}");
+    let spec = StructSpec {
+        text,
+        data_stream: pic_data_stream(),
+        chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],
+        extra_pairs: bookmark_pairs(&[("span", res, end)], ccp),
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
+    assert_eq!(object_tags(p0), [">span", "#", "<span"]);
+    assert_eq!(p0.text, "\u{FFFC}ab\u{FFFC}cd\u{FFFC}");
+    let ranges = bookmark_ranges(p0);
+    assert_eq!(ranges.get("span").map(String::as_str), Some("abcd"));
+    assert_eq!(p0.runs.iter().map(|r| r.len).sum::<usize>(), p0.text.len());
+    // The visible text stays linked; the picture anchor keeps its own (unlinked) run.
+    let mut linked_text = String::new();
+    let mut at = 0usize;
+    for r in &p0.runs {
+        let s = &p0.text[at..at + r.len];
+        at += r.len;
+        if r.props.link.as_deref() == Some("http://x") {
+            linked_text.push_str(s);
+        }
+    }
+    assert_eq!(linked_text, "abcd");
+}
+
+#[test]
+fn bookmark_spans_note_reference_inside_hyperlink_result() {
+    // A footnote reference inside the result takes the same buffered path as a picture.
+    let text = "\u{13}HYPERLINK \"http://x\"\u{14}a\u{2}b\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let res = cp_of("a\u{2}b");
+    let note = cp_of("\u{2}");
+    let end = cp_of("\u{15}");
+    let mut pairs = bookmark_pairs(&[("span", res, end)], ccp);
+    pairs.push((2, plc(&[note, ccp], &1u16.to_le_bytes())));
+    pairs.push((3, plc(&[0, 10], &[])));
+    let spec = StructSpec { text, note_stories: vec!["Note text\r"], extra_pairs: pairs, ..structured_spec(text, ccp) };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
+    assert_eq!(object_tags(p0), [">span", "n", "<span"]);
+    assert_eq!(p0.text, "\u{FFFC}a\u{FFFC}b\u{FFFC}");
+    let ranges = bookmark_ranges(p0);
+    assert_eq!(ranges.get("span").map(String::as_str), Some("ab"));
+}
+
 #[test]
 fn inline_png_picture() {
     let text = "Pic\u{1}!\r";
