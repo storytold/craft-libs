@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::{EditEvent, Mixed};
-use craft_timeline::ui::{ClipHandleEdit, ClipLane, ClipMenu, ContextTarget, TimelineView};
+use craft_timeline::ui::{ClipHandleEdit, ClipLane, ClipMenu, ContextTarget, TimelineTool, TimelineView};
 use craft_timeline::{ClipEdge, ClipHandles, ClipId, ClipInfo, FrameRate, SnapTargets, Tick, TimeFormat, TimeRange, TimeView, TrackId};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::testing::{Fixture, Target, trial};
@@ -37,8 +37,9 @@ struct Seen {
     twice: bool,
 }
 
-/// `clips` on a lane keyed under `timeline`, with a snap target at `snap`, and the name band's menu arrow when `menu`.
-fn lane(clips: Vec<ClipInfo<'static>>, snap: Option<Tick>, menu: bool) -> (Fixture, Rc<RefCell<Seen>>) {
+/// `clips` on a lane keyed under `timeline` that works with `tool`, with a snap target at `snap`, and the name band's
+/// menu arrow when `menu`.
+fn lane(clips: Vec<ClipInfo<'static>>, snap: Option<Tick>, menu: bool, tool: TimelineTool) -> (Fixture, Rc<RefCell<Seen>>) {
     let seen = Rc::new(RefCell::new(Seen::default()));
     let captured = seen.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -52,7 +53,7 @@ fn lane(clips: Vec<ClipInfo<'static>>, snap: Option<Tick>, menu: bool) -> (Fixtu
         // The menu arrow lives in a name band, which a lane that fills the plain view, the room's whole height, has.
         let timeline = if menu { timeline.plain() } else { timeline.strip() };
         let shown = timeline.show(ui, |ui, _| {
-            let lane = ClipLane::new(&clips).panel_key(Some("timeline")).snap(Some(&targets));
+            let lane = ClipLane::new(&clips).panel_key(Some("timeline")).snap(Some(&targets)).tool(tool);
             let lane = if menu { lane.clip_menu(ClipMenu::NameBand).sizing(Sizing::Fill) } else { lane };
             lane.show(ui)
         });
@@ -93,7 +94,7 @@ fn fade_length_and_bend_are_separate_edits_and_gain_resets_alone() {
     let faded = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
     // A snap target half a second past the fade-in's end, which is at 2 s.
     let target = seconds(2.5);
-    let (mut fixture, seen) = lane(vec![faded], Some(target), false);
+    let (mut fixture, seen) = lane(vec![faded], Some(target), false, TimelineTool::Selection);
     seen.borrow_mut().twice = true;
     let take = |seen: &Rc<RefCell<Seen>>| std::mem::take(&mut seen.borrow_mut().handles);
 
@@ -140,12 +141,31 @@ fn fade_length_and_bend_are_separate_edits_and_gain_resets_alone() {
     );
 }
 
+/// The Draw tool acts on a clip as the Selection tool does: its handles show and a drag of one edits the fade, and the
+/// Razor leaves the handles to the clip.
+#[trial]
+fn the_draw_tool_drags_a_clips_handles_as_the_selection_tool_does() {
+    let faded = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
+    let (fixture, _) = lane(vec![faded.clone()], None, false, TimelineTool::Razor);
+    assert!(keyed(&fixture, "timeline.clip.1.fadeIn").is_none(), "the Razor shows no handle");
+
+    let (mut fixture, seen) = lane(vec![faded], None, false, TimelineTool::Draw);
+    let fade_in = keyed(&fixture, "timeline.clip.1.fadeIn").expect("Draw shows the fade-in handle");
+    assert!(keyed(&fixture, "timeline.clip.1.gain").is_some(), "Draw shows the gain handle");
+    fixture.drag_at(fade_in.center(), vec2(40.0, 0.0));
+    let events = std::mem::take(&mut seen.borrow_mut().handles);
+    assert!(
+        events.iter().any(|(_, event)| matches!(event, EditEvent::Commit { after: ClipHandleEdit::FadeLength { edge: ClipEdge::In, .. }, .. })),
+        "a drag of the fade-in under Draw commits its length: {events:?}"
+    );
+}
+
 /// Under `ClipMenu::NameBand` a click, Enter or Space on a clip's menu arrow asks for that clip's menu at the arrow's
 /// rect with no pointer, and a clip too narrow for the arrow has none.
 #[trial]
 fn the_clip_menu_arrow_reports_the_clip_and_is_absent_on_a_clip_too_narrow_for_its_name_band() {
     // The narrow clip is four points wide.
-    let (mut fixture, seen) = lane(vec![clip(1, "Verse", 1.0, 5.0), clip(2, "Hit", 6.0, 6.05)], None, true);
+    let (mut fixture, seen) = lane(vec![clip(1, "Verse", 1.0, 5.0), clip(2, "Hit", 6.0, 6.05)], None, true, TimelineTool::Selection);
     let take = |seen: &Rc<RefCell<Seen>>| std::mem::take(&mut seen.borrow_mut().menus);
     let body = keyed(&fixture, "timeline.clip.1").expect("the wide clip is shown");
     let arrow = keyed(&fixture, "timeline.clip.1.menu").expect("the wide clip's name band carries the arrow");

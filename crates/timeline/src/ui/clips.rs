@@ -155,15 +155,16 @@ impl TimelineTool {
         matches!(self, TimelineTool::Selection | TimelineTool::Ripple | TimelineTool::Rolling | TimelineTool::RateStretch | TimelineTool::Draw)
     }
 
-    /// The tool works the value lines: the Selection tool drags them, the Pen adds keys.
+    /// The tool works the value lines: the Selection tool and Draw, which acts as it on a clip, drag them; the Pen adds
+    /// keys.
     fn works_lines(self) -> bool {
-        matches!(self, TimelineTool::Selection | TimelineTool::Pen)
+        matches!(self, TimelineTool::Selection | TimelineTool::Draw | TimelineTool::Pen)
     }
 
-    /// The tool drags the clips' gain and fade handles: the Selection tool alone, so a Razor, a Slip or a Pen press on
-    /// a handle still acts on the clip.
+    /// The tool drags the clips' gain and fade handles: the Selection tool and Draw, which acts as it on a clip, so a
+    /// Razor, a Slip or a Pen press on a handle still acts on the clip.
     fn works_handles(self) -> bool {
-        self == TimelineTool::Selection
+        matches!(self, TimelineTool::Selection | TimelineTool::Draw)
     }
 
     /// A drag of the tool from empty lane space sweeps a marquee; the tools that place there do not.
