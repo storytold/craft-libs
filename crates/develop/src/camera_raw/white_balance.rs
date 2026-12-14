@@ -102,17 +102,26 @@ pub(crate) fn steps(temperature: f32, tint: f32) -> Vec<BalanceStep> {
 
 /// One straight pixel encoded with `enc` through the curves (each channel its own) and the
 /// corrections. The curves were measured on sRGB's channels, so a document in other primaries
-/// is read in sRGB's (unclamped) for them and converted back.
+/// is read in sRGB's (unclamped), curved and corrected there, and converted back once.
 pub(crate) fn pixel(mut q: [f32; 4], b: &Balance, enc: Encoding) -> [f32; 4] {
     for (rows, fix) in &b.0 {
         let input = [q[0], q[1], q[2]];
-        let base: [f32; 3] = if enc.srgb_primaries() {
-            std::array::from_fn(|c| enc.encode(curve(&rows[c], enc.decode(q[c]))))
+        let out = if enc.srgb_primaries() {
+            let base = std::array::from_fn(|c| enc.encode(curve(&rows[c], enc.decode(q[c]))));
+            fix.as_ref().map_or(base, |f| f.apply(input, base, enc))
         } else {
-            let s = enc.to_srgb_encoded(input);
-            enc.back_from_srgb_encoded(std::array::from_fn(|c| linear_to_srgb(curve(&rows[c], srgb_to_linear(s[c])))))
+            let s_in = enc.to_srgb_encoded(input);
+            let s = std::array::from_fn(|c| linear_to_srgb(curve(&rows[c], srgb_to_linear(s_in[c]))));
+            match fix {
+                Some(f) => {
+                    let out = enc.back_from_srgb_encoded(f.add_to(s_in, s));
+                    // Kept to 0 … 1 in the document's own primaries, as measured, when the
+                    // input was: its gamut may reach past sRGB's.
+                    if input.iter().all(|v| (0.0..=1.0).contains(v)) { out.map(|v| v.clamp(0.0, 1.0)) } else { out }
+                }
+                None => enc.back_from_srgb_encoded(s),
+            }
         };
-        let out = fix.as_ref().map_or(base, |f| f.apply(input, base, enc));
         q[..3].copy_from_slice(&out);
     }
     q
@@ -257,6 +266,25 @@ mod tests {
         assert_eq!(curves(500.0, 0.0), curves(100.0, 0.0));
         let q = pixel([2.0, -1.0, f32::INFINITY, 1.0], &curves(100.0, -100.0).unwrap(), Encoding::of(0.0));
         assert!(q[0].is_finite() && q[1].is_finite());
+    }
+
+    /// The correction adds to the curves' own result in sRGB's channels: an Adobe RGB cyan whose
+    /// curved colour has a red below 0 in Adobe RGB is not clamped before the correction reads it.
+    #[test]
+    fn the_correction_reads_the_curves_result_unclamped() {
+        let adobe = Encoding::of(563.0 / 256.0);
+        let b = curves(0.0, 100.0).unwrap();
+        let (rows, fix) = &b.0[0];
+        let fix = fix.as_ref().unwrap();
+        let input = [0.0f32, 0.375, 0.375];
+        let s_in = adobe.to_srgb_encoded(input);
+        let s: [f32; 3] = std::array::from_fn(|c| linear_to_srgb(curve(&rows[c], srgb_to_linear(s_in[c]))));
+        assert!(adobe.back_from_srgb_linear(s.map(srgb_to_linear))[0] < 0.0, "the case needs a red below 0 in Adobe RGB");
+        let want = adobe.back_from_srgb_encoded(fix.add_to(s_in, s)).map(|v| v.clamp(0.0, 1.0));
+        let q = pixel([input[0], input[1], input[2], 1.0], &b, adobe);
+        for k in 0..3 {
+            assert!((q[k] - want[k]).abs() < 1e-5, "{q:?} vs {want:?}");
+        }
     }
 
     /// The curves were measured on sRGB's channels, so a colour in a ProPhoto document develops

@@ -50,7 +50,8 @@ pub struct DevelopInputs {
     /// Pixel-size multiplier for previews on downsampled proxies (radii in px scale by it).
     pub pixel_scale: f32,
     /// The document's transfer curve: 0 for sRGB's, else the gamma of a power-law space (1.8 for ProPhoto). Whites and
-    /// Blacks act on light.
+    /// Blacks act on light. Temperature and Tint also take the document's primaries from it: 1.8 means ProPhoto's,
+    /// 563/256 Adobe RGB's, and any other value sRGB's.
     pub encoding_gamma: f32,
 }
 
@@ -106,12 +107,14 @@ impl Encoding {
     pub(crate) const SRGB: Encoding = Encoding { gamma: 0.0, primaries: DocPrimaries::Srgb };
 
     /// The curve of `gamma`, with the primaries that go with it: ProPhoto's gamma 1.8 is
-    /// ProPhoto, Adobe RGB's 563/256 Adobe RGB, everything else sRGB's.
+    /// ProPhoto, Adobe RGB's 563/256 (2.19921875, or 2.1992 rounded) Adobe RGB, everything else
+    /// sRGB's. The match is tight so that a gamma of 2.2, as a BT.709 document's, which has
+    /// sRGB's primaries, is not read as Adobe RGB.
     pub(crate) fn of(gamma: f32) -> Self {
         let gamma = if gamma.is_finite() && gamma > 0.0 { gamma.clamp(0.5, 4.0) } else { 0.0 };
         let primaries = match gamma {
-            g if (g - 1.8).abs() < 1e-3 => DocPrimaries::ProPhoto,
-            g if (g - 563.0 / 256.0).abs() < 1e-3 => DocPrimaries::AdobeRgb,
+            g if (g - 1.8).abs() < 1e-4 => DocPrimaries::ProPhoto,
+            g if (g - 563.0 / 256.0).abs() < 1e-4 => DocPrimaries::AdobeRgb,
             _ => DocPrimaries::Srgb,
         };
         Encoding { gamma, primaries }
@@ -1653,6 +1656,19 @@ mod tests {
             $(s.$f = $v;)*
             s
         }};
+    }
+
+    /// Only ProPhoto's gamma and Adobe RGB's (as given, or rounded to 4 decimals) imply their
+    /// primaries. Another power law, such as a BT.709 document's 2.2, is read in sRGB's primaries.
+    #[test]
+    fn only_prophoto_and_adobe_gammas_imply_their_primaries() {
+        assert_eq!(Encoding::of(1.8).primaries, DocPrimaries::ProPhoto);
+        for g in [563.0 / 256.0, 2.1992] {
+            assert_eq!(Encoding::of(g).primaries, DocPrimaries::AdobeRgb, "{g}");
+        }
+        for g in [0.0, 1.0, 2.2, 2.4, 1.8005] {
+            assert!(Encoding::of(g).srgb_primaries(), "{g}");
+        }
     }
 
     /// [`super::develop`] with the default inputs (full scale, sRGB encoding, seed 0).

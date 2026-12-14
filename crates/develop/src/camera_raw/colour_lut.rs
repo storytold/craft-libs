@@ -165,25 +165,32 @@ impl Correction {
         out
     }
 
-    /// `base` (the curves' result for the pixel `input`, both in encoding `enc`) with the
-    /// correction looked up at `input` added, in sRGB-encoded values in sRGB's primaries. A
-    /// result is kept to 0 … 1 when the input was, as measured.
+    /// The correction at `s_in`, for a curves' result `result`. A grey result stays grey: the
+    /// measured correction there is a change of level only, and its 8-bit storage noise would
+    /// tint it.
+    fn delta(&self, s_in: [f32; 3], result: [f32; 3]) -> [f32; 3] {
+        let d = self.at(s_in);
+        if result.iter().fold(f32::MIN, |a, v| a.max(*v)) - result.iter().fold(f32::MAX, |a, v| a.min(*v)) < 1e-5 {
+            return [(d[0] + d[1] + d[2]) / 3.0; 3];
+        }
+        d
+    }
+
+    /// `s` (the curves' result for the colour `s_in`, both sRGB-encoded in sRGB's primaries) with
+    /// the correction looked up at `s_in` added; unclamped.
+    pub(crate) fn add_to(&self, s_in: [f32; 3], s: [f32; 3]) -> [f32; 3] {
+        let d = self.delta(s_in, s);
+        std::array::from_fn(|k| s[k] + d[k])
+    }
+
+    /// For a document in sRGB's primaries: `base` (the curves' result for the pixel `input`, both
+    /// in encoding `enc`) with the correction looked up at `input` added, in sRGB-encoded values.
+    /// A result is kept to 0 … 1 when the input was, as measured.
     pub(crate) fn apply(&self, input: [f32; 3], base: [f32; 3], enc: Encoding) -> [f32; 3] {
         let inside = input.iter().all(|v| (0.0..=1.0).contains(v));
-        // In sRGB's primaries and curve, where the grid was measured.
-        let mut d = self.at(enc.to_srgb_encoded(input));
-        // A grey result stays grey: the measured correction
-        // there is a change of level only, and its 8-bit storage noise would tint it.
-        if base.iter().fold(f32::MIN, |a, v| a.max(*v)) - base.iter().fold(f32::MAX, |a, v| a.min(*v)) < 1e-5 {
-            let m = (d[0] + d[1] + d[2]) / 3.0;
-            d = [m; 3];
-        }
+        // In sRGB's curve, where the grid was measured.
+        let d = self.delta(enc.to_srgb_encoded(input), base);
         let s = enc.to_srgb_encoded(base);
-        if !enc.srgb_primaries() {
-            // Kept to 0 … 1 in the document's own primaries: its gamut may reach past sRGB's.
-            let out = enc.back_from_srgb_encoded(std::array::from_fn(|k| s[k] + d[k]));
-            return if inside { out.map(|v| v.clamp(0.0, 1.0)) } else { out };
-        }
         enc.back_from_srgb_encoded(std::array::from_fn(|k| if inside { (s[k].clamp(0.0, 1.0) + d[k]).clamp(0.0, 1.0) } else { s[k] + d[k] }))
     }
 }
