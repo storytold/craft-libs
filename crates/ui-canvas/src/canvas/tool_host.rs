@@ -1609,7 +1609,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
 
     /// A hover with the pointer outside the canvas, for a tool that autoscrolls on hover: the tool follows the pointer
     /// and the view scrolls at the distance past the edge. Nothing runs with a button down, a momentary tool or stand-in
-    /// in effect, an open modal or popup layer, another canvas's background under the pointer or the window unfocused.
+    /// in effect, an open modal (one contained in a region included) or popup layer, another canvas's background under the pointer or the window unfocused.
     fn hover_outside(&mut self, canvas: Id, press: &PressState, frame: &PointerFrame) {
         let Some(pos) = frame.pos else { return };
         if !self.hover_scrolls
@@ -1627,7 +1627,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
             // A popup or a modal, by rank: a floating bar or panel takes keys only for its focus scope, and the pointer
             // outside the canvas still scrolls the view with one open.
             || !overlay::open_popups(self.ctx).is_empty()
-            || overlay::any_open(self.ctx, OpenFilter::Modal)
+            || overlay::any_open(self.ctx, OpenFilter::AnyModal)
         {
             return;
         }
