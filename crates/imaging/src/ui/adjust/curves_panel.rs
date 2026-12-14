@@ -215,9 +215,8 @@ fn editor_and_display(
     pencil: bool,
     gap: f32,
 ) -> CurveEditorOutput {
-    // The responsive branches add different child UI scopes. Give the editor and its controls identities from their
-    // shared parent so keyboard focus survives crossing the breakpoint.
-    let editor = editor.id(ui.make_persistent_id("curves-editor"));
+    // The responsive branches add different child UI scopes. Give the controls an identity from their shared parent so
+    // keyboard focus survives crossing the breakpoint.
     let display_id = ui.make_persistent_id("curves-display-options");
     let width = [words.channel_overlays.clone(), words.histogram.clone(), words.baseline.clone(), words.intersection_line.clone()]
         .into_iter()
