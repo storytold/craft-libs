@@ -228,11 +228,16 @@ impl Replay {
         }
         let Some(first) = finite.first().copied() else { return Vec::new() };
         let mut remaining = path_length(&finite) * fraction;
+        let mut walked = 0.0f64;
         let mut out = Vec::new();
         out.push(first);
         for pair in finite.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            let segment = (b.x - a.x).hypot(b.y - a.y);
+            // Walk with the same total cap `path_length` applies, so the interpolated head and the
+            // timed length describe the same path.
+            let next = (walked + (b.x - a.x).hypot(b.y - a.y)).min(MAX_LENGTH);
+            let segment = next - walked;
+            walked = next;
             if segment <= remaining {
                 out.push(b);
                 remaining -= segment;
@@ -394,6 +399,18 @@ mod tests {
         let options = Options { gap: f64::NAN, min_duration: f64::INFINITY, ..Options::default() }.sanitized();
         assert_eq!(options.gap, DEFAULT_GAP);
         assert_eq!(options.min_duration, MIN_STROKE_SECS);
+    }
+
+    #[test]
+    fn the_visible_head_uses_the_same_length_cap_as_path_length() {
+        // path_length caps the total at MAX_LENGTH; the traversal must spend the same budget or the
+        // head lags the clock and jumps at the end.
+        let strokes = [stroke(&[[0.0, 0.0], [2e12, 0.0]], 0)];
+        let mut replay = Replay::new(&strokes, Options { min_duration: 1.0, max_duration: 1.0, ..Options::default() }).expect("a replay");
+        replay.seek(0.5);
+        let visible = replay.visible(0, &strokes[0].points);
+        assert_eq!(visible.len(), 2);
+        assert!((visible[1].x - 1e12).abs() < 1e6, "{}", visible[1].x);
     }
 
     #[test]

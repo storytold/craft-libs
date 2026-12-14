@@ -132,7 +132,7 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     // aspect gate below, so decide it from its low RMS before the rectangle fast path claims the
     // box. A rectangle's corners sit far off the inscribed ellipse and cannot pass this.
     let bounds_rms = ellipse_rms(&p, x0, y0, w, h);
-    if w.min(h) <= 0.1 * diag && bounds_rms < 0.03 {
+    if w.min(h) <= 0.1 * diag && bounds_rms < 0.03 && perimeter_traversal(&p, x0, y0, w, h) {
         let (x, y, w, h) = snap_square(x0, y0, w, h);
         return Some(InkShape::Ellipse { x, y, w, h });
     }
@@ -165,7 +165,7 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     }
     // Ellipse: the points sit on the ellipse inscribed in their bounds.
     let ellipse_rms = ellipse_rms(&p, x0, y0, w, h);
-    if w > 0.2 * size && h > 0.2 * size && ellipse_rms < 0.06 {
+    if w > 0.2 * size && h > 0.2 * size && ellipse_rms < 0.06 && perimeter_traversal(&p, x0, y0, w, h) {
         let (x, y, w, h) = snap_square(x0, y0, w, h);
         return Some(InkShape::Ellipse { x, y, w, h });
     }
@@ -173,7 +173,7 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
         return Some(InkShape::Polygon(corners));
     }
     // A wobbly round stroke is still an ellipse.
-    (w > 0.2 * size && h > 0.2 * size && ellipse_rms < 0.1).then(|| {
+    (w > 0.2 * size && h > 0.2 * size && ellipse_rms < 0.1 && perimeter_traversal(&p, x0, y0, w, h)).then(|| {
         let (x, y, w, h) = snap_square(x0, y0, w, h);
         InkShape::Ellipse { x, y, w, h }
     })
@@ -227,19 +227,35 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
             break;
         }
     }
-    let (ti, tip, shaft) = candidates.iter().rev().find_map(|&candidate| {
-        let tip = *p.get(candidate)?;
+    // Try each candidate from the farthest back: a farther sample can pass the shaft check yet
+    // leave only one barb, and the earlier tip is then the real one.
+    for &ti in candidates.iter().rev() {
+        let tip = *p.get(ti)?;
         let shaft = dist(tail, tip);
-        let straight = p.get(..=candidate)?.iter().all(|q| seg_distance(tail, tip, *q) <= (0.06 * shaft).max(1.5));
-        (shaft >= MIN_SIZE && straight).then_some((candidate, tip, shaft))
-    })?;
+        let straight = p.get(..=ti)?.iter().all(|q| seg_distance(tail, tip, *q) <= (0.06 * shaft).max(1.5));
+        if shaft >= MIN_SIZE
+            && straight
+            && let Some(shape) = arrow_head(p, ti, tail, tip, shaft)
+        {
+            return Some(shape);
+        }
+    }
+    None
+}
+
+/// The head of an arrow whose shaft ends at `tip` (index `ti`), or `None` when the barbs do not
+/// fit the shaft. The caller tries every tip candidate in turn.
+fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f32) -> Option<InkShape> {
     // The head: the stroke after the tip leaves it twice, once for each barb.
     let head = p.get(ti..)?;
     let reach = head.iter().map(|q| dist(tip, *q)).fold(0.0, f32::max);
     let (mut barbs, mut out, mut gap): (Vec<(f32, [f32; 2])>, bool, f32) = (Vec::new(), false, f32::INFINITY);
+    // A sparse return can overshoot the tip by a point or two; count that as the return too, or
+    // the two barbs merge into one.
+    let return_near = (0.25 * reach).max(0.03 * shaft);
     for q in head {
         let d = dist(tip, *q);
-        if d > 0.25 * reach {
+        if d > return_near {
             if !out {
                 if barbs.len() == 2 {
                     return None;
@@ -483,6 +499,25 @@ fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
         }
     }
     ring
+}
+
+/// Whether the closed stroke goes once around its bounds' inscribed ellipse: every one of 16
+/// angular sectors around the centre has a sample. A stroke that retraces an arc leaves the
+/// sectors it never reached empty, though its radius RMS is as low as a full ellipse's.
+fn perimeter_traversal(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> bool {
+    let (rx, ry) = (w / 2.0, h / 2.0);
+    if rx <= 0.0 || ry <= 0.0 {
+        return false;
+    }
+    let (cx, cy) = (x0 + rx, y0 + ry);
+    let mut sectors = [false; 16];
+    for q in p {
+        let angle = ((q[1] - cy) / ry).atan2((q[0] - cx) / rx).rem_euclid(std::f32::consts::TAU);
+        if let Some(sector) = sectors.get_mut(((angle / std::f32::consts::TAU) * 16.0) as usize % 16) {
+            *sector = true;
+        }
+    }
+    sectors.iter().all(|seen| *seen)
 }
 
 /// How far the path turns at `b` coming from `a` and going on to `c`, degrees (0 = straight on).
@@ -762,6 +797,25 @@ mod tests {
             let hand = around(&[[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]], 12);
             assert_eq!(recognise(&hand).map(|s| s.name()), Some("rectangle"), "{w}x{h}: {:?}", recognise(&hand));
         }
+    }
+
+    #[test]
+    fn a_retraced_arc_is_not_an_ellipse() {
+        // 0..270 degrees and back: the radius RMS is as low as a circle's, but the last quadrant
+        // is never drawn, so the perimeter traversal check rejects it.
+        let mut arc: Vec<[f32; 2]> =
+            (0..=54).map(|i| i as f32 * 5.0f32.to_radians()).map(|a| [100.0 + 50.0 * a.cos(), 100.0 + 50.0 * a.sin()]).collect();
+        arc.extend(arc.clone().into_iter().rev());
+        assert_eq!(recognise(&arc), None, "{:?}", recognise(&arc));
+    }
+
+    #[test]
+    fn a_sparse_overshoot_with_short_barbs_keeps_the_earlier_tip() {
+        // The 102 return overshoots the 100 tip by two points: the farther candidate leaves one
+        // barb, so the complete head validation must fall back to the earlier tip.
+        let arrow = [[0.0, 0.0], [100.0, 0.0], [95.0, -5.0], [102.0, 0.0], [95.0, 5.0]];
+        let Some(InkShape::Arrow { b, .. }) = recognise(&arrow) else { panic!("{:?}", recognise(&arrow)) };
+        assert_eq!(b, [100.0, 0.0]);
     }
 
     #[test]

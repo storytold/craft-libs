@@ -43,7 +43,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use craft_xml::{Canonical, Doctype, El, Options};
+use craft_xml::{Canonical, Doctype, El, Options, is_xml_char};
 use thiserror::Error;
 
 use crate::stroke::{
@@ -206,7 +206,7 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Ink, Error> {
         None => None,
     };
     if let Some(text) = &timestamp
-        && text.len() > MAX_TIMESTAMP
+        && (text.len() > MAX_TIMESTAMP || !text.chars().all(is_xml_char))
     {
         return Err(Error::BadValue { what: "timestamp", value: text.chars().take(32).collect() });
     }
@@ -572,8 +572,17 @@ fn read_brush(el: &El) -> Result<BrushDef, Error> {
             "width" => brush.width_cm = brush_cm(value, property.attr("units"))?,
             "height" => height = Some(brush_cm(value, property.attr("units"))?),
             "color" => color = Color::from_hex(value).ok_or_else(|| Error::BadValue { what: "brush colour", value: value.to_owned() })?,
-            "tip" => mask_pen |= value.trim() == "rectangle",
-            "rasterOp" => mask_pen |= value.trim() == "maskPen",
+            // Only the values the model can write back are accepted: anything else would be
+            // dropped or changed by a save.
+            "tip" => match value.trim() {
+                "rectangle" => mask_pen = true,
+                other => return Err(Error::BadValue { what: "tip", value: other.to_owned() }),
+            },
+            "rasterOp" => match value.trim() {
+                "maskPen" => mask_pen = true,
+                "copyPen" => {}
+                other => return Err(Error::BadValue { what: "rasterOp", value: other.to_owned() }),
+            },
             "inkEffects" => {
                 let name = value.trim().to_ascii_lowercase();
                 if name == "pencil" {
@@ -582,7 +591,10 @@ fn read_brush(el: &El) -> Result<BrushDef, Error> {
                     brush.effect = Some(Effect::from_name(&name).ok_or(Error::BadValue { what: "inkEffects", value: value.to_owned() })?);
                 }
             }
-            "ignorePressure" => {}
+            "ignorePressure" => match value.trim() {
+                "0" | "1" | "true" | "false" => {}
+                other => return Err(Error::BadValue { what: "ignorePressure", value: other.to_owned() }),
+            },
             "anchorX" => brush.anchor[0] = phase(value)?,
             "anchorY" => brush.anchor[1] = phase(value)?,
             "scaleFactor" => brush.scale = scale_factor(value)?,
@@ -593,7 +605,12 @@ fn read_brush(el: &El) -> Result<BrushDef, Error> {
                 explicit_tool = Some(Tool::from_name(value).ok_or_else(|| Error::BadValue { what: "craftTool", value: value.to_owned() })?);
             }
             other => {
-                if brush.extra.len() == MAX_EXTRA_PROPS || other.len() > MAX_EXTRA_NAME || value.len() > MAX_EXTRA_VALUE {
+                if brush.extra.len() == MAX_EXTRA_PROPS
+                    || other.len() > MAX_EXTRA_NAME
+                    || value.len() > MAX_EXTRA_VALUE
+                    || !other.chars().all(is_xml_char)
+                    || !value.chars().all(is_xml_char)
+                {
                     return Err(Error::BadValue { what: "brush property", value: other.to_owned() });
                 }
                 brush.extra.push((other.to_owned(), value.to_owned()));
@@ -694,6 +711,11 @@ struct Channel {
 
 /// The decoded points of a trace.
 fn decode_trace(el: &El, context: &Context, max_points: usize) -> Result<Vec<StrokePoint>, Error> {
+    // A channel the model cannot represent would have its samples dropped on save, so a trace that
+    // names such a context is refused rather than read lossily.
+    if let Some(channel) = context.channels.iter().find(|c| !matches!(c.name.as_str(), "X" | "Y" | "F")) {
+        return Err(Error::BadValue { what: "channel", value: channel.name.clone() });
+    }
     only_children(&[], el)?;
     let mut state = vec![Channel::default(); context.channels.len()];
     let mut points: Vec<StrokePoint> = Vec::new();

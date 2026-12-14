@@ -292,3 +292,34 @@ fn repeated_singleton_containers_are_refused() {
         assert!(matches!(error, Err(InkmlError::BadValue { what: "duplicate element", .. })), "{error:?}");
     }
 }
+
+#[test]
+fn a_nul_in_a_preserved_string_is_refused() {
+    let nul = '\u{0}';
+    let timestamp = format!(
+        r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:timestamp timeString="bad{nul}time"/><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##
+    );
+    assert!(matches!(read(timestamp.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { .. })));
+    let extra = brush_part(
+        &format!(r##"<inkml:brushProperty name="vendor" value="bad{nul}value"/>"##),
+        r##"<inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace>"##,
+    );
+    assert!(matches!(read(extra.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { .. })));
+}
+
+#[test]
+fn an_unrepresented_channel_is_refused_rather_than_dropped() {
+    let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/><inkml:channel name="Z" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!1000 !0 !123</inkml:trace></inkml:ink>"##;
+    assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { what: "channel", .. })));
+}
+
+#[test]
+fn unsupported_brush_markers_are_refused() {
+    for (name, value) in [("tip", "triangle"), ("rasterOp", "vendorMode"), ("ignorePressure", "invalid")] {
+        let part = brush_part(
+            &format!(r##"<inkml:brushProperty name="{name}" value="{value}"/>"##),
+            r##"<inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace>"##,
+        );
+        assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { .. })), "{name}={value}");
+    }
+}
