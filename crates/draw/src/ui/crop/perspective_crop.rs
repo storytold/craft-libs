@@ -116,6 +116,9 @@ struct Report {
 ///
 /// - The corner nearest the pointer within its reach moves alone, keeping the press offset; inside moves the quad. A
 ///   press elsewhere reaches the tool.
+/// - While the canvas snaps to document bounds, a dragged corner within eight screen points of a document edge on an
+///   axis lands on that edge instead of keeping the press offset there; the reach is measured on screen along each
+///   axis, so it is the same on a view whose document unit is not square.
 /// - Shift on a corner drag keeps the axis the pointer moved less along; Alt on a corner of an upright quad moves the
 ///   neighbouring corners too, so it stays a rectangle.
 /// - With a `shield` the document outside a valid quad is dimmed, under the grid.
@@ -205,18 +208,18 @@ fn upright(q: &[Point; 4]) -> bool {
 }
 
 /// Snaps the dragged corner of a Perspective Crop to the nearest document edge on each axis.
-/// The handle and box end reach eight screen points, while new-box presses keep the canvas's usual reach.
+/// The handle and box end reach eight screen points on each axis, at that axis's zoom, so a view whose document unit
+/// is not square reaches as far on screen along x as along y; new-box presses keep the canvas's usual reach.
 pub(super) fn snap_dragged_corner(point: Point, document: Option<Size>, view: &CanvasView) -> Point {
     let Some(size) = document else { return point };
-    let reach = view.doc_len(8.0);
-    let axis = |position: f64, length: f64| {
+    let axis = |position: f64, length: f64, reach: f64| {
         if !length.is_finite() || length <= 0.0 {
             return position;
         }
         let edge = if position <= length / 2.0 { 0.0 } else { length };
         if (position - edge).abs() <= reach { edge } else { position }
     };
-    Point::new(axis(point.x, size.width), axis(point.y, size.height))
+    Point::new(axis(point.x, size.width, 8.0 / view.zoom_x()), axis(point.y, size.height, view.doc_len(8.0)))
 }
 
 /// The quad a drag gives with the pointer at document point `to` and `mods` held at this step; it reads only the

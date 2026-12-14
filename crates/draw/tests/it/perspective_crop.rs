@@ -38,6 +38,11 @@ fn button(fixture: &mut Fixture, at: Pos2, pressed: bool, modifiers: Modifiers) 
 /// A drag in document points over four moves; the last move and the release hold `last`, the others `first`.
 fn drag_on(fixture: &mut Fixture, from: (f64, f64), to: (f64, f64), first: Modifiers, last: Modifiers) {
     let (from, to) = (screen(fixture, from.0, from.1), screen(fixture, to.0, to.1));
+    drag_between(fixture, from, to, first, last);
+}
+
+/// [`drag_on`] between screen points.
+fn drag_between(fixture: &mut Fixture, from: Pos2, to: Pos2, first: Modifiers, last: Modifiers) {
     fixture.hold(first);
     fixture.frame(vec![Event::PointerMoved(from)]);
     button(fixture, from, true, first);
@@ -59,6 +64,8 @@ struct Rig {
     document: Rc<Cell<Option<CropDocKey>>>,
     /// Whether the quad reported `apply` in any frame since the last [`Rig::applied`].
     apply: Rc<Cell<bool>>,
+    /// Width over height of a document unit on screen.
+    aspect: f64,
 }
 
 impl Rig {
@@ -69,6 +76,11 @@ impl Rig {
     /// A rig whose canvas snaps with `options` to its document's bounds (the targets an app builds for View > Snap To),
     /// in a room with a pasteboard of 100 points around the document.
     fn snapping(options: Option<SnapOptions>) -> Self {
+        Self::viewed(options, 1.0)
+    }
+
+    /// [`Rig::snapping`] on a view whose document unit is `aspect` times as wide as it is tall.
+    fn viewed(options: Option<SnapOptions>, aspect: f64) -> Self {
         let snap = options.map(|options| {
             let bounds = DocRect::from_origin_size(Point::ZERO, SIZE);
             Snap::new(Arc::new(SnapTargets::new().with_document(&options, bounds, std::iter::empty(), None)), options)
@@ -81,7 +93,7 @@ impl Rig {
         let mut fixture = Fixture::new(move |ui| {
             let mut tool = shown.borrow_mut();
             let room = ui.available_rect_before_wrap();
-            let view = CanvasView::new(room, Point::new(200.0, 150.0), 1.0);
+            let view = CanvasView::new(room, Point::new(200.0, 150.0), 1.0).aspect(aspect);
             let input = PerspectiveInput { document: active.get(), ..Default::default() };
             let mut pass = tool.pass(input);
             let mut canvas = Canvas::new("Document").document(SIZE).view(view);
@@ -97,15 +109,16 @@ impl Rig {
             });
         });
         if pasteboard {
-            fixture.room(Vec2::new(SIZE.width as f32 + 200.0, SIZE.height as f32 + 200.0));
+            fixture.room(Vec2::new((SIZE.width * aspect) as f32 + 200.0, SIZE.height as f32 + 200.0));
         }
         fixture.settle();
-        Rig { fixture, tool, document, apply }
+        Rig { fixture, tool, document, apply, aspect }
     }
 
     /// The screen point of document point `(x, y)`: the view shows (200, 150) at the canvas's centre.
     fn at(&self, x: f64, y: f64) -> Pos2 {
-        screen(&self.fixture, x, y)
+        let canvas = screen(&self.fixture, 200.0, 150.0);
+        canvas + Vec2::new(((x - 200.0) * self.aspect) as f32, (y - 150.0) as f32)
     }
 
     fn button(&mut self, at: Pos2, pressed: bool, modifiers: Modifiers) {
@@ -114,7 +127,8 @@ impl Rig {
 
     /// A drag over four moves; the last move and the release hold `last`, the others `first`.
     fn drag_with(&mut self, from: (f64, f64), to: (f64, f64), first: Modifiers, last: Modifiers) {
-        drag_on(&mut self.fixture, from, to, first, last);
+        let (from, to) = (self.at(from.0, from.1), self.at(to.0, to.1));
+        drag_between(&mut self.fixture, from, to, first, last);
     }
 
     fn drag(&mut self, from: (f64, f64), to: (f64, f64), mods: Modifiers) {
@@ -467,5 +481,24 @@ fn a_corner_drag_snaps_within_eight_points_only_with_document_bounds_enabled() {
         let mut expected = original;
         expected[0] = kept;
         assert!(near(rig.quad(), expected), "end {end:?}, expected {expected:?}, got {:?}", rig.quad());
+    }
+}
+
+#[trial]
+fn a_corner_drag_snaps_within_eight_screen_points_on_each_axis_of_a_non_square_view() {
+    let original = [(40.0, 40.0), (300.0, 50.0), (280.0, 220.0), (50.0, 240.0)];
+    // A document unit twice as wide as tall, then half as wide: seven screen points from both edges snaps on both
+    // axes, ten misses on both, whatever a document unit measures along x.
+    for aspect in [2.0, 0.5] {
+        for (points, snaps) in [(7.0, true), (10.0, false)] {
+            let end = (points / aspect, points);
+            let mut rig = Rig::viewed(Some(SnapOptions::default()), aspect);
+            rig.set(original);
+            rig.fixture.frame(Vec::new());
+            rig.drag(original[0], end, Modifiers::NONE);
+            let mut expected = original;
+            expected[0] = if snaps { (0.0, 0.0) } else { end };
+            assert!(near(rig.quad(), expected), "aspect {aspect}, end {end:?}, expected {expected:?}, got {:?}", rig.quad());
+        }
     }
 }
