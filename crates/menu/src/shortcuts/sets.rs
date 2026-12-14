@@ -171,7 +171,7 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
             focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
         }
         submit |= field.submitted;
-        cancel |= field.escaped;
+        // DialogState::escape dismisses the form. Clearing it here would let the same Escape cancel the editor.
         if let SetFormKind::New { based_on } = &mut form.kind {
             Text::new(based_label.clone()).show(ui);
             let mut entries = vec![Entry::new(None, current.clone())];

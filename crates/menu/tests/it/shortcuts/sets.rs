@@ -25,6 +25,30 @@ fn new_set(rig: &mut Rig, name: &str) {
     rig.click("Create");
 }
 
+#[trial]
+fn escape_abandons_an_edited_set_name_without_losing_shortcuts() {
+    for action in ["New Set…", "Rename…", "Yes"] {
+        let mut rig = Rig::mac_with_sets(profiles_with(&["Other", "Mine"]));
+        rig.click("Save: ⌘S");
+        rig.press(Modifiers::NONE, Key::F2);
+        if action == "Yes" {
+            rig.choose("Set:", "Other");
+            rig.answer("Yes");
+        } else {
+            rig.action(action);
+        }
+        let field = rig.named("Name:", Role::TEXT_INPUT);
+        rig.fixture.click(&field);
+        rig.fixture.type_text("Draft");
+        rig.fixture.idle(2);
+        assert!(rig.fixture.tree().value_of(field.node).is_some_and(|name| name.contains("Draft")));
+        rig.press(Modifiers::NONE, Key::Escape);
+        assert!(rig.is_open() && !rig.has("Name:"), "{action}: Escape closes only the name form");
+        assert_eq!(rig.active_set().as_deref(), Some("Mine"));
+        assert_eq!(rig.bindings("file.save"), ["F2"]);
+    }
+}
+
 /// Cancel restores the keymap and the sets as they were at open, also after a set was made and deleted.
 #[trial]
 fn cancel_restores_the_keymap_and_the_sets() {
