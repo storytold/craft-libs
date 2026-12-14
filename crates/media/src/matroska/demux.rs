@@ -238,10 +238,20 @@ mod io;
 mod open;
 mod stream;
 
-/// Whether an open of `d` from the store would use `saved`, the tables of `file`.
+/// What a scan of `d` gives and the index it saves; `None` when the scan fails.
 #[cfg(test)]
-pub(super) fn saved_fits(d: &[u8], file: &MkvFile, saved: &super::index_store::Saved) -> bool {
-    open::fits(&mut io::Io::new(d, &mut io::Cache::default()), file, saved).unwrap()
+pub(super) fn scan_and_save(d: &[u8]) -> Option<(MkvFile, Vec<u8>)> {
+    let (file, elements) = open::open_impl(d, &OpenOptions::default(), &mut io::Cache::default(), None).ok()?;
+    let tracks: Vec<_> = file.tracks.iter().map(|t| (t.number, t.samples.as_slice(), t.keyframes())).collect();
+    let saved = super::index_store::encode(&file.clusters, &tracks, &elements, &file.warnings, d.len() as u64);
+    Some((file, saved))
+}
+
+/// What an open of `src` takes from the index `saved`; `None` when it does not use it.
+#[cfg(test)]
+pub(super) fn open_saved<S: crate::source::ByteSource + ?Sized>(src: &S, saved: &[u8]) -> Option<MkvFile> {
+    let saved = super::index_store::decode(saved, src.len())?;
+    open::open_impl(src, &OpenOptions::default(), &mut io::Cache::default(), Some(saved)).ok().map(|(file, _)| file)
 }
 
 pub use open::{open, open_with};

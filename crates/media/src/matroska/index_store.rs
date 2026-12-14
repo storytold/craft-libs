@@ -11,7 +11,7 @@
 //! list, the positions of the level-1 elements the walk read (Cues, Chapters, Tags… that may lie
 //! after the clusters) in the order it read them, and its warnings (damage found inside clusters,
 //! which an open from the store does not read). An open from the store reads the file's headers
-//! and those elements as the scan did and attaches the tables, so it gives the same
+//! and those elements, in that order and no others, and attaches the tables, so it gives the same
 //! [`super::MkvFile`] as a scan, its warnings too, as long as the source's content version (below)
 //! changes whenever its bytes do.
 //!
@@ -41,9 +41,10 @@
 //! tables are also checked before they are used: every count against the bytes that hold it, the
 //! number of warnings against the most a scan keeps, every offset against the file's length, every
 //! cluster and sync index against its table, and every sample against its cluster. The first saved
-//! cluster must be the file's first, a spread of them must start with a Cluster ID in the file, and
-//! a spread of every track's samples must be frames of that track's blocks there. Anything that
-//! does not fit is ignored and the file is scanned.
+//! cluster must be the file's first, a spread of them must start with a Cluster ID in the file, a
+//! spread of every track's samples must be frames of that track's blocks there, and the level-1
+//! elements must be where they are said to be. Anything that does not fit is ignored and the file
+//! is scanned.
 
 use std::sync::{Arc, OnceLock, RwLock};
 

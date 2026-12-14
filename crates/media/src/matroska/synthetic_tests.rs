@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 
 mod dolby_vision_mapping;
 mod hostile;
+mod store_reads;
 
 fn block(track: u8, rel: i16, flags: u8, data: &[u8]) -> Vec<u8> {
     let mut b = vec![0x80 | track];
@@ -464,10 +465,11 @@ impl Drop for Registered {
     }
 }
 
-/// The parts of an open file the scan builds or reads after the clusters, and its warnings.
+/// The parts of an open file the scan builds or reads after the clusters, its Info and SeekHead
+/// entries, and its warnings.
 fn scanned(f: &MkvFile) -> String {
     let tracks: Vec<_> = f.tracks.iter().map(|t| (t.number, t.samples.clone(), t.keyframes().to_vec())).collect();
-    let rest = (&f.cues, &f.chapters, &f.tags, &f.attachments, f.first_cluster, f.indexed, &f.warnings);
+    let rest = (&f.info, &f.seek_head, &f.cues, &f.chapters, &f.tags, &f.attachments, f.first_cluster, f.indexed, &f.warnings);
     format!("{:?} {tracks:?} {rest:?}", f.clusters)
 }
 

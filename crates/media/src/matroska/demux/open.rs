@@ -84,7 +84,7 @@ pub(super) fn open_stored<S: ByteSource + ?Sized>(src: &S, opts: &OpenOptions, c
 /// Opens the file, and returns the positions of the level-1 elements its walk read. With `saved`
 /// (an index from the store), only the headers are walked and the saved tables are attached after
 /// the elements the scan had read are read too; tables that do not fit the file are an error.
-fn open_impl<S: ByteSource + ?Sized>(
+pub(super) fn open_impl<S: ByteSource + ?Sized>(
     src: &S,
     opts: &OpenOptions,
     cache: &mut Cache,
@@ -196,7 +196,7 @@ fn open_impl<S: ByteSource + ?Sized>(
 /// Whether saved tables are those of `file`, whose headers were walked, as far as a few reads tell:
 /// the first saved cluster is the file's first, a spread of the clusters start at a Cluster, and a
 /// spread of every track's samples are frames of the track's own blocks, as the scan reads them.
-pub(super) fn fits<S: ByteSource + ?Sized>(io: &mut Io<'_, S>, file: &MkvFile, saved: &index_store::Saved) -> Result<bool> {
+fn fits<S: ByteSource + ?Sized>(io: &mut Io<'_, S>, file: &MkvFile, saved: &index_store::Saved) -> Result<bool> {
     let seg_end = file.segment_end;
     if saved.clusters.first().map(|c| c.offset) != file.first_cluster {
         return Ok(false);
@@ -233,7 +233,7 @@ struct Walker<'o> {
     /// [`crate::matroska::IndexStore`] keeps, so that an open from it reads them in the same order).
     order: Vec<u64>,
     /// Headers walked for tables from an [`crate::matroska::IndexStore`]: the SeekHead's targets
-    /// are read after the elements the scan read ([`Walker::attach`]), as the scan read them.
+    /// are among the elements the scan read, which are read in its order ([`Walker::attach`]).
     defer_seek_head: bool,
     /// Bytes level-1 elements may still read or scan. Distinct elements do not overlap, so a
     /// valid file stays within its length; SeekHead entries pointing into one another do not.
@@ -371,24 +371,29 @@ impl Walker<'_> {
 
     /// Attaches tables saved by an earlier scan (an [`crate::matroska::IndexStore`]) to a file
     /// whose headers were walked: reads the level-1 elements that scan had read (Cues, Chapters,
-    /// Tags… after the clusters) in the order it read them and then what the SeekHead points at, as
-    /// the scan did, checks the saved tracks and clusters against the file, gives the file the
-    /// scan's warnings, and makes it indexed. Tables that do not fit are an error (the caller scans
-    /// the file instead).
+    /// Tags… after the clusters) in the order it read them, checks the saved tracks and clusters
+    /// against the file, gives the file the scan's warnings, and makes it indexed. Tables that do
+    /// not fit are an error (the caller scans the file instead).
+    ///
+    /// The SeekHead is not followed: the saved elements include what the scan read through it. A
+    /// SeekHead that was reached last lists elements the scan did not go on to, and they would
+    /// take the place of those it read (a second Info).
     fn attach<S: ByteSource + ?Sized>(&mut self, io: &mut Io<'_, S>, file: &mut MkvFile, saved: index_store::Saved) -> Result<()> {
         let bad = || Error::Invalid("saved index does not fit the file".into());
         let seg_end = file.segment_end;
-        for position in &saved.elements {
-            if self.parsed.contains_key(position) || *position < file.segment_data_start || *position >= seg_end {
-                continue;
+        // the elements before the first Cluster are read: the scan read the same ones first
+        let Some(rest) = saved.elements.strip_prefix(self.order.as_slice()) else { return Err(bad()) };
+        for position in rest {
+            if self.parsed.contains_key(position) || *position < file.segment_data_start {
+                return Err(bad());
             }
-            if let Some(h) = io.header(*position, seg_end)?
-                && matches!(h.id, SEEK_HEAD | INFO | TRACKS | CUES | CHAPTERS | TAGS | ATTACHMENTS)
-            {
-                self.level1(io, file, &h, seg_end)?;
+            match io.header(*position, seg_end)? {
+                Some(h) if matches!(h.id, SEEK_HEAD | INFO | TRACKS | CUES | CHAPTERS | TAGS | ATTACHMENTS) => {
+                    self.level1(io, file, &h, seg_end)?;
+                }
+                _ => return Err(bad()),
             }
         }
-        self.follow_seek_head_to_the_end(io, file)?;
         if saved.tracks.len() != file.tracks.len() || saved.tracks.iter().zip(&file.tracks).any(|((number, _, _), t)| *number != t.number) {
             return Err(bad());
         }
