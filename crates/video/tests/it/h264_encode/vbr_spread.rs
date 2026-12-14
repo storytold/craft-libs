@@ -1,7 +1,7 @@
 //! Single-pass VBR spreads its bits over the GOP: the opening pictures and the pictures after an IDR
 //! get about the share the rest of the stream gets, not the leftovers.
 
-use super::common::synth;
+use super::common::{Yuv, synth};
 use craft_video::h264::*;
 
 /// One coded picture in display order: its type, its size in bytes and its luma PSNR.
@@ -62,8 +62,48 @@ fn one_pass_vbr_does_not_starve_the_opening_or_the_pictures_after_an_idr() {
     let opening = mean_psnr(&pics[..6]);
     assert!(opening > steady - 3.0, "opening {opening:.2} dB, steady {steady:.2} dB");
 
-    // The quarter second after a later IDR is not coded coarser than the one before it to pay for the IDR
-    // (2.2 dB lower before the fix).
-    let drop = idrs[1..].iter().map(|&i| mean_psnr(&pics[i - 6..i]) - mean_psnr(&pics[i + 1..i + 7])).sum::<f64>() / 2.0;
-    assert!(drop < 1.25, "the pictures after an IDR are {drop:.2} dB below those before it");
+    // The quarter second after each later IDR is not coded coarser than the one before it to pay for the IDR
+    // (2.2 and 2.1 dB lower before the fix).
+    for &i in &idrs[1..] {
+        let drop = mean_psnr(&pics[i - 6..i]) - mean_psnr(&pics[i + 1..i + 7]);
+        assert!(drop < 1.25, "the pictures after the IDR at {i} are {drop:.2} dB below those before it");
+    }
+}
+
+/// A second of black, then three of [`synth`], at 640x360 and 24 fps with two B-frames, and an IDR only at the
+/// start and at the cut: the size of each coded picture in bytes, in display order.
+fn encode_after_black(rate: RateControl) -> Vec<usize> {
+    let (w, h, black, n) = (640usize, 360usize, 24usize, 96usize);
+    let mut c = EncoderConfig::new(w as u32, h as u32, 24, 1);
+    c.rate = rate;
+    c.keyint = 250;
+    c.bframes = 2;
+    c.slices = 1;
+    let mut enc = Encoder::new(c).unwrap();
+    let mut packets = Vec::new();
+    for t in 0..n {
+        let f = if t < black { Yuv { w, h, y: vec![16; w * h], u: vec![128; w * h / 4], v: vec![128; w * h / 4] } } else { synth(w, h, t - black) };
+        packets.extend(enc.encode(&f.frame(), t as i64).unwrap());
+    }
+    packets.extend(enc.flush());
+    packets.sort_by_key(|p| p.pts);
+    assert_eq!(packets.len(), n);
+    let idrs: Vec<i64> = packets.iter().filter(|p| p.frame_type == FrameType::Idr).map(|p| p.pts).collect();
+    assert_eq!(idrs, [0, black as i64]);
+    packets.iter().map(|p| p.data.len()).collect()
+}
+
+#[test]
+fn one_pass_vbr_does_not_spend_seconds_of_bits_on_the_first_picture_after_black() {
+    const KBPS: u32 = 200;
+    let second = f64::from(KBPS) * 1000.0 / 8.0;
+    for rate in [RateControl::Vbr { target_kbps: KBPS, max_kbps: KBPS * 3 / 2 }, RateControl::Cbr { kbps: KBPS }] {
+        let bytes = encode_after_black(rate);
+        // The black taught the rate model that a picture costs next to nothing: the second after it took 4.8 times
+        // its bits before the fix, and the file ended 55 % over its target.
+        let opening = bytes[24..48].iter().sum::<usize>() as f64 / second;
+        assert!(opening < 2.0, "{rate:?}: the first second after the black takes {opening:.2} seconds' bits");
+        let file = bytes.iter().sum::<usize>() as f64 / (4.0 * second);
+        assert!(file < 1.1, "{rate:?}: the file is {file:.2} times its target");
+    }
 }

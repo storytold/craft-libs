@@ -247,8 +247,9 @@ pub struct EncoderConfig {
     /// frame picture (3 or 4) or says which field a field picture is (1 or 2, D.2.3). With
     /// [`EncoderConfig::intra_only`] every frame is a frame picture (an MBAFF frame unless the coding
     /// is picture-adaptive). The coded height must be a whole number of macroblock pairs, and the
-    /// level is kept within 2.1 to 4.1 (Table A-4 allows interlaced coding there). `None` (the
-    /// default): progressive.
+    /// level is kept within 2.1 to 4.1 (Table A-4 allows interlaced coding there).
+    /// [`Profile::Baseline`] has no interlaced coding (A.2.1) and is refused. `None` (the default):
+    /// progressive.
     pub interlaced: Option<FieldOrder>,
     /// How interlaced frames are coded (ignored for progressive video): field pairs and MBAFF
     /// frames (the default), MBAFF frames only, or field pairs and frame pictures without MBAFF.
@@ -318,6 +319,10 @@ impl EncoderConfig {
         }
         if self.bit_depth > 8 && self.profile != Profile::High10 {
             return Err(Error::InvalidConfig(format!("bit depth {} needs the High 10 profile", self.bit_depth)));
+        }
+        // The Baseline profile has no interlaced coding: its sequences have frame_mbs_only_flag 1 (A.2.1).
+        if self.interlaced.is_some() && self.profile == Profile::Baseline {
+            return Err(Error::InvalidConfig("interlaced video needs the Main, High or High 10 profile".into()));
         }
         let mbw = self.width.div_ceil(16) as usize;
         let mbh = self.height.div_ceil(16) as usize;
