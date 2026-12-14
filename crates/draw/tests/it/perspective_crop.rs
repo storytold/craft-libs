@@ -502,3 +502,32 @@ fn a_corner_drag_snaps_within_eight_screen_points_on_each_axis_of_a_non_square_v
         }
     }
 }
+
+#[trial]
+fn ctrl_on_a_corner_drag_inverts_snap_for_that_drag_only() {
+    let original = [(40.0, 40.0), (300.0, 50.0), (280.0, 220.0), (50.0, 240.0)];
+    let snap = SnapOptions::default();
+    let mut off = snap;
+    off.on = false;
+    let mut no_bounds = snap;
+    no_bounds.document_bounds = false;
+    let cmd = Modifiers::COMMAND;
+    let none = Modifiers::NONE;
+    // (options, held at the press, held at the last move and the release, where the corner lands)
+    for (options, first, last, kept) in [
+        (snap, cmd, cmd, (7.0, 7.0)),
+        (off, cmd, cmd, (0.0, 0.0)),
+        (snap, none, cmd, (7.0, 7.0)),
+        (off, none, cmd, (0.0, 0.0)),
+        (off, none, none, (7.0, 7.0)),
+        (no_bounds, cmd, cmd, (7.0, 7.0)),
+    ] {
+        let mut rig = Rig::snapping(Some(options));
+        rig.set(original);
+        rig.fixture.frame(Vec::new());
+        rig.drag_with(original[0], (7.0, 7.0), first, last);
+        let mut expected = original;
+        expected[0] = kept;
+        assert!(near(rig.quad(), expected), "snap {}, bounds {}, {first:?} then {last:?}: {:?}", options.on, options.document_bounds, rig.quad());
+    }
+}
