@@ -1,9 +1,9 @@
 //! Decode path for everything that isn't native PCM WAV/AIFF, backed by `symphonia`.
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
 use std::io::{Cursor, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use symphonia::core::codecs::audio::AudioDecoder;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -13,7 +13,6 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::packet::Packet;
 use symphonia::core::units::{TimeBase, Timestamp};
 
 use crate::pcm::{MAX_DECODE_SAMPLES, be_u32};
@@ -31,14 +30,6 @@ const GAP_BLOCK_FRAMES: u64 = 1 << 16;
 /// that many for its output up front, so a CAF with thousands of channels and a long packet could
 /// otherwise claim gigabytes before a sample is decoded (64 MiB of `f32`). Ports soundcraft #1332.
 const MAX_PACKET_SAMPLES: u64 = 1 << 24;
-
-/// How far before its target a seek in Vorbis starts. The first packet decoded after a seek gives
-/// no audio: it only holds the half block the next packet overlaps (Vorbis I §4.3.8). The audio
-/// lost with it is at most half the longest block (8192 frames, §4.2.2), and in Matroska the seek
-/// lands on the first packet at or after the timestamp, up to as much later again. From this far
-/// back, with another half block to spare for rounded timestamps, the target is in the audio of a
-/// later packet.
-const VORBIS_PREROLL: u64 = 3 * 4096;
 
 /// Turn a symphonia error into the audio layer's error, keeping "unsupported" and "too large"
 /// distinct from a malformed file.
@@ -69,8 +60,18 @@ enum Preread {
 
 /// What [`open`] found: a reader, or a stream that holds no audio frames and has no reader.
 enum Opened {
-    Reader(Box<dyn FormatReader>, Preread),
+    Reader(Box<dyn FormatReader>, Preread, Bytes),
     Empty(AudioInfo),
+}
+
+/// The file in memory, for symphonia's reader and for [`MkvVorbis`].
+#[derive(Clone)]
+struct Bytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for Bytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 /// Decoder options for every compressed format. Gapless playback used to be a
@@ -81,8 +82,10 @@ fn decoder_options() -> AudioDecoderOptions {
 }
 
 mod map;
+mod mkv_vorbis;
 mod precheck;
 use map::{audio_params, audio_tracks, codec_id_of, info_of};
+use mkv_vorbis::MkvVorbis;
 use precheck::{MAX_PREFIX_SCAN, Precheck, SIZE_CHECKED_PROBE_FORMATS, precheck, skip_id3v2};
 
 /// `block` without the frames still to drop after a seek landed before its target; `None` when
@@ -120,7 +123,8 @@ fn open(bytes: Cow<'_, [u8]>, detected: Option<Container>) -> Result<Opened> {
     let ogg_streams = first_page.map(|at| super::flac::ogg_audio_streams(&body[at..]));
     // symphonia reads from an owned stream: a borrowed buffer is copied once, a buffer read from
     // a shared source is moved in.
-    let mut mss = MediaSourceStream::new(Box::new(Cursor::new(bytes.into_owned())), MediaSourceStreamOptions::default());
+    let bytes = Bytes(Arc::new(bytes.into_owned()));
+    let mut mss = MediaSourceStream::new(Box::new(Cursor::new(bytes.clone())), MediaSourceStreamOptions::default());
     // Seek (rather than pre-positioning the cursor) so the stream's absolute position is `start`
     // too: container offsets such as MP4's `stco` are absolute file offsets.
     mss.seek(SeekFrom::Start(u64::try_from(start).unwrap_or(u64::MAX)))?;
@@ -144,48 +148,7 @@ fn open(bytes: Cow<'_, [u8]>, detected: Option<Container>) -> Result<Opened> {
         (None, Some(streams)) => Preread::Ogg(streams),
         _ => Preread::Nothing,
     };
-    Ok(Opened::Reader(reader, preread))
-}
-
-/// `units` of `time_base` as frames at `rate`; without a time base they are frames.
-fn frames_of(time_base: Option<TimeBase>, rate: u32, units: u64) -> u64 {
-    let Some(tb) = time_base else { return units };
-    u64::try_from(u128::from(units) * u128::from(tb.numer.get()) * u128::from(rate) / u128::from(tb.denom.get())).unwrap_or(u64::MAX)
-}
-
-/// What [`FormatReader::next_packet`] gives.
-type NextPacket = std::result::Result<Option<Packet>, SymError>;
-
-/// Where a Vorbis track is on its timeline, which can start after 0 (Vorbis I §A.2).
-#[derive(Clone, Copy)]
-struct VorbisStart {
-    /// The timestamp of the first packet, or 0 where it is before that (a Matroska CodecDelay moves
-    /// it there): no seek goes before it.
-    first: i64,
-    /// The timestamp of frame 0: that of the second packet, as the first gives no audio.
-    audio: i64,
-}
-
-/// The start of Vorbis track `track_id`, and what `reader` gave on the way to it, which is still to
-/// be decoded.
-fn vorbis_start(reader: &mut dyn FormatReader, track_id: u32) -> (VorbisStart, VecDeque<NextPacket>) {
-    let mut head = VecDeque::new();
-    let mut seen = Vec::new();
-    while seen.len() < 2 {
-        let next = reader.next_packet();
-        match &next {
-            Ok(Some(packet)) if packet.track_id != track_id => continue,
-            Ok(Some(packet)) => seen.push(packet.pts.get()),
-            // The end or an error: for the decode to meet in its turn.
-            _ => {
-                head.push_back(next);
-                break;
-            }
-        }
-        head.push_back(next);
-    }
-    let first = seen.first().copied().unwrap_or(0).max(0);
-    (VorbisStart { first, audio: seen.last().copied().unwrap_or(0) }, head)
+    Ok(Opened::Reader(reader, preread, bytes))
 }
 
 /// A demux error ends the decode; it is only an error when nothing was decoded yet.
@@ -224,14 +187,10 @@ pub(crate) struct Symph {
     last_frames: usize,
     /// Frames still to drop after a seek landed before its target.
     discard: u64,
-    /// After a seek in Vorbis, the frame it asked for, until a packet gives audio. The first
-    /// packet after a seek only primes the overlap (Vorbis I §4.3.8), so the audio starts at the
-    /// timestamp of a later packet, and the frames to drop are counted from there.
-    vorbis_target: Option<u64>,
-    /// Where a Vorbis track starts; `None` for other codecs.
-    vorbis: Option<VorbisStart>,
-    /// What was read from a Vorbis track to find its start, to be decoded before the rest.
-    head: VecDeque<NextPacket>,
+    /// The file of a Vorbis track in Matroska, until the first seek in it.
+    mkv_bytes: Option<Bytes>,
+    /// Where the packets of a Vorbis track in Matroska come from after the first seek in it.
+    mkv_vorbis: Option<MkvVorbis>,
     /// A FLAC file: the frame the next packet starts at when none was lost. The FLAC demuxer drops
     /// a frame whose checksum fails and resyncs on the next one, so a later timestamp is audio that
     /// was lost.
@@ -247,8 +206,8 @@ impl Symph {
     /// Open audio track `track` (the first when `None`) of the file in `bytes`.
     pub(crate) fn open(bytes: Cow<'_, [u8]>, detected: Option<Container>, track: Option<usize>) -> Result<Symph> {
         guarded(move || {
-            let (mut reader, preread) = match open(bytes, detected)? {
-                Opened::Reader(reader, preread) => (reader, preread),
+            let (reader, preread, bytes) = match open(bytes, detected)? {
+                Opened::Reader(reader, preread, bytes) => (reader, preread, bytes),
                 Opened::Empty(info) => {
                     // a stream with no audio still has one track, as WAV and AIFF do
                     if let Some(n) = track.filter(|&n| n > 0) {
@@ -265,9 +224,8 @@ impl Symph {
                         errors: 0,
                         last_frames: 0,
                         discard: 0,
-                        vorbis_target: None,
-                        vorbis: None,
-                        head: VecDeque::new(),
+                        mkv_bytes: None,
+                        mkv_vorbis: None,
                         flac_next: None,
                         gap: 0,
                         held: None,
@@ -303,15 +261,9 @@ impl Symph {
             // Native FLAC timestamps count frames from 0.
             let counts_frames = t.time_base.is_none_or(|tb| tb.numer.get() == 1 && tb.denom.get() == info.sample_rate);
             let flac_next = (info.container == Container::Flac && info.codec == CodecId::Flac && counts_frames).then_some(0);
-            let time_base = t.time_base;
-            let (vorbis, head) = if info.codec == CodecId::Vorbis {
-                let (start, head) = vorbis_start(reader.as_mut(), track_id);
-                (Some(start), head)
-            } else {
-                (None, VecDeque::new())
-            };
+            let mkv_vorbis = info.codec == CodecId::Vorbis && matches!(info.container, Container::Matroska | Container::WebM);
             Ok(Symph {
-                time_base,
+                time_base: t.time_base,
                 reader: Some(reader),
                 decoder: Some(decoder),
                 track_id,
@@ -321,9 +273,8 @@ impl Symph {
                 errors: 0,
                 last_frames: 0,
                 discard: 0,
-                vorbis_target: None,
-                vorbis,
-                head,
+                mkv_bytes: mkv_vorbis.then_some(bytes),
+                mkv_vorbis: None,
                 flac_next,
                 gap: 0,
                 held: None,
@@ -374,7 +325,11 @@ impl Symph {
                 }
                 return Ok(None);
             }
-            let packet = match self.head.pop_front().unwrap_or_else(|| reader.next_packet()) {
+            let next = match &mut self.mkv_vorbis {
+                Some(packets) => packets.next_packet(),
+                None => reader.next_packet(),
+            };
+            let packet = match next {
                 Ok(Some(packet)) => packet,
                 Ok(None) | Err(SymError::ResetRequired) => {
                     self.ended = true;
@@ -466,14 +421,6 @@ impl Symph {
                 }
                 Err(e) => return Err(map_err(e)),
             };
-            if block.first().is_some_and(|c| !c.is_empty())
-                && let Some(target) = self.vorbis_target.take()
-            {
-                let origin = self.vorbis.map_or(0, |v| v.audio);
-                let units = u64::try_from(packet.pts.get().saturating_sub(origin)).unwrap_or(0);
-                let start = frames_of(self.time_base, self.info.sample_rate, units);
-                self.discard = target.saturating_sub(start);
-            }
             if self.gap > 0 {
                 self.held = Some(block);
                 continue;
@@ -491,21 +438,18 @@ impl Symph {
         if self.frames_known && frame >= self.info.frames {
             self.ended = true;
             self.discard = 0;
-            self.vorbis_target = None;
             return Ok(self.info.frames);
         }
         guarded(|| {
+            if let Some(frame) = self.seek_mkv_vorbis(frame) {
+                return Ok(frame);
+            }
             let (Some(reader), Some(decoder)) = (self.reader.as_mut(), self.decoder.as_mut()) else { return Ok(0) };
             let rate = u64::from(self.info.sample_rate.max(1));
             // Timestamps count `numer / denom` seconds; without a time base they count frames.
             let (numer, denom) = self.time_base.map_or((1, rate), |tb| (u64::from(tb.numer.get()), u64::from(tb.denom.get())));
             let to_ts = |f: u64| u128::from(f) * u128::from(denom) / (u128::from(numer) * u128::from(rate));
-            let units = |f: u64| i64::try_from(to_ts(f)).unwrap_or(i64::MAX);
-            let ts = match self.vorbis {
-                // Early enough that the packet that only primes the overlap comes before the target.
-                Some(v) => v.audio.saturating_add(units(frame)).saturating_sub(units(VORBIS_PREROLL)).max(v.first),
-                None => units(frame),
-            };
+            let ts = i64::try_from(to_ts(frame)).unwrap_or(i64::MAX);
             let seeked = match reader.seek(SeekMode::Accurate, SeekTo::Timestamp { ts: Timestamp::new(ts), track_id: self.track_id }) {
                 Ok(s) => s,
                 // Past the end of a stream whose length is unknown: the stream is over.
@@ -520,7 +464,6 @@ impl Symph {
                 Err(e) => return Err(map_err(e)),
             };
             decoder.reset();
-            self.head.clear();
             // the packet before the seek says nothing about the length of one lost after it
             self.last_frames = 0;
             self.gap = 0;
@@ -531,10 +474,25 @@ impl Symph {
             // seek says, and that packet's later timestamp is the rest of the loss.
             self.flac_next = self.flac_next.map(|_| actual);
             self.discard = frame.saturating_sub(actual);
-            self.vorbis_target = self.vorbis.map(|_| frame);
             self.ended = false;
             Ok(frame)
         })
+    }
+
+    /// Seek in a Vorbis track in Matroska by the places of its packets, which the first seek finds; returns the frame
+    /// the audio continues from. `None` for any other track, and when the file has no index to find them in.
+    fn seek_mkv_vorbis(&mut self, frame: u64) -> Option<u64> {
+        if let Some(bytes) = self.mkv_bytes.take() {
+            self.mkv_vorbis = MkvVorbis::open(bytes, self.track_id);
+        }
+        let (frame, before) = self.mkv_vorbis.as_mut()?.seek(frame);
+        self.decoder.as_mut()?.reset();
+        self.last_frames = 0;
+        // its packets count in frames
+        self.time_base = None;
+        self.discard = before;
+        self.ended = false;
+        Some(frame)
     }
 }
 
@@ -542,7 +500,7 @@ impl Symph {
 pub(crate) fn tracks(bytes: Cow<'_, [u8]>, detected: Option<Container>) -> Result<Vec<(CodecId, u32, u16)>> {
     guarded(move || {
         let reader = match open(bytes, detected)? {
-            Opened::Reader(reader, _) => reader,
+            Opened::Reader(reader, ..) => reader,
             Opened::Empty(info) => return Ok(vec![(info.codec, info.sample_rate, info.channels)]),
         };
         Ok(audio_tracks(reader.as_ref())

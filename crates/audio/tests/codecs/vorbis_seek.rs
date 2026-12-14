@@ -1,6 +1,6 @@
 //! `Decoder::seek` in Vorbis in Matroska and WebM: the audio after a seek is the audio a decode from
-//! the start has at the frame the seek returns, bit for bit. At 32 kHz every block gives a whole
-//! number of milliseconds, the unit of Matroska's timestamps, so nothing is rounded. Streams come
+//! the start has at the frame the seek returns, bit for bit. Matroska's timestamps are whole
+//! milliseconds, as every block is at 32 kHz; at 44.1 and 48 kHz they are rounded. Streams come
 //! from this crate's encoder (long blocks only) and from libvorbis through ffmpeg (short blocks at
 //! the start and around clicks; skipped without ffmpeg). Ogg Vorbis is in `vorbis_stream.rs`.
 
@@ -35,9 +35,10 @@ fn tones_and_noise(rate: u32, frames: usize) -> AudioBuffer {
 }
 
 /// `buf` as Vorbis in Matroska on a timeline that starts `start_ms` after 0, each packet at the time
-/// its audio starts. This crate's encoder gives this audio long blocks of 2048 frames only; `block`
-/// declares another size for them, so that each packet decodes to `block / 2` frames.
-fn matroska_vorbis(buf: &AudioBuffer, start_ms: i64, block: u32) -> Vec<u8> {
+/// its audio starts, rounded down to a multiple of `unit_ms`. This crate's encoder gives this audio
+/// long blocks of 2048 frames only; `block` declares another size for them, so that each packet
+/// decodes to `block / 2` frames.
+fn matroska_vorbis(buf: &AudioBuffer, start_ms: i64, unit_ms: i64, block: u32) -> Vec<u8> {
     let mut enc = Encoder::new(EncoderConfig::new(buf.sample_rate, buf.channels.len(), 3.0)).unwrap();
     let mut identification = enc.identification();
     // The exponents of the long and the short block (Vorbis I §4.2.2).
@@ -51,10 +52,10 @@ fn matroska_vorbis(buf: &AudioBuffer, start_ms: i64, block: u32) -> Vec<u8> {
     let planar: Vec<&[f32]> = buf.channels.iter().map(Vec::as_slice).collect();
     let mut packets = enc.encode(&planar).unwrap();
     packets.extend(enc.finish().unwrap());
-    let packet_ms = i64::from(block / 2) * 1000 / i64::from(buf.sample_rate);
     for (i, (packet, _)) in packets.iter().enumerate() {
         // The first packet gives no audio, so the second starts where it does.
-        let ms = start_ms + (i as i64 - 1).max(0) * packet_ms;
+        let frame = (i as i64 - 1).max(0) * i64::from(block / 2);
+        let ms = start_ms + frame * 1000 / i64::from(buf.sample_rate) / unit_ms * unit_ms;
         mkv.write_frame(0, ms * 1_000_000, true, packet, None).unwrap();
     }
     mkv.finish().unwrap().into_inner()
@@ -62,11 +63,11 @@ fn matroska_vorbis(buf: &AudioBuffer, start_ms: i64, block: u32) -> Vec<u8> {
 
 /// After `seek(target)`, the next `COMPARED` frames (or the rest of the stream) are those `decode`
 /// gives at `target`, for each target `targets` picks from the stream's length, in turn on one
-/// decoder.
+/// decoder; then for the first one again once the stream was read to its end.
 fn assert_seeks_land(name: &str, bytes: &[u8], targets: impl FnOnce(usize) -> Vec<usize>) {
     let (_, whole) = decode(bytes, None).unwrap();
     let mut d = Decoder::from_bytes(bytes, None, &DecodeOptions::default()).unwrap();
-    for target in targets(whole.frames()) {
+    let assert_lands = |d: &mut Decoder, target: usize| {
         assert_eq!(d.seek(target as u64).unwrap(), target as u64, "{name}: seek to {target}");
         let want = (whole.frames() - target).min(COMPARED);
         let mut got: Vec<Vec<f32>> = vec![Vec::new(); whole.channels.len()];
@@ -80,38 +81,71 @@ fn assert_seeks_land(name: &str, bytes: &[u8], targets: impl FnOnce(usize) -> Ve
             assert!(g.len() >= want, "{name}: {} frames after a seek to {target}, not {want}", g.len());
             assert!(g[..want] == w[target..target + want], "{name}: channel {c} after a seek to {target} is not the audio at {target}");
         }
+    };
+    let targets = targets(whole.frames());
+    for &target in &targets {
+        assert_lands(&mut d, target);
     }
+    assert_eq!(d.seek(whole.frames() as u64 + 1000).unwrap(), whole.frames() as u64, "{name}: seek past the end");
+    while let Some(block) = d.next_block().unwrap() {
+        assert_eq!(block.frames(), 0, "{name}: audio past the end");
+    }
+    assert_lands(&mut d, targets[0]);
 }
 
 #[test]
 fn a_seek_in_matroska_vorbis_is_followed_by_the_audio_at_its_frame() {
-    let audio = tones_and_noise(32_000, 72_000);
-    let targets = |n: usize| vec![0, 1, 700, 3000, 6000, 20_000, 20_517, 45_000, n - 1500, n - 1];
-    assert_seeks_land("ours", &matroska_vorbis(&audio, 0, 2048), targets);
-    // A track that starts after 0, as audio that joins a video late: frames count from its start.
-    assert_seeks_land("ours, starting at 5 s", &matroska_vorbis(&audio, 5000, 2048), targets);
-    // The longest block Vorbis allows: the most audio lost with the first packet after a seek.
-    assert_seeks_land("ours, blocks of 8192", &matroska_vorbis(&audio, 0, 8192), targets);
+    for rate in [32_000, 44_100, 48_000] {
+        let audio = tones_and_noise(rate, 72_000);
+        let targets = |n: usize| vec![0, 1, 700, 3000, 6000, 20_000, 20_517, 21_504, 45_000, n - 1500, n - 1];
+        assert_seeks_land(&format!("ours at {rate} Hz"), &matroska_vorbis(&audio, 0, 1, 2048), targets);
+        // A track that starts after 0, as audio that joins a video late: frames count from its start.
+        assert_seeks_land(&format!("ours at {rate} Hz, starting at 5 s"), &matroska_vorbis(&audio, 5000, 1, 2048), targets);
+        // The longest block Vorbis allows: the most audio lost with the first packet after a seek.
+        assert_seeks_land(&format!("ours at {rate} Hz, blocks of 8192"), &matroska_vorbis(&audio, 0, 1, 8192), targets);
+        // Several packets to a timestamp, so that it does not say which packet it is.
+        assert_seeks_land(&format!("ours at {rate} Hz, timestamps of 100 ms"), &matroska_vorbis(&audio, 0, 100, 2048), targets);
+    }
+}
 
+/// Seeks far apart, back and forth, in 20 s of audio.
+#[test]
+fn seeks_back_and_forth_in_matroska_vorbis_land_on_their_frames() {
+    let audio = tones_and_noise(48_000, 960_000);
+    let with_cues = matroska_vorbis(&audio, 0, 1, 2048);
+    // The Cues and the entry that points at them under an ID no element has: a reader skips them.
+    let mut without_cues = with_cues.clone();
+    while let Some(at) = without_cues.windows(4).position(|id| id == [0x1C, 0x53, 0xBB, 0x6B]) {
+        without_cues[at + 3] = 0x6A;
+    }
+    for (name, bytes) in [("with Cues", with_cues), ("without Cues", without_cues)] {
+        assert_seeks_land(name, &bytes, |n| vec![400_000, 399_999, 70_001, 800_000, 1500, n - 5000, 0, 500_123]);
+    }
+}
+
+#[test]
+fn a_seek_among_the_short_blocks_of_libvorbis_is_followed_by_the_audio_at_its_frame() {
     // libvorbis: short blocks (256) at the start and around a click every half second.
     let Some(ff) = super::testkit::ffmpeg_or_skip("vorbis seek") else { return };
-    let out = super::testkit::fixtures_dir("vorbis-seek").join("clicks-32k.webm");
-    let made = super::testkit::fixtures::generate(&out, |tmp| {
-        let source = "aevalsrc=0.05*sin(2*PI*440*t)+if(lt(mod(t\\,0.5)\\,0.001)\\,0.9\\,0)|0.05*sin(2*PI*660*t):s=32000:d=2";
-        Command::new(&ff)
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", source, "-c:a", "libvorbis", "-f", "webm"])
-            .arg(tmp)
-            .output()
-            .is_ok_and(|o| o.status.success())
-    });
-    let Some(path) = made.or_else(|| craft_media_testkit::skip("vorbis seek: this ffmpeg cannot write libvorbis")) else { return };
-    let webm = std::fs::read(path).unwrap();
-    assert_seeks_land("libvorbis", &webm, |n| {
-        let click = 16_000;
-        let mut targets = vec![1, 100, 700, 2000, 12_345, n - 1000, n - 1];
-        // Into the short blocks around the first click, and on past them while a seek decodes
-        // from before them.
-        targets.extend((click - 1000..click + 7000).step_by(250));
-        targets
-    });
+    for rate in [32_000, 44_100, 48_000] {
+        let out = super::testkit::fixtures_dir("vorbis-seek").join(format!("clicks-{rate}.webm"));
+        let made = super::testkit::fixtures::generate(&out, |tmp| {
+            let source = format!("aevalsrc=0.05*sin(2*PI*440*t)+if(lt(mod(t\\,0.5)\\,0.001)\\,0.9\\,0)|0.05*sin(2*PI*660*t):s={rate}:d=2");
+            Command::new(&ff)
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", &source, "-c:a", "libvorbis", "-f", "webm"])
+                .arg(tmp)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        });
+        let Some(path) = made.or_else(|| craft_media_testkit::skip("vorbis seek: this ffmpeg cannot write libvorbis")) else { return };
+        let webm = std::fs::read(path).unwrap();
+        assert_seeks_land(&format!("libvorbis at {rate} Hz"), &webm, |n| {
+            let click = rate as usize / 2;
+            let mut targets = vec![1, 100, 700, 2000, 12_345, n - 1000, n - 1];
+            // Into the short blocks around the first click, and on past them while a seek decodes
+            // from before them.
+            targets.extend((click - 1000..click + 7000).step_by(250));
+            targets
+        });
+    }
 }
