@@ -8,8 +8,8 @@ use craft_theme::{ColorToken, ColorTokens, Rgba};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _, SpaceAction};
 use craft_ui::graph::{
-    Node, NodeEvent, NodeFooter, NodeGraph, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, Wire,
-    WireEvent, WireLook, WireRoute,
+    Node, NodeEvent, NodeFooter, NodeGraph, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, PortSide,
+    Wire, WireEvent, WireLook, WireRoute,
 };
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandScope};
@@ -42,7 +42,7 @@ fn default_ports_are_placed_on_the_side_the_wire_uses() {
     assert_eq!(InputAndOutput.port_offset(1, CARD), Vec2::new(CARD.x, 40.0));
 }
 
-/// A kind with an input on the left and an output on the right.
+/// A kind with an input on the left and an output on the right, or on the top and the bottom.
 #[derive(Clone)]
 struct Kind {
     title: &'static str,
@@ -64,6 +64,8 @@ struct Kind {
     white_title: bool,
     /// Its header shows an icon at its end (`NodeHeader::icon`).
     icon: bool,
+    /// Its input sits on the top and its output on the bottom (`NodeKind::port_side`).
+    column: bool,
 }
 
 impl Kind {
@@ -81,6 +83,7 @@ impl Kind {
             below: false,
             white_title: false,
             icon: false,
+            column: false,
         }
     }
 }
@@ -99,7 +102,17 @@ impl NodeKind for Kind {
     }
 
     fn port_offset(&self, port: usize, size: Vec2) -> Vec2 {
-        Vec2::new(if port == 0 { 0.0 } else { size.x }, size.y / 2.0)
+        let end = if port == 0 { 0.0 } else { 1.0 };
+        if self.column { Vec2::new(size.x / 2.0, size.y * end) } else { Vec2::new(size.x * end, size.y / 2.0) }
+    }
+
+    fn port_side(&self, port: usize) -> PortSide {
+        match (self.column, port) {
+            (true, 0) => PortSide::Top,
+            (true, _) => PortSide::Bottom,
+            (false, 0) => PortSide::Left,
+            (false, _) => PortSide::Right,
+        }
     }
 
     fn port_direction(&self, port: usize) -> PortDirection {
@@ -1053,6 +1066,57 @@ fn an_orthogonal_wire_takes_clicks_on_its_vertical_run_and_not_on_the_straight_l
             rig.click(on_straight, Modifiers::NONE);
             assert!(rig.wires_selected().is_empty(), "a click on the straight line between the ends misses the wire");
         }
+    }
+}
+
+/// An orthogonal wire that feeds back between ports on one row (or, turned a quarter, one column) detours off that row
+/// between the nodes instead of doubling back along it over its leads. The detour is painted, takes a click and a
+/// marquee there, and still shows when the view leaves the row out.
+#[trial]
+fn an_orthogonal_wire_back_between_ports_on_one_row_detours_off_the_row() {
+    for column in [false, true] {
+        let mut kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+        for kind in &mut kinds {
+            kind.column = column;
+        }
+        // B lies before A on A's row or column, with a gap between the cards: the wire from A's output feeds back into B.
+        let places =
+            if column { vec![Pos2::new(150.0, 160.0), Pos2::new(150.0, 30.0)] } else { vec![Pos2::new(240.0, 100.0), Pos2::new(40.0, 100.0)] };
+        let wires = vec![Wire::new(1, port(0, 1), port(1, 0))];
+        let setup = || Setup { wires: wires.clone(), route: Some(WireRoute::Orthogonal), ..Setup::cards(kinds.clone(), places.clone()) };
+        let mut graph = rig(setup());
+        let (out, into) = (graph.at("A out"), graph.at("B in"));
+        assert!(if column { out.x == into.x } else { out.y == into.y }, "{column}: the ports share a row");
+        // The middle of the gap between the cards, on the ports' row, and where the wire crosses the line across it.
+        let gap = out.lerp(into, 0.5);
+        let across = |p: Pos2| if column { p.x } else { p.y };
+        let along = |p: Pos2| if column { p.y } else { p.x };
+        let crossings: Vec<f32> = strokes(&mut graph)
+            .into_iter()
+            .filter(|([a, b], _)| along(*a).min(along(*b)) <= along(gap) && along(gap) <= along(*a).max(along(*b)) && along(*a) != along(*b))
+            .map(|([a, b], _)| across(a.lerp(b, (along(gap) - along(a)) / (along(b) - along(a)))))
+            .collect();
+        assert!(!crossings.is_empty(), "{column}: the wire crosses the gap between the cards");
+        assert!(crossings.iter().all(|at| (at - across(gap)).abs() > 8.0), "{column}: it crosses away from the row: {crossings:?}");
+        assert!(!painted_through(&mut graph, gap), "{column}: it does not run back along the row");
+        let detour = if column { Pos2::new(crossings[0], gap.y) } else { Pos2::new(gap.x, crossings[0]) };
+        let clear = gap - (detour - gap);
+
+        graph.click(detour, Modifiers::NONE);
+        assert_eq!(graph.wires_selected(), [1], "{column}: a click on the detour takes the wire");
+        graph.click(clear, Modifiers::NONE);
+        assert!(graph.wires_selected().is_empty(), "{column}: a click on the other side of the row misses it");
+        // A box around the detour that does not reach the row.
+        graph.drag(detour - Vec2::splat(6.0), detour + Vec2::splat(6.0));
+        assert_eq!(graph.wires_selected(), [1], "{column}: the marquee across the detour takes the wire");
+
+        // Panned so the view's near edge lies between the row and the detour, only the detour is in view.
+        let view = graph.fixture.by_label("Graph").expect("graph").rect;
+        let edge = if column { Vec2::new(view.min.x - (out.x + detour.x) / 2.0, 0.0) } else { Vec2::new(0.0, view.min.y - (out.y + detour.y) / 2.0) };
+        let mut panned = rig(Setup { pan: edge, ..setup() });
+        assert!(painted_through(&mut panned, detour + edge), "{column}: the detour is painted with the row out of view");
+        panned.click(detour + edge, Modifiers::NONE);
+        assert_eq!(panned.wires_selected(), [1], "{column}: and takes a click");
     }
 }
 

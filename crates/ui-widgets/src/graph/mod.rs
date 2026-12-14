@@ -56,6 +56,9 @@ const TENSION: f32 = 0.5;
 /// along the side's normal.
 const MIN_LEAD: f32 = 30.0;
 
+/// How close in height, in points, the ends of an orthogonal wire that feeds back count as one row (`runs`).
+const ONE_ROW: f32 = 1.0;
+
 /// The outward normal of `side`.
 fn normal(side: PortSide) -> Vec2 {
     match side {
@@ -122,8 +125,9 @@ fn sampled([from, c1, c2, to]: [Pos2; 4]) -> Vec<Pos2> {
 }
 
 /// The four points a wire of `route` from `from` to `to` is built on: a curve's control points (`wire_controls`), or
-/// for an orthogonal wire its ends and the points `MIN_LEAD` out from each along its side's normal. Every point of the
-/// wire lies in their bounds.
+/// for an orthogonal wire its ends and the points `MIN_LEAD` out from each along its side's normal. Every point of a
+/// curve lies in their bounds; an orthogonal wire whose ends sit on one row detours past them (`runs`), so its bounds
+/// take its corners as well (`geometry`).
 fn route_controls(route: WireRoute, from: Pos2, from_side: PortSide, to: Pos2, to_side: PortSide) -> [Pos2; 4] {
     match route {
         WireRoute::Curve => wire_controls(from, from_side, to, to_side),
@@ -179,8 +183,10 @@ fn elbows([from, out, into, to]: [Pos2; 4]) -> Vec<Pos2> {
 /// `from`, vertically at that middle, and horizontally into `to`. Otherwise the input lies behind the output (a wire that feeds back to the left): the wire leaves the
 /// output along its normal to its lead point, runs vertically to the middle height between the ends, across to the
 /// input's lead point, and vertically to the input's height before it enters. The detour keeps both ends leaving and
-/// entering their ports the way a forward wire does, instead of running back through the output's own node; at one
-/// height its across run passes along the ports' row, since the wire does not route around nodes.
+/// entering their ports the way a forward wire does, instead of running back through the output's own node. Ends on
+/// one row (less than `ONE_ROW` apart) have no middle height of their own: the across run would lie on their row and
+/// double back over both leads, so it runs `MIN_LEAD` below the lower end instead (right of the column, turned a
+/// quarter). The wire does not route around nodes.
 fn runs([from, out, into, to]: [Pos2; 4]) -> Vec<Pos2> {
     let middle = (from.x + to.x) / 2.0;
     let ahead = |x: f32, end: Pos2, lead: Pos2| (x - end.x) * (lead.x - end.x) >= 0.0;
@@ -190,7 +196,7 @@ fn runs([from, out, into, to]: [Pos2; 4]) -> Vec<Pos2> {
     } else if ahead(middle, from, out) && ahead(middle, to, into) {
         vec![from, Pos2::new(middle, from.y), Pos2::new(middle, to.y), to]
     } else {
-        let height = (from.y + to.y) / 2.0;
+        let height = if (from.y - to.y).abs() < ONE_ROW { from.y.max(to.y) + MIN_LEAD } else { (from.y + to.y) / 2.0 };
         vec![from, out, Pos2::new(out.x, height), Pos2::new(into.x, height), into, to]
     }
 }
