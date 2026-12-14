@@ -338,6 +338,17 @@ pub(crate) fn running(ctx: &Context) -> Option<PassFacts> {
     HELD.with(|held| held.borrow().get(ctx).and_then(|entry| entry.passes.borrow().last().copied()))
 }
 
+/// The passes running on this thread for `ctx`, including suspended parent viewport passes.
+pub(crate) fn active_passes(ctx: &Context) -> smallvec::SmallVec<[PassFacts; 2]> {
+    let facts = |entry: &Held| entry.passes.borrow().iter().copied().collect();
+    if RUNNING.is_set()
+        && let Some(passes) = RUNNING.with(|entry| (entry.ctx == *ctx).then(|| facts(entry)))
+    {
+        return passes;
+    }
+    HELD.with(|held| held.borrow().get(ctx).map(facts).unwrap_or_default())
+}
+
 /// Whether a pass of `viewport` is on the running stack of `ctx` under the innermost one: an outer pass waiting for
 /// the immediate child viewport it opened.
 pub(crate) fn outer_running(ctx: &Context, viewport: egui::ViewportId) -> bool {

@@ -8,11 +8,12 @@ use craft_ui::contract::{
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::contract::take_reveal;
-use craft_ui::testing::focus::{AccessActionKind, access_request};
+use craft_ui::testing::focus::{AccessActionKind, access_request, key_release};
 use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, MemoRun, input, is_measuring, last_frame_memo_runs, pointer, trial};
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
+use craft_ui_test_kit::windows::Windows;
 use egui::{Id, Key, Modifiers, Pos2, Rect, Response, Ui, ViewportId, vec2};
 use std::cell::{Cell, RefCell};
 
@@ -383,13 +384,16 @@ fn resetting_a_scroll_body_cancels_a_pending_child_reveal() {
 
 #[trial]
 fn resetting_a_scroll_body_cancels_pending_keyboard_moves() {
-    for (reset, before_child) in [(false, false), (true, false), (true, true)] {
+    for (reset, before_child, before_layout) in [(false, false, false), (true, false, false), (true, true, false), (true, false, true)] {
         let mut frames = Frames::new();
         let id = Id::unique("keyboard body");
         let child = Id::unique("focused child");
         let seen = RefCell::new(Seen::default());
         let armed = Cell::new(false);
         let mut show = |ui: &mut Ui| {
+            if before_layout && !ui.is_sizing_pass() && armed.replace(false) {
+                reset_scroll(ui.ctx(), id);
+            }
             in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0)), |ui| {
                 Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(id).show(ui, |ui, _| {
                     if before_child && !ui.is_sizing_pass() && armed.replace(false) {
@@ -412,10 +416,55 @@ fn resetting_a_scroll_body_cancels_pending_keyboard_moves() {
         let offset = scroll_position(&frames.ctx, id);
         if reset {
             assert_eq!(offset, ScrollPos::default(), "the queued keyboard move never scrolls the reset body");
+            frames.frame(vec![key_release(Key::PageDown, Modifiers::NONE)], &mut show);
+            frames.frame(vec![input::key_press(Key::PageDown, Modifiers::NONE)], &mut show);
+            frames.idle(3, &mut show);
+            assert!(scroll_position(&frames.ctx, id).y > 0.0, "Page Down in a later frame scrolls the body");
         } else {
             assert!(offset.y > 0.0, "without a reset the focused child's page move scrolls its owner");
         }
     }
+}
+
+#[trial]
+fn resetting_from_a_nested_viewport_cancels_the_parents_page_move() {
+    let windows = Windows::new();
+    let owner = Id::unique("parent scroll body");
+    let focused = Id::unique("parent focused child");
+    let viewport = ViewportId::from_hash_of("viewport that resets its parent body");
+    let seen = RefCell::new(Seen::default());
+    let armed = Cell::new(false);
+    let frame = |events| {
+        windows.frame(events, vec![], |ui| {
+            if !ui.is_sizing_pass() && armed.replace(false) {
+                ui.ctx().show_viewport_immediate(viewport, egui::ViewportBuilder::default(), |child, _| {
+                    assert_eq!(child.ctx().viewport_id(), viewport, "the reset runs in the nested viewport");
+                    reset_scroll(child.ctx(), owner);
+                });
+            }
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0)), |ui| {
+                Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(owner).show(ui, |ui, _| {
+                    Probe::new(&seen).id(focused).show(ui);
+                    Block::new(vec2(100.0, 800.0)).show(ui);
+                });
+            });
+        });
+    };
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    request(&windows.ctx, FocusTarget::Id(focused));
+    frame(vec![]);
+    frame(vec![input::key_press(Key::PageDown, Modifiers::NONE)]);
+    frame(vec![]);
+    assert!(scroll_position(&windows.ctx, owner).y > 0.0, "Page Down normally scrolls the parent body");
+
+    frame(vec![key_release(Key::PageDown, Modifiers::NONE)]);
+    armed.set(true);
+    frame(vec![input::key_press(Key::PageDown, Modifiers::NONE)]);
+    frame(vec![]);
+    assert!(!armed.get(), "the nested viewport reset the body");
+    assert_eq!(scroll_position(&windows.ctx, owner), ScrollPos::default(), "the resumed parent discards the routed Page Down");
 }
 
 #[derive(Clone, Copy, MemoProps)]

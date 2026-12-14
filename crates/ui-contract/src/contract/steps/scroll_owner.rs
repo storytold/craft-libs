@@ -2,9 +2,10 @@
 
 use crate::contract::cx::CxCore;
 use crate::runtime::egui::repaint;
+use crate::runtime::frame::{self, PassFacts, PerViewport, Stamped, Stored};
 use crate::runtime::pass_state;
 use craft_behavior::{MoveMods, NavMove};
-use egui::{Context, Id, Rect, Vec2};
+use egui::{Context, Id, IdSet, Rect, Vec2};
 
 use crate::runtime::egui::LayerId;
 
@@ -19,10 +20,11 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
         while let Some(mv) = core.intents.take_move() {
             moves.push(mv);
         }
-        if !moves.is_empty() {
+        if !moves.is_empty() && !reset_in_pass(&core.ctx, collection) {
             pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.drain(..).map(|(mv, mods)| (collection, mv, mods, true))));
             repaint::request(&core.ctx);
         }
+        moves.clear();
     }
     while let Some(mv) = core.intents.take_move_where(scrolls) {
         moves.push(mv);
@@ -46,7 +48,7 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     if moves.is_empty() && reveal.is_none() {
         return;
     }
-    let Some(owner) = core.env.scroll_owner() else { return };
+    let Some(owner) = core.env.scroll_owner().filter(|owner| !reset_in_pass(&core.ctx, *owner)) else { return };
     pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (owner, mv, mods, false))));
     if let Some(rect) = reveal {
         pass_state::with::<Reveals, _>(&core.ctx, |reveals| {
@@ -156,16 +158,28 @@ pub(crate) fn child_reveal(ctx: &Context, owner: Id, quiet: bool) -> Option<Id> 
 /// Each move carries whether it came through a region's fallback collection (`ContainerProps::fallback_collection`).
 pub(crate) struct ScrollMoves(Vec<(Id, NavMove, MoveMods, bool)>);
 
+/// Scroll bodies reset during the current pass. Children can still forward input from the start of that pass.
+#[derive(Default)]
+struct ResetOwners(IdSet);
+
+impl Stored for ResetOwners {}
+
+fn with_reset_owners<R>(ctx: &Context, pass: PassFacts, f: impl FnOnce(&mut ResetOwners) -> R) -> R {
+    PerViewport::<Stamped<ResetOwners>>::with_pass(ctx, pass.viewport, pass.pass_nr, |owners, _| owners.0.clear(), f)
+}
+
+fn reset_in_pass(ctx: &Context, owner: Id) -> bool {
+    with_reset_owners(ctx, frame::facts(ctx), |owners| owners.0.contains(&owner))
+}
+
 /// Cancels the input and reveals queued for a resetting scroll body.
 pub(crate) fn clear_scroll_requests(ctx: &Context, owner: Id) {
+    for pass in pass_state::active_passes(ctx) {
+        with_reset_owners(ctx, pass, |owners| owners.0.insert(owner));
+    }
     crate::runtime::wheel::reset_scroll_owner(ctx, owner);
     crate::runtime::keys::discard_scroll_access(ctx, owner);
     pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.retain(|reveal| reveal.owner != owner));
-    clear_scroll_moves(ctx, owner);
-}
-
-/// Drops keyboard moves forwarded to the reset scroll body.
-pub(crate) fn clear_scroll_moves(ctx: &Context, owner: Id) {
     pass_state::with::<ScrollMoves, _>(ctx, |moves| moves.0.retain(|(id, ..)| *id != owner));
 }
 
