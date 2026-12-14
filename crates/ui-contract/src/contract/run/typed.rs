@@ -372,6 +372,10 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         steps::block_edit_target_scrub(self.comp, self.cx);
     }
 
+    fn note_text_step(&mut self) {
+        crate::contract::text::note_step(self.cx);
+    }
+
     fn text(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse, rtl: bool, ink: egui::Color32, underline: f32) {
         crate::contract::text::run(self.cx, ui, step, keys, rtl, (ink, underline));
     }

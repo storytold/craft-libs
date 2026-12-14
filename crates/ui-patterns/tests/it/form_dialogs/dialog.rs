@@ -438,6 +438,43 @@ fn dialog_history_keeps_stepping_with_the_slider_number_field_focused() {
     }
 }
 
+/// Typing into the number field a slider handed focus to is the field's to undo first. Once the dialog's own Undo steps
+/// the values, Undo and Redo stay with the dialog's steps and never bring the typed text back, and focus stays in the
+/// field.
+#[trial]
+fn dialog_undo_and_redo_pass_over_text_typed_after_a_slider_handoff() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("blur", "Blur", Param::parse_list(SPEC)).values(Bind::bound(&mut *shown.borrow_mut())).history(true).show(ui);
+    });
+    fixture.settle();
+    let radius = || values.borrow().number("radius");
+    let opened = radius();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the radius row has a slider");
+    fixture.drag(&slider, vec2(45.0, 0.0)).settle();
+    let dragged = radius();
+    assert_ne!(dragged, opened, "the drag moved the radius");
+    fixture.type_text("3+3").advance(2.0).settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "3+3"), "the typed text shows in the number field");
+
+    let undo = Modifiers::COMMAND;
+    let redo = Modifiers::COMMAND | Modifiers::SHIFT;
+    // The first Undo takes back the typing, to the dragged value as the field writes it.
+    fixture.key(Key::Z, undo).settle();
+    assert!(!fixture.texts().iter().any(|text| text.text == "3+3"), "Undo takes back the typing first");
+    let kept = radius();
+    assert_ne!(kept, opened, "the dialog's drag still stands");
+    // The rest are the dialog's.
+    for (modifiers, expected) in [(undo, opened), (redo, kept), (undo, opened)] {
+        fixture.key(Key::Z, modifiers).settle();
+        assert_eq!(radius(), expected);
+        assert!(!fixture.texts().iter().any(|text| text.text == "3+3"), "the typed text stays gone");
+        let tree = fixture.tree();
+        assert_eq!(tree.role_of(tree.focused_key()), Some(Role::SPIN_BUTTON), "focus stays in the number field");
+    }
+}
+
 /// After the dialog's own Undo, a plain number row starts a fresh text session: its editor Undo cannot step through
 /// text typed before that step, so the next Cmd+Z in it is the dialog's.
 #[trial]

@@ -1093,11 +1093,20 @@ pub(crate) fn run<C: Component>(
     let resolve = *resolve;
     let part = &decl.part;
     let (memory, mut state) = take_state(cx.core, part);
-    // A value set outside the run (a step, the app's Undo, another control) ends the run, and the field's undo history
-    // goes with it: undoing there would put back text the app has replaced, as a new edit. The history starts again at
-    // the new text, so an edit in this pass is still the field's to undo.
-    if (decl.values.resync)(&mut state, shown_copy(cx).as_ref()) {
-        adapter::clear_history(&cx.core.ctx, adapter::text_id(cx.core.id, part.key), &mut state);
+    // A value set outside the run ends the run, and what becomes of the field's undo history depends on who set it:
+    // - The component itself (an arrow key, the wheel, a scrub): the app's Undo takes the step back, so the history goes.
+    // - The host, in answer to the field's own edit (upper case, a clamp): the history goes, since Undo would put back
+    //   the text the host has just rewritten, again and again.
+    // - The host, at any other time: the history keeps the typing it holds. With none it starts again at the new text,
+    //   so Undo does not put back the host's old value, and an edit in this pass is still the field's to undo.
+    // A host that shows another object, or whose own Undo must end the typing, changes the edit target, which clears
+    // the history whatever the values are.
+    let replaced = (decl.values.resync)(&mut state, shown_copy(cx).as_ref());
+    let stepped = std::mem::take(&mut state.stepped);
+    let answered = std::mem::take(&mut state.applied);
+    let widget = adapter::text_id(cx.core.id, part.key);
+    if stepped || (replaced && (answered || !adapter::keep_typing(&cx.core.ctx, widget, &state))) {
+        adapter::clear_history(&cx.core.ctx, widget, &mut state);
     }
     if state.start.is_none() {
         state.access_start = state.access_edits.clone();
@@ -1108,6 +1117,8 @@ pub(crate) fn run<C: Component>(
         drive_completions(cx, &mut pass.state);
     }
     let resolved = resolve(&mut pass.state, cx.value(), pass.text.commit_now, pass.keeps_escape);
+    pass.state.note_typed();
+    pass.state.applied = !resolved.events.is_empty();
     // Enter hands the typed value to the app, and the app's Undo takes it back. The typing that led to it leaves the
     // field's own history, so Undo and Redo pressed while the field keeps the focus go on to the app's commands
     // instead of putting an earlier draft back into the field. A commit on a focus loss keeps the history: a menu
@@ -1138,6 +1149,16 @@ pub(crate) fn run<C: Component>(
     apply_events(cx, resolved.events);
     cx.core.memory.shown::<TextMemory>(done.state_id).text.seen = shown_copy(cx);
     end_pass(cx.core, part, keys, done.read_only, resolved.end);
+}
+
+/// Notes a value the component set itself after its text step (a step key, the wheel, a scrub, a popup): the app's Undo
+/// takes it back, so the next text step clears the field's own undo history.
+pub(crate) fn note_step<C: Component>(cx: &mut Cx<'_, C>) {
+    let state = &mut cx.core.memory.shown::<TextMemory>(state_id(cx.core.id)).text;
+    let seen = state.seen.as_ref().and_then(|seen| seen.downcast_ref::<ValueOf<C>>());
+    if let (Some(seen), Some(shown)) = (seen, cx.shown.as_deref()) {
+        state.stepped |= seen != shown;
+    }
 }
 
 /// Whether the declared text part belongs to a different target than the previous pass.

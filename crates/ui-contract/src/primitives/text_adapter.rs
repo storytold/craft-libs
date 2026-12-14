@@ -110,6 +110,23 @@ pub(crate) struct TextState {
     /// The widget's undo history was cleared: the next pass starts it with the text and caret the pass begins with,
     /// before it applies any edit, so an edit in that pass is a step Undo takes back.
     pub seed_history: bool,
+    /// The text the typing run last left, while the widget's undo history holds typing: a value the host sets over it
+    /// keeps it as a step Undo takes back to ([`keep_typing`]).
+    pub typed: Option<String>,
+    /// The component set its value itself after the last text step, so the next one clears the undo history.
+    pub stepped: bool,
+    /// The typing run applied an edit to the value in the last pass, so another value now is the host's answer to it.
+    pub applied: bool,
+}
+
+impl TextState {
+    /// Records the text the typing run left this pass: its draft, or the text its commit made of it.
+    pub(crate) fn note_typed(&mut self) {
+        let text = self.draft.as_ref().or(self.normalised.as_ref());
+        if text.is_some() && text != self.typed.as_ref() {
+            self.typed = text.cloned();
+        }
+    }
 }
 
 /// The id of a text part's egui widget, which holds key focus.
@@ -133,6 +150,19 @@ pub(crate) fn restart(ctx: &Context, widget: Id) {
 pub(crate) fn clear_history(ctx: &Context, widget: Id, state: &mut TextState) {
     text_edit::clear_history(ctx, widget);
     state.seed_history = true;
+    state.typed = None;
+}
+
+/// Keeps the undo history of the text widget `widget` as the host replaces its text, with the last typed text as the
+/// step Undo goes back to. Returns `false`, and keeps nothing, when there is no typing to take back.
+pub(crate) fn keep_typing(ctx: &Context, widget: Id, state: &TextState) -> bool {
+    state.typed.as_deref().is_some_and(|typed| {
+        let (undo, _) = text_edit::history(ctx, widget, typed);
+        if undo {
+            text_edit::record_history(ctx, widget, typed);
+        }
+        undo
+    })
 }
 
 /// The keys the text part keeps, from its options and whether it holds a draft (`drafting`).

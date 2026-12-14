@@ -4471,6 +4471,46 @@ fn changing_a_number_fields_edit_target_discards_the_old_objects_undo_history() 
     assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(13.0)), "the new object still accepts a fresh edit");
 }
 
+/// A value the host sets keeps an ordinary number field's typed Undo, whether the typing is still a draft or a focus
+/// loss has committed it.
+#[trial]
+fn an_ordinary_number_field_keeps_its_typed_undo_across_a_host_refresh() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for committed in [false, true] {
+        let model = Rc::new(Cell::new(Some(20.0)));
+        let shown = model.clone();
+        let mut other = Some(5.0);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = shown.get();
+            NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").show(ui);
+            shown.set(value);
+            // Somewhere for Tab to take the focus.
+            NumberField::new("Other", Bind::bound(&mut other)).id_salt("other").show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the number field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("9+9").advance(2.0).settle();
+        if committed {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            assert_eq!(model.get(), Some(18.0), "the focus loss commits the sum");
+        }
+        model.set(Some(30.0));
+        fixture.advance(2.0).settle();
+        assert_eq!(model.get(), Some(30.0), "the refresh stands until the user asks for Undo");
+        if committed {
+            fixture.click(&field).settle();
+        }
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        // The field applies its text on a commit, so Enter hands the typing Undo brought back to the model.
+        let back = if committed { "18" } else { "9+9" };
+        assert!(fixture.texts().iter().any(|text| text.text == back), "Undo goes back to what was typed (committed {committed})");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(model.get(), Some(18.0), "Enter commits it again (committed {committed})");
+    }
+}
+
 /// Reappearing after a hidden pass forgets the old object's editor history and composition, even for equal values.
 #[trial]
 fn a_hidden_number_field_discards_the_old_objects_history_when_switching_targets() {

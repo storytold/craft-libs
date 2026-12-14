@@ -642,6 +642,16 @@ pub(crate) fn seed_history(ctx: &Context, id: Id, text: &str) {
     state.store(ctx, id);
 }
 
+/// Adds `text`, with the widget's caret, to its undo history as the latest step. The widget records a step only once the
+/// text has rested for a moment, so typing that is replaced before then would be lost.
+pub(crate) fn record_history(ctx: &Context, id: Id, text: &str) {
+    let Some(mut state) = TextEditState::load(ctx, id) else { return };
+    let mut undoer = state.undoer();
+    undoer.add_undo(&(state.cursor.char_range().unwrap_or_default(), text.to_owned()));
+    state.set_undoer(undoer);
+    state.store(ctx, id);
+}
+
 /// Whether the widget's field has an undo step and a redo step, as `(undo, redo)`, against its current text `text`
 /// (egui's undoer compares its steps with the text, which the widget's state does not hold). It steps the widget's copy
 /// of the undoer, so it agrees with what [`undo`] would do now: a step that only moves the caret is not counted. The
