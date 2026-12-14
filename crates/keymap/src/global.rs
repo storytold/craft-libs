@@ -629,7 +629,7 @@ impl GlobalHotkeys {
     /// Moves the system's events into `pending`, matched to the current entries.
     fn flush(&mut self) {
         let queue = take_queue();
-        drain(&mut self.entries, &mut self.stale, queue, &mut self.pending);
+        drain(&mut self.entries, &mut self.stale, queue, &mut self.pending, self.platform);
     }
 
     /// Gives `entry`, which has left the set, its release when it is held.
@@ -1142,7 +1142,7 @@ fn os_error(error: global_hotkey::Error, chord: Chord) -> GlobalError {
 /// Matches a drained queue to `entries` and appends the result to `out`. After an overflow, every
 /// chord that was down is released first, since its release may be among the dropped events, and
 /// `stale` is emptied for the same reason.
-fn drain(entries: &mut [Entry], stale: &mut Vec<u32>, queue: Queue, out: &mut Vec<GlobalEvent>) {
+fn drain(entries: &mut [Entry], stale: &mut Vec<u32>, queue: Queue, out: &mut Vec<GlobalEvent>, _platform: Platform) {
     if queue.overflowed {
         stale.clear();
         for entry in entries.iter_mut().filter(|e| e.down) {
@@ -1573,7 +1573,7 @@ mod tests {
         assert_eq!(queue.events[0].id, kept.hotkey.id());
         let mut entries = [rejected, kept];
         let mut pending = Vec::new();
-        drain(&mut entries, &mut Vec::new(), queue, &mut pending);
+        drain(&mut entries, &mut Vec::new(), queue, &mut pending, Platform::Linux);
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].command.key(), "mic.mute");
         assert!(!entries[0].down);
@@ -1607,7 +1607,7 @@ mod tests {
         assert_eq!(queue.events.len(), 1);
         assert_eq!(queue.events[0].state, HotKeyState::Released);
         let mut pending = Vec::new();
-        drain(&mut [], &mut stale, queue, &mut pending);
+        drain(&mut [], &mut stale, queue, &mut pending, Platform::Linux);
         assert!(stale.is_empty());
         assert!(pending.is_empty());
         let mut entries = [rejected];
@@ -1747,6 +1747,26 @@ mod tests {
     }
 
     #[test]
+    fn windows_rapid_repress_delivers_two_holds_when_release_polling_misses_the_gap() {
+        let mut entries = vec![entry("Ctrl+Shift+F9", "mic.talk")];
+        let press = event(&entries[0], HotKeyState::Pressed);
+        let release = event(&entries[0], HotKeyState::Released);
+        let mut stale = Vec::new();
+        let mut out = Vec::new();
+        let drain_windows = |entries: &mut [Entry], stale: &mut Vec<u32>, out: &mut Vec<GlobalEvent>, events| {
+            drain(entries, stale, Queue { events, overflowed: false }, out, Platform::Windows);
+        };
+        drain_windows(&mut entries, &mut stale, &mut out, VecDeque::from([press, press]));
+        assert_eq!(out.iter().map(|e| e.state).collect::<Vec<_>>(), [KeyState::Pressed, KeyState::Released, KeyState::Pressed]);
+        drain_windows(&mut entries, &mut stale, &mut out, VecDeque::from([release]));
+        assert!(entries[0].down, "a delayed release must not end the new hold");
+        drain_windows(&mut entries, &mut stale, &mut out, VecDeque::from([release]));
+        assert_eq!(out.iter().map(|e| e.state).collect::<Vec<_>>(), [KeyState::Pressed, KeyState::Released, KeyState::Pressed, KeyState::Released]);
+        assert!(!entries[0].down);
+        assert!(stale.is_empty());
+    }
+
+    #[test]
     fn events_for_other_ids_are_ignored() {
         let mut entries = vec![entry("Ctrl+F9", "record.toggle")];
         let other = hk("Ctrl+F10", Platform::Windows);
@@ -1775,7 +1795,7 @@ mod tests {
         assert!(stale.is_empty());
         // After an overflow nothing is known of the late releases.
         let mut stale = vec![entries[0].hotkey.id()];
-        drain(&mut entries, &mut stale, Queue { events: VecDeque::new(), overflowed: true }, &mut Vec::new());
+        drain(&mut entries, &mut stale, Queue { events: VecDeque::new(), overflowed: true }, &mut Vec::new(), Platform::Linux);
         assert!(stale.is_empty());
     }
 
@@ -1794,7 +1814,7 @@ mod tests {
         let press = event(&entries[1], HotKeyState::Pressed);
         let release = event(&entries[1], HotKeyState::Released);
         let mut out = Vec::new();
-        drain(&mut entries, &mut Vec::new(), Queue { events: VecDeque::from([press, release]), overflowed: false }, &mut out);
+        drain(&mut entries, &mut Vec::new(), Queue { events: VecDeque::from([press, release]), overflowed: false }, &mut out, Platform::Linux);
         let states: Vec<_> = out.iter().map(|e| (e.command.key(), e.state)).collect();
         assert_eq!(states, [("select.all".to_string(), KeyState::Pressed), ("select.all".to_string(), KeyState::Released)]);
         assert!(!entries[0].down);
@@ -1837,11 +1857,11 @@ mod tests {
         let mut entries = vec![entry("Ctrl+F9", "record.toggle"), entry("Ctrl+F10", "mic.mute")];
         let mut out = Vec::new();
         let press = event(&entries[0], HotKeyState::Pressed);
-        drain(&mut entries, &mut Vec::new(), Queue { events: VecDeque::from([press]), overflowed: false }, &mut out);
+        drain(&mut entries, &mut Vec::new(), Queue { events: VecDeque::from([press]), overflowed: false }, &mut out, Platform::Linux);
         assert_eq!(out.len(), 1);
         // The release was among the dropped events; the next press of the chord still counts.
         let mute = event(&entries[1], HotKeyState::Pressed);
-        drain(&mut entries, &mut Vec::new(), Queue { events: VecDeque::from([mute, press]), overflowed: true }, &mut out);
+        drain(&mut entries, &mut Vec::new(), Queue { events: VecDeque::from([mute, press]), overflowed: true }, &mut out, Platform::Linux);
         let states: Vec<_> = out.iter().map(|e| (e.command.key(), e.state)).collect();
         assert_eq!(
             states,
