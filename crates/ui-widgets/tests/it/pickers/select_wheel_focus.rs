@@ -35,14 +35,22 @@ fn select(held: bool) -> (Fixture, Rc<Cell<u8>>) {
     (fixture, value)
 }
 
-/// A select whose face wheel never picks or previews an entry, while keeping the ordinary list popup.
-fn no_wheel_picking_select() -> (Fixture, Rc<Cell<u8>>) {
+/// A select in a free wheel scope, so its face receives notches whether or not wheel picking is disabled.
+fn free_wheel_select(no_wheel_picking: bool) -> (Fixture, Rc<Cell<u8>>) {
     let value = Rc::new(Cell::new(2u8));
     let seen = value.clone();
     let mut fixture = Fixture::new(move |ui| {
         let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four"), Entry::new(5u8, "Five")];
         let mut shown = seen.get();
-        Select::new("Pick", Bind::bound(&mut shown), &entries).no_wheel_picking().show(ui);
+        let select = Select::new("Pick", Bind::bound(&mut shown), &entries);
+        let select = if no_wheel_picking { select.no_wheel_picking() } else { select };
+        with_env(
+            ui,
+            |set| set.wheel = Some(WheelScope::Free),
+            |ui| {
+                select.show(ui);
+            },
+        );
         seen.set(shown);
     });
     fixture.settle();
@@ -120,7 +128,7 @@ fn a_plain_focused_select_still_steps_on_the_wheel() {
 
 #[trial]
 fn no_wheel_picking_holds_closed_and_open_face_and_keeps_keyboard_selection() {
-    let (mut fixture, value) = no_wheel_picking_select();
+    let (mut fixture, value) = free_wheel_select(true);
     let before = value.get();
     let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
     fixture.frame(vec![moved(face.center())]);
@@ -144,6 +152,17 @@ fn no_wheel_picking_holds_closed_and_open_face_and_keeps_keyboard_selection() {
     fixture.key(Key::ArrowDown, Modifiers::NONE);
     fixture.settle();
     assert_eq!(value.get(), 4, "keyboard selection remains available");
+}
+
+#[trial]
+fn without_no_wheel_picking_a_free_wheel_steps_the_closed_face() {
+    let (mut fixture, value) = free_wheel_select(false);
+    let before = value.get();
+    let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+    fixture.frame(vec![moved(face.center())]);
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert!(value.get() > before, "the same free-scope notch steps the ordinary select");
 }
 
 #[trial]
