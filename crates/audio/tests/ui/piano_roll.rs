@@ -127,6 +127,8 @@ pub enum TrialGrid {
     DeleteNotes,
     #[command(label = "Transpose up", default = "Shift+Up")]
     TransposeUp,
+    #[command(label = "Pick at cursor", default = "Enter")]
+    PickAtCursor,
 }
 
 /// The roll of [`Roll::new`] in its time view, its reports kept in `held`.
@@ -460,7 +462,7 @@ fn a_press_places_on_the_row_under_the_pointer_while_the_rows_are_scrolled_by_pa
     }
 }
 
-/// A roll that leaves its editing keys to the host takes none of them: Insert, Alt+Right, = and Delete run the host's
+/// A roll that leaves its editing keys to the host takes none of them: Insert, Alt+Right, =, Delete and Enter run the host's
 /// commands in the scope around it and the roll reports no edit, while the arrows still move its cursor; a rebound
 /// command follows its new chord (LoopCraft #109: the grid keys as rebindable commands).
 #[trial]
@@ -479,16 +481,20 @@ fn a_roll_that_leaves_its_editing_keys_to_the_host_runs_its_commands_and_keeps_t
     };
     reset(&roll);
 
-    for (key, modifiers) in
-        [(Key::Insert, Modifiers::NONE), (Key::ArrowRight, Modifiers::ALT), (Key::Equals, Modifiers::NONE), (Key::Delete, Modifiers::NONE)]
-    {
+    for (key, modifiers) in [
+        (Key::Insert, Modifiers::NONE),
+        (Key::ArrowRight, Modifiers::ALT),
+        (Key::Equals, Modifiers::NONE),
+        (Key::Delete, Modifiers::NONE),
+        (Key::Enter, Modifiers::NONE),
+    ] {
         roll.fixture.key(key, modifiers);
     }
     {
         let host = roll.host.borrow();
         assert_eq!(
             host.commands,
-            [TrialGrid::AddNote, TrialGrid::MoveRight, TrialGrid::Lengthen, TrialGrid::DeleteNotes],
+            [TrialGrid::AddNote, TrialGrid::MoveRight, TrialGrid::Lengthen, TrialGrid::DeleteNotes, TrialGrid::PickAtCursor],
             "each key runs the host's command"
         );
         assert!(host.edits.is_empty() && host.activated.is_empty() && host.erased.is_empty(), "the roll reports no edit of its own");
