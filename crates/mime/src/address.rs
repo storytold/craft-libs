@@ -219,17 +219,18 @@ pub fn parse_address_list(s: &str) -> Vec<Mailbox> {
                 }
                 let mut probe = chars.clone();
                 let mut closed = false;
-                let mut nested = false;
+                let mut rejected = false;
                 for q in probe.by_ref() {
                     match q {
                         ']' => {
                             closed = true;
                             break;
                         }
-                        // A nested `[` cannot occur inside a valid literal: this candidate
-                        // does not close here, so a later `]` belongs to a later literal.
-                        '[' => {
-                            nested = true;
+                        // A nested `[`, or a separator or angle bracket, cannot occur inside a
+                        // valid literal: this candidate does not close here, so a later `]`
+                        // belongs to a later literal or a comment, not to this one.
+                        '[' | ',' | ';' | '<' | '>' => {
+                            rejected = true;
                             break;
                         }
                         _ => {}
@@ -237,7 +238,7 @@ pub fn parse_address_list(s: &str) -> Vec<Mailbox> {
                 }
                 parts.text.push('[');
                 parts.raw.push('[');
-                if nested {
+                if rejected {
                     // Not a suffix-wide failure: a later literal may still close.
                     continue;
                 }
@@ -447,6 +448,11 @@ mod tests {
             parse_address_list("ada@[192.0.2.1, bob@[10.0.0.1], cy@example.org"),
             [a("", "ada@[192.0.2.1"), a("", "bob@[10.0.0.1]"), a("", "cy@example.org")]
         );
+        // A `,`, `;`, `<` or `>` before any `]` ends the candidate: a `]` in a later comment is not borrowed.
+        let soup = parse_address_list("ada@[10.0.0.1, Bob <bob@example.org> (note]");
+        assert_eq!(soup.len(), 2);
+        assert_eq!(soup[0], a("", "ada@[10.0.0.1"));
+        assert_eq!(soup[1].email, "bob@example.org");
         // A second unterminated literal after the first still separates its recipients.
         assert_eq!(
             parse_address_list("ada@[192.0.2.1, bob@[10.0.0.1, cy@example.org"),
