@@ -48,7 +48,7 @@ fn slider_console_fader(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             Slider::new(data.bind("volume", 0.0).reset(0.0), -60.0..=12.0)
                 .axis(Axis::Y)
                 .thumb(SliderThumb::Cap)
-                .marks_labelled([(12.0, "12"), (0.0, "0"), (-12.0, "12"), (-30.0, "30"), (-60.0, "60")])
+                .marks_labelled([(12.0, "12"), (0.0, "0"), (-12.0, "-12"), (-30.0, "-30"), (-60.0, "-60")])
                 .label("Volume")
                 .show(ui)
         },
@@ -68,7 +68,7 @@ fn slider_console_fader_disabled(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
             Slider::new(data.bind("volume", -12.0).reset(0.0), -60.0..=12.0)
                 .axis(Axis::Y)
                 .thumb(SliderThumb::Cap)
-                .marks_labelled([(12.0, "12"), (0.0, "0"), (-12.0, "12"), (-30.0, "30"), (-60.0, "60")])
+                .marks_labelled([(12.0, "12"), (0.0, "0"), (-12.0, "-12"), (-30.0, "-30"), (-60.0, "-60")])
                 .label("Volume")
                 .enabled(false)
                 .show(ui)
