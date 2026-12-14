@@ -2246,13 +2246,12 @@ fn assert_library_reopens_at_recents(with_host_row: bool) {
     if with_host_row {
         let inter = fx.by_label("Inter").expect("the selected regular family remains accessible below the reset view");
         fx.access(AccessActionKind::ScrollIntoView, &inter).settle();
+        assert_eq!(state.borrow().family, "Inter", "scrolling the current row into view does not change the keyboard choice");
     }
     let rows = clipped_names_below_banner(&mut fx, banner.bottom());
     let hack = rows.iter().find(|(name, _)| name == "Hack").expect("the recent font paints again").1;
     let inter = rows.iter().find(|(name, _)| name == "Inter").expect("the current font paints in the regular list").1;
     assert!(hack.top() < inter.top(), "the recent group is above the regular list");
-    assert_eq!(state.borrow().family, "Inter", "scrolling the current row into view does not change the keyboard choice");
-
     fx.key(Key::Enter, Modifiers::NONE);
     fx.settle();
     assert_eq!(state.borrow().family, "Inter", "scrolling to the recent group does not make it the keyboard choice");
