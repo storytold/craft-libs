@@ -20,7 +20,7 @@ use craft_behavior::{
     NavShape, PartKey, PartRef, PointerButton, PressPhase, PressStart, Roving, Sense,
 };
 use craft_keymap::{Chord, Key, Mods};
-use craft_theme::Srgba;
+use craft_theme::{Srgba, State};
 use craft_ui::canvas::{CanvasSpace, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, context_click};
 use craft_ui::canvas_controls::{Marquee, MarqueeLook, path_runs};
 use craft_ui::contract::{
@@ -1551,7 +1551,9 @@ impl Component for BezierOverlay<'_> {
             let path = &paths[item.path];
             match item.kind {
                 Kind::Handle(_) => {
-                    let fill = if !hollow {
+                    // A solid or large end rests in the path's colour and takes the hover and pressed fills.
+                    let touched = matches!(cx.part_state(item.part()).state, State::Hover | State::Pressed);
+                    let fill = if !hollow && !touched {
                         Fill::Path(style.line)
                     } else {
                         Fill::Style(if cx.part_if_declared(item.part()).is_some() {
