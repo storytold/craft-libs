@@ -197,7 +197,7 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Ink, Error> {
     if root.name != "inkml:ink" {
         return Err(Error::NotInkml(root.name));
     }
-    only_children(&["inkml:definitions", "inkml:trace", "inkml:traceGroup", "inkml:timestamp", "inkml:annotation"], &root)?;
+    only_children(&["inkml:definitions", "inkml:trace", "inkml:traceGroup", "inkml:timestamp", "inkml:annotation", "inkml:annotationXML"], &root)?;
     let timestamp = match only_child(&root, "inkml:timestamp")? {
         Some(element) => {
             only_children(&[], element)?;
@@ -693,7 +693,7 @@ fn collect_traces<'a>(
             "inkml:traceGroup" => {
                 collect_traces(child, child.attr("contextRef").or(context), child.attr("brushRef").or(brush), depth.saturating_add(1), limits, out)?
             }
-            "inkml:annotation" | "inkml:definitions" | "inkml:timestamp" => {}
+            "inkml:annotation" | "inkml:annotationXML" | "inkml:definitions" | "inkml:timestamp" => {}
             other => return Err(Error::Unsupported(other.to_owned())),
         }
     }

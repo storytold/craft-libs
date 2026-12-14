@@ -165,7 +165,7 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     }
     // Ellipse: the points sit on the ellipse inscribed in their bounds.
     let ellipse_rms = ellipse_rms(&p, x0, y0, w, h);
-    if w > 0.2 * size && h > 0.2 * size && ellipse_rms < 0.06 && perimeter_traversal(&p, x0, y0, w, h) {
+    if ellipse_rms < 0.06 && perimeter_traversal(&p, x0, y0, w, h) {
         let (x, y, w, h) = snap_square(x0, y0, w, h);
         return Some(InkShape::Ellipse { x, y, w, h });
     }
@@ -173,7 +173,7 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
         return Some(InkShape::Polygon(corners));
     }
     // A wobbly round stroke is still an ellipse.
-    (w > 0.2 * size && h > 0.2 * size && ellipse_rms < 0.1 && perimeter_traversal(&p, x0, y0, w, h)).then(|| {
+    (ellipse_rms < 0.1 && perimeter_traversal(&p, x0, y0, w, h)).then(|| {
         let (x, y, w, h) = snap_square(x0, y0, w, h);
         InkShape::Ellipse { x, y, w, h }
     })
@@ -229,7 +229,7 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     }
     // Try each candidate from the farthest back: a farther sample can pass the shaft check yet
     // leave only one barb, and the earlier tip is then the real one.
-    for &ti in candidates.iter().rev().take(16) {
+    for &ti in candidates.iter().rev().take(64) {
         let tip = *p.get(ti)?;
         let shaft = dist(tail, tip);
         let straight = p.get(..=ti)?.iter().all(|q| seg_distance(tail, tip, *q) <= (0.06 * shaft).max(1.5));
@@ -265,7 +265,7 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
                 barbs.push((d, *q));
                 paths.push(Vec::new());
                 out = true;
-            } else if let Some(b) = barbs.last_mut().filter(|b| d > b.0) {
+            } else if let Some(b) = barbs.last_mut().filter(|b| d >= b.0) {
                 *b = (d, *q);
             }
             if let Some(path) = paths.last_mut() {
@@ -282,7 +282,7 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
     // A barb is a straight excursion from the tip; a loop that doubles back inside it is not a
     // barb, however far its farthest point is.
     for ((len, end), path) in barbs.iter().zip(&paths) {
-        if path.iter().any(|q| seg_distance(tip, *end, *q) > 0.15 * len) {
+        if path.iter().any(|q| seg_distance(tip, *end, *q) > 0.2 * len) {
             return None;
         }
     }
@@ -386,11 +386,15 @@ fn self_intersecting(corners: &[[f32; 2]]) -> bool {
 
 /// Whether the open segments a-b and c-d cross in their interiors.
 fn segments_cross(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
-    let o1 = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-    let o2 = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
-    let o3 = (d[0] - c[0]) * (a[1] - c[1]) - (d[1] - c[1]) * (a[0] - c[0]);
-    let o4 = (d[0] - c[0]) * (b[1] - c[1]) - (d[1] - c[1]) * (b[0] - c[0]);
-    (o1 > 0.0) != (o2 > 0.0) && (o3 > 0.0) != (o4 > 0.0)
+    let cross = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    let on =
+        |p: [f32; 2], q: [f32; 2], r: [f32; 2]| r[0] >= p[0].min(q[0]) && r[0] <= p[0].max(q[0]) && r[1] >= p[1].min(q[1]) && r[1] <= p[1].max(q[1]);
+    let (o1, o2, o3, o4) = (cross(a, b, c), cross(a, b, d), cross(c, d, a), cross(c, d, b));
+    if (o1 > 0.0) != (o2 > 0.0) && (o3 > 0.0) != (o4 > 0.0) {
+        return true;
+    }
+    // A vertex that lies on a non-adjacent edge is contact, not a clean ring.
+    (o1 == 0.0 && on(a, b, c)) || (o2 == 0.0 && on(a, b, d)) || (o3 == 0.0 && on(c, d, a)) || (o4 == 0.0 && on(c, d, b))
 }
 
 /// Whether `corners` is a proper ring: at least three distinct corners, no repeated corner, no
@@ -818,6 +822,21 @@ mod tests {
         // the 16 samples the old sector count did.
         let sparse: Vec<[f32; 2]> = (0..=12).map(|i| i as f32 * 30.0f32.to_radians()).map(|a| [50.0 + 50.0 * a.cos(), 2.0 + 2.0 * a.sin()]).collect();
         assert!(matches!(recognise(&sparse), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&sparse));
+    }
+
+    #[test]
+    fn a_medium_aspect_ellipse_is_an_ellipse() {
+        // 100 x 15 is above the thin branch's 10:1 gate and below the old 0.2*size gate; a good
+        // radius fit still makes it an ellipse.
+        let ellipse: Vec<[f32; 2]> =
+            (0..=64).map(|i| i as f32 / 64.0 * std::f32::consts::TAU).map(|a| [50.0 + 50.0 * a.cos(), 7.5 + 7.5 * a.sin()]).collect();
+        assert!(matches!(recognise(&ellipse), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&ellipse));
+    }
+
+    #[test]
+    fn a_vertex_on_a_nonadjacent_edge_is_not_a_polygon() {
+        let touching = [[0.0, 0.0], [0.0, 100.0], [50.0, 0.0], [100.0, 100.0], [100.0, 0.0], [0.0, 0.0]];
+        assert!(!matches!(recognise(&touching), Some(InkShape::Polygon(_))), "{:?}", recognise(&touching));
     }
 
     #[test]

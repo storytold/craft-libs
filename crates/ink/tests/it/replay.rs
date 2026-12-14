@@ -73,6 +73,8 @@ fn a_stroke_is_revealed_along_its_path() {
     // Hostile points are skipped and a single point has no length.
     let hostile = [StrokePoint::new(f64::NAN, 0.0), StrokePoint::new(1.0, 1.0)];
     assert_eq!(path_length(&hostile), 0.0);
+    // A segment whose length overflows is not finite, so it adds nothing.
+    assert_eq!(path_length(&[StrokePoint::new(-f64::MAX, 0.0), StrokePoint::new(f64::MAX, 0.0)]), 0.0);
 }
 
 #[test]

@@ -96,7 +96,8 @@ pub fn draw_order(strokes: &[Stroke]) -> Vec<usize> {
 pub fn path_length(points: &[StrokePoint]) -> f64 {
     points.windows(2).filter(|pair| pair.iter().all(|p| p.x.is_finite() && p.y.is_finite())).fold(0.0, |total, pair| {
         let (a, b) = (pair[0], pair[1]);
-        (total + (b.x - a.x).hypot(b.y - a.y)).min(MAX_LENGTH)
+        let d = (b.x - a.x).hypot(b.y - a.y);
+        if d.is_finite() { (total + d).min(MAX_LENGTH) } else { total }
     })
 }
 
@@ -230,7 +231,11 @@ impl Replay {
         let mut remaining = path_length(&finite) * fraction;
         // Scale every segment by the same factor so the capped traversal is the geometric path
         // compressed uniformly: a collinear extra point cannot move the head.
-        let raw: f64 = finite.windows(2).map(|p| (p[1].x - p[0].x).hypot(p[1].y - p[0].y)).filter(|d| d.is_finite()).sum();
+        let raw = finite
+            .windows(2)
+            .map(|p| (p[1].x - p[0].x).hypot(p[1].y - p[0].y))
+            .filter(|d| d.is_finite())
+            .fold(0.0f64, |total, d| (total + d).min(MAX_LENGTH * 1e6));
         let scale = if raw > MAX_LENGTH { MAX_LENGTH / raw } else { 1.0 };
         let mut out = Vec::new();
         out.push(first);

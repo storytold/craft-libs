@@ -337,3 +337,10 @@ fn an_explicit_ellipse_tip_is_accepted() {
         brush_part(r##"<inkml:brushProperty name="tip" value="ellipse"/>"##, r##"<inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace>"##);
     assert!(read(part.as_bytes(), &Limits::default()).is_ok());
 }
+
+#[test]
+fn a_nested_annotation_xml_is_accepted() {
+    // Microsoft's sample Ink Content part carries annotationXML inside a traceGroup.
+    let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:traceGroup><inkml:annotationXML type="word" encoding="utf-8">hi</inkml:annotationXML><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:traceGroup></inkml:ink>"##;
+    assert!(read(part.as_bytes(), &Limits::default()).is_ok());
+}
