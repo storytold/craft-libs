@@ -280,6 +280,7 @@ fn show_fit_to(ui: &mut Ui, words: &super::SizingWords, state: &mut ImageSizeVal
         .show(ui, |ui, _| Select::new(words.fit_to.clone(), Bind::given(state.fit_to), &entries).id_salt("fit-to").show(ui))
         .inner;
     let Some(output) = shown else { return false };
+    // Browsing proposes a row; only a committed choice changes the parent or opens a child.
     match output.events.ended().and_then(|event| event.value()).copied() {
         Some(FitTo::AutoResolution) => true,
         Some(choice) => {

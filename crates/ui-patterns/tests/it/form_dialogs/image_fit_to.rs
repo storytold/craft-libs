@@ -2,7 +2,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use craft_behavior::PixelSize;
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{HostedImageSize, ImageSize, ImageSizeValues, Resample};
 use craft_ui::runtime::env::UnitKind;
@@ -19,8 +19,12 @@ fn build(values: Bind<'_, ImageSizeValues>) -> ImageSize<'_> {
 }
 
 fn rig(resampling: bool) -> (Fixture, Host) {
+    rig_size(ORIGINAL, resampling)
+}
+
+fn rig_size(original: PixelSize, resampling: bool) -> (Fixture, Host) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
-    host.borrow_mut().open(HostedImageSize::new(ImageSizeValues::new(ORIGINAL).resampling(resampling).method(Resample::Bilinear), build));
+    host.borrow_mut().open(HostedImageSize::new(ImageSizeValues::new(original).resampling(resampling).method(Resample::Bilinear), build));
     let shown = host.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
     fixture.room(vec2(1400.0, 1000.0)).settle();
@@ -100,6 +104,56 @@ fn image_fit_to_keyboard_walks_measured_presets_and_skips_unavailable_rows() {
 }
 
 #[trial]
+fn image_fit_to_open_preview_escape_preserves_the_full_hosted_state() {
+    for opening_choice in ["originalSize", "letter"] {
+        let (mut fixture, host) = rig(true);
+        set(&fixture, &host, "fitTo", json!(opening_choice));
+        set(&fixture, &host, "scaleStyles", json!(false));
+        fixture.settle();
+        let before = fields(&host);
+        let result = host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap();
+        let fit = fixture.by_label("Fit To").unwrap();
+        fixture.access(AccessActionKind::Focus, &fit).settle();
+        assert_eq!(fixture.tree().focused_key(), fit.node, "the real selector holds focus before raw keyboard input");
+        fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+        assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "Alt+Down opens the actual selector list");
+        fixture.key(Key::Home, Modifiers::NONE).key(Key::ArrowDown, Modifiers::NONE).settle();
+        let preview = fixture.by_label("960 × 640 px 144 ppi").unwrap();
+        assert_eq!(fixture.tree().selected_of(preview.node), Some(true), "the open selector really previews the first pixel preset");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "Escape dismisses the preview list");
+        assert!(host.borrow().is_open::<HostedImageSize>(), "the parent dialog stays open");
+        assert_eq!(fields(&host), before, "preview cancellation keeps dimensions, resolution, units, method, lock, styles and Fit To choice");
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap(), result);
+    }
+}
+
+#[trial]
+fn image_fit_to_open_commits_and_named_playback_still_apply_the_selected_preset() {
+    for route in ["keyboard", "pointer", "named"] {
+        let (mut fixture, host) = rig(true);
+        if route == "named" {
+            set(&fixture, &host, "fitTo", json!(CASES[0].key));
+            fixture.settle();
+        } else {
+            let fit = fixture.by_label("Fit To").unwrap();
+            fixture.access(AccessActionKind::Focus, &fit).settle();
+            fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+            assert!(!fixture.by_role(Role::LIST_BOX).is_empty());
+            if route == "keyboard" {
+                fixture.key(Key::Home, Modifiers::NONE).key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+            } else {
+                let choice = fixture.by_label("960 × 640 px 144 ppi").unwrap();
+                fixture.click(&choice).settle();
+            }
+            assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "a committed {route} choice closes the list");
+        }
+        assert_case(&fixture, &host, &CASES[0]);
+        assert!(host.borrow().is_open::<HostedImageSize>(), "choosing by {route} does not accept the parent");
+    }
+}
+
+#[trial]
 fn image_fit_to_manual_and_named_field_edits_become_custom() {
     for field in ["Width", "Height", "Resolution", "method"] {
         let (mut fixture, host) = rig(true);
@@ -163,4 +217,157 @@ fn image_fit_to_preserves_resample_off_and_refuses_unavailable_choices_atomicall
     assert_eq!(result.size, ORIGINAL);
     assert_eq!(result.resample, None);
     assert_eq!(result.pixels_per_inch, 72.0);
+}
+
+#[trial]
+fn image_fit_to_retains_half_pixel_paper_dimensions_through_resolution_changes() {
+    for (original, fitted, doubled, width) in [
+        (PixelSize::new(117, 200), PixelSize::new(1931, 3300), PixelSize::new(3861, 6600), 6.435),
+        (ORIGINAL, PixelSize::new(2550, 1913), PixelSize::new(5100, 3825), 8.5),
+    ] {
+        let (mut fixture, host) = rig_size(original, true);
+        set(&fixture, &host, "fitTo", json!("letter"));
+        fixture.settle();
+        assert!((fields(&host)["width"].as_f64().unwrap() - width).abs() < 1e-12, "the hosted field retains the fitted paper width");
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, fitted);
+        let resolution = fixture.by_label("Resolution").unwrap();
+        fixture.click(&resolution).key(Key::A, Modifiers::COMMAND).type_text("600").key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(fields(&host)["resolution"], json!(600.0), "real numeric input changes resolution");
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, doubled);
+        assert!((fields(&host)["width"].as_f64().unwrap() - width).abs() < 1e-12);
+        set(&fixture, &host, "resolution", json!(300));
+        fixture.settle();
+        assert_eq!(
+            host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size,
+            fitted,
+            "returning to the fitting ppi keeps the same rounding"
+        );
+    }
+}
+
+#[trial]
+fn image_fit_to_genuine_manual_dimensions_discard_the_fitted_paper_anchor() {
+    for (unit, width, doubled) in [(UnitKind::Pixels, 1932.0, 3864), (UnitKind::Inches, 6.5, 3900)] {
+        let (mut fixture, host) = rig_size(PixelSize::new(117, 200), true);
+        set(&fixture, &host, "fitTo", json!("letter"));
+        set(&fixture, &host, "unit", json!(unit));
+        set(&fixture, &host, "width", json!(width));
+        assert_eq!(fields(&host)["fitTo"], json!("custom"));
+        set(&fixture, &host, "unit", json!(UnitKind::Inches));
+        set(&fixture, &host, "resolution", json!(600));
+        fixture.settle();
+        let result = host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap();
+        assert_eq!(result.size.width, doubled, "a real {unit:?} edit owns the resulting physical width");
+        assert!((fields(&host)["width"].as_f64().unwrap() - 6.435).abs() > 1e-6, "the old paper width must not return");
+    }
+}
+
+#[trial]
+fn image_fit_to_rounding_does_not_relax_ordinary_paper_validation() {
+    use craft_ui::patterns::form_dialogs::LinkedSize;
+    let mut ordinary = LinkedSize::new(PixelSize::new(1931, 3300)).opening_resolution(300.0).paper(Some([6.435, 11.0]));
+    assert!(ordinary.set_unit(UnitKind::Inches));
+    assert!((ordinary.width() - 1931.0 / 300.0).abs() < 1e-12, "ordinary paper still requires its exact existing pixel-rounding match");
+    ordinary.set_resolution(600.0);
+    assert_eq!(ordinary.pixels(), PixelSize::new(3862, 6600), "the Fit To anchor does not change New Document's ordinary paper path");
+}
+
+#[trial]
+fn image_fit_to_unlinked_edits_preserve_the_other_sides_exact_paper_size() {
+    for (original, label, entered, untouched, paper, expected) in [
+        (ORIGINAL, "Width", "8.6", "height", 6.375, PixelSize::new(5160, 3825)),
+        (PixelSize::new(117, 200), "Height", "11.1", "width", 6.435, PixelSize::new(3861, 6660)),
+    ] {
+        let (mut fixture, host) = rig_size(original, true);
+        set(&fixture, &host, "fitTo", json!("letter"));
+        set(&fixture, &host, "constrain", json!(false));
+        fixture.settle();
+        assert!((fields(&host)[untouched].as_f64().unwrap() - paper).abs() < 1e-12);
+        let side = fixture.by_label(label).unwrap();
+        fixture.click(&side).key(Key::A, Modifiers::COMMAND).type_text(entered).key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(fields(&host)["constrain"], json!(false));
+        assert!((fields(&host)[untouched].as_f64().unwrap() - paper).abs() < 1e-12, "editing {label} leaves the other physical side untouched");
+        let resolution = fixture.by_label("Resolution").unwrap();
+        fixture.click(&resolution).key(Key::A, Modifiers::COMMAND).type_text("600").key(Key::Tab, Modifiers::NONE).settle();
+        let result = host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap();
+        assert_eq!(result.size, expected, "{label}: resolution uses the retained unrounded pixels only for the untouched side");
+        assert!((fields(&host)[untouched].as_f64().unwrap() - paper).abs() < 1e-12);
+    }
+}
+
+#[trial]
+fn image_fit_to_equal_unlinked_edits_keep_both_retained_sides() {
+    for (field, value) in [("width", 8.5), ("height", 6.375)] {
+        let (mut fixture, host) = rig(true);
+        set(&fixture, &host, "fitTo", json!("letter"));
+        set(&fixture, &host, "constrain", json!(false));
+        set(&fixture, &host, field, json!(value));
+        set(&fixture, &host, "resolution", json!(600));
+        fixture.settle();
+        let result = host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap();
+        assert_eq!(result.size, PixelSize::new(5100, 3825), "equal {field} input invalidates neither fitted side");
+        assert_eq!(fields(&host)["width"], json!(8.5));
+        assert_eq!(fields(&host)["height"], json!(6.375));
+    }
+}
+
+#[trial]
+fn image_fit_to_relinked_invalidated_axis_uses_ordinary_linked_scaling() {
+    for (edited, value, intact, paper, unlinked, linked) in [
+        ("width", 8.6, "height", 6.375, PixelSize::new(2580, 1913), PixelSize::new(2580, 1935)),
+        ("height", 6.4, "width", 8.5, PixelSize::new(2550, 1920), PixelSize::new(2560, 1920)),
+    ] {
+        let (mut fixture, host) = rig(true);
+        set(&fixture, &host, "fitTo", json!("letter"));
+        set(&fixture, &host, "constrain", json!(false));
+        set(&fixture, &host, edited, json!(value));
+        fixture.settle();
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, unlinked);
+        assert_eq!(fields(&host)[edited], json!(value));
+        assert_eq!(fields(&host)[intact], json!(paper), "the other axis retains its exact physical fit");
+        set(&fixture, &host, "constrain", json!(true));
+        // An equal edit of the intact axis remains a no-op even after relinking.
+        set(&fixture, &host, intact, json!(paper));
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, unlinked);
+        // The hosted setter deliberately submits equal values: the invalidated
+        // side must now apply the opening ratio to its paired dimension.
+        set(&fixture, &host, edited, json!(value));
+        fixture.settle();
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, linked);
+        assert_eq!(fields(&host)[edited], json!(value));
+        assert_eq!(fields(&host)["constrain"], json!(true));
+    }
+}
+
+#[trial]
+fn image_fit_to_two_manual_sides_return_to_ordinary_linked_edit_behavior() {
+    use craft_ui::patterns::form_dialogs::LinkedSize;
+    for edits in [[("width", 8.6), ("height", 6.4)], [("height", 6.4), ("width", 8.6)]] {
+        let (mut fixture, host) = rig(true);
+        set(&fixture, &host, "fitTo", json!("letter"));
+        set(&fixture, &host, "constrain", json!(false));
+        let mut ordinary = LinkedSize::new(ORIGINAL).opening_resolution(300.0);
+        assert!(ordinary.set_unit(UnitKind::Inches));
+        ordinary.lock(false);
+        for (field, value) in edits {
+            set(&fixture, &host, field, json!(value));
+            if field == "width" {
+                ordinary.set_width(value);
+            } else {
+                ordinary.set_height(value);
+            }
+        }
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, PixelSize::new(2580, 1920));
+        set(&fixture, &host, "constrain", json!(true));
+        ordinary.lock(true);
+        // No fitted axis remains: reapplying the current width follows the ordinary linked size policy.
+        set(&fixture, &host, "width", json!(8.6));
+        ordinary.set_width(8.6);
+        assert_eq!(ordinary.pixels(), PixelSize::new(2580, 1935));
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, ordinary.pixels());
+        set(&fixture, &host, "resolution", json!(600));
+        ordinary.set_resolution(600.0);
+        fixture.settle();
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, ordinary.pixels());
+    }
 }

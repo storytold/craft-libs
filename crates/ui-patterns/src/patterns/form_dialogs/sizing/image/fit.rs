@@ -126,7 +126,7 @@ impl ImageSizeValues {
             size.set_resolution(ppi);
             let Some(fitted) = size.fit_inside([width * factor, height * factor]) else { return false };
             size.set_width_unit(unit);
-            self.size = size.paper(Some([fitted[0] / ppi, fitted[1] / ppi]));
+            self.size = size.paper_from_fit(fitted);
         }
         self.fit_to = fit;
         true
