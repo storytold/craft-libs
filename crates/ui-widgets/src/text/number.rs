@@ -1029,7 +1029,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if self.dialog_step_keys && matches!(mv, NavMove::PageUp | NavMove::PageDown) {
             return None;
         }
-        let scale = if self.dialog_step_keys { if mods.extend { LARGE_STEPS } else { 1.0 } } else { key_scale(mods, fine_shows) };
+        // Whole-step dialog modifiers belong to the built-in additive path, not a host's custom ladder.
+        let scale =
+            if self.dialog_step_keys && self.stepper.is_none() { if mods.extend { LARGE_STEPS } else { 1.0 } } else { key_scale(mods, fine_shows) };
         match mv {
             NavMove::Up => Some((1, scale)),
             NavMove::Down => Some((-1, scale)),
