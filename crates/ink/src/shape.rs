@@ -424,30 +424,39 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
     if let Some(&closing) = paths[0].last() {
         let dir = [(tip[0] - tail[0]) / shaft, (tip[1] - tail[1]) / shaft];
         let along = |q: [f32; 2]| (q[0] - tip[0]) * dir[0] + (q[1] - tip[1]) * dir[1];
+        let hysteresis = (0.01 * shaft).max(0.5);
         let allow = 1.5 * return_near;
         let mut previous = along(closing);
+        let mut extreme = previous;
         let mut run_start = previous;
         let mut run_direction = 0i8;
         let mut saw_reversal = false;
         for q in &between {
             let current = along(*q);
-            let delta = current - previous;
-            if delta != 0.0 {
-                let direction = if delta > 0.0 { 1 } else { -1 };
-                if run_direction != 0 && direction != run_direction {
-                    if (previous - run_start).abs() > allow {
+            if run_direction == 0 {
+                let delta = current - previous;
+                if delta != 0.0 {
+                    run_direction = if delta > 0.0 { 1 } else { -1 };
+                    run_start = previous;
+                    extreme = current;
+                }
+            } else if (run_direction > 0 && current > extreme) || (run_direction < 0 && current < extreme) {
+                extreme = current;
+            } else {
+                let rewind = if run_direction > 0 { extreme - current } else { current - extreme };
+                if rewind > hysteresis {
+                    if (extreme - run_start).abs() > allow {
                         return None;
                     }
-                    run_start = previous;
                     saw_reversal = true;
-                } else if run_direction == 0 {
-                    run_start = previous;
+                    run_start = extreme;
+                    run_direction = -run_direction;
+                    extreme = current;
                 }
-                run_direction = direction;
             }
             previous = current;
         }
-        if saw_reversal && (previous - run_start).abs() > allow {
+        if saw_reversal && (extreme - run_start).abs() > allow {
             return None;
         }
     }
@@ -2074,6 +2083,9 @@ mod tests {
         fine.extend((95..=100).map(|x| [x as f32, 0.0]));
         fine.push([80.0, 20.0]);
         assert!(!matches!(recognise(&fine), Some(InkShape::Arrow { .. })), "{:?}", recognise(&fine));
+        // A sub-point correction before the second barb is not a large reversal.
+        let corrected = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [106.0, 0.0], [94.0, 0.0], [94.01, 0.0], [80.0, 20.0]];
+        assert!(matches!(recognise(&corrected), Some(InkShape::Arrow { .. })), "{:?}", recognise(&corrected));
     }
 
     #[test]
