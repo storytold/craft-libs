@@ -217,6 +217,35 @@ fn outer_glow_shows_its_rows_in_titled_groups() {
     }
 }
 
+#[trial]
+fn satin_keeps_its_controls_under_one_structure_heading() {
+    let (fixture, _host) = page_rig(EffectKind::Satin, None);
+    let tree = fixture.tree();
+    let group = one(&fixture, Role::GROUP, "Structure");
+    let heading = one(&fixture, Role::HEADING, "Structure");
+    assert!(named(&fixture, Role::HEADING, "Elements").is_empty());
+    assert!(named(&fixture, Role::HEADING, "Quality").is_empty());
+
+    for (role, label) in [
+        (Role::COMBO_BOX, "Blend Mode"),
+        (Role::COLOR_WELL, "Color"),
+        (Role::SLIDER, "Opacity"),
+        (Role::SPIN_BUTTON, "Angle"),
+        (Role::SLIDER, "Distance"),
+        (Role::SLIDER, "Size"),
+        (Role::COMBO_BOX, "Contour"),
+        (Role::CHECK_BOX, "Anti-aliased"),
+        (Role::CHECK_BOX, "Invert"),
+    ] {
+        let field = one(&fixture, role, label);
+        assert!(field.rect.top() > heading.rect.top(), "{label} follows its heading");
+        assert!(
+            std::iter::successors(tree.parent_of_key(field.node), |node| tree.parent_of_key(*node)).any(|node| node == group.node),
+            "{label} belongs to Structure"
+        );
+    }
+}
+
 /// Bevel & Emboss offers the five styles in the reference application's menu order, and a stored Stroke Emboss shows
 /// by name rather than as a blank.
 #[trial]

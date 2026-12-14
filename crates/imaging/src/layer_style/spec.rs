@@ -437,6 +437,7 @@ impl EffectSpec {
             EffectKind::Satin => (
                 "Satin",
                 vec![
+                    field("structure", "Structure", FieldKind::Heading),
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("color", "Color", FieldKind::Color),
                     field("opacity", "Opacity", percent()),
