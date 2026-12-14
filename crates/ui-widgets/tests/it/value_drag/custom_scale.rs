@@ -217,9 +217,16 @@ fn unstepped_log_track_pages_match_arrow_steps_and_keep_pointer_drag_endpoints()
     edges.click(0.0);
     assert_eq!(*edges.value.borrow(), 1.0, "a page past the lower endpoint stays bounded");
 
+    let mut ordinary = Rig::new(SliderScale::Log, 1.0..=10_000.0, None);
     rig.set(100.0);
+    ordinary.set(100.0);
     let from = rig.thumb().center();
     let to = rig.at(0.6);
     rig.fixture.advance(1.0).drag_at(from, to - from).settle();
-    assert!((*rig.value.borrow() - 10_000.0_f64.powf(0.6)).abs() < 1e-8, "a drag still follows its released pointer endpoint");
+    let ordinary_from = ordinary.thumb().center();
+    let ordinary_to = ordinary.at(0.6);
+    ordinary.fixture.advance(1.0).drag_at(ordinary_from, ordinary_to - ordinary_from).settle();
+    assert_eq!(*rig.value.borrow(), *ordinary.value.borrow(), "page mode preserves the same pointer drag as OnRelease");
+    // Pos2 rounds the requested fraction to f32 points; at this track width that can move the log value slightly.
+    assert!((*rig.value.borrow() - 10_000.0_f64.powf(0.6)).abs() < 1e-3, "the released pointer endpoint remains within f32 track precision");
 }
