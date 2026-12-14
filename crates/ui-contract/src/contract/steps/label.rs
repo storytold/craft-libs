@@ -122,22 +122,19 @@ fn press_key(seen: &ScrubSeen, press: craft_behavior::PressState) -> Option<Pres
     Some(seen.0.iter().find(|key| key.button == start.button && key.time == start.time && key.clicks == start.clicks).copied().unwrap_or(start))
 }
 
-/// The pointer warps of the running label scrub.
+/// The pointer warps of the running label scrub, and the travel it absorbed where the range's ends held it.
 #[derive(Clone, Default)]
 struct ScrubWarp(DragWarp);
 
-/// The total warp of the running scrub. A scrub that warps moves the pointer to the other side of the window when
-/// it reaches an edge, once the pointer from the last warp has shown up at its new place; a platform that cannot
-/// warp leaves the drag as it is.
+/// The total shift of the running scrub: its warps and the travel absorbed at the range's ends. A scrub that warps
+/// moves the pointer to the other side of the window when it reaches an edge, once the pointer from the last warp has
+/// shown up at its new place; a platform that cannot warp leaves the drag as it is.
 fn scrub_warp(core: &mut CxCore<'_>, drag: &ValueDrag, pos: Pos2) -> Vec2 {
-    if !drag.warps() {
-        return Vec2::ZERO;
-    }
     let id = sub(core.id, "scrub_warp");
     let ctx = core.ctx.clone();
     let warp = &mut core.memory.shown::<ScrubWarp>(id).0;
     let shift = warp.shift(pos);
-    if warp.pending() {
+    if !drag.warps() || warp.pending() {
         return shift;
     }
     let Some(screen) = crate::runtime::pointer::frame_raw(&ctx).pos else { return shift };
@@ -315,6 +312,11 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             hide_scrub_cursor(core, &drag);
             let start = core.memory.shown::<ScrubStart>(start_id).0;
             let shift = scrub_warp(core, &drag, pos);
+            // A scrub held at an end of the range starts over there, so the first point back moves the value again.
+            if let Some((held, by)) = drag.rebase(start, &press, rtl, shift) {
+                core.memory.shown::<ScrubStart>(start_id).0 = held;
+                core.memory.shown::<ScrubWarp>(sub(core.id, "scrub_warp")).0.absorb(by);
+            }
             if let Some(next) = drag.value_shifted(start, &press, rtl, shift) {
                 v.scrub_to(next);
             }

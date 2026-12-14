@@ -193,37 +193,73 @@ impl ValueDrag {
     /// [`ValueDrag::value`] for a pointer that warped by `shift` in total ([`DragWarp::shift`]): the pointer
     /// counts as where it would be without the warps, so the value stays continuous across them.
     pub fn value_shifted(&self, start: f64, press: &PressState, rtl: bool, shift: Vec2) -> Option<f64> {
-        let (origin, pos) = match press.phase {
-            PressPhase::DragStart { start, pos } | PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, .. } => {
-                (start.origin, pos)
-            }
-            _ => return None,
-        };
-        let pos = pos - shift;
-        let fine = if self.modifiers.fine.is_some_and(|binding| binding.held(press)) {
-            self.fine
-        } else if self.modifiers.coarse.is_some_and(|binding| binding.held(press)) {
-            self.coarse.unwrap_or(1.0)
-        } else {
-            1.0
-        };
+        let (origin, pos) = Self::ends(press, shift)?;
+        let fine = self.factor(press);
         let raw = match &self.mapping {
             Mapping::Absolute { track } => {
                 let at = |point: Pos2| self.on_track(point, track, rtl);
                 if fine == 1.0 { at(pos) } else { start + (at(pos) - at(origin)) * fine }
             }
-            Mapping::Relative { rate } => {
-                let (from, to) = (self.along(origin), self.along(pos));
-                let travel = match self.axis {
-                    Axis::X if rtl => from - to,
-                    Axis::X => to - from,
-                    Axis::Y => from - to,
-                };
-                let travel = f64::from(travel);
-                start + travel * rate * fine
-            }
+            Mapping::Relative { rate } => start + f64::from(self.travel(origin, pos, rtl)) * rate * fine,
         };
         Some(self.fit(raw))
+    }
+
+    /// Where the press began and where its pointer is, less `shift`; `None` before a drag starts and after a cancel.
+    fn ends(press: &PressState, shift: Vec2) -> Option<(Pos2, Pos2)> {
+        match press.phase {
+            PressPhase::DragStart { start, pos } | PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, .. } => {
+                Some((start.origin, pos - shift))
+            }
+            _ => None,
+        }
+    }
+
+    /// The factor the held fine or coarse modifier applies to travel, 1 with neither.
+    fn factor(&self, press: &PressState) -> f64 {
+        if self.modifiers.fine.is_some_and(|binding| binding.held(press)) {
+            self.fine
+        } else if self.modifiers.coarse.is_some_and(|binding| binding.held(press)) {
+            self.coarse.unwrap_or(1.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// The travel from `origin` to `pos` along the axis that increases a relative drag's value: mirrored when `rtl`
+    /// on the horizontal axis, upwards on the vertical one.
+    fn travel(&self, origin: Pos2, pos: Pos2, rtl: bool) -> f32 {
+        let (from, to) = (self.along(origin), self.along(pos));
+        match self.axis {
+            Axis::X if rtl => from - to,
+            Axis::X => to - from,
+            Axis::Y => from - to,
+        }
+    }
+
+    /// Where a relative drag held at an end of its range starts over: `(start, by)` when the value the press gives is
+    /// held at the range end it has gone past, or at a `start` that already lay beyond that end. The new start is that
+    /// value and `by` is the travel so far, as a pointer move to add to the drag's shift ([`DragWarp::absorb`]), so
+    /// only travel after it counts: the first point back moves the value again, and a fine or coarse modifier that
+    /// changes later scales no travel made past the end. `None` inside the range and for an absolute drag. Arguments
+    /// are those of [`ValueDrag::value_shifted`].
+    pub fn rebase(&self, start: f64, press: &PressState, rtl: bool, shift: Vec2) -> Option<(f64, Vec2)> {
+        let Mapping::Relative { rate } = self.mapping else { return None };
+        let (origin, pos) = Self::ends(press, shift)?;
+        let raw = start + f64::from(self.travel(origin, pos, rtl)) * rate * self.factor(press);
+        // A start outside the range is where the travel counts from, so travel back towards it holds nothing.
+        let (low, high) = (self.range.start().min(*self.range.end()), self.range.start().max(*self.range.end()));
+        let held = raw.max(low.min(start)).min(high.max(start));
+        if raw == held || !raw.is_finite() || !held.is_finite() {
+            return None;
+        }
+        Some((
+            held,
+            match self.axis {
+                Axis::X => Vec2::new(pos.x - origin.x, 0.0),
+                Axis::Y => Vec2::new(0.0, pos.y - origin.y),
+            },
+        ))
     }
 
     /// The value at `pos` on an absolute drag's track, in the range: what a press there sets. `None` for a relative
@@ -287,6 +323,12 @@ impl DragWarp {
             self.sent = None;
         }
         self.shift
+    }
+
+    /// Counts `by` into the total shift as if the pointer had warped by it: [`ValueDrag::rebase`] passes the travel of
+    /// a drag held at a range end here, so the drag counts on from where the pointer is.
+    pub fn absorb(&mut self, by: Vec2) {
+        self.shift += by;
     }
 
     /// Whether a warp waits for the pointer to show up at its new place: no second warp starts before it does.
@@ -363,6 +405,37 @@ mod tests {
         assert_eq!(at(&mut warp, landed + Vec2::new(10.0, 0.0)), Some(209.0));
         assert_eq!(scrub.warp_by(pos2(250.0, 100.0), bounds), None, "no warp away from the edges");
         assert_eq!(ValueDrag::relative(1.0, 0.0..=1.0).warp_by(edge, bounds), None, "a drag that does not warp stays put");
+    }
+
+    /// A drag held at a range end and re-based there leaves the pointer's way back live on every axis and in either
+    /// direction: one point back from far past the end moves the value off it, and a modifier that lets go there with
+    /// no travel leaves the value at the end.
+    #[test]
+    fn a_drag_rebased_at_an_end_moves_back_at_once() {
+        let origin = pos2(200.0, 200.0);
+        for (axis, rtl, down) in [(Axis::X, false, Vec2::new(-1.0, 0.0)), (Axis::X, true, Vec2::new(1.0, 0.0)), (Axis::Y, false, Vec2::new(0.0, 1.0))]
+        {
+            let scrub = ValueDrag::relative(1.0, 0.0..=10.0).axis(axis).coarse(10.0);
+            for held_mods in [Mods::NONE, Mods::SHIFT] {
+                let (mut start, mut warp) = (5.0, DragWarp::default());
+                let mut at = |pos: Pos2, mods: Mods| {
+                    let press = drag(origin, pos, mods);
+                    let shift = warp.shift(pos);
+                    let value = scrub.value_shifted(start, &press, rtl, shift);
+                    if let Some((held, by)) = scrub.rebase(start, &press, rtl, shift) {
+                        start = held;
+                        warp.absorb(by);
+                    }
+                    value.expect("a drag gives a value")
+                };
+                let far = origin + down * 100.0;
+                let case = format!("{axis:?} rtl {rtl} {held_mods:?}");
+                assert_eq!(at(far, held_mods), 0.0, "{case}: far past the start of the range holds it there");
+                assert_eq!(at(far, Mods::NONE), 0.0, "{case}: letting go of the modifier there keeps the value at the end");
+                let back = at(far - down, Mods::NONE);
+                assert!(back > 0.0, "{case}: one point back moves the value off the end: {back}");
+            }
+        }
     }
 
     #[test]

@@ -190,6 +190,50 @@ fn a_scrub_into_a_range_finer_than_the_precision_keeps_the_range_end() {
     assert!(scrubbed <= 0.005, "a scrub stays in the field's range: {scrubbed}");
 }
 
+/// A scrub that runs past an end of the range and on holds the value at that end without banking the overshoot: the
+/// first points back move the value again, at both ends, rather than after winding back over all the travel past it.
+#[trial]
+fn a_scrub_past_a_range_end_moves_back_at_once() {
+    for (toward, end) in [(-1.0_f32, 0.0), (1.0, 10.0)] {
+        let (mut fixture, value) = caption_field(5.0, 0.0..=10.0, 1.0, 0);
+        let caption = fixture.texts().iter().find(|text| text.text == "Opacity").expect("the visible scrub caption").rect;
+        let from = caption.center();
+        fixture.frame(vec![moved(from)]).frame(vec![press(from)]);
+        // 5 points reach the end, 40 more go past it.
+        for step in 1..=45 {
+            fixture.frame(vec![moved(from + vec2(toward * step as f32, 0.0))]);
+        }
+        let held = value.get().expect("the field holds a value");
+        for step in (42..45).rev() {
+            fixture.frame(vec![moved(from + vec2(toward * step as f32, 0.0))]);
+        }
+        let back = value.get().expect("the field holds a value");
+        fixture.frame(vec![release(from + vec2(toward * 42.0, 0.0))]).settle();
+        assert_eq!(held, end, "the drag past the end holds the value there");
+        assert!(back > 0.0 && back < 10.0, "3 points back leave the end at once: {held} to {back}");
+    }
+}
+
+/// A scrub held at a range end by a coarse drag stays there when the modifier lets go with no travel: the travel past
+/// the end, made at the coarse rate, does not come back at the normal rate as a jump into the range.
+#[trial]
+fn a_modifier_change_past_a_range_end_keeps_the_value_there() {
+    let (mut fixture, value) = caption_field(5.0, 0.0..=10.0, 1.0, 0);
+    let caption = fixture.texts().iter().find(|text| text.text == "Opacity").expect("the visible scrub caption").rect;
+    let from = caption.center();
+    fixture.hold(Modifiers::SHIFT).frame(vec![moved(from)]).frame(vec![press(from)]);
+    let to = from + vec2(20.0, 0.0);
+    for step in 1..=20 {
+        fixture.frame(vec![moved(from + vec2(step as f32, 0.0))]);
+    }
+    let held = value.get().expect("the field holds a value");
+    fixture.hold(Modifiers::NONE).frame(vec![moved(to)]).frame(vec![moved(to)]);
+    let after = value.get().expect("the field holds a value");
+    fixture.frame(vec![release(to)]).settle();
+    assert_eq!(held, 10.0, "a coarse drag past the end holds the value there");
+    assert_eq!(after, held, "letting go of the modifier without travel leaves the value at the end");
+}
+
 /// A whole-number field over a host that stores counts (a guide layout's columns) follows a drag in half-point steps,
 /// as a Retina pointer moves, both ways: the host's rounded write-back is the scrub's own value, not an outside change
 /// that ends the drag.
