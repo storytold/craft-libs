@@ -1,7 +1,7 @@
 //! Opt-in Reduce Noise stays local to Preserve Details in the hosted Image Size form.
 
 use craft_behavior::PixelSize;
-use craft_ui::contract::Role;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult};
 use craft_ui::patterns::form_dialogs::{CanvasSize, CanvasSizeValues, HostedCanvasSize, HostedImageSize, ImageSize, ImageSizeValues, Resample};
 use craft_ui::testing::{Fixture, trial};
@@ -10,9 +10,17 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+fn build_image(values: Bind<'_, ImageSizeValues>) -> ImageSize<'_> {
+    ImageSize::new(values)
+}
+
+fn build_canvas(values: Bind<'_, CanvasSizeValues>) -> CanvasSize<'_> {
+    CanvasSize::new(values)
+}
+
 fn host(values: ImageSizeValues) -> (Rc<RefCell<DialogHost>>, DialogId, Fixture) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
-    let id = host.borrow_mut().open(HostedImageSize::new(values, ImageSize::new));
+    let id = host.borrow_mut().open(HostedImageSize::new(values, build_image));
     let shown = host.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
     fixture.room(vec2(1400.0, 1000.0)).settle();
@@ -63,7 +71,7 @@ fn existing_image_and_canvas_callers_do_not_acquire_a_noise_field() {
     assert_eq!(fields(&host, id), before);
     assert!(host.borrow_mut().confirm::<HostedImageSize>(fixture.ctx()));
     assert_eq!(host.borrow_mut().take::<HostedImageSize>().and_then(DialogResult::ok).unwrap().noise, None);
-    let canvas = host.borrow_mut().open(HostedCanvasSize::new(CanvasSizeValues::new(PixelSize::new(160, 100)), CanvasSize::new));
+    let canvas = host.borrow_mut().open(HostedCanvasSize::new(CanvasSizeValues::new(PixelSize::new(160, 100)), build_canvas));
     fixture.settle();
     assert!(fields(&host, canvas).get("noise").is_none());
     assert!(fixture.by_label("Reduce Noise").is_none());
