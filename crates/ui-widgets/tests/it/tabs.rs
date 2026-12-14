@@ -1551,6 +1551,74 @@ fn end_items_drop_their_labels_before_a_tab_overflows() {
     assert!(kept, "a room keeps the contextual tab while a plain tab overflows");
 }
 
+/// A ribbon strip leaves the room after its last end item that it leaves before its first tab, so an end item does not
+/// touch the strip's end edge, in a wide room and a narrow one (storytold/wordcraft#7164).
+#[trial]
+fn the_last_end_item_keeps_an_inset_from_the_strip_end() {
+    use craft_behavior::IconId;
+    use craft_ui::runtime::commands::EditCommands;
+    use craft_ui::tabs::StripEnd;
+    for room in [2000.0, 600.0, 300.0] {
+        let items = [StripEnd::command("Share", IconId::new("link").into(), EditCommands::Copy)];
+        let edges = Cell::new((0.0, 0.0));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            ui.set_max_width(room);
+            edges.set((ui.max_rect().left(), ui.max_rect().right()));
+            let keys: Vec<usize> = (0..RIBBON.len()).collect();
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Ribbon").kind(TabKind::Ribbon).shown(1).roles(ribbon_role).trailing(&items);
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(RIBBON[*key]).role(ribbon_role(key)));
+        };
+        frames.idle(3, &mut show);
+        let tree = frames.tree();
+        let (left, right) = edges.get();
+        let share = tree
+            .with_role(Role::BUTTON)
+            .iter()
+            .find(|key| tree.name_of(**key) == Some("Share"))
+            .and_then(|key| tree.bounds_of(*key))
+            .expect("the Share item is on the strip");
+        let lead = tab_rects(&tree, RIBBON[0]).first().expect("the first tab is on the strip").left() - left;
+        assert!(lead > 0.5, "the strip leads in {room}: {lead}");
+        assert!(
+            right - share.right() >= lead - 0.5,
+            "the end item keeps the lead's inset at the end in {room}: {} against {lead}",
+            right - share.right()
+        );
+    }
+}
+
+/// The overflow button of a ribbon strip ends before its first end item, so the two hit areas do not overlap
+/// (storytold/wordcraft#7164).
+#[trial]
+fn the_overflow_button_ends_before_the_first_end_item() {
+    use craft_behavior::IconId;
+    use craft_ui::runtime::commands::EditCommands;
+    use craft_ui::tabs::StripEnd;
+    let mut overflowed = false;
+    for room in [300.0, 400.0, 500.0] {
+        let items = [StripEnd::command("Share", IconId::new("link").into(), EditCommands::Copy)];
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            ui.set_max_width(room);
+            let keys: Vec<usize> = (0..RIBBON.len()).collect();
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Ribbon").kind(TabKind::Ribbon).shown(1).roles(ribbon_role).trailing(&items);
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(RIBBON[*key]).role(ribbon_role(key)));
+        };
+        frames.idle(3, &mut show);
+        let tree = frames.tree();
+        let bounds =
+            |name: &str| tree.with_role(Role::BUTTON).iter().find(|key| tree.name_of(**key) == Some(name)).and_then(|key| tree.bounds_of(*key));
+        let Some(more) = bounds("More tabs") else { continue };
+        overflowed = true;
+        let share = bounds("Share").expect("the Share item is on the strip");
+        assert!(more.right() <= share.left() + 0.01, "More tabs ends before Share in {room}: {} against {}", more.right(), share.left());
+    }
+    assert!(overflowed, "a narrow room overflows the tabs");
+}
+
 /// The width of the one end item, named "Comments", of a ribbon strip in a wide room: a menu item when `menu`, else a
 /// command item with the same label and icon.
 fn comments_width(menu: bool) -> f32 {
@@ -2157,6 +2225,94 @@ fn underlined_panel_tabs_short_of_room_elide_and_shrink_the_shown_tab() {
     assert!(!plain_elided, "plain panel tabs clip their labels with no ellipsis");
     assert!(elided, "an underlined panel tab cut short ends its label in an ellipsis");
     assert!(shown.width() < plain_shown.width(), "the shown underlined tab {shown:?} shrinks where a plain one keeps its title {plain_shown:?}");
+}
+
+/// The panel names of a block strip short of room: the shown tab ([`BLOCK_SHOWN`]) fits, the others shrink.
+const BLOCK_NAMES: [&str; 4] = ["Transform", "Pathfinder", "Align", "Navigator"];
+const BLOCK_SHOWN: usize = 2;
+
+/// A strip of `look` panel tabs named [`BLOCK_NAMES`] in a room `width` points wide, at `scale` and in `direction`.
+fn block_strip(look: craft_ui::tabs::PanelTabLook, width: f32, scale: f32, direction: craft_ui::runtime::env::Direction) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2, 3];
+        let source = keyed(&keys, |key: &usize| *key);
+        let strip = TabStrip::new("Panels").kind(TabKind::Panel).panel_look(look).shown(BLOCK_SHOWN);
+        let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(BLOCK_NAMES[*key]));
+    });
+    fixture.scale(craft_ui::runtime::env::Scale::new(scale)).direction(direction);
+    fixture.room(egui::Vec2::new(width, 120.0)).settle();
+    fixture
+}
+
+/// Short of room, block panel tabs (VectorCraft's) end a cut label in an ellipsis inside the tab, where plain panel
+/// tabs clip it mid-letter, and lay their tabs out as plain tabs do; a name that fits is painted whole. At every scale
+/// and in both directions.
+#[trial]
+fn block_panel_tabs_short_of_room_end_a_cut_name_in_an_ellipsis() {
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::tabs::PanelTabLook;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let mut block = block_strip(PanelTabLook::Block, 200.0, scale, direction);
+            let plain = block_strip(PanelTabLook::Plain, 200.0, scale, direction);
+            let shapes = block.frame_shapes();
+            let case = format!("{direction:?} at scale {scale}");
+            for name in BLOCK_NAMES {
+                let (rects, plain_rects) = (tab_rects(block.tree(), name), tab_rects(plain.tree(), name));
+                assert_eq!(rects, plain_rects, "{case}: the block tab {name} lies where the plain one does");
+            }
+            let shown = BLOCK_NAMES[BLOCK_SHOWN];
+            assert!(
+                block.texts().iter().any(|run| run.text == shown && !run.elided),
+                "{case}: the shown tab {shown}, which fits, is painted whole: {:?}",
+                block.texts()
+            );
+            let mut cut = 0;
+            for name in BLOCK_NAMES.iter().filter(|name| **name != shown) {
+                let Some(tab) = tab_rects(block.tree(), name).first().copied() else { continue };
+                let Some(run) = block.texts().iter().find(|run| run.text == *name) else { continue };
+                if !run.elided {
+                    continue;
+                }
+                cut += 1;
+                let painted = shapes.iter().any(|shape| {
+                    matches!(shape, egui::Shape::Text(text)
+                        if text.galley.job.text.strip_suffix('\u{2026}').is_some_and(|kept| !kept.is_empty() && name.starts_with(kept))
+                            && tab.expand(0.5).contains_rect(text.visual_bounding_rect()))
+                });
+                assert!(painted, "{case}: the cut name {name} ends in an ellipsis inside its tab {tab:?}");
+            }
+            assert!(cut > 0, "{case}: a 200-point room cuts a name: {:?}", block.texts());
+        }
+    }
+}
+
+/// Hovering a block panel tab whose name is cut shows the whole name as a tooltip; a tab whose name fits shows none.
+#[trial]
+fn hovering_a_cut_block_tab_shows_its_whole_name() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::tabs::PanelTabLook;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut fixture = block_strip(PanelTabLook::Block, 200.0, 1.0, direction);
+        let cut = *BLOCK_NAMES
+            .iter()
+            .find(|name| fixture.texts().iter().any(|run| run.text == **name && run.elided))
+            .expect("a 200-point room cuts a name");
+        let tab = tab_rect(fixture.tree(), cut);
+        fixture.frame(vec![moved(tab.center())]).advance(DELAY).settle();
+        assert!(
+            fixture.texts().iter().any(|run| run.text == cut && !run.elided),
+            "{direction:?}: hovering the cut tab {cut} shows its whole name: {:?}",
+            fixture.texts()
+        );
+        let mut fixture = block_strip(PanelTabLook::Block, 200.0, 1.0, direction);
+        let whole = BLOCK_NAMES[BLOCK_SHOWN];
+        let tab = tab_rect(fixture.tree(), whole);
+        fixture.frame(vec![moved(tab.center())]).advance(DELAY).settle();
+        let count = fixture.texts().iter().filter(|run| run.text == whole).count();
+        assert_eq!(count, 1, "{direction:?}: hovering the tab {whole}, which fits, shows no tooltip: {:?}", fixture.texts());
+    }
 }
 
 /// Underlined panel tabs share a narrowing strip down to two letters and the ellipsis before one of them goes to the

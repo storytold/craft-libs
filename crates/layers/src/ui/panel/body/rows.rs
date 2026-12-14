@@ -5,6 +5,8 @@ use craft_keymap::Mods;
 use craft_ui::contract::{BodyCx, MemoKey, MemoProps, OpenChange, Revision, SweepApply, Tracked};
 use craft_ui::list::{ThumbTarget, tree_steps};
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::Arc;
 
 use super::super::context::PanelContext;
@@ -46,22 +48,40 @@ pub(in crate::ui::panel) struct RowsModel<Id> {
     pub(in crate::ui::panel) rows: Vec<DisplayRow<Id>>,
     /// The row keys in display order.
     keys: Vec<LayerRowKey<Id>>,
-    /// The filter left a layer out: rows list at their shown depth, so a drop finds its place by its neighbours.
+    /// The first displayed position of a row key, for selection and keyboard lead lookups.
+    positions: HashMap<LayerRowKey<Id>, usize>,
+    /// The filter left a layer out.
     pub(in crate::ui::panel) filtered: bool,
+    /// The filter left a layer out and lists a layer it held at a shallower depth: the depths no longer tell which
+    /// layer holds a row, so a drop finds its place by its neighbors.
+    flattened: bool,
     /// The number the list keeps its display order by: it follows the key.
     revision: u64,
 }
 
-impl<Id: Clone + PartialEq> RowsModel<Id> {
+impl<Id: Clone + Eq + Hash> RowsModel<Id> {
     /// The rows of `tree` for `filter`, with the groups in `opened` shown open besides the tree's own.
     fn walk<T: LayerTree<Id = Id>>(tree: &T, filter: &LayerFilter, opened: &[Id], revision: u64) -> Self {
         let active = filter.active();
-        let mut walk =
-            Walk { tree, filter, active, open_all: active && filter.lists_closed_contents(), holds: filter.keeps_holders(), opened, left_out: false };
+        let mut walk = Walk {
+            tree,
+            filter,
+            active,
+            open_all: active && filter.lists_closed_contents(),
+            holds: filter.keeps_holders(),
+            opened,
+            left_out: false,
+            promoted: false,
+        };
         let mut rows = Vec::new();
         push_level(&mut walk, tree.children(None), Level { shown: 0, true_depth: 0 }, &mut rows);
-        let keys = rows.iter().map(|row| row.key.clone()).collect();
-        RowsModel { rows, keys, filtered: walk.left_out, revision }
+        let mut keys = Vec::with_capacity(rows.len());
+        let mut positions = HashMap::with_capacity(rows.len());
+        for (at, row) in rows.iter().enumerate() {
+            keys.push(row.key.clone());
+            positions.entry(row.key.clone()).or_insert(at);
+        }
+        RowsModel { rows, keys, positions, filtered: walk.left_out, flattened: walk.promoted, revision }
     }
 }
 
@@ -92,6 +112,11 @@ impl<'t, T: LayerTree> LayerRows<'t, T> {
         self.model.filtered
     }
 
+    /// Whether the rows' depths no longer tell which layer holds each ([`RowsModel`]).
+    pub(in crate::ui::panel) fn flattened(&self) -> bool {
+        self.model.flattened
+    }
+
     pub(in crate::ui::panel) fn keys(&self) -> &[LayerRowKey<T::Id>] {
         &self.model.keys
     }
@@ -106,6 +131,10 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
         self.model.rows[at].key.clone()
     }
 
+    fn index_of(&self, key: &LayerRowKey<T::Id>) -> Option<usize> {
+        self.model.positions.get(key).copied()
+    }
+
     fn depth(&self, at: usize) -> usize {
         self.model.rows[at].depth
     }
@@ -114,10 +143,10 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
         self.model.rows[at].has_children
     }
 
+    /// A [`LayerKind::Layer`] row holds other rows, so it takes a drop into itself when it is empty too.
     fn allows_center_drop(&self, at: usize) -> bool {
         let row = &self.model.rows[at];
-        row.has_children
-            || matches!(&row.key, LayerRowKey::Layer(id) if self.tree.info(id).kind == LayerKind::Layer && self.tree.parent(id).is_some())
+        row.has_children || matches!(&row.key, LayerRowKey::Layer(id) if self.tree.info(id).kind == LayerKind::Layer)
     }
 
     fn open(&self, at: usize) -> bool {
@@ -138,6 +167,10 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
 }
 
 impl<T: LayerTree> ItemSource<LayerRowKey<T::Id>> for LayerRows<'_, T> {
+    fn indexed_auto_rows(&self) -> bool {
+        self.model.positions.len() == self.model.rows.len()
+    }
+
     fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
         match &self.model.rows[at].key {
             LayerRowKey::Layer(id) if *column == EYE => self.tree.info(id).visible,
@@ -206,6 +239,8 @@ struct Walk<'a, T: LayerTree> {
     opened: &'a [T::Id],
     /// A layer was not listed.
     left_out: bool,
+    /// A layer that was not listed held a listed one, which lists at a shallower depth than its own.
+    promoted: bool,
 }
 
 fn push_level<T: LayerTree>(walk: &mut Walk<'_, T>, children: Vec<T::Id>, level: Level, out: &mut Vec<DisplayRow<T::Id>>) {
@@ -244,6 +279,7 @@ fn push_level<T: LayerTree>(walk: &mut Walk<'_, T>, children: Vec<T::Id>, level:
         if open {
             let inner = Level { shown: level.shown + usize::from(shown), true_depth: level.true_depth + 1 };
             push_level(walk, below, inner, out);
+            walk.promoted |= !shown && out.len() > after_sub_rows;
         }
         if shown && walk.open_all {
             // A group with no match inside has nothing to open.

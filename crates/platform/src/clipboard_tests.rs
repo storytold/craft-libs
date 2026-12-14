@@ -625,6 +625,36 @@ mod reopen {
     }
 
     #[test]
+    fn a_retired_handle_waits_and_a_failed_reopen_waits_longer() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let (clock, attempts) = (Clock::new(), Cell::new(0));
+        let mut cb = Reopen::new(&LOGGED);
+        // Retiring a handle that isn't open sets no wait.
+        cb.retire(clock.now(), "lost");
+        assert_eq!(cb.get(Asker::Probe, || clock.now(), || Ok(5), name).copied(), Some(5));
+        cb.retire(clock.now(), "lost");
+        assert!(cb.opened().is_none() && cb.failed());
+        assert!(!LOGGED.load(Ordering::Relaxed), "a retirement is not an outage");
+        let mut ask = |by| {
+            clock.advance(by);
+            let open = || {
+                attempts.set(attempts.get() + 1);
+                fail()
+            };
+            cb.get(Asker::Probe, || clock.now(), open, name).is_some()
+        };
+        assert!(!ask(FIRST_WAIT / 2));
+        assert_eq!(attempts.get(), 0, "no reopen before the wait is over");
+        assert!(!ask(FIRST_WAIT / 2));
+        assert_eq!(attempts.get(), 1);
+        // The failed reopen doubles the wait it started from.
+        assert!(!ask(FIRST_WAIT));
+        assert_eq!(attempts.get(), 1);
+        assert!(!ask(FIRST_WAIT));
+        assert_eq!(attempts.get(), 2);
+    }
+
+    #[test]
     fn a_handle_not_yet_asked_is_neither_open_nor_failed() {
         static LOGGED: AtomicBool = AtomicBool::new(false);
         let clock = Clock::new();

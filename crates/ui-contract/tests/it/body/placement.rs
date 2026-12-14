@@ -361,6 +361,110 @@ fn a_float_placed_by_its_top_share_keeps_its_top_within_bounds_as_its_body_grows
     }
 }
 
+/// The windows a centered float shows in.
+const WINDOW: Vec2 = Vec2::new(800.0, 600.0);
+const SMALL_WINDOW: Vec2 = Vec2::new(640.0, 480.0);
+
+/// Runs a centered float that holds a control and, below it, a row `row` tall (none at 0), until it rests, and returns
+/// the float's rect and the control's.
+fn centered_with_row(frames: &mut Frames, overlay: &Overlay, row: f32) -> (Rect, Rect) {
+    let (shown, log) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()));
+    let (control, below) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    frames.idle(4, |ui: &mut Ui| {
+        let props = ContainerProps::new().mount(Mount::Layer(overlay.clone())).sizing(Sizing::Content).scroll(Scroll::vertical());
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("centered").show(ui, |ui, _| {
+            Probe::new(&control).size(BODY).id_salt("control").show(ui);
+            if row > 0.0 {
+                Probe::new(&below).size(Vec2::new(BODY.x, row)).id_salt("row").show(ui);
+            }
+        });
+        shown.set(out.output.rect);
+    });
+    (shown.get(), control.into_inner().rect)
+}
+
+/// A centered float keeps its top edge, its center across and its controls where they are when a row appears below them
+/// and when it goes again. A row too tall for the room below moves the float up only as far as its bottom edge needs to
+/// stay inside, and without the row it is back at the top it opened at.
+#[trial]
+fn a_centered_float_keeps_its_top_as_rows_appear_and_go() {
+    for overlay in [
+        Overlay::floating(),
+        Overlay::floating().bounds(BOUNDS),
+        Overlay::floating().movable(true).drag_bounds(DragBounds::TitleVisible),
+        Overlay::floating().movable(true).drag_bounds(DragBounds::TitleVisible).bounds(BOUNDS),
+    ] {
+        let region = overlay.bounds.unwrap_or(Rect::from_min_size(Pos2::ZERO, WINDOW));
+        let mut frames = Frames::new();
+        frames.window(WINDOW);
+        let (opened, control) = centered_with_row(&mut frames, &overlay, 0.0);
+        assert!((opened.center() - region.center()).abs().max_elem() < SLACK, "it opens centered in {region:?}: {opened:?}");
+        let (grown, below) = centered_with_row(&mut frames, &overlay, BODY.y);
+        assert!(grown.height() > opened.height() + BODY.y - SLACK, "the row makes it taller: {opened:?}, {grown:?}");
+        assert!((grown.top() - opened.top()).abs() < SLACK, "its top stays: {opened:?}, {grown:?}");
+        assert!((grown.center().x - opened.center().x).abs() < SLACK, "it stays centered across: {opened:?}, {grown:?}");
+        assert!(near(below, control), "the control stays: {control:?}, {below:?}");
+        let (full, _) = centered_with_row(&mut frames, &overlay, region.height() * 0.6);
+        assert!(full.top() < opened.top() - SLACK, "a row taller than the room below moves it up: {opened:?}, {full:?}");
+        assert!((full.bottom() - region.bottom()).abs() < SLACK, "it moves up no further than it needs: {full:?} in {region:?}");
+        let (oversized, _) = centered_with_row(&mut frames, &overlay, region.height() * 2.0);
+        if oversized.height() > region.height() {
+            assert!(
+                (oversized.top() - region.top()).abs() < SLACK,
+                "a float taller than its bounds starts at their top: {oversized:?} in {region:?}"
+            );
+        } else {
+            assert!(region.expand(SLACK).contains_rect(oversized), "capped content stays inside the region: {oversized:?} in {region:?}");
+        }
+        let (back, control_back) = centered_with_row(&mut frames, &overlay, 0.0);
+        assert!(near(back, opened) && near(control_back, control), "without the row it is where it opened: {opened:?}, {back:?}");
+    }
+}
+
+/// An explicitly positioned float keeps the title-only rule when content grows below the window.
+#[trial]
+fn an_explicit_float_keeps_its_title_only_bounds_as_content_grows() {
+    let mut frames = Frames::new();
+    frames.window(WINDOW);
+    let overlay = Overlay::floating().movable(true).drag_bounds(DragBounds::TitleVisible).placed_at(Pos2::new(200.0, 400.0));
+    let (opened, _) = centered_with_row(&mut frames, &overlay, 0.0);
+    let (grown, _) = centered_with_row(&mut frames, &overlay, 300.0);
+    assert!(grown.height() > opened.height() + SLACK, "the content grows: {opened:?}, {grown:?}");
+    assert!((grown.top() - opened.top()).abs() < SLACK, "explicit placement keeps its top: {opened:?}, {grown:?}");
+    assert!(grown.bottom() > WINDOW.y + SLACK, "the title-only rule allows content below the window: {grown:?}");
+    let (back, _) = centered_with_row(&mut frames, &overlay, 0.0);
+    assert!(near(back, opened), "shrinking restores the opening size and position: {opened:?}, {back:?}");
+}
+
+/// A centered float is centered by its height at the time when its window changes size, when it opens again and when it
+/// stops hanging from an anchor.
+#[trial]
+fn a_centered_float_centers_again_in_a_resized_window_and_when_it_reopens() {
+    let centered = |rect: Rect, window: Vec2| (rect.center() - window.to_pos2() / 2.0).abs().max_elem() < SLACK;
+    let mut frames = Frames::new();
+    frames.window(WINDOW);
+    let overlay = Overlay::floating();
+    centered_with_row(&mut frames, &overlay, 0.0);
+    let (grown, _) = centered_with_row(&mut frames, &overlay, BODY.y);
+    assert!(!centered(grown, WINDOW), "the row grew it downward: {grown:?}");
+    frames.window(SMALL_WINDOW);
+    let (resized, _) = centered_with_row(&mut frames, &overlay, BODY.y);
+    assert!(centered(resized, SMALL_WINDOW), "the resized window centers it: {resized:?}");
+    let (shrunk, _) = centered_with_row(&mut frames, &overlay, 0.0);
+    assert!(!centered(shrunk, SMALL_WINDOW), "it keeps the top the resize gave it: {shrunk:?}");
+    let anchored = overlay.clone().place(Place::anchored(Anchor::Rect(START), Side::Below, Align::Start));
+    centered_with_row(&mut frames, &anchored, 0.0);
+    let (released, _) = centered_with_row(&mut frames, &overlay, 0.0);
+    assert!(centered(released, SMALL_WINDOW), "off its anchor it centers: {released:?}");
+    let fixed = overlay.clone().placed_at(Pos2::new(100.0, 100.0));
+    centered_with_row(&mut frames, &fixed, BODY.y);
+    let (unplaced, _) = centered_with_row(&mut frames, &overlay, BODY.y);
+    assert!(centered(unplaced, SMALL_WINDOW), "after fixed placement it centers: {unplaced:?}");
+    frames.idle(2, |_: &mut Ui| {});
+    let (reopened, _) = centered_with_row(&mut frames, &overlay, BODY.y);
+    assert!(centered(reopened, SMALL_WINDOW), "it opens centered again: {reopened:?}");
+}
+
 /// A resizable float placed by its top share within bounds, with a default size taller than the bounds, takes at most
 /// the room below its top: its top stays at the share and it ends inside the bounds. Guards against a default size
 /// held only to the screen, which the keep rule then pushed up past the share.
@@ -584,4 +688,50 @@ fn a_memoized_layer_that_grows_replays_as_it_runs() {
     frames.idle(4, &mut show);
     let runs = last_frame_memo_runs(&frames.ctx);
     assert!(runs.iter().any(|(name, _, run)| name.contains("HeldLayer") && *run == MemoRun::Replayed), "the grown layer's view replays: {runs:?}");
+}
+
+#[derive(MemoProps)]
+struct Underneath {}
+
+fn underneath(_: &mut Underneath, ui: &mut Ui) {
+    allocate(ui, Vec2::new(400.0, 400.0));
+}
+
+/// Dragging a floating layer far enough that its area moves completely off the initial press origin keeps a settled
+/// memoized view on the background layer underneath replaying instead of treating the exposed origin as a background press.
+#[trial]
+fn dragging_a_floating_layer_past_its_press_origin_replays_a_settled_background_view() {
+    let (caller, mut frames) = (Caller::new(), Frames::new());
+    audit_replays(&frames.ctx, true);
+    let overlay = Overlay::floating().modeless().movable(true);
+    let mut floating = caller.show(&overlay);
+    let mut show = |ui: &mut Ui| {
+        MemoView::new("underneath", Underneath {}, underneath).show(ui);
+        floating(ui);
+    };
+    frames.idle(4, &mut show);
+
+    let from = header_of(START);
+    frames.frame(vec![pointer::moved(from), pointer::press(from)], &mut show);
+    for dy in [40.0, 120.0, 200.0] {
+        let at = from + Vec2::new(0.0, dy);
+        frames.frame(vec![pointer::moved(at)], &mut show);
+        let runs = last_frame_memo_runs(&frames.ctx);
+        assert!(
+            !runs.iter().any(|(name, _, run)| name.contains("Underneath") && *run == MemoRun::Ran),
+            "background MemoView must not wake when the floating layer moves past the press origin (dy={dy}): {runs:?}"
+        );
+        assert!(
+            runs.iter().any(|(name, _, run)| name.contains("Underneath") && *run == MemoRun::Replayed),
+            "background MemoView replays at dy={dy}: {runs:?}"
+        );
+    }
+    assert!(caller.rect.get().min.y > from.y + 100.0, "the floating layer moved well past the initial press origin: {:?}", caller.rect.get());
+    let end = from + Vec2::new(0.0, 200.0);
+    frames.frame(vec![pointer::release(end)], &mut show);
+    let runs = last_frame_memo_runs(&frames.ctx);
+    assert!(
+        !runs.iter().any(|(name, _, run)| name.contains("Underneath") && *run == MemoRun::Ran),
+        "releasing the floating drag leaves the background MemoView replayed: {runs:?}"
+    );
 }
