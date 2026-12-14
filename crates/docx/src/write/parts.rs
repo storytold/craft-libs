@@ -248,14 +248,9 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     if !doc.sources.is_empty() {
         let mut item_rels = PartRels::default();
         item_rels.add(rt::CUSTOM_XML_PROPS, "itemProps1.xml", false);
-        push_part(
-            &mut entries,
-            &mut overrides,
-            "customXml/item1.xml",
-            bibliography_xml(doc),
-            "application/vnd.openxmlformats-officedocument.customXml+xml",
-            item_rels,
-        );
+        // Word discovers the bibliography store when its data part uses the default XML type.
+        entries.push(("customXml/_rels/item1.xml.rels".into(), item_rels.xml()));
+        entries.push(("customXml/item1.xml".into(), bibliography_xml(doc)));
         push_part(
             &mut entries,
             &mut overrides,

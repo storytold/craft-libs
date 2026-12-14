@@ -1082,6 +1082,9 @@ impl<'p> Pass<'p> {
         let short = option.short_slider();
         let mut show = |ui: &mut Ui| {
             let mut slider = SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout);
+            if let Some(places) = option.truncated_range_display {
+                slider = slider.truncate_display(places);
+            }
             if let Some(key) = &line.automation_key {
                 slider = slider.automation_key(key.clone());
             }
@@ -1166,6 +1169,9 @@ impl<'p> Pass<'p> {
                 .popup_slider(range.clone())
                 .snap_popup_slider(set_step.is_some())
                 .scrub_by_label();
+                if let Some(places) = line.param.option().truncated_range_display {
+                    field = field.truncate_display(places);
+                }
                 if let Some(key) = &line.automation_key {
                     field = field.automation_key(key.clone());
                 }
@@ -1174,6 +1180,9 @@ impl<'p> Pass<'p> {
                 }
                 if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
                     field = field.step(step).snap_typed(set_step.is_some());
+                }
+                if line.param.option().step_from_typed {
+                    field = field.step_from_typed();
                 }
                 // The row's codec reads typed text, as a number row's does.
                 if let Some(codec) = line.param.option().codec() {
@@ -1419,6 +1428,9 @@ impl<'p> Pass<'p> {
             }
             if every_option {
                 select = select.lists_every_option();
+            }
+            if let Some(pictures) = row.option_pictures() {
+                select = select.picture(|id, cx, rect| (pictures.paint)(id.as_str(), cx, rect)).picture_aspect(pictures.aspect);
             }
             let shown = select.show(ui);
             self.note(&shown.events, |v| Some(FieldValue::Text(v)));

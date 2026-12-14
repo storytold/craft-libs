@@ -6,13 +6,14 @@ use crate::runtime::requests::PathKind;
 
 use crate::contract::Show as _;
 use crate::display::Text;
+use crate::list::ThumbAspect;
 use crate::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 use crate::patterns::form_dialogs::{NumberUnit, Param, ParamKind};
 use crate::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use crate::runtime::env::{Env, UnitKind};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 
-use egui::Ui;
+use egui::{Shape, Stroke, Ui};
 
 const SPEC: &str = r#"{"radius":0.1..1000=1,"method":"spin|zoom","smooth":bool,"seed":u32=0,"tint":color=#336699}"#;
 
@@ -345,6 +346,18 @@ fn param_choice_separated(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ];
     let params = vec![Param::new("paper", "Paper Size", ParamKind::choice(sizes, Some("letter".to_owned()))).separated_at(3)];
     ParamRows::new("Page Setup", &params, data.bind("fields", DialogFields::new())).show(ui).into()
+}
+
+/// A Choice row with a picture before each option: a ramp that runs one way or the other.
+#[story(ParamRows<'static>, covers = [], drive = Drive::Never)]
+fn param_choice_pictures(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ramps = vec![("rising".to_owned(), "Rising".into()), ("falling".to_owned(), "Falling".into())];
+    let ramp = ParamKind::choice(ramps, Some("rising".to_owned()));
+    let row = Param::new("ramp", "Ramp", ramp).option_pictures(ThumbAspect::new(3, 1), |id, cx, rect| {
+        let peak = if id == "rising" { rect.right_top() } else { rect.left_top() };
+        cx.data_shapes([Shape::convex_polygon(vec![peak, rect.right_bottom(), rect.left_bottom()], cx.ink(), Stroke::NONE)]);
+    });
+    ParamRows::new("Gradient", &[row], data.bind("fields", DialogFields::new())).show(ui).into()
 }
 
 #[story(ParamRows<'static>, covers = [], drive = Drive::Never)]

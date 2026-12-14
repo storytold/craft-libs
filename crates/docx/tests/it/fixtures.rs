@@ -1294,6 +1294,22 @@ fn with_settings(settings: Option<&str>) -> Document {
     }
 }
 
+/// `w:adjustLineHeightInTable` puts table-cell text on the document grid; it is off when absent.
+#[test]
+fn table_line_grid_compatibility_flag_is_read() {
+    assert!(!with_settings(None).settings.adjust_line_height_in_table);
+    for (flag, expected) in [
+        ("", false),
+        (r#"<w:adjustLineHeightInTable w:val="0"/>"#, false),
+        (r#"<w:adjustLineHeightInTable w:val="false"/>"#, false),
+        (r#"<w:adjustLineHeightInTable/>"#, true),
+        (r#"<w:adjustLineHeightInTable w:val="1"/>"#, true),
+    ] {
+        let settings = format!("<w:compat>{flag}</w:compat>");
+        assert_eq!(with_settings(Some(&settings)).settings.adjust_line_height_in_table, expected, "{flag}");
+    }
+}
+
 #[test]
 fn table_contextual_spacing_compatibility_flag_is_read() {
     assert!(!with_settings(None).settings.allow_space_of_same_style_in_table);
@@ -2857,7 +2873,10 @@ fn missing_list_start_keeps_instance_overrides() {
         ("", r#"<w:startOverride w:val="0"/>"#, 0),
         ("", r#"<w:startOverride w:val="1"/>"#, 1),
         (r#"<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 0),
-        (r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 1),
+        // A level the list defines itself first counts from the abstract list's start (Word for
+        // Windows: 0. 1. 2.; wordcraft#7381). Its own start is used when a start override is beside
+        // it, or when a paragraph of a higher level restarts it.
+        (r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 0),
         (r#"<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, r#"<w:startOverride w:val="5"/>"#, 5),
     ] {
         let instance = format!(r#"<w:lvlOverride w:ilvl="0">{explicit_override}{definition}</w:lvlOverride>"#);
