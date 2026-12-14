@@ -3,7 +3,10 @@ use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use egui::{Key, Modifiers};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 fn field(start: f64, opted_in: bool, custom: bool) -> (Fixture, Rc<Cell<Option<f64>>>) {
     let value = Rc::new(Cell::new(Some(start)));
@@ -95,4 +98,41 @@ fn ordinary_fields_and_custom_steppers_keep_their_rules() {
     let (mut custom, value) = field(51.0, true, true);
     custom.key(Key::ArrowUp, Modifiers::SHIFT).settle();
     assert_eq!(value.get(), Some(58.0), "the custom ladder still owns the step");
+}
+
+#[trial]
+fn dialog_opt_in_preserves_custom_stepper_modifier_scales_and_landed_values() {
+    for (modifiers, scale) in
+        [(Modifiers::NONE, 1.0), (Modifiers::ALT, 0.1), (Modifiers { shift: true, alt: true, ..Modifiers::NONE }, 1.0), (Modifiers::SHIFT, 10.0)]
+    {
+        for opted_in in [false, true] {
+            let value = Rc::new(Cell::new(Some(51.0)));
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let (held, recorded) = (Rc::clone(&value), Rc::clone(&calls));
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = held.get();
+                let callback = Rc::clone(&recorded);
+                let field = NumberField::new("Custom ladder", Bind::bound(&mut now)).range(0.0..=100.0).step(1.0).fixed_decimals(1).stepper(
+                    move |from, direction, scale| {
+                        callback.borrow_mut().push((from, direction, scale));
+                        from + f64::from(direction) * scale
+                    },
+                );
+                let field = if opted_in { field.dialog_step_keys() } else { field };
+                field.show(ui);
+                held.set(now);
+            });
+            fixture.settle();
+            let target = fixture.by_label("Custom ladder").expect("the real custom-stepped field");
+            fixture.click(&target).settle();
+            calls.borrow_mut().clear();
+            fixture.key(Key::ArrowUp, modifiers).settle();
+            assert_eq!(
+                calls.borrow().as_slice(),
+                &[(51.0, 1, scale)],
+                "opted_in={opted_in}, {modifiers:?}: the host callback keeps its original scale"
+            );
+            assert_eq!(value.get(), Some(51.0 + scale), "the custom callback's result reaches the bound value");
+        }
+    }
 }
