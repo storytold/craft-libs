@@ -381,6 +381,11 @@ pub struct Session {
     /// The recorded silence that `edit.room_tone_fill` fills gaps with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_tone: Option<crate::RoomTone>,
+    /// Recognised words, one transcript per audio source. Older readers ignore it and drop it
+    /// on save, which loses only words that can be recognised again, so it keeps the lower
+    /// format version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transcripts: Vec<crate::Transcript>,
     #[serde(skip)]
     pub pool: SourcePool,
     /// The folder relative source paths point into: where the session was opened or last saved.
@@ -447,6 +452,7 @@ impl Session {
             comments: String::new(),
             midi_originals: std::collections::BTreeMap::new(),
             room_tone: None,
+            transcripts: Vec::new(),
             pool: SourcePool::default(),
             folder: None,
         };
@@ -925,6 +931,13 @@ impl Session {
         self.sources.iter_mut().for_each(|s| truncate_chars(&mut s.name, MAX_NAME_CHARS));
         // A room tone must play part of a source the session still lists.
         self.room_tone = self.room_tone.and_then(|t| self.sources.iter().find(|s| s.id == t.source).and_then(|s| t.sanitized(s.frames)));
+        // A transcript belongs to a source the session still lists, one per source.
+        let mut transcribed = std::collections::BTreeSet::new();
+        self.transcripts = std::mem::take(&mut self.transcripts)
+            .into_iter()
+            .filter(|t| transcribed.insert(t.source))
+            .filter_map(|t| self.sources.iter().find(|s| s.id == t.source).and_then(|s| t.sanitized(s.frames)))
+            .collect();
         // Drop performances whose clip no longer exists anywhere (any playlist).
         let clip_ids: std::collections::BTreeSet<u64> =
             self.tracks.iter().flat_map(|t| t.playlists.iter().flat_map(|p| p.clips.iter().map(|c| c.id.0))).collect();
@@ -1477,6 +1490,40 @@ mod tests {
         assert_eq!(Session::from_json(&s.to_json().unwrap()).unwrap().room_tone, None, "an unknown source is dropped");
         s.room_tone = None;
         assert!(!s.to_json().unwrap().contains("room_tone"), "sessions without one are written as before");
+    }
+
+    #[test]
+    fn transcripts_survive_a_save_for_listed_sources_only_and_keep_the_base_version() {
+        use crate::{Transcript, TranscriptSpan, TranscriptWord};
+        let mut s = Session::default();
+        let id = SourceId(s.alloc());
+        s.sources.push(crate::Source {
+            id,
+            name: "Dialogue".into(),
+            path: "Dialogue.wav".into(),
+            channels: 1,
+            frames: 1000,
+            sample_rate: 48_000,
+            format: crate::FileFormat::Wav,
+            media_identity: None,
+            original_media_identity: None,
+            reference: Default::default(),
+            time_reference: 0,
+            unsaved: false,
+        });
+        let span = TranscriptSpan { start: 0, end: 900, model: "whisper-base".into(), language: "en".into() };
+        let words = vec![TranscriptWord { start: 100, end: 300, text: "Please".into(), confidence: 0.8, speaker: 0 }];
+        let heard = Transcript { source: id, spans: vec![span.clone()], words: words.clone() };
+        let elsewhere = Transcript { source: SourceId(999), spans: vec![span.clone()], words };
+        let again = Transcript { source: id, spans: vec![span], words: Vec::new() };
+        s.transcripts = vec![heard.clone(), elsewhere, again];
+
+        let text = s.to_json().unwrap();
+        let head: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(head["format_version"], serde_json::json!(Session::BASE_FORMAT_VERSION), "an older reader may drop them");
+        assert_eq!(Session::from_json(&text).unwrap().transcripts, vec![heard], "the first per listed source");
+        s.transcripts.clear();
+        assert!(!s.to_json().unwrap().contains("transcripts"), "sessions without one are written as before");
     }
 
     #[test]

@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-scraft-format: sessions keep transcripts of their audio
+
+- `Session::transcripts` holds recognised words, one `Transcript` per audio source. Each `TranscriptWord` (text,
+  confidence, speaker) and each `TranscriptSpan` (a transcribed stretch, with the model and language used) is timed in
+  the source's samples, so moving, trimming or copying a clip leaves the words on the audio they were heard in. A span
+  with no words had no speech; outside every span the source was not transcribed.
+- On read, a transcript of a source the session no longer lists is dropped, as is a second transcript of the same
+  source. Spans are cut to the source and merged where they overlap. Words outside every span, empty or without text
+  are dropped, and long text and out-of-range confidence are brought into range.
+- Sessions without transcripts are written as before. Sessions with them keep the lowest format version: an older
+  reader ignores the field and drops it on save, which loses only words that can be recognised again.
+- `Session` gains a public field, so code that destructures it without `..` must name `transcripts` (SoundCraft's
+  `dirty.rs` does).
+
 ### craft-ui-widgets: semibold document tab titles can use the regular-width face
 
 - `TabTitleWidth`, an env value an app sets at its root, picks the face of a standard-size document tab's title under
