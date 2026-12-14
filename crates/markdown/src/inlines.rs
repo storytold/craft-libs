@@ -362,7 +362,13 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs, images: Images<'_>) 
                             None => images.and_then(|load| load(&dest)).filter(|d| model::image_px(d).is_some()),
                         };
                         match data.and_then(|d| make_img(d, None, None, &alt)) {
-                            Some(im) => nodes.push(Node::Inl(Inline::Image(im))),
+                            Some(im) => {
+                                // A picture has no link target: the enclosing link is lost.
+                                if base.link.is_some() {
+                                    model::dropped(model::Dropped::ImageLink);
+                                }
+                                nodes.push(Node::Inl(Inline::Image(im)));
+                            }
                             None => push_text(&mut nodes, &alt, base),
                         }
                         i = end;

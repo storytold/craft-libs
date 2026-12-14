@@ -66,6 +66,8 @@ pub enum Dropped {
     Spaces,
     /// Markdown table rows and columns past the table limits or the document's cell budget.
     TableCells,
+    /// The link around a Markdown picture: a picture has no link target.
+    ImageLink,
 }
 
 impl Dropped {
@@ -86,6 +88,7 @@ impl Dropped {
                 craft_wordmodel::table::MAX_ROWS,
                 MAX_TABLE_CELLS
             ),
+            Dropped::ImageLink => "import: a picture inside a Markdown link keeps no link; the picture is kept".to_string(),
         }
     }
 

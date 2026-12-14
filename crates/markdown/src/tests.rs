@@ -869,3 +869,18 @@ fn image_descriptions_data_schemes_and_truncated_files() {
     assert_eq!(got[2], (Vec::<String>::new(), "cut".to_string()), "a truncated picture stays its alt text");
     assert_eq!(*asked.borrow(), ["gone.png", "cut.png"], "neither the inner image nor the DATA: URI is asked for");
 }
+
+/// A picture has no link target, so the link around a loaded picture is lost; that is logged,
+/// as the other import limits are, and only when there was a link to lose.
+#[test]
+fn a_linked_picture_logs_the_link_it_loses() {
+    let load = |_: &str| -> Option<Arc<Vec<u8>>> { Some(Arc::new(PNG.to_vec())) };
+    model::begin_import();
+    let got = pictures(&parse_with("![plain](img.png)\n", Some(&load)));
+    assert_eq!(got[0].0, vec!["plain".to_string()]);
+    assert!(!craft_flow::Dropped::ImageLink.reported(), "no link, nothing lost");
+    model::begin_import();
+    let got = pictures(&parse_with("[![shot](img.png)](https://example.com)\n", Some(&load)));
+    assert_eq!(got[0].0, vec!["shot".to_string()]);
+    assert!(craft_flow::Dropped::ImageLink.reported(), "the link around the picture is logged");
+}
