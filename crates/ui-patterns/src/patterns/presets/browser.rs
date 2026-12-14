@@ -373,7 +373,8 @@ impl<'a, K> BrowserBand<'a, K> {
 ///   Shift ranges and Cmd/Ctrl toggles. `PresetEvent::Select` reports a plain pick only.
 /// - **Marks.** A list view can show a toggle for each marked row; pressing it reports `PresetEvent::Mark` without selecting.
 /// - **Row menu.** Rename, Move to, Delete and the host's `row_items` (`row_menu`) act on the row the menu was asked
-///   for, which the browser keeps until the menu closes, else on the selection's lead.
+///   for, which the browser keeps until the menu closes, else on the selection's lead (none with
+///   `row_menu_needs_row`).
 /// - **Actions.** Rows after the presets, below a divider (`actions`): Down from the last preset reaches them, and a
 ///   click or Enter reports `PresetEvent::Action`. They are never selected, dragged or renamed.
 ///
@@ -468,6 +469,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// default.
     #[prop]
     label_double_click_rename: bool,
+    /// A secondary click that lands on no row opens no row menu, even while a preset is selected. Off by default: the
+    /// menu then acts on the selection's lead.
+    #[prop]
+    row_menu_needs_row: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`).
     /// Items, separators and headings show only when one of the rows is an item; with `PresetRowMenu::Host`, a
     /// target with none opens no menu.
@@ -574,6 +579,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             allow_empty_inline_rename: false,
             delete_keys: true,
             label_double_click_rename: false,
+            row_menu_needs_row: false,
             row_items: None,
             drags: false,
             group_heads: GroupHeads::Titled,
@@ -960,6 +966,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             allow_empty_inline_rename,
             delete_keys,
             label_double_click_rename,
+            row_menu_needs_row,
             row_items,
             drags,
             group_heads,
@@ -1113,6 +1120,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 allow_empty_inline_rename,
                 delete_keys,
                 label_double_click_rename,
+                row_menu_needs_row,
                 drags,
                 group_heads,
                 host: (tip_painter.is_some() || row_items.is_some() || !drops.is_empty() || !payloads.is_empty()).then(|| {
@@ -1250,6 +1258,7 @@ struct ListProps<'p, 'a, K: 'static> {
     allow_empty_inline_rename: bool,
     delete_keys: bool,
     label_double_click_rename: bool,
+    row_menu_needs_row: bool,
     drags: bool,
     group_heads: GroupHeads,
     /// The host's closures; `None` without any, so the view keys on its plain props alone.
@@ -1328,6 +1337,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let reveal = props.reveal.clone();
     let mut held = props.selection.clone();
     let mut menu_target = props.menu_target.clone();
+    let row_menu_needs_row = props.row_menu_needs_row;
     let mut open_flags = props.open.clone();
     open_flags.resize(rows.len(), false);
     if names {
@@ -1757,7 +1767,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     }
 
     let target =
-        (row_menu != PresetRowMenu::Off).then(|| menu_target.clone().or_else(|| held.lead.clone()).filter(|key| row_of(key).is_some())).flatten();
+        (row_menu != PresetRowMenu::Off).then(|| menu_target.clone().or_else(|| held.lead.clone().filter(|_| !row_menu_needs_row)).filter(|key| row_of(key).is_some())).flatten();
     // The host's rows show only when one of them is an item: separators and headings alone draw no row to pick. A
     // host-only menu with no item for its target does not open, since it would show as an empty popup strip.
     let host_rows = target
