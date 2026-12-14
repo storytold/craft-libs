@@ -201,6 +201,7 @@ pub(crate) struct AdapterIn<'a> {
     pub rect: Rect,
     pub shown: &'a str,
     pub options: &'a TextOptions,
+    pub arrow_only_step_separator: bool,
     pub filter_draft: &'a dyn Fn(&str) -> String,
     /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
     pub takes_key: &'a dyn Fn(char) -> bool,
@@ -968,6 +969,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // Alt+Down arrives as Open, so it does not count as a value step.
     let key_steps = || {
         egui_input::step_key_pressed(ctx)
+            && (!input.arrow_only_step_separator
+                || input.intents.clone().take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down)).is_some())
             && (input.options.steps_value
                 || (input.options.commit_before_step
                     && input

@@ -1370,7 +1370,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 options.placeholder = Some(cx.words::<TextWords>().automatic.clone());
             }
         }
-        cx.text(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &options);
+        if self.dialog_step_keys {
+            cx.text_with_arrow_step_separator(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &options);
+        } else {
+            cx.text(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &options);
+        }
         let slider_reason =
             if self.presets.is_some() { "Alt+Down opens the presets list; the slider opens by pointer" } else { "Alt+Down opens the slider" };
         let chevron_rects = &placed.trailing[self.chevron_range(chevrons.len())];
