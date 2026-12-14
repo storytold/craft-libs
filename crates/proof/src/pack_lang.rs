@@ -447,4 +447,28 @@ mod tests {
         assert_eq!(hyphenation_locales(l("sr-Latn")), ["sr-latn"]);
         assert_eq!(hyphenation_locales(l("sr-Cyrl")), ["sr-cyrl", "sr"]);
     }
+
+    /// Regions that resolve to one registered pair share one parsed copy. The budget charges a
+    /// registered pair once, so a copy for each region would take memory it does not count.
+    #[test]
+    fn regions_of_a_registered_pair_share_one_parsed_copy() {
+        crate::hold_dictionary_tests();
+        for tag in crate::registered_dictionaries() {
+            crate::unregister_dictionary(&tag);
+        }
+        crate::packs::set_packs_dir(None);
+        crate::set_dictionaries_folder(Some(crate::tests::shared_test_folder()));
+        crate::register_dictionary("qr", b"SET UTF-8\n", b"1\nregword\n").unwrap();
+        let of = |tag: &str| get(l(tag)).0;
+        let first = of("qr");
+        assert!(first.check("regword"));
+        for region in ["qr-aa", "qr-ab"] {
+            assert!(Arc::ptr_eq(&of(region), &first), "{region} shares the copy of the pair");
+        }
+        // A replaced pair is read again.
+        crate::register_dictionary("qr", b"SET UTF-8\n", b"1\nother\n").unwrap();
+        let after = of("qr-aa");
+        assert!(!Arc::ptr_eq(&after, &first) && after.check("other") && !after.check("regword"));
+        crate::unregister_dictionary("qr");
+    }
 }
