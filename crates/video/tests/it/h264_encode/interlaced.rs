@@ -345,6 +345,24 @@ fn an_interlaced_picture_of_an_odd_number_of_macroblock_rows_is_refused() {
     assert!(Encoder::new(cfg).is_ok());
 }
 
+/// The Baseline profile has no interlaced coding (A.2.1: `frame_mbs_only_flag` is 1): either field order is refused
+/// with it, while progressive Baseline and interlaced Main are coded.
+#[test]
+fn interlaced_video_is_refused_with_the_baseline_profile_only() {
+    let check = |profile, interlaced| {
+        let mut cfg = EncoderConfig::new(720, 480, 30_000, 1001);
+        cfg.profile = profile;
+        cfg.interlaced = interlaced;
+        Encoder::new(cfg).err()
+    };
+    assert!(check(Profile::Baseline, None).is_none(), "progressive Baseline");
+    for order in [FieldOrder::TopFirst, FieldOrder::BottomFirst] {
+        assert!(check(Profile::Main, Some(order)).is_none(), "Main, {order:?}");
+        let refused = check(Profile::Baseline, Some(order));
+        assert!(matches!(refused, Some(Error::InvalidConfig(_))), "Baseline, {order:?}: {refused:?}");
+    }
+}
+
 /// Interlaced coding is allowed at levels 2.1 to 4.1 only (Table A-4): a small picture is said to be level 2.1, and
 /// a picture that needs a level above 4.1 (1080 lines at 60 frames a second) is refused.
 #[test]
