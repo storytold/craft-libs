@@ -18,12 +18,14 @@ struct Setup {
     range: (f64, f64),
     bar_steps: bool,
     label_scrub_only: bool,
+    /// The field has a popup slider, whose close key is Alt+Up.
+    popup_slider: bool,
 }
 
 /// An Opacity-like field: whole percents from 1 to 100.
-const OPACITY: Setup = Setup { step: 1.0, range: (1.0, 100.0), bar_steps: true, label_scrub_only: false };
+const OPACITY: Setup = Setup { step: 1.0, range: (1.0, 100.0), bar_steps: true, label_scrub_only: false, popup_slider: false };
 /// A Feather-like field: a tenth of a pixel from 0 to 1000.
-const FEATHER: Setup = Setup { step: 0.1, range: (0.0, 1000.0), bar_steps: true, label_scrub_only: false };
+const FEATHER: Setup = Setup { step: 0.1, range: (0.0, 1000.0), bar_steps: true, label_scrub_only: false, popup_slider: false };
 
 /// A field named "Amount" with a scrubbing side label, at `start`.
 fn field(setup: Setup, start: f64) -> (Fixture, Rc<Cell<Option<f64>>>) {
@@ -39,6 +41,9 @@ fn field(setup: Setup, start: f64) -> (Fixture, Rc<Cell<Option<f64>>>) {
             }
             if setup.label_scrub_only {
                 field = field.label_scrub_only();
+            }
+            if setup.popup_slider {
+                field = field.popup_slider(range.clone());
             }
             field.show(ui);
             shown.set(current);
@@ -66,6 +71,9 @@ fn bar_steps_add_to_the_value_as_it_is() {
     assert_eq!(after_key(OPACITY, 53.0, Key::ArrowUp, Modifiers::NONE), Some(54.0), "53, Up");
     assert_eq!(after_key(OPACITY, 50.0, Key::ArrowUp, Modifiers::ALT), Some(51.0), "50, Alt+Up");
     assert_eq!(after_key(OPACITY, 50.0, Key::ArrowDown, Modifiers::ALT), Some(49.0), "50, Alt+Down");
+    // Alt+Up is a popup's close key; with the slider closed, a bar's field steps instead.
+    let slider = Setup { popup_slider: true, ..OPACITY };
+    assert_eq!(after_key(slider, 50.0, Key::ArrowUp, Modifiers::ALT), Some(51.0), "50, Alt+Up on a field with a popup slider");
     assert_eq!(after_key(OPACITY, 98.0, Key::ArrowUp, Modifiers::SHIFT), Some(100.0), "98, Shift+Up clamps");
     assert_eq!(after_key(OPACITY, 3.0, Key::ArrowDown, Modifiers::SHIFT), Some(1.0), "3, Shift+Down clamps");
     assert_eq!(after_key(FEATHER, 10.0, Key::ArrowUp, Modifiers::NONE), Some(10.1), "Feather 10, Up");

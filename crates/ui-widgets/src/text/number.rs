@@ -1093,6 +1093,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let bar_ctrl = bar && cx.modifiers().ctrl;
         // Alt is no fine step in a bar's field.
         let key_fine = fine_shows && !bar;
+        // On a field with a popup (a slider or presets) Alt+Up is the popup's close key, `Intent::Close`; an open
+        // popup took it already. With the popup closed, a bar's field steps it as the plain Up (photocraft#16807).
+        if bar && cx.intents().take(Intent::Close) {
+            let invalid = cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
+            if !invalid {
+                self.step_by(cx, 1, 1.0, false, true);
+            }
+        }
         while let Some((mv, mods, keyed)) = cx.intents().take_keyed_move() {
             // Up and Down only ever come from a key: AccessKit Increment and Decrement arrive as Forward and Back.
             let from_typed = self.step_from_typed && matches!(mv, NavMove::Up | NavMove::Down);
