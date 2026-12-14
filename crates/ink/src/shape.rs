@@ -233,7 +233,7 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     let mut before = 0.0;
     let mut trough = f32::INFINITY;
     let mut last_peak: Option<(usize, f32)> = None;
-    let mut reserved: Vec<(usize, f32)> = Vec::new();
+    let mut reserved: Vec<(usize, f32, bool)> = Vec::new();
     for (i, q) in p.iter().enumerate() {
         let d = dist(tail, *q);
         if d >= before && p.get(i + 1).is_none_or(|after| d > dist(tail, *after)) {
@@ -250,8 +250,9 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
                 && reserved.last().is_none_or(|prev| prev.0 != pi)
             {
                 let off = seg_distance(tail, p[pi], *q);
-                if off > 0.03 * pd || ((pd - d) > 0.02 * pd && off > 0.005 * pd) {
-                    reserved.push((pi, pd));
+                let far_off = off > 0.03 * pd;
+                if far_off || ((pd - d) > 0.02 * pd && off > 0.005 * pd) {
+                    reserved.push((pi, pd, !far_off));
                 }
             }
         }
@@ -285,16 +286,18 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     // barb, and the earlier tip is then the real one. Shaft-to-barb transition peaks keep reserved
     // slots after the ranked candidates, so a shaft-jitter peak never outranks the real tip. The
     // whole fitting budget stays at 64 candidates.
-    // Repeated return jitter just past the tip produces repeated transition peaks; they belong
-    // to the return the first peak began, so only that first peak is reserved.
-    let mut clustered: Vec<(usize, f32)> = Vec::with_capacity(reserved.len());
-    for peak in reserved {
-        if clustered.last().is_some_and(|last| (peak.1 - last.1).abs() <= dip_allow) {
+    // A near-tip return transition (a small dip off the shaft line) belongs to the return the
+    // previous transition began when its reach is within the grouping allowance; repeated return
+    // jitter thus shares one reservation, while a shaft-jitter transition off the line stays a
+    // separate tip candidate even when its reach is close to the actual tip.
+    let mut transitions: Vec<(usize, f32)> = Vec::with_capacity(reserved.len());
+    for (pi, pd, small_return) in reserved {
+        if small_return && transitions.last().is_some_and(|last| (pd - last.1).abs() <= dip_allow) {
             continue;
         }
-        clustered.push(peak);
+        transitions.push((pi, pd));
     }
-    let mut reserved = clustered;
+    let mut reserved = transitions;
     candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
     reserved.sort_by(|a, b| b.1.total_cmp(&a.1));
     reserved.truncate(8);
@@ -1190,6 +1193,10 @@ mod tests {
         }
         repeated.extend([[20.4, 0.0], [19.7, 1.0]]);
         let Some(InkShape::Arrow { b, .. }) = recognise(&repeated) else { panic!("{:?}", recognise(&repeated)) };
+        assert_eq!(b, [20.0, 0.0]);
+        // A shaft-jitter transition close in reach to the actual tip stays a separate reservation.
+        let nearby = [[0.0, 0.0], [19.8, 0.0], [19.7, 0.7], [20.0, 0.0], [19.7, -1.0], [20.1, 0.0], [20.05, 0.0], [20.2, 0.0], [19.7, 1.0]];
+        let Some(InkShape::Arrow { b, .. }) = recognise(&nearby) else { panic!("{:?}", recognise(&nearby)) };
         assert_eq!(b, [20.0, 0.0]);
     }
 
