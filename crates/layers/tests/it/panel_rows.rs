@@ -1,7 +1,8 @@
 //! `LayersPanel` rows the app reads back: the hovered layer, a Smart Filter row selected on its own, its Blending
-//! Options button, and a frame's masks after its content thumbnail: linked and dragged by their own index.
+//! Options button, a frame's masks after its content thumbnail: linked and dragged by their own index, and the glyph
+//! before a blend label.
 
-use craft_behavior::{EditEvent, Mixed, SelectionChange};
+use craft_behavior::{EditEvent, IconId, Mixed, SelectionChange};
 use craft_layers::testing;
 use craft_layers::ui::mock::{FakeLayers, sub_row};
 use craft_layers::ui::options::LayersSettings;
@@ -511,4 +512,47 @@ fn a_long_layer_list_asks_only_for_the_rows_in_view() {
     }
     assert!(calls[0] > 0, "the rows in view are built");
     assert_eq!(calls[0], calls[1], "a settled frame builds as many rows for 2,000 layers as for 200");
+}
+
+/// A layer row's blend glyph (`LayerInfo::blend_icon`) sits just before its blend label on that row, is an image named
+/// by the host for a screen reader, and joins the row's description; a blended row without one shows no glyph
+/// (photocraft#18374).
+#[trial]
+fn a_blend_glyph_sits_just_before_the_blend_label_and_is_named() {
+    let blended = |name: &str, key: &str, label: &str| {
+        let mut info = LayerInfo::new(name, LayerKind::Pixel);
+        info.blend_key = key.to_owned();
+        info.blend_label = Some(label.to_owned());
+        info
+    };
+    let mut tree = FakeLayers::default();
+    let mut shading = blended("Shading", "overlay", "Overlay");
+    shading.blend_icon = Some((IconId::new("adjustments"), String::from("Contrast modes")));
+    tree.add(None, shading, false);
+    tree.add(None, blended("Shadow", "multiply", "Multiply"), false);
+    let (fixture, _) = rig(tree);
+
+    // The run of `text` painted on `row`, not the one the blend select may show.
+    let label_on = |row: &Target, text: &str| {
+        fixture
+            .texts()
+            .iter()
+            .find(|run| run.text == text && row.rect.y_range().contains(run.rect.center().y))
+            .map(|run| run.rect)
+            .unwrap_or_else(|| panic!("the {text} label is painted on its row"))
+    };
+    let row = node(&fixture, "Shading");
+    let glyph = node(&fixture, "Contrast modes");
+    let label = label_on(&row, "Overlay");
+    assert!(row.rect.y_range().contains(glyph.center().y), "the glyph is on its layer's row: {:?} in {:?}", glyph.rect, row.rect);
+    assert!(glyph.rect.right() <= label.left() + 0.5, "the glyph is before the label: {:?}, {label:?}", glyph.rect);
+    assert!(label.left() - glyph.rect.right() < glyph.rect.width(), "nothing stands between the glyph and the label: {:?}, {label:?}", glyph.rect);
+    let said = fixture.tree().description_of(row.node).unwrap_or_default().to_owned();
+    assert!(said.contains("Contrast modes"), "the row's description names the glyph: {said:?}");
+
+    let plain = node(&fixture, "Shadow");
+    let _ = label_on(&plain, "Multiply");
+    let said = fixture.tree().description_of(plain.node).unwrap_or_default().to_owned();
+    assert!(!said.contains("Contrast modes"), "a row without a glyph names none: {said:?}");
+    assert!(!plain.rect.y_range().contains(glyph.center().y), "the one glyph is on its own row");
 }
