@@ -1188,6 +1188,31 @@ pub(crate) fn keep(ctx: &Context, owner: Option<Id>, id: Id) {
     });
 }
 
+/// Forgets runs containing an owner whose retained state changed outside their inputs. Nested records include the
+/// inner owners too, so every containing view runs again; unrelated views keep their records and measures.
+pub(crate) fn invalidate_owner(ctx: &Context, owner: Id) {
+    let mut removed = Vec::new();
+    let mut affected = Vec::new();
+    PerViewport::<Store>::each_viewport(ctx, |viewport, store| {
+        let before = removed.len();
+        for entry in store.entries.values_mut() {
+            if entry.settled.as_ref().is_some_and(|run| run.record.facts.owners.contains(&owner)) {
+                removed.extend(entry.settled.take());
+                entry.replays = None;
+                entry.measures.clear();
+            }
+        }
+        if removed.len() != before {
+            affected.push(viewport);
+        }
+    });
+    // A kept output can own values whose destruction reaches the runtime again.
+    drop(removed);
+    for viewport in affected {
+        crate::runtime::egui::repaint::request_of(ctx, viewport);
+    }
+}
+
 /// What a memoized view's real run found besides its record: what it ran for, the edit serial and the framework
 /// inputs' generations when it started (`edits`, `inputs::seen`), the scroll view around it and what its
 /// run returned.

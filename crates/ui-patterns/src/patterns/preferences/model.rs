@@ -156,6 +156,14 @@ pub struct RowSpec<'a> {
     pub keywords: &'a str,
     /// Help under the control: "Applies at next launch." A line break starts a new paragraph. The search matches it.
     pub help: Option<&'a str>,
+    /// What the setting does, in a sentence or two. A window with [`descriptions`](super::PreferencesWindow::descriptions)
+    /// shows the description of the row with a visible focus ring or the row under the pointer, in that order.
+    /// When the pointer leaves the rows, the window keeps showing that description while the row is still on the page
+    /// and no other row has a visible focus ring. The description wraps and scrolls beyond three caption lines or
+    /// one third of the page's available height, whichever is less. The live region announces
+    /// the description when focus enters the row. By default, the description shows under the control after the help.
+    /// The search matches it.
+    pub description: Option<&'a str>,
     /// Hover text for the row's field, shown after the host's tooltip delay and not at all while the host has
     /// tooltips off. It paints no line under the row; the control's accessible description carries it.
     pub tooltip: Option<&'a str>,
@@ -179,7 +187,20 @@ pub struct RowSpec<'a> {
 impl<'a> RowSpec<'a> {
     /// A visible, enabled row with no keywords or help.
     pub fn new(key: &'a str, label: &'a str, kind: RowKind<'a>) -> Self {
-        Self { key, label, keywords: "", help: None, tooltip: None, visible: true, enabled: true, step: None, pills: None, placeholder: None, kind }
+        Self {
+            key,
+            label,
+            keywords: "",
+            help: None,
+            description: None,
+            tooltip: None,
+            visible: true,
+            enabled: true,
+            step: None,
+            pills: None,
+            placeholder: None,
+            kind,
+        }
     }
 
     /// Sets extra search text for the row.
@@ -193,6 +214,14 @@ impl<'a> RowSpec<'a> {
     #[must_use]
     pub fn help(mut self, help: &'a str) -> Self {
         self.help = Some(help);
+        self
+    }
+
+    /// Sets what the setting does: the line under the page of a window with
+    /// [`descriptions`](super::PreferencesWindow::descriptions), else a line under the control.
+    #[must_use]
+    pub fn description(mut self, description: &'a str) -> Self {
+        self.description = Some(description);
         self
     }
 

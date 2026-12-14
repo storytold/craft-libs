@@ -203,6 +203,36 @@ mod tests {
         parse_sample_entry(bx.kind, bx.payload, FourCc(*handler), qt).unwrap()
     }
 
+    #[test]
+    fn opus_entry_preserves_pre_skip_gain_and_channel_mapping_for_the_decoder() {
+        // Generate an Opus sample entry directly from Opus in ISOBMFF sections 4.3.1-2,
+        // independent of the muxer. Family 1, three channels (left, centre, right).
+        let mut b = BoxBuf::new();
+        let entry = b.start(b"Opus");
+        b.zeros(6);
+        b.u16(1); // data reference
+        b.zeros(8);
+        b.u16(3);
+        b.u16(16);
+        b.zeros(4);
+        b.u32(48_000 << 16);
+        // Big-endian pre-skip 312, original rate 44100, gain -256, two streams, one coupled.
+        b.leaf(b"dOps", &[0, 3, 0x01, 0x38, 0, 0, 0xac, 0x44, 0xff, 0, 1, 2, 1, 0, 2, 1]);
+        b.end(entry);
+
+        let parsed = read_entry(&b.buf, b"soun", false);
+        let CodecConfig::Opus(ref config) = parsed.codec else { panic!("expected an Opus entry") };
+        assert_eq!(config.pre_skip, 312);
+        // RFC 7845 section 5.1 uses little-endian fields followed by the mapping table.
+        let mut expected = b"OpusHead".to_vec();
+        expected.extend([1, 3]);
+        expected.extend(312u16.to_le_bytes());
+        expected.extend(44_100u32.to_le_bytes());
+        expected.extend((-256i16).to_le_bytes());
+        expected.extend([1, 2, 1, 0, 2, 1]);
+        assert_eq!(parsed.codec.extradata(), expected);
+    }
+
     fn avc_config() -> AvcConfig {
         AvcConfig::new(vec![vec![0x67, 0x64, 0x00, 0x1F, 0xAC]], vec![vec![0x68, 0xEB]], 4)
     }
