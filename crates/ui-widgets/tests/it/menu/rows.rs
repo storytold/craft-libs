@@ -7,7 +7,9 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
-use craft_ui::menu::{ContextMenuShortcuts, Menu, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuShortcutType, ValueMark, menu_rows};
+use craft_ui::menu::{
+    ContextMenuShortcuts, Menu, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuRowCorners, MenuShortcutType, ValueMark, menu_rows,
+};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
 use craft_ui::runtime::env::{Scale, with_env};
@@ -539,6 +541,54 @@ fn lit_fill(highlight: Option<CommandHighlight>) -> egui::Color32 {
 fn a_root_command_highlight_changes_the_active_rows_fill() {
     assert_eq!(lit_fill(Some(CommandHighlight::Accent)), lit_fill(None), "the accent is the default");
     assert_ne!(lit_fill(Some(CommandHighlight::Hover)), lit_fill(None), "the hover highlight is not the accent");
+}
+
+/// The corners of the highlight an open menu paints on the row under the pointer, with `corners` set at the root or the
+/// default.
+fn lit_corners(corners: Option<MenuRowCorners>) -> egui::CornerRadius {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                if let Some(corners) = corners {
+                    overrides.values.set(corners);
+                }
+            },
+            |ui| {
+                let opener = Button::new("Open").show(ui);
+                Menu::new("Edit").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("Undo").show(ui);
+                    MenuItem::new("Redo").show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let undo = fixture.by_label("Undo").expect("the menu is open").rect;
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(undo.center())]);
+    let lit: Vec<_> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 && undo.expand(0.5).contains_rect(rect.rect) && rect.rect.height() > undo.height() / 2.0 => {
+                Some(rect.corner_radius)
+            }
+            _ => None,
+        })
+        .collect();
+    let [lit] = lit[..] else { panic!("the row under the pointer paints one highlight: {lit:?}") };
+    lit
+}
+
+/// Menu rows are square unless the app asks at its root for rounded ones, which then read as inset in the rounded popup
+/// card as a popup list's options do.
+#[trial]
+fn a_root_menu_row_corners_rounds_the_active_rows_highlight() {
+    let square = egui::CornerRadius::ZERO;
+    assert_eq!(lit_corners(None), square, "rows are square by default");
+    assert_eq!(lit_corners(Some(MenuRowCorners::Square)), square, "square is the default");
+    assert_ne!(lit_corners(Some(MenuRowCorners::Rounded)), square, "a rounded app rounds the highlight");
 }
 
 /// An open value menu of "Fit" and the current "100%" under the value mark `mark`: the fixture, and each row's rect.
