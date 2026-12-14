@@ -37,6 +37,18 @@ pub(crate) fn discard_scroll_access(ctx: &Context, owner: Id) {
     });
 }
 
+/// One numeric accessibility action, consumed in native arrival order by an opted-in component.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum NumericAccess {
+    /// Set the addressed node to the given numeric value.
+    SetValue(f64),
+    /// Increase the addressed node by its advertised step.
+    Increment,
+    /// Decrease the addressed node by its advertised step.
+    Decrement,
+}
+
 /// An owned copy of the intents routed to one id this pass; read through `cx.intents()`.
 #[derive(Clone, Debug, Default)]
 pub struct Intents {
@@ -55,7 +67,7 @@ pub struct Intents {
     scalar_at: usize,
     nudge: Option<Nudge>,
     chords: Vec<Chord>,
-    set_value: Option<(Option<PartRef>, f64)>,
+    set_values: Vec<(super::SetValue, bool)>,
     /// The node an AccessKit Click named: the component's own (`None`) or a part's.
     access_click: Option<Option<PartRef>>,
     whole_reset: bool,
@@ -314,21 +326,57 @@ impl Intents {
         std::mem::take(&mut self.chords)
     }
 
-    /// Takes the AccessKit `SetValue` request aimed at the component's own node.
+    /// Takes the last AccessKit `SetValue` routed to this owner, if it aimed at the own node.
+    /// Earlier values are discarded when it is taken, preserving the existing single-value behavior.
     pub fn take_set_value(&mut self) -> Option<f64> {
         self.take_set_value_of(None)
     }
 
-    /// Takes the AccessKit `SetValue` request aimed at the sub-node of `part`.
+    /// Takes the last AccessKit `SetValue` routed to this owner, if it aimed at `part`.
+    /// Earlier values are discarded when it is taken, preserving the existing single-value behavior.
     pub fn take_set_value_at(&mut self, part: impl Into<PartRef>) -> Option<f64> {
         self.take_set_value_of(Some(part.into()))
     }
 
     fn take_set_value_of(&mut self, part: Option<PartRef>) -> Option<f64> {
-        match self.set_value {
-            Some((target, value)) if target == part => {
-                self.set_value = None;
-                Some(value)
+        let (request, _) = self.set_values.iter().rev().find(|(_, taken)| !taken)?;
+        if request.target != part {
+            return None;
+        }
+        let value = request.value;
+        for (_, taken) in &mut self.set_values {
+            *taken = true;
+        }
+        Some(value)
+    }
+
+    /// Takes the next addressed numeric request accepted by `wanted`, retaining native arrival order
+    /// across SetValue, Increment and Decrement. Unlike `take_set_value_at`, this opt-in path retains
+    /// every accepted request, including multiple parts or repeated values for the same part.
+    pub fn take_numeric_access_where(&mut self, wanted: impl Fn(Option<PartRef>) -> bool) -> Option<(Option<PartRef>, NumericAccess)> {
+        let value = self.set_values.iter().position(|(request, taken)| !taken && wanted(request.target));
+        let step = self.items.iter().position(|(intent, taken)| {
+            !taken
+                && matches!(intent, Intent::Access(request)
+                if matches!(request.action, AccessAction::Increment | AccessAction::Decrement) && wanted(request.target))
+        });
+        let value_first = value.is_some_and(|at| {
+            step.is_none_or(|step| {
+                self.set_values
+                    .get(at)
+                    .is_some_and(|(request, _)| request.place <= self.sources.get(step).copied().flatten().map_or(usize::MAX, |source| source.place))
+            })
+        });
+        if value_first {
+            let (request, taken) = self.set_values.get_mut(value?)?;
+            *taken = true;
+            return Some((request.target, NumericAccess::SetValue(request.value)));
+        }
+        let (intent, taken) = self.items.get_mut(step?)?;
+        *taken = true;
+        match intent {
+            Intent::Access(request) => {
+                Some((request.target, if request.action == AccessAction::Increment { NumericAccess::Increment } else { NumericAccess::Decrement }))
             }
             _ => None,
         }
@@ -452,7 +500,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         scalar_at: 0,
         nudge: routed.nudge,
         chords: routed.chords,
-        set_value: routed.set_value,
+        set_values: routed.set_values.into_iter().map(|request| (request, false)).collect(),
         access_click: routed.access_click,
         whole_reset: routed.whole_reset,
     }
@@ -658,9 +706,8 @@ pub fn settle(ctx: &Context, id: Option<Id>, intents: &Intents) {
         if intents.chords.is_empty() {
             routed.chords.clear();
         }
-        if intents.set_value.is_none() {
-            routed.set_value = None;
-        }
+        let mut values_taken = intents.set_values.iter().map(|(_, taken)| *taken);
+        routed.set_values.retain(|_| !values_taken.next().unwrap_or(false));
         if intents.access_click.is_none() {
             routed.access_click = None;
         }
@@ -750,4 +797,49 @@ pub(crate) fn context_requests(ctx: &Context) -> Vec<(Id, egui::Rect)> {
 /// The part of `id` its context request of this pass was made at, when it made one at a part.
 pub(crate) fn context_part(ctx: &Context, id: Id) -> Option<PartRef> {
     current(ctx, |stage| stage.contexts.iter().find(|(owner, ..)| *owner == id).and_then(|(.., part)| *part))
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+mod numeric_access_tests {
+    use super::{Intents, NumericAccess, current, intents_of, settle};
+    use crate::runtime::keys::SetValue;
+    use crate::testing::trial;
+    use craft_behavior::PartKey;
+    use egui::Context;
+
+    #[trial]
+    fn legacy_numeric_value_consumer_still_takes_only_the_last_owner_value() {
+        let left = PartKey::new("left").into();
+        let bottom = PartKey::new("bottom").into();
+        let mut intents = Intents {
+            set_values: vec![
+                (SetValue { target: Some(left), value: 0.3, place: 0 }, false),
+                (SetValue { target: Some(bottom), value: 0.65, place: 1 }, false),
+            ],
+            ..Intents::default()
+        };
+        assert_eq!(intents.take_set_value_at(left), None, "the old API does not search earlier addressed values");
+        assert_eq!(intents.take_set_value_at(bottom), Some(0.65));
+        assert_eq!(intents.take_set_value_at(left), None, "taking the last value discards earlier ones as before");
+    }
+
+    #[trial]
+    fn ordered_numeric_consumption_settles_only_the_addressed_requests_it_took() {
+        let ctx = Context::default();
+        let owner = crate::runtime::memory::unique("ordered numeric owner");
+        let left = PartKey::new("left").into();
+        let bottom = PartKey::new("bottom").into();
+        current(&ctx, |stage| {
+            stage.routed.entry(Some(owner)).or_default().set_values =
+                vec![SetValue { target: Some(left), value: 0.3, place: 0 }, SetValue { target: Some(bottom), value: 0.65, place: 1 }];
+        });
+        let mut first = intents_of(&ctx, Some(owner), false);
+        assert_eq!(first.take_numeric_access_where(|target| target == Some(left)), Some((Some(left), NumericAccess::SetValue(0.3))));
+        settle(&ctx, Some(owner), &first);
+        let mut next = intents_of(&ctx, Some(owner), false);
+        assert_eq!(next.take_numeric_access_where(|_| true), Some((Some(bottom), NumericAccess::SetValue(0.65))));
+        assert_eq!(next.take_numeric_access_where(|_| true), None);
+        settle(&ctx, Some(owner), &next);
+        assert_eq!(intents_of(&ctx, Some(owner), false).take_numeric_access_where(|_| true), None);
+    }
 }

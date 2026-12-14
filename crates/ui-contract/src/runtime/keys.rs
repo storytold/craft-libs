@@ -46,7 +46,6 @@ pub use input::textless_paste;
 pub(crate) use input::{
     claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, queue_nav, sent, stirred, take_menu_keys, take_nav,
 };
-pub use intents::Intents;
 #[doc(hidden)]
 pub use intents::intents_of;
 #[cfg(feature = "suite")]
@@ -55,6 +54,7 @@ pub(crate) use intents::lent_taken;
 pub use intents::settle;
 #[doc(hidden)]
 pub use intents::take_submit;
+pub use intents::{Intents, NumericAccess};
 pub(crate) use intents::{
     Lent, context_part, context_request, context_requests, discard_scroll_access, give_back, hand_on_cancel, lend, request_context,
     route_whole_reset, scope_escape, take_cancel, take_every_escape, take_window_cancel,
@@ -393,6 +393,14 @@ struct Source {
     mods: Mods,
 }
 
+/// A numeric request keeps its native event place even when several parts share one owner.
+#[derive(Clone, Copy, Debug)]
+struct SetValue {
+    target: Option<PartRef>,
+    value: f64,
+    place: usize,
+}
+
 #[derive(Clone, Default)]
 struct Routed {
     items: Vec<Item>,
@@ -402,7 +410,7 @@ struct Routed {
     nudge: Option<Nudge>,
     /// The chords a recorder stop's presses spell this pass.
     chords: Vec<Chord>,
-    set_value: Option<(Option<PartRef>, f64)>,
+    set_values: Vec<SetValue>,
     /// The node an AccessKit Click named this pass: the component's own (`None`) or a part's.
     access_click: Option<Option<PartRef>>,
     /// A `Reset` the label step routed: it resets the whole binding, whatever part holds focus.

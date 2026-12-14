@@ -417,6 +417,66 @@ fn crop_numeric_access_actions_report_values_and_share_the_edge_clamp() {
 }
 
 #[trial]
+fn crop_numeric_same_pass_values_and_steps_keep_native_target_and_arrival_order() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    let image = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
+    let selected = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.75));
+    let CropFixture { fixture: mut f, crop, moves, .. } = rig_with(image, selected);
+    let left = f.by_label("Crop left edge").unwrap();
+    let bottom = f.by_label("Crop bottom edge").unwrap();
+    f.frame(vec![access_request_on(AccessActionKind::SetValue(0.3), &left), access_request_on(AccessActionKind::SetValue(0.65), &bottom)]).settle();
+    assert!((crop.get().left() - 0.3).abs() < 1e-6);
+    assert!((crop.get().bottom() - 0.65).abs() < 1e-6, "both same-owner SetValue targets survive");
+    assert_eq!(crop.get().top(), selected.top());
+    assert_eq!(crop.get().right(), selected.right());
+
+    crop.set(selected);
+    f.settle();
+    let left = f.by_label("Crop left edge").unwrap();
+    let right = f.by_label("Crop right edge").unwrap();
+    f.frame(vec![access_request_on(AccessActionKind::SetValue(0.25), &right), access_request_on(AccessActionKind::SetValue(0.3), &left)]).settle();
+    assert!((crop.get().right() - 0.25).abs() < 1e-6, "right moves before the left clamps against it");
+    assert!(crop.get().left() < crop.get().right() && crop.get().left() > selected.left());
+
+    crop.set(selected);
+    f.settle();
+    let left = f.by_label("Crop left edge").unwrap();
+    f.frame(vec![
+        access_request_on(AccessActionKind::SetValue(0.3), &left),
+        access_request_on(AccessActionKind::Increment, &left),
+        access_request_on(AccessActionKind::SetValue(0.4), &left),
+    ])
+    .settle();
+    assert!((crop.get().left() - 0.4).abs() < 1e-6, "a later same-edge value follows the earlier step");
+    let left = f.by_label("Crop left edge").unwrap();
+    f.frame(vec![access_request_on(AccessActionKind::Decrement, &left), access_request_on(AccessActionKind::SetValue(0.3), &left)]).settle();
+    assert!((crop.get().left() - 0.3).abs() < 1e-6, "a step before a value is not replayed after it");
+    assert_eq!(moves.get(), 0, "numeric requests do not move the paper");
+}
+
+#[trial]
+fn capped_crop_minimum_keeps_each_current_edge_inside_its_advertised_range() {
+    use craft_ui::testing::focus::AccessActionKind;
+    let image = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
+    for (start, end) in [(0.2, 0.8), (0.1, 0.9), (0.25, 0.75)] {
+        let selected = Rect::from_min_max(pos2(start, start), pos2(end, end));
+        let exact_span = f64::from(end) - f64::from(start);
+        let CropFixture { fixture: mut f, crop, minimum, .. } = rig_with(image, selected);
+        minimum.set(vec2(1.0, 1.0));
+        f.settle();
+        for label in CROP_LABELS {
+            let target = f.by_label(label).unwrap();
+            let numeric = f.tree().numeric_of(target.node).unwrap();
+            let current = numeric.value.unwrap();
+            assert!(numeric.range.contains(&current), "{label}: {current} must be inside {:?}", numeric.range);
+            assert!(numeric.step.is_some_and(|step| step > 0.0 && step <= exact_span));
+            f.access(AccessActionKind::SetValue(current), &target).settle();
+            assert_eq!(crop.get(), selected, "setting the current {label} must not move its opposing edge");
+        }
+    }
+}
+
+#[trial]
 fn hosted_crop_queue_preserves_feedback_and_discards_only_replaced_or_unavailable_sources() {
     use super::HostedPrint;
     use crate::ui::State;

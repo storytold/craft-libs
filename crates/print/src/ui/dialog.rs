@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use craft_behavior::{
-    AccessAction, CursorIcon, EditEvent, EditEvents, HitLevel, HitPriority, HitShape, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase,
-    Sense, Value, keyed,
+    CursorIcon, EditEvent, EditEvents, HitLevel, HitPriority, HitShape, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value,
+    keyed,
 };
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
@@ -33,6 +33,7 @@ use craft_ui::patterns::presets::{
 use craft_ui::primitives::{ContentPainterCx, TextRun, Wrap, fill_polygon};
 use craft_ui::runtime::env::{Env, Label, Message};
 use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
+use craft_ui::runtime::keys::NumericAccess;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::requests::HostAnswer;
 use craft_ui::sections::{DialogRole, FooterButton, HeaderStrength, Section};
@@ -193,13 +194,20 @@ impl PrintCrop {
             && rect.is_positive()
             && minimum.x <= 1.0
             && minimum.y <= 1.0)
-            .then_some(Self { rect, minimum: minimum.min(rect.size()) })
+            .then_some(Self { rect, minimum: vec2(crop_minimum(rect.min.x, rect.max.x, minimum.x), crop_minimum(rect.min.y, rect.max.y, minimum.y)) })
     }
 
     /// The normalized image crop.
     pub fn rect(&self) -> Rect {
         self.rect
     }
+}
+
+/// A capped span may round upward in f32; that would put the current endpoint outside its own clamp.
+fn crop_minimum(start: f32, end: f32, requested: f32) -> f32 {
+    let exact = (f64::from(end) - f64::from(start)).min(f64::from(requested));
+    let rounded = exact as f32;
+    if f64::from(rounded) > exact { rounded.next_down() } else { rounded }
 }
 
 /// What the app's layout says for this pass, in points.
@@ -786,30 +794,25 @@ impl<'a> PrintPreview<'a> {
         let unit = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
         let mut current = crop;
         let available = CROP_EDGES.map(|key| cx.part_if_declared(key).is_some());
-        for (edge, key) in CROP_EDGES.into_iter().enumerate() {
-            if !available[edge] {
-                continue;
-            }
-            if let Some(value) = cx.intents().take_set_value_at(key).filter(|value| value.is_finite()) {
-                let mut point = crop_point(current, edge);
-                if edge < 2 {
-                    point.x = value.clamp(0.0, 1.0) as f32;
-                } else {
-                    point.y = value.clamp(0.0, 1.0) as f32;
+        while let Some((target, action)) = cx
+            .intents()
+            .take_numeric_access_where(|target| CROP_EDGES.iter().enumerate().any(|(edge, key)| available[edge] && target == Some((*key).into())))
+        {
+            let Some(edge) = CROP_EDGES.iter().position(|key| target == Some((*key).into())) else { continue };
+            let point = match action {
+                NumericAccess::SetValue(value) if value.is_finite() => {
+                    let mut point = crop_point(current, edge);
+                    if edge < 2 {
+                        point.x = value.clamp(0.0, 1.0) as f32;
+                    } else {
+                        point.y = value.clamp(0.0, 1.0) as f32;
+                    }
+                    point
                 }
-                if let Some(rect) = crop_to_pointer(current, edge, unit, point) {
-                    current.rect = rect;
-                    self.cropped = Some(rect);
-                }
-            }
-        }
-        while let Some(request) = cx.intents().take_access_where(|request| {
-            matches!(request.action, AccessAction::Increment | AccessAction::Decrement)
-                && CROP_EDGES.iter().enumerate().any(|(edge, key)| available[edge] && request.target == Some((*key).into()))
-        }) {
-            let Some(edge) = CROP_EDGES.iter().position(|key| request.target == Some((*key).into())) else { continue };
-            let direction = if request.action == AccessAction::Increment { 1.0 } else { -1.0 };
-            let point = nudge_crop_point(current, edge, direction);
+                NumericAccess::Increment => nudge_crop_point(current, edge, 1.0),
+                NumericAccess::Decrement => nudge_crop_point(current, edge, -1.0),
+                _ => continue,
+            };
             if let Some(rect) = crop_to_pointer(current, edge, unit, point) {
                 current.rect = rect;
                 self.cropped = Some(rect);
