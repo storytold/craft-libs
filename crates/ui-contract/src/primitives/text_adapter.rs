@@ -220,6 +220,7 @@ pub(crate) struct AdapterIn<'a> {
     pub rect: Rect,
     pub shown: &'a str,
     pub options: &'a TextOptions,
+    pub filter_draft: &'a dyn Fn(&str) -> String,
     /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
     pub takes_key: &'a dyn Fn(char) -> bool,
     pub keys: KeyUse,
@@ -463,6 +464,60 @@ pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &s
     text
 }
 
+/// Replaces a clipboard selection, spending only the room left by the filtered text around the insertion.
+fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget: Id, (a, b): (usize, usize), pasted: &str) {
+    let before = text.clone();
+    let end = before.chars().count();
+    let (lo, hi) = (a.min(b).min(end), a.max(b).min(end));
+    let inserted = pasted.chars().count();
+    let Some(limit) = input.options.limit.filter(|&limit| end - (hi - lo) + inserted > limit) else {
+        replace_selection(input.ctx, widget, text, (lo, hi), pasted);
+        record_access_edits(input.ctx, input.id, state, &before, text, &[(lo, hi - lo, inserted)]);
+        return;
+    };
+
+    let (start, stop) = (byte_of(&before, lo), byte_of(&before, hi));
+    let mut draft = before.clone();
+    draft.replace_range(start..stop, pasted);
+    let mut filtered = (input.filter_draft)(&draft);
+    if filtered.len() < draft.len() {
+        crate::runtime::frame::refuse(input.ctx);
+    }
+
+    // The filter only drops characters. Match the surrounding text from both ends, so recognized affixes
+    // count toward the limit and any shared characters are attributed to the surrounding text first.
+    let mut middle = filtered.chars();
+    for c in before[..start].chars() {
+        if middle.clone().next() == Some(c) {
+            let _ = middle.next();
+        }
+    }
+    let head = filtered.len() - middle.as_str().len();
+    for c in before[stop..].chars().rev() {
+        if middle.clone().next_back() == Some(c) {
+            let _ = middle.next_back();
+        }
+    }
+    let tail = head + middle.as_str().len();
+    let leading = filtered[..head].chars().count();
+    let room = limit.saturating_sub(leading + filtered[tail..].chars().count());
+    let kept = &middle.as_str()[..byte_of(middle.as_str(), room)];
+    let kept_end = head + kept.len();
+    let inserted = kept.chars().count();
+
+    // Keep the selection replacement in the edit history. Map any cleanup on the clipped draft, where the
+    // clipboard overflow is already gone.
+    text.replace_range(start..stop, kept);
+    filtered.replace_range(kept_end..tail, "");
+    filtered.truncate(byte_of(&filtered, limit));
+    let mut changes = vec![(lo, hi - lo, inserted)];
+    changes.extend(Splice::diff(text, &filtered).into_iter().map(|edit| (edit.start, edit.removed, edit.inserted)));
+    *text = filtered;
+    let caret = (leading + inserted).min(limit);
+    text_edit::select(input.ctx, widget, caret, caret);
+    record_access_edits(input.ctx, input.id, state, &before, text, &changes);
+}
+
 /// Applies the IME engine's edits to the draft, recording changes in displayed-text coordinates.
 pub(crate) fn apply_ime(
     ctx: &Context,
@@ -625,18 +680,13 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                         *line_break = Some(LineBreak::Paste { text: pasted.to_string(), selection });
                         continue;
                     }
-                    let before = text.clone();
                     let (range, pasted) = if input.options.whole_paste.as_ref().is_some_and(|whole| whole(&pasted)) {
                         ((0, text.chars().count()), pasted.trim().to_owned())
                     } else {
                         let pasted = if input.options.multiline() { pasted.to_string() } else { pasted.replace(['\n', '\r'], " ") };
                         (selection(text), pasted)
                     };
-                    let inserted = pasted.chars().count();
-                    replace_selection(ctx, widget, text, range, &pasted);
-                    let end = before.chars().count();
-                    let (lo, hi) = (range.0.min(range.1).min(end), range.0.max(range.1).min(end));
-                    record_access_edits(ctx, input.id, state, &before, text, &[(lo, hi - lo, inserted)]);
+                    paste(input, state, text, widget, range, &pasted);
                     changed = true;
                 }
             }
