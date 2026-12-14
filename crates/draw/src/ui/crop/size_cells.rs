@@ -202,15 +202,15 @@ fn length_field(
     Field::new(caption.clone()).id_salt(salt).show(ui, |ui, _| {
         let lengths = LengthUnits::new(unit, unit, pixels_per_inch);
         let range = limits.length_range(unit, pixels_per_inch, points_per_inch);
-        let field = NumberField::length(caption.clone(), Bind::given(value.map(|length| length.value)), lengths)
+        let output = NumberField::length(caption.clone(), Bind::given(value.map(|length| length.value)), lengths)
             .strict_decimal_input(strict_decimal_input)
             .range(range)
             .show(ui);
-        typed = field.value().copied();
-        typed_unit = field.typed_unit;
-        alert = field.out_of_range;
+        typed = output.value().copied();
+        typed_unit = output.typed_unit;
+        alert = output.out_of_range;
         if wrong_decimal_separator.is_none() {
-            *wrong_decimal_separator = field.wrong_decimal_separator.map(|alert| CropBarInvalidDecimalSeparator { field, alert });
+            *wrong_decimal_separator = output.wrong_decimal_separator.map(|alert| CropBarInvalidDecimalSeparator { field, alert });
         }
     });
     if alert.is_some() {
