@@ -347,6 +347,32 @@ fn a_key_equivalent_pressed_twice_fires_twice() {
     }
 }
 
+#[trial]
+fn a_repeated_key_equivalent_reaches_egui_with_one_release() {
+    let mut frames = Frames::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut menu = NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() }));
+    let cmd = mac_cmd(false);
+    let undo = chord("Cmd+Z");
+
+    for delivered in [false, true] {
+        // egui reads a press as a repeat only while it holds the key, so Z is held before the repeat arrives.
+        through(&mut menu, &mut frames, vec![key(Key::Z, true, cmd)]);
+        let release = key(Key::Z, false, if delivered { Modifiers::COMMAND } else { cmd });
+        let input = if delivered { vec![release.clone()] } else { vec![] };
+        events.borrow_mut().push(Event::Repeat(undo));
+        let seen = through(&mut menu, &mut frames, input);
+        assert!(
+            matches!(
+                seen.as_slice(),
+                [egui::Event::Key { key: Key::Z, pressed: true, repeat: true, modifiers, .. }, up]
+                    if *modifiers == cmd && up == &release
+            ),
+            "expected one repeat press and one release (delivered: {delivered}), saw {seen:?}"
+        );
+    }
+}
+
 /// A press while a menu is open closes it and is kept from egui, so it starts no canvas gesture;
 /// pointer moves stay. With no menu open the press reaches egui (the menu is still asked to close,
 /// in case one is on screen).
