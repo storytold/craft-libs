@@ -29,6 +29,10 @@ pub trait ByteSource {
     /// end, not by a path or a name. A source whose own versions can be the same as another's (a
     /// revision number, a counter) adds what names it (a path, an id) to the value.
     ///
+    /// A store compares the value from before a scan with the one from after it: a value that
+    /// changes during the scan and is back at its end is not seen. A source that can be written
+    /// while it is read should give one that never comes back (a revision number that only grows).
+    ///
     /// A file on disk (`std::fs::File`, `FileReader`) gives its length and modification time, on
     /// Unix also its device, inode number and status change time, and on Windows also its creation
     /// time. A write that leaves all of these as they were is not seen: on Windows, one that sets

@@ -519,10 +519,12 @@ impl File {
 /// Scan a transport or program stream and index its access units.
 ///
 /// The index is taken from the [`IndexStore`] registered with [`set_index_store`] when the store
-/// holds this file's, and saved there after a scan. A file that changed while its index was loaded
-/// is scanned, and one that changed during the scan is not saved. Only a source with a
-/// [`ByteSource::content_version`] (a file on disk) uses the store; see the store for how a file
-/// is known and its saved index checked.
+/// holds this file's, and saved there after a scan. A file whose [`ByteSource::content_version`]
+/// is another one once its index is loaded is scanned, and one whose version is another one after
+/// the scan is not saved. A write that leaves the version as it was, or brings it back by then (on
+/// Windows, one that sets the modification time back), is not seen. Only a source with a content
+/// version (a file on disk) uses the store; see the store for how a file is known and its saved
+/// index checked.
 pub fn open<S: ByteSource + ?Sized>(src: &S) -> Result<File> {
     let Some(store) = index_store::index_store() else { return scan(src, read_head(src)?.1) };
     let mut known = Known::read(src)?;
@@ -543,8 +545,9 @@ pub fn open<S: ByteSource + ?Sized>(src: &S) -> Result<File> {
         return Ok(file);
     }
     let file = scan(src, known.format)?;
-    // A file whose content version changed during the scan (written meanwhile) is not saved: its
-    // index may not be the one of the bytes the key was made from.
+    // A file whose content version is another one after the scan (written meanwhile) is not saved:
+    // its index may not be the one of the bytes the key was made from. A version that changed and is
+    // back by now is not seen here.
     if let Some(key) = known.key.as_deref()
         && src.content_version() == known.version
         && let Some(bytes) = index_store::encode(&file, known.len)

@@ -28,8 +28,11 @@
 //! The content version is read before anything else of the file, and again before a saved index
 //! is used: that of a file written while it was loaded is not, and the file is read anew from its
 //! first bytes (once more for each write meanwhile, up to a few times) and scanned. It is also read
-//! again after a scan, and the index is saved only when it is the one the key was made from: the
-//! index of a file written during the scan is not saved.
+//! again after a scan, and the index is saved only when it is the one the key was made from. That
+//! tells a write during the scan as long as the version does not come back: one that has set the
+//! modification time back on Windows by the end of the scan is not seen, like any other such edit,
+//! and the index saved then may hold what the scan read of the bytes in between. It is used until
+//! the file's version changes.
 //!
 //! A saved index starts with the version of its form and the craft-media version that wrote it, and
 //! ends with a checksum of all of it: an index of another version, or one damaged in the store, is
