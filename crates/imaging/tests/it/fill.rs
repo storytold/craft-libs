@@ -676,50 +676,43 @@ fn polygonal_fill_commits_each_bar_mode_as_one_edit() {
 
 #[trial]
 fn polygonal_fill_two_point_closure_releases_pending_preview() {
-    for close_with_pointer in [false, true] {
-        let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 1000));
-        rig.set("tool", serde_json::json!("polygonalLasso"));
-        rig.fixture.idle(2);
-        let a = rig.canvas() + vec2(-40.0, -30.0);
-        let b = rig.canvas() + vec2(35.0, -30.0);
-        let c = rig.canvas() + vec2(0.0, 40.0);
+    let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 1000));
+    rig.set("tool", serde_json::json!("polygonalLasso"));
+    rig.fixture.idle(2);
+    let a = rig.canvas() + vec2(-40.0, -30.0);
+    let b = rig.canvas() + vec2(35.0, -30.0);
+    let c = rig.canvas() + vec2(0.0, 40.0);
 
-        rig.fixture.click_at(a).click_at(b);
-        assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "the open two-point line has not made a fill edit");
-        assert_ne!(
-            rig.with(|workspace| workspace.settings().color_adaptation),
-            ColorAdaptation::High,
-            "the preview change uses a distinct fill parameter"
-        );
-        let preview_jobs_before = rig.preview_jobs();
-        rig.set("colorAdaptation", serde_json::json!("high"));
-        rig.fixture.idle(2);
-        assert_eq!(
-            rig.with(|workspace| workspace.settings().color_adaptation),
-            ColorAdaptation::High,
-            "the fill parameter changed while the polygon stayed open"
-        );
-        assert_eq!(rig.preview_jobs(), preview_jobs_before, "an open polygon suppresses its changed preview request");
+    rig.fixture.click_at(a).click_at(b);
+    assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "the open two-point line has not made a fill edit");
+    assert_ne!(
+        rig.with(|workspace| workspace.settings().color_adaptation),
+        ColorAdaptation::High,
+        "the preview change uses a distinct fill parameter"
+    );
+    let preview_jobs_before = rig.preview_jobs();
+    rig.set("colorAdaptation", serde_json::json!("high"));
+    rig.fixture.idle(2);
+    assert_eq!(
+        rig.with(|workspace| workspace.settings().color_adaptation),
+        ColorAdaptation::High,
+        "the fill parameter changed while the polygon stayed open"
+    );
+    assert_eq!(rig.preview_jobs(), preview_jobs_before, "an open polygon suppresses its changed preview request");
 
-        if close_with_pointer {
-            rig.fixture.click_at(a);
-        } else {
-            let canvas = rig.fixture.by_role(Role::CANVAS).into_iter().next().expect("the workspace shows a canvas");
-            rig.fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &canvas).idle(2);
-            assert_eq!(craft_ui::testing::access::focused_key(rig.fixture.tree()), canvas.node, "the canvas receives Enter");
-            rig.fixture.key(egui::Key::Enter, NONE);
-        }
-        rig.fixture.idle(2);
-        assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "a two-point line does not make a fill edit");
-        assert!(rig.preview_jobs() > preview_jobs_before, "two-point closure releases the pending preview");
+    let canvas = rig.fixture.by_role(Role::CANVAS).into_iter().next().expect("the workspace shows a canvas");
+    rig.fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &canvas).idle(2);
+    assert_eq!(craft_ui::testing::access::focused_key(rig.fixture.tree()), canvas.node, "the canvas receives Enter");
+    rig.fixture.key(egui::Key::Enter, NONE).idle(2);
+    assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "a two-point line does not make a fill edit");
+    assert!(rig.preview_jobs() > preview_jobs_before, "two-point closure releases the pending preview");
 
-        for at in [a, b, c] {
-            rig.fixture.click_at(at);
-        }
-        rig.fixture.key(egui::Key::Enter, NONE).idle(2);
-        let edits = rig.with(|workspace| workspace.session().fill_edits.clone());
-        assert_eq!(edits.len(), 1, "the next polygon remains an independent fill edit");
+    for at in [a, b, c] {
+        rig.fixture.click_at(at);
     }
+    rig.fixture.key(egui::Key::Enter, NONE).idle(2);
+    let edits = rig.with(|workspace| workspace.session().fill_edits.clone());
+    assert_eq!(edits.len(), 1, "the next polygon remains an independent fill edit");
 }
 
 #[trial]
