@@ -143,12 +143,16 @@ impl PenTool {
     pub(super) fn paint_curve(&self, draw: &Draw<'_>, cx: &ToolContext<'_>, look: &PenStyle, view: &CanvasView) {
         let draft = &self.shown;
         paint_path(draw, look, view, draft);
-        let pointer = cx.pointer.filter(|_| self.sensing).map(|pointer| pointer.pos);
-        if let Some(pointer) = pointer
+        let held = cx.pointer.filter(|_| self.sensing);
+        let pointer = held.map(|pointer| pointer.pos);
+        if let Some(held) = held
             && self.drag.is_none()
             && !draft.closed
         {
-            let line = next_segment(draft, self.kept, view, pointer);
+            // With ⇧ (and no ⌥) the click puts the anchor where `added_anchor` does, so the preview ends there.
+            let at = view.to_doc(held.pos);
+            let end = if held.mods.shift && !held.mods.alt { super::tool::added_anchor(draft, at, held.mods) } else { at };
+            let line = next_segment(draft, self.kept, view, end);
             draw.dashed(&line, Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
         }
         paint_anchors(draw, look, view, draft);
@@ -173,10 +177,10 @@ fn shift_double_clicked(draft: &EditSubpath, shift_appended: Option<usize>, poin
 }
 
 /// The screen line of the segment the next click would add: the curve through the anchors and the pointer, from the
-/// last anchor to the pointer.
-fn next_segment(draft: &EditSubpath, kept: usize, view: &CanvasView, pointer: Pos2) -> Vec<Pos2> {
+/// last anchor to `end`, the document point the click would put the anchor at.
+fn next_segment(draft: &EditSubpath, kept: usize, view: &CanvasView, end: Point) -> Vec<Pos2> {
     let mut next = draft.clone();
-    next.knots.push(Knot { smooth: true, ..Knot::corner(view.to_doc(pointer)) });
+    next.knots.push(Knot { smooth: true, ..Knot::corner(end) });
     next.reflow_kept(kept);
     let mut line = Vec::new();
     if let [.., a, b] = next.knots.as_slice() {
