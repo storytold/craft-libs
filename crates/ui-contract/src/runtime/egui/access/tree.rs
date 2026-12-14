@@ -1,10 +1,11 @@
 //! A finished AccessKit tree update, read by trials without naming AccessKit.
 
 use super::{NodeRole, node_key};
-use crate::runtime::access::{GridPlace, Numeric, Politeness, PopupKind, Role};
+use crate::runtime::access::{GridPlace, Numeric, Politeness, PopupKind, Role, RunDirection};
 use accesskit::{Action, Node, NodeId, TreeUpdate};
 use egui::Id;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 /// The accessible name of the node, when it has a non-empty one: its own, else the first non-empty name of the nodes
 /// that label it (`labelled_by`).
@@ -107,12 +108,15 @@ impl Declared {
 }
 
 /// Every node that has a hidden node among its ancestors.
-fn nodes_below_hidden(update: &TreeUpdate) -> HashSet<NodeId> {
-    let by_id: HashMap<NodeId, &Node> = update.nodes.iter().map(|(id, node)| (*id, node)).collect();
+fn nodes_below_hidden(snapshot: &TreeSnapshot) -> HashSet<NodeId> {
     let mut below = HashSet::new();
-    let mut pending: Vec<NodeId> = update.nodes.iter().filter(|(_, node)| node.is_hidden()).map(|(id, _)| *id).collect();
+    let mut pending: Vec<NodeId> =
+        snapshot.update.nodes.iter().filter(|(_, node)| node.is_hidden() && !node.children().is_empty()).map(|(id, _)| *id).collect();
+    if pending.is_empty() {
+        return below;
+    }
     while let Some(id) = pending.pop() {
-        let Some(node) = by_id.get(&id) else { continue };
+        let Some(node) = snapshot.row(id) else { continue };
         for child in node.children() {
             if below.insert(*child) {
                 pending.push(*child);
@@ -124,26 +128,43 @@ fn nodes_below_hidden(update: &TreeUpdate) -> HashSet<NodeId> {
 
 /// The AccessKit tree update of one frame.
 #[non_exhaustive]
+#[derive(Clone)]
 pub struct AccessTree {
+    snapshot: Arc<TreeSnapshot>,
+}
+
+struct TreeSnapshot {
     update: TreeUpdate,
+    rows: OnceLock<HashMap<NodeId, usize>>,
     /// The nodes below a hidden node: assistive technology does not report them, so no lookup finds them.
-    below_hidden: HashSet<NodeId>,
+    below_hidden: OnceLock<HashSet<NodeId>>,
     /// The nodes that have a tooltip or a command hint.
     hinted: HashSet<NodeId>,
     /// The clip each node showed under in the pass that made the update, as the platform's bounds are cut to it.
     clips: HashMap<NodeId, egui::Rect>,
 }
 
+impl TreeSnapshot {
+    fn row(&self, id: NodeId) -> Option<&Node> {
+        let rows = self.rows.get_or_init(|| {
+            let mut rows = HashMap::with_capacity(self.update.nodes.len());
+            for (index, (id, _)) in self.update.nodes.iter().enumerate() {
+                rows.entry(*id).or_insert(index);
+            }
+            rows
+        });
+        self.update.nodes.get(*rows.get(&id)?).map(|(_, node)| node)
+    }
+}
+
 impl AccessTree {
     pub(crate) fn new(update: TreeUpdate, hinted: HashSet<NodeId>) -> Self {
-        let below_hidden = nodes_below_hidden(&update);
-        AccessTree { update, below_hidden, hinted, clips: HashMap::new() }
+        AccessTree::with_clips(update, hinted, HashMap::new())
     }
 
     /// The tree with the clips its nodes showed under ([`AccessTree::clipped`]).
-    pub(crate) fn with_clips(mut self, clips: HashMap<NodeId, egui::Rect>) -> Self {
-        self.clips = clips;
-        self
+    pub(crate) fn with_clips(update: TreeUpdate, hinted: HashSet<NodeId>, clips: HashMap<NodeId, egui::Rect>) -> Self {
+        AccessTree { snapshot: Arc::new(TreeSnapshot { update, rows: OnceLock::new(), below_hidden: OnceLock::new(), hinted, clips }) }
     }
 
     /// Whether the clip the node showed under cuts its laid-out bounds: a scrolling body hides part of it. A node
@@ -151,19 +172,23 @@ impl AccessTree {
     pub fn clipped(&self, key: NodeKey) -> bool {
         let id = NodeId(key.0);
         let Some(bounds) = self.lookup(id).and_then(Node::bounds) else { return false };
-        self.clips.get(&id).is_some_and(|clip| super::node::clipped(bounds, *clip) != bounds)
+        self.snapshot.clips.get(&id).is_some_and(|clip| super::node::clipped(bounds, *clip) != bounds)
     }
 
     /// Whether the node has a tooltip or a command hint, read apart from the merged description.
     /// A node no lookup finds (below a hidden node, or not in this update) answers false.
     pub fn hinted(&self, key: NodeKey) -> bool {
         let id = NodeId(key.0);
-        self.hinted.contains(&id) && self.lookup(id).is_some()
+        self.snapshot.hinted.contains(&id) && self.lookup(id).is_some()
     }
 
     /// The AccessKit update the tree reads, hidden nodes included.
     pub fn update(&self) -> &TreeUpdate {
-        &self.update
+        &self.snapshot.update
+    }
+
+    fn below_hidden(&self) -> &HashSet<NodeId> {
+        self.snapshot.below_hidden.get_or_init(|| nodes_below_hidden(&self.snapshot))
     }
 
     /// The tree of a frame that made none.
@@ -177,10 +202,10 @@ impl AccessTree {
     }
 
     fn lookup(&self, id: NodeId) -> Option<&Node> {
-        if self.below_hidden.contains(&id) {
+        if self.below_hidden().contains(&id) {
             return None;
         }
-        self.update.nodes.iter().find(|(node, _)| *node == id).map(|(_, node)| node)
+        self.snapshot.row(id)
     }
 
     /// Whether the node of `id` exists.
@@ -364,6 +389,18 @@ impl AccessTree {
             .collect()
     }
 
+    /// A text run's direction, character positions and widths, as AccessKit has them.
+    pub fn run_of(&self, key: NodeKey) -> Option<(RunDirection, Vec<f32>, Vec<f32>)> {
+        let node = self.lookup(NodeId(key.0)).filter(|node| node.role() == accesskit::Role::TextRun)?;
+        let direction = match node.text_direction()? {
+            accesskit::TextDirection::LeftToRight => RunDirection::LeftToRight,
+            accesskit::TextDirection::RightToLeft => RunDirection::RightToLeft,
+            accesskit::TextDirection::TopToBottom => RunDirection::TopToBottom,
+            accesskit::TextDirection::BottomToTop => RunDirection::BottomToTop,
+        };
+        Some((direction, node.character_positions()?.to_vec(), node.character_widths()?.to_vec()))
+    }
+
     /// The selection of the text node `id` as the run node and character index of its anchor and focus.
     pub fn text_selection(&self, id: Id) -> Option<((NodeKey, usize), (NodeKey, usize))> {
         let selection = self.node(id)?.text_selection()?;
@@ -374,10 +411,11 @@ impl AccessTree {
     /// The nodes of `role` that assistive technology reports: not hidden, and not below a hidden node.
     pub fn with_role(&self, role: Role) -> Vec<NodeKey> {
         let Role::Node(role) = role else { return Vec::new() };
-        self.update
+        let hidden = self.below_hidden();
+        self.update()
             .nodes
             .iter()
-            .filter(|(key, node)| node.role() == role && !node.is_hidden() && !self.below_hidden.contains(key))
+            .filter(|(key, node)| node.role() == role && !node.is_hidden() && !hidden.contains(key))
             .map(|(key, _)| NodeKey(key.0))
             .collect()
     }
@@ -441,7 +479,7 @@ impl AccessTree {
     pub fn parent_of_key(&self, key: NodeKey) -> Option<NodeKey> {
         let mut at = NodeId(key.0);
         loop {
-            let (parent, _) = self.update.nodes.iter().find(|(_, node)| node.children().contains(&at))?;
+            let (parent, _) = self.update().nodes.iter().find(|(_, node)| node.children().contains(&at))?;
             if self.lookup(*parent)?.role() != NodeRole::GenericContainer {
                 return Some(NodeKey(parent.0));
             }
@@ -453,12 +491,12 @@ impl AccessTree {
 impl AccessTree {
     /// The root node, when the frame made a tree: where reading order starts.
     pub fn root_key(&self) -> Option<NodeKey> {
-        self.update.tree.as_ref().map(|tree| NodeKey(tree.root.0))
+        self.update().tree.as_ref().map(|tree| NodeKey(tree.root.0))
     }
 
     /// The node AccessKit reports as focused.
     pub fn focused_key(&self) -> NodeKey {
-        NodeKey(self.update.focus.0)
+        NodeKey(self.update().focus.0)
     }
 
     /// The AccessKit data of a node by key.
@@ -485,7 +523,8 @@ impl AccessTree {
     }
 
     fn reported(&self) -> impl Iterator<Item = (NodeKey, &Node)> + '_ {
-        self.update.nodes.iter().filter(|(key, node)| !node.is_hidden() && !self.below_hidden.contains(key)).map(|(key, node)| (NodeKey(key.0), node))
+        let hidden = self.below_hidden();
+        self.update().nodes.iter().filter(move |(key, node)| !node.is_hidden() && !hidden.contains(key)).map(|(key, node)| (NodeKey(key.0), node))
     }
 
     /// Every node that assistive technology reports, in document order: depth first from the root, each node before

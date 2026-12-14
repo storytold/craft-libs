@@ -15,6 +15,7 @@ use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::Field;
+use craft_ui::layout::RowUnitCount;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
@@ -776,6 +777,50 @@ fn a_ranked_part_leaves_before_its_ranked_group() {
     let (flat_passes, _) = narrow_through(&mut flat, &widths);
     for ((width, nested), flat) in widths.iter().zip(&nested_passes).zip(&flat_passes) {
         assert!(nested <= flat, "narrowing to {width} ran {nested} passes with a nested rank against {flat} without");
+    }
+}
+
+/// The texts a bar `width` wide paints, each with whether it was cut: a short text, a ranked row of one button, then a
+/// row of two that leaves first. The two stand in a row of their own when `nested`.
+fn ranked_texts(width: f32, nested: bool, counted: RowUnitCount) -> Vec<(String, bool)> {
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            Text::new("Name").show(ui);
+            Row::new().fit_rank(2).show(ui, |ui, _| {
+                Button::new("Preferences").show(ui);
+            });
+            Row::new().fit_rank(1).show(ui, |ui, _| {
+                let pair = |ui: &mut egui::Ui| {
+                    Button::new("Document Setup").show(ui);
+                    Button::new("Artboards").show(ui);
+                };
+                if nested {
+                    Row::new().show(ui, |ui, _| pair(ui));
+                } else {
+                    pair(ui);
+                }
+            });
+        });
+    });
+    fixture.root_value(counted);
+    fixture.room(Vec2::new(width, 80.0)).settle();
+    fixture.texts().iter().map(|text| (text.text.clone(), text.elided)).collect()
+}
+
+/// A ranked row whose buttons can elide leaves a bar too narrow for it whole: no width shows one of its buttons cut
+/// short, whether the row is the last member or another follows it.
+#[trial]
+fn a_ranked_row_leaves_a_bar_before_its_buttons_elide() {
+    for (nested, counted) in [(false, RowUnitCount::Room), (true, RowUnitCount::Room), (false, RowUnitCount::Asked)] {
+        let mut sets = Vec::new();
+        for width in (40..=480).step_by(4) {
+            let texts = ranked_texts(width as f32, nested, counted);
+            assert!(texts.iter().all(|(_, cut)| !cut), "a bar {width} wide, nested {nested}, {counted:?}: {texts:?}");
+            if sets.last() != Some(&texts.len()) {
+                sets.push(texts.len());
+            }
+        }
+        assert_eq!(sets, [1, 2, 4], "nested {nested}, {counted:?}: the rows come back one at a time, each whole");
     }
 }
 

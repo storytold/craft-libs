@@ -110,6 +110,13 @@ pub trait ItemSource<K>: DisplayOrder<K> {
         SizeHint::Auto
     }
 
+    /// Every row is auto-height, every key is unique, and `index_of` looks up a key without
+    /// scanning the source. A span layout can restore measurements by their known keys when
+    /// the source also reports its display order's `revision`.
+    fn indexed_auto_rows(&self) -> bool {
+        false
+    }
+
     /// Whether the cell of entry `at` in the toggle column `column` is on.
     fn toggled(&self, _at: usize, _column: &ColumnKey) -> bool {
         false

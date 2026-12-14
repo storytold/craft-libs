@@ -3,6 +3,7 @@
 //! reads a finished tree update, which automation keeps per viewport (`keep_trees`). What a node says is decided in
 //! `runtime::access`.
 
+mod layout;
 mod node;
 mod patch;
 mod roles;
@@ -19,8 +20,8 @@ pub use accesskit::TreeUpdate;
 pub(crate) use node::{NodeAction, NodeSpec, Toggle, write_node};
 pub(crate) use patch::{write_label_patch, write_merge_patch, write_set_position, write_status};
 pub(crate) use text::{
-    NodeEnd, RunNode, TextNode, fold_widget, is_text_request, requested_insert, requested_selection, requested_value, write_run, write_selection,
-    write_text,
+    NodeEnd, RunNode, TextNode, fold_widget, from_leading_edge, is_text_request, requested_insert, requested_selection, requested_value, write_run,
+    write_selection, write_text,
 };
 pub use tree::{AccessTree, Declared, NodeKey, is_interactive, name};
 
@@ -42,7 +43,7 @@ pub fn bounds(ctx: &Context, id: Id) -> Option<egui::Rect> {
 /// that pass, so automation never gets a rect the tree hides. That order puts a transformed body's sublayer directly
 /// above the layer it is a sublayer of, so the body is judged as that layer, as [`hide_behind_modal`] judges it.
 fn behind_modal(ctx: &Context, viewport: ViewportId, layer: egui::LayerId) -> bool {
-    modal_open(ctx, viewport) && !ctx.memory(|memory| memory.is_above_modal_layer(layer))
+    crate::runtime::frame::external_modal_open(ctx) || (modal_open(ctx, viewport) && !ctx.memory(|memory| memory.is_above_modal_layer(layer)))
 }
 
 /// Whether a modal is open in `viewport`, the running one: a framework modal layer, or a modal egui alone shows. The
@@ -82,20 +83,15 @@ struct Settled {
     /// recorded. A nested viewport's pass ends, hook included, inside its parent's, which keeps the order a stack.
     ending: Vec<ViewportId>,
     /// One update per viewport, replaced by each of its passes, with each node's bounds as the runtime laid it out.
-    trees: HashMap<ViewportId, SettledTree>,
+    /// Each settled tree carries the hinted nodes and the clips of the same pass ([`note_hinted`], [`note_clip`]), so
+    /// they never outlive the update they describe; the update itself no longer shows the clips once its bounds are cut.
+    trees: HashMap<ViewportId, std::sync::Arc<AccessTree>>,
     /// The clip each node of a viewport's last pass shows under ([`note_clip`]), taken when the pass settles.
     clips: HashMap<ViewportId, HashMap<accesskit::NodeId, egui::Rect>>,
     /// The hinted nodes of a viewport's last pass ([`note_hinted`]), taken when the pass settles.
     hinted: HashMap<ViewportId, HashSet<accesskit::NodeId>>,
-}
-
-/// A viewport's settled update and the nodes of the same pass that have a tooltip or a command hint: kept together,
-/// so the set never outlives the update it describes.
-struct SettledTree {
-    update: accesskit::TreeUpdate,
-    hinted: HashSet<accesskit::NodeId>,
-    /// The clips of the same pass ([`note_clip`]), which the update itself no longer shows once its bounds are cut.
-    clips: HashMap<accesskit::NodeId, egui::Rect>,
+    /// Layout-only body Uis to check before delivering an accessibility update.
+    layout_bodies: HashMap<ViewportId, HashSet<accesskit::NodeId>>,
 }
 
 /// Records that the node of `id` has a tooltip or a command hint in the running pass. A replay of the run that wrote
@@ -120,6 +116,16 @@ pub(crate) fn note_clip(ctx: &Context, id: Id, clip: egui::Rect) {
     with_emitted(ctx, |emitted| emitted.clips.insert(id.accesskit_id(), clip.rect()));
 }
 
+/// The layout shell of a named container's body. It has an egui Ui for placement, but its
+/// accessibility children can attach to the container itself if this shell remains generic.
+pub(crate) fn note_layout_body(ctx: &Context, id: Id) {
+    if !ctx.has_accesskit_node(id) {
+        return;
+    }
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| note_layout_body(ctx, id));
+    with_emitted(ctx, |emitted| emitted.layout_bodies.insert(id.accesskit_id()));
+}
+
 /// The output step of a pass: settles the update's focus ([`settle_focus`]), records the settled update as the
 /// ending viewport's, or forgets that viewport's update while AccessKit is off, and then clamps the bounds of the
 /// update the platform gets into the clips its nodes show under ([`note_clip`]).
@@ -128,6 +134,15 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
     // A closed window never runs again to replace or drop its entry, so the begin hook prunes the store to the viewports
     // that are open as a frame begins.
     crate::runtime::frame::register_prune(ctx, std::any::TypeId::of::<Settled>(), prune_settled);
+    if let Some(update) = output.platform_output.accesskit_update.as_mut() {
+        let bodies = memory::with::<Settled, _>(ctx, |settled| {
+            let viewport = *settled.ending.last()?;
+            settled.layout_bodies.remove(&viewport)
+        });
+        if let Some(bodies) = bodies {
+            layout::fold_bodies(update, &bodies);
+        }
+    }
     let update = output.platform_output.accesskit_update.clone();
     let clips = memory::with::<Settled, _>(ctx, |settled| {
         let viewport = settled.ending.pop()?;
@@ -135,7 +150,7 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
         let clips = settled.clips.remove(&viewport);
         match update {
             Some(update) => {
-                settled.trees.insert(viewport, SettledTree { update, hinted, clips: clips.clone().unwrap_or_default() });
+                settled.trees.insert(viewport, std::sync::Arc::new(AccessTree::with_clips(update, hinted, clips.clone().unwrap_or_default())));
             }
             None => {
                 settled.trees.remove(&viewport);
@@ -149,7 +164,7 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
 }
 
 /// Clamps the bounds of each node of `update` that `clips` names into its clip. A text run's character positions count
-/// from the edge its text starts at, as AccessKit reads them and as [`text::directional`] writes them, so they move by
+/// from the edge its text starts at, as AccessKit reads them and as [`text::from_leading_edge`] writes them, so they move by
 /// as much as that edge does and keep each character where it was. Each character's span is then cut to the clipped
 /// run, so a character the clip cuts keeps only its part in view. A node whose bounds and spans the clip leaves as they
 /// are is not written.
@@ -192,7 +207,13 @@ fn prune_settled(ctx: &Context, live: &[ViewportId]) {
         settled.trees.retain(|viewport, _| live.contains(viewport));
         settled.clips.retain(|viewport, _| live.contains(viewport));
         settled.hinted.retain(|viewport, _| live.contains(viewport));
+        settled.layout_bodies.retain(|viewport, _| live.contains(viewport));
     });
+}
+
+/// The settled update of `viewport`'s last pass; `None` while AccessKit is off or before the viewport has run.
+pub(crate) fn settled_tree(ctx: &Context, viewport: ViewportId) -> Option<std::sync::Arc<AccessTree>> {
+    memory::with::<Settled, _>(ctx, |settled| settled.trees.get(&viewport).cloned())
 }
 
 /// The AccessKit id of the node of `id`.
@@ -302,6 +323,8 @@ struct Emitted {
     context: IdSet,
     /// The clip each node shows under this pass ([`note_clip`]).
     clips: HashMap<accesskit::NodeId, egui::Rect>,
+    /// Body Uis whose placement alone does not need a node in the settled tree.
+    layout_bodies: HashSet<accesskit::NodeId>,
     /// The sub-nodes of each component whose parts take context requests: they offer the component's context menu.
     context_parts: IdMap<Vec<Id>>,
     /// The nodes with a tooltip or a command hint this pass ([`note_hinted`]).
@@ -405,6 +428,11 @@ pub(crate) fn order_children(ctx: &Context) -> IdSet {
     memory::with::<Settled, _>(ctx, |settled| {
         settled.clips.insert(viewport, emitted.clips);
         settled.hinted.insert(viewport, emitted.hinted);
+        if emitted.layout_bodies.is_empty() {
+            settled.layout_bodies.remove(&viewport);
+        } else {
+            settled.layout_bodies.insert(viewport, emitted.layout_bodies);
+        }
     });
     let widget = ctx.memory(|memory| memory.focused());
     let folded = widget.and_then(|widget| emitted.folded.get(&widget).copied());
@@ -433,6 +461,12 @@ pub(crate) fn order_children(ctx: &Context) -> IdSet {
 /// after the overlay's pass end, so a layer is judged against the pass's own top modal and layer order: a dialog that
 /// first shows over a modal, or as the modal under it finishes, is in the tree in its first frame.
 pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
+    if crate::runtime::frame::external_modal_open(ctx) {
+        for id in written {
+            hide(ctx, *id);
+        }
+        return;
+    }
     let viewport = pass::current_viewport(ctx);
     // Without a modal nothing is behind one; this spares reading every written node's response.
     if !modal_open(ctx, viewport) {
@@ -506,10 +540,7 @@ pub(crate) fn keep_trees(ctx: &Context) {
 /// The settled update of `viewport`'s last pass as a tree to walk; `None` before its first pass or while AccessKit is
 /// off.
 pub(crate) fn kept_tree(ctx: &Context, viewport: ViewportId) -> Option<AccessTree> {
-    let (update, hinted, clips) = memory::with::<Settled, _>(ctx, |settled| {
-        settled.trees.get(&viewport).map(|tree| (tree.update.clone(), tree.hinted.clone(), tree.clips.clone()))
-    })?;
-    Some(AccessTree::new(update, hinted).with_clips(clips))
+    settled_tree(ctx, viewport).map(|tree| tree.as_ref().clone())
 }
 
 /// The tree update of a finished frame. A frame's output carries no hinted set (only the runtime's settled tree

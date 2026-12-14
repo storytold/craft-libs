@@ -183,6 +183,7 @@ pub struct ParamRows<'a> {
     field_refusals: &'a [(String, Label)],
     sliders: SliderFieldLayout,
     labels: Option<LabelScheme>,
+    joined: bool,
     gap: Option<Gap>,
     heading: Option<Label>,
     automation_prefix: Option<Arc<str>>,
@@ -217,6 +218,7 @@ impl<'a> ParamRows<'a> {
             field_refusals: &[],
             sliders: SliderFieldLayout::Inline,
             labels: None,
+            joined: false,
             gap: None,
             heading: None,
             automation_prefix: None,
@@ -299,6 +301,13 @@ impl<'a> ParamRows<'a> {
         self
     }
 
+    /// Whether the rows' captions share the label column of the field group around the rows ([`FieldGroup::joined`]), so
+    /// rows a form shows in several parts line up.
+    pub fn joined(mut self, on: bool) -> Self {
+        self.joined = on;
+        self
+    }
+
     /// The gap between the rows, over the group's own (`Gap::Row`).
     pub fn gap(mut self, gap: Gap) -> Self {
         self.gap = Some(gap);
@@ -319,6 +328,7 @@ impl<'a> ParamRows<'a> {
             field_refusals,
             sliders,
             labels,
+            joined,
             gap,
             heading,
             automation_prefix,
@@ -340,7 +350,7 @@ impl<'a> ParamRows<'a> {
         let mut values = None;
         let mut edited = Vec::new();
         let mut group = |ui: &mut Ui| {
-            let group = FieldGroup::new(label.clone());
+            let group = FieldGroup::new(label.clone()).joined(joined);
             let group = match labels {
                 Some(scheme) => group.labels(scheme),
                 None => group,
@@ -1072,6 +1082,9 @@ impl<'p> Pass<'p> {
         let short = option.short_slider();
         let mut show = |ui: &mut Ui| {
             let mut slider = SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout);
+            if let Some(places) = option.truncated_range_display {
+                slider = slider.truncate_display(places);
+            }
             if let Some(key) = &line.automation_key {
                 slider = slider.automation_key(key.clone());
             }
@@ -1156,11 +1169,20 @@ impl<'p> Pass<'p> {
                 .popup_slider(range.clone())
                 .snap_popup_slider(set_step.is_some())
                 .scrub_by_label();
+                if let Some(places) = line.param.option().truncated_range_display {
+                    field = field.truncate_display(places);
+                }
                 if let Some(key) = &line.automation_key {
                     field = field.automation_key(key.clone());
                 }
+                if line.param.option().refuses_typed_decimal() {
+                    field = field.refuse_typed_decimal(true);
+                }
                 if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
                     field = field.step(step).snap_typed(set_step.is_some());
+                }
+                if line.param.option().step_from_typed {
+                    field = field.step_from_typed();
                 }
                 // The row's codec reads typed text, as a number row's does.
                 if let Some(codec) = line.param.option().codec() {
@@ -1216,6 +1238,9 @@ impl<'p> Pass<'p> {
             if option.whole_only() {
                 field = field.whole_only(true);
             }
+            if option.refuses_typed_decimal() {
+                field = field.refuse_typed_decimal(true);
+            }
             let shown = field.show(ui);
             let alert = shown.out_of_range.map(|mut alert| {
                 if let Some(places) = option.alert_decimals() {
@@ -1268,6 +1293,9 @@ impl<'p> Pass<'p> {
                 if option.whole_only() {
                     field = field.whole_only(true);
                 }
+                if option.refuses_typed_decimal() {
+                    field = field.refuse_typed_decimal(true);
+                }
                 let shown = field.show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
@@ -1287,6 +1315,9 @@ impl<'p> Pass<'p> {
             }
             if let Some(range) = range.clone() {
                 field = field.range(range);
+            }
+            if option.refuses_typed_decimal() {
+                field = field.refuse_typed_decimal(true);
             }
             let shown = field.show(ui);
             self.alert(shown.out_of_range);
@@ -1397,6 +1428,9 @@ impl<'p> Pass<'p> {
             }
             if every_option {
                 select = select.lists_every_option();
+            }
+            if let Some(pictures) = row.option_pictures() {
+                select = select.picture(|id, cx, rect| (pictures.paint)(id.as_str(), cx, rect)).picture_aspect(pictures.aspect);
             }
             let shown = select.show(ui);
             self.note(&shown.events, |v| Some(FieldValue::Text(v)));

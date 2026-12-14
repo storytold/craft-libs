@@ -102,6 +102,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.rail.width" Num 24.0..=96.0 => s.rail.width;
         "base.size.rail.button" Num 16.0..=64.0 => s.rail.button;
         "base.size.bar.title" Num 16.0..=80.0 => s.bar.title;
+        "base.size.bar.dialog_title" Num 16.0..=80.0 => s.bar.dialog_title;
         "base.size.bar.tab" Num 16.0..=64.0 => s.bar.tab;
         "base.size.bar.tab_large" Num 16.0..=80.0 => s.bar.tab_large;
         "base.size.bar.status" Num 16.0..=64.0 => s.bar.status;
