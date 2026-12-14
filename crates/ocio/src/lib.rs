@@ -177,6 +177,26 @@ fn quote_start(bytes: &[u8], i: usize) -> bool {
     i == 0 || bytes[i - 1].is_ascii_whitespace() || matches!(bytes[i - 1], b'[' | b'{' | b',' | b':')
 }
 
+fn yaml_escape(c: char) -> Option<char> {
+    Some(match c {
+        '0' => '\0',
+        'a' => '\x07',
+        'b' => '\x08',
+        't' | '\t' => '\t',
+        'n' => '\n',
+        'v' => '\x0b',
+        'f' => '\x0c',
+        'r' => '\r',
+        'e' => '\x1b',
+        ' ' | '"' | '/' | '\\' => c,
+        'N' => '\u{85}',
+        '_' => '\u{a0}',
+        'L' => '\u{2028}',
+        'P' => '\u{2029}',
+        _ => return None,
+    })
+}
+
 fn unquote(s: &str) -> String {
     let t = s.trim();
     if t.len() >= 2 {
@@ -205,7 +225,7 @@ fn unquote(s: &str) -> String {
                         out.push(c);
                     }
                 } else if c == '\\'
-                    && let Some(&next @ ('"' | '\\')) = chars.peek()
+                    && let Some(next) = chars.peek().copied().and_then(yaml_escape)
                 {
                     out.push(next);
                     chars.next();
@@ -356,6 +376,7 @@ impl Flow<'_> {
                     self.i += 1;
                     m.push((unquote(&k), self.nested()));
                 }
+                self.invalid |= duplicate_keys(&m);
                 Yaml::Map(m)
             }
             Some(b'[') => {
@@ -643,8 +664,17 @@ impl Lines {
             let v = self.value(rest, indent, i, depth);
             m.push((k, v));
         }
+        if duplicate_keys(&m) {
+            self.invalid.set(true);
+        }
         Yaml::Map(m)
     }
+}
+
+// Both mapping readers have decoded the keys by this point.
+fn duplicate_keys(entries: &[(String, Yaml)]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    entries.iter().any(|(key, _)| !seen.insert(key))
 }
 
 /// Parse a YAML document (the subset described in the module docs).
@@ -955,7 +985,17 @@ impl<F: FileTransform> Xf<F> {
         if TRANSFORM_TAGS.contains(&tag) && !matches!(body, Yaml::Map(_) | Yaml::Null) {
             return Xf::Unsupported(format!("{tag} (body is not a mapping)"));
         }
-        let inverse = body.text("direction").eq_ignore_ascii_case("inverse");
+        // Keep the default only for absent keys. An unexpected string or value
+        // shape must not silently select a different transform.
+        let choice = |key, default: &str, alternative: &str| match body.get(key) {
+            None => Some(false),
+            Some(y) if y.str()?.eq_ignore_ascii_case(default) => Some(false),
+            Some(y) if y.str()?.eq_ignore_ascii_case(alternative) => Some(true),
+            _ => None,
+        };
+        let Some(inverse) = choice("direction", "forward", "inverse") else {
+            return Xf::Unsupported(format!("{tag} (invalid direction)"));
+        };
         // Only an omitted parameter gets the default.
         let number = |key, default| match body.get(key) {
             None => Some(default),
@@ -1049,6 +1089,9 @@ impl<F: FileTransform> Xf<F> {
                     return Xf::Unsupported("CDLTransform (invalid slope, offset or power)".into());
                 };
                 let Some(sat) = number("sat", 1.0) else { return Xf::Unsupported("CDLTransform (invalid saturation)".into()) };
+                if sat < 0.0 || slope.iter().any(|&s| s < 0.0) || power.iter().any(|&p| p <= 0.0) {
+                    return Xf::Unsupported("CDLTransform (negative slope or saturation, or nonpositive power)".into());
+                }
                 let cdl = Cdl { slope, offset, power, sat };
                 if !v2 && body.text("style").is_empty() && cdl.power != [1.0; 3] {
                     // OCIO v1 only clips negatives entering a non-identity power.
@@ -1070,13 +1113,18 @@ impl<F: FileTransform> Xf<F> {
                     return Xf::Unsupported("RangeTransform (invalid bound value)".into());
                 }
                 let [min_in, max_in, min_out, max_out] = bounds.map(Option::flatten);
-                let range = RangeXf { min_in, max_in, min_out, max_out, clamp: !body.text("style").eq_ignore_ascii_case("noclamp") };
+                let Some(no_clamp) = choice("style", "clamp", "noClamp") else {
+                    return Xf::Unsupported("RangeTransform (invalid style)".into());
+                };
+                let range = RangeXf { min_in, max_in, min_out, max_out, clamp: !no_clamp };
                 if range.has_valid_bounds() { Xf::Range(range) } else { Xf::Unsupported("RangeTransform (invalid bounds)".into()) }
             }
             // Uniform: the `vars` range onto 0..1; lg2: its log₂ (after adding the optional
             // third var) onto 0..1.
             "AllocationTransform" => {
-                let lg2 = body.text("allocation").eq_ignore_ascii_case("lg2");
+                let Some(lg2) = choice("allocation", "uniform", "lg2") else {
+                    return Xf::Unsupported("AllocationTransform (invalid allocation)".into());
+                };
                 // Only an omitted `vars` gets the defaults. A supplied one must be a list of
                 // finite numbers, two (or three for lg2), so no value moves into another's place.
                 let vars = match body.get("vars") {
@@ -1093,7 +1141,7 @@ impl<F: FileTransform> Xf<F> {
                     _ => (0.0, 1.0),
                 };
                 let span = hi - lo;
-                if !span.is_finite() || span.abs() < 1e-12 {
+                if !span.is_finite() || span.abs() <= 1e-12 {
                     Xf::Unsupported("AllocationTransform (empty range)".into())
                 } else if lg2 {
                     let off = vars.get(2).copied().unwrap_or(0.0);
@@ -1173,8 +1221,6 @@ impl<F: FileTransform> Xf<F> {
                     log_slope[k] * log_base(lin_slope[k] * c[k] + lin_offset[k], *base) + log_offset[k]
                 }
             }),
-            // Zero saturation leaves only luma: no inverse recovers the chroma, so pass through.
-            Xf::Cdl { cdl, .. } if inverse && cdl.sat == 0.0 => c,
             Xf::Cdl { cdl, clamp } => {
                 if inverse {
                     cdl.invert(c, *clamp)
@@ -1244,6 +1290,7 @@ impl<F: FileTransform> Xf<F> {
             }
             Xf::Range(r) if inverse && !r.invertible() => out.push("inverse of a constant RangeTransform".into()),
             Xf::Cdl { cdl, .. } if inverse && cdl.sat == 0.0 => out.push("inverse of a zero-saturation CDLTransform".into()),
+            Xf::Cdl { cdl, .. } if inverse && cdl.slope.contains(&0.0) => out.push("inverse of a zero-slope CDLTransform".into()),
             Xf::File { src, xf: None, .. } => out.push(format!("FileTransform (missing `{src}`)")),
             _ => {}
         }
@@ -1258,7 +1305,7 @@ impl<F: FileTransform> Xf<F> {
 
     /// Like [`unsupported_list`](Self::unsupported_list), for the direction the caller passes to
     /// [`apply`](Self::apply): `inverse: true` also names the steps without an inverse (a
-    /// singular matrix, a constant RangeTransform, a zero-saturation CDLTransform) that pass
+    /// singular matrix, a constant RangeTransform, a CDLTransform with zero slope or saturation) that pass
     /// colours through when this path is applied in reverse.
     pub fn unsupported_list_in(&self, inverse: bool) -> Vec<String> {
         let mut out = vec![];
@@ -1738,11 +1785,10 @@ impl<'c, F: FileTransform> Build<'c, F> {
             if reverse {
                 selected.reverse();
             }
-            let end = self.sequence(cur, &selected, depth);
-            // A refusal is never a reason to fall back, also next to a missing file: the
-            // alternative stays and both are reported.
+            let (end, missing_space) = self.sequence(cur, &selected, depth);
+            // A missing file must not hide a bad process space or a host refusal.
             let steps = &self.out[start..];
-            if self.full || !steps.iter().any(Xf::needs_missing_file) || steps.iter().any(Xf::needs_refused_file) {
+            if self.full || missing_space || !steps.iter().any(Xf::needs_missing_file) || steps.iter().any(Xf::needs_refused_file) {
                 return end;
             }
             let steps = self.out.split_off(start);
@@ -1763,13 +1809,17 @@ impl<'c, F: FileTransform> Build<'c, F> {
     }
 
     /// Apply the looks of one alternative from space `cur`, each in its process space; the
-    /// space the colours end in.
-    fn sequence(&mut self, mut cur: &'c ConfigSpace<F>, selected: &[(bool, &'c Look<F>)], depth: usize) -> &'c ConfigSpace<F> {
+    /// space the colours end in and whether any process space was missing.
+    fn sequence(&mut self, mut cur: &'c ConfigSpace<F>, selected: &[(bool, &'c Look<F>)], depth: usize) -> (&'c ConfigSpace<F>, bool) {
+        let mut missing_space = false;
         for &(inverse, look) in selected {
             if self.full {
                 break;
             }
-            let Some(ps) = self.space(&look.process_space, "Look process space") else { continue };
+            let Some(ps) = self.space(&look.process_space, "Look process space") else {
+                missing_space = true;
+                continue;
+            };
             self.path(cur, ps, depth);
             cur = ps;
             match (inverse, &look.transform, &look.inverse_transform) {
@@ -1778,7 +1828,7 @@ impl<'c, F: FileTransform> Build<'c, F> {
                 _ => {}
             }
         }
-        cur
+        (cur, missing_space)
     }
 
     fn display_view(&mut self, input: &'c ConfigSpace<F>, display: &str, view: &str, looks_bypass: bool, data_bypass: bool, depth: usize) {
@@ -1823,7 +1873,7 @@ impl<'c, F: FileTransform> Build<'c, F> {
         match (fwd, back) {
             (Some(x), _) => self.xf(x, false, depth),
             (None, Some(x)) => self.xf(x, true, depth),
-            _ => {}
+            (None, None) => self.push(Xf::Unsupported(format!("View transform `{}` has no direction", v.view_transform))),
         }
         self.bridge(true, dcs.display, depth);
         self.ref_to_space(dcs, depth);

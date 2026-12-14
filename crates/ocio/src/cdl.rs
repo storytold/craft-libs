@@ -34,18 +34,20 @@ impl Cdl {
         if clamp { o.map(|v| v.clamp(0.0, 1.0)) } else { o }
     }
     /// Exact inverse of [`Cdl::apply`] (inside the clamped range).
+    /// A zero slope or saturation loses information, so pass the input through.
     pub fn invert(&self, c: [f64; 3], clamp: bool) -> [f64; 3] {
+        if self.sat == 0.0 || self.slope.contains(&0.0) {
+            return c;
+        }
         let c = if clamp { c.map(|v| v.clamp(0.0, 1.0)) } else { c };
         let l = c[0] * LUMA[0] + c[1] * LUMA[1] + c[2] * LUMA[2];
-        let s = if self.sat == 0.0 { 1e-9 } else { self.sat };
-        let o = c.map(|v| l + (v - l) / s);
+        let o = c.map(|v| l + (v - l) / self.sat);
         let mut r = [0.0; 3];
         for i in 0..3 {
             let v = if clamp { o[i].clamp(0.0, 1.0) } else { o[i] };
             let pw = if self.power[i] > 0.0 { self.power[i] } else { 1e-9 };
             let u = if v >= 0.0 { v.powf(1.0 / pw) } else { v };
-            let sl = if self.slope[i] == 0.0 { 1e-9 } else { self.slope[i] };
-            r[i] = (u - self.offset[i]) / sl;
+            r[i] = (u - self.offset[i]) / self.slope[i];
         }
         if clamp { r.map(|v| v.clamp(0.0, 1.0)) } else { r }
     }
@@ -154,6 +156,24 @@ fn correction_id(mut attrs: &str) -> Option<&str> {
     }
 }
 
+// Skip the declaration and its optional internal subset without expanding entities.
+fn after_doctype(mut rest: &str) -> Option<&str> {
+    let mut subset = false;
+    while let Some(c) = rest.chars().next() {
+        rest = rest.strip_prefix(c)?;
+        match c {
+            '"' | '\'' => rest = rest.split_once(c)?.1,
+            '<' if rest.starts_with("!--") => rest = rest.split_once("-->")?.1,
+            '<' if rest.starts_with('?') => rest = rest.split_once("?>")?.1,
+            '[' => subset = true,
+            ']' => subset = false,
+            '>' if !subset => return Some(rest),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Parse ASC CDL XML (`.cc`, `.ccc`, `.cdl`): every `<ColorCorrection>` with its `id`.
 pub fn parse_cdl_xml(xml: &str) -> Vec<(String, Cdl)> {
     let mut out = vec![];
@@ -166,6 +186,8 @@ pub fn parse_cdl_xml(xml: &str) -> Vec<(String, Cdl)> {
             let (text, after) = data.split_once("]]>").unwrap_or((data, ""));
             cleaned.push_str(&text.replace('&', "&amp;").replace('<', "&lt;"));
             rest = after;
+        } else if let Some(declaration) = tail.strip_prefix("!DOCTYPE") {
+            rest = after_doctype(declaration).unwrap_or_default();
         } else if let Some(comment) = tail.strip_prefix("!--") {
             rest = comment.split_once("-->").map_or("", |(_, after)| after);
         } else if let Some(instruction) = tail.strip_prefix('?') {

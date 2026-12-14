@@ -1092,3 +1092,120 @@ colorspaces:
     assert_eq!(unquote(r"'\u00e9'"), r"\u00e9");
     assert_eq!(unquote(r#""\uD800""#), r"\uD800");
 }
+
+#[test]
+fn quoted_names_and_mapping_keys_are_decoded_before_lookup() {
+    let text = r#"colorspaces: [{name: "Camera\nLog\tA"}, {name: 'Camera\nLog\tA'}]"#;
+    let cfg = Config::<NoFiles>::parse(text, Path::new(".")).unwrap();
+    assert_eq!(cfg.space_names(), ["Camera\nLog\tA", r"Camera\nLog\tA"]);
+    assert_eq!(unquote(r#""\0\a\b\v\f\r\e\ \/\\\N\_\L\P""#), "\0\x07\x08\x0b\x0c\r\x1b /\\\u{85}\u{a0}\u{2028}\u{2029}");
+}
+
+#[test]
+fn duplicate_keys_cannot_silently_choose_a_grade() {
+    for text in [
+        "colorspaces: [{name: test, to_reference: !<ExponentTransform> {value: 1, 'value': 2}}]",
+        "colorspaces:\n  - name: test\n    \"na\\u006de\": another",
+        "colorspaces: [{name: a}]\ncolorspaces: [{name: b}]",
+    ] {
+        assert!(Config::<NoFiles>::parse(text, Path::new(".")).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn doctype_literals_are_not_corrections() {
+    let xml = r#"<!DOCTYPE ColorCorrection [
+        <!-- a ]> inside a comment -->
+        <!ENTITY unused "<ColorCorrection id='unused'/>">
+    ]><ColorCorrection id="intended"/>"#;
+    let rows = parse_cdl_xml(xml);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "intended");
+}
+
+#[test]
+fn supplied_invalid_parameters_do_not_silently_select_defaults() {
+    for xf in [
+        "!<ExponentTransform> {direction: backwards, value: 3}",
+        "!<ExponentTransform> {direction: [inverse], value: 3}",
+        "!<RangeTransform> {style: noClmp, min_in_value: 0, min_out_value: 0}",
+        "!<AllocationTransform> {allocation: lg3, vars: [-8, 4]}",
+        "!<AllocationTransform> {allocation: uniform, vars: [0, 1e-12]}",
+    ] {
+        let path = transform_path(xf);
+        assert!(!path.unsupported_list().is_empty(), "{xf}");
+        assert_eq!(path.apply([0.5; 3], false), [0.5; 3]);
+    }
+    let path = transform_path("!<ExponentTransform> {direction: forward, value: 2}");
+    assert!(path.unsupported_list().is_empty());
+    assert_eq!(path.apply([0.5; 3], false), [0.25; 3]);
+}
+
+#[test]
+fn cdl_parameters_are_validated_before_profile_dispatch() {
+    for version in [1, 2] {
+        for params in ["power: [1, 0, 1]", "slope: -1", "sat: -0.5"] {
+            let text =
+                format!("ocio_profile_version: {version}\ncolorspaces: [{{name: lin}}, {{name: test, to_reference: !<CDLTransform> {{{params}}}}}]");
+            let cfg = Config::<NoFiles>::parse(&text, Path::new(".")).unwrap();
+            let (report, result) = graded(&cfg, "test");
+            assert!(!report.is_empty(), "{version} {params}");
+            assert_eq!(result, [0.5; 3]);
+        }
+    }
+}
+
+#[test]
+fn zero_slope_preserves_forward_cdl_and_reports_only_the_unavailable_inverse() {
+    let cfg = cdl_config("slope: [0, 2, 1]");
+    let (lin, test) = (cfg.space("lin").unwrap(), cfg.space("test").unwrap());
+    let rgb = [0.4, 0.2, 0.3];
+    let path = cfg.path(lin, test);
+    assert!(path.unsupported_list().is_empty());
+    assert!(close(path.apply(rgb, false), [0.0, 0.4, 0.3], 1e-12));
+    assert!(!path.unsupported_list_in(true).is_empty());
+    assert_eq!(path.apply(rgb, true), rgb);
+    let back = cfg.path(test, lin);
+    assert!(!back.unsupported_list().is_empty());
+    assert_eq!(back.apply(rgb, false), rgb);
+}
+
+#[test]
+fn missing_lut_cannot_hide_a_missing_process_space() {
+    let cfg = Config::<Outcomes>::parse(
+        r#"
+colorspaces:
+  - {name: lin}
+  - {name: test, to_reference: !<LookTransform> {src: lin, dst: lin, looks: 'broken, shot | replacement'}}
+looks:
+  - !<Look> {name: broken, process_space: absent, transform: !<ExponentTransform> {value: 2}}
+  - !<Look> {name: shot, process_space: lin, transform: !<FileTransform> {src: missing.cube}}
+  - !<Look> {name: replacement, process_space: lin, transform: !<ExponentTransform> {value: 3}}
+"#,
+        Path::new("."),
+    )
+    .unwrap();
+    let (report, result) = graded(&cfg, "test");
+    assert!(report.iter().any(|s| s.contains("absent")), "{report:?}");
+    assert!(report.iter().any(|s| s.contains("missing.cube")), "{report:?}");
+    assert_eq!(result, [0.5; 3]);
+}
+
+#[test]
+fn empty_named_view_transform_is_not_an_identity() {
+    let cfg = Config::<NoFiles>::parse(
+        r#"
+colorspaces: [{name: lin}]
+display_colorspaces: [{name: input}, {name: output}]
+view_transforms:
+  - !<ViewTransform> {name: empty}
+displays:
+  monitor:
+    - !<View> {name: view, view_transform: empty, display_colorspace: output}
+"#,
+        Path::new("."),
+    )
+    .unwrap();
+    let path = cfg.display_path(cfg.space("input").unwrap(), "monitor", "view");
+    assert!(path.unsupported_list().iter().any(|s| s.contains("empty")));
+}
