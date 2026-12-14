@@ -50,6 +50,20 @@ pub struct Fader<'a> {
     /// The value a double click sets.
     #[prop]
     reset: Option<f64>,
+    /// The fader's tooltip, how it is driven, in the host's words. Without one the fader says that a drag sets it (and
+    /// a double click resets it, with a `reset`), so its keyed cap is always hinted (L-196).
+    #[prop(into)]
+    tooltip: Option<Tooltip>,
+}
+
+craft_ui::words! {
+    /// The words of a [`Fader`].
+    pub struct FaderWords {
+        /// The default tooltip of a fader: `{name}` is the fader's name.
+        drag: template "fader.drag" = "Drag to set {name}";
+        /// The default tooltip of a fader with a reset value: `{name}` is the fader's name.
+        drag_reset: template "fader.dragReset" = "Drag to set {name}; double-click to reset it";
+    }
 }
 
 impl<'a> Fader<'a> {
@@ -66,6 +80,7 @@ impl<'a> Fader<'a> {
             floor_text: None,
             unit: None,
             reset: None,
+            tooltip: None,
         }
     }
 
@@ -89,6 +104,11 @@ impl<'a> Fader<'a> {
         let marks: Vec<_> = self.marks.iter().copied().map(|value| (value, text(value))).collect();
         let fallback: Vec<_> = self.thin_marks.iter().copied().map(|value| (value, text(value))).collect();
         let floor = self.value.value().is_some_and(|value| *value <= *self.range.start());
+        let tooltip = self.tooltip.clone().unwrap_or_else(|| {
+            let words = env.words::<FaderWords>();
+            let template = if self.reset.is_some() { &words.drag_reset } else { &words.drag };
+            Tooltip::from(Label::from(template.fill(&[("name", self.label.as_str())])))
+        });
         let mut value = self.value;
         if let Some(reset) = self.reset {
             value = value.reset(reset);
@@ -100,7 +120,8 @@ impl<'a> Fader<'a> {
                 .thumb(SliderThumb::Cap)
                 .sizing(Sizing::FillHeight)
                 .marks_labelled(marks.clone())
-                .label(self.label.clone());
+                .label(self.label.clone())
+                .tooltip(tooltip.clone());
             if let Some(key) = &self.key {
                 slider = slider.thumb_key(key.clone());
             }

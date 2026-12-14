@@ -30,7 +30,7 @@ use craft_ui::buttons::{ActiveLook, IconButton, SwitchMeaning, ToggleButton};
 use craft_ui::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, ContentAlign, Cx, Edit as _, Focus as _, ItemKeys, ItemOutput, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props,
-    Remember as _, Role, Scroll, ScrollAnchor, SelectMode, Show as _, Sizing, ToggleColumn, WordSetCx as _,
+    Remember as _, Role, RowToggle, Scroll, ScrollAnchor, SelectMode, Show as _, Sizing, ToggleColumn, WordSetCx as _, put_toggle_names,
 };
 use craft_ui::display::Text;
 use craft_ui::primitives::{IconSpec, PaintShape, RectSide, RuleKind, TextRun};
@@ -1319,12 +1319,36 @@ impl Component for TrackRow<'_> {
         let side = faces.side;
         let lettered = cx.env.get::<SwitchFaces>() == SwitchFaces::Letters;
         let target_at = SWITCHES.iter().position(|(column, _)| *column == TARGET);
-        for (at, (key, look)) in SWITCHES.iter().enumerate() {
+        // Each shown switch says what it does (L-196); the collection's node for its cell is hinted by that tooltip.
+        let words = cx.words::<TimelineWords>();
+        let hints: Vec<String> = SWITCHES
+            .iter()
+            .map(|(key, _)| words.track_switch_hint.fill(&[("switch", switch_name(&words, key).as_str()), ("track", self.track.name)]))
+            .collect();
+        let item = cx.resolved.id;
+        let toggles = SWITCHES
+            .iter()
+            .filter(|(key, _)| self.cell(key).is_some())
+            .map(|(key, _)| RowToggle {
+                column: key.clone(),
+                name: String::new(),
+                mixed: false,
+                check_box: false,
+                cell: item,
+                key: None,
+                tipped: self.switch(key).is_some(),
+            })
+            .collect();
+        put_toggle_names(cx.ui.ctx(), item, toggles);
+        for ((at, (key, look)), hint) in SWITCHES.iter().enumerate().zip(hints) {
             let (Some(cell), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
+            let cell = if labelled && Some(at) <= target_at { cell } else { self.button_line(cell, line) };
+            // A switch without a face (an open lock on a short row) still takes the cell's clicks, so it still says
+            // what a click there does.
             if !self.shows_switch(key) {
+                let _ = cx.part(SWITCH.at(at as u64), cell).tooltip(hint);
                 continue;
             }
-            let cell = if labelled && Some(at) <= target_at { cell } else { self.button_line(cell, line) };
             let text = matches!(look, SwitchFace::Text) || (lettered && switch_meaning(key).is_some());
             // The source's name and a lettered switch need the cell's width (measured for them); an icon sits in a
             // square. The labelled targeting switch and source patch are tiles the row's height, clear of the row's rule.
@@ -1341,7 +1365,7 @@ impl Component for TrackRow<'_> {
                 Self::face_in(cell, side)
             };
             let flags = if on { Flags::CHECKED } else { Flags::empty() };
-            let _ = cx.part(SWITCH.at(at as u64), face).flags(flags);
+            let _ = cx.part(SWITCH.at(at as u64), face).flags(flags).tooltip(hint);
         }
         for (at, action, cell) in self.action_cells() {
             let flags = if action.on == Some(true) { Flags::CHECKED } else { Flags::empty() };

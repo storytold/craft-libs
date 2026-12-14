@@ -61,6 +61,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 parent: cell.cell,
             };
             access::report_sub(ctx, &decl);
+            if cell.tipped {
+                crate::runtime::egui::access::note_hinted(ctx, access::sub_node_id(id, node.part));
+            }
         }
     }
 

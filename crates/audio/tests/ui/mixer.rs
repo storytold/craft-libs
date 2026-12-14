@@ -725,3 +725,38 @@ fn a_click_anywhere_on_the_desk_head_selects_and_a_double_click_counts_two() {
     fixture.advance(1.0).click_at(empty).click_at(empty);
     assert_eq!(*clicks.borrow(), vec![1, 2], "a double click counts its first click, then two");
 }
+
+/// A desk strip's head and its keyed fader cap say what a press on them does (L-196) with no words from the host: both
+/// nodes are hinted, so an agent reading the tree finds them explained. The host's words take the defaults' place.
+#[trial]
+fn a_desk_strips_head_and_fader_are_hinted_by_default_or_by_the_host() {
+    use craft_audio::ui::controls::Fader;
+    use craft_audio::ui::mixer::fader_meter;
+    use craft_ui::contract::Bind;
+    fn shown(host: bool) -> Vec<(String, bool, Option<String>)> {
+        let mut fixture = Fixture::new(move |ui| {
+            let fader = move |ui: &mut egui::Ui| {
+                let fader = Fader::new("Volume", Bind::given(0.0), -96.0..=15.0).reset(0.0).automation_key("mix.1.volume");
+                let _ = if host { fader.tooltip("Host fader words") } else { fader }.show(ui);
+            };
+            let strip = ChannelStrip::new("Mix", "Bass").layout(StripLayout::Desk).automation_key("mix.1").fader_meter(fader_meter(fader, |_| {}));
+            let _ = if host { strip.head_hint("Host head words") } else { strip }.show(ui);
+        });
+        fixture.room(Vec2::new(300.0, 500.0)).settle();
+        let tree = fixture.tree();
+        ["mix.1.select", "mix.1.volume"]
+            .into_iter()
+            .map(|key| {
+                let node = *tree.find_key(key).first().unwrap_or_else(|| panic!("{key} is shown"));
+                (key.to_owned(), tree.hinted(node), tree.description_of(node).map(str::to_owned))
+            })
+            .collect()
+    }
+    for (key, hinted, _) in shown(false) {
+        assert!(hinted, "{key} is hinted without the host's words");
+    }
+    let hosted = shown(true);
+    assert!(hosted.iter().all(|(_, hinted, _)| *hinted), "{hosted:?}");
+    let head = hosted[0].2.as_deref().unwrap_or_default();
+    assert!(head.contains("Host head words"), "the host's head words replace the default: {head:?}");
+}

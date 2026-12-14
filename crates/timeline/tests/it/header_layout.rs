@@ -10,6 +10,7 @@ use craft_timeline::ui::{AltWheel, ClipLane, DragEvent, HeaderColumns, HeaderLay
 use craft_timeline::{ActionId, ClipInfo, FrameRate, Tick, TimeFormat, TimeView, TrackAction, TrackId, TrackInfo, TrackKind};
 use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _, ShowContainer as _};
 use craft_ui::runtime::env::Env;
+use craft_ui::testing::access::is_control;
 use craft_ui::testing::pointer::{moved, secondary, wheel};
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2, vec2};
@@ -266,6 +267,24 @@ fn a_click_on_the_colour_strip_reports_the_strips_rect() {
     let reported: Vec<Rect> = rig.seen.borrow().events.iter().filter(|(key, _)| *key == BASS).filter_map(|(_, event)| event.label_menu).collect();
     let rect = *reported.first().expect("the click asks for the label menu");
     assert!(rect.contains(strip.center()) && rig.row(BASS).expand(SLACK).contains_rect(rect), "the strip's rect {rect:?} holds the click");
+}
+
+/// Every control of a track's header says what it does (L-196): the switch cells the collection reports, the host's
+/// buttons, the name and the colour strip each carry a hint, so an agent reading the tree finds each explained.
+#[trial]
+fn every_control_of_a_tracks_header_is_hinted() {
+    let rig = rows(AltWheel::Zoom);
+    let tree = rig.fixture.tree();
+    let parts: Vec<(String, bool)> = tree
+        .keys()
+        .into_iter()
+        .filter(|node| is_control(&tree, *node))
+        .filter_map(|node| Some((tree.key_of(node)?.to_owned(), tree.hinted(node))))
+        .filter(|(key, _)| key.strip_prefix("track.Bass.").is_some())
+        .collect();
+    assert!(parts.iter().any(|(key, _)| key.ends_with(".mute")), "Bass's Mute cell is a keyed control: {parts:?}");
+    let bare: Vec<&str> = parts.iter().filter(|(_, hinted)| !hinted).map(|(key, _)| key.as_str()).collect();
+    assert!(bare.is_empty(), "controls without a hint: {bare:?}");
 }
 
 /// A double click or Enter on the name asks for a rename and leaves the height; a single click asks for neither; a

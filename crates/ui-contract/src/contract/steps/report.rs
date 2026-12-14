@@ -438,8 +438,11 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face
     };
     access::report_sub(&core.ctx, &decl);
     // A part with a tooltip (`PartBuilder::tooltip`) has a hint, as a component with one does: the flag rides beside
-    // the node, as the component's does.
-    if declared.is_some_and(|(_, extras)| extras.tooltip.as_ref().is_some_and(|tip| !tip.spec().text.as_str().is_empty())) {
+    // the node, as the component's does. A part without one shows its component's tooltip when hovered (`tooltip::run`),
+    // so it is hinted by that one (L-196: a slider's keyed thumb says what its slider's tooltip says).
+    let own = declared.is_some_and(|(_, extras)| extras.tooltip.as_ref().is_some_and(|tip| !tip.spec().text.as_str().is_empty()));
+    let owner = core.resolved.tooltip.is_some_and(|tip| !core.env.resolve(&tip.spec().text).as_str().is_empty());
+    if own || owner {
         crate::runtime::egui::access::note_hinted(&core.ctx, access::sub_node_id(core.id, node.part));
     }
     // A part that takes context requests offers the component's context menu on its own node.

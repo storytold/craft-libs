@@ -1055,15 +1055,16 @@ impl ListRow<'_> {
             };
             let key = self.toggle_keys.iter().find(|(column, _)| *column == toggle.column).map(|(_, chord)| *chord);
             let tip = match (&toggle.tooltip, key) {
-                (Some(tip), None) => Some(tip.clone()),
+                (Some(tip), None) => tip.clone(),
                 (tip, Some(chord)) => {
                     let base = match tip {
                         Some(tip) => cx.env.resolve(tip).as_str().to_owned(),
                         None => named(toggle.name_pattern(&cx.words::<ListWords>()), cx.resolved.label),
                     };
-                    Some(Label::from(crate::contract::tooltip::with_chord(&base, &chord, crate::runtime::windows::os_of(cx.ui.ctx()))))
+                    Label::from(crate::contract::tooltip::with_chord(&base, &chord, crate::runtime::windows::os_of(cx.ui.ctx())))
                 }
-                (None, None) => None,
+                // Without the host's words the cell says what it switches, its name (L-196: every cell is hinted).
+                (None, None) => Label::from(named(toggle.name_pattern(&cx.words::<ListWords>()), cx.resolved.label)),
             };
             let held = match &self.pressed {
                 Some(RowPressed::Cell(column)) => *column == toggle.column,
@@ -1071,10 +1072,7 @@ impl ListRow<'_> {
                 _ => false,
             };
             let part = cx.part(TOGGLE.at(*at as u64), shape).flags(flags).held(held).inactive(self.toggle_closed(toggle));
-            let _ = match tip {
-                Some(tip) => part.tooltip(tip),
-                None => part,
-            };
+            let _ = part.tooltip(tip);
         }
     }
 }

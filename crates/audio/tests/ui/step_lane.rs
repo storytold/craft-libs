@@ -10,6 +10,7 @@ use craft_behavior::{EditEvent, GesturePhase, Metrics, PartKey, PartRef, Roving,
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::style::{ComponentStyle, StyleCx};
+use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Response, pos2, vec2};
 
@@ -186,6 +187,20 @@ fn updates_and_commit(events: &[EditEvent<StepEdit>]) -> impl Iterator<Item = &(
         .filter(|event| matches!(event.phase(), Some(GesturePhase::Update | GesturePhase::Commit)))
         .filter_map(EditEvent::value)
         .flat_map(|edit| edit.changed.iter())
+}
+
+/// Every step, of a toggle lane and of a bar lane, says what a press on it does (L-196): its node is hinted, so an
+/// agent reading the tree finds each step explained.
+#[trial]
+fn every_step_of_either_face_is_hinted() {
+    fn hinted<T: Step>(lane: &Lane<T>, steps: usize) -> Vec<usize> {
+        let tree = lane.fixture.tree();
+        (0..steps).filter(|n| tree.hinted(NodeKey::of(craft_ui::runtime::access::sub_node_id(lane.id.get(), STEP.at(*n as u64))))).collect()
+    }
+    let toggles = Lane::new(vec![false; 4], StepFace::Toggles);
+    assert_eq!(hinted(&toggles, 4), [0, 1, 2, 3], "every toggle step is hinted");
+    let bars = Lane::new(vec![Some(0.5); 4], StepFace::Bars);
+    assert_eq!(hinted(&bars, 4), [0, 1, 2, 3], "every bar is hinted");
 }
 
 /// A bar sweep that rises across the row in one pass gives each bar it crossed the height where the pointer crossed the

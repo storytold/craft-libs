@@ -21,6 +21,13 @@ pub fn is_interactive(tree: &AccessTree, key: NodeKey) -> bool {
         .any(|action| tree.declares_key(key, action))
 }
 
+/// Whether the node is a control a user operates: it declares a user action ([`is_interactive`]) and is not the root of
+/// a window or a dialog, which takes focus to hold its contents and is not itself operated.
+pub fn is_control(tree: &AccessTree, key: NodeKey) -> bool {
+    let root = matches!(tree.role_of(key), Some(Role::Node(accesskit::Role::Window | accesskit::Role::Dialog | accesskit::Role::AlertDialog)));
+    !root && is_interactive(tree, key)
+}
+
 /// A node's number in the tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NodeKey(u64);
@@ -532,13 +539,8 @@ impl AccessTree {
     /// update's order.
     pub fn keys(&self) -> Vec<NodeKey> {
         let hidden = self.below_hidden();
-        let reported: HashMap<NodeId, &Node> = self
-            .update()
-            .nodes
-            .iter()
-            .filter(|(key, node)| !node.is_hidden() && !hidden.contains(key))
-            .map(|(key, node)| (*key, node))
-            .collect();
+        let reported: HashMap<NodeId, &Node> =
+            self.update().nodes.iter().filter(|(key, node)| !node.is_hidden() && !hidden.contains(key)).map(|(key, node)| (*key, node)).collect();
         let mut ordered = Vec::with_capacity(reported.len());
         let mut walked = HashSet::with_capacity(reported.len());
         // A stack, not recursion: the tree comes from the app and may be deep. `walked` keeps a node listed twice from

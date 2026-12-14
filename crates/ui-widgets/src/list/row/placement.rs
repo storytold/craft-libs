@@ -434,6 +434,8 @@ impl ListRow<'_> {
                 check_box: toggle.check_box,
                 cell: if cells { crate::runtime::access::sub_node_id(id, TOGGLE_CELL.at(at as u64)) } else { id },
                 key: toggle.key.clone(),
+                // `toggle_parts` tips every cell: with its own tooltip, its column's key, or its name.
+                tipped: true,
             })
             .collect();
         crate::contract::put_toggle_names(cx.ui.ctx(), cx.resolved.id, names);

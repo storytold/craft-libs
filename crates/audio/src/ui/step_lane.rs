@@ -32,6 +32,10 @@ craft_ui::words! {
     pub struct StepLaneWords {
         /// A step's place in the lane, after the lane's name: `{n}` counts from 1.
         step: template "stepLane.step" = "step {n}";
+        /// The tooltip of a step of a toggle lane: what a press on it does.
+        toggle_hint: "stepLane.toggleHint" = "Click or drag to turn steps on; right-click or right-drag to turn them off";
+        /// The tooltip of a step of a bar lane: what a press on it does.
+        bar_hint: "stepLane.barHint" = "Click or drag across the bars to set their values";
     }
 }
 
@@ -518,8 +522,13 @@ impl Component for StepLane<'_> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let layout = Cells { rect, count: self.len(), width: cx.style.step_width, gap: cx.style.gap };
+        // Each step says what a press on it does (L-196): the lane's press, the same over every step. A tooltip the host
+        // gives the lane replaces the default.
+        let words = cx.words::<StepLaneWords>();
+        let default = if self.bars().is_some() { words.bar_hint.clone() } else { words.toggle_hint.clone() };
+        let hint = cx.resolved.tooltip_text(&cx.env).map_or(default, Label::from);
         for n in 0..self.len() {
-            let part = cx.part(STEP.at(n as u64), layout.rect(n)).sense(Sense::HOVER).focusable();
+            let part = cx.part(STEP.at(n as u64), layout.rect(n)).sense(Sense::HOVER).focusable().tooltip(hint.clone());
             if self.given(n) == Some(StepValue::On(true)) {
                 part.flags(Flags::CHECKED);
             }

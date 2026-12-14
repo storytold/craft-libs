@@ -49,6 +49,17 @@ fn fader_unit(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// A fader with the host's tooltip in place of the default "Drag to set ..." (L-196).
+#[story(Fader<'static>, covers = [], drive = Drive::Never)]
+fn fader_tooltip(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    Fader::new("Volume", data.bind("volume", 0.0), -96.0..=15.0)
+        .marks(MARKS.to_vec())
+        .reset(0.0)
+        .tooltip("Drag to set the track's volume; double-click for 0 dB")
+        .show(ui)
+        .into()
+}
+
 #[story(PanKnob<'static>, covers = [], drive = Drive::DragChild(Grip::new(PartKey::new("face"))))]
 fn pan_knob(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PanKnob::new("Pan", data.bind("pan", 0.0)).show(ui).edit.into()

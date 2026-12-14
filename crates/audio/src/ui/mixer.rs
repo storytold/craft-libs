@@ -59,6 +59,15 @@ pub struct ChannelStrip<'a> {
     #[prop]
     name_turn: NameTurn,
     key: Option<Arc<str>>,
+    head_hint: Option<Label>,
+}
+
+craft_ui::words! {
+    /// The words of a [`ChannelStrip`].
+    pub struct ChannelStripWords {
+        /// The tooltip of the desk head's select target, what a press on it does: `{name}` is the strip's name.
+        head_hint: template "channelStrip.headHint" = "Click to select {name}";
+    }
 }
 
 impl<'a> ChannelStrip<'a> {
@@ -81,7 +90,15 @@ impl<'a> ChannelStrip<'a> {
             width: StripWidth::default(),
             name_turn: NameTurn::default(),
             key: None,
+            head_hint: None,
         }
+    }
+
+    /// Sets the tooltip of the desk head's select target: what a press on it does in the host (for example that a
+    /// double click renames). Without one the head says that a click selects the strip, so its node is always hinted.
+    pub fn head_hint(mut self, hint: impl Into<Label>) -> Self {
+        self.head_hint = Some(hint.into());
+        self
     }
 
     /// Sets the head region: in the desk layout the first section, run inside the head's select target before the
@@ -218,6 +235,11 @@ impl<'a> ChannelStrip<'a> {
     /// `head` takes the head's output of the column's last run, the real one.
     fn desk(&mut self, ui: &mut Ui, sizing: Sizing, head: &mut Option<HeadOutput>) {
         let (name, selected, turn, key) = (self.name.clone(), self.selected, self.name_turn, self.key.clone());
+        // The head says what a press on it does (L-196): the host's words, else that a click selects the strip.
+        let head_hint = match self.head_hint.clone() {
+            Some(hint) => hint,
+            None => Label::from(Env::of(ui).words::<ChannelStripWords>().head_hint.fill(&[("name", name.as_str())])),
+        };
         let track = self.kind == StripKind::Track;
         let column_label = self.label.clone();
         let routing = self.routing.as_mut();
@@ -230,7 +252,7 @@ impl<'a> ChannelStrip<'a> {
         });
         column.show(ui, |ui, _| {
             let mut head_section = |ui: &mut Ui, _: &mut BodyCx<'_>| {
-                let shown = StripHead::new(name.clone(), selected, key.as_deref()).show(ui, |ui, cx| {
+                let shown = StripHead::new(name.clone(), selected, key.as_deref()).tooltip(head_hint.clone()).show(ui, |ui, cx| {
                     if let Some(region) = self.head.as_mut() {
                         region(ui, cx);
                     }

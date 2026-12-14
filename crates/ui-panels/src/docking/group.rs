@@ -1228,7 +1228,7 @@ fn strip_tab<'t>(
     let title = tab.map_or_else(Label::default, |tab| tab.title.clone());
     // The panel's toggle command marks its tab as it marks the panel's rail button, with the hint to say why.
     let mark = marks.iter().find(|(marked, _)| marked == key);
-    let mut shown = Tab::new(title).closable(tab.is_some_and(|tab| tab.closes)).marked(mark.is_some());
+    let mut shown = Tab::new(title.clone()).closable(tab.is_some_and(|tab| tab.closes)).marked(mark.is_some());
     // The tab's key goes on its member node, the node the tab source names (`DockGroupOutput::tabs`).
     if let Some((_, name)) = keys.iter().find(|(keyed, _)| keyed == key) {
         shown = shown.automation_key(name.clone());
@@ -1242,9 +1242,10 @@ fn strip_tab<'t>(
         Some(None) => shown = shown.icon(IconSpec::empty_swatch()),
         None => {}
     }
+    // Without the mark's hint the tab says what a click on it does (L-196).
     match mark.and_then(|(_, hint)| hint.clone()) {
         Some(hint) => shown.tooltip(hint),
-        None => shown,
+        None => shown.tooltip(env.words::<DockWords>().panel_tab.fill(&[("panel", title.as_str())])),
     }
 }
 

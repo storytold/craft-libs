@@ -753,6 +753,24 @@ fn an_access_click_on_a_settled_tabs_close_button_closes_it() {
     assert_eq!(closed.get(), Some(key), "the access click closes the tab");
 }
 
+/// Each panel tab and the panel menu button say what a click on them does (L-196): their nodes are hinted, so an agent
+/// reading the tree finds them explained.
+#[trial]
+fn panel_tabs_and_the_panel_menu_are_hinted() {
+    let panels = vec![PanelTitle::new(PanelKey::new(1), "Timeline"), PanelTitle::new(PanelKey::new(2), "Project")];
+    let mut fixture = Fixture::new(move |ui| {
+        let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows);
+        group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 200.0)), |_, _| ());
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let tabs = fixture.by_role(craft_ui::contract::Role::TAB);
+    assert_eq!(tabs.len(), 2, "both panels show a tab");
+    assert!(tabs.iter().all(|tab| tree.hinted(tab.node)), "every panel tab is hinted");
+    let menu = fixture.by_label("Panel Menu").expect("the group shows its panel menu button");
+    assert!(tree.hinted(menu.node), "the panel menu button is hinted");
+}
+
 // A panel that hides its lone tab shows the host's header items and its body without it; with another panel in the group
 // its tab shows, as the two are told apart by it.
 #[trial]

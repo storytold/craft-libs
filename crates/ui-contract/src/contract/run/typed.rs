@@ -1019,7 +1019,7 @@ pub(crate) fn member_show<C: Show>(
         #[cfg(feature = "testing")]
         crate::runtime::measure::count_access_build(&ctx);
         item.access(&mut access, &cx);
-        let member_node = report_member(cx.core, &access, node, C::ROLE);
+        let member_node = report_member(cx.core, &access, node, C::ROLE, tooltip.as_ref());
         let paint = cx.core.paint.borrow();
         steps::report_parts(cx.core, &decls, &mut access.nodes, &paint.faces, member_node);
     }
@@ -1029,8 +1029,15 @@ pub(crate) fn member_show<C: Show>(
 }
 
 /// The member's own sub-node of the collection's node: the facts the item's `access` declared, its row's place and
-/// flags. Returns the node's id, which its parts' nodes attach to.
-fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: crate::contract::Role) -> Id {
+/// flags. Returns the node's id, which its parts' nodes attach to. `tooltip` is the member's own, which its prepare
+/// took out of its props.
+fn report_member(
+    core: &CxCore<'_>,
+    access: &Access,
+    node: &MemberNode,
+    role: crate::contract::Role,
+    tooltip: Option<&crate::contract::Tooltip>,
+) -> Id {
     use crate::runtime::access::{Name, SubDecl, SubNode};
     let name = match &access.name {
         Name::FromLabel => Name::Text(core.paint.borrow().elided.clone().unwrap_or_else(|| core.resolved.label.to_owned())),
@@ -1067,7 +1074,12 @@ fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: cr
         parent: node.parent,
     };
     crate::runtime::access::report_sub(&core.ctx, &decl);
-    crate::runtime::access::sub_node_id(node.owner, node.part)
+    let id = crate::runtime::access::sub_node_id(node.owner, node.part);
+    // A member with a tooltip has a hint, as a component with one does: the member node is the item's only node.
+    if tooltip.is_some_and(|tip| !core.env.resolve(&tip.spec().text).as_str().is_empty()) {
+        crate::runtime::egui::access::note_hinted(&core.ctx, id);
+    }
+    id
 }
 
 /// The tooltip of a hovered member: its hovered part's, else its own. A part's subject is keyed by the member, so two

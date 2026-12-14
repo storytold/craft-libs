@@ -23,7 +23,7 @@ pub(crate) use text::{
     NodeEnd, RunNode, TextNode, fold_widget, from_leading_edge, is_text_request, requested_insert, requested_selection, requested_value, write_run,
     write_selection, write_text,
 };
-pub use tree::{AccessTree, Declared, NodeKey, is_interactive, name};
+pub use tree::{AccessTree, Declared, NodeKey, is_control, is_interactive, name};
 
 /// The rect `id`'s response had in the last finished pass, converted as the node's bounds are; `None` when absent,
 /// without area, or behind the open modal. The ids it answers are component and item widget ids; parts have none.
