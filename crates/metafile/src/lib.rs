@@ -67,7 +67,7 @@ pub(crate) const MAX_OBJECTS: usize = 4096;
 pub(crate) const MAX_PIXELS: usize = 40_000_000;
 /// DC save-stack depth.
 pub(crate) const MAX_STACK: usize = 1024;
-/// Points in one open path bracket.
+/// Operations in one open path bracket.
 pub(crate) const MAX_PATH_OPS: usize = 2_000_000;
 /// Bytes of path ops and pixels kept from one file (about 256 MB).
 pub(crate) const MAX_BYTES: usize = 256 * 1024 * 1024;
