@@ -276,13 +276,13 @@ fn slots(
 
 /// The style a pick of `family`'s row reports: a style row's own `style`. A family row reports the family's first
 /// listed style, the first row under its chevron, as the reference applications do, except for Enter or Tab on a
-/// non-empty typed query (`drafting`, no press on the rows: `row_press`): that commits a typed name, which picks the
-/// family alone, as a name typed without the list does.
-fn row_style(catalog: &Catalog, drafting: bool, row_press: bool, family: &str, style: Option<&str>) -> Option<String> {
+/// non-empty typed query (`drafting`, and the list's activation was not a click on a row: `row_clicked`): that commits
+/// a typed name, which picks the family alone, as a name typed without the list does.
+fn row_style(catalog: &Catalog, drafting: bool, row_clicked: bool, family: &str, style: Option<&str>) -> Option<String> {
     if let Some(style) = style {
         return Some(style.to_owned());
     }
-    let typed = drafting && !row_press;
+    let typed = drafting && !row_clicked;
     if typed { None } else { style_faces(catalog, family).into_iter().next().map(|face| face.style) }
 }
 
@@ -1039,7 +1039,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut stars: Vec<(String, bool)> = Vec::new();
     let mut over_rows = false;
     let mut under_pointer: Option<SlotKey> = None;
-    let mut rows_rect: Option<egui::Rect> = None;
+    let mut row_clicked = false;
     // The field's list keys go to the family list, not to the class column beside it.
     let families = cx.id.with("families");
     let kept_room = if has_filters { kept_line + cx.style.row_gap } else { 0.0 };
@@ -1160,7 +1160,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                             }
                         });
                     over_rows = rows.response.contains_pointer();
-                    rows_rect = Some(rows.response.rect);
+                    // A pointer click or an accessibility click activated the row; Enter and Tab (a typed name) did not.
+                    row_clicked = rows.activation_clicks > 0;
                     let pointer = craft_ui::runtime::pointer::hover_point_in(ui.ctx(), rows.response.rect);
                     under_pointer = pointer.and_then(|at| rows.shown.iter().find(|row| row.rect.contains(at)).map(|row| row.key.clone()));
                     events = rows.events;
@@ -1283,13 +1284,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     } else if let Some((family, style)) = chosen.and_then(Slot::pick) {
         picker.picked = Some(family.to_owned());
         // A query typed and deleted again is no typed name: the family row is a row pick.
-        // A button held or let go on the rows makes the pick a row pick; one held elsewhere (in the field) does not.
-        let row_press = rows_rect.is_some_and(|rect| {
-            cx.response.ctx.input(|input| {
-                (input.pointer.any_down() || input.pointer.any_released()) && input.pointer.interact_pos().is_some_and(|at| rect.contains(at))
-            })
-        });
-        picker.picked_style = row_style(catalog, drafting && !query.trim().is_empty(), row_press, family, style);
+        // A click on a row, by pointer or by an assistive technology, is a row pick, whatever the query holds. A button
+        // held elsewhere (in the field) activates no row, so Enter there still commits a typed name.
+        picker.picked_style = row_style(catalog, drafting && !query.trim().is_empty(), row_clicked, family, style);
         end_preview(picker, cx);
         // A press on a row can end a typed name first, and that commit may already have set this family. A typed query
         // the press held ends, so the field shows the picked family's name.

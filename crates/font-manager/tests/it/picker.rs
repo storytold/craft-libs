@@ -227,8 +227,22 @@ fn a_typed_name_picks_no_style_and_a_row_clicked_under_a_query_does() {
     assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("Regular".to_owned()))], "the clicked row picks its first style");
 }
 
+/// An accessibility click on a family row a typed query lists is a row pick too: the family's first listed style.
+#[trial]
+fn an_accessibility_click_on_a_row_under_a_query_picks_its_first_style() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Int");
+    fx.settle();
+    let inter = fx.by_label("Inter").expect("the typed query lists Inter");
+    fx.access(AccessActionKind::Click, &inter).settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("Regular".to_owned()))], "the clicked row picks its first style");
+}
+
 /// Enter on a typed name stays a typed name while a pointer button is held outside the rows (here in the field): only
-/// a press on a row makes the pick a row pick.
+/// a click on a row makes the pick a row pick.
 #[trial]
 fn a_typed_name_committed_while_the_pointer_is_held_in_the_field_picks_no_style() {
     let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD, epaint_default_fonts::HACK_REGULAR]), vec![]);
