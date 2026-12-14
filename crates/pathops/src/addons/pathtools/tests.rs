@@ -408,7 +408,7 @@ fn add_anchors_spaces_them_by_count_or_distance() {
     assert!(near(out.anchors[2].p.x, 80.0, 1e-6));
     let capped = add_anchors(&sq, SegmentKind::All, AnchorSpacing::Distance(1.0), 3, 100).unwrap();
     assert_eq!(capped.anchors.len(), 16, "the cap");
-    for (anchor, x) in capped.anchors[1..=3].iter().zip([1.0, 2.0, 3.0]) {
+    for (anchor, x) in capped.anchors.iter().skip(1).take(3).zip([1.0, 2.0, 3.0]) {
         assert!(near(anchor.p.x, x, 1e-6), "capped Distance spacing: {anchor:?}");
     }
     assert_eq!(add_anchors(&sq, SegmentKind::All, AnchorSpacing::Distance(0.0), 3, 100).unwrap(), sq);
