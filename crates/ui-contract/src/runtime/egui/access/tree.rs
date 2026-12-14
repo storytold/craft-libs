@@ -531,18 +531,19 @@ impl AccessTree {
     /// its children and children in their order. A reported node no path from the root reaches follows, in the
     /// update's order.
     pub fn keys(&self) -> Vec<NodeKey> {
+        let hidden = self.below_hidden();
         let reported: HashMap<NodeId, &Node> = self
-            .update
+            .update()
             .nodes
             .iter()
-            .filter(|(key, node)| !node.is_hidden() && !self.below_hidden.contains(key))
+            .filter(|(key, node)| !node.is_hidden() && !hidden.contains(key))
             .map(|(key, node)| (*key, node))
             .collect();
         let mut ordered = Vec::with_capacity(reported.len());
         let mut walked = HashSet::with_capacity(reported.len());
         // A stack, not recursion: the tree comes from the app and may be deep. `walked` keeps a node listed twice from
         // being listed twice or looping.
-        let mut pending: Vec<NodeId> = self.update.tree.as_ref().map(|tree| tree.root).into_iter().collect();
+        let mut pending: Vec<NodeId> = self.update().tree.as_ref().map(|tree| tree.root).into_iter().collect();
         while let Some(id) = pending.pop() {
             let Some(node) = reported.get(&id) else { continue };
             if !walked.insert(id) {
