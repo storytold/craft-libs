@@ -161,6 +161,20 @@ fn export_as_keeps_its_resized_footer_reachable_when_the_window_shrinks() {
     assert!(viewport.contains_rect(export.rect), "the footer remains in the viewport after a saved move: {export:?} in {viewport:?}");
     assert!(dialog.contains_rect(export.rect), "the footer remains in the dialog after a saved move: {export:?} in {dialog:?}");
     assert_eq!(dialog.size(), moved.size(), "the saved size already fits and remains unchanged");
+
+    fixture.window(Vec2::new(900.0, 700.0)).settle();
+    let fitted = fixture.by_role(Role::DIALOG).first().expect("Export As is fitted to the smaller viewport").rect;
+    fixture.drag_at(egui::pos2(fitted.center().x, fitted.top() + 10.0), Vec2::new(-40.0, -40.0)).idle(4);
+    let positioned = fixture.by_role(Role::DIALOG).first().expect("Export As is positioned for resizing").rect;
+    fixture.drag_at(positioned.right_bottom() - Vec2::splat(1.0), Vec2::new(8.0, 8.0)).idle(4);
+    let clipped_resize = fixture.by_role(Role::DIALOG).first().expect("the fitted dialog after resizing").rect;
+    assert_eq!(clipped_resize.size(), positioned.size(), "the small viewport still caps the displayed size");
+    fixture.window(Vec2::new(1000.0, 800.0)).settle();
+    let grown_resize = fixture.by_role(Role::DIALOG).first().expect("the resized geometry after room grows").rect;
+    assert!(
+        (grown_resize.width() - positioned.width() - 8.0).abs() < 2.0 && (grown_resize.height() - positioned.height() - 8.0).abs() < 2.0,
+        "a grip resize starts from the fitted visible rect: {positioned:?} -> {grown_resize:?}"
+    );
 }
 
 #[trial]

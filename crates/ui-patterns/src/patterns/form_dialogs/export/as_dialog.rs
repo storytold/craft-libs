@@ -1108,7 +1108,9 @@ impl Pass<'_> {
                 held.actual_pixels = false;
             }
             if was_actual_pixels && !held.actual_pixels {
-                held.view = held.view.clone().zoom_range(PreviewView::fitting().range);
+                let view = held.view.clone().zoom_range(PreviewView::fitting().range);
+                let scale = view.transform.scale;
+                held.view = if view.fit { view } else { view.zoomed_to(scale) };
             }
             Row::new().show(ui, |ui, _| {
                 if clicked(&Button::new(words.fit_preview.clone()).show(ui)) {

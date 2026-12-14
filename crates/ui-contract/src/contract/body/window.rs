@@ -5,7 +5,7 @@ use super::placement::{Placement, PlacementSlot, overlay_of};
 use super::regions::Regions;
 use super::view::BodyParts;
 use crate::contract::cx::CxCore;
-use crate::contract::overlay::{PlacementChange, PlacementKind, ResizeEdges};
+use crate::contract::overlay::{OverlayFit, Place, PlacementChange, PlacementKind, ResizeEdges};
 use crate::contract::{Container, ContainerProps, Cx, Mount};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
 use crate::runtime::egui::pass;
@@ -539,9 +539,12 @@ impl BodyHooks<'_> {
         };
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
-        // The host's rect already has the size fitted for this pass; a move or resize starts from what the user sees,
-        // while a move still leaves the remembered size unchanged below.
-        let shown = rect;
+        // An opted-in fitting float starts from the host's displayed size; a move still leaves the remembered size unchanged below.
+        let shown = if overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_)) {
+            rect
+        } else {
+            Rect::from_min_size(rect.min, current.rect_over(rect).size())
+        };
         let (start, pos, gesture) = match phase {
             PressPhase::Down { .. } => {
                 self.mode.pressed = Some(shown);
