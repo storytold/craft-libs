@@ -161,6 +161,11 @@ pub(crate) fn clear_scroll_requests(ctx: &Context, owner: Id) {
     crate::runtime::wheel::reset_scroll_owner(ctx, owner);
     crate::runtime::keys::discard_scroll_access(ctx, owner);
     pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.retain(|reveal| reveal.owner != owner));
+    clear_scroll_moves(ctx, owner);
+}
+
+/// Drops keyboard moves forwarded to the reset scroll body.
+pub(crate) fn clear_scroll_moves(ctx: &Context, owner: Id) {
     pass_state::with::<ScrollMoves, _>(ctx, |moves| moves.0.retain(|(id, ..)| *id != owner));
 }
 

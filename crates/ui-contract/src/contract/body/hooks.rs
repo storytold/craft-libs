@@ -953,6 +953,7 @@ impl BodyHooks<'_> {
         // ordinary writes, so neither its offset, content anchor nor glide can bring the old reading position back.
         if !stage.is_peek() && MemoryStage::peek_session::<ScrollState>(ctx, sub(id, "scroll")).reset_pending {
             pass_state::with::<Jumps, _>(ctx, |jumps| jumps.0.retain(|(owner, ..)| *owner != id));
+            crate::contract::steps::scroll_owner::clear_scroll_moves(ctx, id);
             let state = stage.session::<ScrollState>(sub(id, "scroll"));
             let reset_pending = !self.open_at_read || crate::runtime::overlay::drawing_exiting(ctx);
             *state = ScrollState { reset_pending, follow_end: Some(false), extent: state.extent, ..ScrollState::default() };

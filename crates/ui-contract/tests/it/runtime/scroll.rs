@@ -383,7 +383,7 @@ fn resetting_a_scroll_body_cancels_a_pending_child_reveal() {
 
 #[trial]
 fn resetting_a_scroll_body_cancels_pending_keyboard_moves() {
-    for reset in [false, true] {
+    for (reset, before_child) in [(false, false), (true, false), (true, true)] {
         let mut frames = Frames::new();
         let id = Id::unique("keyboard body");
         let child = Id::unique("focused child");
@@ -392,6 +392,9 @@ fn resetting_a_scroll_body_cancels_pending_keyboard_moves() {
         let mut show = |ui: &mut Ui| {
             in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0)), |ui| {
                 Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(id).show(ui, |ui, _| {
+                    if before_child && !ui.is_sizing_pass() && armed.replace(false) {
+                        reset_scroll(ui.ctx(), id);
+                    }
                     Probe::new(&seen).id(child).show(ui);
                     Block::new(vec2(100.0, 800.0)).show(ui);
                 });
