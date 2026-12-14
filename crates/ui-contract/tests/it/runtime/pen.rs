@@ -927,19 +927,19 @@ fn withdrawing_a_pointer_step_keeps_an_independent_injected_modifier_request() {
     let host = WindowHost::of(&frames.ctx);
     host.inject_move(ViewportId::ROOT, Pos2::new(20.0, 10.0), Mods::SHIFT, 0.0);
     frames.frame(vec![pointer::press(Pos2::new(10.0, 10.0))], |_| {});
-    host.inject_key(ViewportId::ROOT, Key::A, Mods::CTRL, false);
+    host.inject_key(ViewportId::ROOT, Key::A, Mods::CMD, false);
     host.withdraw_injected(ViewportId::ROOT);
     source.set_with_verified_kind(None, Some(PointerKind::Mouse));
-    let mut control_seen = false;
+    let mut command_seen = false;
     for _ in 0..5 {
         frames.frame(vec![], |ui| {
             let mods = craft_ui::runtime::pointer::mods(ui.ctx());
             assert!(!mods.shift, "the withdrawn step's Shift does not leak into the key request");
-            control_seen |= mods.ctrl;
+            command_seen |= mods.cmd;
             with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, None));
         });
     }
-    assert!(control_seen, "the independent Ctrl announcement still reaches its key step");
+    assert!(command_seen, "the independent native command announcement still reaches its key step");
     frames.frame(vec![moved(Pos2::new(30.0, 10.0))], |ui| {
         with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, Some(PointerKind::Mouse)));
     });
