@@ -21,13 +21,14 @@ mod thickness;
 mod trap;
 
 pub use boolean::{
-    BoolOp, DEFAULT_PRECISION, area, boolean, boolean_n, normalize, try_area, try_boolean, try_boolean_n, try_normalize, try_unite_all,
-    try_unite_all_with, unite_all, unite_all_with,
+    BoolOp, DEFAULT_PRECISION, area, boolean, boolean_n, normalize, try_area, try_boolean, try_boolean_checked, try_boolean_n, try_normalize,
+    try_unite_all, try_unite_all_with, unite_all, unite_all_with,
 };
 pub use edit::{
     AverageAxis, MAX_GRID_CELLS, SIMPLIFY_LEVEL, SMOOTH_AUTO_LEVEL, START_SNAP, SimplifiedPart, SimplifyOptions, add_anchor_points,
-    auto_simplify_level, average, join, remove_anchor, remove_anchors, remove_redundant_points, simplify, simplify_level_tolerance, simplify_part,
-    simplify_with, smooth, smooth_level, smooth_options, split_into_grid, start_nearest,
+    auto_simplify_level, average, join, refitted_key_anchor, refitted_key_anchor_where, remove_anchor, remove_anchors, remove_redundant_points,
+    simplify, simplify_level_tolerance, simplify_part, simplify_with, simplify_with_origin, smooth, smooth_level, smooth_level_with_origin,
+    smooth_options, split_into_grid, start_nearest, start_nearest_with_anchors,
 };
 pub use fit::{fit_cubics, fit_cubics_through};
 pub use offset::{Cap, Join, MAX_OFFSET_SEGMENT_PAIRS, offset_path, outline_stroke, stroke_region, try_offset_path};

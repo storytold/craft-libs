@@ -691,14 +691,30 @@ mod native {
     /// acadrust's DXF writer writes a cell style's height (group 140) whenever the cell has a
     /// style record, even a default 0.18 with no override flag, and CADCraft reads a 140 as an
     /// override (#2501). The override is the cell style's TEXT_HEIGHT property flag or the
-    /// content's format override bit 128; without either the height is cleared (0 is no
-    /// override), so the table style's height applies.
+    /// content's format override bit 128; without either the row style's override is used, and
+    /// with none at all the height is cleared (0 is no override), so the table style's applies.
     fn table_cell_heights(doc: &mut acadrust::CadDocument) {
-        use acadrust::entities::table::CellStylePropertyFlags;
+        use acadrust::entities::table::{CellStyle, CellStylePropertyFlags};
         const CONTENT_TEXT_HEIGHT: i32 = 128;
+        // The DXF writer's own numbering: with any override flag set, it writes group 140 only
+        // when this one is set too (#4579).
+        const DXF_TEXT_HEIGHT: i32 = 0x20;
+        let write_height = |style: &mut CellStyle| {
+            if style.override_flags != 0 {
+                style.override_flags |= DXF_TEXT_HEIGHT;
+            }
+        };
         for e in doc.entities_mut() {
             let acadrust::entities::EntityType::Table(t) = e else { continue };
-            for cell in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
+            for (row_height, cell) in t.rows.iter_mut().flat_map(|r| {
+                let height = r
+                    .style
+                    .as_ref()
+                    .filter(|s| s.sets(CellStylePropertyFlags::TEXT_HEIGHT))
+                    .map(|s| s.text_height)
+                    .filter(|h| h.is_finite() && *h > 0.0);
+                r.cells.iter_mut().map(move |c| (height, c))
+            }) {
                 // The first content's own height (group 144) when its format override sets bit 128.
                 // CADCraft keeps one height for the cell's text, so a later content's override
                 // must not stand in for the first content's.
@@ -710,16 +726,25 @@ mod native {
                     .filter(|h| h.is_finite() && *h > 0.0);
                 if let Some(h) = content_height {
                     // CADCraft reads only the style's height (group 140), so carry it there.
-                    cell.style.get_or_insert_with(acadrust::entities::table::CellStyle::new).text_height = h;
+                    let style = cell.style.get_or_insert_with(CellStyle::new);
+                    style.text_height = h;
+                    write_height(style);
                     continue;
                 }
                 // A style overrides through its property flags or, in newer files, its override
                 // flags; anything else is the writer's default and is cleared.
-                if let Some(style) = cell.style.as_mut()
-                    && !style.property_flags.contains(CellStylePropertyFlags::TEXT_HEIGHT)
-                    && style.override_flags & CellStylePropertyFlags::TEXT_HEIGHT.bits() as i32 == 0
-                {
-                    style.text_height = 0.0;
+                match (cell.style.as_mut(), row_height) {
+                    (Some(style), _) if style.sets(CellStylePropertyFlags::TEXT_HEIGHT) => write_height(style),
+                    (Some(style), Some(h)) => {
+                        style.text_height = h;
+                        write_height(style);
+                    }
+                    (Some(style), None) => style.text_height = 0.0,
+                    (None, Some(h)) => {
+                        // Only the height, so the new style overrides nothing else.
+                        cell.style = Some(CellStyle { text_height: h, override_flags: DXF_TEXT_HEIGHT, ..CellStyle::new() });
+                    }
+                    (None, None) => {}
                 }
             }
         }
@@ -2235,9 +2260,16 @@ mod native {
         }))
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
         let data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
+        refuse_exhausted_handles(&data)?;
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
+        // The reader gives handles too (to records without group 5, and one past the largest), and
+        // wraps without checking in a release build, so a count at or below the largest handle
+        // it kept means it wrapped during the read.
+        if doc.next_handle() <= highest_kept_handle(&doc) {
+            return Err(HANDLES_EXHAUSTED.to_string());
+        }
         match version {
             Some(v) => doc.version = v,
             // Without a version asked for, write at least AutoCAD 2004 (AC1018) DWG: R2000 DWG
@@ -2288,10 +2320,95 @@ mod native {
         if let Some(e) = margin_error {
             return Err(e);
         }
+        // acadrust's allocator adds one per record without checking, so a fix-up that runs out of
+        // handles wraps it back towards zero in a release build and the writer renumbers records
+        // that clash (cadcraft#4018). A count at or below the largest handle it kept means that
+        // happened.
+        if doc.next_handle() <= highest_kept_handle(&doc) {
+            return Err(HANDLES_EXHAUSTED.to_string());
+        }
         let dwg = std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DwgWriter::write_to_vec(&doc)))
             .map_err(|_| "the DWG writer failed on this drawing".to_string())?
             .map_err(|e| format!("DWG write: {e}"))?;
         Ok((dwg, unwritten))
+    }
+
+    /// Handles kept free below `u64::MAX` for the records the reader and the fix-ups add. It is
+    /// the room CADCraft's own DXF writer reserves above its handle seed for generated records.
+    pub(super) const HANDLE_HEADROOM: u64 = 0x1000;
+
+    const HANDLES_EXHAUSTED: &str =
+        "DWG: this drawing's object handles are too close to the largest possible handle to add the records a DWG needs; save as DXF";
+
+    /// Refuses a DXF whose record handles (groups 5 and 105) leave less than [`HANDLE_HEADROOM`]
+    /// below `u64::MAX`. acadrust's reader sets its allocator one above the largest handle without
+    /// checking: at the top of the range that wraps to zero in a release build and the DWG
+    /// writer renumbers the records that clash, so the save would succeed with changed handles
+    /// (cadcraft#4018). A DXF the scan can't parse is left to the reader to report.
+    ///
+    /// The header's `$HANDSEED` counts toward the headroom like a record handle.
+    fn refuse_exhausted_handles(dxf: &[u8]) -> Result<(), String> {
+        let mut highest = 0u64;
+        let mut seed = 0u64;
+        let mut in_seed = false;
+        let scanned = craft_dxf::visit_with_limit(dxf, craft_dxf::max_tags(), |tag| {
+            if tag.code == 9 {
+                in_seed = matches!(&tag.value, craft_dxf::Value::Str(name) if name.trim() == "$HANDSEED");
+            } else if let (5 | 105, craft_dxf::Value::Str(hex)) = (tag.code, &tag.value)
+                && let Ok(handle) = u64::from_str_radix(hex.trim(), 16)
+            {
+                if tag.code == 5 && in_seed {
+                    seed = seed.max(handle);
+                } else {
+                    highest = highest.max(handle);
+                }
+                in_seed = false;
+            }
+        });
+        if scanned.is_ok() && highest.max(seed) > u64::MAX - HANDLE_HEADROOM {
+            return Err(HANDLES_EXHAUSTED.to_string());
+        }
+        Ok(())
+    }
+
+    /// The highest handle among the records acadrust keeps at document level, which is what its
+    /// allocator rises above (`synchronize_handle_allocator`). A handle that only appears in the
+    /// file, such as a polyline's VERTEX or SEQEND or an INSERT's ATTRIB, is not counted by
+    /// acadrust, so the allocator may be below it without having wrapped. The allocator must stay
+    /// above this bound: a count at or below it means a wrap.
+    fn highest_kept_handle(doc: &acadrust::CadDocument) -> u64 {
+        use acadrust::tables::TableEntry;
+        let mut highest = 0u64;
+        let mut keep = |handle: acadrust::Handle| highest = highest.max(handle.value());
+        macro_rules! table {
+            ($table:expr) => {
+                keep($table.handle());
+                for entry in $table.iter() {
+                    keep(entry.handle());
+                }
+            };
+        }
+        table!(doc.layers);
+        table!(doc.line_types);
+        table!(doc.text_styles);
+        table!(doc.dim_styles);
+        table!(doc.app_ids);
+        table!(doc.views);
+        table!(doc.vports);
+        table!(doc.ucss);
+        table!(doc.vx_table);
+        table!(doc.block_records);
+        for record in doc.block_records.iter() {
+            keep(record.block_entity_handle);
+            keep(record.block_end_handle);
+            record.entity_handles.iter().for_each(|h| keep(*h));
+        }
+        doc.entities().for_each(|e| keep(e.common().handle));
+        for (handle, object) in &doc.objects {
+            keep(*handle);
+            keep(object.intrinsic_handle());
+        }
+        highest
     }
 
     /// Before R14 (AC1014) a DWG has no LWPOLYLINE, so each one becomes the 2D POLYLINE those
@@ -3117,6 +3234,65 @@ mod native {
             assert_eq!(height(0), Some(0.0));
         }
 
+        /// A cell's height reaches the DXF from its content, its style or its row, whatever other
+        /// overrides the cell has, and a cell with no height of its own writes none (#4579).
+        #[test]
+        fn cell_heights_reach_the_dxf() {
+            use acadrust::entities::table::{CellContent, CellStyle, CellStylePropertyFlags, TableCell};
+            const HEIGHT: i32 = CellStylePropertyFlags::TEXT_HEIGHT.bits() as i32;
+            let style = |text_height: f64, override_flags: i32| CellStyle { text_height, override_flags, ..CellStyle::new() };
+            // The heights (group 140) above zero written for a one-cell table.
+            let written = |row: Option<CellStyle>, cell: Option<CellStyle>, content: Option<f64>| {
+                let mut doc = doc_with_table(1, 1, 0);
+                for e in doc.entities_mut() {
+                    let EntityType::Table(t) = e else { continue };
+                    for r in &mut t.rows {
+                        r.style = row.clone();
+                        for c in &mut r.cells {
+                            let contents = content.map(|h| CellContent { text_height: h, format_override_flags: HEIGHT, ..CellContent::new() });
+                            *c = TableCell { style: cell.clone(), contents: contents.into_iter().collect(), ..TableCell::new() };
+                        }
+                    }
+                }
+                table_cell_heights(&mut doc);
+                let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+                let text = String::from_utf8(dxf).unwrap();
+                let lines: Vec<&str> = text.lines().map(str::trim).collect();
+                let pairs = lines.as_chunks::<2>().0.iter().map(|p| (p[0], p[1]));
+                pairs
+                    .skip_while(|p| *p != ("0", "ACAD_TABLE"))
+                    .skip(1)
+                    .take_while(|p| p.0 != "0")
+                    .filter(|p| p.0 == "140")
+                    .map(|p| p.1.parse::<f64>().unwrap())
+                    .filter(|h| *h > 0.0)
+                    .collect::<Vec<_>>()
+            };
+            const OTHER: i32 = 1; // an override that is not the height
+            let cases = [
+                ("content", None, Some(style(0.18, OTHER)), Some(0.5), vec![0.5]),
+                ("cell style", None, Some(style(0.5, HEIGHT)), None, vec![0.5]),
+                ("row", Some(style(0.5, HEIGHT)), None, None, vec![0.5]),
+                ("row, styled cell", Some(style(0.5, HEIGHT)), Some(style(0.18, OTHER)), None, vec![0.5]),
+                ("cell over row", Some(style(0.5, HEIGHT)), Some(style(0.7, HEIGHT)), None, vec![0.7]),
+                ("content over row", Some(style(0.5, HEIGHT)), None, Some(0.7), vec![0.7]),
+                ("no override", Some(style(0.5, OTHER)), Some(style(0.18, OTHER)), None, vec![]),
+                (
+                    "older layout, where the same bit is a border colour",
+                    None,
+                    Some(CellStyle { legacy_override_bits: true, ..style(0.18, HEIGHT) }),
+                    None,
+                    vec![],
+                ),
+            ];
+            let wrong: Vec<_> = cases
+                .into_iter()
+                .map(|(name, row, cell, content, want)| (name, written(row, cell, content), want))
+                .filter(|(_, got, want)| got != want)
+                .collect();
+            assert!(wrong.is_empty(), "(case, written, expected): {wrong:?}");
+        }
+
         /// A panic in the post-read fix-ups is an error, not a crash (#1934).
         #[test]
         fn a_panic_in_post_processing_is_an_error() {
@@ -3376,6 +3552,44 @@ mod tests {
         fn drop(&mut self) {
             PANIC_IN.with(|p| p.set(None));
         }
+    }
+
+    /// A DXF with a LINE at `handle`, in an otherwise minimal drawing.
+    #[cfg(not(no_dwg_bridge))]
+    fn line_at(handle: u64) -> String {
+        format!(
+            "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nSECTION\n  2\nENTITIES\n  0\nLINE\n  5\n{handle:X}\n  8\n0\n 10\n0\n 20\n0\n 30\n0\n 11\n1\n 21\n1\n 31\n0\n  0\nENDSEC\n  0\nEOF\n"
+        )
+    }
+
+    /// A record at the top of the handle range is refused by name, in release builds too, where
+    /// acadrust's allocator used to wrap and the save renumbered handles (cadcraft#4018). A debug
+    /// build failed before the fix only through an overflow panic, so the message is checked.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn a_drawing_without_handle_room_is_refused_by_name() {
+        let err = dxf_to_dwg(line_at(u64::MAX).as_bytes()).unwrap_err();
+        assert!(err.contains("handles are too close"), "{err}");
+
+        // A file whose highest handle passes the scan, followed by more records without handles
+        // than the room left, makes the reader's own allocator wrap. A debug build fails through
+        // the reader's overflow panic instead, so the message is only checked in release.
+        let mut dxf = line_at(u64::MAX - 0x1800);
+        let bare = "  0\nLINE\n  8\n0\n 10\n0\n 20\n0\n 30\n0\n 11\n1\n 21\n1\n 31\n0\n";
+        let at = dxf.find("  0\nENDSEC\n  0\nEOF").unwrap();
+        dxf.insert_str(at, &bare.repeat(0x2000));
+        let err = dxf_to_dwg(dxf.as_bytes()).unwrap_err();
+        assert!(cfg!(debug_assertions) || err.contains("handles are too close"), "{err}");
+    }
+
+    /// Below the headroom a large handle still saves and keeps its value.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn a_large_handle_with_room_keeps_its_value() {
+        let handle = u64::MAX - 2 * native::HANDLE_HEADROOM;
+        let dwg = dxf_to_dwg(line_at(handle).as_bytes()).unwrap();
+        let back = String::from_utf8(dwg_to_dxf(&dwg).unwrap()).unwrap();
+        assert!(back.lines().any(|l| l.trim() == format!("{handle:X}")), "handle {handle:X} is not in the reopened DXF");
     }
 
     /// The public read reports a panic in the post-read fix-ups as an error: this fails if the
@@ -4016,6 +4230,39 @@ mod tests {
         let dxf = r2000(b"A\\U+00E7\\U+00E3o");
         let out = native::declare_version(&dxf, acadrust::DxfVersion::AC1032).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), String::from_utf8(dxf).unwrap().replacen("AC1015", "AC1032", 1));
+    }
+
+    /// Declared as 2007 or later, `declare_version` leaves the escapes CADCraft's R2000 DXF writes
+    /// alone; `decode_escapes`, which `convert` runs on it, turns them into their characters (a
+    /// surrogate pair into one), and an escaped backslash (`\U+005C`) gives back a literal
+    /// escape. A malformed escape stays as it is, and so does one for a line break, so no value is
+    /// cut in two; acadrust drops a lone surrogate.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn declare_version_decodes_escapes_for_utf8_versions() {
+        let cases: [(&[u8], &str); 7] = [
+            (b"A\\U+00E7\\U+00E3o", "Ação"),
+            (b"M\xe9dia \\U+03A9 \\U+6F22", "Média Ω 漢"),
+            (b"\\U+D83D\\U+DE00!", "😀!"),
+            (b"\\U+005CU+00E9", "\\U+00E9"),
+            (b"\\U+00G9 \\U+12", "\\U+00G9 \\U+12"),
+            (b"\\U+D800x", "x"),
+            (b"a\\U+000Ab", "a\\U+000Ab"),
+        ];
+        for (value, want) in cases {
+            let out = native::declare_version(&r2000(value), acadrust::DxfVersion::AC1032).unwrap();
+            let out = std::str::from_utf8(&out).unwrap();
+            let out = native::decode_escapes(out).unwrap_or_else(|| out.to_string());
+            let doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(out.into_bytes())).unwrap().read().unwrap();
+            let text = doc.entities().find_map(|e| match e {
+                acadrust::entities::EntityType::Text(t) => Some(t.value.clone()),
+                _ => None,
+            });
+            assert_eq!(text.as_deref(), Some(want), "{}", String::from_utf8_lossy(value));
+        }
+        // Read as an older version the escapes stay for acadrust's code page reader.
+        let legacy = native::declare_version(&r2000(b"A\\U+00E7"), acadrust::DxfVersion::AC1018).unwrap();
+        assert!(legacy.windows(8).any(|w| w == b"A\\U+00E7"), "{}", String::from_utf8_lossy(&legacy));
     }
 
     /// The code-page escapes of each line are decoded as acadrust decodes them before 2007

@@ -312,6 +312,24 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 // (`KeyUse::claims`).
                 let held = |owner: Option<Id>| held_claims.iter().find(|(id, held)| Some(*id) == owner && held == chord).map(|(id, _)| *id);
                 let owner = captures.iter().find(|(_, held)| held == chord).map(|(owner, _)| *owner);
+                // An unfocused canvas's delete-key claim is its automatic fallback: one it holds, or one a framework
+                // canvas declares (`KeyUse::claims`). An app's own canvas (`Stop::host`) reads a declared chord from
+                // egui, so it keeps it. A collection taking bare Delete or Backspace under the pointer keeps it when no explicit
+                // owner has it.
+                if !press_captured
+                    && owner.is_none()
+                    && focused.is_none()
+                    && menu.is_none()
+                    && held(root).is_none()
+                    && held(menu_bar).is_none()
+                    && (held(record.canvas).is_some()
+                        || canvas.as_ref().is_some_and(|canvas| !canvas.stop.host && canvas.stop.keys.claims.contains(chord)))
+                    && let Some((id, intent)) = claimed_hover_delete(chord, hover)
+                {
+                    let source = place.map(|place| Source { place, shift: false, mods: chord.mods });
+                    routed.entry(Some(id)).or_default().items.push(Item { intent, horizontal: false, source, reported: None });
+                    continue;
+                }
                 claimed.extend(
                     owner
                         .or_else(|| held(focused))
@@ -395,6 +413,18 @@ fn hover_intent(os: Os, held: super::HoverKeys, press: &Press) -> Option<Intent>
         Key::Delete | Key::Backspace if held.delete => Some(Intent::delete(press.key == Key::Delete, craft_behavior::Granularity::Unit)),
         Key::Enter if held.activate && !press.repeat => Some(Intent::Activate),
         _ if held.rename && rename() => Some(Intent::Rename),
+        _ => None,
+    }
+}
+
+/// Give a hovered collection a bare delete key, preserving its forward/backward meaning.
+fn claimed_hover_delete(chord: &Chord, hover: Option<(Id, super::HoverKeys)>) -> Option<(Id, Intent)> {
+    let (id, target) = hover?;
+    if !target.delete || !chord.mods.is_none() {
+        return None;
+    }
+    match chord.key {
+        Key::Delete | Key::Backspace => Some((id, Intent::delete(chord.key == Key::Delete, craft_behavior::Granularity::Unit))),
         _ => None,
     }
 }

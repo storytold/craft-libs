@@ -21,6 +21,7 @@ use crate::display::Progress;
 use crate::primitives::{IconSpec, PaintShape, RectSide, StrokeWidth, TextRun, Wrap};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, IconLook, RuleKind, Span, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
+use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{Flow, IconId, Insets, Metrics, PartKey, Proposal, Sense};
 use craft_theme::{Contrast, Rgba, Stateful, States, TypeRole};
 use egui::{Pos2, Rect, Response, Vec2};
@@ -195,8 +196,10 @@ pub struct TabStyle {
     /// `MAX_NAME_DIGITS` digits' width, a readable prefix at their least, and the marker dot for a modified tab.
     shrinking: bool,
     /// A label too long for the tab is clipped at its edge, as panel tabs that shrink to their first letters are
-    /// ([`PanelTabLook::clips_label`]), instead of ending in an ellipsis.
+    /// in most looks ([`PanelTabLook::clips_label`]), instead of ending in an ellipsis.
     clips: bool,
+    /// A tab shrunk to its least letters keeps room for an ellipsis after them ([`PanelTabLook::least_ellipsis`]).
+    least_ellipsis: bool,
     /// How many of the title's first letters the tab shows at its least ([`PanelTabLook::least_letters`]).
     least_letters: usize,
     /// Document tabs in [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold): the label and its `*` in the
@@ -220,7 +223,7 @@ struct Pill {
 }
 
 /// The least of `label` a shrunk tab shows: its first `least` letters, and the ellipsis after them where the label is
-/// longer and `ellipsis` (a panel tab whose cut label ends in one).
+/// longer and `ellipsis` (a panel tab whose look keeps room for one at its least, [`PanelTabLook::least_ellipsis`]).
 fn least_prefix(label: &str, least: usize, ellipsis: bool) -> String {
     let mut first: String = label.chars().take(least).collect();
     if ellipsis && label.chars().nth(least).is_some() {
@@ -402,9 +405,10 @@ impl<'a> Tab<'a> {
         label_text(style, if self.spaced_mark { SPACED_MARK } else { MARK }).role(style.label.role)
     }
 
-    /// Where the parts lie in `content`, with `natural` the unbounded width of a run. `parts` registers its parts
-    /// here and `paint` paints here, so a tab worn as a face, which runs no `parts`, paints the same.
-    fn place(&self, style: &TabStyle, content: Rect, rtl: bool, label: &str, natural: impl Fn(&TextRun<'_>) -> f32) -> Placed {
+    /// Where the parts lie in `content`, with `natural` the unbounded width of a run and `tolerance` the width under
+    /// which a run that misses its room still fits ([`measure_tolerance`]). `parts` registers its parts here and
+    /// `paint` paints here, so a tab worn as a face, which runs no `parts`, paints the same.
+    fn place(&self, style: &TabStyle, content: Rect, rtl: bool, label: &str, tolerance: f32, natural: impl Fn(&TextRun<'_>) -> f32) -> Placed {
         let sizes = style.sizes;
         let mut flow = Flow::new(content, rtl);
         let mut close = None;
@@ -433,7 +437,7 @@ impl<'a> Tab<'a> {
         let label_width = label_natural.min((band.width() - marks - detail_gap - detail_natural).max(0.0));
         // A label cut narrower than its least letters and their ellipsis shows nothing, not a fragment of the
         // ellipsis that reads as a stray dot, as production's narrowest tab (FilmCraft's Tools) showed no title.
-        let least = least_prefix(label, style.least_letters, self.kind == TabKind::Panel && !style.clips);
+        let least = least_prefix(label, style.least_letters, style.least_ellipsis);
         let label_width = if label_width < label_natural && label_width < natural(&self.label_run(style, &least)) { 0.0 } else { label_width };
         let detail_width = detail_natural.min((band.width() - marks - label_width - detail_gap).max(0.0));
         let line = |rect: Rect, height: f32| {
@@ -461,7 +465,8 @@ impl<'a> Tab<'a> {
             let slot = after.take_start(sizes.gap).1.take_start(style.marker).0;
             Rect::from_center_size(Pos2::new(slot.center().x, label.center().y), Vec2::splat(style.marker))
         });
-        let cut = label_width < label_natural || detail_width < detail_natural;
+        // A label or detail short of its natural width by less than `tolerance` is painted whole, so it is not cut.
+        let cut = label_width + tolerance < label_natural || detail_width + tolerance < detail_natural;
         Placed { close, icon, label, detail, mark, marker, band, cut }
     }
 
@@ -620,6 +625,7 @@ impl Component for Tab<'_> {
             sizes,
             shrinking,
             clips: key.kind == TabKind::Panel && key.panel_look.clips_label(),
+            least_ellipsis: key.kind == TabKind::Panel && key.panel_look.least_ellipsis(),
             least_letters: if key.kind == TabKind::Panel { key.panel_look.least_letters() } else { MIN_LETTERS },
             strong,
             marker: marker.side,
@@ -640,10 +646,10 @@ impl Component for Tab<'_> {
         if self.shows_close() {
             parts += sizes.gap + sizes.close_box;
         }
-        // The first letters of the title: the least a shrunk tab shows, and the ellipsis after them where a shrunk
-        // panel tab's label ends in one.
+        // The first letters of the title: the least a shrunk tab shows, and the ellipsis after them where the panel
+        // tab's look keeps room for one.
         let letters = || {
-            let first = least_prefix(label, cx.style.least_letters, self.kind == TabKind::Panel && !cx.style.clips);
+            let first = least_prefix(label, cx.style.least_letters, cx.style.least_ellipsis);
             cx.layout_at(&self.label_run(cx.style, &first), f32::INFINITY).size().x
         };
         if cx.proposal == Proposal::Min && !cx.style.shrinking {
@@ -681,7 +687,8 @@ impl Component for Tab<'_> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let shown = self.shown_label(cx.style, cx.resolved.label);
-        let placed = self.place(cx.style, cx.content_rect, cx.flow.is_rtl(), &shown, |run| cx.layout_at(run, f32::INFINITY).size().x);
+        let tolerance = measure_tolerance(cx.ui.ctx().pixels_per_point());
+        let placed = self.place(cx.style, cx.content_rect, cx.flow.is_rtl(), &shown, tolerance, |run| cx.layout_at(run, f32::INFINITY).size().x);
         if placed.cut {
             let full = match self.detail_text() {
                 Some(detail) => format!("{}, {detail}", cx.resolved.label),
@@ -745,7 +752,8 @@ impl Component for Tab<'_> {
         let selected = cx.resolved.selected == Some(true) || cx.state().flags.contains(Flags::SELECTED);
         let draw = ui.draw();
         let shown = self.shown_label(style, cx.resolved.label);
-        let placed = self.place(style, cx.content_rect, cx.flow.is_rtl(), &shown, |run| draw.layout(run, f32::INFINITY).size().x);
+        let tolerance = measure_tolerance(cx.response.ctx.pixels_per_point());
+        let placed = self.place(style, cx.content_rect, cx.flow.is_rtl(), &shown, tolerance, |run| draw.layout(run, f32::INFINITY).size().x);
         if style.divider {
             draw.edge_rule(RuleKind::Divider, rect, RectSide::end(cx.flow.is_rtl()));
         }
