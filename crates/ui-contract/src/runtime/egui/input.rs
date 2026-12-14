@@ -534,6 +534,9 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         Some(sample) => Some(PenPass::injected(sample)),
         None => pen.as_ref().map(|source| match (pointed, physical_pointed) {
             (true, true) => PenPass::read(source),
+            // H4 adds repair releases after physical delivery was recorded. Retire their
+            // numeric contact, but leave an origin-only update for the next real move.
+            (true, false) if !injected_input && !synthesized.is_empty() => PenPass::repair(source),
             (true, false) => PenPass::peek(source),
             (false, _) => PenPass::live(source),
         }),

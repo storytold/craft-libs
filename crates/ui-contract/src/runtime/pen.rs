@@ -74,9 +74,10 @@ impl PenSource {
     /// reports pressure 0 while it hovers and as it lifts (X11, macOS), which is no contact: a batch that also holds a
     /// contact reading drops its pressure-0 readings, so a stroke's last moves keep the pressure the pen left with and
     /// a tap its own (#1798).
-    fn snapshot(&self, consume: bool) -> PenPass {
+    fn snapshot(&self, consume: bool, consume_origin: bool) -> PenPass {
         let mut readings = self.lock();
-        // The non-consuming path is only for pure legacy injected input; the queue is bounded by MOST_QUEUED.
+        // Pure legacy injection peeks; physical input and window repairs retire their numeric contact.
+        // Only a physical delivery takes verified origin. The queue is bounded by MOST_QUEUED.
         let mut samples = if consume { std::mem::take(&mut readings.queued) } else { readings.queued.clone() };
         if samples.iter().any(|sample| sample.pressure > 0.0) {
             samples.retain(|sample| sample.pressure > 0.0);
@@ -97,7 +98,7 @@ impl PenSource {
             before,
             samples,
             current,
-            verified_kind: if consume { readings.verified_kind.take().flatten() } else { None },
+            verified_kind: if consume_origin { readings.verified_kind.take().flatten() } else { None },
             barrel: readings.barrel,
             barrel_press: readings.barrel_press,
         }
@@ -158,13 +159,19 @@ pub(crate) struct PenPass {
 impl PenPass {
     /// Drains `source` for a physical pointer-event pass: its moves take the readings.
     pub(crate) fn read(source: &PenSource) -> Self {
-        source.snapshot(true)
+        source.snapshot(true, true)
     }
 
     /// The same numeric snapshot as a read, without consuming the physical batch: pure legacy injected pointer input
     /// keeps its pressure pairing but cannot take the readings or verified origin of the next physical pass.
     pub(crate) fn peek(source: &PenSource) -> Self {
-        source.snapshot(false)
+        source.snapshot(false, false)
+    }
+
+    /// Retires the numeric contact used by a synthetic window-release repair, without claiming
+    /// or consuming the origin of a later physical pointer event.
+    pub(crate) fn repair(source: &PenSource) -> Self {
+        source.snapshot(true, false)
     }
 
     /// The live state of `source` with no readings, for a pass with no pointer event: the queue stays for the pass
