@@ -615,15 +615,23 @@ fn verbatim_end_is_kept_out_after_control_characters_go() {
 
 #[test]
 fn nested_multicolumn_wrappers_are_bounded() {
-    // Each `\multicolumn` unwrapped rescanned the rest of the cell; nested ones were all
-    // unwrapped, quadratic in the nesting.
-    let n = 50_000;
-    let src = format!("\\begin{{tabular}}{{l}}{}x{}\\\\\\end{{tabular}}", "\\multicolumn{1}{c}{".repeat(n), "}".repeat(n));
-    let t = std::time::Instant::now();
-    let f = parse(&src);
-    // Under a second on a loaded machine; unwrapping every wrapper took 213 s.
-    assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
-    assert!(f.blocks.iter().any(|b| matches!(b, FBlock::Table(_))));
+    // Each `\multicolumn` or `\multirow` unwrapped rescanned the rest of the cell; nested ones
+    // were all unwrapped, quadratic in the nesting. The tokens visited while reading arguments
+    // are counted, not timed.
+    use crate::parser::ARG_TOKEN_READS;
+    for wrapper in ["\\multicolumn{1}{c}{", "\\multirow{1}{*}{"] {
+        let counted = |n: usize| {
+            ARG_TOKEN_READS.with(|reads| reads.set(0));
+            let f = parse(&format!("\\begin{{tabular}}{{l}}{}x{}\\\\\\end{{tabular}}", wrapper.repeat(n), "}".repeat(n)));
+            assert!(f.blocks.iter().any(|b| matches!(b, FBlock::Table(_))));
+            ARG_TOKEN_READS.with(std::cell::Cell::get)
+        };
+        let (small, large) = (counted(1_000), counted(8_000));
+        // Each wrapper is about ten tokens, read about twice per nesting level the parser
+        // follows; unwrapping every wrapper reads hundreds of millions at 8,000.
+        assert!(small > 0 && large <= 8_000 * 12 * (2 * MAX_NEST + 4), "{wrapper}: {large} tokens read for 8,000 wrappers");
+        assert!(large <= small * 16, "{wrapper}: {small} tokens read for 1,000 wrappers, {large} for 8,000");
+    }
     // One or two wrappers, as written in real tables, are still read.
     let f = parse("\\begin{tabular}{ll}\\multicolumn{2}{c}{\\multirow{2}{*}{Both}}\\\\\\end{tabular}");
     let Some(FBlock::Table(t)) = f.blocks.first() else { panic!("{:?}", f.blocks) };
@@ -655,6 +663,28 @@ fn a_tabular_row_keeps_the_cells_a_table_row_holds() {
     let t = table::table(&toks, "", 0);
     assert_eq!(t.rows.first().map(Vec::len), Some(craft_wordmodel::table::MAX_COLS));
     assert_eq!(t.rows.get(1).map(Vec::len), Some(2));
+}
+
+#[test]
+fn a_script_on_a_script_exports_as_a_tex_group() {
+    use craft_math::math::{MNode, MRun, ScriptKind, to_linear};
+    let a = |t: &str| vec![MNode::Run(MRun::new(t))];
+    let sup = |base, s| MNode::Script { kind: ScriptKind::Sup, base, sub: Vec::new(), sup: s };
+    // sSup(sSup(a, b), c), as Word files hold it: the docx reader keeps `to_linear` of it.
+    let linear = to_linear(&[sup(vec![sup(a("a"), a("b"))], a("c"))]);
+    assert_eq!(linear, "〖a^b〗^c");
+    let mut d = Document::new();
+    let mut p = craft_wordmodel::Paragraph::new();
+    p.insert_object(0, craft_wordmodel::para::InlineObject::Equation { linear, display: false, math: Default::default() }, &Default::default())
+        .unwrap();
+    d.body = vec![craft_wordmodel::para_block(p)];
+    let tex = export(&d);
+    // The preamble sets up no Unicode math font, so `〖` would stop pdflatex.
+    assert!(tex.contains("${a^b}^c$") && !tex.contains('〖') && !tex.contains('〗'), "{tex}");
+    // Invisible brackets anywhere are a TeX group; one left unmatched is dropped.
+    for (linear, tex) in [("〖a+b〗^2", "{a+b}^2"), ("x^〖a〗", "x^{a}"), ("〖〖a〗^b〗^c", "{{a}^b}^c"), ("a〗b〖c", "abc")] {
+        assert_eq!(linear_to_latex(linear), tex, "{linear}");
+    }
 }
 
 #[test]
