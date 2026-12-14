@@ -857,6 +857,8 @@ fn a_scrub_stops_at_a_clips_end_by_its_setting_or_with_shift() {
         panel.fixture.hold(Modifiers::NONE);
         let at = panel.sequence.borrow().playhead;
         assert_eq!(at == end, stops, "snapping {snap}, the playhead's {snap_playhead}, {held:?}: {at:?} against {end:?}");
+        // the pointer is let go past the clip's end: a playhead that did not stop there followed it, and did not stay behind
+        assert!(stops || at > end, "snapping {snap}, the playhead's {snap_playhead}, {held:?}: {at:?} follows the pointer past {end:?}");
     }
 }
 
