@@ -1741,9 +1741,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // The rows out of view are read without recording their keys: only the rows a pass builds take places.
         // The held keys are taken out of memory once for all the rows, and only the rows the layout asks for are hashed.
         let source = &*self.source;
+        let restored = source.indexed_auto_rows()
+            && source.revision().is_some_and(|revision| {
+                layout.measured_indexed(&mut || {
+                    rows::measured_heights(ctx, id, |height| {
+                        super::members::indexed_item_heights(ctx, id, source, revision, |hash| height(rows::measured_id(id, hash)))
+                    })
+                })
+            });
         super::members::with_item_hashes(ctx, id, |hash| {
             let hash = |at: usize| hash(&source.key(at));
-            rows::measured_heights(ctx, id, |height| layout.measured(&|at| height(rows::measured_id(id, hash(at)))));
+            if !restored {
+                rows::measured_heights(ctx, id, |height| layout.measured(&|at| height(rows::measured_id(id, hash(at)))));
+            }
             rows::restore_fits(ctx, id, &mut layout, source.len(), hash);
             if layout.auto_widths() {
                 rows::measured_widths(ctx, id, |width| {

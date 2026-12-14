@@ -2335,6 +2335,7 @@ dependencies = [
 name = "craft-control-protocol"
 version = "0.1.0"
 dependencies = [
+ "craft-jsonrpc",
  "getrandom 0.3.4",
  "serde_json",
  "subtle",
@@ -2477,6 +2478,7 @@ dependencies = [
  "craft-host",
  "craft-i18n",
  "craft-platform",
+ "craft-testkit",
  "craft-ui",
  "egui",
  "futures-lite",
@@ -2872,6 +2874,7 @@ dependencies = [
 name = "craft-font-store"
 version = "0.1.0"
 dependencies = [
+ "brotli-decompressor 5.0.3",
  "cap-primitives",
  "craft-atomic",
  "craft-font-catalog",
@@ -3091,6 +3094,7 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "craft-i18n",
+ "craft-testkit",
  "egui",
  "serde",
  "toml",
@@ -4095,6 +4099,7 @@ dependencies = [
  "log",
  "miniz_oxide 0.9.1",
  "proptest",
+ "tempfile",
  "toml",
  "unicode-normalization",
 ]

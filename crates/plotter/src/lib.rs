@@ -184,7 +184,7 @@ impl Job {
             if s.passes > MAX_PASSES {
                 return Err(Error::Passes(s.passes));
             }
-            if s.overcut_mm.is_nan() || s.overcut_mm > MAX_OVERCUT_MM {
+            if !(0.0..=MAX_OVERCUT_MM).contains(&s.overcut_mm) {
                 return Err(Error::Overcut(s.overcut_mm));
             }
             if let Some(a) = s.acceleration.filter(|a| !(1..=MAX_ACCELERATION).contains(a)) {
@@ -661,6 +661,17 @@ mod tests {
         assert_eq!(clip_band(&[(0.0125, 0.0), (0.0125, 10.0)], 3.0, 10.0, false).0, vec![vec![(0.0125, 3.0), (0.0125, 10.0)]]);
         // A band with no height crossed at one point traces nothing.
         assert_eq!(clip_band(&[(0.0, 0.0), (0.0, 10.0)], 5.0, 5.0, false), (vec![], 0));
+    }
+
+    #[test]
+    fn negative_overcut_is_refused_by_every_language() {
+        let mut j = job(vec![square()]);
+        j.operations[0].settings.overcut_mm = -0.1;
+        let expected = Err(Error::Overcut(-0.1));
+        assert_eq!(hpgl::encode(&j), expected);
+        assert_eq!(dmpl::encode(&j), expected);
+        assert_eq!(gpgl::encode(&j), expected);
+        assert_eq!(gpgl::silhouette::encode(&gpgl::silhouette::Setup::default(), &j), expected);
     }
 
     #[test]

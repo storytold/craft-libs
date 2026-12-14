@@ -60,8 +60,8 @@ pub enum RowPreview {
     /// The text in a badge by the pointer.
     #[default]
     Badge,
-    /// The text inside the region a drop would take, where the target marks one ([`DragPreview::Named`]); nothing
-    /// by the pointer.
+    /// The text on a chip inside the region a drop would take, or beside it, where the target marks one
+    /// ([`DragPreview::Named`]); nothing without a mark.
     ///
     /// [`DragPreview::Named`]: crate::runtime::drag::DragPreview::Named
     Named,
