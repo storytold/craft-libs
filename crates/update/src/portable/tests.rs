@@ -49,6 +49,18 @@ fn archive(root: &Path, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
 }
 
 #[trial]
+fn staged_portable_uses_the_apps_program_name_and_rejects_ambiguous_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App { former_ids: &["old-artcraft"], ..App::new("artcraft", "ArtCraft", "Art", "storytold/artcraft") };
+    let payload = b"program";
+    let renamed = archive(dir.path(), "renamed.zip", &[("bundle/old-artcraft.exe", payload)]);
+    let entry = extract_staged(&renamed, &dir.path().join("renamed"), &app, &|_| Ok(())).unwrap();
+    assert_eq!(std::fs::read(entry).unwrap(), payload);
+    let multiple = archive(dir.path(), "multiple.zip", &[("artcraft.exe", payload), ("old-artcraft.exe", payload)]);
+    assert!(extract_staged(&multiple, &dir.path().join("multiple"), &app, &|_| Ok(())).is_err());
+}
+
+#[trial]
 fn stale_junction_record_cannot_remove_files_after_retargeting() {
     use std::process::Command;
 

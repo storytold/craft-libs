@@ -38,7 +38,7 @@ pub fn validate_directory(path: &Path) -> Result<(), String> {
 }
 
 /// Links are allowed above the ownership boundary, never inside it (including root).
-fn validate_owned_directory(root: &Path, path: &Path) -> Result<(), String> {
+pub(crate) fn validate_owned_directory(root: &Path, path: &Path) -> Result<(), String> {
     validate_directory(path)?;
     if !path.starts_with(root) {
         return Err("An installation path points outside its folder.".into());
@@ -304,6 +304,25 @@ pub fn install(
 fn is_root_executable(relative: &Path, app: &App) -> bool {
     relative.parent().is_some_and(|parent| parent.as_os_str().is_empty())
         && relative.file_name().and_then(OsStr::to_str).is_some_and(|name| app.stems().any(|stem| name.eq_ignore_ascii_case(&format!("{stem}.exe"))))
+}
+
+/// Extract into a fresh private stage and choose a single app entry using the installer's
+/// executable naming and archive layout. The caller owns this directory and verifies files
+/// before it issues any launch.
+#[cfg(any(windows, test))]
+pub(crate) fn extract_staged(zip: &Path, unpacked: &Path, app: &App, check: &dyn Fn(&Path) -> Result<(), String>) -> Result<PathBuf, String> {
+    std::fs::create_dir(unpacked).map_err(|error| error.to_string())?;
+    let (files, entries) = extract(zip, unpacked)?;
+    let (root, files) = flatten_zip_layout(app, unpacked, files, &entries)?;
+    let mut executable = files.iter().filter(|path| is_root_executable(path, app));
+    let entry = executable.next().ok_or("the portable ZIP does not contain the app's expected executable")?;
+    if executable.next().is_some() {
+        return Err("the portable ZIP contains more than one executable for this app".into());
+    }
+    for file in &files {
+        check(&root.join(file))?;
+    }
+    Ok(root.join(entry))
 }
 
 /// Flattens a portable ZIP whose files all sit in one top-level folder (the official Windows
