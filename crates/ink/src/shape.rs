@@ -424,7 +424,6 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
     if let Some(&closing) = paths[0].last() {
         let dir = [(tip[0] - tail[0]) / shaft, (tip[1] - tail[1]) / shaft];
         let along = |q: [f32; 2]| (q[0] - tip[0]) * dir[0] + (q[1] - tip[1]) * dir[1];
-        let noise = (0.01 * shaft).max(0.5);
         let allow = 1.5 * return_near;
         let mut previous = along(closing);
         let mut run_start = previous;
@@ -433,7 +432,7 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
         for q in &between {
             let current = along(*q);
             let delta = current - previous;
-            if delta.abs() > noise {
+            if delta != 0.0 {
                 let direction = if delta > 0.0 { 1 } else { -1 };
                 if run_direction != 0 && direction != run_direction {
                     if (previous - run_start).abs() > allow {
@@ -2068,6 +2067,13 @@ mod tests {
         // A large reversal inside the return zone between the barbs is not a return to the tip.
         let detour = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [100.0, 0.0], [106.0, 0.0], [94.0, 0.0], [100.0, 0.0], [80.0, 20.0]];
         assert!(!matches!(recognise(&detour), Some(InkShape::Arrow { .. })), "{:?}", recognise(&detour));
+        // Sampling the same reversal every point along the shaft does not hide it.
+        let mut fine = vec![[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [100.0, 0.0]];
+        fine.extend((101..=106).map(|x| [x as f32, 0.0]));
+        fine.extend((94..106).rev().map(|x| [x as f32, 0.0]));
+        fine.extend((95..=100).map(|x| [x as f32, 0.0]));
+        fine.push([80.0, 20.0]);
+        assert!(!matches!(recognise(&fine), Some(InkShape::Arrow { .. })), "{:?}", recognise(&fine));
     }
 
     #[test]
