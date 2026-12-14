@@ -261,3 +261,18 @@ fn columns_need_a_column_size() {
     let without = columns.target(&document(800.0, 600.0, 72.0), &postscript);
     assert!(without.width.is_none() && without.height.is_none(), "{without:?}");
 }
+
+/// storytold/photocraft#16814: over W, H and Resolution the pointer is the text cursor and a drag selects text; it
+/// never changes the size.
+#[trial]
+fn a_drag_on_w_h_or_resolution_leaves_the_size() {
+    let start = fields(Some((4.0, UnitKind::Inches)), Some((6.0, UnitKind::Inches)), "300", ResolutionUnit::PixelsPerInch);
+    let (mut fixture, settings) = crop_bar(start.clone(), None);
+    for field in size_fields(&fixture) {
+        fixture.frame(vec![pointer::moved(field.center())]).settle();
+        assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Text, "the text cursor over the field");
+        fixture.drag_at(field.center(), Vec2::new(30.0, 0.0)).settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+    }
+    assert_eq!(settings.borrow().size, start, "a drag on a field changes nothing");
+}

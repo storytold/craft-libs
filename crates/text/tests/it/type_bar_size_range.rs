@@ -234,3 +234,26 @@ fn a_whole_size_paints_without_trailing_zeros() {
     assert!(painted.iter().any(|text| text.contains(&*whole)), "the field paints the size {whole}: {painted:?}");
     assert!(!painted.iter().any(|text| text.contains(&*padded)), "no trailing zeros ({padded}): {painted:?}");
 }
+
+/// storytold/photocraft#16814: a drag on the bar's size field selects its text and leaves the size; a drag on its
+/// tT glyph scrubs. The Character panel's size field still scrubs from its body.
+#[trial]
+fn only_the_glyph_scrubs_the_bar_s_size() {
+    let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+    let mut fixture = bar(20.0, DocUnit::points(), &edits, &reports);
+    fixture.idle(10);
+    let field = fixture.by_label("Set font size").expect("the bar's size field");
+    fixture.drag_at(field.center(), vec2(30.0, 0.0)).idle(4);
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(bar_sizes(&edits).is_empty(), "a drag on the field sets no size: {:?}", bar_sizes(&edits));
+    let glyph = fixture.texts().iter().find(|text| text.text == "tT").expect("the size glyph").rect;
+    fixture.drag_at(glyph.center(), vec2(30.0, 0.0)).idle(4);
+    assert!(bar_sizes(&edits).iter().any(|size| *size > 20.0), "a drag on the glyph scrubs: {:?}", bar_sizes(&edits));
+
+    let panel_edits = Rc::new(RefCell::new(vec![]));
+    let mut fixture = panel(20.0, &panel_edits);
+    fixture.idle(10);
+    let field = fixture.by_label("Font size").expect("the panel's size field");
+    fixture.drag_at(field.center(), vec2(30.0, 0.0)).idle(4);
+    assert!(panel_sizes(&panel_edits).iter().any(|size| *size > 20.0), "the panel's field scrubs: {:?}", panel_sizes(&panel_edits));
+}

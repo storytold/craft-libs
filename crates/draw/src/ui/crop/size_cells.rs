@@ -175,7 +175,13 @@ pub(super) fn show(
     let mut alert = None;
     Field::new(words.resolution.clone()).id_salt("size-resolution").show(ui, |ui, _| {
         let codec = NumberCodec::new(units.reader(None), limits.resolution_decimals);
-        let field = NumberField::new(words.resolution.clone(), Bind::given(resolution)).codec(codec).range(low..=high).automatic(true).show(ui);
+        // An options bar's field: a drag on its body selects the text (photocraft#16814).
+        let field = NumberField::new(words.resolution.clone(), Bind::given(resolution))
+            .codec(codec)
+            .range(low..=high)
+            .automatic(true)
+            .label_scrub_only()
+            .show(ui);
         typed = field.value().copied();
         alert = field.out_of_range;
     });
@@ -246,7 +252,10 @@ impl LengthCell<'_> {
         let mut picked = None;
         Field::new(self.caption.clone()).id_salt(self.salt).show(ui, |ui, _| {
             let shown = LengthUnits::new(unit, unit, lengths.pixels_per_inch);
-            let mut field = NumberField::length(self.caption.clone(), Bind::given(value.map(|length| length.value)), shown).range(range.clone());
+            // An options bar's field: a drag on its body selects the text, it never scrubs (photocraft#16814).
+            let mut field = NumberField::length(self.caption.clone(), Bind::given(value.map(|length| length.value)), shown)
+                .range(range.clone())
+                .label_scrub_only();
             if self.menu.is_some() {
                 // Columns are no factor of a length: a typed `2 col` is read as a count, beside the lengths in `base`.
                 // The right click is the units menu, so the field opens no edit menu of its own.
