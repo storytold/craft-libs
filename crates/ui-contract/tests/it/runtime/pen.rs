@@ -882,3 +882,108 @@ fn withdrawing_a_buffered_move_keeps_an_identical_physical_move() {
         });
     });
 }
+
+#[trial]
+fn withdrawing_a_held_shift_move_removes_its_announcement_but_keeps_identical_physical_input() {
+    use craft_keymap::Mods;
+    use craft_ui::runtime::windows::WindowHost;
+    for physical in [false, true] {
+        let source = PenSource::default();
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+        frames.idle(2, |_| {});
+        let at = Pos2::new(20.0, 10.0);
+        WindowHost::of(&frames.ctx).inject_move(ViewportId::ROOT, at, Mods::SHIFT, 0.0);
+        frames.frame(vec![pointer::press(Pos2::new(10.0, 10.0))], |ui| {
+            assert!(!craft_ui::runtime::pointer::mods(ui.ctx()).shift, "the injected announcement waits behind the real press");
+        });
+        WindowHost::of(&frames.ctx).withdraw_injected(ViewportId::ROOT);
+        let events = if physical {
+            source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+            vec![Event::ModifiersChanged(egui::Modifiers::SHIFT), moved(at)]
+        } else {
+            Vec::new()
+        };
+        frames.frame(events, |ui| {
+            assert!(WindowHost::of(ui.ctx()).take_injected_withdrawn());
+            with_pass_pointer(ui.ctx(), |pass| {
+                let frame = pass.frame.as_ref().unwrap();
+                assert_eq!(frame.mods.shift, physical, "only the independent physical Shift may remain");
+                assert_eq!(frame.verified_kind, physical.then_some(PointerKind::Mouse));
+                assert_eq!(pass.events.iter().filter(|event| matches!(event, PointerEvent::Moved { .. })).count(), usize::from(physical));
+            });
+        });
+    }
+}
+
+#[trial]
+fn withdrawing_a_pointer_step_keeps_an_independent_injected_modifier_request() {
+    use craft_keymap::{Key, Mods};
+    use craft_ui::runtime::windows::WindowHost;
+    let source = PenSource::default();
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+    frames.idle(2, |_| {});
+    let host = WindowHost::of(&frames.ctx);
+    host.inject_move(ViewportId::ROOT, Pos2::new(20.0, 10.0), Mods::SHIFT, 0.0);
+    frames.frame(vec![pointer::press(Pos2::new(10.0, 10.0))], |_| {});
+    host.inject_key(ViewportId::ROOT, Key::A, Mods::CTRL, false);
+    host.withdraw_injected(ViewportId::ROOT);
+    source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+    let mut control_seen = false;
+    for _ in 0..5 {
+        frames.frame(vec![], |ui| {
+            let mods = craft_ui::runtime::pointer::mods(ui.ctx());
+            assert!(!mods.shift, "the withdrawn step's Shift does not leak into the key request");
+            control_seen |= mods.ctrl;
+            with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, None));
+        });
+    }
+    assert!(control_seen, "the independent Ctrl announcement still reaches its key step");
+    frames.frame(vec![moved(Pos2::new(30.0, 10.0))], |ui| {
+        with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, Some(PointerKind::Mouse)));
+    });
+}
+
+#[trial]
+fn a_later_step_of_one_request_keeps_its_identity_after_control_click_remapping() {
+    use craft_host::target::{Os, ShellInfo};
+    use craft_keymap::Mods;
+    use craft_ui::runtime::InstallSpec;
+    use craft_ui::runtime::windows::WindowHost;
+    use craft_ui::testing::windows::NoWindows;
+    use std::sync::Arc;
+    let source = PenSource::default();
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)).pen(source.clone())).unwrap();
+    frames.idle(2, |_| {});
+    let at = Pos2::new(20.0, 10.0);
+    let host = WindowHost::of(&frames.ctx);
+    // One request schedules distinct Move and Press steps. The first step's Ctrl is delivered;
+    // the later primary press is remapped to Secondary before H0 holds it.
+    host.inject_click(ViewportId::ROOT, at, craft_behavior::PointerButton::Primary, 1, Mods::CTRL, true);
+    frames.frame(vec![], |ui| assert!(craft_ui::runtime::pointer::mods(ui.ctx()).ctrl));
+    frames.frame(vec![pointer::press(Pos2::new(10.0, 10.0))], |ui| {
+        assert!(!WindowHost::of(ui.ctx()).injected_idle_at_pass_end());
+    });
+    host.withdraw_injected(ViewportId::ROOT);
+    source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+    let identical = Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::CTRL };
+    frames.frame(vec![identical], |ui| {
+        assert!(WindowHost::of(ui.ctx()).take_injected_withdrawn());
+        let presses = ui.ctx().input(|input| {
+            input
+                .raw
+                .events
+                .iter()
+                .filter(|event| matches!(event, Event::PointerButton { button: egui::PointerButton::Secondary, pressed: true, .. }))
+                .count()
+        });
+        assert_eq!(presses, 1, "only the actual physical copy of the remapped press survives");
+        with_pass_pointer(ui.ctx(), |pass| {
+            let frame = pass.frame.as_ref().unwrap();
+            assert_eq!(frame.verified_kind, Some(PointerKind::Mouse));
+            assert!(frame.mods.ctrl, "withdrawing the later step does not erase the first delivered step's modifiers");
+        });
+    });
+}

@@ -840,8 +840,8 @@ pub(crate) fn held_injected_pointer(ctx: &Context, viewport: ViewportId) -> bool
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.has_injected_pointer())
 }
 
-pub(crate) fn discard_held_injected_pointers(ctx: &Context, viewport: ViewportId) {
-    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.discard_injected_pointers());
+pub(crate) fn discard_held_injected_step(ctx: &Context, viewport: ViewportId, step: crate::runtime::egui::injected::StepId) {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.discard_injected_step(step));
 }
 
 /// Drops the reportless text-editing AccessKit requests `viewport` holds for its next frame whose target is the node of
@@ -895,7 +895,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     style::set_text_color_transfer(ctx, mode);
     // From H0 to H3 the events go with the input time each arrived at (`Arrived`): held events keep theirs, and the key
     // stage gives each shortcut its own. egui's events are what these stages leave.
-    let mut events = Arrived::take(ctx, input, &physical_pointers);
+    let mut events = Arrived::take(ctx, input, &physical_pointers, injected.appended);
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
     let held_back = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| raw_input::hold_back_presses(&mut events, frame, &mut record.held));
@@ -930,7 +930,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     if caption_pointed {
         crate::runtime::egui::input::note_physical_pointer(ctx, viewport);
     }
-    if injected || held_back || stripped || let_go || absorbed || released {
+    if injected.follow || held_back || stripped || let_go || absorbed || released {
         raw_input::request_repaint_of(ctx, viewport);
     }
 }

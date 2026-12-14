@@ -23,13 +23,21 @@ pub(crate) struct Arrived {
     pub(crate) at: Option<f64>,
     /// A physical pointer event, retained through the held-event and key stages.
     physical_pointer: bool,
+    /// Certified queued-step ownership; absent on independent or legacy bare-copy records.
+    injected_step: Option<super::injected::StepId>,
     pub(crate) reported: Option<Arc<crate::runtime::access::text::Report>>,
 }
 
 impl Arrived {
     /// Takes the events out of `input`: they arrived in the running frame.
-    pub(crate) fn take(ctx: &Context, input: &mut RawInput, physical_pointers: &[bool]) -> Vec<Arrived> {
+    pub(crate) fn take(
+        ctx: &Context,
+        input: &mut RawInput,
+        physical_pointers: &[bool],
+        appended: Option<super::injected::AppendedStep>,
+    ) -> Vec<Arrived> {
         let mut physical_pointers = physical_pointers.iter();
+        let mut ordinal = 0usize;
         input
             .events
             .drain(..)
@@ -49,7 +57,14 @@ impl Arrived {
                 };
                 let physical_pointer =
                     matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. }) && physical_pointers.next().copied().unwrap_or(false);
-                Arrived { event, at: None, reported, physical_pointer }
+                let injected_step = if super::injected::owned_record(&event) {
+                    let owner = appended.as_ref().and_then(|step| step.at(ordinal));
+                    ordinal = ordinal.saturating_add(1);
+                    owner
+                } else {
+                    None
+                };
+                Arrived { event, at: None, reported, physical_pointer, injected_step }
             })
             .collect()
     }
@@ -117,9 +132,13 @@ impl HeldInput {
         self.events.iter().any(Arrived::injected_pointer)
     }
 
-    /// Discards only buffered automation pointer events for a withdrawn flight.
-    pub(crate) fn discard_injected_pointers(&mut self) {
-        self.events.retain(|arrived| !arrived.injected_pointer());
+    /// Discards all certified records of this step, including its modifier announcement.
+    /// Legacy bare-event replay retains its earlier pointer-only policy: it has no step identity.
+    pub(crate) fn discard_injected_step(&mut self, step: super::injected::StepId) {
+        self.events.retain(|arrived| match arrived.injected_step {
+            Some(owner) => owner != step,
+            None => !arrived.injected_pointer(),
+        });
     }
 
     /// Drops the held text-editing AccessKit requests without a report (a masked field's) whose target node `is_owner`
@@ -1117,7 +1136,7 @@ pub(crate) fn moves_keys(event: &Event) -> bool {
 pub(crate) fn key_release(ctx: &Context, viewport: ViewportId, physical: Key, typed: Option<Key>) -> Arrived {
     let modifiers = ctx.input_for(viewport, |state| state.modifiers);
     let event = Event::Key { key: typed.unwrap_or(physical), physical_key: Some(physical), pressed: false, repeat: false, modifiers };
-    Arrived { event, at: None, reported: None, physical_pointer: false }
+    Arrived { event, at: None, reported: None, physical_pointer: false, injected_step: None }
 }
 
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last
