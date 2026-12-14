@@ -553,19 +553,25 @@ pub(crate) fn inject_move(ctx: &Context, viewport: ViewportId, at: Pos2, mods: M
     queue(ctx, viewport, |request| request.step(mods, [pointer_moved(at)]).rest = rest.max(0.0));
 }
 
-/// Queues a move to `at`, then `count` presses and releases of `button`, one frame each, with `mods` held. With
-/// `hold` the last press stays down (and the modifiers held) until a release; otherwise the modifiers are let go
-/// after the last release. A button egui has no counterpart, or a non-finite `at`, queues nothing.
+/// Queues a move to `at`, then `count` presses and releases of `button`, with `mods` held. The first press is a step of
+/// its own; each later press goes in the step of the release before it, so the presses are one step apart, as in a
+/// quick real double click, and a client that paces its steps (one a quarter second, say) still gets a click count of
+/// `count`. The last release is a step of its own. With `hold` the last press stays down (and the modifiers held) until a release;
+/// otherwise the modifiers are let go after the last release. A button egui has no counterpart, or a non-finite `at`,
+/// queues nothing.
 pub(crate) fn inject_click(ctx: &Context, viewport: ViewportId, at: Pos2, button: PointerButton, count: u32, mods: Mods, hold: bool) {
     let (Some(pressed_button), Some(at)) = (egui_button(button), finite(at)) else { return };
     let mods = platform_modifiers(ctx, mods);
     queue(ctx, viewport, |request| {
         request.move_to(at, mods, None);
-        for nr in 1..=count {
+        if count > 0 {
             request.step(mods, [self::button(at, pressed_button, true, mods)]);
-            if !(hold && nr == count) {
-                request.step(mods, [self::button(at, pressed_button, false, mods)]);
-            }
+        }
+        for _ in 2..=count {
+            request.step(mods, [self::button(at, pressed_button, false, mods), self::button(at, pressed_button, true, mods)]);
+        }
+        if count > 0 && !hold {
+            request.step(mods, [self::button(at, pressed_button, false, mods)]);
         }
         request.release_mods_unless_holding();
     });

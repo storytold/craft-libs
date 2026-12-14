@@ -2535,6 +2535,37 @@ fn a_double_click_selects_the_row_activates_it_once_and_changes_nothing_after() 
     }
 }
 
+/// An injected click of count 2 (an agent's double click) activates the row it lands on, as a real double click does,
+/// even when the client paces its steps a quarter second apart, as the apps' automation rigs do.
+#[trial]
+fn an_injected_double_click_paced_by_its_client_activates_the_row() {
+    use craft_ui::runtime::windows::WindowHost;
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+        let out = List::new("Artboards").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+        seen.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let at = fixture.by_label(NAMES[1]).expect("the second row").rect.center();
+    events.borrow_mut().clear();
+    let host = WindowHost::of(fixture.ctx());
+    host.inject_click(egui::ViewportId::ROOT, at, craft_behavior::PointerButton::Primary, 2, craft_keymap::Mods::NONE, false);
+    for _ in 0..16 {
+        if host.injected_idle() {
+            break;
+        }
+        fixture.advance(0.25).frame(Vec::new());
+    }
+    assert!(host.injected_idle(), "the injected click ran");
+    fixture.settle();
+    let activations = events.borrow().iter().filter(|event| matches!(event, CollectionEvent::Activate(1))).count();
+    assert_eq!(activations, 1, "the double click activates the row once: {:?}", events.borrow());
+}
+
 /// A reorder drag held in the bottom edge band scrolls the rows on every frame, and a frame egui runs twice scrolls
 /// them once; held below the list it still scrolls; moved back over the middle rows, the rows stay and no frame is
 /// asked for.
