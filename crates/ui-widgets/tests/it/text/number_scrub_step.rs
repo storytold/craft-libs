@@ -50,14 +50,17 @@ fn a_separate_scrub_rate_keeps_fine_key_and_wheel_steps() {
     assert_eq!(value.get(), Some(80.02), "one wheel notch still adds one hundredth");
 }
 
-/// A field of `range`, `step` and `decimals` decimals, shown in its own `Field` so its caption scrubs it.
-fn caption_field(start: f64, range: std::ops::RangeInclusive<f64>, step: f64, decimals: usize) -> (Fixture, Rc<Cell<Option<f64>>>) {
+/// A field of `range`, `step` and `decimals` decimals, shown in its own `Field` so its caption scrubs it; `truncate`
+/// turns on `truncate_scrubbed`.
+fn caption_field(start: f64, range: std::ops::RangeInclusive<f64>, step: f64, decimals: usize, truncate: bool) -> (Fixture, Rc<Cell<Option<f64>>>) {
     let value = Rc::new(Cell::new(Some(start)));
     let shown = Rc::clone(&value);
     let mut fixture = Fixture::new(move |ui| {
         Field::new("Opacity").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
             let mut current = shown.get();
-            NumberField::new("Opacity", Bind::bound(&mut current)).range(range.clone()).step(step).fixed_decimals(decimals).scrub_by_label().show(ui);
+            let field =
+                NumberField::new("Opacity", Bind::bound(&mut current)).range(range.clone()).step(step).fixed_decimals(decimals).scrub_by_label();
+            if truncate { field.truncate_scrubbed() } else { field }.show(ui);
             shown.set(current);
         });
     });
@@ -70,7 +73,7 @@ fn caption_field(start: f64, range: std::ops::RangeInclusive<f64>, step: f64, de
 /// keeps the range's end after rounding, as a typed value does, rather than sending the value past its range.
 #[trial]
 fn a_scrub_into_a_range_finer_than_the_precision_keeps_the_range_end() {
-    let (mut fixture, value) = caption_field(0.0, 0.0..=0.005, 0.01, 0);
+    let (mut fixture, value) = caption_field(0.0, 0.0..=0.005, 0.01, 0, false);
     let caption = fixture.texts().iter().find(|text| text.text == "Opacity").expect("the visible scrub caption").rect;
     fixture.drag_at(caption.center(), vec2(60.0, 0.0)).settle();
     let scrubbed = value.get().expect("the field holds a value");
@@ -94,18 +97,7 @@ fn opacity_field(truncate: bool) -> (Fixture, Rc<Cell<Option<f64>>>) {
 
 /// The same field from `start`, in `range`.
 fn opacity_field_from(start: f64, range: std::ops::RangeInclusive<f64>, truncate: bool) -> (Fixture, Rc<Cell<Option<f64>>>) {
-    let value = Rc::new(Cell::new(Some(start)));
-    let shown = Rc::clone(&value);
-    let mut fixture = Fixture::new(move |ui| {
-        Field::new("Opacity").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
-            let mut current = shown.get();
-            let field = NumberField::new("Opacity", Bind::bound(&mut current)).range(range.clone()).step(1.0).fixed_decimals(0).scrub_by_label();
-            if truncate { field.truncate_scrubbed() } else { field }.show(ui);
-            shown.set(current);
-        });
-    });
-    fixture.settle();
-    (fixture, value)
+    caption_field(start, range, 1.0, 0, truncate)
 }
 
 /// Scrubs the caption of `fixture` through `segments`, each a modifier held while the pointer moves right by its
@@ -160,6 +152,20 @@ fn a_truncating_scrub_cuts_toward_the_start_in_either_direction_and_sign() {
         let (mut fixture, value) = opacity_field_from(start, range.clone(), true);
         let left = scrub_segments(&mut fixture, &value, &[(Modifiers::ALT, -15.0)]);
         assert_eq!(right - start, start - left, "a longer Alt drag moves the same either way from {start}: {left} {right}");
+    }
+}
+
+/// On a field with decimals, a plain drag of whole steps lands where the rounding field does: the float error of the
+/// travel from the start does not cut it one step short.
+#[trial]
+fn a_truncating_scrub_keeps_whole_steps_on_a_decimal_field() {
+    for (start, step, decimals, by) in [(100.0, 0.1, 1, -11.0), (20.0, 0.01, 2, -24.0)] {
+        let drag = [(Modifiers::NONE, by)];
+        let (mut fixture, value) = caption_field(start, 0.0..=200.0, step, decimals, false);
+        let rounded = scrub_segments(&mut fixture, &value, &drag);
+        assert!(rounded < start, "the drag moved the value down from {start}: {rounded}");
+        let (mut fixture, value) = caption_field(start, 0.0..=200.0, step, decimals, true);
+        assert_eq!(scrub_segments(&mut fixture, &value, &drag), rounded, "{by} points from {start} by {step}");
     }
 }
 
