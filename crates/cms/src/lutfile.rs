@@ -201,7 +201,24 @@ pub struct Cube3d {
 /// consumer retains its existing policy for equal or reversed endpoints.
 /// Numeric fields must consist of exactly three finite numbers (never silently skip tokens).
 pub fn parse_cube_3d(text: &str, max_size: usize) -> Result<Cube3d, LutError> {
-    let p = read_cube(text, CubeMode::Profile(max_size))?;
+    parse_profile(text, max_size, Tokens::Strict)
+}
+
+/// Read a legacy develop profile. Only use for consumers that historically skipped
+/// nonnumeric words in rows and domains. All numeric fields still have to be finite,
+/// with exactly three per triplet. The same size and allocation limits apply.
+pub fn parse_cube_3d_legacy(text: &str, max_size: usize) -> Result<Cube3d, LutError> {
+    parse_profile(text, max_size, Tokens::SkipText)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tokens {
+    Strict,
+    SkipText,
+}
+
+fn parse_profile(text: &str, max_size: usize, tokens: Tokens) -> Result<Cube3d, LutError> {
+    let p = read_cube(text, CubeMode::Profile(max_size, tokens))?;
     if p.size3 == 0 {
         return err("not a 3D .cube LUT (no LUT_3D_SIZE)");
     }
@@ -231,7 +248,18 @@ pub struct CubeTables {
 /// Read standalone or combined tables without resampling. Accepts up to 65,536
 /// shaper samples and a 256³ lattice. Headers must precede the samples.
 pub fn parse_cube_tables(text: &str) -> Result<CubeTables, LutError> {
-    let p = read_cube(text.strip_prefix('\u{feff}').unwrap_or(text), CubeMode::Tables)?;
+    parse_tables(text, CubeMode::Tables)
+}
+
+/// Read both stages with the single input domain used by EffectCraft.
+/// Each domain or range directive updates the current bounds in file order.
+/// Size headers can follow the samples. The row cap applies even before the first header.
+pub fn parse_cube_single_domain(text: &str, max_rows: usize) -> Result<CubeTables, LutError> {
+    parse_tables(text, CubeMode::SingleDomain(max_rows))
+}
+
+fn parse_tables(text: &str, mode: CubeMode) -> Result<CubeTables, LutError> {
+    let p = read_cube(text.strip_prefix('\u{feff}').unwrap_or(text), mode)?;
     let expected = p.size1 + p.size3.pow(3);
     if expected == 0 {
         return err("missing LUT_1D_SIZE or LUT_3D_SIZE");
@@ -257,8 +285,9 @@ pub fn parse_cube_tables(text: &str) -> Result<CubeTables, LutError> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CubeMode {
     Baked,
-    Profile(usize),
+    Profile(usize, Tokens),
     Tables,
+    SingleDomain(usize),
 }
 
 #[derive(Default)]
@@ -273,30 +302,40 @@ struct CubeRows {
     rows: Vec<[f32; 3]>,
 }
 
-fn cube_triplet(text: &str) -> Result<[f32; 3], LutError> {
-    let mut it = text.split_whitespace();
+fn cube_triplet(text: &str, tokens: Tokens) -> Result<[f32; 3], LutError> {
     let mut row = [0.0; 3];
-    for value in &mut row {
-        *value = it.next().and_then(|s| s.parse::<f32>().ok()).filter(|v| v.is_finite()).ok_or_else(|| LutError(format!("bad line `{text}`")))?;
+    let mut fields = row.iter_mut();
+    let bad = || LutError(format!("bad line `{text}`"));
+    for word in text.split_whitespace() {
+        match word.parse::<f32>() {
+            Ok(v) if v.is_finite() => *fields.next().ok_or_else(bad)? = v,
+            Err(_) if tokens == Tokens::SkipText => {}
+            _ => return Err(bad()),
+        }
     }
-    if it.next().is_some() {
-        return err(format!("bad line `{text}`"));
+    if fields.next().is_some() {
+        return Err(bad());
     }
     Ok(row)
 }
 
 fn read_cube(text: &str, mode: CubeMode) -> Result<CubeRows, LutError> {
     let (limit, mut row_limit) = match mode {
-        CubeMode::Profile(n) if (2..=256).contains(&n) => (n, n.pow(3)),
-        CubeMode::Profile(_) => return err("3D profile size limit must be in 2..=256"),
+        CubeMode::Profile(n, _) if (2..=256).contains(&n) => (n, n.pow(3)),
+        CubeMode::Profile(_, _) => return err("3D profile size limit must be in 2..=256"),
         CubeMode::Baked => (MAX_SIZE, 256usize.pow(3)),
-        CubeMode::Tables => (256, 0),
+        CubeMode::Tables => (256, usize::MAX),
+        CubeMode::SingleDomain(max) => (256, max.min(65_536 + 256usize.pow(3))),
     };
-    let profile = matches!(mode, CubeMode::Profile(_));
+    let tokens = if let CubeMode::Profile(_, tokens) = mode { tokens } else { Tokens::Strict };
+    let profile = matches!(mode, CubeMode::Profile(_, _));
     let mut p = CubeRows { max: [1.0; 3], ..Default::default() };
+    // Both combined formats share the header and data validation.
+    let single = matches!(mode, CubeMode::SingleDomain(_));
+    let mode = if single { CubeMode::Tables } else { mode };
     for raw in text.lines() {
         let line = if profile { raw.trim() } else { raw.split('#').next().unwrap_or("").trim() };
-        if mode == CubeMode::Tables && !p.rows.is_empty() && line.starts_with(char::is_alphabetic) {
+        if !single && mode == CubeMode::Tables && !p.rows.is_empty() && line.starts_with(char::is_alphabetic) {
             return err("keyword after table data");
         }
         // The standard dialect protects '#' inside quoted titles; profile titles are literal.
@@ -341,8 +380,8 @@ fn read_cube(text: &str, mode: CubeMode) -> Result<CubeRows, LutError> {
                     return err("1D LUT exceeds row budget");
                 }
             }
-            "DOMAIN_MIN" => p.min = cube_triplet(rest).map_err(|_| LutError("bad DOMAIN_MIN".into()))?,
-            "DOMAIN_MAX" => p.max = cube_triplet(rest).map_err(|_| LutError("bad DOMAIN_MAX".into()))?,
+            "DOMAIN_MIN" => p.min = cube_triplet(rest, tokens).map_err(|_| LutError("bad DOMAIN_MIN".into()))?,
+            "DOMAIN_MAX" => p.max = cube_triplet(rest, tokens).map_err(|_| LutError("bad DOMAIN_MAX".into()))?,
             "LUT_3D_INPUT_RANGE" | "LUT_1D_INPUT_RANGE" if !profile => {
                 let mut it = rest.split_whitespace();
                 let min = it.next().and_then(|s| s.parse::<f32>().ok());
@@ -353,7 +392,10 @@ fn read_cube(text: &str, mode: CubeMode) -> Result<CubeRows, LutError> {
                     if !min.is_finite() || !max.is_finite() || min >= max {
                         return err(format!("bad {key}"));
                     }
-                    if key == "LUT_1D_INPUT_RANGE" {
+                    if single {
+                        p.min = [min; 3];
+                        p.max = [max; 3];
+                    } else if key == "LUT_1D_INPUT_RANGE" {
                         p.range1 = Some([min, max]);
                     } else {
                         p.range3 = Some([min, max]);
@@ -367,9 +409,13 @@ fn read_cube(text: &str, mode: CubeMode) -> Result<CubeRows, LutError> {
                 let numeric = key.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+' || c == '.');
                 let nonfinite = key.parse::<f32>().is_ok();
                 if numeric || nonfinite || (mode != CubeMode::Baked && !key.starts_with(|c: char| c.is_ascii_alphabetic())) {
-                    let row = cube_triplet(line)?;
+                    let row = cube_triplet(line, tokens)?;
                     if mode == CubeMode::Tables && p.rows.is_empty() {
-                        row_limit = p.size1 + p.size3.pow(3);
+                        // EffectCraft permits dimensions after the rows, so only its
+                        // caller and format bounds are known at the first sample.
+                        if !single {
+                            row_limit = p.size1 + p.size3.pow(3);
+                        }
                     }
                     if p.rows.len() >= row_limit {
                         return err("LUT exceeds row budget");
@@ -846,9 +892,110 @@ pub fn builtin(id: &str) -> Option<LutFile> {
     LutFile::from_fn(label, 33, f).ok()
 }
 
+/// A borrowed stage for writing an unbaked Cube file. Rows are in file order.
+/// For a shaper, size is the row count. For a lattice it is the edge length.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct CubeStage<'a> {
+    pub size: usize,
+    pub data: &'a [[f32; 3]],
+    pub domain_min: [f32; 3],
+    pub domain_max: [f32; 3],
+}
+
+impl<'a> CubeStage<'a> {
+    /// Borrow a stage with the input domain used to sample its rows.
+    pub const fn new(size: usize, data: &'a [[f32; 3]], domain_min: [f32; 3], domain_max: [f32; 3]) -> Self {
+        Self { size, data, domain_min, domain_max }
+    }
+}
+
+/// FilmCraft's six-decimal Cube export. Supply one or both stages.
+/// A combined file uses per-channel bounds for the shaper and a uniform
+/// input range for the lattice. The caller supplies valid stage dimensions
+/// and rows with red varying fastest.
+pub fn write_cube_tables(title: &str, shaper: Option<CubeStage<'_>>, cube: Option<CubeStage<'_>>) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    if !title.is_empty() {
+        let _ = writeln!(s, "TITLE \"{}\"", title.replace(['\n', '\r'], " ").replace('"', "'"));
+    }
+    let both = shaper.is_some() && cube.is_some();
+    if let Some(sh) = &shaper {
+        let _ = writeln!(s, "LUT_1D_SIZE {}", sh.data.len());
+        if both {
+            let uniform = sh.domain_min.iter().all(|v| *v == sh.domain_min[0]) && sh.domain_max.iter().all(|v| *v == sh.domain_max[0]);
+            if !uniform {
+                // with both tables, DOMAIN_MIN/DOMAIN_MAX belong to the shaper
+                write_domain(&mut s, sh.domain_min, sh.domain_max);
+            } else if sh.domain_min != [0.0; 3] || sh.domain_max != [1.0; 3] {
+                let _ = writeln!(s, "LUT_1D_INPUT_RANGE {} {}", sh.domain_min[0], sh.domain_max[0]);
+            }
+        } else {
+            write_domain(&mut s, sh.domain_min, sh.domain_max);
+        }
+    }
+    if let Some(c) = &cube {
+        let _ = writeln!(s, "LUT_3D_SIZE {}", c.size);
+        if both {
+            if c.domain_min != [0.0; 3] || c.domain_max != [1.0; 3] {
+                let _ = writeln!(s, "LUT_3D_INPUT_RANGE {} {}", c.domain_min[0], c.domain_max[0]);
+            }
+        } else {
+            write_domain(&mut s, c.domain_min, c.domain_max);
+        }
+    }
+    for d in shaper.iter().flat_map(|l| l.data).chain(cube.iter().flat_map(|l| l.data)) {
+        let _ = writeln!(s, "{} {} {}", fmt6(d[0]), fmt6(d[1]), fmt6(d[2]));
+    }
+    s
+}
+
+fn write_domain(s: &mut String, lo: [f32; 3], hi: [f32; 3]) {
+    use std::fmt::Write as _;
+    if lo != [0.0; 3] || hi != [1.0; 3] {
+        let _ = writeln!(s, "DOMAIN_MIN {} {} {}", lo[0], lo[1], lo[2]);
+        let _ = writeln!(s, "DOMAIN_MAX {} {} {}", hi[0], hi[1], hi[2]);
+    }
+}
+
+fn fmt6(v: f32) -> String {
+    let s = format!("{v:.6}");
+    if s == "-0.000000" { "0.000000".into() } else { s }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_headers_still_respect_the_single_domain_budget() {
+        let text = format!("{}LUT_1D_SIZE 2\nLUT_3D_SIZE 2\n", "0 0 0\n".repeat(10));
+        let table = parse_cube_single_domain(&text, 10).unwrap();
+        assert_eq!((table.size_1d, table.size_3d), (2, 2));
+        assert!(parse_cube_single_domain(&text, 9).is_err());
+        assert!(parse_cube_tables(&text).is_err());
+    }
+
+    #[test]
+    fn combined_tables_round_trip_and_honour_a_single_domain_in_file_order() {
+        let shaper = CubeStage::new(2, &[[0.0; 3], [1.0; 3]], [-1.0, 0.0, 0.0], [1.0; 3]);
+        let grid = CubeStage::new(2, &[[0.5; 3]; 8], [0.0; 3], [2.0; 3]);
+        let text = write_cube_tables("two # stages", Some(shaper), Some(grid));
+        let raw = parse_cube_tables(&text).unwrap();
+        assert_eq!(raw.domain_min, shaper.domain_min);
+        assert_eq!(raw.input_range_3d, Some([0.0, 2.0]));
+        assert_eq!(&raw.rows[..2], shaper.data);
+        assert_eq!(&raw.rows[2..], grid.data);
+        assert!(parse_cube_single_domain(&text, 9).is_err());
+        let single = parse_cube_single_domain(&text, 10).unwrap();
+        assert_eq!(single.domain_min, grid.domain_min);
+        assert_eq!(single.domain_max, grid.domain_max);
+        let reversed = text.replace("LUT_3D_INPUT_RANGE 0 2", "LUT_3D_INPUT_RANGE 0 2\nLUT_1D_INPUT_RANGE -1 1");
+        let single = parse_cube_single_domain(&reversed, 10).unwrap();
+        assert_eq!(single.domain_min, [-1.0; 3]);
+        assert_eq!(single.domain_max, [1.0; 3]);
+    }
 
     #[test]
     fn cube_tables_preserve_both_stages_and_their_ranges() {

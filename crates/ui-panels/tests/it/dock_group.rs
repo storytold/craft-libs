@@ -614,11 +614,11 @@ fn a_narrow_groups_drag_band_leaves_room_for_the_hosts_header_items() {
     }
 }
 
-// Underline tabs: as a group narrows, the drag band narrows to its least before any tab is cut, for one tab, one after a
-// host item, and several, and a cut name reaches up to the panel menu button. Plain tabs are still cut beside the whole
-// band.
+// Underline and Block tabs keep full titles until the drag band reaches its least. Check single tabs,
+// several tabs, and a host item. An Underline title that is cut reaches up to the panel menu button.
+// Plain tabs keep the original balance between the drag band and the available title width.
 #[trial]
-fn underline_tabs_keep_their_titles_until_the_drag_band_is_at_its_least() {
+fn dock_tab_titles_keep_their_room_until_the_drag_band_is_at_its_least() {
     use craft_behavior::IconId;
     use craft_theme::Size;
     use craft_ui::buttons::IconButton;
@@ -631,7 +631,7 @@ fn underline_tabs_keep_their_titles_until_the_drag_band_is_at_its_least() {
     let header = |width: f32, look: PanelTabLook, (density, direction): (Size, Direction), names: &'static [&'static str], host: bool| {
         let panels: Vec<PanelTitle> = names.iter().enumerate().map(|(at, name)| PanelTitle::new(PanelKey::new(at as u64 + 1), *name)).collect();
         let group_rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 200.0));
-        let grip = Rc::new(Cell::new(0.0_f32));
+        let grip = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
         let seen = Rc::clone(&grip);
         let mut fixture = Fixture::new(move |ui| {
             let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key);
@@ -641,7 +641,9 @@ fn underline_tabs_keep_their_titles_until_the_drag_band_is_at_its_least() {
                 }
             });
             let out = group.show_at(ui, group_rect, |_, _| ());
-            seen.set(out.output.grip.map_or(0.0, |(rect, _)| rect.width()));
+            let env = craft_ui::runtime::env::Env::of(ui);
+            let least = if look == PanelTabLook::Underline { env.tokens.space.gap.item } else { env.tokens.size.icon.lg };
+            seen.set((out.output.grip.map_or(0.0, |(rect, _)| rect.width()), least));
         });
         fixture.density(density).direction(direction).settle();
         let tabs = names.iter().map(|name| fixture.by_label(name).map(|node| node.rect).filter(|tab| tab.width() < width - 0.5)).collect::<Vec<_>>();
@@ -654,27 +656,30 @@ fn underline_tabs_keep_their_titles_until_the_drag_band_is_at_its_least() {
     };
     let (ltr, rtl) = ((Size::Compact, Direction::Ltr), (Size::Comfortable, Direction::Rtl));
     let (lone, several) = (&["Audio Meters"][..], &["Project", "Media Browser", "Effects"][..]);
+    let character = &["Character", "Paragraph"][..];
     for (look, names, host, at) in [
         (PanelTabLook::Underline, lone, false, ltr),
         (PanelTabLook::Underline, lone, true, rtl),
         (PanelTabLook::Underline, several, false, rtl),
+        (PanelTabLook::Block, character, false, ltr),
+        (PanelTabLook::Block, character, true, rtl),
         (PanelTabLook::Plain, several, false, ltr),
     ] {
         let case = format!("{look:?}, {names:?}, host item {host}, {at:?}");
-        let (whole, full, _) = header(500.0, look, at, names, host);
+        let (whole, (full, least), _) = header(500.0, look, at, names, host);
         assert!(whole.iter().all(Option::is_some), "a wide group shows every tab ({case})");
-        let (_, least, _) = header(40.0, look, at, names, host);
-        assert!(least < full - 0.5, "the band narrows in a 40 pt group ({case})");
-        // Per width: a tab is cut, the band is narrower than its whole width, the band is at its least.
+        let (_, (narrow, _), _) = header(40.0, look, at, names, host);
+        assert!(narrow <= least + 0.5 && narrow < full - 0.5, "the band narrows in a 40 pt group ({case})");
+        // Per width: a tab is cut, the band is narrower than its whole width, and the band's actual width.
         let steps: Vec<_> = (0..40)
             .map(|step| 80.0 + 8.0 * step as f32)
             .map(|width| {
-                let (tabs, grip, (room, menu)) = header(width, look, at, names, host);
+                let (tabs, (grip, _), (room, menu)) = header(width, look, at, names, host);
                 if look == PanelTabLook::Underline && names.len() == 1 && cut(&tabs, &whole) {
                     let (Some(room), Some(menu)) = (room, menu) else { panic!("the tab and the menu button show in {width} pt ({case})") };
                     assert!(room >= 0.0 && room < menu, "a cut name reaches up to the {menu} pt menu button, {room} pt away, in {width} pt ({case})");
                 }
-                (width, cut(&tabs, &whole), grip < full - 0.5, grip <= least + 0.5)
+                (width, cut(&tabs, &whole), grip < full - 0.5, grip)
             })
             .collect();
         assert!(steps.iter().any(|(_, cut, narrowed, _)| !cut && !narrowed), "a wide group keeps the whole band ({case})");
@@ -682,8 +687,8 @@ fn underline_tabs_keep_their_titles_until_the_drag_band_is_at_its_least() {
             assert!(steps.iter().any(|(_, cut, narrowed, _)| *cut && !narrowed), "plain tabs are cut beside the whole band ({case})");
             continue;
         }
-        for (width, cut, _, least) in &steps {
-            assert!(!cut || *least, "no tab is cut in {width} pt while the band can narrow ({case})");
+        for (width, cut, _, grip) in &steps {
+            assert!(!cut || *grip <= least + 0.5, "a tab is cut at {width} pt while the band can narrow from {grip} to {least} pt ({case})");
         }
         assert!(steps.iter().any(|(_, cut, narrowed, _)| !cut && *narrowed), "the band gives its room to whole titles ({case})");
     }

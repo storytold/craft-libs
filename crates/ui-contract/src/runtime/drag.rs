@@ -735,9 +735,16 @@ pub(crate) fn cancel_of(ctx: &Context, source: Id) {
     });
 }
 
-/// The begin hook: the window losing focus ends the session.
+/// The begin hook: retire drag results after their reporting frame and cancel sessions whose window lost focus.
 pub(crate) fn begin(ctx: &Context) {
-    if source_viewport(ctx) == Some(pass::current_viewport(ctx)) && pointer::with_pass_raw(ctx, |pointer| pointer.focus_lost) {
+    let frame = pass::root_frame_nr(ctx);
+    let (source, expired) = board(ctx, |board| {
+        let expired = board.ended.as_ref().is_some_and(|ended| frame > ended.frame.saturating_add(1));
+        (board.session.as_ref().map(|session| session.viewport), if expired { board.ended.take() } else { None })
+    });
+    // A payload destructor may read drag state again.
+    drop(expired);
+    if source == Some(pass::current_viewport(ctx)) && pointer::with_pass_raw(ctx, |pointer| pointer.focus_lost) {
         cancel(ctx, CancelReason::Blur);
     }
     os_files(ctx);
@@ -750,13 +757,17 @@ pub(crate) fn begin(ctx: &Context) {
 /// (`Seen::reading`) keeps the session, and its targets, until the pass that receives the files: that pass is the
 /// drop's.
 fn os_files(ctx: &Context) {
-    let seen = files::seen(ctx);
     let frame = pass::root_frame_nr(ctx);
     let viewport = pass::current_viewport(ctx);
+    let pointer = os_files_pointer(ctx, viewport, pointer::frame_raw(ctx).pos);
+    let can_take = board(ctx, |board| {
+        board.session.as_ref().is_none_or(|session| session.taken || (session.os && session.dropped.is_none() && !session.waiting_for_pointer))
+    });
+    let seen = files::seen(ctx, pointer, can_take);
     let hovering = !seen.hovered.is_empty();
     // A session whose window closed has no pass left to end it.
     let closed = source_viewport(ctx).is_some_and(|window| !pass::live_viewports(ctx).contains(&window));
-    let position = os_files_pointer(ctx, viewport, pointer::frame_raw(ctx).pos);
+    let position = seen.dropped_at.or(pointer);
     let positioned = position.is_some();
     // A window target can take the drop immediately only if the pointer has not moved since resolution.
     let window_winner = PerViewport::<Targets>::with(ctx, viewport, |targets| targets.winner_window && targets.pointer == position);
@@ -813,7 +824,7 @@ fn os_files(ctx: &Context) {
     });
     // The OS sends the window no pointer events while it drags files over it (winit 0.30), so nothing else asks for
     // the passes that follow the pointer to the target under it.
-    if hovering || repaint {
+    if hovering || repaint || seen.pending {
         crate::runtime::egui::repaint::request(ctx);
     }
 }
@@ -884,7 +895,9 @@ pub(crate) fn session_pointer(ctx: &Context) -> Option<Pos2> {
             (
                 session.os,
                 session.button,
-                session.dropped_at.filter(|_| session.dropped == Some(frame)),
+                session
+                    .dropped_at
+                    .filter(|_| session.viewport == viewport && session.dropped.is_some_and(|drop| drop == frame || drop == frame.saturating_add(1))),
                 session.local_release.filter(|_| session.viewport == viewport),
                 session.foreign_release.filter(|_| session.viewport != viewport).map(|(desktop, _)| desktop),
             )
@@ -920,7 +933,8 @@ fn release_of(ctx: &Context, raw: &pointer::PointerFrame, button: Option<Pointer
 /// pointer (`windows::note_source_pointer`) is from the pass before, for the other windows, so it never stands in for
 /// the pass's own.
 fn os_files_pointer(ctx: &Context, viewport: ViewportId, own: Option<Pos2>) -> Option<Pos2> {
-    if windows::system_pointer(ctx).is_some() { WindowHost::of(ctx).pointer_in(viewport) } else { own }
+    let host = WindowHost::of(ctx);
+    if host.has_system_pointer() { host.system_pointer_in(viewport) } else { own }
 }
 
 /// The running session's payload whose type is `payload` and the pointer in screen space. For files the OS drags, the

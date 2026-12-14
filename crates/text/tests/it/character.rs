@@ -147,6 +147,70 @@ fn character_fields_are_readable_when_the_panel_is_narrowed() {
 }
 
 #[trial]
+fn character_hover_previews_size_in_points_and_style_without_editing() {
+    use craft_behavior::{EditEvent, Preview};
+    use craft_text::ui::{DocUnit, character::CharacterChange};
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Event, Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let sizes = Rc::new(RefCell::new(Vec::new()));
+    let styles = Rc::new(RefCell::new(Vec::new()));
+    let ids = Rc::new(RefCell::new((None, None)));
+    let (edits, shown_size, shown_style, owners) = (changes.clone(), sizes.clone(), styles.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let available = ["Regular".to_owned(), "Bold".to_owned(), "Italic".to_owned()];
+        let values = CharacterValues { size: Some(20.0), style: Some(available[0].clone()), ..CharacterValues::default() };
+        let out = CharacterControls::new("Character", &values, &[], &available)
+            .rows(CharacterRows::PROPERTIES)
+            .unit(DocUnit::new(UnitKind::Pixels, 144.0))
+            .preview_font_choices(true)
+            .show(ui);
+        if out.preview_size != Preview::Unchanged {
+            shown_size.borrow_mut().push(out.preview_size);
+        }
+        if out.preview_face_style != Preview::Unchanged {
+            shown_style.borrow_mut().push(out.preview_face_style);
+        }
+        *owners.borrow_mut() = (out.size_picker, out.style_picker);
+        edits.borrow_mut().extend(out.edits);
+    });
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let (size_owner, style_owner) = *ids.borrow();
+    assert!(size_owner.is_some() && style_owner.is_some() && size_owner != style_owner);
+
+    let size = fixture.by_label("Font size").expect("the font-size field");
+    fixture.click(&size).key(Key::ArrowDown, Modifiers::ALT).settle();
+    let preset = fixture.by_label("24 px").expect("the preset at twice the document-point size");
+    fixture.frame(vec![Event::PointerMoved(preset.center())]).settle();
+    let expected_points = 12.0;
+    assert_eq!(sizes.borrow().as_slice(), &[Preview::Shows(expected_points)]);
+    assert!(changes.borrow().is_empty(), "hover does not edit size");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(sizes.borrow().last(), Some(&Preview::Ended));
+    assert!(changes.borrow().is_empty(), "Escape restores the committed size without an edit");
+
+    let style = fixture.by_label("Style").expect("the style dropdown");
+    fixture.click(&style).settle();
+    let bold = fixture.by_label("Bold").expect("the Bold option");
+    fixture.frame(vec![Event::PointerMoved(bold.center())]).settle();
+    assert_eq!(styles.borrow().as_slice(), &[Preview::Shows("Bold".to_owned())]);
+    assert!(changes.borrow().is_empty(), "hover does not edit style");
+    fixture.key(Key::End, Modifiers::NONE).settle();
+    assert!(changes.borrow().is_empty(), "moving to another style by keyboard keeps the document unchanged");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(styles.borrow().last(), Some(&Preview::Ended));
+    assert!(
+        matches!(
+            changes.borrow().as_slice(),
+            [EditEvent::Set { after: CharacterChange::Style(style), .. }] if style == "Italic"
+        ),
+        "only the activated style is committed"
+    );
+}
+
+#[trial]
 fn the_properties_rows_leave_out_baseline_shift_and_the_style_toggles() {
     for (rows, shown) in [(CharacterRows::default(), true), (CharacterRows::PROPERTIES, false)] {
         let mut fixture = Fixture::new(move |ui| {
