@@ -166,16 +166,16 @@ pub(crate) fn clear_scroll_requests(ctx: &Context, owner: Id) {
 pub(crate) mod reset_tests {
     use super::{ScrollMoves, scroll_and_fallback_moves, scroll_moves};
     use crate::contract::reset_scroll;
-    use crate::runtime::pass_state;
+    use crate::runtime::{memory::unique, pass_state};
     use crate::testing::trial;
     use craft_behavior::{MoveMods, NavMove};
-    use egui::{Context, Id};
+    use egui::Context;
 
     #[trial]
     fn resetting_a_scroll_body_cancels_queued_keyboard_and_fallback_moves() {
         let ctx = Context::default();
-        let owner = Id::unique("reset keyboard queue");
-        let other = Id::unique("keep keyboard queue");
+        let owner = unique("reset keyboard queue");
+        let other = unique("keep keyboard queue");
         let moves = [(NavMove::PageDown, MoveMods::PLAIN), (NavMove::End, MoveMods::PLAIN)];
         pass_state::with::<ScrollMoves, _>(&ctx, |queue| {
             for id in [owner, other] {
@@ -184,7 +184,7 @@ pub(crate) mod reset_tests {
                 }
             }
         });
-        reset_scroll(&ctx, Id::unique("unshown keyboard queue"));
+        reset_scroll(&ctx, unique("unshown keyboard queue"));
         assert_eq!(scroll_and_fallback_moves(&ctx, owner, true), (moves.to_vec(), moves.to_vec()), "an unrelated reset preserves pending moves");
         reset_scroll(&ctx, owner);
         let (scrolls, fallback) = scroll_and_fallback_moves(&ctx, owner, false);

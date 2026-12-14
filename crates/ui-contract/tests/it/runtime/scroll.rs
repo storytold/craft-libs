@@ -457,6 +457,20 @@ fn resetting_a_scroll_body_from_another_viewport_invalidates_its_memoized_conten
             first.set(MemoView::new(owner, ResetView { owner }, reset_view).show(ui).unwrap_or(Rect::NOTHING));
         });
     };
+    let assert_child_replayed = |frames: &mut Frames, show: &mut dyn FnMut(&mut Ui)| {
+        let mut last_runs = None;
+        frames.frame_in_viewport(viewport, Vec::new(), |ui| {
+            last_runs.get_or_insert_with(|| last_frame_memo_runs(ui.ctx()));
+            show(ui);
+        });
+        let child_runs: Vec<_> = last_runs
+            .expect("the child viewport ran")
+            .into_iter()
+            .filter_map(|(name, _, run)| (name == std::any::type_name::<ResetView>()).then_some(run))
+            .collect();
+        assert!(!child_runs.is_empty(), "the child viewport recorded the expected view");
+        assert!(child_runs.iter().all(|run| *run == MemoRun::Replayed), "the settled child view replays: {child_runs:?}");
+    };
     for _ in 0..30 {
         frames.frame_in_viewport(viewport, Vec::new(), &mut show);
     }
@@ -469,7 +483,7 @@ fn resetting_a_scroll_body_from_another_viewport_invalidates_its_memoized_conten
     }
     assert!(scroll_position(&frames.ctx, owner).y > 0.0, "the child viewport starts scrolled");
     assert!(first.get().top() < top.top(), "the recorded content moved up");
-    assert!(last_frame_memo_runs(&frames.ctx).iter().all(|(_, _, run)| *run == MemoRun::Replayed), "the child view settled");
+    assert_child_replayed(&mut frames, &mut show);
     frames.frame(Vec::new(), |ui| {
         assert_eq!(ui.ctx().viewport_id(), ViewportId::ROOT);
         reset_scroll(ui.ctx(), owner);
@@ -481,5 +495,5 @@ fn resetting_a_scroll_body_from_another_viewport_invalidates_its_memoized_conten
         frames.frame_in_viewport(viewport, Vec::new(), &mut show);
     }
     assert_eq!(first.get(), top, "the rebuilt view keeps the top position");
-    assert!(last_frame_memo_runs(&frames.ctx).iter().all(|(_, _, run)| *run == MemoRun::Replayed), "the child view settles again");
+    assert_child_replayed(&mut frames, &mut show);
 }
