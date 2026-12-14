@@ -488,9 +488,32 @@ impl AccessTree {
         self.update.nodes.iter().filter(|(key, node)| !node.is_hidden() && !self.below_hidden.contains(key)).map(|(key, node)| (NodeKey(key.0), node))
     }
 
-    /// Every node that assistive technology reports.
+    /// Every node that assistive technology reports, in document order: depth first from the root, each node before
+    /// its children and children in their order. A reported node no path from the root reaches follows, in the
+    /// update's order.
     pub fn keys(&self) -> Vec<NodeKey> {
-        self.reported().map(|(key, _)| key).collect()
+        let reported: HashMap<NodeId, &Node> = self
+            .update
+            .nodes
+            .iter()
+            .filter(|(key, node)| !node.is_hidden() && !self.below_hidden.contains(key))
+            .map(|(key, node)| (*key, node))
+            .collect();
+        let mut ordered = Vec::with_capacity(reported.len());
+        let mut walked = HashSet::with_capacity(reported.len());
+        // A stack, not recursion: the tree comes from the app and may be deep. `walked` keeps a node listed twice from
+        // being listed twice or looping.
+        let mut pending: Vec<NodeId> = self.update.tree.as_ref().map(|tree| tree.root).into_iter().collect();
+        while let Some(id) = pending.pop() {
+            let Some(node) = reported.get(&id) else { continue };
+            if !walked.insert(id) {
+                continue;
+            }
+            ordered.push(NodeKey(id.0));
+            pending.extend(node.children().iter().rev());
+        }
+        ordered.extend(self.reported().map(|(key, _)| key).filter(|key| !walked.contains(&NodeId(key.0))));
+        ordered
     }
 
     /// The number of nodes that assistive technology reports.

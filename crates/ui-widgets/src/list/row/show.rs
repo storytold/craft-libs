@@ -521,6 +521,17 @@ impl Component for ListRow<'_> {
         if !described.is_empty() {
             access.description(described.join(", "));
         }
+        // A row of read-outs tells its cells as its value, so a reader of the row alone hears what each line says.
+        let mut cells: Vec<(usize, &str)> = self
+            .texts
+            .iter()
+            .filter_map(|text| Some((self.cells.iter().position(|(column, _)| *column == text.column)?, text.text.as_str())))
+            .collect();
+        if !cells.is_empty() && !self.caption_head {
+            cells.sort_by_key(|(position, _)| *position);
+            let joined = cells.iter().map(|(_, text)| *text).collect::<Vec<_>>().join(", ");
+            access.value(WordTemplate::new(words.cells_value.as_str()).fill(&[("row", label), ("cells", &joined)]));
+        }
         if self.depth.is_some() {
             access.role(Role::TREE_ITEM);
         } else if self.option {
@@ -611,7 +622,7 @@ impl Component for ListRow<'_> {
                 access.node(LINK.at(at as u64), Role::BUTTON).name = Name::Text(named(name, label));
             }
         }
-        self.trailing_nodes(access, cx, &words, label, selected);
+        self.trailing_nodes(access, &words, label);
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -930,9 +941,9 @@ impl ListRow<'_> {
         }
     }
 
-    /// The nodes of the trailing icons and of the trailing parts shown (a drag handle has none: it is part of the
-    /// row's description), each with the whole key the host gave its place.
-    fn trailing_nodes(&self, access: &mut Access, cx: &Cx<'_, Self>, words: &ListWords, label: &str, selected: bool) {
+    /// The nodes of the trailing icons and of the trailing parts, shown or revealed (a drag handle has none: it is part
+    /// of the row's description), each with the whole key the host gave its place.
+    fn trailing_nodes(&self, access: &mut Access, words: &ListWords, label: &str) {
         let trailing_key = |at: usize| self.trailing_keys.iter().find(|(held, _)| *held == at).map(|(_, key)| key.clone());
         for (at, trailing) in self.trailing.iter().enumerate() {
             match &trailing.item {
@@ -945,7 +956,8 @@ impl ListRow<'_> {
                         node.full_key(key);
                     }
                 }
-                TrailingItem::Part { part, revealed, .. } if !Self::part_shown(cx, part.part(), *revealed, selected, self.menu_open) => {}
+                // A revealed part keeps its node while it is hidden: a reader that cannot hover, and an agent that finds
+                // it by key, still reach it.
                 TrailingItem::Part { part, face, name, .. } => {
                     let name = self.part_name(*part, name, words, label);
                     let node = access.node(part.part(), Role::BUTTON);

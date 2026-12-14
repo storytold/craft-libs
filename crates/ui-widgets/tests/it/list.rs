@@ -610,17 +610,13 @@ fn the_row_menu_button_shows_on_the_hovered_and_selected_rows_and_asks_for_the_r
     });
     fixture.room(Vec2::new(300.0, 200.0));
     fixture.settle();
-    // A button is exposed only while its row shows it (L-252): the hidden ones are found from the shown one, a row apart.
+    // Every row exposes its button, shown or not (L-200): a reader that cannot hover still reaches it.
     let button = |fixture: &Fixture, row: usize| fixture.by_label(&format!("More ({})", NAMES[row])).map(|node| node.center());
-    let row = |fixture: &Fixture, row: usize| fixture.by_label(NAMES[row]).expect("each row shows").rect.center();
-    let second = button(&fixture, 1).expect("the selected row exposes its menu button");
-    let (first, third) = (second + (row(&fixture, 0) - row(&fixture, 1)), second + (row(&fixture, 2) - row(&fixture, 1)));
-    assert!(button(&fixture, 0).is_none(), "a row neither hovered nor selected exposes no button");
+    let [first, second, third] = [0, 1, 2].map(|row| button(&fixture, row).expect("each row exposes its menu button"));
     let rest = fixture.frame_shapes();
     assert!(drawn_at(&rest, second) > 0, "the selected row shows its button");
     assert_eq!(drawn_at(&rest, first), 0, "a row neither hovered nor selected shows none");
     fixture.frame(vec![craft_ui::testing::pointer::moved(third)]);
-    assert!(button(&fixture, 2).is_some(), "the hovered row exposes its button");
     let hovered = fixture.frame_shapes();
     assert!(drawn_at(&hovered, third) > 0, "the hovered row shows its button");
     assert_eq!(drawn_at(&hovered, first), 0, "another row still shows none");
@@ -1637,6 +1633,38 @@ fn each_cell_node_of_a_row_takes_its_columns_bounds() {
             node.rect
         );
     }
+}
+
+/// A row of read-outs tells its caption and its cells, in column order, as its value, so an agent reading the keyed row
+/// alone gets what the line says (L-200); a row with no text cells tells no value.
+#[trial]
+fn a_rows_value_tells_its_caption_and_its_cells_in_column_order() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::ColumnSpec;
+    const CAPTION: ColumnKey = ColumnKey::new("caption");
+    const VALUE: ColumnKey = ColumnKey::new("value");
+    const UNIT: ColumnKey = ColumnKey::new("unit");
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![
+            ColumnSpec::new(CAPTION, "", ColumnWidth::fill(0.5)),
+            ColumnSpec::new(VALUE, "", ColumnWidth::fill(0.25)),
+            ColumnSpec::new(UNIT, "", ColumnWidth::fill(0.25)),
+        ];
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Read-outs").columns(columns).show_items(ui, &source, &mut |key, icx| {
+            let row = ListRow::new(NAMES[*key]).automation_key(format!("readout.{key}")).cells(icx.cells());
+            // Given out of column order: the value follows the columns.
+            if *key == 0 { row.cell(UNIT, "percent").cell(VALUE, "37") } else { row }
+        });
+    });
+    fixture.room(Vec2::new(500.0, 200.0)).settle();
+    let tree = fixture.tree();
+    let value_of = |key: &str| tree.find_key(key).first().and_then(|node| tree.value_of(*node)).map(str::to_owned);
+    let value = value_of("readout.0").expect("a row with text cells tells a value");
+    let at = |text: &str| value.find(text).unwrap_or_else(|| panic!("{value:?} tells {text:?}"));
+    assert!(at(NAMES[0]) < at("37") && at("37") < at("percent"), "the caption, then the cells in column order: {value:?}");
+    assert_eq!(value_of("readout.1"), None, "a row with no text cells tells none");
 }
 
 /// Each toggle cell of a row has one node, under its cell node and inside the cell: a leading eye reads as a switch
@@ -2994,24 +3022,31 @@ fn a_rename_editor_selects_the_name_once_keeps_the_caret_and_escape_cancels() {
 /// A part revealed on a hovered or selected row is exposed only while it shows: a screen reader finds the part of
 /// the hovered row, and no part of the rows that hide theirs.
 #[trial]
-fn a_revealed_part_is_exposed_only_while_its_row_shows_it() {
+fn a_revealed_part_keeps_its_node_and_key_while_its_row_hides_it() {
     use craft_ui::list::{TrailingFace, TrailingPart};
     use craft_ui::primitives::IconSpec;
-    use craft_ui::testing::pointer;
+    use craft_ui::testing::focus::AccessActionKind;
     const MOVES: [&str; 3] = ["Move 1", "Move 2", "Move 3"];
     let row = |key: usize| {
-        ListRow::new(NAMES[key]).trailing_part_revealed(
-            TrailingPart::new(0),
-            TrailingFace::Icon(IconSpec::svg(craft_behavior::IconId::new("settings"))),
-            MOVES[key],
-        )
+        ListRow::new(NAMES[key])
+            .trailing_part_revealed(TrailingPart::new(0), TrailingFace::Icon(IconSpec::svg(craft_behavior::IconId::new("settings"))), MOVES[key])
+            .trailing_key(format!("move.{key}"))
     };
-    let (mut fixture, _) = rows_rig(Vec2::new(320.0, 200.0), row);
-    assert!(MOVES.iter().all(|name| fixture.by_label(name).is_none()), "no row shows its part, so none is exposed");
-    let over = fixture.by_label(NAMES[1]).expect("the row's node").rect.center();
-    fixture.frame(vec![pointer::moved(over)]).settle();
-    assert!(fixture.by_label(MOVES[1]).is_some(), "the hovered row's part is exposed");
-    assert!(fixture.by_label(MOVES[0]).is_none() && fixture.by_label(MOVES[2]).is_none(), "the other rows' parts stay hidden");
+    let (mut fixture, events) = rows_rig(Vec2::new(320.0, 200.0), row);
+    let shapes = fixture.frame_shapes();
+    let node = fixture.by_label(MOVES[1]).expect("a row no pointer is over keeps its part's node");
+    assert_eq!(drawn_at(&shapes, node.center()), 0, "the part is hidden while its node stays");
+    let keyed = fixture.tree().find_key("move.1");
+    let [key] = keyed.as_slice() else { panic!("the part's key names one node, not {}", keyed.len()) };
+    let target = fixture.target(*key).expect("the hidden part has a place");
+    fixture.access(AccessActionKind::Click, &target).settle();
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, CollectionEvent::Item(1, RowEvent::Trailing { part, .. }) if *part == TrailingPart::new(0))),
+        "an access click on the hidden part acts on it"
+    );
 }
 
 /// Auto rows place by their measure in the first frame. In a column sized from its content along the height, where

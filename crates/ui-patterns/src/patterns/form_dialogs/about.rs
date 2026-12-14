@@ -312,6 +312,9 @@ pub struct AboutDialog<'a> {
     /// builds it as a [`DialogRole::Other`] button.
     #[prop(into)]
     action: Option<FooterButton>,
+    /// Whether the dialog is a tool window that leaves the app usable behind it (`Dialog::modeless`); modal by default.
+    #[prop]
+    modeless: bool,
 }
 
 /// The place of the app's button ([`AboutDialog::action`]) among the footer buttons the dialog gives, after OK or Close.
@@ -331,12 +334,13 @@ impl<'a> AboutDialog<'a> {
             column: AboutColumn::default(),
             open_links: false,
             action: None,
+            modeless: false,
         }
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> AboutOutput {
-        let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout, column, open_links, action } = self;
+        let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout, column, open_links, action, modeless } = self;
         // The app's button reports and leaves the dialog open; it stands with the other outcomes in the footer's order.
         let action = action.map(|button| button.stays_open(true));
         let licenses = licenses.unwrap_or_default();
@@ -362,6 +366,9 @@ impl<'a> AboutDialog<'a> {
         let mut dialog = Dialog::new(title.clone()).automation_key("about").collection_body().close_on_enter(true).buttons(buttons);
         if let Some(open) = open {
             dialog = dialog.opened(open);
+        }
+        if modeless {
+            dialog = dialog.modeless();
         }
         // The listed layout is a wide dialog, as WordCraft's About, whose tabs hold the credit tables. The column
         // layout is narrow on its About tab and as wide on the tabs that hold a table or a license text, as
@@ -856,6 +863,8 @@ pub struct HostedAbout {
     action: Option<FooterButton>,
     /// The app's button was activated since the last [`take_action`](HostedAbout::take_action).
     acted: bool,
+    /// The dialog leaves the app usable behind it ([`modeless`](HostedAbout::modeless)).
+    modeless: bool,
     #[cfg(feature = "testing")]
     facts: crate::testing::StoryOutput,
 }
@@ -877,6 +886,7 @@ impl HostedAbout {
             open_links: false,
             action: None,
             acted: false,
+            modeless: false,
             #[cfg(feature = "testing")]
             facts: crate::testing::StoryOutput::default(),
         }
@@ -887,6 +897,14 @@ impl HostedAbout {
     #[must_use]
     pub fn action(mut self, button: impl Into<FooterButton>) -> Self {
         self.action = Some(button.into());
+        self
+    }
+
+    /// Shows the dialog modelessly, as a tool window the app stays usable behind ([`AboutDialog::modeless`]); the
+    /// default is modal.
+    #[must_use]
+    pub fn modeless(mut self) -> Self {
+        self.modeless = true;
         self
     }
 
@@ -1005,6 +1023,10 @@ impl StackDialog for HostedAbout {
         self.id
     }
 
+    fn modeless(&self) -> bool {
+        self.modeless
+    }
+
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
         let shown = AboutDialog {
             info: &self.info,
@@ -1017,6 +1039,7 @@ impl StackDialog for HostedAbout {
             column: self.column,
             open_links: self.open_links,
             action: self.action.clone(),
+            modeless: self.modeless,
         }
         .show(ui);
         self.acted |= shown.action;

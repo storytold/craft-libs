@@ -113,6 +113,13 @@ fn about_with_action(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     })
 }
 
+/// The dialog as a tool window ([`HostedAbout::modeless`]): no backdrop, and the app behind it stays usable.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never, title = "About as a tool window")]
+fn about_dialog_modeless(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let community = *data.value("community_button", true);
+    hosted(ui, data, community, || HostedAbout::new(info(community, false), CREDITS.clone()).modeless())
+}
+
 /// The story's app mark: a rounded square with a page corner folded down.
 const MARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect x="4" y="4" width="40" height="40" rx="10" fill="#3b6fd8"/><path d="M16 12h12l8 8v16H16z" fill="#ffffff"/><path d="M28 12v8h8z" fill="#c9d8f7"/></svg>"##;
 
