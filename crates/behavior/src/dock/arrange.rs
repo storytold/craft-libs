@@ -33,7 +33,9 @@ pub enum Arrangement {
     ConsolidateAllToTabs,
     /// Floating windows stepped from the top left ([`cascade_rects`](crate::placement::cascade_rects)).
     Cascade,
-    /// Every document in an even grid of cells, floating windows docked first.
+    /// Every document in an even grid of cells filled column by column, floating windows docked
+    /// first; while nothing is docked and two or more floating windows each hold one document,
+    /// the windows stay floating, one per cell.
     Tile,
     /// The active document into a floating window.
     FloatInWindow,
@@ -67,8 +69,8 @@ impl Arrangement {
 
     /// Whether the entry is enabled with `documents` documents open, `groups` docked document groups and
     /// `floating` floating document windows: 2-up needs two documents and 3-up three, 4-up and 6-up grey below four,
-    /// Consolidate All to Tabs and Match Zoom, Location and All work from one document, Cascade needs a floating
-    /// document window, Float in Window a docked one. No entry greys because of how the documents are split up, so
+    /// Consolidate All to Tabs and every Match entry work from one document (Match Rotation then changes nothing),
+    /// Cascade needs a floating document window, Float in Window a docked one. No entry greys because of how the documents are split up, so
     /// `groups` decides nothing: Consolidate All to Tabs is also enabled with a single tab group.
     pub fn enabled(self, documents: usize, _groups: usize, floating: usize) -> bool {
         match self {
@@ -83,9 +85,8 @@ impl Arrangement {
             // Measured greyed with three documents and enabled with six; four and five documents keep the state
             // these entries had, which is why the threshold is four and not the number of cells.
             Self::FourUp | Self::SixUp => documents >= 4,
-            // Not measured (a rotated view needs a GPU): Match Rotation keeps its rule of two documents.
-            Self::MatchRotation => documents > 1,
-            Self::MatchZoom | Self::MatchLocation | Self::MatchAll => documents > 0,
+            // Match Rotation with one document is enabled and changes nothing (measured, photocraft#19791).
+            Self::MatchRotation | Self::MatchZoom | Self::MatchLocation | Self::MatchAll => documents > 0,
         }
     }
 }
@@ -94,9 +95,11 @@ pub(super) fn tile_columns(panes: usize) -> usize {
     (panes.max(1) as f32).sqrt().ceil() as usize
 }
 
-/// The cells of an n-up or Tile All arrangement inside `area`, in reading order. `Tile All
-/// Vertically` gives `n` columns, `Horizontally` `n` rows, 3-up Stacked one left cell and two
-/// stacked on the right, 4-up and 6-up grids of 2×2 and 3×2.
+/// The cells of an n-up, Tile All or Tile arrangement inside `area`, in reading order except
+/// Tile's. `Tile All Vertically` gives `n` columns, `Horizontally` `n` rows, 3-up Stacked one
+/// left cell and two stacked on the right, 4-up and 6-up grids of 2×2 and 3×2. Tile gives a
+/// grid of about √n columns filled column by column, as Photoshop's does: with six documents,
+/// cells 0 and 1 make the first column, 2 and 3 the second, 4 and 5 the third.
 pub fn arrange_rects(arrangement: Arrangement, area: Rect, n: usize) -> Option<Vec<Rect>> {
     if n < 2 {
         return None;
@@ -125,7 +128,9 @@ pub fn arrange_rects(arrangement: Arrangement, area: Rect, n: usize) -> Option<V
         Arrangement::SixUp => grid(3, 2, 6),
         Arrangement::Tile => {
             let cols = tile_columns(n);
-            grid(cols, n.div_ceil(cols), n)
+            let rows = n.div_ceil(cols);
+            let (w, h) = (area.width() / cols as f32, area.height() / rows as f32);
+            (0..n).map(|i| Rect::from_min_size(area.min + vec2((i / rows) as f32 * w, (i % rows) as f32 * h), vec2(w, h))).collect()
         }
         _ => return None,
     })

@@ -246,12 +246,22 @@ pub struct LayerSelect<Id> {
     pub row: Option<LayerRowKey<Id>>,
     /// The modifiers of the press that made the change; `Mods::NONE` from keys.
     pub mods: Mods,
+    /// A primary-button click on the row made the change. `false` for a key, a right-click, a marquee, an access
+    /// action and a select the filter bar makes, so a host can act on a row click alone (photocraft#19671).
+    pub click: bool,
 }
 
 impl<Id> LayerSelect<Id> {
-    /// A selection change with an optional thumbnail target, made on a layer row.
+    /// A selection change with an optional thumbnail target, made on a layer row, not by a click.
     pub fn new(change: SelectionChange<Id>, part: Option<LayerPart>) -> Self {
-        Self { change, part, row: None, mods: Mods::NONE }
+        Self { change, part, row: None, mods: Mods::NONE, click: false }
+    }
+
+    /// The change made by a primary-button click on the row.
+    #[must_use]
+    pub fn by_click(mut self) -> Self {
+        self.click = true;
+        self
     }
 
     /// The change made on `row`; a layer row leaves [`row`](Self::row) `None`.

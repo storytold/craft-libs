@@ -710,6 +710,7 @@ pub(crate) struct RowOptions {
     /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
     refuse_typed_decimal: bool,
     numeric_only: bool,
+    refuse_letters: bool,
     clamp_display: bool,
     alert_decimals: Option<usize>,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
@@ -720,6 +721,8 @@ pub(crate) struct RowOptions {
     marks: Vec<(f64, Label)>,
     /// The link the row's help button reports ([`Param::help_link`]).
     help_link: Option<String>,
+    /// The row's access key and the character of its label it sits on ([`Param::access_key`]).
+    access_key: Option<(char, Option<usize>)>,
 }
 
 /// How a section head draws: a fixed title, a disclosure over its rows, or a check box that switches its rows.
@@ -1407,6 +1410,14 @@ impl Param {
         self
     }
 
+    /// Limits plain number-row insertions to decimal digits, the locale decimal mark and `+ - * /`: letters are refused,
+    /// typed arithmetic such as `100/2` still reads. The parser is unchanged.
+    #[must_use]
+    pub fn refuse_letters(mut self) -> Self {
+        self.options.get_or_insert_default().refuse_letters = true;
+        self
+    }
+
     /// Shows a plain number row held to its bounds, retaining an untouched stored value in the result.
     #[must_use]
     pub fn clamp_display(mut self) -> Self {
@@ -1624,6 +1635,31 @@ impl Param {
     pub fn field_chars(mut self, chars: u16) -> Self {
         self.options.get_or_insert_default().field_chars = (chars > 0).then_some(chars);
         self
+    }
+
+    /// The row's access key, on Windows and Linux: while the form is in the top modal dialog, Alt with `letter` moves
+    /// the focus to the row's control, and a Bool row's check box also toggles. Its caption, or a check box's text,
+    /// underlines the first character that types the letter while Alt is held. Rows that share a letter take the press
+    /// in turn: it reaches the first enabled row with the letter after the focused row, else the first with it. A
+    /// hidden or disabled row takes none. On macOS, where Option types characters, the row has none.
+    #[must_use]
+    pub fn access_key(mut self, letter: char) -> Self {
+        self.options.get_or_insert_default().access_key = Some((letter, None));
+        self
+    }
+
+    /// [`access_key`](Param::access_key), underlined on the character `at` of the label, counted in characters from
+    /// 0: the letter where it is not the first that types it ("clipping" in "Use previous layer to create clipping
+    /// mask"). A translated label whose character there does not type the letter underlines its first that does.
+    #[must_use]
+    pub fn access_key_at(mut self, letter: char, at: usize) -> Self {
+        self.options.get_or_insert_default().access_key = Some((letter, Some(at)));
+        self
+    }
+
+    /// The row's access key and the character of its label it sits on ([`Param::access_key`]).
+    pub(crate) fn access(&self) -> Option<(char, Option<usize>)> {
+        self.options.as_deref().and_then(|options| options.access_key)
     }
 
     /// Hover text for the whole row, label and control, of any kind.
@@ -2047,6 +2083,10 @@ impl RowOptions {
 
     pub(crate) fn numeric_only(&self) -> bool {
         self.numeric_only
+    }
+
+    pub(crate) fn refuse_letters(&self) -> bool {
+        self.refuse_letters
     }
 
     pub(crate) fn clamp_display(&self) -> bool {

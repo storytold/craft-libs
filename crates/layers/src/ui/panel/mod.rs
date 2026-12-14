@@ -214,6 +214,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     document: Option<u64>,
     look: LayerRowLook,
     hover_tint: Option<craft_ui::style::DataColor>,
+    selected_tint: Option<craft_ui::style::DataColor>,
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
     footer: Option<FooterFn<'a>>,
     deletable: bool,
@@ -301,6 +302,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             document: None,
             look: LayerRowLook::default(),
             hover_tint: None,
+            selected_tint: None,
             drops: None,
             footer: None,
             deletable: false,
@@ -435,6 +437,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Lays `color` over the selection's fill of the selected layer rows, its alpha the share it covers (photocraft#17796:
+    /// in Quick Mask the active layer's row takes the overlay colour). Without it the rows keep the theme's selection
+    /// fill. The host picks the rows by what it selects: PhotoCraft sets it only while one layer is selected.
+    pub fn selected_tint(mut self, color: craft_ui::style::DataColor) -> Self {
+        self.selected_tint = Some(color);
+        self
+    }
+
     /// The rows take a `P` dragged from outside the list, before, after or into a layer, wherever `accepts` passes.
     pub fn takes_drop<P: Send + Sync + 'static>(mut self, accepts: impl Fn(&P, &T::Id, LayerPosition) -> bool + 'a) -> Self {
         self.drops = Some(Box::new(HostDrop { accepts, payload: PhantomData::<fn() -> P> }));
@@ -519,6 +529,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             document,
             look,
             hover_tint,
+            selected_tint,
             drops,
             footer: mut host_footer,
             deletable,
@@ -549,6 +560,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
             hover_tint,
+            selected_tint,
             deletable,
             focus_rows_on_press,
             drops: drops.as_deref(),

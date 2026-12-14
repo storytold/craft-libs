@@ -195,7 +195,8 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                 }
             } else {
                 let unit = current.size_unit.unwrap_or(UnitKind::Percent);
-                let row = TransformRow::new(*session.state(), session.skew_v());
+                let mut row = TransformRow::new(*session.state(), session.skew_v());
+                row.half_turn_scales = session.half_turn_scales();
                 let entries: Option<Vec<Entry<UnitKind>>> =
                     size_units.map(|rows| rows.iter().map(|entry| entry.clone().checked(entry.value() == Some(&unit))).collect());
                 let mut fields = TransformFields::new(label.clone(), Bind::given(row), session.rect(), Bind::given(current.aspect_linked))

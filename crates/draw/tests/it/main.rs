@@ -56,6 +56,9 @@ pub(crate) mod tip_ellipse;
 // draw-transform-a
 pub(crate) mod transform_box;
 pub(crate) mod transform_context_distance;
+pub(crate) mod transform_mode_menu;
+pub(crate) mod transform_placement_menu;
+pub(crate) mod transform_quarter_turn_readout;
 pub(crate) mod transform_session;
 
 // draw-transform-b

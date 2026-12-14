@@ -601,3 +601,47 @@ fn a_panel_without_a_hover_tint_keeps_the_theme_hover_fill() {
     assert!(!hovered.contains(&TINT), "no host colour is painted where no host set one: {hovered:?}");
     assert_ne!(hovered, tinted_fixture_fill, "the theme's hover fill is not the tinted one");
 }
+
+/// The fills of the Background and Smart Object rows of [`tree`] with the Background selected, the pointer off the
+/// panel, in a panel that lays `tint` over the selected rows (none for `None`).
+fn selected_fills(tint: Option<DataColor>) -> (Vec<Color32>, Vec<Color32>) {
+    let mut selected = tree();
+    selected.selection = LayerSelection::new(vec![BACKGROUND], Some(BACKGROUND), LayerPart::Pixels);
+    let app = Rc::new(RefCell::new(App { tree: Tracked::new(selected), events: Vec::new(), hovered: None }));
+    let shared = Rc::clone(&app);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut app = shared.borrow_mut();
+        let mut panel = LayersPanel::new(&mut app.tree);
+        if let Some(color) = tint {
+            panel = panel.selected_tint(color);
+        }
+        let out = panel.show(ui);
+        app.events.extend(out.events);
+    });
+    fixture.room(PANEL);
+    fixture.settle();
+    settled_fills(&mut fixture, None)
+}
+
+/// The red-most share of a fill: how far its red channel stands above the larger of green and blue.
+fn redness(fill: Color32) -> i32 {
+    let [r, g, b, _] = fill.to_srgba_unmultiplied();
+    i32::from(r) - i32::from(g.max(b))
+}
+
+/// photocraft#17796: a host's selected tint (Quick Mask's overlay red at half strength) colours the selected row's
+/// fill towards the tint; an unselected row and a panel with no tint draw as before.
+#[trial]
+fn a_selected_tint_colours_the_selected_row_and_no_other() {
+    let (plain_selected, plain_other) = selected_fills(None);
+    let half_red = DataColor::new(Color32::from_rgba_unmultiplied(255, 0, 0, 128));
+    let (tinted_selected, tinted_other) = selected_fills(Some(half_red));
+    assert!(!plain_selected.is_empty(), "the selected row paints a selection fill");
+    assert_eq!(tinted_other, plain_other, "a row that is not selected draws as without the tint");
+    assert_ne!(tinted_selected, plain_selected, "the selected row's fill changes with the tint");
+    let reddest = |fills: &[Color32]| fills.iter().copied().map(redness).max().unwrap_or(i32::MIN);
+    assert!(
+        reddest(&tinted_selected) > reddest(&plain_selected) + 32,
+        "the tinted selection leans to the tint's red: {tinted_selected:?} against {plain_selected:?}"
+    );
+}

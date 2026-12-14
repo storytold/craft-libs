@@ -683,7 +683,12 @@ impl<'a> Canvas<'a> {
         // elsewhere a middle drag pans the view 1:1.
         let (middle_pan, held_pan) = self.middle_pan(cx, &press, on_region, &mut motion);
         if let Some(delta) = middle_pan {
+            let before = view;
             motion.pan_rest.pan(&mut view, delta, pixels_per_point);
+            // A middle-button drag is a Hand drag too: with Overscroll on it stops at the same limit as the tool's own
+            // (photocraft#12025), without pulling back a view that already lay past it; with Overscroll off
+            // [`clamped`] stops it at the document's edges.
+            tools::limit_drag(&before, &mut view, |view| self.limit_scroll(view));
             jumped = true;
         }
         let mut swallowing = false;
@@ -729,7 +734,9 @@ impl<'a> Canvas<'a> {
         for (step, mods) in moves {
             if to_body {
                 keys.page = Some((step, mods));
-            } else if let (Some(document), Some(key)) = (self.document_bounds(), PageKey::of(step, mods, area.size())) {
+            } else if let (Some(document), Some(key)) =
+                (self.document_bounds(), PageKey::of(step, mods, area.size(), PageKey::small_step(view.zoom, pixels_per_point)))
+            {
                 let paged = self.apply_page_key(&mut view, key, document, self.scroll_bounds(cx));
                 jumped |= paged;
                 navigated |= paged;
@@ -854,6 +861,13 @@ impl<'a> Canvas<'a> {
                     let before = *view;
                     motion.pan_rest.pan(view, delta, pixels_per_point);
                     read.jumped |= *view != before;
+                }
+                // A Shift + wheel page is a pan along the screen's height (production's #12029): it neither zooms nor
+                // halts the eased wheel, and the overscroll limit below holds it as it holds a wheel line or a Page key.
+                page @ WheelAction::Page(..) => {
+                    let at = wheel.at.unwrap_or_else(|| view.rect.center());
+                    let scheme = cx.env.get::<ZoomScheme>();
+                    read.jumped |= WheelNavigation::apply_in(view, page, at, document, pixels_per_point, &scheme, &self.navigation);
                 }
                 action => {
                     read.zoomed = true;
@@ -1021,6 +1035,7 @@ impl<'a> Canvas<'a> {
             .with_keys(keys)
             .with_rotation_reset(self.settled.is_some_and(|settled| settled.rotation_reset))
             .with_document_bounds(self.document_bounds())
+            .with_covered(self.document.map(|target| target.covered).unwrap_or_default())
             .with_rulers(self.rulers.map(|rulers| CanvasRulers::new(rulers.x, rulers.y, self.ruler_zero)))
             .with_pasteboard(self.pasteboard)
             .with_background(background)

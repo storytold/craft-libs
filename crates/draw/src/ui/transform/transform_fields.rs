@@ -148,12 +148,14 @@ pub struct TransformRow {
     pub state: BoxState,
     /// The vertical skew, in degrees.
     pub skew_v: f64,
+    /// A session-origin readout branch, kept in the field's existing gesture basis. Not document geometry.
+    pub(super) half_turn_scales: bool,
 }
 
 impl TransformRow {
     /// The box `state` read with the V skew `skew_v`.
     pub fn new(state: BoxState, skew_v: f64) -> Self {
-        Self { state, skew_v }
+        Self { state, skew_v, half_turn_scales: false }
     }
 }
 
@@ -512,7 +514,7 @@ struct Pass {
 
 impl Cells<'_> {
     fn pass(&mut self, cx: &mut BodyCx<'_>) -> Pass {
-        let start = TransformRow { state: BoxState::from_rect(self.start), skew_v: 0.0 };
+        let start = TransformRow::new(BoxState::from_rect(self.start), 0.0);
         let read = self.row.reborrow().read(cx);
         let blank = read.is_none();
         let before = match read {
@@ -587,7 +589,7 @@ impl Cells<'_> {
         let (kind, decimals) = conversion.format(field);
         let bound = conversion.bound(field);
         let basis = running.map_or(pass.before, |(_, row, _)| row);
-        let current = conversion.shown(&basis.state, basis.skew_v, field);
+        let current = conversion.shown_row(&basis, field);
         let codec = conversion.codec(&self.units, field);
         let unit = Label::from(self.units.symbol(kind));
         let percent = kind == UnitKind::Percent;
@@ -649,7 +651,7 @@ impl Cells<'_> {
         let Some(picked) = shown.value().copied().flatten() else { return };
         let before = pass.before;
         let state = BoxState::new(before.state.quad, before.state.point_at(picked));
-        let event = EditEvent::set(Mixed::Same(before), TransformRow { state, skew_v: before.skew_v }, self.name.clone(), None);
+        let event = EditEvent::set(Mixed::Same(before), TransformRow { state, ..before }, self.name.clone(), None);
         self.report(cx, event, TransformSource::Reference);
     }
 

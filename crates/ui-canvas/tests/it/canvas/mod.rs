@@ -7,7 +7,11 @@ pub(crate) mod display_part;
 pub(crate) mod document_origin;
 pub(crate) mod editor;
 
+pub(crate) mod flick_glide;
+
 pub(crate) mod focus_on_show;
+
+pub(crate) mod hand_pan_limit;
 
 pub(crate) mod list_reveal;
 
@@ -51,6 +55,8 @@ pub(crate) mod scrollbars;
 
 pub(crate) mod scroll_limit_keys_wheel;
 
+pub(crate) mod shift_page_step;
+
 pub(crate) mod snap;
 
 pub(crate) mod split;
@@ -64,6 +70,8 @@ pub(crate) mod tool_keys;
 pub(crate) mod tool_story;
 
 pub(crate) mod tools;
+
+pub(crate) mod wheel_shift_page;
 
 pub(crate) mod wheel_turn;
 

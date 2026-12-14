@@ -18,6 +18,8 @@ use std::sync::Arc;
 pub enum GroupItem {
     /// A target of the Move Panel To submenu, by its index in the dock's move targets.
     MoveTo(usize),
+    /// A tab of the Tab Group submenu, by its index in the panel's group: picking it makes that tab the active one.
+    ShowTab(usize),
     /// Collapse to Icons, or Expand Panels on an iconic column.
     CollapseToIcons,
     /// Auto-Collapse Iconic Panels.

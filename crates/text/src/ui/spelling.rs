@@ -33,6 +33,7 @@ use craft_ui::form::{Field, FieldGroup};
 use craft_ui::list::{List, ListRow};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::{SurfaceKind, TypeRole};
@@ -224,10 +225,12 @@ pub enum SpellingScope {
 }
 
 /// Edit › Check Spelling. Photoshop's layout: at the left, "Not in Dictionary:" with the word (read only),
-/// "Change To:" (a text field, opening with the first suggestion), "Suggestions:" (a list), Check All Layers, and
-/// "Spell check complete." once the list is empty; at the right, a column of Done and the buttons Ignore, Ignore All,
-/// Change, Change All and Add, which are disabled when the list is empty.
+/// "Change To:" (a text field, opening with the first suggestion, or with the word itself when it has none),
+/// "Suggestions:" (a list), Check All Layers, and "Spell check complete." once the list is empty; at the right, a column
+/// of Done and the buttons Ignore, Ignore All, Change, Change All and Add, which are disabled when the list is empty.
 ///
+/// - Each time a word comes up (when the dialog opens and each time it moves on), Change To takes the keyboard with its
+///   whole text selected, so typing replaces it.
 /// - A click on a suggestion puts it in Change To; a double click or Enter on the list also changes.
 /// - Done is the default button: Enter runs it, also from Change To (where it does not change the word), and a
 ///   focused button keeps its own Enter. Escape and the close action are Done too (nothing to undo: every change was
@@ -250,6 +253,22 @@ pub struct CheckSpellingDialog {
     modeless: bool,
     action: Option<SpellingAction>,
     open: bool,
+    /// Check All Layers is greyed and shown unticked (a check of the text being edited); `all_layers` keeps the
+    /// remembered state.
+    all_layers_locked: bool,
+    /// The item Change To last took the keyboard for: a different current item takes it again.
+    focused_for: Option<SpellingItem>,
+}
+
+/// What Change To opens with for `item`: its first suggestion, or the word itself when it has none. A repeated word
+/// (Delete) keeps an empty field without suggestions.
+fn change_to_for(item: Option<&SpellingItem>) -> String {
+    let Some(item) = item else { return String::new() };
+    match item.suggestions.first() {
+        Some(first) => first.clone(),
+        None if item.delete.is_none() => item.word.clone(),
+        None => String::new(),
+    }
 }
 
 impl CheckSpellingDialog {
@@ -302,7 +321,7 @@ impl CheckSpellingDialog {
 
     /// Over `items` from a first search (the current layer: Check All Layers off).
     pub fn new(items: Vec<SpellingItem>) -> Self {
-        let change_to = items.first().and_then(|i| i.suggestions.first()).cloned().unwrap_or_default();
+        let change_to = change_to_for(items.first());
         CheckSpellingDialog {
             key: None,
             items,
@@ -315,6 +334,8 @@ impl CheckSpellingDialog {
             modeless: false,
             action: None,
             open: true,
+            all_layers_locked: false,
+            focused_for: None,
         }
     }
 
@@ -322,6 +343,15 @@ impl CheckSpellingDialog {
     #[must_use]
     pub fn all_layers(mut self, on: bool) -> Self {
         self.all_layers = on;
+        self
+    }
+
+    /// Greys Check All Layers and shows it unticked, for a check of the text being edited (from its caret or of its
+    /// selection). [`all_layers_checked`](Self::all_layers_checked) keeps the state the dialog was opened with, for
+    /// the app to remember; the check box, automation's `allLayers` and Change All do not change or use it.
+    #[must_use]
+    pub fn all_layers_locked(mut self) -> Self {
+        self.all_layers_locked = true;
         self
     }
 
@@ -344,7 +374,7 @@ impl CheckSpellingDialog {
     /// current item's first suggestion.
     pub fn set_items(&mut self, items: Vec<SpellingItem>) {
         self.items = items;
-        self.change_to = self.items.get(self.index).and_then(|i| i.suggestions.first()).cloned().unwrap_or_default();
+        self.change_to = change_to_for(self.items.get(self.index));
     }
 
     /// Whether Check All Layers is on.
@@ -355,7 +385,7 @@ impl CheckSpellingDialog {
     /// Sets Check All Layers to `on`. A change starts the list again and asks the app to find the misspellings anew;
     /// the check box and automation both come here.
     fn relist_all_layers(&mut self, on: bool) {
-        if self.all_layers != on {
+        if !self.all_layers_locked && self.all_layers != on {
             self.all_layers = on;
             self.index = 0;
             self.action = Some(SpellingAction::Relist);
@@ -375,7 +405,9 @@ impl CheckSpellingDialog {
         let repeated = item.as_ref().is_some_and(|item| item.delete.is_some());
         let word_label = if repeated { &words.repeated } else { &words.not_in_dictionary };
         let body_press = Cell::new(None::<Press>);
-        let CheckSpellingDialog { change_to, all_layers, scope, note, modeless, open, .. } = self;
+        let focus_change_to = item.is_some() && item != self.focused_for;
+        let focused_change_to = Cell::new(false);
+        let CheckSpellingDialog { change_to, all_layers, all_layers_locked, scope, note, modeless, open, .. } = self;
 
         let actions = [
             (&words.ignore, Press::Ignore),
@@ -408,7 +440,14 @@ impl CheckSpellingDialog {
                     }
                 });
                 Field::new(words.change_to.clone()).id_salt("change-to").show(ui, |ui, _| {
-                    TextField::new(words.change_to.clone(), Bind::bound(&mut *change_to)).enabled(has_item).show(ui);
+                    let field =
+                        TextField::new(words.change_to.clone(), Bind::bound(&mut *change_to)).enabled(has_item).select_all(focus_change_to).show(ui);
+                    if focus_change_to {
+                        // Asked each pass until the field holds the keyboard, so the dialog's own first focus and a
+                        // measuring pass do not drop it.
+                        focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
+                        focused_change_to.set(focus::is_focused(ui.ctx(), field.response.id));
+                    }
                 });
             });
             Text::new(words.suggestions.clone()).show(ui);
@@ -444,9 +483,9 @@ impl CheckSpellingDialog {
                 Text::new(label.clone()).show(ui);
             }
             if *scope == SpellingScope::Layers {
-                let mut checked = *all_layers;
-                Checkbox::new(Bind::bound(&mut checked)).label(words.all_layers.clone()).show(ui);
-                if checked != *all_layers {
+                let mut checked = *all_layers && !*all_layers_locked;
+                Checkbox::new(Bind::bound(&mut checked)).label(words.all_layers.clone()).enabled(!*all_layers_locked).show(ui);
+                if !*all_layers_locked && checked != *all_layers {
                     body_press.set(Some(Press::Relist(checked)));
                 }
             }
@@ -458,6 +497,9 @@ impl CheckSpellingDialog {
             }
         });
         let DialogOutput { response, closed, picked } = shown.output;
+        if focused_change_to.get() {
+            self.focused_for.clone_from(&item);
+        }
         let button_press = picked.and_then(|at| actions.get(at.checked_sub(1)?)).map(|(_, which)| *which);
 
         match body_press.get().or(button_press) {
@@ -466,7 +508,7 @@ impl CheckSpellingDialog {
                     self.action = Some(SpellingAction::Ignore(item));
                 }
                 self.index = (self.index + 1).min(self.items.len());
-                self.change_to = self.items.get(self.index).and_then(|i| i.suggestions.first()).cloned().unwrap_or_default();
+                self.change_to = change_to_for(self.items.get(self.index));
             }
             Some(Press::IgnoreAll) => {
                 if let Some(item) = &item {
@@ -485,7 +527,7 @@ impl CheckSpellingDialog {
                     self.action = Some(SpellingAction::ChangeAll {
                         item,
                         to: self.change_to.clone(),
-                        all_layers: self.scope == SpellingScope::Document || self.all_layers,
+                        all_layers: self.scope == SpellingScope::Document || (self.all_layers && !self.all_layers_locked),
                     });
                 }
             }
@@ -526,7 +568,7 @@ impl StackDialog for CheckSpellingDialog {
         let word = self.current().map(|item| item.word.as_str());
         let mut fields = json!({ "word": word, "changeTo": self.change_to, "count": self.items.len() });
         if self.scope == SpellingScope::Layers {
-            fields["allLayers"] = json!(self.all_layers);
+            fields["allLayers"] = json!(self.all_layers && !self.all_layers_locked);
         }
         Some(fields)
     }
@@ -542,6 +584,9 @@ impl StackDialog for CheckSpellingDialog {
                 Ok(())
             }
             "allLayers" if self.scope == SpellingScope::Layers => {
+                if self.all_layers_locked {
+                    return Err("`allLayers` takes no input: the check covers the text being edited".to_owned());
+                }
                 let on = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 self.relist_all_layers(on);
                 Ok(())
