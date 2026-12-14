@@ -25,6 +25,7 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
 use craft_ui::pickers::Select;
+use craft_ui::primitives::MixedMark;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::text::{NamedOr, NumberField, NumberName, NumberPick, NumberValue as _};
 use egui::{AsIdSalt, IdSalt, Response, Ui};
@@ -956,6 +957,13 @@ pub struct CharacterControls<'a> {
     /// no colour value and still files its `ColorRequest`, which carries no colour, when it is clicked.
     #[prop(into)]
     color_placeholder: Option<IconId>,
+    /// The mark the colour well shows while the characters in hand differ in colour, as
+    /// [`TypeBar::mixed_mark`](crate::ui::type_bar::TypeBar) does for the bar's well: default [`MixedMark::Dash`];
+    /// a host whose picker opens such a target at white names [`MixedMark::QuestionOnWhite`]. The well still reads
+    /// "Mixed" and its request carries no colour.
+    /// A [`color_placeholder`](Self::color_placeholder) glyph wins over it.
+    #[prop]
+    mixed_mark: MixedMark,
     /// The text the number fields edit; see [`edit_target`](Self::edit_target).
     edit_target: Option<IdSalt>,
 }
@@ -983,6 +991,7 @@ impl<'a> CharacterControls<'a> {
             preview_font_choices: false,
             anti_alias_methods: &TextAntiAlias::BAR,
             color_placeholder: None,
+            mixed_mark: MixedMark::default(),
             edit_target: None,
         }
     }
@@ -1005,6 +1014,7 @@ impl<'a> CharacterControls<'a> {
         let unit = self.unit;
         let (rows, anti_alias_methods) = (self.rows, self.anti_alias_methods);
         let placeholder = self.color_placeholder;
+        let mixed_mark = self.mixed_mark;
         #[cfg(feature = "font-picker")]
         let axes_layout = self.axes_layout;
         #[cfg(feature = "font-picker")]
@@ -1256,7 +1266,7 @@ impl<'a> CharacterControls<'a> {
                         let well = Field::new(words.text_color.clone()).side(side).show(ui, |ui, _| {
                             let swatch = match placeholder.as_ref() {
                                 Some(icon) => Swatch::icon(words.text_color.clone(), icon.clone()),
-                                None => Swatch::new(words.text_color.clone(), color),
+                                None => Swatch::new(words.text_color.clone(), color).mixed_mark(mixed_mark),
                             };
                             swatch.picker(COLOR_KEY).sizing(Sizing::FillWidth).show(ui).pick_color
                         });
