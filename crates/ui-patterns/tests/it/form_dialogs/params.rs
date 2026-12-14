@@ -1244,9 +1244,12 @@ fn a_cleared_number_row_commits_its_codecs_empty_value() {
         enter(&mut fixture, label, "60");
     }
     assert_eq!((values.borrow().number("plain"), values.borrow().number("opacity")), (Some(60.0), Some(60.0)));
-    for label in ["Plain", "Opacity"] {
-        enter(&mut fixture, label, "");
-    }
+    enter(&mut fixture, "Plain", "");
+    let field = fixture.by_label("Opacity").expect("the number field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().number("opacity"), Some(60.0), "the empty value is not applied before the commit");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(values.borrow().number("plain"), Some(60.0), "a cleared row without an empty value keeps its value");
     assert_eq!(values.borrow().number("opacity"), Some(0.0), "a cleared row with an empty value commits it");
     enter(&mut fixture, "Opacity", "50%");
