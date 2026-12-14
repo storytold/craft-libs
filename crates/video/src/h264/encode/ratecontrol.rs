@@ -369,6 +369,10 @@ pub struct RateControl {
     /// 1-pass ABR: how many frames' budgets may be spent ahead of an even spread for what the frames in the lookahead
     /// are expected to leave unspent (negative: to take beyond their budgets); see [`Self::set_lookahead`].
     credit: f64,
+    /// 1-pass ABR: the summed terms and count of the frames before the lookahead, as given for the last two frames
+    /// planned (the later last), and those of the frames before the one the rate model started over with.
+    past: [(f64, f64); 2],
+    past_from: (f64, f64),
 }
 
 impl RateControl {
@@ -416,6 +420,8 @@ impl RateControl {
             bref_peq: None,
             tf,
             credit: 0.0,
+            past: [(0.0, 0.0); 2],
+            past_from: (0.0, 0.0),
         }
     }
 
@@ -530,6 +536,8 @@ impl RateControl {
         self.sum_s = 0.0;
         self.prior = None;
         self.model_from = self.planned;
+        self.past_from = self.past[0];
+        self.credit = 0.0;
     }
 
     /// Choose the frame QP (fractional) for frame `index` (coding order) of `t` with lookahead `costs`. The rate model
@@ -681,8 +689,12 @@ impl RateControl {
     /// lookahead are expected to leave unspent `1 - ahead mean / past mean` of their budgets. [`LOOKAHEAD_CREDIT`] times
     /// that is spent ahead of them (or, when they are busier, kept back for them): a clip that turns from busy to
     /// calm codes the end of its busy part finer, instead of the calm part, where the bits buy less, at a quantiser
-    /// far below.
+    /// far below. After the model started over, only the frames since count as those so far: measured against a black
+    /// opening, every picture ahead looked busier, and the first seconds after it were coded far too coarsely to keep
+    /// bits for them.
     pub fn set_lookahead(&mut self, past: (f64, f64), ahead: (f64, f64)) {
+        self.past = [self.past[1], past];
+        let past = (past.0 - self.past_from.0, past.1 - self.past_from.1);
         let min_past = (self.fps * 0.5).max(4.0);
         self.credit = if ahead.1 >= 1.0 && past.1 >= min_past && past.0 > 0.0 && ahead.0 > 0.0 {
             let ratio = (ahead.0 / ahead.1) / (past.0 / past.1);
@@ -882,6 +894,36 @@ mod tests {
         let (by_intra, still, busy) = (i_qp(None), i_qp(Some(1e6)), i_qp(Some(8e6)));
         assert!(still < by_intra - 2.0, "QP {still:.2} by a still picture's content cost, {by_intra:.2} by the intra cost");
         assert!((busy - by_intra).abs() < 1e-9, "QP {busy:.2} by a content cost as high as the intra cost, {by_intra:.2} by the intra cost");
+    }
+
+    /// After a second of black, the pictures ahead are not busier than the one being planned because the black was empty:
+    /// no bits are kept back for them, and the first seconds of the picture are coded as without the lookahead.
+    #[test]
+    fn one_pass_keeps_nothing_back_for_like_frames_after_black() {
+        let (black, picture) = (costs(1_000.0, 500.0), costs(8e6, 1e6));
+        let qps = |lookahead: bool| {
+            let mut rc = RateControl::new(RcKind::Abr { kbps: 8_000 }, 24.0, None, None, 250, 2, TypeFactors::new(true));
+            let mut seen = (0.0, 0.0);
+            (0..72usize)
+                .map(|n| {
+                    let (t, c) = match n {
+                        0 | 24 => (SliceType::I, if n == 0 { black } else { picture }),
+                        _ => (if n % 3 == 1 { SliceType::P } else { SliceType::B }, if n < 24 { black } else { picture }),
+                    };
+                    seen = (seen.0 + rate_term(c.inter), seen.1 + 1.0);
+                    // two seconds of the picture ahead
+                    let ahead = if lookahead { (rate_term(picture.inter) * 48.0, 48.0) } else { (0.0, 0.0) };
+                    rc.set_lookahead(seen, ahead);
+                    let qp = rc.frame_qp(t, false, c, n, 1.0);
+                    rc.update(t, false, qp, c, (0.5 * c.of(t) / qp2qscale(qp)) as u64, 1.0);
+                    qp
+                })
+                .skip(24)
+                .collect::<Vec<f64>>()
+        };
+        let (with, without) = (qps(true), qps(false));
+        let apart = with.iter().zip(&without).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        assert!(apart < 0.1, "up to {apart:.2} QP from the plan without a lookahead: {with:.1?} and {without:.1?}");
     }
 
     /// One pass codes a frame finer when calmer frames are coming (the bits they leave are spent ahead of them) and
