@@ -72,7 +72,11 @@ removes only the default; `Some("")` keeps an empty default. Other languages are
 not synchronized. An unchanged value returns the original packet, and an edit
 keeps every byte outside its text/item span, including translations, qualifiers,
 comments, namespace declarations and packet padding. A qualified default with one
-simple `rdf:value` is supported. Existing default ordering is preserved.
+simple `rdf:value` is supported, including attribute-form values and one nested
+`rdf:Description`. Attribute-form edits preserve the original quotes and replace
+only the value span. Other attribute-form structures are refused. Existing default
+ordering is preserved. The editor requires one document element and valid comments;
+packet processing instructions and XML whitespace outside that element survive.
 
 Duplicate properties or languages, missing paths, unsupported compound defaults
 and invalid XML are errors, leaving the caller's packet untouched. Creating a
