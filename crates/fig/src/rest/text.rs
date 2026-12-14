@@ -239,7 +239,7 @@ impl<'a> Mapper<'a> {
                 .filter(|n| n.get("styleType").and_then(Kv::str) == Some("TEXT"));
             let mut s = text_style(&row.styled(style, "styleIdForText", "inheritTextStyleID"), size);
             if style.is_some() {
-                deliberate_text(&mut s, &row);
+                deliberate_run_text(&mut s, &row);
             }
             if let Some(fills) = e.get("fillPaints") {
                 s.insert("fills".into(), Value::Array(fills.list().iter().filter_map(|p| paint(p, &mut |w| self.warn(w))).collect()));
@@ -255,6 +255,19 @@ impl<'a> Mapper<'a> {
 /// typography of a linked text style: the file cannot tell a stale copy of these from a deliberate
 /// local one, and "original", "none" and 0 could never be set locally if the style always won.
 fn deliberate_text(o: &mut Obj, v: &View) {
+    deliberate_run_text(o, v);
+    for k in ["textAlignHorizontal", "textAlignVertical", "textAutoResize", "textTruncation"] {
+        copy_str(o, v, k, k);
+    }
+    if let Some(n) = v.num("maxLines").filter(|n| *n >= 1.0) {
+        o.insert("maxLines".into(), json!(n));
+    }
+}
+
+/// The part of [`deliberate_text`] that a character override row can carry too: the run-level
+/// values (decoration, skip-ink, case, paragraph and list settings). Alignment, auto-resize,
+/// truncation and maxLines belong to the layer only.
+fn deliberate_run_text(o: &mut Obj, v: &View) {
     if let Some(decoration @ ("NONE" | "UNDERLINE" | "STRIKETHROUGH")) = v.str("textDecoration") {
         o.insert("textDecoration".into(), json!(decoration));
     }
@@ -264,17 +277,11 @@ fn deliberate_text(o: &mut Obj, v: &View) {
     if let Some(case @ ("ORIGINAL" | "UPPER" | "LOWER" | "TITLE" | "SMALL_CAPS" | "SMALL_CAPS_FORCED")) = v.str("textCase") {
         o.insert("textCase".into(), json!(case));
     }
-    for k in ["textAlignHorizontal", "textAlignVertical", "textAutoResize", "textTruncation"] {
-        copy_str(o, v, k, k);
-    }
     // Paragraph settings belong to the effective text layer, including explicit zero clears.
     for k in ["paragraphSpacing", "paragraphIndent"] {
         copy_len(o, v, k, k);
     }
     insert_text_options(o, v);
-    if let Some(n) = v.num("maxLines").filter(|n| *n >= 1.0) {
-        o.insert("maxLines".into(), json!(n));
-    }
 }
 
 /// The REST TypeStyle fields a node (or text override entry) sets. `size`: the font size that
