@@ -192,23 +192,23 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     let tail = *p.first()?;
     // The tip is a sample where the reach from the tail peaks: a barb leaves the tip into the
     // half-plane behind it (15 to 75 degrees off the shaft, at most half its length), so the tip
-    // stays a peak even when the barb's return overshoots it by a point or two. Keep the earliest
-    // peaks, at most 64, so dense samples on one return cannot crowd the tip out of the budget.
+    // stays a peak even when the barb's return overshoots it by a point or two. A dense return
+    // contributes one peak and shaft jitter contributes one per reversal, so keep every peak and
+    // try the 64 farthest: a real tip outranks the jitter before it, and one near-tip return
+    // cannot crowd out the peak before the first barb.
     let mut candidates: Vec<(usize, f32)> = Vec::new();
     let mut before = 0.0;
     for (i, q) in p.iter().enumerate() {
         let d = dist(tail, *q);
         if d >= before && p.get(i + 1).is_none_or(|after| d > dist(tail, *after)) {
             candidates.push((i, d));
-            if candidates.len() == 64 {
-                break;
-            }
         }
         before = d;
     }
     // Try the farthest peaks first: a farther sample can pass the shaft check yet leave only one
     // barb, and the earlier tip is then the real one.
     candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+    candidates.truncate(64);
     for &(ti, _) in &candidates {
         let tip = *p.get(ti)?;
         let shaft = dist(tail, tip);
@@ -285,7 +285,10 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
     for ((len, end), path) in barbs.iter().zip(&paths) {
         let split = path.iter().enumerate().max_by(|(_, a), (_, b)| dist(tip, **a).total_cmp(&dist(tip, **b))).map_or(0, |(i, _)| i);
         let back_to = path.last().copied()?;
-        if path.get(..=split)?.iter().any(|q| seg_distance(tip, *end, *q) > 0.2 * len)
+        // The last barb may end at its farthest point (the pen lifts there), but a return that
+        // starts back toward the tip must actually get there; a hook after the barb does not.
+        if (split + 1 < path.len() && dist(tip, back_to) > return_near)
+            || path.get(..=split)?.iter().any(|q| seg_distance(tip, *end, *q) > 0.2 * len)
             || path.get(split..)?.iter().any(|q| seg_distance(*end, back_to, *q) > 0.2 * len)
         {
             return None;
@@ -1353,6 +1356,33 @@ mod tests {
         let mut spurred = vec![[100.0, 2.0], [60.0, 2.0], [100.0, 2.0]];
         spurred.extend(ellipse(1024));
         assert!(!matches!(recognise(&spurred), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&spurred));
+    }
+
+    #[test]
+    fn shaft_jitter_does_not_fill_the_arrow_tip_budget() {
+        // 65 one-tenth-point reversals before the head: the real tip is the farthest reach and
+        // must survive the 64-candidate budget in either direction.
+        let mut stroke = vec![[0.0, 0.0]];
+        for k in 1..=65 {
+            stroke.push([k as f32, 0.0]);
+            stroke.push([k as f32 - 0.1, 0.0]);
+        }
+        stroke.extend([[100.0, 0.0], [80.0, -20.0], [100.0, 0.0], [80.0, 20.0]]);
+        let Some(InkShape::Arrow { b, .. }) = recognise(&stroke) else { panic!("{:?}", recognise(&stroke)) };
+        assert_eq!(b, [100.0, 0.0]);
+        stroke.reverse();
+        assert!(matches!(recognise(&stroke), Some(InkShape::Arrow { .. })), "{:?}", recognise(&stroke));
+    }
+
+    #[test]
+    fn a_hook_after_the_last_barb_is_not_an_arrow() {
+        // The final 20-point segment after the barb end never returns to the tip, so it cannot be
+        // the return leg of the second barb.
+        let hooked = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [100.0, 0.0], [80.0, 20.0], [100.0, 20.0]];
+        assert!(!matches!(recognise(&hooked), Some(InkShape::Arrow { .. })), "{:?}", recognise(&hooked));
+        // The same head ending at the second barb is still an arrow.
+        let arrow = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [100.0, 0.0], [80.0, 20.0]];
+        assert!(matches!(recognise(&arrow), Some(InkShape::Arrow { .. })), "{:?}", recognise(&arrow));
     }
 
     #[test]
