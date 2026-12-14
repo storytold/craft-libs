@@ -2462,3 +2462,7 @@ impl StackDialog for HostedPrint {
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "../../tests/it/selected_area_clip.rs"]
+mod selected_area_clip_tests;

@@ -18,7 +18,6 @@ struct CropFixture {
     updates: Rc<RefCell<Vec<Rect>>>,
     moves: Rc<Cell<usize>>,
     texture: Rc<Cell<Option<egui::TextureId>>>,
-    view_clip: Rc<Cell<Option<Rect>>>,
 }
 
 fn rig(enabled: bool) -> CropFixture {
@@ -34,8 +33,6 @@ fn rig_with(enabled: bool, image: Rect, selected: Rect, paper_color: Option<Colo
     let moved = moves.clone();
     let texture = Rc::new(Cell::new(None));
     let tex = texture.clone();
-    let view_clip = Rc::new(Cell::new(None::<Rect>));
-    let clipped = view_clip.clone();
     let mut settings = Settings::default();
     let mut fields = DialogFields::new();
     let printers = vec![Printer::new("Synthetic")];
@@ -49,12 +46,7 @@ fn rig_with(enabled: bool, image: Rect, selected: Rect, paper_color: Option<Colo
         if enabled {
             sheet = sheet.crop(PrintCrop::new(current.get(), vec2(1.0 / 600.0, 1.0 / 400.0)).unwrap());
         }
-        let outer_clip = ui.clip_rect();
-        if let Some(clip) = clipped.get() {
-            ui.set_clip_rect(outer_clip.intersect(clip));
-        }
         let out = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields)).sheet(&sheet).ready(true).show(ui);
-        ui.set_clip_rect(outer_clip);
         moved.set(moved.get() + out.moved.len());
         for rect in out.cropped {
             current.set(rect);
@@ -62,7 +54,7 @@ fn rig_with(enabled: bool, image: Rect, selected: Rect, paper_color: Option<Colo
         }
     });
     fixture.room(vec2(1200.0, 900.0)).settle();
-    CropFixture { fixture, crop, updates, moves, texture, view_clip }
+    CropFixture { fixture, crop, updates, moves, texture }
 }
 
 #[trial]
@@ -243,7 +235,7 @@ fn bright_area(f: &mut Fixture, color: Color32, image: Rect) -> Rect {
         .expect("the selected area retains the requested paper color")
 }
 
-fn painted_marker(f: &mut Fixture, texture: egui::TextureId, expected: Rect) -> Rect {
+pub(crate) fn painted_marker(f: &mut Fixture, texture: egui::TextureId, expected: Rect) -> Rect {
     f.frame_shapes()
         .iter()
         .find_map(|shape| match shape {
@@ -338,7 +330,7 @@ fn every_overlapping_horizontal_vertical_marker_pair_has_distinct_pointer_target
     }
 }
 
-const CROP_LABELS: [&str; 4] = ["Crop left edge", "Crop right edge", "Crop top edge", "Crop bottom edge"];
+pub(crate) const CROP_LABELS: [&str; 4] = ["Crop left edge", "Crop right edge", "Crop top edge", "Crop bottom edge"];
 
 #[trial]
 fn overhanging_image_keeps_all_four_crop_edges_visible_draggable_and_exact() {
@@ -428,92 +420,6 @@ fn ordinary_in_view_markers_keep_their_absolute_geometry_and_mapping() {
     assert!((crop.get().left() - initial().left() - 0.1).abs() < 1e-5);
     assert_eq!(crop.get().max, initial().max);
     assert_eq!(crop.get().top(), initial().top());
-}
-
-// Failure-only diagnostics keep the requested outer clip distinct from the modal's actual paint clip.
-fn clip_diagnostics(f: &Fixture, requested: Rect, painted: &[(Rect, Shape)]) -> String {
-    let preview = f.by_label("Print preview image");
-    let edges: Vec<_> = CROP_LABELS
-        .into_iter()
-        .map(|name| {
-            let target = f.by_label(name).map(|target| target.rect);
-            let triangles: Vec<_> = painted
-                .iter()
-                .filter_map(|(clip, shape)| match shape {
-                    Shape::Mesh(mesh)
-                        if mesh.vertices.len() == 3
-                            && target.is_some_and(|rect| {
-                                (mesh.calc_bounds().min - rect.min).length() < 0.05 && (mesh.calc_bounds().max - rect.max).length() < 0.05
-                            }) =>
-                    {
-                        Some((*clip, mesh.calc_bounds()))
-                    }
-                    _ => None,
-                })
-                .take(4)
-                .collect();
-            (name, target, triangles)
-        })
-        .collect();
-    format!("requested outer clip={requested:?}; current preview={preview:?}; per-edge (label, AX rect, [(paint clip, triangle bounds)])={edges:?}")
-}
-
-#[trial]
-fn partially_clipped_preview_uses_the_same_visible_handles_for_hits_response_and_paint() {
-    let overhang = Rect::from_min_max(pos2(-300.0, -400.0), pos2(600.0, 800.0));
-    let full = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-    for (edge, label) in CROP_LABELS.into_iter().enumerate() {
-        let CropFixture { fixture: mut f, crop, moves, texture, view_clip, .. } = rig_with(true, overhang, full, None);
-        let preview = f.by_label("Print preview image").unwrap().rect;
-        let clip = Rect::from_min_max(preview.min + preview.size() * vec2(0.3, 0.25), preview.max - preview.size() * vec2(0.2, 0.2));
-        view_clip.set(Some(clip));
-        let painted = f.frame_clipped_shapes();
-        for name in CROP_LABELS {
-            let target = f.by_label(name).unwrap();
-            assert!(clip.contains_rect(target.rect), "{}", clip_diagnostics(&f, clip, &painted));
-            painted_marker(&mut f, texture.get().unwrap(), target.rect);
-        }
-        let target = f.by_label(label).unwrap();
-        let delta = if edge < 2 { vec2(if edge == 0 { 10.0 } else { -10.0 }, 0.0) } else { vec2(0.0, if edge == 2 { 10.0 } else { -10.0 }) };
-        f.drag_hold_at(target.center(), delta).settle();
-        assert_ne!(crop.get(), full, "the visible proxy is the real press target: edge {edge}");
-        assert_eq!(moves.get(), 0);
-        f.key(Key::Escape, Modifiers::NONE).settle();
-        assert_eq!(crop.get(), full);
-    }
-}
-
-#[trial]
-fn thin_fractional_clip_keeps_original_corner_controls_and_distinct_proxies() {
-    let full = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-    let paper = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
-    for (edge, label) in CROP_LABELS.into_iter().enumerate() {
-        let CropFixture { fixture: mut f, crop, moves, texture, view_clip, .. } = rig_with(true, paper, full, None);
-        let original = f.by_label("Crop left edge").unwrap().center();
-        let clip = Rect::from_min_size(original - vec2(4.375, 4.625), vec2(38.125, 14.375));
-        view_clip.set(Some(clip));
-        let painted = f.frame_clipped_shapes();
-        assert_eq!(f.by_label("Crop left edge").unwrap().center(), original);
-        assert_eq!(f.by_label("Crop top edge").unwrap().center(), original);
-        for name in CROP_LABELS {
-            let target = f.by_label(name).unwrap();
-            assert!(target.rect.is_positive() && clip.contains_rect(target.rect), "{}", clip_diagnostics(&f, clip, &painted));
-            painted_marker(&mut f, texture.get().unwrap(), target.rect);
-        }
-        let target = f.by_label(label).unwrap();
-        let half = target.rect.width() / 2.0;
-        let at = match edge {
-            0 => target.center() + vec2(half * 0.5, -half * 0.75),
-            2 => target.center() + vec2(-half * 0.75, half * 0.5),
-            _ => target.center(),
-        };
-        let delta = if edge < 2 { vec2(if edge == 0 { 10.0 } else { -10.0 }, 0.0) } else { vec2(0.0, if edge == 2 { 10.0 } else { -10.0 }) };
-        f.drag_hold_at(at, delta).settle();
-        assert_ne!(crop.get(), full, "edge {edge} remains a real target in the fractional clip");
-        assert_eq!(moves.get(), 0);
-        f.key(Key::Escape, Modifiers::NONE).settle();
-        assert_eq!(crop.get(), full);
-    }
 }
 
 #[trial]
