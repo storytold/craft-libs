@@ -26,9 +26,53 @@ fn address(galley: &Arc<Galley>) -> usize {
     Arc::as_ptr(galley) as usize
 }
 
-/// Records that the painted `galley` is a run cut from `full`.
+/// A cut run that a memoized view's run painted. A replay of that run notes it again (`replay::journal`), so the
+/// fixture reads a replayed cut run's full text as it reads the run's. It holds no position, so a replay at another
+/// place notes it unchanged.
+#[cfg(feature = "testing")]
+#[derive(Clone)]
+struct Elided {
+    galley: Arc<Galley>,
+    full: String,
+}
+
+#[cfg(feature = "testing")]
+impl PartialEq for Elided {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.galley, &other.galley) && self.full == other.full
+    }
+}
+
+#[cfg(feature = "testing")]
+impl std::fmt::Debug for Elided {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Elided").field("galley", &address(&self.galley)).field("full", &self.full).finish()
+    }
+}
+
+#[cfg(feature = "testing")]
+impl crate::runtime::shift::Shift for Elided {
+    fn shifted(&self, _: &egui::RecordShift) -> Self {
+        self.clone()
+    }
+
+    fn snapped(&self, _: &Self, _: f32) -> Self {
+        self.clone()
+    }
+}
+
+/// Records that the painted `galley` is a run cut from `full`, and notes it in the records open around the running
+/// code, so a replay of the view that painted it records it again.
 #[cfg(feature = "testing")]
 pub(crate) fn note_elided(ctx: &Context, galley: &Arc<Galley>, full: &str) {
+    record(ctx, galley, full);
+    let elided = || Elided { galley: Arc::clone(galley), full: full.to_owned() };
+    crate::runtime::replay::journal(ctx, elided, |ctx, note| record(ctx, &note.galley, &note.full));
+}
+
+/// Adds `full` to this pass's log as the full text of the next painted run of `galley`.
+#[cfg(feature = "testing")]
+fn record(ctx: &Context, galley: &Arc<Galley>, full: &str) {
     let pass = ctx.cumulative_pass_nr();
     pass_state::with::<Elisions, _>(ctx, |log| {
         if log.pass != pass {
