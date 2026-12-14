@@ -1,6 +1,7 @@
 //! `#[derive(CommandSet)]` with `#[command(prefix = "..", scope = "..", typing, story)]` on the enum and
 //! `#[command(label = "..", icon = "..", kind = "..", group = "..", modal = "..", edit = "..", holds = "..", default = "..", path = "..", alias = "..")]`
 //! on variants.
+//! `id = "prefix.segment"` gives a variant the id it answers to, where its name would make another (`prefix.variant_name`).
 //! `edit = ".."` links the command to the `EditCommand` a focused component takes it as.
 //! `holds = ".."` on a `kind = "momentary"` command names the scope whose keys work while the command's key is held.
 //! `typing` on the enum makes the set's scope a typing scope: a text component's own keys, which work while it types.
@@ -21,6 +22,7 @@ struct SetAttrs {
 
 #[derive(Default)]
 struct VariantAttrs {
+    id: Option<LitStr>,
     label: Option<LitStr>,
     icon: Option<LitStr>,
     kind: Option<LitStr>,
@@ -99,6 +101,20 @@ fn check_prefix(prefix: &LitStr) -> syn::Result<()> {
     Ok(())
 }
 
+/// A variant's own id (`id = ".."`), for a command that answers to an id its name does not make (an engine command's
+/// `pianoRoll.addNote`): the set's prefix, a dot and one more segment, so the prefix still names the set's type.
+fn checked_id(prefix: &LitStr, id: &LitStr) -> syn::Result<String> {
+    let value = id.value();
+    let rest = value.strip_prefix(&prefix.value()).and_then(|rest| rest.strip_prefix('.'));
+    match rest {
+        Some(rest) if !rest.is_empty() && !rest.contains('.') && !rest.chars().any(|c| c.is_whitespace() || c.is_control()) => Ok(value),
+        _ => Err(syn::Error::new(
+            id.span(),
+            format!("a command's `id` is `{}.` and one more segment, such as `{}.addNote`", prefix.value(), prefix.value()),
+        )),
+    }
+}
+
 fn platform_tokens(k: &TokenStream, platform: &LitStr) -> syn::Result<TokenStream> {
     Ok(match platform.value().as_str() {
         "mac" => quote!(#k::runtime::commands::Platform::Mac),
@@ -146,6 +162,7 @@ fn variant(variant: &Variant) -> syn::Result<VariantAttrs> {
     command_attrs(&variant.attrs, |meta| {
         let value = |meta: &syn::meta::ParseNestedMeta<'_>| meta.value()?.parse::<LitStr>();
         match () {
+            () if meta.path.is_ident("id") => attrs.id = Some(value(meta)?),
             () if meta.path.is_ident("label") => attrs.label = Some(value(meta)?),
             () if meta.path.is_ident("icon") => attrs.icon = Some(value(meta)?),
             () if meta.path.is_ident("kind") => attrs.kind = Some(value(meta)?),
@@ -265,7 +282,10 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
     for v in &data.variants {
         let attrs = variant(v)?;
         let name = &v.ident;
-        let id = format!("{}.{}", prefix.value(), snake(&name.to_string()));
+        let id = match &attrs.id {
+            Some(id) => checked_id(&prefix, id)?,
+            None => format!("{}.{}", prefix.value(), snake(&name.to_string())),
+        };
         if ids.contains(&id) {
             return Err(syn::Error::new_spanned(v, format!("two variants make the command id `{id}`")));
         }

@@ -23,7 +23,7 @@ use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
-use craft_ui::runtime::focus::KeyUse;
+use craft_ui::runtime::focus::{ActivateKeys, KeyUse, NudgeMods};
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
@@ -143,6 +143,32 @@ impl PianoNote {
         self.key == key && self.start <= t && t < self.start + self.len.max(Tick(1))
     }
 }
+
+/// Who runs the editing keys of the cell cursor: placing or picking at the cursor (Insert, Enter), moving notes
+/// (Alt+arrows), lengthening and shortening (+, =, −) and deleting (Delete, Backspace).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EditKeys {
+    /// The roll's own chords, reported as `activate`, `select`, `edit` and `erase`.
+    #[default]
+    Own,
+    /// The host's commands: the roll takes none of these keys, so they reach the shortcut dispatcher, where the host
+    /// binds rebindable commands in its command scope around the roll and runs them at the cursor it binds. The cursor
+    /// moves and Shift selection stay the roll's.
+    Commands,
+}
+
+/// The arrow modifiers the cursor acts on when the host runs the editing keys: every combination without Alt, so
+/// Alt+arrows reach the host's commands.
+const NO_ALT: NudgeMods = NudgeMods::NONE
+    .with(Mods::NONE)
+    .with(Mods::SHIFT)
+    .with(Mods::CMD)
+    .with(Mods { shift: true, ..Mods::CMD })
+    .with(Mods { ctrl: true, ..Mods::NONE })
+    .with(Mods { ctrl: true, shift: true, ..Mods::NONE })
+    .with(Mods { ctrl: true, ..Mods::CMD })
+    .with(Mods { ctrl: true, shift: true, ..Mods::CMD });
 
 /// What a press on the roll's grid does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -315,16 +341,24 @@ enum Hold {
         /// The key the drag sounds now.
         sounding: u8,
     },
-    /// An end drag resizing `note`.
+    /// An end drag resizing `notes` by the grabbed note's change.
     Resize {
         /// The gesture.
         id: GestureId,
-        /// The note.
+        /// The notes it took hold of: the selection when the grabbed note is in it, else that note.
+        notes: Vec<u64>,
+        /// The grabbed note.
         note: u64,
-        /// Its start.
+        /// The grabbed note's start.
         start: Tick,
-        /// Its length before the drag.
+        /// The grabbed note's length before the drag.
         len: Tick,
+        /// The shortest a note becomes: the grid cell at the grabbed note's start.
+        least: Tick,
+        /// Where the drag began, across.
+        origin: f32,
+        /// The change of length the pointer asks for now.
+        dlen: Tick,
     },
     /// A Paint drag: the cells placed so far run from `lo` to `hi` steps of `step` from `origin`.
     Paint {
@@ -416,6 +450,9 @@ pub struct PianoRoll<'a> {
     /// The tool a press on the grid uses.
     #[prop]
     tool: NoteTool,
+    /// Who runs the cell cursor's editing keys.
+    #[prop]
+    edit_keys: EditKeys,
     /// A row's height, clamped to the row tokens; the default takes the tallest.
     #[prop]
     key_height: f32,
@@ -468,6 +505,8 @@ pub struct PianoRoll<'a> {
     top: Option<f32>,
     /// The Select tool's box this pass: where it began and where the pointer is.
     band: Option<(Pos2, Pos2)>,
+    /// The running resize this pass, which `paint` previews: the notes it holds, the change of length and the shortest.
+    resizing: Option<(Vec<u64>, Tick, Tick)>,
 }
 
 impl<'a> PianoRoll<'a> {
@@ -481,6 +520,7 @@ impl<'a> PianoRoll<'a> {
             ghosts_pickable: false,
             selection: &[],
             tool: NoteTool::Draw,
+            edit_keys: EditKeys::Own,
             key_height: f32::MAX,
             scale: None,
             range: None,
@@ -501,6 +541,7 @@ impl<'a> PianoRoll<'a> {
             gutter_edges: Vec::new(),
             top: None,
             band: None,
+            resizing: None,
         }
         .label(label)
         .ltr_axis()
@@ -705,11 +746,12 @@ impl<'a> PianoRoll<'a> {
                         let after = self.moved(&grab, pos, seen);
                         self.out.edit = Some(EditEvent::commit(id, Mixed::Same(grab.before()), after));
                     }
-                    Hold::Resize { id, note, start, len } if !click => {
-                        let least = least_len(cx, start);
-                        let before = NoteEdit::Resize { note, len };
-                        let after = NoteEdit::Resize { note, len: self.resized(note, start, least, pos, seen) };
-                        self.out.edit = Some(EditEvent::commit(id, Mixed::Same(before), after));
+                    Hold::Resize { id, notes, note, start, len, least, origin, .. } if !click => {
+                        // A release back within reach of where the drag began changes nothing: a drag that only went up
+                        // or down leaves an off-grid length alone.
+                        let dlen = if (pos.x - origin).abs() <= seen.reach { Tick::ZERO } else { self.resized(note, start, len, least, pos, seen) };
+                        let before = NoteEdit::Resize { notes: notes.clone(), dlen: Tick::ZERO, least };
+                        self.out.edit = Some(EditEvent::commit(id, Mixed::Same(before), NoteEdit::Resize { notes, dlen, least }));
                     }
                     _ => {}
                 }
@@ -742,12 +784,15 @@ impl<'a> PianoRoll<'a> {
         let id = next_gesture_id(&cx.response.ctx);
         let label: Arc<str> = Arc::from(cx.resolved.label.to_owned());
         let hit = edge_at(&row, &seen.axis.view, seen.layout.grid.left(), origin.x, &seen.zones);
+        let notes = if self.selection.contains(&note.id) { self.selection.to_vec() } else { vec![note.id] };
         if hit.is_some_and(|hit| hit.clip == ClipId(note.id) && hit.edge == ClipEdge::Out) {
-            *cx.press_slot::<Hold>() = Some(Hold::Resize { id, note: note.id, start: note.start, len: note.len });
-            self.out.edit = Some(EditEvent::begin(id, Mixed::Same(NoteEdit::Resize { note: note.id, len: note.len }), label, None));
+            let least = least_len(cx, note.start);
+            let before = NoteEdit::Resize { notes: notes.clone(), dlen: Tick::ZERO, least };
+            let (start, len) = (note.start, note.len);
+            *cx.press_slot::<Hold>() = Some(Hold::Resize { id, notes, note: note.id, start, len, least, origin: origin.x, dlen: Tick::ZERO });
+            self.out.edit = Some(EditEvent::begin(id, Mixed::Same(before), label, None));
             return;
         }
-        let notes = if self.selection.contains(&note.id) { self.selection.to_vec() } else { vec![note.id] };
         let grab = Grab { notes, note: note.id, start: note.start, key: note.key, origin };
         self.out.edit = Some(EditEvent::begin(id, Mixed::Same(grab.before()), label, None));
         *cx.press_slot::<Hold>() = Some(Hold::Move { id, grab, sounding: note.key });
@@ -771,9 +816,12 @@ impl<'a> PianoRoll<'a> {
                 }
                 self.out.edit = Some(EditEvent::update(id, value));
             }
-            Hold::Resize { id, note, start, .. } => {
-                let len = self.resized(note, start, least_len(cx, start), pos, seen);
-                self.out.edit = Some(EditEvent::update(id, NoteEdit::Resize { note, len }));
+            Hold::Resize { id, notes, note, start, len, least, .. } => {
+                let now = self.resized(note, start, len, least, pos, seen);
+                if let Some(Hold::Resize { dlen, .. }) = cx.press_slot::<Hold>().as_mut() {
+                    *dlen = now;
+                }
+                self.out.edit = Some(EditEvent::update(id, NoteEdit::Resize { notes, dlen: now, least }));
             }
             Hold::Paint { id, origin, step, lo, hi } => {
                 // At most `PAINT_BURST` cells a pass, in sweep order; the next pass goes on from the last one placed.
@@ -842,8 +890,9 @@ impl<'a> PianoRoll<'a> {
             Some(Hold::Move { id, grab, .. }) => {
                 self.out.edit = Some(EditEvent::cancel(id, reason.into(), Some(Mixed::Same(grab.before()))));
             }
-            Some(Hold::Resize { id, note, len, .. }) => {
-                self.out.edit = Some(EditEvent::cancel(id, reason.into(), Some(Mixed::Same(NoteEdit::Resize { note, len }))));
+            Some(Hold::Resize { id, notes, least, .. }) => {
+                let before = NoteEdit::Resize { notes, dlen: Tick::ZERO, least };
+                self.out.edit = Some(EditEvent::cancel(id, reason.into(), Some(Mixed::Same(before))));
             }
             Some(Hold::Level { id, note, before }) => {
                 self.out.level = Some(EditEvent::cancel(id, reason.into(), Some(Mixed::Same((note, before)))));
@@ -863,10 +912,11 @@ impl<'a> PianoRoll<'a> {
         NoteEdit::Move { notes: grab.notes.clone(), dt: at - grab.start, dkey: i16::from(layout.rows.key_at(pos.y)) - i16::from(grab.key) }
     }
 
-    /// The length an end drag to `pos` gives the note at `start`: to the snapped time, at least `least`.
-    fn resized(&self, note: u64, start: Tick, least: Tick, pos: Pos2, seen: &Seen) -> Tick {
+    /// The change of length an end drag to `pos` gives the note at `start` that was `len` long: its end goes to the
+    /// snapped time, and it is at least `least` long.
+    fn resized(&self, note: u64, start: Tick, len: Tick, least: Tick, pos: Pos2, seen: &Seen) -> Tick {
         let end = self.snapped(seen.axis.tick_at(pos.x, seen.layout.grid.left()), &seen.axis, seen.reach, &[ClipId(note)]);
-        (end - start).max(least)
+        (end - start).max(least) - len
     }
 
     /// The lane's press: the stem nearest the press picks the note, and the press and its drag set that note's level.
@@ -967,6 +1017,11 @@ impl<'a> PianoRoll<'a> {
             }
             at = to;
         }
+        // The editing keys are the host's commands under `EditKeys::Commands`.
+        if self.edit_keys == EditKeys::Commands {
+            self.write_cursor(cx, layout, start, at, held_anchor, anchor);
+            return;
+        }
         for (chord, cell) in [(ALT_LEFT, CellMove::Prev), (ALT_RIGHT, CellMove::Next), (ALT_UP, CellMove::Up), (ALT_DOWN, CellMove::Down)] {
             if !cx.take_claimed(chord) {
                 continue;
@@ -1007,7 +1062,19 @@ impl<'a> PianoRoll<'a> {
             let before = NoteEdit::Lengthen { notes: notes.clone(), by: Tick::ZERO };
             self.out.edit = Some(EditEvent::set(Mixed::Same(before), NoteEdit::Lengthen { notes, by }, label, None));
         }
+        self.write_cursor(cx, layout, start, at, held_anchor, anchor);
+    }
 
+    /// Writes the cursor the keys moved from `start` to `at`, scrolling its row into view, and the anchor.
+    fn write_cursor(
+        &mut self,
+        cx: &mut Cx<'_, Self>,
+        layout: &Layout,
+        start: (Tick, u8),
+        at: (Tick, u8),
+        held_anchor: Option<(Tick, u8)>,
+        anchor: Option<(Tick, u8)>,
+    ) {
         if at != start {
             if let Some(cursor) = self.cursor.as_mut() {
                 let _ = cursor.reborrow().write(cx, &EditEvent::set(Mixed::Same(start), at, Arc::from(""), None));
@@ -1077,6 +1144,16 @@ impl<'a> PianoRoll<'a> {
                 draw.stroke(&shape, StrokeWidth::Medium, style.selected);
             } else {
                 draw.stroke(&shape, StrokeWidth::Hairline, style.outline);
+            }
+        }
+        // A held resize changes no note yet: each note it holds shows its new length see-through over the note.
+        if let Some((held, dlen, least)) = &self.resizing {
+            for note in self.notes.iter().filter(|note| held.contains(&note.id)) {
+                let resized = PianoNote { len: (note.len + *dlen).max(*least), ..note.clone() };
+                let Some(rect) = layout.shown(&resized, axis) else { continue };
+                let shape = PaintShape::Rect(rect, square);
+                draw.faded(Opacity::TINT, |draw| draw.fill(&shape, style.note));
+                draw.stroke(&shape, StrokeWidth::Medium, style.selected);
             }
         }
         if let Some((origin, now)) = self.band {
@@ -1159,12 +1236,17 @@ pub enum NoteEdit {
         /// The move in keys.
         dkey: i16,
     },
-    /// Resizes a note's end.
+    /// Resizes the ends of the notes an end drag took hold of: the selection when the grabbed note is in it, else that
+    /// note. The roll previews the drag itself and changes no note: the host applies the commit, every note's length
+    /// changed by `dlen` and none shorter than `least`, as one edit. A release back within reach of where the drag
+    /// began commits `dlen` zero; Escape and a lost keyboard cancel.
     Resize {
-        /// The note's id.
-        note: u64,
-        /// Its new length.
-        len: Tick,
+        /// The ids of the notes.
+        notes: Vec<u64>,
+        /// The change of length: the grabbed note's, its end on the snapped time and its length at least `least`.
+        dlen: Tick,
+        /// The shortest a note becomes: the grid cell at the grabbed note's start.
+        least: Tick,
     },
     /// Lengthens notes by a cell: the + and − keys.
     Lengthen {
@@ -1267,9 +1349,14 @@ impl Component for PianoRoll<'_> {
         }
     }
 
-    /// The cursor's keys only while a cursor is bound: without one the roll takes no arrows.
+    /// The cursor's keys only while a cursor is bound: without one the roll takes no arrows. With the host running the
+    /// editing keys the roll keeps only the cursor's arrows.
     fn keys(&self) -> KeyUse {
-        if self.cursor.is_some() { Self::KEYS } else { KeyUse::of(Input::Pointer) }
+        match (self.cursor.is_some(), self.edit_keys) {
+            (false, _) => KeyUse::of(Input::Pointer),
+            (true, EditKeys::Own) => Self::KEYS,
+            (true, EditKeys::Commands) => KeyUse::of(Input::Pointer).with_moves().with_activate(ActivateKeys::Neither).with_nudge_mods(NO_ALT),
+        }
     }
 
     fn fills(&self) -> Option<Axis> {
@@ -1407,6 +1494,9 @@ impl Component for PianoRoll<'_> {
                 }
             }
             self.press_lane(cx, &seen);
+        }
+        if let Some(Hold::Resize { notes, dlen, least, .. }) = cx.press_slot::<Hold>().clone() {
+            self.resizing = Some((notes, dlen, least));
         }
         self.wheel(cx, &layout, &style);
         if self.cursor.is_some() {

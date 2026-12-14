@@ -32,6 +32,9 @@ craft_ui::words! {
     pub struct StepLaneWords {
         /// A step's place in the lane, after the lane's name: `{n}` counts from 1.
         step: template "stepLane.step" = "step {n}";
+        /// A step's name in a lane without a name of its own, inside a group that names what the steps belong to:
+        /// `{n}` counts from 1.
+        step_alone: template "stepLane.stepAlone" = "Step {n}";
         /// The tooltip of a step of a toggle lane: what a press on it does.
         toggle_hint: "stepLane.toggleHint" = "Click or drag to turn steps on; right-click or right-drag to turn them off";
         /// The tooltip of a step of a bar lane: what a press on it does.
@@ -75,7 +78,8 @@ pub struct StepLaneStyle {
 
 /// One row of steps, each beat a shaded group alternating within the bar, each bar restarting the shade. Each step is a
 /// focusable part with automation key `<key>.step<n>` (`n` from 0) and access name `<label>, step <n + 1>`: a switch
-/// for a `Toggles` lane, a slider for a `Values` lane.
+/// for a `Toggles` lane, a slider for a `Values` lane. A lane with an empty label, inside a labelled group that names
+/// what its steps belong to (a rack row, `Row::label`), names its steps `Step <n + 1>` alone.
 ///
 /// - A press is one gesture: `Begin` on the press with the step under it, one `Update` per pass with the steps the
 ///   pointer's movement of that pass crossed and changed, `Commit` on the release, and `Cancel` (Escape, a lost window)
@@ -469,6 +473,7 @@ impl Cells {
 
 impl Component for StepLane<'_> {
     const ROLE: Role = Role::GROUP;
+    const ALT_ROLES: &'static [Role] = &[Role::PASS_THROUGH];
     const OVERLAYS: bool = false;
     const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_moves();
     type Style = StepLaneStyle;
@@ -550,12 +555,21 @@ impl Component for StepLane<'_> {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let words = cx.words::<StepLaneWords>();
+        // An unlabelled lane is no group of its own: its steps sit in the group that names them.
+        if cx.resolved.label.is_empty() {
+            access.role(Role::PASS_THROUGH);
+        }
         let (lo, hi) = self.range();
         let role = if self.bars().is_some() { Role::SLIDER } else { Role::SWITCH };
         for n in 0..self.len() {
-            let place = words.step.fill(&[("n", (n + 1).to_string().as_str())]);
+            let place = (n + 1).to_string();
+            let number = [("n", place.as_str())];
             let node = access.node(STEP.at(n as u64), role);
-            node.name = if cx.resolved.label.is_empty() { Name::Text(place) } else { Name::Joined(vec![cx.resolved.label.to_owned(), place]) };
+            node.name = if cx.resolved.label.is_empty() {
+                Name::Text(words.step_alone.fill(&number))
+            } else {
+                Name::Joined(vec![cx.resolved.label.to_owned(), words.step.fill(&number)])
+            };
             node.automation_key(&format!("step{n}"));
             if self.bars().is_some() {
                 node.numeric = Some(match self.shown(n) {

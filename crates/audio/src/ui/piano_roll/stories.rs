@@ -3,13 +3,16 @@
 
 use std::sync::Arc;
 
-use super::{NoteEdit, NoteLevels, NoteTool, PianoNote, PianoRoll, PianoRollOutput};
+use super::{EditKeys, NoteEdit, NoteLevels, NoteTool, PianoNote, PianoRoll, PianoRollOutput};
 use crate::ui::piano_keys::PianoKeys;
 use craft_behavior::{EditEvent, SelectionChange};
 use craft_timeline::ui::{TimeKeys, TimelineRuler, TimelineView};
 use craft_timeline::{Division, FrameRate, SnapTargets, TICKS_PER_SECOND, Tick, TimeDivisions, TimeFormat, TimeRange, TimeView};
 use craft_ui::buttons::Button;
+use craft_ui::contract::CommandSet;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Stack;
+use craft_ui::runtime::commands::Commands as _;
 use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use egui::{Ui, pos2};
 
@@ -99,6 +102,41 @@ impl Doc {
         }
     }
 
+    /// Runs a grid command at the cursor, as a host that runs the roll's editing keys ([`EditKeys::Commands`]) does: on
+    /// the selection when there is one, else on the notes that sound at the cursor.
+    fn run(&mut self, command: GridCommand) {
+        let (at, key) = self.cursor;
+        let under: Vec<u64> =
+            self.notes.iter().filter(|note| note.key == key && note.start <= at && at < note.start + note.len).map(|note| note.id).collect();
+        let held = if self.selection.is_empty() { under.clone() } else { self.selection.clone() };
+        let (dt, dkey, by) = match command {
+            GridCommand::AddNote if under.is_empty() => {
+                let id = self.next_id();
+                self.notes.push(PianoNote::new(id, at, BEAT, key));
+                return;
+            }
+            GridCommand::AddNote | GridCommand::SelectNote => {
+                self.selection = under;
+                return;
+            }
+            GridCommand::DeleteNotes => {
+                self.notes.retain(|note| !held.contains(&note.id));
+                return;
+            }
+            GridCommand::MoveLeft => (-BEAT, 0, Tick::ZERO),
+            GridCommand::MoveRight => (BEAT, 0, Tick::ZERO),
+            GridCommand::MoveUp => (Tick::ZERO, 1, Tick::ZERO),
+            GridCommand::MoveDown => (Tick::ZERO, -1, Tick::ZERO),
+            GridCommand::Lengthen => (Tick::ZERO, 0, BEAT),
+            GridCommand::Shorten => (Tick::ZERO, 0, -BEAT),
+        };
+        for note in self.notes.iter_mut().filter(|note| held.contains(&note.id)) {
+            note.start = (note.start + dt).max(Tick::ZERO);
+            note.key = (i16::from(note.key) + dkey).clamp(0, 127) as u8;
+            note.len = (note.len + by).max(BEAT);
+        }
+    }
+
     /// A fresh note id.
     fn next_id(&self) -> u64 {
         self.notes.iter().map(|note| note.id).max().map_or(1, |id| id + 1)
@@ -157,9 +195,9 @@ impl Doc {
                     note.key = (i16::from(note.key) + dkey).clamp(0, 127) as u8;
                 }
             }
-            NoteEdit::Resize { note, len } => {
-                if let Some(note) = self.notes.iter_mut().find(|held| held.id == *note) {
-                    note.len = *len;
+            NoteEdit::Resize { notes, dlen, least } => {
+                for note in self.notes.iter_mut().filter(|note| notes.contains(&note.id)) {
+                    note.len = (note.len + *dlen).max(*least);
                 }
             }
             NoteEdit::Lengthen { notes, by } => {
@@ -187,6 +225,33 @@ struct Look {
     ruler: bool,
     /// A button in the lane's corner under the gutter.
     corner: bool,
+    /// Who runs the cursor's editing keys.
+    edit_keys: EditKeys,
+}
+
+/// The host's grid commands of the story whose roll leaves its editing keys to them, rebindable as any command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "pianoRollStory", scope = "story.pianoRoll", story)]
+#[non_exhaustive]
+pub enum GridCommand {
+    #[command(label = "Add note at cursor", default = "Insert")]
+    AddNote,
+    #[command(label = "Select note at cursor", default = "Enter")]
+    SelectNote,
+    #[command(label = "Move notes left", default = "Alt+Left")]
+    MoveLeft,
+    #[command(label = "Move notes right", default = "Alt+Right")]
+    MoveRight,
+    #[command(label = "Move notes up", default = "Alt+Up")]
+    MoveUp,
+    #[command(label = "Move notes down", default = "Alt+Down")]
+    MoveDown,
+    #[command(label = "Lengthen notes", default = "=")]
+    Lengthen,
+    #[command(label = "Shorten notes", default = "-")]
+    Shorten,
+    #[command(label = "Delete notes at cursor", default = "Delete")]
+    DeleteNotes,
 }
 
 /// The notes of another clip, overlapping the phrase.
@@ -200,6 +265,7 @@ const C_MAJOR: [bool; 12] = [true, false, true, false, true, true, false, true, 
 /// The roll of the story `name` with `look`, in a time view over eight bars with the cell keys, applying what it reports.
 fn shown(ui: &mut Ui, data: &mut StoryData, name: &'static str, look: Look) -> StoryOutput {
     let doc = data.value(name, Doc::new());
+    let mut ran = Vec::new();
     let divisions: Arc<dyn TimeDivisions> = Arc::new(FourFour);
     let mut targets = SnapTargets::new();
     targets.grid(Arc::clone(&divisions));
@@ -210,29 +276,53 @@ fn shown(ui: &mut Ui, data: &mut StoryData, name: &'static str, look: Look) -> S
         .divisions(Arc::clone(&divisions))
         .time_keys(TimeKeys::Cells)
         .show(ui, |ui, _| {
-            let roll = PianoRoll::new("Notes", &notes[..], Bind::bound(&mut *top))
-                .tool(look.tool)
-                .selection(&selection[..])
-                .ghosts(&ghosts)
-                .ghosts_pickable(look.ghosts == Some(true))
-                .snap(&targets)
-                .key_height(*key_height)
-                .cursor(Bind::bound(&mut *cursor))
-                .cursor_anchor(Bind::bound(&mut *anchor))
-                .shade_by_level(look.shade)
-                .keys(PianoKeys::new("Keys", LOW..=HIGH))
-                .places(&place);
-            let roll = match look.levels {
-                Some(bipolar) => roll.levels(NoteLevels::new(if bipolar { "Pan" } else { "Velocity" }, bipolar)),
-                None => roll,
+            let mut roll = |ui: &mut Ui| {
+                let roll = PianoRoll::new("Notes", &notes[..], Bind::bound(&mut *top))
+                    .tool(look.tool)
+                    .edit_keys(look.edit_keys)
+                    .selection(&selection[..])
+                    .ghosts(&ghosts)
+                    .ghosts_pickable(look.ghosts == Some(true))
+                    .snap(&targets)
+                    .key_height(*key_height)
+                    .cursor(Bind::bound(&mut *cursor))
+                    .cursor_anchor(Bind::bound(&mut *anchor))
+                    .shade_by_level(look.shade)
+                    .keys(PianoKeys::new("Keys", LOW..=HIGH))
+                    .places(&place);
+                let roll = match look.levels {
+                    Some(bipolar) => roll.levels(NoteLevels::new(if bipolar { "Pan" } else { "Velocity" }, bipolar)),
+                    None => roll,
+                };
+                let roll = if look.scale { roll.scale(C_MAJOR) } else { roll };
+                let roll = if look.ruler { roll.ruler(TimelineRuler::new("Ruler", Bind::bound(&mut *playhead))) } else { roll };
+                let roll = if look.corner { roll.lane_corner(Button::new("Velocity")) } else { roll };
+                roll.show(ui)
             };
-            let roll = if look.scale { roll.scale(C_MAJOR) } else { roll };
-            let roll = if look.ruler { roll.ruler(TimelineRuler::new("Ruler", Bind::bound(&mut *playhead))) } else { roll };
-            let roll = if look.corner { roll.lane_corner(Button::new("Velocity")) } else { roll };
-            roll.show(ui)
+            if look.edit_keys != EditKeys::Commands {
+                return Some(roll(ui));
+            }
+            // The host's commands run in its scope around the roll, inside the time view's own (whose = and − zoom).
+            Stack::new()
+                .fill()
+                .command_scope(<GridCommand as CommandSet>::SCOPE)
+                .show(ui, |ui, cx| {
+                    while let Some((command, _)) = cx.take_command::<GridCommand>() {
+                        ran.push(command);
+                    }
+                    roll(ui)
+                })
+                .inner
         });
-    let _ = shown.settle(|_, out| doc.apply(out));
-    shown.inner.map(StoryOutput::from).unwrap_or_default()
+    let _ = shown.settle(|_, out| {
+        if let Some(out) = out {
+            doc.apply(out);
+        }
+    });
+    for command in ran {
+        doc.run(command);
+    }
+    shown.inner.flatten().map(StoryOutput::from).unwrap_or_default()
 }
 
 /// Clicks the empty grid in the roll's last quarter, past the gutter: the tool's press there.
@@ -331,4 +421,11 @@ fn piano_roll_ruler_over_the_grid(ui: &mut Ui, data: &mut StoryData) -> StoryOut
 #[story(PianoRoll<'static>, covers = [], drive = Drive::Never, title = "Lane corner")]
 fn piano_roll_lane_corner_button(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown(ui, data, "lane corner", Look { levels: Some(false), corner: true, ..Look::default() })
+}
+
+/// The cursor's editing keys left to the host's commands (`EditKeys::Commands`): Insert, Enter, Alt+arrows, = and −
+/// and Delete run the story's rebindable grid commands at the cursor; the arrows still move the cursor.
+#[story(PianoRoll<'static>, covers = [], drive = Drive::Never, title = "Editing keys as host commands")]
+fn piano_roll_editing_keys_as_host_commands(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    shown(ui, data, "host commands", Look { edit_keys: EditKeys::Commands, ..Look::default() })
 }

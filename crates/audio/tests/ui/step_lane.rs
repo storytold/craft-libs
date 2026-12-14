@@ -329,3 +329,23 @@ fn steps_join_the_hosts_grid_so_up_and_down_cross_lanes_and_a_lone_lane_keeps_it
         assert!(on_step(alone.focused_stop(), lone.get()).is_some(), "{key:?} keeps the focus on the lane's steps: {:?}", alone.focused_stop());
     }
 }
+
+/// Production LoopCraft's rack row (#108, e2d7051): inside a group that names the channel, an unlabelled lane's steps
+/// are "Step n" alone, so no step repeats the channel's name.
+#[trial]
+fn an_unlabelled_lane_in_a_labelled_row_names_its_steps_alone() {
+    let mut fixture = Fixture::new(|ui| {
+        let steps = [false; 4];
+        craft_ui::layout_components::Row::new().label("Kick, channel 1").show(ui, |ui, _| {
+            let _ = StepLane::new("", StepCells::Toggles(&steps)).show(ui);
+        });
+    });
+    fixture.room(vec2(480.0, 120.0)).settle();
+    let step = fixture.by_label("Step 1").expect("the first step is named by its place alone");
+    let tree = fixture.tree();
+    let group = std::iter::successors(tree.parent_of_key(step.node), |at| tree.parent_of_key(*at))
+        .find(|at| tree.role_of(*at) == Some(Role::GROUP))
+        .and_then(|at| tree.name_of(at).map(str::to_owned));
+    assert_eq!(group.as_deref(), Some("Kick, channel 1"), "the step sits in the row's group");
+    assert!(fixture.by_label("Step 4").is_some(), "every step is named so");
+}

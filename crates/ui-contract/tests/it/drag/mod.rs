@@ -758,6 +758,42 @@ fn a_refusal_under_a_modal_shown_in_the_release_pass_is_not_reported() {
     assert_eq!(seen.borrow().refused, [Some("full"), None], "a modal shown in the release pass holds the slot, so it names nothing");
 }
 
+/// A floating layer over a slot hides the slot from the drag: a release over the layer's refusing target is refused
+/// there and never falls through to the slot behind it, which takes the drop once the layer is gone (LoopCraft #104: an
+/// effect dropped on a floating piano roll covering a mixer strip leaves the strip alone).
+#[trial]
+fn a_refusing_target_on_a_floating_layer_hides_the_slot_behind_it() {
+    use craft_ui::contract::overlay::{FloatPlace, Place};
+    let seen = RefCell::new(Seen::default());
+    let floating = Cell::new(true);
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+        if floating.get() {
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating().place(Place::Float(FloatPlace::at(SLOT.min)))));
+            Modal { common: Common::new(), props }.id_salt("roll").show(ui, |ui, _| {
+                Full { common: Common::new() }.id_salt("full").show(ui);
+            });
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    drag_chip_to(&mut frames, SLOT.center(), &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    frames.idle(2, &mut show);
+    assert!(seen.borrow().dropped.is_empty(), "the slot under the floating layer takes nothing: {:?}", seen.borrow().dropped);
+    assert_eq!(seen.borrow().refused, [Some("full")], "the layer's target in front names its refusal");
+
+    floating.set(false);
+    frames.idle(2, &mut show);
+    drag_chip_to(&mut frames, SLOT.center(), &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(seen.borrow().dropped.len(), 1, "with the layer gone the slot takes the drop");
+}
+
 /// The source reads the refusal of the target under the drag button's release when another button goes up later in the
 /// same pass.
 #[trial]

@@ -24,6 +24,18 @@ impl Default for Scale {
     }
 }
 
+/// Where the root's interface scale comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ScaleChoice {
+    /// The root's `scale`, as the user set it.
+    #[default]
+    Set,
+    /// The OS's text scale ([`system_text_scale`](super::system_text_scale)) within 50–250%, else 100%: the interface
+    /// follows the desktop's text size, as contrast and motion follow the OS under their `System` choices.
+    System,
+}
+
 /// The user's wheel multipliers: `line` for notches, `point` for touchpad deltas. Distinct from
 /// [`WheelScope`](super::WheelScope), which says who takes the wheel, not how far it moves.
 #[derive(Clone, Copy, Debug, PartialEq)]

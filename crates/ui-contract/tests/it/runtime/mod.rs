@@ -33,6 +33,8 @@ pub(crate) mod pointer_shapes;
 pub(crate) mod popup_registry;
 pub(crate) mod repeats;
 pub(crate) mod roving_grid;
+pub(crate) mod command_ids;
+pub(crate) mod system_scale;
 pub(crate) mod theme_app;
 pub(crate) mod typed_keys;
 pub(crate) mod wheel;

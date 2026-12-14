@@ -438,6 +438,39 @@ fn a_request_at_the_apps_cap_is_served_and_one_past_it_is_refused() {
     assert!(rx.try_recv().is_err(), "neither oversized line was dispatched");
 }
 
+/// A request no frame picks up within the pickup deadline is answered at once with the reason and withdrawn, so a frame
+/// that comes later never runs it; a request a frame picked up keeps waiting for its reply past that deadline
+/// (LoopCraft #129: requests fail fast while the window isn't drawn, slow work keeps its time).
+#[trial]
+fn a_request_no_frame_picks_up_is_withdrawn_with_the_reason_and_one_picked_up_keeps_its_time() {
+    use craft_automation::control::undrawn_error;
+    let pickup = Duration::from_millis(200);
+    let (rx, server) =
+        server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), ServerLimits::default().pickup_deadline(pickup))
+            .expect("started");
+    let (mut stream, mut reader) = authenticated(server.addr);
+
+    stream.write_all(b"{\"id\": 1, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
+    let undrawn = read_json(&mut reader).expect("a reply while no frame runs");
+    assert_eq!(undrawn, json!({"id": 1, "ok": false, "error": undrawn_error()}), "the reply says the window isn't drawn");
+    let mut channel = ControlChannel::new(rx);
+    assert!(channel.next_request().is_none(), "the withdrawn request never runs when frames come back");
+
+    stream.write_all(b"{\"id\": 2, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
+    let sent = std::time::Instant::now();
+    let slow = loop {
+        if let Some(request) = channel.next_request() {
+            break request;
+        }
+        assert!(sent.elapsed() < pickup, "a frame picks the request up before its pickup deadline");
+        std::thread::yield_now();
+    };
+    std::thread::sleep(pickup * 2);
+    slow.reply.send(json!({"ok": true, "result": "done"})).expect("replied");
+    let answered = read_json(&mut reader).expect("the reply of the picked-up request");
+    assert_eq!(answered, json!({"id": 2, "ok": true, "result": "done"}), "a picked-up request keeps its time past the pickup deadline");
+}
+
 /// No budget failure may leak a partial line or replace an id to squeeze an error under the cap.
 #[trial]
 fn reply_caps_bound_errors_and_reserve_the_newline_before_writing() {

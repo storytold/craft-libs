@@ -1,9 +1,9 @@
 //! Stories of `StepLane`: 4/4, 3/4 of twelve steps, 6/8, a secondary sweep erasing, bars and signed bars with empty
-//! steps, and a long row in a scroll area.
+//! steps, an unlabelled lane in a labelled row, and a long row in a scroll area.
 
 use super::{BeatGroups, StepCells, StepFace, StepLane, StepValue};
-use craft_ui::contract::{Scroll, Show as _, ShowContainer as _};
-use craft_ui::layout_components::Stack;
+use craft_ui::contract::{Props as _, Scroll, Show as _, ShowContainer as _};
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
@@ -94,6 +94,27 @@ fn step_lane_bars(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(StepLane<'static>, covers = [], drive = Drive::Never, title = "Signed bars with empty steps")]
 fn step_lane_signed_bars(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     StepLane::new("Pan", StepCells::Values(&PAN)).face(StepFace::SignedBars).value_range(-1.0..=1.0).show(ui).into()
+}
+
+/// An unlabelled lane in a row labelled by its channel, as a rack row shows it: the row is the group that names the
+/// channel, and the steps are named "Step 1" to "Step 16" within it.
+#[story(StepLane<'static>, covers = [], drive = Drive::Never, title = "Unlabelled in a labelled row")]
+fn step_lane_in_a_labelled_row(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut steps = data.value("steps", KICK.to_vec()).clone();
+    Row::new()
+        .label("Kick, channel 1")
+        .show(ui, |ui, _| {
+            let out = StepLane::new("", StepCells::Toggles(&steps)).show(ui);
+            if let Some(edit) = out.edit.as_ref().and_then(|edit| edit.value().or_else(|| edit.landed()).cloned()) {
+                for (n, value) in edit.changed {
+                    if let (Some(step), StepValue::On(on)) = (steps.get_mut(n), value) {
+                        *step = on;
+                    }
+                }
+                *data.value("steps", Vec::new()) = steps.clone();
+            }
+        })
+        .into()
 }
 
 /// Four bars of 4/4 in the framework's horizontal scroll area: the lane builds no scroll of its own, and paints only the
