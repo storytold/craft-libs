@@ -4,6 +4,8 @@
 //! description a node's kind gives.
 
 use craft_behavior::{CanvasTransform, EditEvent, IconId, Selection, keyed};
+use craft_host::target::Os;
+use craft_keymap::{Mods, Platform};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _, SpaceAction, TooltipSpec, lead_position};
 use craft_ui::graph::{
@@ -707,7 +709,7 @@ fn keyboard_focus_can_move_between_and_select_visible_wires() {
     rig.enabled.set(false);
     rig.fixture.settle();
     assert_eq!(focused(&rig), Some(wire.at(12)), "the disabled reason keeps the wire focusable");
-    for (key, mods) in [(Key::Enter, Modifiers::NONE), (Key::Space, Modifiers::NONE), (Key::Space, Modifiers::COMMAND)] {
+    for (key, mods) in [(Key::Enter, Modifiers::NONE), (Key::Space, Modifiers::NONE), (Key::Space, Modifiers::CTRL)] {
         rig.fixture.key(key, mods).settle();
         assert!(rig.wires_selected().is_empty(), "{key:?} leaves the disabled graph's wire selection alone");
         assert!(rig.nodes.borrow().contains(&NodeId::new(0)), "{key:?} leaves the disabled graph's node selection alone");
@@ -730,7 +732,8 @@ fn keyboard_focus_can_move_between_and_select_visible_wires() {
 }
 
 /// Read-only prevents edits, while selection through each wire input remains available.
-/// Full frame passes exercise four input routes across the enabled/read-only state combinations.
+/// Full frame passes exercise four input routes across the enabled/read-only state combinations, with the macOS and
+/// Windows key tables.
 #[trial]
 fn wire_selection_stays_available_in_read_only_graphs() {
     let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
@@ -745,38 +748,52 @@ fn wire_selection_stays_available_in_read_only_graphs() {
         rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
     }
     assert_eq!(rig.fixture.focused_stop().and_then(|(_, focused)| focused), Some(part));
-    for read_only in [false, true] {
-        rig.read_only.set(read_only);
-        for enabled in [true, false] {
-            rig.enabled.set(enabled);
-            for action in 0..4 {
-                *rig.nodes.borrow_mut() = Selection::single(NodeId::new(0));
-                *rig.wired.borrow_mut() = Selection::default();
-                rig.fixture.settle();
-                rig.events.borrow_mut().clear();
-                match action {
-                    0 => {
-                        rig.fixture.key(Key::Enter, Modifiers::NONE);
+    for (os, platform) in [(Os::Mac, Platform::Mac), (Os::Windows, Platform::Windows)] {
+        rig.fixture.os(os);
+        // The modifiers a native key event carries on `platform`.
+        let (control, command) = (Mods::CTRL.to_egui(platform), Mods::CMD.to_egui(platform));
+        for read_only in [false, true] {
+            rig.read_only.set(read_only);
+            for enabled in [true, false] {
+                rig.enabled.set(enabled);
+                for action in 0..4 {
+                    *rig.nodes.borrow_mut() = Selection::single(NodeId::new(0));
+                    *rig.wired.borrow_mut() = Selection::default();
+                    rig.fixture.settle();
+                    rig.events.borrow_mut().clear();
+                    match action {
+                        0 => {
+                            rig.fixture.key(Key::Enter, Modifiers::NONE);
+                        }
+                        1 => {
+                            rig.fixture.key(Key::Space, Modifiers::NONE);
+                        }
+                        2 => {
+                            // Control+Space toggles on every platform; on macOS Cmd+Space is left to the system.
+                            rig.fixture.key(Key::Space, control);
+                        }
+                        _ => {
+                            let target = rig.fixture.by_label("Wire from A out to B in").expect("the wire node");
+                            rig.fixture.access(AccessActionKind::Click, &target);
+                        }
                     }
-                    1 => {
-                        rig.fixture.key(Key::Space, Modifiers::NONE);
+                    rig.fixture.settle();
+                    let case = format!("{os:?}, input {action}, read_only {read_only}, enabled {enabled}");
+                    assert_eq!(rig.wires_selected(), if enabled { vec![11] } else { vec![] }, "{case}");
+                    let keeps_nodes = !enabled || action == 2;
+                    assert_eq!(rig.nodes.borrow().contains(&NodeId::new(0)), keeps_nodes, "only a plain enabled selection clears nodes: {case}");
+                    assert!(
+                        !rig.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(_))),
+                        "wire input never activates a node: {case}"
+                    );
+                    if action == 2 && enabled {
+                        rig.fixture.key(Key::Space, control).settle();
+                        assert!(rig.wires_selected().is_empty(), "toggle removes an already selected wire: {case}");
+                        if os == Os::Mac {
+                            rig.fixture.key(Key::Space, command).settle();
+                            assert!(rig.wires_selected().is_empty(), "Cmd+Space does not toggle the wire on macOS: {case}");
+                        }
                     }
-                    2 => {
-                        rig.fixture.key(Key::Space, Modifiers::COMMAND);
-                    }
-                    _ => {
-                        let target = rig.fixture.by_label("Wire from A out to B in").expect("the wire node");
-                        rig.fixture.access(AccessActionKind::Click, &target);
-                    }
-                }
-                rig.fixture.settle();
-                assert_eq!(rig.wires_selected(), if enabled { vec![11] } else { vec![] }, "input {action}, read_only {read_only}, enabled {enabled}");
-                let keeps_nodes = !enabled || action == 2;
-                assert_eq!(rig.nodes.borrow().contains(&NodeId::new(0)), keeps_nodes, "only a plain enabled selection clears nodes");
-                assert!(!rig.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(_))), "wire input never activates a node");
-                if action == 2 && enabled {
-                    rig.fixture.key(Key::Space, Modifiers::COMMAND).settle();
-                    assert!(rig.wires_selected().is_empty(), "toggle removes an already selected wire");
                 }
             }
         }
