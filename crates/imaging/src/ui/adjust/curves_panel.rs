@@ -12,6 +12,7 @@ use craft_behavior::{EditEvent, EditEvents, IconId, Mixed};
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Srgba;
 use craft_ui::buttons::{Button, ToggleButton};
+use craft_ui::choice::{Radio, RadioGroup};
 use craft_ui::contract::{
     Bind, CanvasGesture, CommandSet as _, Commands as _, Entry, NoValue, Outcome, Pattern, Props, Remember as _, Sampler as _, Show as _,
     ShowContainer as _, clicked,
@@ -133,6 +134,7 @@ impl Outcome for CurvesPanelOutput {
 struct Shown {
     channel: usize,
     selected: Option<usize>,
+    ink: bool,
 }
 
 type SamplerFn<'a> = Box<dyn Fn(&[[f32; 2]]) -> Vec<f32> + 'a>;
@@ -343,6 +345,7 @@ impl<'a> CurvesPanel<'a> {
                 _ => ToneCurves::identity(&channels),
             };
             let state = cx.keep::<Shown>().clone();
+            let ink = context.is_dialog() && state.ink;
             let stored = read_shown(&mut channel_bind, cx).unwrap_or(state.channel);
             let mut commanded = stored;
             if context.is_dialog() {
@@ -359,7 +362,13 @@ impl<'a> CurvesPanel<'a> {
             let tone = channels.as_slice().get(channel);
             let color = tone.map_or(ChannelColor::Neutral, ToneChannel::color);
             let name = tone.map_or(Label::Empty, |c| c.label(&words));
-            let data = histograms.get(channel).map(|counts| HistogramData::tone(counts, color));
+            let data = histograms.get(channel).map(|counts| {
+                let mut counts = *counts;
+                if ink {
+                    counts.reverse();
+                }
+                HistogramData::tone(&counts, color)
+            });
             let overlays = overlays_for(&channels, channel, &value.curves);
             let key = modifier_words(os, if pencil { Mods::SHIFT } else { Mods::CMD });
             let template = if pencil { &words.pencil_hint } else { &words.points_hint };
@@ -394,6 +403,18 @@ impl<'a> CurvesPanel<'a> {
                 smooth = clicked(&Button::new(words.smooth.clone()).enabled(can_smooth).tooltip(words.smooth_tip.clone()).show(ui));
             });
 
+            let mut next_ink = ink;
+            if context.is_dialog() {
+                let amount = RadioGroup::new(words.curve_amount.clone(), Bind::given(ink)).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        Text::new(words.curve_amount.clone()).shade(Shade::Muted).role(TypeRole::Label).show(ui);
+                        Radio::new(false).label(words.curve_light.clone()).show(ui);
+                        Radio::new(true).label(words.curve_ink.clone()).show(ui);
+                    });
+                });
+                next_ink = amount.output.value().copied().unwrap_or(ink);
+            }
+
             let selection = if picked == channel { select.or(kept_selection) } else { None };
             let sample = sampler.as_deref();
             let mut editor = CurveEditor::new(name, Bind::given(curve.clone()))
@@ -406,6 +427,9 @@ impl<'a> CurvesPanel<'a> {
                 .selection(selection);
             if pencil {
                 editor = editor.pencil();
+            }
+            if ink {
+                editor = editor.ink_percent();
             }
             if tab_steps {
                 editor = editor.tab_steps();
@@ -445,7 +469,7 @@ impl<'a> CurvesPanel<'a> {
             shown_channel = if picked == channel || !edit.is_empty() { channel } else { picked };
             write_shown(&mut channel_bind, cx, stored, shown_channel);
             let kept_channel = if channel_bind.is_some() { stored } else { shown_channel };
-            *cx.keep::<Shown>() = Shown { channel: kept_channel, selected: if shown_channel == channel { selected } else { None } };
+            *cx.keep::<Shown>() = Shown { channel: kept_channel, selected: if shown_channel == channel { selected } else { None }, ink: next_ink };
         });
         CurvesPanelOutput { response: group.output, edit, channel: shown_channel, mode, picker, selected }
     }
