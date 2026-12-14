@@ -419,7 +419,7 @@ fn crop_numeric_access_actions_report_values_and_share_the_edge_clamp() {
 #[trial]
 fn hosted_crop_queue_preserves_feedback_and_discards_only_replaced_or_unavailable_sources() {
     use super::HostedPrint;
-    use crate::State;
+    use crate::ui::State;
     use craft_ui::patterns::form_dialogs::DialogFields;
     let image = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
     let selected = Rect::from_min_max(pos2(0.2, 0.25), pos2(0.8, 0.75));
