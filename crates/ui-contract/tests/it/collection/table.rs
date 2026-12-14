@@ -593,3 +593,39 @@ fn a_resize_drag_reports_settled_once_at_release() {
     assert_eq!(events.borrow().iter().filter(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { settled: true, .. }))).count(), 1);
     assert_eq!(width.get(), original, "cancel restores the original width");
 }
+
+/// The bottom thumb scrolls both the rows and the sortable header, even with no vertical overflow.
+#[trial]
+fn sideways_bar_moves_the_header_with_the_rows() {
+    for count in [4, 100] {
+        let (rows, source) = (Rows::default(), Count(count));
+        let events = RefCell::new(Vec::new());
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let specs = ["a", "b", "c", "d", "e", "f"]
+                    .into_iter()
+                    .map(|name| ColumnSpec::new(ColumnKey::new(name), name, ColumnWidth::Fixed(COL)).sortable())
+                    .collect();
+                let out = Table::new(CollectionProps::new().columns(specs)).id_salt("wide").show_items(ui, &source, &mut |key, cx| {
+                    rows.note(*key, cx.rect);
+                    Row::new()
+                });
+                events.borrow_mut().extend(out.events);
+            });
+        };
+        frames.idle(3, &mut show);
+        let before = rows.row(0);
+        let thumb = ORIGIN + Vec2::new(45., VIEW.y - 3.);
+        pointer::drag(&mut frames, thumb, Vec2::new(VIEW.x * 0.6, 0.), &mut show);
+        frames.idle(3, &mut show);
+        let after = rows.row(0);
+        assert!(after.left() < before.left() - COL, "drag should reveal later columns: {before:?} -> {after:?}");
+        assert!((after.top() - before.top()).abs() < SAME);
+        let hit = Pos2::new(after.left() + 5.5 * COL, rows.header_y());
+        frames.frame(vec![pointer::moved(hit)], &mut show);
+        frames.frame(vec![pointer::press(hit)], &mut show);
+        frames.frame(vec![pointer::release(hit)], &mut show);
+        assert_eq!(sorts(&events.borrow()), [ColumnKey::new("f")]);
+    }
+}
