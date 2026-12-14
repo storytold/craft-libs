@@ -369,6 +369,25 @@ impl Component for Button<'_> {
             (style.metrics.padding.start, style.metrics.padding.end) = (gap, gap);
             style.metrics.min_size.x = style.metrics.min_size.x.max(style.metrics.min_size.y);
         }
+        match cx.env::<ControlPlace>() {
+            ControlPlace::HomeAction => {
+                style.text.role = TypeRole::BodyStrong;
+                style.metrics.min_size = Vec2::new(130.0, 32.0);
+            }
+            ControlPlace::HomeOpen => {
+                style.text.role = TypeRole::BodyStrong;
+                style.metrics.min_size = Vec2::new(130.0, 30.0);
+            }
+            ControlPlace::HomeNavigation => {
+                style.text.role = TypeRole::BodyStrong;
+                style.metrics.min_size.y = 32.0;
+            }
+            ControlPlace::HomeCommunity => {
+                style.text.role = TypeRole::Body;
+                style.metrics.min_size.y = 28.0;
+            }
+            _ => {}
+        }
         if let Some(least) = key.least_width {
             style.metrics.min_size.x = style.metrics.min_size.x.max(least.points(cx.tokens));
             // A dialog's footer button stands a dialog button high.
