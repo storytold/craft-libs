@@ -116,6 +116,20 @@ fn the_default_tear_off_and_two_stop_minimum_still_apply() {
     assert_eq!(minimum.value.borrow().stops.color.len(), 2);
 }
 
+/// A zero, negative, NaN or infinite override falls back to the default tear-off: a stop dragged just inside it stays,
+/// one dragged just past it tears off, so no invalid value disables tear-off or tears every stop off.
+#[trial]
+fn an_invalid_tear_off_distance_falls_back_to_the_default() {
+    for distance in [0.0, -100.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for (delta, left) in [(egui::vec2(0.0, 35.0), 3), (egui::vec2(0.0, 37.0), 2)] {
+            let mut s = shown_with(gradient(), Some(distance), false);
+            let stop = s.fixture.by_label("Color stop 2 of 3").expect("the middle stop");
+            s.fixture.drag(&stop, delta).settle();
+            assert_eq!(s.value.borrow().stops.color.len(), left, "override {distance}, drag {delta:?}");
+        }
+    }
+}
+
 /// The pointer drifting while the second press of a double click on a stop is held asks for its color and moves
 /// nothing; the next drag moves the stop again.
 #[trial]

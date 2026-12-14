@@ -181,7 +181,9 @@ impl GradientOverlay<'_> {
             LinePart::Stop(i) => {
                 let (t, off) = self.located(view, &base.line, pointer);
                 let at = round_location(t);
-                // At the row's minimum a stop dragged off the line stays and moves.
+                // At the row's minimum a stop dragged off the line stays and moves. An override that is not a finite
+                // positive distance falls back to the style's distance and its strict boundary; it never disables
+                // tear-off.
                 let outside = self
                     .tear_off_distance
                     .filter(|distance| distance.is_finite() && *distance > 0.0)
