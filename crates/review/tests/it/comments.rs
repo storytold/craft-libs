@@ -491,8 +491,8 @@ fn deleting_the_edited_reply_brings_the_reply_box_back() {
 
 /// Deletes reply `deleted` of a selected thread with the replies `replies` while message `edited` is in the editor
 /// with a changed draft, then has the host drop the deleted reply without changing the selection. Gives the fixture
-/// and the edits the panel reported.
-fn delete_a_reply_while_one_is_edited(replies: &[&str], edited: usize, deleted: usize) -> (Fixture, Vec<CommentEdit>) {
+/// and the edits the panel reports, which go on collecting.
+fn delete_a_reply_while_one_is_edited(replies: &[&str], edited: usize, deleted: usize) -> (Fixture, Shared<Vec<CommentEdit>>) {
     let mut item = thread(1, 1, "Note 1.");
     item.messages.extend(replies.iter().map(|text| message("Bo", text)));
     let threads = Rc::new(RefCell::new(vec![item]));
@@ -526,7 +526,6 @@ fn delete_a_reply_while_one_is_edited(replies: &[&str], edited: usize, deleted: 
     threads.borrow_mut()[0].messages.remove(deleted);
     fixture.settle();
     assert_eq!(state.borrow().selected.lead, Some(ThreadId(1)), "the card stays the lead");
-    let edits = edits.borrow().clone();
     (fixture, edits)
 }
 
@@ -535,6 +534,7 @@ fn delete_a_reply_while_one_is_edited(replies: &[&str], edited: usize, deleted: 
 #[trial]
 fn deleting_the_edited_reply_leaves_the_next_reply_alone() {
     let (fixture, edits) = delete_a_reply_while_one_is_edited(&["First reply", "Second reply"], 1, 1);
+    let edits = edits.borrow();
     assert!(fixture.by_label("Save").is_none(), "no editor is left on the card");
     assert!(fixture.texts().iter().any(|run| run.text == "Second reply"), "the following reply shows its own text");
     assert!(!fixture.texts().iter().any(|run| run.text.contains("Stale draft")), "the deleted reply's draft is gone");
@@ -542,14 +542,20 @@ fn deleting_the_edited_reply_leaves_the_next_reply_alone() {
     assert!(!edits.iter().any(|edit| matches!(edit, CommentEdit::Edit { .. })), "nothing is saved over a reply: {edits:?}");
 }
 
-/// Deleting a reply before the edited one also ends the edit, whose index would otherwise name the reply after it.
+/// Deleting a reply before the edited one keeps the edit and its typed draft on the same reply, which moves up into
+/// the deleted reply's place: the reply after it keeps its own text, and Save replaces the edited reply alone.
 #[trial]
-fn deleting_an_earlier_reply_ends_the_edit() {
-    let (fixture, edits) = delete_a_reply_while_one_is_edited(&["First reply", "Second reply", "Third reply"], 2, 1);
-    assert!(fixture.by_label("Save").is_none(), "no editor is left on the card");
+fn deleting_an_earlier_reply_keeps_the_edit_on_its_reply() {
+    let (mut fixture, edits) = delete_a_reply_while_one_is_edited(&["First reply", "Second reply", "Third reply"], 2, 1);
+    assert!(!edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Edit { .. })), "the delete saves nothing");
     assert!(fixture.texts().iter().any(|run| run.text == "Third reply"), "the reply after the edited one shows its own text");
-    assert!(fixture.by_label("Add a reply").is_some(), "the card offers a reply");
-    assert!(!edits.iter().any(|edit| matches!(edit, CommentEdit::Edit { .. })), "nothing is saved over a reply: {edits:?}");
+    let save = fixture.by_label("Save").expect("the edited reply is still in the editor");
+    fixture.click(&save).settle();
+    let saved: Vec<_> = edits.borrow().iter().filter(|edit| matches!(edit, CommentEdit::Edit { .. })).cloned().collect();
+    assert!(
+        matches!(saved.as_slice(), [CommentEdit::Edit { thread: ThreadId(1), index: 1, text, .. }] if text == "Stale draft"),
+        "Save writes the typed draft to the edited reply, now message 1: {saved:?}"
+    );
 }
 
 /// A value the rig and its trial share.

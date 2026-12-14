@@ -58,6 +58,8 @@ pub struct PaintUi<'a> {
     pub(crate) node: bool,
     /// The children's `Ui`, built on the first child under `sub(id, "children")`.
     pub(crate) kids: Option<Ui>,
+    /// The bounds of the rects the children were given so far.
+    pub(crate) shown: Option<Rect>,
 }
 
 impl PaintUi<'_> {
@@ -94,7 +96,7 @@ impl PaintUi<'_> {
                 record.elided = Some(layout.full().to_owned());
             }
         }
-        crate::primitives::text::note_painted(self.ui.ctx(), &layout);
+        crate::primitives::text::note_painted(self.ui.ctx(), self.ui.layer_id(), &layout);
         let widget = super::text::selection_id(self.id, part);
         let ink = crate::style::ink_color(&self.env.tokens, self.ink);
         let can_activate = self.enabled && !self.read_only;
@@ -155,6 +157,17 @@ impl PaintUi<'_> {
         )
         .surface_ink(env.ink);
         f(&cx)
+    }
+
+    /// The bounds of the rects of the children shown so far, with their labels; `None` before the first. They are the
+    /// rects given, not what a child paints in its own, so they hold still while a child's look changes.
+    pub fn children_rect(&self) -> Option<Rect> {
+        self.shown
+    }
+
+    /// Adds `rect` to the bounds of the children shown.
+    fn note_shown(&mut self, rect: Rect) {
+        self.shown = Some(self.shown.map_or(rect, |shown| shown.union(rect)));
     }
 
     /// Shows a child component at a physical rect, with id `cx.key(key)`. The child `Ui` is pinned left to
@@ -229,6 +242,7 @@ impl PaintUi<'_> {
     /// The label step of `labelled`, with the label column `column` says.
     fn label_step<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C, column: Column) -> C::Output {
         let id = self.id.with(key);
+        self.note_shown(rect);
         let env = Env::of(self.ui);
         let mut child = child;
         let under = label::leaf_under(&env, &side, &child, (self.enabled, self.size));
@@ -316,12 +330,14 @@ impl PaintUi<'_> {
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
     ) -> Inner<C::Output, R> {
         let id = self.id.with(key);
+        self.note_shown(rect);
         self.in_kids(None, |kids, _| super::Props::id(container, id).show_at(kids, rect, body))
     }
 
     /// Shows `child` at `rect` under the composite's `enabled` and `size`, and `inside`, the inside label of the side
     /// label the child is the control of.
     fn child_with<C: Show>(&mut self, id: Id, rect: Rect, child: C, tip: Option<TipFn<'_>>, inside: Option<Arc<InsideLabel>>) -> C::Output {
+        self.note_shown(rect);
         self.in_kids(inside, |kids, env| run::show_leaf(&mut Some(super::Props::id(child, id)), kids, (ShowAt::Rect(rect), env), tip))
     }
 
