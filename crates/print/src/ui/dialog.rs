@@ -803,6 +803,11 @@ impl Component for PrintPreview<'_> {
                         let image = place.rect(image);
                         let paper = place.rect(Rect::from_min_size(Pos2::ZERO, self.sheet.paper));
                         let Some(handles) = crop_handles(image, paper, crop, cx.rect.intersect(cx.visible), cx.style.handle) else { return };
+                        // The clip can shrink after Down. Do not start a new gesture from an omitted proxy.
+                        // An already-owned drag and its Cancel keep using their saved snapshot below.
+                        if !handles.available[edge] {
+                            return;
+                        }
                         let marker = crop_markers(image, paper, crop)[edge];
                         let drag = CropDrag { initial: Some(crop), image: Some(image), marker, displaced: handles.points[edge] != marker };
                         *cx.press_slot::<CropDrag>() = Some(drag);
