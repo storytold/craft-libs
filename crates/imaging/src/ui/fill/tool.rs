@@ -175,7 +175,7 @@ impl FillCanvas {
                     self.events.push(FillEvent::FillArea(edit));
                 }
             }
-            Some(DraftEvent::Cancelled) => self.lasso = None,
+            Some(DraftEvent::Cancelled | DraftEvent::ClosedLine { .. }) => self.lasso = None,
             _ => {}
         }
     }

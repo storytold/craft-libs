@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use egui::{Color32, ColorImage, Key, Modifiers, Pos2, vec2};
 
@@ -57,7 +58,7 @@ impl RasterSource for Grey {
 }
 
 /// The app's side: a picture and no planes; its preview job fails.
-struct Source;
+struct Source(Arc<AtomicUsize>);
 
 impl FillSource for Source {
     fn image(&self) -> &dyn RasterSource {
@@ -81,6 +82,7 @@ impl FillSource for Source {
     }
 
     fn preview_job(&self, _: &FillPreviewRequest) -> Job<PreviewDone, String> {
+        self.0.fetch_add(1, Ordering::Relaxed);
         Job::new(|_, _| Err("no engine in this test".to_owned()))
     }
 }
@@ -94,6 +96,7 @@ struct Rig {
     fixture: Fixture,
     host: Rc<RefCell<DialogHost>>,
     events: Rc<RefCell<Vec<FillEvent>>>,
+    preview_jobs: Arc<AtomicUsize>,
 }
 
 impl Rig {
@@ -104,7 +107,8 @@ impl Rig {
 
     /// `workspace` on the host, settled.
     fn over(workspace: ContentAwareFillWorkspace) -> Rig {
-        let source: Arc<dyn FillSource> = Arc::new(Source);
+        let preview_jobs = Arc::new(AtomicUsize::new(0));
+        let source: Arc<dyn FillSource> = Arc::new(Source(Arc::clone(&preview_jobs)));
         let mut host = DialogHost::new();
         host.open(HostedWorkspace::new(workspace, source));
         let host = Rc::new(RefCell::new(host));
@@ -117,7 +121,7 @@ impl Rig {
             kept.borrow_mut().extend(taken);
         });
         fixture.room(ROOM).settle();
-        let rig = Rig { fixture, host, events };
+        let rig = Rig { fixture, host, events, preview_jobs };
         rig.events();
         rig
     }
@@ -159,11 +163,17 @@ impl Rig {
 
     fn set(&self, field: &str, value: serde_json::Value) {
         let ctx = self.fixture.ctx().clone();
-        self.with(|workspace| workspace.set_json_field(&ctx, &Source, field, value)).expect("the workspace accepts the control field");
+        let source = Source(Arc::clone(&self.preview_jobs));
+        self.with(|workspace| workspace.set_json_field(&ctx, &source, field, value)).expect("the workspace accepts the control field");
     }
 
     fn tool(&self) -> String {
-        self.with(|workspace| workspace.json_fields(&Source).unwrap()["tool"].as_str().unwrap().to_owned())
+        let source = Source(Arc::clone(&self.preview_jobs));
+        self.with(|workspace| workspace.json_fields(&source).unwrap()["tool"].as_str().unwrap().to_owned())
+    }
+
+    fn preview_jobs(&self) -> usize {
+        self.preview_jobs.load(Ordering::Relaxed)
     }
 }
 
@@ -299,7 +309,7 @@ fn fill_remembers_its_settings_at_every_close() {
     assert!(stored.is_some_and(|settings| settings.opacity == 10.0), "Cancel stores the settings");
 
     let _ = rig.host.borrow_mut().take::<Hosted>();
-    let source: Arc<dyn FillSource> = Arc::new(Source);
+    let source: Arc<dyn FillSource> = Arc::new(Source(Arc::new(AtomicUsize::new(0))));
     rig.host.borrow_mut().open(HostedWorkspace::new(remembered(), source));
     rig.fixture.idle(3);
     assert_eq!(rig.with(|work| work.settings().opacity), 10.0, "the next opening takes the stored settings");
@@ -330,7 +340,7 @@ fn fill_settings_open_at_their_defaults_each_time() {
     assert_ne!(stored.color_adaptation, ColorAdaptation::default(), "the entry holds a changed Fill Setting");
 
     let _ = rig.host.borrow_mut().take::<Hosted>();
-    let source: Arc<dyn FillSource> = Arc::new(Source);
+    let source: Arc<dyn FillSource> = Arc::new(Source(Arc::new(AtomicUsize::new(0))));
     rig.host.borrow_mut().open(HostedWorkspace::new(remembered(), source));
     rig.fixture.idle(3);
     let opened = rig.with(|work| work.settings().clone());
@@ -353,7 +363,7 @@ fn fill_settings_open_at_their_defaults_each_time() {
 fn expand_and_contract_keys_edit_the_fill_area() {
     let rig = Rig::new(FillSettings::default(), FillLimits::new(10, 100));
     let ctx = rig.fixture.ctx().clone();
-    let source: Arc<dyn FillSource> = Arc::new(Source);
+    let source: Arc<dyn FillSource> = Arc::new(Source(Arc::new(AtomicUsize::new(0))));
     let set = |field: &str, value: serde_json::Value| rig.with(|workspace| workspace.set_json_field(&ctx, &*source, field, value));
     assert_eq!(set("expand", serde_json::json!(3)), Ok(()));
     assert_eq!(set("contract", serde_json::json!(2)), Ok(()));
@@ -662,6 +672,39 @@ fn polygonal_fill_commits_each_bar_mode_as_one_edit() {
         (points[0][0] - expected_start[0]).abs() < 1e-3 && (points[0][1] - expected_start[1]).abs() < 1e-3,
         "the next polygon starts at the new click, not at the old closing vertex"
     );
+}
+
+#[trial]
+fn polygonal_fill_two_point_closure_releases_pending_preview() {
+    for close_with_pointer in [false, true] {
+        let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 1000));
+        rig.set("tool", serde_json::json!("polygonalLasso"));
+        rig.fixture.idle(2);
+        let a = rig.canvas() + vec2(-40.0, -30.0);
+        let b = rig.canvas() + vec2(35.0, -30.0);
+        let c = rig.canvas() + vec2(0.0, 40.0);
+
+        rig.fixture.click_at(a).click_at(b);
+        if close_with_pointer {
+            rig.fixture.click_at(a);
+        } else {
+            rig.fixture.key(egui::Key::Enter, NONE);
+        }
+        rig.fixture.idle(2);
+        assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "a two-point line does not make a fill edit");
+        assert_ne!(rig.with(|workspace| workspace.settings().opacity), 75.0, "the preview change uses a distinct setting value");
+        let preview_jobs_before = rig.preview_jobs();
+        rig.with(|workspace| workspace.settings_mut().opacity = 75.0);
+        rig.fixture.idle(2);
+        assert!(rig.preview_jobs() > preview_jobs_before, "two-point closure releases the pending preview");
+
+        for at in [a, b, c] {
+            rig.fixture.click_at(at);
+        }
+        rig.fixture.key(egui::Key::Enter, NONE).idle(2);
+        let edits = rig.with(|workspace| workspace.session().fill_edits.clone());
+        assert_eq!(edits.len(), 1, "the next polygon remains an independent fill edit");
+    }
 }
 
 #[trial]
