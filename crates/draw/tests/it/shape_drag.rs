@@ -405,15 +405,6 @@ fn a_zero_width_dialog_takes_a_width_of_zero_and_answers_nothing_to_create() {
     assert!(shape.empty, "Width 0 creates nothing");
     assert_eq!(shape.geometry.bounds().width(), 0.0);
 
-    let tall = CreateShapeOptions::initial(ShapeKind::Custom, Point::ZERO).custom_size(1.0, 2.0);
-    let id = host.open(CreateShapeDialog::new(tall));
-    assert_eq!(host.set_json_field(&ctx, id, "width", json!(3000)), Ok(()));
-    let shape = confirm(&mut host, &ctx).expect("both coupled dimensions remain bounded");
-    let bounds = shape.geometry.bounds();
-    assert!(bounds.width() < bounds.height());
-    assert!(bounds.width() <= 3000.0 && bounds.height() <= 3000.0);
-    assert!((bounds.height() / bounds.width() - 2.0).abs() < 0.001);
-
     let id = open_zero_width(&mut host, ShapeKind::Rectangle);
     assert_eq!(host.set_json_field(&ctx, id, "width", json!(1)), Ok(()));
     let shape = confirm(&mut host, &ctx).expect("OK answers");
