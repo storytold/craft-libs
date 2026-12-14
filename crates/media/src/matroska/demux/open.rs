@@ -7,7 +7,7 @@ use crate::matroska::ebml;
 use crate::matroska::ebml::{Children, Size};
 use crate::matroska::error::{Error, Result};
 use crate::matroska::ids::{
-    ATTACHED_FILE, ATTACHMENTS, CHAPTERS, CLUSTER, CUES, DOC_TYPE, DOC_TYPE_READ_VERSION, DOC_TYPE_VERSION, EBML, EBML_MAX_ID_LENGTH,
+    ATTACHED_FILE, ATTACHMENTS, BLOCK_GROUP, CHAPTERS, CLUSTER, CUES, DOC_TYPE, DOC_TYPE_READ_VERSION, DOC_TYPE_VERSION, EBML, EBML_MAX_ID_LENGTH,
     EBML_MAX_SIZE_LENGTH, FILE_DATA, FILE_DESCRIPTION, FILE_MEDIA_TYPE, FILE_NAME, FILE_UID, INFO, SEEK_HEAD, SEGMENT, TAGS, TRACK_ENTRY, TRACKS,
     VOID,
 };
@@ -208,21 +208,45 @@ fn fits<S: ByteSource + ?Sized>(io: &mut Io<'_, S>, file: &MkvFile, saved: &inde
             return Ok(false);
         }
     }
-    // the blocks checked lie far apart: read their headers, not a window from each
-    io.avail = 0;
     let lookup = track_index(&file.tracks);
     for (track, (_, samples, _)) in saved.tracks.iter().enumerate() {
+        // the block of the last sample checked: one block can hold them all, and a laced one is read whole
+        let mut read: Option<BlockRef> = None;
         for index in index_store::samples_to_check(samples.len()) {
             let Some(s) = samples.get(index) else { return Ok(false) };
-            let Some(h) = io.header(s.block_offset, seg_end)? else { return Ok(false) };
-            let block = parse_block_elem(io, &h, h.end(seg_end), 0, &lookup)?;
-            let same = |b: &BlockRef| b.track == track && b.frames.get(usize::from(s.lace)) == Some(&(s.offset, s.size)) && b.addition == s.addition;
-            if !block.as_ref().is_some_and(same) {
+            let block = match read.take().filter(|b| b.block_offset == s.block_offset) {
+                Some(block) => block,
+                None => {
+                    let cluster_end = usize::try_from(s.cluster).ok().and_then(|c| saved.clusters.get(c)).map_or(0, |c| c.end);
+                    let Some(block) = block_at(io, s.block_offset, cluster_end, &lookup)? else { return Ok(false) };
+                    block
+                }
+            };
+            if block.track != track || block.frames.get(usize::from(s.lace)) != Some(&(s.offset, s.size)) || block.addition != s.addition {
                 return Ok(false);
             }
+            read = Some(block);
         }
     }
     Ok(true)
+}
+
+/// The block at `pos` of a Cluster that ends at `limit`, as the scan reads it: `None` for anything
+/// else, and for a block that does not state its size or runs past its Cluster (a scan gives no
+/// samples of those).
+fn block_at<S: ByteSource + ?Sized>(io: &mut Io<'_, S>, pos: u64, limit: u64, lookup: &TrackIndex) -> Result<Option<BlockRef>> {
+    // The blocks checked lie far apart: what is read ahead of one is of no use for the next. Its
+    // header is read alone, and a group's children through a window that ends where the group does.
+    io.avail = 0;
+    let Some(h) = io.header(pos, limit)? else { return Ok(None) };
+    if h.size == Size::Unknown || h.overruns(limit) {
+        return Ok(None);
+    }
+    let end = h.end(limit);
+    if h.id == BLOCK_GROUP {
+        io.avail = end;
+    }
+    parse_block_elem(io, &h, end, 0, lookup)
 }
 
 struct Walker<'o> {

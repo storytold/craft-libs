@@ -44,6 +44,32 @@ fn scan_then_store(bytes: &[u8]) -> [(u64, u64); 2] {
     [scan_cost, store_cost]
 }
 
+/// Groups of many tiny elements: their children are read through a window, not one read each.
+#[test]
+fn a_group_of_many_small_elements_is_checked_in_few_reads() {
+    let voids = 10_000;
+    let mut content = Vec::new();
+    for n in 0..4 {
+        let mut group = [VOID as u8, 0x80].repeat(voids);
+        el(&mut group, BLOCK, &block(1, n, 0, &[0x65, 1]));
+        el(&mut content, BLOCK_GROUP, &group);
+    }
+    let [scan, store] = scan_then_store(&one_cluster(0, &content));
+    assert!(store.0 < voids as u64 / 100, "{store:?} reads and bytes from the store, {scan:?} by the scan");
+}
+
+/// A block with many frames: its body is read once, however many of its frames are checked.
+#[test]
+fn a_laced_block_is_read_once_however_many_of_its_frames_are_checked() {
+    let (frames, size) = (256, 4096);
+    let mut body = vec![(frames - 1) as u8];
+    body.resize(1 + frames * size, 0x65);
+    // flags: a keyframe, fixed-size lacing
+    let bytes = one_cluster(0, &el_to(SIMPLE_BLOCK, &block(1, 0, 0x84, &body)));
+    let [scan, store] = scan_then_store(&bytes);
+    assert!(store.1 < scan.1 * 2, "{store:?} reads and bytes from the store, {scan:?} by the scan");
+}
+
 /// A `SeekHead` that only another `SeekHead` points at, in a part of the file the walk skips, lists
 /// a second `Info`, with another title and timestamp scale. The scan reads that `SeekHead` last and
 /// does not follow it to the `Info`, so an open from the store must not either.

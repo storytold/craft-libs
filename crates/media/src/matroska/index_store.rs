@@ -40,11 +40,11 @@
 //! A saved index ends with a checksum of all of it, so one damaged in the store is not used. Saved
 //! tables are also checked before they are used: every count against the bytes that hold it, the
 //! number of warnings against the most a scan keeps, every offset against the file's length, every
-//! cluster and sync index against its table, and every sample against its cluster. The first saved
-//! cluster must be the file's first, a spread of them must start with a Cluster ID in the file, a
-//! spread of every track's samples must be frames of that track's blocks there, and the level-1
-//! elements must be where they are said to be. Anything that does not fit is ignored and the file
-//! is scanned.
+//! cluster and sync index against its table, every sample against its cluster, and each track's
+//! samples against the order a scan gives them in (that of the file). The first saved cluster must
+//! be the file's first, a spread of them must start with a Cluster ID in the file, a spread of every
+//! track's samples must be frames of that track's blocks there, and the level-1 elements must be
+//! where they are said to be. Anything that does not fit is ignored and the file is scanned.
 
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -245,9 +245,13 @@ pub(crate) fn decode(bytes: &[u8], len: u64) -> Option<Saved> {
     for _ in 0..count {
         let number = r.u64()?;
         let samples = r.count(SAMPLE_BYTES)?;
-        let mut table = Vec::with_capacity(samples);
+        let mut table: Vec<Sample> = Vec::with_capacity(samples);
         for _ in 0..samples {
             let s = sample(&mut r, len, &clusters)?;
+            // in file order, as a scan gives them: the frames of a block lie together
+            if table.last().is_some_and(|p| (p.block_offset, p.lace) >= (s.block_offset, s.lace)) {
+                return None;
+            }
             table.push(s);
         }
         let syncs = r.count(4)?;
@@ -397,6 +401,12 @@ mod tests {
         let mut far = samples.clone();
         far[1].offset = 9_900;
         assert!(decode(&encode(&clusters, &[(1, &far, &sync)], &[], &[], 10_000), 10_000).is_none());
+        // Samples out of the file's order, and one frame twice.
+        let mut swapped = samples.clone();
+        swapped.swap(0, 1);
+        assert!(decode(&encode(&clusters, &[(1, &swapped, &sync)], &[], &[], 10_000), 10_000).is_none());
+        let twice = [samples[0], samples[0]];
+        assert!(decode(&encode(&clusters, &[(1, &twice, &sync)], &[], &[], 10_000), 10_000).is_none());
         let mut lost = samples.clone();
         lost[1].cluster = 2;
         assert!(decode(&encode(&clusters, &[(1, &lost, &sync)], &[], &[], 10_000), 10_000).is_none());
