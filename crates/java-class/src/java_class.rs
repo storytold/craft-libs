@@ -388,8 +388,12 @@ impl<'p> Names<'p> {
 
     /// Like `keep` for a loadable constant. Constants that copy the same Utf8 the same way share
     /// one kept length, so many `String` entries over one long Utf8 build its text at most once
-    /// past the budget.
+    /// past the budget. A `MethodHandle` joins several Utf8s, which any number of distinct keys
+    /// can share, so once the budget has refused a text no more handle text is built.
     pub(crate) fn constant(&mut self, idx: u16, render: fn(&[Const], u16) -> String) -> String {
+        if self.exhausted && matches!(self.pool.get(idx as usize), Some(Const::MethodHandle(..))) {
+            return format!("<const#{idx}>");
+        }
         let key = const_text_key(self.pool, idx);
         self.keep_as(key, "const", idx, render)
     }
