@@ -4,10 +4,11 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use skrifa::raw::ps::cff::CffFontRef;
-use skrifa::raw::tables::cmap::{CmapSubtable, SequentialMapGroup, SubHeader};
+use skrifa::raw::tables::cmap::{CmapSubtable, DefaultUvs, NonDefaultUvs, SequentialMapGroup, SubHeader};
+use skrifa::raw::tables::glyf::{CompositeGlyphFlags, Glyph};
 use skrifa::raw::types::{BigEndian, Version16Dot16};
 use skrifa::raw::{FontData, FontRead, TableProvider, tables::compute_checksum};
-use skrifa::{FontRef, Tag};
+use skrifa::{FontRef, GlyphId, Tag};
 
 use crate::{MAX_FILE_BYTES, Woff2DecodeError, WoffDecodeError, decode_woff, decode_woff2};
 
@@ -369,13 +370,15 @@ fn check_cmap_subtable(data: FontData<'_>, glyphs: u16) -> Result<(), FontPrefli
                 && table.groups().iter().all(|group| group.start_char_code() <= group.end_char_code() && group.glyph_id() < u32::from(glyphs))
         }
         CmapSubtable::Format14(table) => {
-            if usize::try_from(table.num_var_selector_records()).ok() != Some(table.var_selector().len()) {
+            let selectors = table.var_selector();
+            if usize::try_from(table.num_var_selector_records()).ok() != Some(selectors.len())
+                || selectors.windows(2).any(|pair| pair[0].var_selector().to_u32() >= pair[1].var_selector().to_u32())
+            {
                 return Err(TableData(CMAP));
             }
             let index_end = table.var_selector_byte_range().end;
             let mut ranges = Vec::new();
-            let mut checked_mappings = BTreeSet::new();
-            for record in table.var_selector() {
+            for record in selectors {
                 let default_start = record.default_uvs_offset().offset().to_u32() as usize;
                 let non_default_start = record.non_default_uvs_offset().offset().to_u32() as usize;
                 if [default_start, non_default_start].into_iter().any(|start| start != 0 && start < index_end) {
@@ -386,22 +389,41 @@ fn check_cmap_subtable(data: FontData<'_>, glyphs: u16) -> Result<(), FontPrefli
                     if usize::try_from(uvs.num_unicode_value_ranges()).ok() != Some(uvs.ranges().len()) {
                         return Err(TableData(CMAP));
                     }
-                    ranges.push((default_start, default_start + uvs.ranges_byte_range().end));
+                    ranges.push((default_start, default_start + uvs.ranges_byte_range().end, true));
                 }
                 if let Some(uvs) = record.non_default_uvs(data) {
                     let uvs = uvs.map_err(|_| TableData(CMAP))?;
-                    if usize::try_from(uvs.num_uvs_mappings()).ok() != Some(uvs.uvs_mapping().len())
-                        || (checked_mappings.insert(non_default_start) && uvs.uvs_mapping().iter().any(|row| row.glyph_id() >= glyphs))
-                    {
+                    if usize::try_from(uvs.num_uvs_mappings()).ok() != Some(uvs.uvs_mapping().len()) {
                         return Err(TableData(CMAP));
                     }
-                    ranges.push((non_default_start, non_default_start + uvs.uvs_mapping_byte_range().end));
+                    ranges.push((non_default_start, non_default_start + uvs.uvs_mapping_byte_range().end, false));
                 }
             }
             // Records can share one payload. A distinct payload cannot fill a short array's tail.
             ranges.sort_unstable();
             ranges.dedup();
-            ranges.windows(2).all(|adjacent| adjacent[0].1 <= adjacent[1].0)
+            if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0 && (pair[0].0, pair[0].1) != (pair[1].0, pair[1].1)) {
+                return Err(TableData(CMAP));
+            }
+            for (start, end, is_default) in ranges {
+                let data = data.slice(start..end).ok_or(TableData(CMAP))?;
+                let valid = if is_default {
+                    let uvs = DefaultUvs::read(data).map_err(|_| TableData(CMAP))?;
+                    let rows = uvs.ranges();
+                    rows.windows(2).all(|pair| {
+                        pair[0].start_unicode_value().to_u32() + u32::from(pair[0].additional_count()) < pair[1].start_unicode_value().to_u32()
+                    }) && rows.last().is_none_or(|row| row.start_unicode_value().to_u32() + u32::from(row.additional_count()) <= 0xff_ffff)
+                } else {
+                    let uvs = NonDefaultUvs::read(data).map_err(|_| TableData(CMAP))?;
+                    let rows = uvs.uvs_mapping();
+                    rows.windows(2).all(|pair| pair[0].unicode_value().to_u32() < pair[1].unicode_value().to_u32())
+                        && rows.iter().all(|row| row.glyph_id() < glyphs)
+                };
+                if !valid {
+                    return Err(TableData(CMAP));
+                }
+            }
+            true
         }
     };
     if !complete {
@@ -435,10 +457,27 @@ fn check_true_type_outlines(font: &FontRef<'_>, location_format: i16, glyphs: u1
         _ => return Err(TableData(HEAD)),
     };
     let loca = font.loca(is_long).map_err(|_| TableData(LOCA))?;
-    let glyphs = usize::from(glyphs);
-    let ends_in_glyf = loca.get_raw(glyphs).is_some_and(|end| end as usize <= glyf.as_bytes().len());
-    if loca.len() != glyphs || !loca.all_offsets_are_ascending() || !ends_in_glyf {
+    let count = usize::from(glyphs);
+    let ends_in_glyf = loca.get_raw(count).is_some_and(|end| end as usize <= glyf.as_bytes().len());
+    if loca.len() != count || !loca.all_offsets_are_ascending() || !ends_in_glyf {
         return Err(TableData(LOCA));
+    }
+    let glyf = font.glyf().map_err(|_| TableData(GLYF))?;
+    for index in 0..glyphs {
+        let entry = loca.get(GlyphId::new(u32::from(index)), &glyf).ok_or(TableData(GLYF))?;
+        if let Some(Glyph::Composite(outline)) = entry.into_glyph() {
+            let mut last_flags = None;
+            for component in outline.components() {
+                if component.glyph.to_u16() >= glyphs {
+                    return Err(TableData(GLYF));
+                }
+                last_flags = Some(component.flags);
+            }
+            let flags = last_flags.ok_or(TableData(GLYF))?;
+            if flags.contains(CompositeGlyphFlags::MORE_COMPONENTS) {
+                return Err(TableData(GLYF));
+            }
+        }
     }
     Ok(())
 }
@@ -473,7 +512,8 @@ fn check_cff_outlines(font: &FontRef<'_>, glyphs: u16) -> Result<(), FontPreflig
 mod tests {
     use super::*;
     use write_fonts::FontBuilder;
-    use write_fonts::tables::cmap::Cmap;
+    use write_fonts::tables::cmap::{Cmap, Cmap14, DefaultUvs, NonDefaultUvs, UnicodeRange, UvsMapping, VariationSelector};
+    use write_fonts::tables::glyf::{Anchor, Bbox, Component, ComponentFlags, CompositeGlyph, GlyfLocaBuilder, Transform};
     use write_fonts::tables::head::Head;
     use write_fonts::tables::hhea::Hhea;
     use write_fonts::tables::hmtx::{Hmtx, LongMetric};
@@ -481,7 +521,7 @@ mod tests {
     use write_fonts::tables::name::{Name, NameRecord};
     use write_fonts::tables::os2::Os2;
     use write_fonts::tables::post::Post;
-    use write_fonts::types::{GlyphId, NameId};
+    use write_fonts::types::{GlyphId, GlyphId16, NameId, Uint24};
 
     const LOCATIONS: &[u8] = &[0; 8];
 
@@ -699,6 +739,36 @@ mod tests {
             assert_eq!(check([(66, 66, 2), (65, 65, 1)])?, Err(FontPreflightError::TableData(CMAP)));
             assert_eq!(check([(65, 66, 1), (66, 66, 2)])?, Err(FontPreflightError::TableData(CMAP)));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_ordered_default_ranges_and_explicit_variation_glyphs() -> Result<(), String> {
+        let ranges = DefaultUvs::new(2, vec![UnicodeRange::new(Uint24::new(0x41), 1), UnicodeRange::new(Uint24::new(0x44), 0)]);
+        let mappings = NonDefaultUvs::new(2, vec![UvsMapping::new(Uint24::new(0x43), 1), UvsMapping::new(Uint24::new(0x45), 2)]);
+        let selectors =
+            vec![VariationSelector::new(Uint24::new(0xfe00), Some(ranges), Some(mappings)), VariationSelector::new(Uint24::new(0xfe01), None, None)];
+        let table = write_fonts::dump_table(&Cmap14::new(selectors)).map_err(|error| error.to_string())?;
+        let font = with_table(&standalone(Some(LOCATIONS))?, CMAP, &cmap_with_subtable(&table, 12))?;
+        assert!(preflight_font(&font).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_a_composite_with_translated_components() -> Result<(), String> {
+        let bounds = Bbox::default();
+        let component = |x| Component::new(GlyphId16::new(2), Anchor::Offset { x, y: 0 }, Transform::default(), ComponentFlags::default());
+        let mut composite = CompositeGlyph::new(component(0), bounds);
+        composite.add_component(component(60), bounds);
+        let mut outlines = GlyfLocaBuilder::new();
+        outlines.add_glyph(&write_fonts::tables::glyf::Glyph::Empty).map_err(|error| error.to_string())?;
+        outlines.add_glyph(&composite).map_err(|error| error.to_string())?;
+        outlines.add_glyph(&write_fonts::tables::glyf::Glyph::Empty).map_err(|error| error.to_string())?;
+        let (glyf, loca, _) = outlines.build();
+        let glyf = write_fonts::dump_table(&glyf).map_err(|error| error.to_string())?;
+        let loca = write_fonts::dump_table(&loca).map_err(|error| error.to_string())?;
+        let font = with_table(&standalone(Some(&loca))?, GLYF, &glyf)?;
+        assert!(preflight_font(&font).is_ok());
         Ok(())
     }
 
