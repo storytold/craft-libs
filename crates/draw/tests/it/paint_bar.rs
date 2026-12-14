@@ -1,6 +1,6 @@
 //! `PaintBar`: which members each tool disables, the smoothing options, the Pencil's Angle, the gestures, the
-//! combinations list, what the load swatch shows, a click on its menu, the percents each field holds and the Mixer
-//! Brush fields' ranges and tooltips.
+//! combinations list, what the load swatch shows, a click on its menu, the percents each field holds, the Mixer
+//! Brush fields' ranges and tooltips, and the Mixer Brush bar's Airbrush, Smoothing, Angle and Pressure for Size.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -33,6 +33,8 @@ struct Host {
     history_enabled: bool,
     /// The range alerts the passes reported while the text was still being typed, not committed.
     live: Vec<RangeAlert>,
+    /// The alerts for entered text a field does not take (the Angle's fractions and non-numbers).
+    invalid: Vec<RangeAlert>,
 }
 
 /// The bar's host, English whatever the machine's locale is: the trials type digits and read the digits the fields
@@ -44,12 +46,20 @@ fn english_host() -> Arc<craft_host::Host> {
 fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintValues<u32>)) -> (Fixture, Rc<RefCell<Host>>) {
     let mut values = PaintValues::new(0u32);
     prepare(&mut values);
-    let host =
-        Rc::new(RefCell::new(Host { values, eraser, edits: Vec::new(), cleans: 0, alerts: Vec::new(), history_enabled: true, live: Vec::new() }));
+    let host = Rc::new(RefCell::new(Host {
+        values,
+        eraser,
+        edits: Vec::new(),
+        cleans: 0,
+        alerts: Vec::new(),
+        history_enabled: true,
+        live: Vec::new(),
+        invalid: Vec::new(),
+    }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Host { values, eraser, edits, cleans, alerts, history_enabled, live } = &mut *host;
+        let Host { values, eraser, edits, cleans, alerts, history_enabled, live, invalid } = &mut *host;
         let modes = [Entry::new(0u32, "Normal"), Entry::new(1u32, "Multiply")];
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
             let mut bar = PaintBar::new(tool, &mut *values).modes(&modes).erase_to_history_enabled(*history_enabled);
@@ -61,6 +71,7 @@ fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintV
             *cleans += u32::from(out.mixer_clean);
             alerts.extend(out.out_of_range);
             live.extend(out.live_out_of_range);
+            invalid.extend(out.invalid_entry);
         });
     });
     fixture.host(english_host());
@@ -927,6 +938,7 @@ fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture,
         alerts: Vec::new(),
         history_enabled: true,
         live: Vec::new(),
+        invalid: Vec::new(),
     }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
@@ -1179,6 +1191,101 @@ fn the_opacity_slider_sets_on_a_track_click_and_escape_restores_the_value_before
             assert_eq!(after, set, "Enter keeps the slider's value");
         } else {
             assert_eq!(after, 0.5, "Escape puts back the value from before the slider opened");
+        }
+    }
+}
+
+/// Measured on the reference application (photocraft#11948): after Flow the Mixer Brush bar has Airbrush, Smoothing, the
+/// smoothing gear and the Angle, then Sample All Layers, and Pressure for Size closes the bar.
+#[trial]
+fn the_mixer_bar_has_airbrush_smoothing_angle_and_pressure_for_size_in_the_measured_order() {
+    let (mut fixture, _) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| v.smoothing.amount = 0.1);
+    page_to_end(&mut fixture);
+    let order = ["Flow", "Build-up", "Smoothing", "Smoothing options", "Angle", "Sample All Layers", "Pressure controls size"];
+    let lefts: Vec<f32> =
+        order.iter().map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("the Mixer Brush bar shows {label}")).rect.left()).collect();
+    for (pair, left) in order.windows(2).zip(lefts.windows(2)) {
+        assert!(left[0] < left[1], "{} comes before {}: {lefts:?}", pair[0], pair[1]);
+    }
+}
+
+/// Measured: the four controls carry these tooltips on the Mixer Brush bar, the Angle the one it has on the Brush's.
+#[trial]
+fn the_mixer_bars_brush_controls_carry_their_measured_tooltips() {
+    let cases: [(&str, &str); 5] = [
+        ("Build-up", "Enable airbrush-style build-up effects"),
+        ("Smoothing", "Set smoothing for stroke\nUse higher values to reduce the shakiness of brush strokes"),
+        ("Smoothing options", "Set additional smoothing options"),
+        ("Angle", "Set the brush angle"),
+        ("Pressure controls size", "Always use Pressure for Size. When off, Brush Preset controls pressure"),
+    ];
+    let (mut fixture, _) = harness(PaintTool::MixerBrush, EraserMode::Brush, |_| {});
+    page_to_end(&mut fixture);
+    for (label, tip) in cases {
+        let node = fixture.by_label(label).unwrap_or_else(|| panic!("the Mixer Brush bar shows {label}")).node;
+        assert_eq!(fixture.tree().description_of(node), Some(tip), "{label}: the tooltip is the control's description");
+    }
+}
+
+/// The two toggles edit the brush's own build-up and pressure-for-size flags, one `Set` a click, and the gear opens the
+/// four smoothing options.
+#[trial]
+fn the_mixer_bars_toggles_and_smoothing_gear_edit_the_brush() {
+    for (label, before) in [("Build-up", false), ("Pressure controls size", false), ("Pressure controls size", true)] {
+        let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| {
+            v.build_up = false;
+            v.pressure_size = before;
+        });
+        page_to_end(&mut fixture);
+        let toggle = fixture.by_label(label).expect("the Mixer Brush bar shows the toggle");
+        fixture.click(&toggle);
+        fixture.idle(3);
+        let host = host.borrow();
+        let now = if label == "Build-up" { host.values.build_up } else { host.values.pressure_size };
+        assert_eq!(now, !before, "{label}: a click flips it");
+        assert!(matches!(host.edits.as_slice(), [EditEvent::Set { .. }]), "{label}: one Set: {} events", host.edits.len());
+    }
+
+    let (mut fixture, _) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| v.smoothing.amount = 0.1);
+    page_to_end(&mut fixture);
+    let gear = fixture.by_label("Smoothing options").expect("the Mixer Brush bar shows the smoothing gear");
+    fixture.click(&gear);
+    fixture.idle(3);
+    for label in ["Pulled String Mode", "Stroke Catch-up", "Catch-up on Stroke End", "Adjust for Zoom"] {
+        assert!(!disabled(&fixture, label), "the gear opens {label}");
+    }
+}
+
+/// Measured: Smoothing holds 0 to 100 % (150 keeps 100, -3 keeps 0, each reported; 0 is taken as typed), and the Angle
+/// holds whole degrees from -180 to 180 as the Brush's does: 400 and -200 keep the closest end with the range alert,
+/// 45.5 keeps 45 and "abc" keeps the angle, each with the invalid-entry alert.
+#[trial]
+fn the_mixer_bars_smoothing_and_angle_keep_their_measured_ranges() {
+    for (typed, kept, alerts) in [("150", 1.0, 1), ("-3", 0.0, 1), ("0", 0.0, 0)] {
+        let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| v.smoothing.amount = 0.1);
+        page_to_end(&mut fixture);
+        type_into(&mut fixture, "Smoothing", typed);
+        let host = host.borrow();
+        assert_eq!(host.values.smoothing.amount, kept, "Smoothing: {typed} keeps {kept}");
+        assert_eq!(host.alerts.len(), alerts, "Smoothing: {typed}: {:?}", host.alerts);
+        if let Some(alert) = host.alerts.first() {
+            assert_eq!(alert.range, 0.0..=100.0, "Smoothing: the alert names 0 to 100 %");
+        }
+    }
+
+    // (typed, kept, range alerts, invalid-entry alerts)
+    let cases: [(String, f64, usize, usize); 4] =
+        [("400".into(), 180.0, 1, 0), ("-200".into(), -180.0, 1, 0), (local("45.5"), 45.0, 0, 1), ("abc".into(), 12.0, 0, 1)];
+    for (typed, kept, alerts, invalid) in cases {
+        let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| v.angle = 12.0);
+        page_to_end(&mut fixture);
+        type_into(&mut fixture, "Angle", &typed);
+        fixture.idle(3);
+        let host = host.borrow();
+        assert_eq!(host.values.angle, kept, "Angle: {typed:?} keeps {kept}");
+        assert_eq!((host.alerts.len(), host.invalid.len()), (alerts, invalid), "Angle: {typed:?}: {:?} {:?}", host.alerts, host.invalid);
+        for alert in host.alerts.iter().chain(&host.invalid) {
+            assert_eq!(alert.range, -180.0..=180.0, "Angle: {typed:?}: the alert names -180 to 180");
         }
     }
 }

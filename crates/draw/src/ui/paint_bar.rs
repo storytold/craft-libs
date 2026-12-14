@@ -308,7 +308,8 @@ struct SmoothingOpen(bool);
 /// options, the Brush's and Pencil's Angle, the Pencil's rule and Auto Erase, Erase to History for the Eraser, a rule
 /// and the pressure-for-size toggle. Opacity and Flow hold 1 to 100 %, Smoothing 0 to 100 %, Angle whole degrees from
 /// -180 to 180. The Mixer Brush shows its load, combinations and mix values instead: its Load and Flow fields keep 1
-/// to 100 %, its Mix field closes and shows empty while Wet is 0, and its five controls carry tooltips.
+/// to 100 %, its Mix field closes and shows empty while Wet is 0, and its five controls carry tooltips; after Flow it
+/// has the build-up toggle, Smoothing and its options and the Angle, and the pressure-for-size toggle at its end.
 #[must_use = "show the bar with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 #[pattern(probe(PaintBar<'static, u32>))]
@@ -451,8 +452,20 @@ impl<'a, M: Value> PaintBar<'a, M> {
                 pass.percent(ui, "mixer-mix", &words.mix, mix, pass.values.mixer.mix, |v, x| v.mixer.mix = x);
                 let flow = Percents::from_one(true, false).tip(&words.mixer_flow_tip);
                 pass.percent(ui, "mixer-flow", &words.flow, flow, pass.values.mixer.flow, |v, x| v.mixer.flow = x);
+                // Measured on the reference application: Airbrush, Smoothing with its options gear and the tip's Angle
+                // follow Flow, and Pressure for Size closes the bar after Sample All Layers. They edit the Mixer Brush's
+                // own brush, as on the Brush's bar, and carry the Mixer Brush bar's tooltips; the Angle reads typed text
+                // as the Brush's does (a fraction keeps its whole part, text that is no number keeps the angle).
+                pass.tipped_toggle(ui, "sparkles", &words.build_up, &words.build_up_tip, pass.values.build_up, |v, x| v.build_up = x);
+                let smoothing = Percents::any(true).tip(&words.smoothing_tip);
+                pass.percent(ui, "smoothing", &words.smoothing, smoothing, pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
+                pass.smoothing_options(ui, cx, &words, Some(&words.smoothing_options_tip));
+                pass.angle(ui, &words, AngleEntry::Checked);
                 pass.check(ui, &words.sample_all_layers, true, Some(&words.sample_all_layers_tip), pass.values.mixer.sample_all_layers, |v, x| {
                     v.mixer.sample_all_layers = x
+                });
+                pass.tipped_toggle(ui, PRESSURE, &words.pressure_size, &words.pressure_size_tip, pass.values.pressure_size, |v, x| {
+                    v.pressure_size = x
                 });
                 return;
             }
@@ -475,7 +488,7 @@ impl<'a, M: Value> PaintBar<'a, M> {
                 pass.toggle(ui, "sparkles", &words.build_up, sized && soft, pass.values.build_up, |v, x| v.build_up = x);
             }
             pass.percent(ui, "smoothing", &words.smoothing, Percents::any(true), pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
-            pass.smoothing_options(ui, cx, &words);
+            pass.smoothing_options(ui, cx, &words, None);
             if tool == PaintTool::Brush {
                 pass.angle(ui, &words, AngleEntry::Checked);
             }
@@ -549,8 +562,19 @@ impl<M: Value> Pass<'_, M> {
 
     /// A pen toggle over a flag: an icon button that stays pressed while on, named `caption`; a click is one `Set`.
     fn toggle(&mut self, ui: &mut Ui, icon: &'static str, caption: &Label, enabled: bool, current: bool, set: fn(&mut PaintValues<M>, bool)) {
-        let shown = ToggleButton::new(caption.clone(), Bind::given(current)).icon(IconId::new(icon)).icon_only().enabled(enabled).show(ui);
-        if let Some(next) = shown.value().copied() {
+        let button = ToggleButton::new(caption.clone(), Bind::given(current)).icon(IconId::new(icon)).icon_only().enabled(enabled);
+        self.toggled(ui, button, caption, set);
+    }
+
+    /// A pen toggle that takes input, as [`Self::toggle`], with `tip` as its tooltip.
+    fn tipped_toggle(&mut self, ui: &mut Ui, icon: &'static str, caption: &Label, tip: &Label, current: bool, set: fn(&mut PaintValues<M>, bool)) {
+        let button = ToggleButton::new(caption.clone(), Bind::given(current)).icon(IconId::new(icon)).icon_only().tooltip(tip.clone());
+        self.toggled(ui, button, caption, set);
+    }
+
+    /// Shows a pen toggle's `button`; a click is one `Set` named `caption`.
+    fn toggled(&mut self, ui: &mut Ui, button: ToggleButton<'_>, caption: &Label, set: fn(&mut PaintValues<M>, bool)) {
+        if let Some(next) = button.show(ui).value().copied() {
             self.set_with(caption, |v| set(v, next));
         }
     }
@@ -723,11 +747,15 @@ impl<M: Value> Pass<'_, M> {
         }
     }
 
-    /// The gear and its popover of the four smoothing options, enabled while the amount shows above 0 %.
-    fn smoothing_options(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, words: &PaintBarWords) {
+    /// The gear and its popover of the four smoothing options, enabled while the amount shows above 0 %; `tip` is the
+    /// gear's tooltip where it has one.
+    fn smoothing_options(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, words: &PaintBarWords, tip: Option<&Label>) {
         let mut open = cx.memory::<SmoothingOpen>().0;
-        let gear =
-            IconButton::new(IconId::new("settings")).label(words.smoothing_options.clone()).popup(PopupKind::Dialog).expanded(open).show(ui).response;
+        let mut gear = IconButton::new(IconId::new("settings")).label(words.smoothing_options.clone()).popup(PopupKind::Dialog).expanded(open);
+        if let Some(tip) = tip {
+            gear = gear.tooltip(tip.clone());
+        }
+        let gear = gear.show(ui).response;
         if clicked(&gear) {
             open = !open;
         }

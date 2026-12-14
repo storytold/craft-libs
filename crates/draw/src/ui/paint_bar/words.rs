@@ -11,8 +11,12 @@ craft_ui::words! {
         mode: "paintBar.mode" = "Mode";
         /// The Smoothing field's caption.
         smoothing: "paintBar.smoothing" = "Smoothing";
+        /// The tooltip of the Mixer Brush's Smoothing field, two lines.
+        smoothing_tip: "paintBar.smoothingTip" = "Set smoothing for stroke\nUse higher values to reduce the shakiness of brush strokes";
         /// The smoothing gear and its popover.
         smoothing_options: "paintBar.smoothingOptions" = "Smoothing options";
+        /// The tooltip of the Mixer Brush's smoothing gear.
+        smoothing_options_tip: "paintBar.smoothingOptionsTip" = "Set additional smoothing options";
         /// Pulled String Mode.
         pulled_string: "paintBar.pulledString" = "Pulled String Mode";
         /// Stroke Catch-up.
@@ -25,8 +29,12 @@ craft_ui::words! {
         pressure_opacity: "paintBar.pressureOpacity" = "Pressure controls opacity";
         /// The toggle that lets pen pressure control the size.
         pressure_size: "paintBar.pressureSize" = "Pressure controls size";
+        /// The tooltip of the Mixer Brush's pressure-for-size toggle.
+        pressure_size_tip: "paintBar.pressureSizeTip" = "Always use Pressure for Size. When off, Brush Preset controls pressure";
         /// The build-up (airbrush) toggle.
         build_up: "paintBar.buildUp" = "Build-up";
+        /// The tooltip of the Mixer Brush's build-up (airbrush) toggle.
+        build_up_tip: "paintBar.buildUpTip" = "Enable airbrush-style build-up effects";
         /// The Eraser's Erase to History toggle.
         erase_to_history: "paintBar.eraseToHistory" = "Erase to History";
         /// The Pencil's Auto Erase toggle.
