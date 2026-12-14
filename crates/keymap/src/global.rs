@@ -1569,7 +1569,7 @@ mod tests {
         push_bounded(&mut queue, event(&retried, HotKeyState::Pressed));
         let mut entries = [retried, kept];
         let mut delivered = Vec::new();
-        drain(&mut entries, &mut Vec::new(), queue, &mut delivered);
+        drain(&mut entries, &mut BTreeMap::new(), queue, &mut delivered, Platform::Linux);
         let commands = delivered.iter().map(|e| (e.command.key(), e.state)).collect::<Vec<_>>();
         assert_eq!(commands, [("mic.mute".to_owned(), KeyState::Pressed), ("record.toggle".to_owned(), KeyState::Pressed)]);
     }
