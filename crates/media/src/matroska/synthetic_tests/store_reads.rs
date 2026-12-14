@@ -2,7 +2,8 @@
 //! the scan did, and no element the scan did not read.
 
 use super::*;
-use std::sync::{Arc, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError, mpsc};
 
 /// A file with a content version that counts its reads and the bytes they take.
 struct Counted<'a> {
@@ -104,4 +105,34 @@ fn an_open_from_the_store_reads_no_element_the_scan_did_not() {
     let scan = open_with(&f[..], &OpenOptions::default()).unwrap();
     assert_eq!((scan.info.title.as_deref(), scan.seek_head.len(), scan.warnings.len()), (Some("first"), 2, 0));
     scan_then_store(&f);
+}
+
+/// A store whose `Drop` uses the registered store (as opening a file does), from another thread so
+/// that the test fails instead of waiting for ever when it cannot.
+struct UsesTheStoreWhenDropped(Arc<AtomicBool>);
+
+impl crate::matroska::IndexStore for UsesTheStoreWhenDropped {
+    fn load(&self, _: &str) -> Option<Vec<u8>> {
+        None
+    }
+    fn save(&self, _: &str, _: &[u8]) {}
+}
+
+impl Drop for UsesTheStoreWhenDropped {
+    fn drop(&mut self) {
+        let (done, wait) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = crate::matroska::index_store::index_store();
+            let _ = done.send(());
+        });
+        self.0.store(wait.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_replaced_store_may_use_the_store_while_it_is_dropped() {
+    let _serial = STORE_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let free = Arc::new(AtomicBool::new(false));
+    drop(Registered::new(Arc::new(UsesTheStoreWhenDropped(free.clone()))));
+    assert!(free.load(Ordering::SeqCst), "the replaced store was dropped while the lock was held");
 }

@@ -74,8 +74,10 @@ fn slot() -> &'static RwLock<Option<Arc<dyn IndexStore>>> {
 
 /// Registers the store every full-index open of this process uses (`None`: none, the default).
 pub fn set_index_store(store: Option<Arc<dyn IndexStore>>) {
-    let mut slot = slot().write().unwrap_or_else(std::sync::PoisonError::into_inner);
-    *slot = store;
+    // The store it replaces is dropped after the lock is released: its `Drop` may open a file or
+    // register a store, which take the lock too.
+    let previous = std::mem::replace(&mut *slot().write().unwrap_or_else(std::sync::PoisonError::into_inner), store);
+    drop(previous);
 }
 
 /// The registered store.
