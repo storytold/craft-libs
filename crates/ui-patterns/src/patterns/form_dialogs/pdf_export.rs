@@ -36,8 +36,11 @@ use crate::text::TextField;
 use craft_behavior::{DisplayOrder, ItemSource, Value};
 use craft_pdf::settings::{ColorMode, Compatibility, PdfPreset, PdfSettings, ProfileCatalog, Standard, builtin_presets, default_preset_name};
 use craft_theme::variant::Tone;
-use egui::{Response, Ui};
+use egui::{Response, Ui, Vec2};
 use std::borrow::Cow;
+
+/// The Save PDF window's opening size in points, shared by every section.
+const OPEN_SIZE: Vec2 = Vec2::new(720.0, 620.0);
 
 /// Which artboards to write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -483,7 +486,7 @@ impl<'a> PdfExportDialog<'a> {
                 }
             })
             .on_reset(|cx| cx.memory::<Live>().reset())
-            .shaped(|dialog| dialog.resizable(true));
+            .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE)));
         if let Some(open) = open {
             form = form.opened(open);
         }

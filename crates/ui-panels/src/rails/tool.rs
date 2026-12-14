@@ -5,8 +5,8 @@ use super::flyout::{FlyoutButton, SlotEdit};
 use super::words::RailWords;
 use crate::buttons::{ActiveLook, IconButton};
 use crate::contract::{
-    Access, Common, Component, Container, ContainerProps, Cx, FooterRegion, Gap, NoValue, Outcome, Pad, Pointer as _, Props as _, Role, Scroll,
-    Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    Access, Common, Component, Container, ContainerProps, Cx, FooterRegion, Gap, LeastWidth, NoValue, Outcome, Pad, Pointer as _, Props as _, Role,
+    Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::contract::{BodyCx, BodyLayout, MemoProps, MemoView, Outbox, PlainData, ThemeScope, Tracked};
 use crate::display::{Elide, Shade, TargetMark, Text};
@@ -440,6 +440,9 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
         let (columns, mut ran) = (self.columns, None);
         Stack::new()
             .fill_width()
+            // A least width makes the rail measure the stack again across the width its slots settle on, so a footer
+            // item whose height follows its width (a swatch pair that fills it) is measured as tall as it shows.
+            .least_width(LeastWidth::Points(1))
             .footer(|ui, _| footer(ui, RailFooter { columns }))
             .footer_rule()
             .footer_gap(Gap::Inline)

@@ -398,6 +398,12 @@ impl Overlay {
         self.full_window
     }
 
+    /// Whether the layer takes the pointer: a tooltip and a passive layer ([`Overlay::status`]) let it through, whatever
+    /// rank the passive one has. A window that shows the layer follows it too.
+    pub(super) fn takes_pointer(&self) -> bool {
+        self.rank != Rank::Tooltip && !self.passive_input
+    }
+
     /// A modal: centred, content capped.
     pub fn modal() -> Overlay {
         let mut overlay = Overlay::dialog();
