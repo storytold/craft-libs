@@ -18,6 +18,7 @@ struct CropFixture {
     updates: Rc<RefCell<Vec<Rect>>>,
     moves: Rc<Cell<usize>>,
     texture: Rc<Cell<Option<egui::TextureId>>>,
+    view_clip: Rc<Cell<Option<Rect>>>,
 }
 
 fn rig(enabled: bool) -> CropFixture {
@@ -33,6 +34,8 @@ fn rig_with(enabled: bool, image: Rect, selected: Rect, paper_color: Option<Colo
     let moved = moves.clone();
     let texture = Rc::new(Cell::new(None));
     let tex = texture.clone();
+    let view_clip = Rc::new(Cell::new(None::<Rect>));
+    let clipped = view_clip.clone();
     let mut settings = Settings::default();
     let mut fields = DialogFields::new();
     let printers = vec![Printer::new("Synthetic")];
@@ -46,7 +49,12 @@ fn rig_with(enabled: bool, image: Rect, selected: Rect, paper_color: Option<Colo
         if enabled {
             sheet = sheet.crop(PrintCrop::new(current.get(), vec2(1.0 / 600.0, 1.0 / 400.0)).unwrap());
         }
+        let outer_clip = ui.clip_rect();
+        if let Some(clip) = clipped.get() {
+            ui.set_clip_rect(outer_clip.intersect(clip));
+        }
         let out = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields)).sheet(&sheet).ready(true).show(ui);
+        ui.set_clip_rect(outer_clip);
         moved.set(moved.get() + out.moved.len());
         for rect in out.cropped {
             current.set(rect);
@@ -54,7 +62,7 @@ fn rig_with(enabled: bool, image: Rect, selected: Rect, paper_color: Option<Colo
         }
     });
     fixture.room(vec2(1200.0, 900.0)).settle();
-    CropFixture { fixture, crop, updates, moves, texture }
+    CropFixture { fixture, crop, updates, moves, texture, view_clip }
 }
 
 #[trial]
@@ -421,4 +429,29 @@ fn ordinary_in_view_markers_keep_their_absolute_geometry_and_mapping() {
     assert!((crop.get().left() - initial().left() - 0.1).abs() < 1e-5);
     assert_eq!(crop.get().max, initial().max);
     assert_eq!(crop.get().top(), initial().top());
+}
+
+#[trial]
+fn partially_clipped_preview_uses_the_same_visible_handles_for_hits_response_and_paint() {
+    let overhang = Rect::from_min_max(pos2(-300.0, -400.0), pos2(600.0, 800.0));
+    let full = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    for (edge, label) in CROP_LABELS.into_iter().enumerate() {
+        let CropFixture { fixture: mut f, crop, moves, texture, view_clip, .. } = rig_with(true, overhang, full, None);
+        let preview = f.by_label("Print preview image").unwrap().rect;
+        let clip = Rect::from_min_max(preview.min + preview.size() * vec2(0.3, 0.25), preview.max - preview.size() * vec2(0.2, 0.2));
+        view_clip.set(Some(clip));
+        f.frame(Vec::new());
+        for name in CROP_LABELS {
+            let target = f.by_label(name).unwrap();
+            assert!(clip.contains_rect(target.rect));
+            painted_marker(&mut f, texture.get().unwrap(), target.rect);
+        }
+        let target = f.by_label(label).unwrap();
+        let delta = if edge < 2 { vec2(if edge == 0 { 10.0 } else { -10.0 }, 0.0) } else { vec2(0.0, if edge == 2 { 10.0 } else { -10.0 }) };
+        f.drag_hold_at(target.center(), delta).settle();
+        assert_ne!(crop.get(), full, "the visible proxy is the real press target: edge {edge}");
+        assert_eq!(moves.get(), 0);
+        f.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(crop.get(), full);
+    }
 }

@@ -596,7 +596,7 @@ fn crop_handles(image: Rect, paper: Rect, crop: PrintCrop, visible: Rect, half: 
     let half = half.min(visible.width().min(visible.height()) / (count as f32 * 2.0));
     let safe = visible.shrink(half);
     let original = crop_markers(image, paper, crop);
-    let in_view = original.map(|point| safe.contains(point));
+    let in_view = original.map(|point| visible.contains_rect(Rect::from_center_size(point, Vec2::splat(half * 2.0))));
     let mut points = original;
     // Existing visible targets retain both their positions and the crossing-triangle rule.
     let mut occupied = std::array::from_fn::<_, 4, _>(|edge| in_view[edge].then(|| Rect::from_center_size(original[edge], Vec2::splat(half * 2.0))));
@@ -608,7 +608,7 @@ fn crop_handles(image: Rect, paper: Rect, crop: PrintCrop, visible: Rect, half: 
         let mut best: Option<(Pos2, f32)> = None;
         let mut consider = |point: Pos2| {
             let bounds = Rect::from_center_size(point, Vec2::splat(half * 2.0));
-            if !occupied.iter().flatten().any(|other| other.intersect(bounds).is_positive()) {
+            if visible.contains_rect(bounds) && !occupied.iter().flatten().any(|other| other.intersect(bounds).is_positive()) {
                 let distance = point.distance_sq(preferred);
                 if best.is_none_or(|(_, before)| distance < before) {
                     best = Some((point, distance));
@@ -754,7 +754,7 @@ impl Component for PrintPreview<'_> {
         part.cursor(CursorIcon::Move);
         if let Some(crop) = self.sheet.crop {
             let paper = place.rect(Rect::from_min_size(Pos2::ZERO, self.sheet.paper));
-            let Some(handles) = crop_handles(place.rect(image), paper, crop, rect.intersect(cx.clip), cx.style.handle) else { return };
+            let Some(handles) = crop_handles(place.rect(image), paper, crop, rect.intersect(cx.ui.clip_rect()), cx.style.handle) else { return };
             let markers = handles.points;
             let bounds = markers.map(|at| Rect::from_center_size(at, Vec2::splat(handles.half * 2.0)));
             for (i, (key, at)) in CROP_EDGES.into_iter().zip(markers).enumerate() {
@@ -945,7 +945,7 @@ impl Component for PrintPreview<'_> {
         }
         outline(RuleKind::Edge, paper);
         if let (Some(crop), Some(image)) = (sheet.crop, displayed_image)
-            && let Some(handles) = crop_handles(image, paper, crop, cx.rect.intersect(cx.visible), style.handle)
+            && let Some(handles) = crop_handles(image, paper, crop, painter.with_draw(|draw| draw.clip_rect()), style.handle)
         {
             for (i, at) in handles.points.into_iter().enumerate() {
                 let points = crop_marker_points(at, handles.half, i);
