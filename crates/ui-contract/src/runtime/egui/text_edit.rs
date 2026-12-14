@@ -698,14 +698,28 @@ pub(crate) fn seed_history(ctx: &Context, id: Id, text: &str) {
     state.store(ctx, id);
 }
 
-/// Adds `text`, with the widget's caret, to its undo history as the latest step. The widget records a step only once the
-/// text has rested for a moment, so typing that is replaced before then would be lost.
-pub(crate) fn record_history(ctx: &Context, id: Id, text: &str) {
-    let Some(mut state) = TextEditState::load(ctx, id) else { return };
-    let mut undoer = state.undoer();
-    undoer.add_undo(&(state.cursor.char_range().unwrap_or_default(), text.to_owned()));
+/// Undo steps preserved across consecutive changes the host makes before the user edits again.
+pub(crate) type TypingHistory = egui::util::undoer::Undoer<(CCursorRange, String)>;
+
+/// Keeps the last typed text even if it had no time to settle. On another host refresh, restores the same history
+/// instead of appending the typing after a host value that egui may have recorded in the meantime.
+pub(crate) fn keep_typing(ctx: &Context, id: Id, text: &str, retained: &mut Option<std::sync::Arc<TypingHistory>>) -> bool {
+    let Some(mut state) = TextEditState::load(ctx, id) else { return false };
+    let undoer = if let Some(retained) = retained {
+        (**retained).clone()
+    } else {
+        let now = (state.cursor.char_range().unwrap_or_default(), text.to_owned());
+        let mut undoer = state.undoer();
+        if text_step(&mut undoer.clone(), &now, false).is_none() {
+            return false;
+        }
+        undoer.add_undo(&now);
+        *retained = Some(std::sync::Arc::new(undoer.clone()));
+        undoer
+    };
     state.set_undoer(undoer);
     state.store(ctx, id);
+    true
 }
 
 /// Whether the widget's field has an undo step and a redo step, as `(undo, redo)`, against its current text `text`

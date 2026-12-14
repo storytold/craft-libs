@@ -1057,7 +1057,7 @@ pub(crate) fn run<C: Component>(
     let stepped = std::mem::take(&mut state.stepped);
     let answered = std::mem::take(&mut state.applied);
     let widget = adapter::text_id(cx.core.id, part.key);
-    if stepped || (replaced && (answered || !adapter::keep_typing(&cx.core.ctx, widget, &state))) {
+    if stepped || (replaced && (answered || !adapter::keep_typing(&cx.core.ctx, widget, &mut state))) {
         adapter::clear_history(&cx.core.ctx, widget, &mut state);
     }
     if state.start.is_none() {

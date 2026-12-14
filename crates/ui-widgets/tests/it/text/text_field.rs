@@ -71,11 +71,15 @@ fn an_ordinary_text_field_keeps_its_typed_undo_across_a_host_refresh() {
         // Two refreshes: the history holds the typing, not the host's own values.
         for host in ["host refresh", "second refresh"] {
             *text.borrow_mut() = host.to_owned();
-            fixture.advance(2.0).settle();
+            fixture.settle().advance(2.0).settle();
             assert_eq!(&*text.borrow(), host, "the host's value shows until the user asks for Undo");
         }
         fixture.key(Key::Z, Modifiers::COMMAND).settle();
         assert_eq!(&*text.borrow(), "typed note", "Undo goes back to the typed text (rest {rest})");
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        assert_eq!(&*text.borrow(), "starting note", "Undo skips the intermediate host value (rest {rest})");
+        fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+        assert_eq!(&*text.borrow(), "typed note", "Redo returns to the typing first (rest {rest})");
         fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).settle();
         assert_eq!(&*text.borrow(), "second refresh", "Redo goes forward to the host's value (rest {rest})");
     }
