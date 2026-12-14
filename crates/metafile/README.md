@@ -240,7 +240,7 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 
 A limit that stops the parse sets `Picture::truncated`, and a bitmap, metafile image or pattern
 brush whose pixels were not read is counted in `Picture::dropped_images`. These are not reported:
-the limits that cut a path, a string, a clip region, a pen style or an EMF+ point list or gradient
+the limits that cut a string, a clip region, a pen style or an EMF+ point list or gradient
 short, items left out by the clipping and masking limits, and an EMF+ continued object whose pieces
 never complete.
 
