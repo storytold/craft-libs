@@ -150,13 +150,16 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[trial]
     fn a_slow_or_cancelled_conversion_is_stopped() {
+        use std::os::unix::process::ExitStatusExt;
         let sleeping = || std::process::Command::new("sleep").arg("30").spawn().unwrap();
-        let started = Instant::now();
+        // Killed, not waited for: the reaped child ended on a signal, not by finishing its sleep.
+        let killed = |child: &mut Child| child.try_wait().unwrap().is_some_and(|s| s.signal().is_some());
         let mut child = sleeping();
         assert!(matches!(wait(&mut child, Duration::from_millis(200), || false), Waited::TimedOut));
+        assert!(killed(&mut child));
         let mut child = sleeping();
         assert!(matches!(wait(&mut child, Duration::from_secs(60), || true), Waited::Cancelled));
-        assert!(started.elapsed() < Duration::from_secs(10), "both were killed, not waited for");
+        assert!(killed(&mut child));
         let mut done = std::process::Command::new("true").spawn().unwrap();
         assert!(matches!(wait(&mut done, Duration::from_secs(60), || false), Waited::Exited(s) if s.success()));
     }
