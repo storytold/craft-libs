@@ -6,7 +6,7 @@
 //! controls' built-in look. Under high contrast every control draws its built-in look, because a skin cannot promise
 //! the contrast the theme's high-contrast tokens give.
 
-use crate::contract::{MemoKey, MemoProps, PaintUi};
+use crate::contract::{MemoProps, PaintUi};
 use crate::primitives::ContentPainterCx;
 use crate::runtime::env::EnvValue;
 use crate::style::{UiTokens, rgba_color};
@@ -24,21 +24,28 @@ pub use console::{ConsolePalette, ConsoleSkin};
 use super::SliderThumb;
 
 /// How the angle dials and faders of a scope paint. The default is the built-in look.
-#[derive(Clone, Default, EnvValue)]
+#[derive(Clone, Default, EnvValue, MemoProps)]
 #[env(style)]
 #[non_exhaustive]
 pub enum ControlSkin {
     /// The controls' own look: `DialLook`, `DialSize` and the slider's thumb shape decide it.
     #[default]
     Standard,
-    /// A look the app paints in code.
-    Painted(Arc<dyn SkinPainter>),
+    /// A look the app paints in code; made by [`ControlSkin::painted`].
+    #[non_exhaustive]
+    Painted {
+        /// The painter's [`key`](SkinPainter::key), taken when the skin is made.
+        key: u64,
+        /// What paints the controls.
+        #[memo_props(covered_by = "key", reason = "the painter's key names everything it paints, and it cannot change")]
+        painter: Arc<dyn SkinPainter>,
+    },
 }
 
 impl ControlSkin {
     /// A skin painted by `painter`.
     pub fn painted(painter: impl SkinPainter) -> Self {
-        ControlSkin::Painted(Arc::new(painter))
+        ControlSkin::Painted { key: painter.key(), painter: Arc::new(painter) }
     }
 
     /// The console skin with its colours from the theme: see [`ConsoleSkin`].
@@ -50,7 +57,7 @@ impl ControlSkin {
     /// which always draws the built-in look.
     pub(crate) fn painter(&self, contrast: Contrast) -> Option<&dyn SkinPainter> {
         match self {
-            ControlSkin::Painted(painter) if contrast != Contrast::High => Some(painter.as_ref()),
+            ControlSkin::Painted { painter, .. } if contrast != Contrast::High => Some(painter.as_ref()),
             _ => None,
         }
     }
@@ -60,7 +67,7 @@ impl ControlSkin {
     pub(crate) fn in_paint(ui: &PaintUi<'_>) -> Option<Arc<dyn SkinPainter>> {
         let contrast = ui.with_style(craft_theme::Variant::SECONDARY, |cx| cx.contrast());
         match ui.env.get::<ControlSkin>() {
-            ControlSkin::Painted(painter) if contrast != Contrast::High => Some(painter),
+            ControlSkin::Painted { painter, .. } if contrast != Contrast::High => Some(painter),
             _ => None,
         }
     }
@@ -68,7 +75,7 @@ impl ControlSkin {
     fn key(&self) -> Option<u64> {
         match self {
             ControlSkin::Standard => None,
-            ControlSkin::Painted(painter) => Some(painter.key()),
+            ControlSkin::Painted { key, .. } => Some(*key),
         }
     }
 }
@@ -77,7 +84,7 @@ impl fmt::Debug for ControlSkin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ControlSkin::Standard => f.write_str("Standard"),
-            ControlSkin::Painted(painter) => f.debug_tuple("Painted").field(&painter.name()).finish(),
+            ControlSkin::Painted { painter, .. } => f.debug_tuple("Painted").field(&painter.name()).finish(),
         }
     }
 }
@@ -94,18 +101,6 @@ impl Eq for ControlSkin {}
 impl Hash for ControlSkin {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.key().hash(state);
-    }
-}
-
-impl MemoProps for ControlSkin {
-    fn key(&self, key: &mut MemoKey) {
-        match ControlSkin::key(self) {
-            None => key.write(&[0]),
-            Some(value) => {
-                key.write(&[1]);
-                key.write(&value.to_le_bytes());
-            }
-        }
     }
 }
 
@@ -212,6 +207,11 @@ impl<'a> SkinCx<'a> {
         SkinCx { painter, tokens }
     }
 
+    /// The theme's thinnest line width, for hairlines a skin draws.
+    pub fn hairline(&self) -> f32 {
+        self.tokens.stroke.thin
+    }
+
     /// The painter, clipped to the control's rect.
     pub fn painter(&self) -> &egui::Painter {
         &self.painter.painter
@@ -234,10 +234,4 @@ impl<'a> SkinCx<'a> {
         let stops = [(0.0, crate::style::DataColor::new(top)), (1.0, crate::style::DataColor::new(bottom))];
         self.painter.ramp(rect, radius, &stops, Axis::Y);
     }
-}
-
-/// `color` moved towards white by `share` (positive) or towards black by `-share` (negative), in gamma space.
-pub fn shade(color: Color32, share: f32) -> Color32 {
-    // design: allow(a shade blends towards pure white or black, which are not theme colours but the ends of the blend)
-    if share >= 0.0 { color.lerp_to_gamma(Color32::WHITE, share) } else { color.lerp_to_gamma(Color32::BLACK, -share) }
 }

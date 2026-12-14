@@ -2,7 +2,7 @@
 //! inside an arc lit from its centre to the value; the fader is a narrow dark slot with a tall lit cap whose groove
 //! marks the value.
 
-use super::{DialFace, SkinCx, SkinPainter, SliderHandle, SliderTrack, shade};
+use super::{DialFace, SkinCx, SkinPainter, SliderHandle, SliderTrack};
 use crate::style::UiTokens;
 use crate::value_drag::SliderThumb;
 use craft_behavior::Axis;
@@ -22,8 +22,8 @@ const ARC_POINTS: usize = 24;
 const KNOB_DROP: f32 = 1.0;
 /// The knob's shadow's opacity, of 255.
 const KNOB_SHADOW: u8 = 90;
-/// The knob face's shading at its top and its bottom ([`shade`] shares).
-const KNOB_SHADES: [f32; 2] = [0.14, -0.2];
+/// How far the knob face blends towards the theme's light edge at its top and towards its shadow at its bottom.
+const KNOB_SHADES: [f32; 2] = [0.14, 0.2];
 /// The ring's line width.
 const RING_WIDTH: f32 = 1.5;
 /// The pointer's line width.
@@ -104,7 +104,6 @@ impl ConsolePalette {
             slot: c(colors.line.frame),
             shadow: c(colors.surface.shadow).to_opaque(),
             light: c(colors.edge.light).to_opaque(),
-            // design: allow(the cap is the skin's artwork, the same light grey part in every theme)
             cap: [grey(34), grey(236), grey(104), grey(214), grey(150), grey(30)],
             disabled_fill: c(colors.state.disabled_fill),
             disabled_edge: c(colors.text.disabled),
@@ -179,7 +178,8 @@ impl SkinPainter for ConsoleSkin {
         if enabled {
             painter.circle_filled(center + Vec2::new(0.0, KNOB_DROP), knob, palette.shadow.gamma_multiply_u8(KNOB_SHADOW));
             let face = Rect::from_center_size(center, Vec2::splat(2.0 * knob));
-            let [top, bottom] = KNOB_SHADES.map(|share| shade(palette.knob, share));
+            let [lift, sink] = KNOB_SHADES;
+            let (top, bottom) = (palette.knob.lerp_to_gamma(palette.light, lift), palette.knob.lerp_to_gamma(palette.shadow, sink));
             cx.vertical_gradient(face, knob, top, bottom);
         } else {
             painter.circle_filled(center, knob, palette.disabled_fill);
@@ -203,11 +203,12 @@ impl SkinPainter for ConsoleSkin {
         painter.rect_filled(slot, SLOT_RADIUS, palette.slot);
         let [dark, light] = SLOT_EDGES;
         let inset = SLOT_RADIUS / 2.0;
-        painter.vline(slot.min.x + 0.5, slot.min.y + inset..=slot.max.y - inset, Stroke::new(1.0, palette.shadow.gamma_multiply_u8(dark)));
+        let hairline = cx.hairline();
+        painter.vline(slot.min.x + 0.5, slot.min.y + inset..=slot.max.y - inset, Stroke::new(hairline, palette.shadow.gamma_multiply_u8(dark)));
         painter.vline(
             slot.max.x + 0.5,
             slot.min.y + SLOT_RADIUS..=slot.max.y - SLOT_RADIUS,
-            Stroke::new(1.0, palette.light.gamma_multiply_u8(light)),
+            Stroke::new(hairline, palette.light.gamma_multiply_u8(light)),
         );
     }
 
@@ -239,7 +240,7 @@ impl SkinPainter for ConsoleSkin {
         let face = cap.shrink(1.0);
         cx.vertical_gradient(face, CAP_RADIUS - 1.0, upper_top, upper_bottom);
         cx.vertical_gradient(Rect::from_x_y_ranges(face.x_range(), y + 1.0..=face.max.y - 2.0), 0.0, lower_top, lower_bottom);
-        painter.hline(face.min.x + 2.0..=face.max.x - 2.0, face.min.y + 1.5, Stroke::new(1.0, palette.light.gamma_multiply_u8(CAP_SHINE)));
+        painter.hline(face.min.x + 2.0..=face.max.x - 2.0, face.min.y + 1.5, Stroke::new(cx.hairline(), palette.light.gamma_multiply_u8(CAP_SHINE)));
         painter.hline(face.x_range(), y, Stroke::new(CAP_GROOVE, groove));
         notches(rim);
     }

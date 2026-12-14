@@ -15,7 +15,7 @@ pub use angle_dial::{AngleDial, AngleDialStyle, AngleOrientation, DialDrag, Dial
 pub use craft_behavior::{DragModifier, DragModifiers};
 pub use point_picker::{Backdrop, PointDrag, PointMark, PointPicker, PointPickerLeast, PointPickerStyle, PointPickerWords, SamePoint};
 pub use range_slider::{RangeSlider, RangeSliderForm, RangeSliderStyle};
-pub use skin::{ConsolePalette, ConsoleSkin, ControlSkin, DialFace, SkinCx, SkinPainter, SkinState, SliderHandle, SliderTrack, shade};
+pub use skin::{ConsolePalette, ConsoleSkin, ControlSkin, DialFace, SkinCx, SkinPainter, SkinState, SliderHandle, SliderTrack};
 pub use slider::{Slider, SliderStyle, SliderThumb, TrackPress};
 pub use thumb_row::{
     Anchor, Follow, Neighbours, OffThumbs, Order, RowOp, RowRules, SpanEnd, SpanFace, SpanInk, Thumb, ThumbHold, ThumbOp, ThumbRow, ThumbRowOutput,
