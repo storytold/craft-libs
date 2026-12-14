@@ -6,11 +6,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::Mixed;
-use craft_imaging::ui::adjust::{AdjustSession, HueRangeValue, HueSaturation, HueSaturationEditor};
+use craft_imaging::ui::adjust::{AdjustContext, AdjustSession, HostedAdjustDialog, HueRangeValue, HueSaturation, HueSaturationEditor};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, Role};
 use craft_ui::testing::{Fixture, trial};
-use egui::vec2;
+use egui::{Key, Modifiers, vec2};
 
 // ---------------------------------------------------------------------------------------------
 // Hue/Saturation
@@ -36,6 +36,10 @@ struct HueHost {
 
 /// The Hue/Saturation editor over `start`, with an engine that changes nothing and notes what it was asked.
 fn hue_saturation(start: HueSaturation) -> (Fixture, Rc<RefCell<HueHost>>) {
+    hue_saturation_in(start, AdjustContext::dialog(true))
+}
+
+fn hue_saturation_in(start: HueSaturation, context: AdjustContext) -> (Fixture, Rc<RefCell<HueHost>>) {
     let host = Rc::new(RefCell::new(HueHost { value: start, shown: None, asked: Vec::new() }));
     let held = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
@@ -46,7 +50,7 @@ fn hue_saturation(start: HueSaturation) -> (Fixture, Rc<RefCell<HueHost>>) {
             noted.borrow_mut().push((*value, color));
             color
         };
-        *shown = HueSaturationEditor::new("Hue/Saturation", Bind::bound(value)).adjusted(&engine).show(ui).shown_range;
+        *shown = HueSaturationEditor::new("Hue/Saturation", Bind::bound(value)).adjusted(&engine).context(context).show(ui).shown_range;
         *asked = noted.into_inner();
     });
     fixture.room(vec2(400.0, 640.0));
@@ -179,4 +183,119 @@ fn reset_returns_to_the_values_found_when_edited_else_defaults() {
     assert!(!session.is_edited());
     session.edited();
     assert_eq!(session.start(), Some(&5));
+}
+
+// #14751: editor-only dialog presentation; action columns and app adoption are separate.
+
+#[trial]
+fn hue_dialog_plain_numbers_keep_unit_parsing_and_properties_readouts() {
+    let start = HueSaturation { hue: 30.0, saturation: 20.0, lightness: 10.0, ..HueSaturation::default() };
+    for dialog in [true, false] {
+        let context = if dialog { AdjustContext::dialog(true) } else { AdjustContext::properties(true) };
+        let (mut fixture, host) = hue_saturation_in(start, context);
+        let values: Vec<_> =
+            fixture.by_role(Role::SPIN_BUTTON).iter().map(|field| fixture.tree().value_of(field.node).unwrap_or_default().to_owned()).collect();
+        assert_eq!(values.len(), 3);
+        assert_eq!(values.iter().any(|text| text.contains('°')), !dialog);
+        assert_eq!(values.iter().any(|text| text.contains('%')), !dialog);
+        assert_eq!(fixture.by_label("Before - After").is_some(), dialog);
+        let hue = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|field| fixture.tree().name_of(field.node) == Some("Hue"))
+            .expect("the numeric Hue field");
+        fixture.click(&hue).key(Key::A, Modifiers::COMMAND).type_text("45°").key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(host.borrow().value.hue, 45.0, "hidden suffixes retain the same degree reader");
+        let saturation = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|field| fixture.tree().name_of(field.node) == Some("Saturation"))
+            .expect("the numeric Saturation field");
+        fixture.click(&saturation).key(Key::A, Modifiers::COMMAND).type_text("25%").key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(host.borrow().value.saturation, 25.0);
+        assert_eq!(host.borrow().value.lightness, start.lightness);
+    }
+}
+
+#[trial]
+fn hue_dialog_samples_rotate_both_bars_without_rotating_stored_values() {
+    let start = HueSaturation { hue: 25.0, lightness: 10.0, ..HueSaturation::default() };
+    for dialog in [true, false] {
+        let context = if dialog { AdjustContext::dialog(true) } else { AdjustContext::properties(true) };
+        let (_, host) = hue_saturation_in(start, context);
+        let host = host.borrow();
+        let samples: Vec<_> = host
+            .asked
+            .iter()
+            .rev()
+            .take(37)
+            .rev()
+            .map(|(value, colour)| {
+                assert_eq!(*value, start, "the engine receives the original adjustment");
+                *colour
+            })
+            .collect();
+        assert_eq!(samples.len(), 37);
+        let red = |c: Srgba| c.r > 0.99 && c.g < 0.01 && c.b < 0.01;
+        let cyan = |c: Srgba| c.r < 0.01 && c.g > 0.99 && c.b > 0.99;
+        assert_eq!(cyan(samples[0]) && red(samples[18]) && cyan(samples[36]), dialog);
+        assert_eq!(red(samples[0]) && cyan(samples[18]) && red(samples[36]), !dialog);
+        assert_eq!(host.value, start);
+    }
+}
+
+#[trial]
+fn hue_dialog_reds_thumb_hits_and_drag_use_the_rotated_coordinate() {
+    let (mut fixture, host) = hue_saturation(HueSaturation::default());
+    click(&mut fixture, "Reds");
+    let names = ["Range start", "Fully affected start", "Fully affected end", "Range end"];
+    let markers: Vec<_> = names.iter().map(|label| fixture.by_label(label).expect("the actual thumb hit target")).collect();
+    assert!(markers.windows(2).all(|pair| pair[0].center().x < pair[1].center().x), "Reds form one contiguous block");
+    let before = host.borrow().value;
+    let step = markers[3].center().x - markers[2].center().x;
+    fixture.drag(&markers[3], vec2(step / 2.0, 0.0)).settle();
+    let after = host.borrow().value;
+    assert!(after.ranges[0].bounds[3] > before.ranges[0].bounds[3]);
+    assert_eq!(&after.ranges[0].bounds[..3], &before.ranges[0].bounds[..3]);
+    assert_eq!(&after.ranges[1..], &before.ranges[1..]);
+    assert_eq!((after.hue, after.saturation, after.lightness), (before.hue, before.saturation, before.lightness));
+
+    let (mut properties, _) = hue_saturation_in(HueSaturation::default(), AdjustContext::properties(true));
+    click(&mut properties, "Reds");
+    let start = properties.by_label("Range start").unwrap();
+    let end = properties.by_label("Range end").unwrap();
+    assert!(start.center().x > end.center().x, "Properties retains its existing wrap seam");
+}
+
+#[trial]
+fn hue_dialog_thumb_drag_cancel_restores_exact_fractional_bounds() {
+    let mut start = HueSaturation::default();
+    start.ranges[0].bounds = [-44.125, -14.25, 15.375, 45.5];
+    let (mut fixture, host) = hue_saturation(start);
+    click(&mut fixture, "Reds");
+    assert_eq!(host.borrow().value, start, "idle projection never rounds the stored range");
+    let target = fixture.by_label("Range end").expect("end thumb");
+    fixture.drag_hold_at(target.center(), vec2(12.0, 0.0)).settle();
+    assert_ne!(host.borrow().value, start, "the actual pointer drag began");
+    fixture.key(Key::Escape, Modifiers::NONE).release_at(target.center() + vec2(12.0, 0.0)).settle();
+    assert_eq!(host.borrow().value, start, "cancellation restores the original whole adjustment");
+}
+
+#[trial]
+fn hue_editor_presentation_does_not_claim_initial_field_focus() {
+    use craft_ui::dialog::DialogHost;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(800.0, 800.0));
+    host.borrow_mut().open(HostedAdjustDialog::<HueSaturation>::new("hue-layout", "Hue/Saturation", HueSaturation::default(), |ui, value, cx| {
+        let _ = HueSaturationEditor::new("Hue/Saturation", Bind::bound(value)).context(cx.context).show(ui);
+        None
+    }));
+    fixture.settle();
+    let focused = fixture.tree().focused_key();
+    assert!(fixture.by_role(Role::SPIN_BUTTON).iter().all(|field| field.node != focused), "opening does not focus a numeric field");
+    let original = host.borrow().get::<HostedAdjustDialog<HueSaturation>>().unwrap().value().clone();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(*host.borrow().get::<HostedAdjustDialog<HueSaturation>>().unwrap().value(), original);
 }
