@@ -362,7 +362,11 @@ fn a_sole_current_hold_uses_complete_reset_with_the_same_conflict_behavior_as_im
             assert!(rig.has("Save: Ctrl+S"), "the restored normal binding is visible");
             assert!(!rig.has("Save: Hold X"));
             assert!(!rig.has("Save: press keys") && !rig.shared.borrow().state.is_recording(), "no inaccessible pending cell");
-            assert!(!enabled(&rig, "Accept"));
+            if pending {
+                assert!(!enabled(&rig, "Accept"), "the pending editor has no cell awaiting acceptance");
+            } else {
+                assert!(!rig.has("Accept"), "the immediate editor has no pending Accept row");
+            }
             let shared = rig.shared.borrow();
             assert!(shared.state.snapshot(&shared.km).unwrap().can_undo, "reset keeps the existing undoable edit");
             let clashes = shared.km.conflicts().into_iter().filter(|clash| !shared.km.twins_in(clash)).count();
