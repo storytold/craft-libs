@@ -76,6 +76,7 @@ pub trait Font {
 }
 /// Pen-down strokes and advance in font units.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct Glyph {
     pub strokes: Vec<Vec<Point>>,
     pub advance: Point,
