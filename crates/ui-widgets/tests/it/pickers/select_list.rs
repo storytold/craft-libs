@@ -754,3 +754,53 @@ fn select_enter_policy_preserves_moves_popup_pick_and_cancel() {
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     assert_eq!(value(&mut fixture), 1, "closed navigation still skips the disabled first row");
 }
+
+/// The entries of a rack-long select: None, then 1 004 channels, one named far wider than any window.
+const RACK: u16 = 1005;
+/// The channel whose name is wider than the window.
+const WIDE: u16 = 1003;
+
+/// The name of rack entry `at`.
+fn rack_name(at: u16) -> String {
+    match at {
+        0 => "None".to_owned(),
+        WIDE => format!("{at} {}", "Very long channel name ".repeat(40).trim_end()),
+        _ => format!("{at} Channel"),
+    }
+}
+
+/// A select over a rack of [`RACK`] entries with None first, holding None.
+fn rack(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries: Vec<Entry<u16>> = (0..RACK).map(|at| Entry::new(at, rack_name(at))).collect();
+    Select::new("Channel", data.bind("value", 0u16), &entries).show(ui).into()
+}
+
+/// A single-choice list as long as a big rack lays out only the rows in view, and its keys reach every entry: End the
+/// last far out of sight, Up the one wider than the window, Page Up a list's height back, Home None at the top, and
+/// Enter picks (LoopCraft #115: the Envelope Controller's channel picker over 1 005 channels).
+#[trial]
+fn a_rack_long_list_lays_out_the_rows_in_view_and_its_keys_reach_every_entry() {
+    let mut fixture = Fixture::story(&Story::new("select_rack", rack));
+    fixture.room(Vec2::new(480.0, 400.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    let laid_out = fixture.by_role(Role::LIST_BOX_OPTION).len();
+    assert!(laid_out > 0 && laid_out < usize::from(RACK), "only the rows in view are laid out: {laid_out} of {RACK}");
+    let value = |fixture: &mut Fixture| *fixture.data().value("value", 0u16);
+
+    fixture.key(Key::End, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), RACK - 1, "End reaches the last entry");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), WIDE, "Up reaches the entry wider than the window");
+    let window = fixture.ctx().content_rect();
+    let wide = fixture.by_label(&rack_name(WIDE)).expect("the wide row the keys reached is laid out").rect;
+    assert!(window.intersects(wide), "the wide row is in view: {wide:?} in {window:?}");
+    fixture.key(Key::PageUp, Modifiers::NONE).settle();
+    let paged = value(&mut fixture);
+    assert!(paged < WIDE - 1 && paged > 0, "Page Up goes back a list's height: {paged}");
+    fixture.key(Key::Home, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 0, "Home reaches None at the top");
+    fixture.key(Key::End, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture), "Enter picks and closes the list");
+    assert_eq!(value(&mut fixture), RACK - 1, "the entry Enter picked is the value");
+}
