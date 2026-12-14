@@ -112,6 +112,17 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
         if e.color == Some(TextColor::Auto) {
             x.color = Some(TextColor::Auto);
         }
+        // The same for the other things the run can switch off that `Fmt` cannot say: direct
+        // baseline, no highlight and no double strike stand over the style's.
+        if e.vert_align == Some(VertAlign::Baseline) {
+            x.vert_align = Some(VertAlign::Baseline);
+        }
+        if e.highlight == Some(craft_wordmodel::props::Highlight::None) {
+            x.highlight = Some(craft_wordmodel::props::Highlight::None);
+        }
+        if e.double_strike == Some(false) {
+            x.double_strike = Some(false);
+        }
         // Hidden is not one of `Fmt`'s fields: it lives in the run's extra, so the style's
         // hidden is resolved here, the run's own statement standing over it. A format with no
         // character stylesheet then writes the run as hidden, and its objects stay out too.
@@ -161,10 +172,13 @@ pub fn with_char_style(styles: &craft_wordmodel::styles::StyleSheet, f: &Fmt) ->
     let mut out = f.clone();
     out.bold = flag(f.bold, off(extra.and_then(|x| x.bold)), base.bold);
     out.italic = flag(f.italic, off(extra.and_then(|x| x.italic)), base.italic);
-    out.strike = flag(f.strike, off(extra.and_then(|x| x.strike)), base.strike);
+    // A direct "no double strike" takes away a strike the style has only as a double strike.
+    let styled = effective(styles, &CharProps { style: Some(id.to_string()), ..Default::default() });
+    let double_off = off(extra.and_then(|x| x.double_strike)) && styled.strike != Some(true);
+    out.strike = flag(f.strike, off(extra.and_then(|x| x.strike)) || double_off, base.strike);
     out.underline = if underline == Some(Underline::None) { false } else { f.underline || base.underline };
-    // A direct superscript or subscript stands over the style's.
-    if !f.sup && !f.sub {
+    // A direct superscript, subscript or baseline stands over the style's.
+    if !f.sup && !f.sub && extra.and_then(|x| x.vert_align) != Some(VertAlign::Baseline) {
         (out.sup, out.sub) = (base.sup, base.sub);
     }
     // The style's monospaced font is code, unless the run has a font of its own.
@@ -183,7 +197,9 @@ pub fn with_char_style(styles: &craft_wordmodel::styles::StyleSheet, f: &Fmt) ->
         out.font = base.font;
     }
     if out.background.is_none() {
-        out.background = base.background;
+        // No highlight of its own takes away the style's highlight, not its shading.
+        let no_highlight = extra.is_some_and(|x| x.highlight == Some(craft_wordmodel::props::Highlight::None));
+        out.background = if no_highlight { styled.shading } else { base.background };
     }
     Some(out)
 }
@@ -617,8 +633,15 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
         let mut f = run_fmt(doc, p.props.style.as_deref(), props, in_code, opts);
         if tracked {
             (f.ins, f.del) = rev_marks(doc, props);
-            f.fmt_change =
-                props.fmt_change.as_deref().map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: fmt_of(&doc.styles, &c.old, in_code) }));
+            f.fmt_change = props.fmt_change.as_deref().map(|c| {
+                let mut old = fmt_of(&doc.styles, &c.old, in_code);
+                // Like the run itself: a monospaced font stays a font of its name, not the code flag.
+                if opts.chars && old.code {
+                    old.code = false;
+                    old.font = effective(&doc.styles, &c.old).shown_font().map(Arc::from);
+                }
+                Box::new(FmtChange { mark: rev_mark(doc, c.rev), old })
+            });
         }
         let mut buf = String::new();
         for c in text.chars() {

@@ -195,9 +195,14 @@ impl Marker<'_> {
     /// the note being written, when `p` is part of one.
     fn para(&mut self, p: &Paragraph, note: Option<u32>) -> Paragraph {
         let mut q = p.clone();
+        // The marker is written with no formatting of its own, so a note reference in hidden text
+        // is dropped with its note, as a hidden picture is.
+        let hidden_runs: Vec<std::ops::Range<usize>> =
+            p.run_ranges().filter(|(_, props)| model::is_hidden(&self.doc.styles, props)).map(|(r, _)| r).collect();
         for off in p.object_offsets().into_iter().rev() {
             let Some(obj) = q.object_at(off).cloned() else { continue };
             let tok = match obj {
+                InlineObject::NoteRef { .. } if hidden_runs.iter().any(|r| r.contains(&off)) => Some(String::new()),
                 InlineObject::NoteRef { id, .. } if note == Some(id) => Some(String::from("S")),
                 InlineObject::NoteRef { .. } if note.is_some() => Some(String::new()),
                 InlineObject::NoteRef { id, kind, .. } => self.doc.parts.get(&id).map(|part| {

@@ -2557,3 +2557,60 @@ fn hidden_text_does_not_leak_into_following_mixed_formatting() {
         assert_ne!(props_at(p, 18).hidden, Some(true), "{:?}", p.runs);
     }
 }
+
+/// A direct baseline, no highlight and no double strike stand over a character style's
+/// superscript, highlight and double strike.
+#[test]
+fn a_direct_off_value_stands_over_a_character_style() {
+    use craft_wordmodel::props::{Highlight, VertAlign};
+    let sup = CharProps { vert_align: Some(VertAlign::Superscript), ..Default::default() };
+    let rtf = export(&styled_run_doc("Sup", sup, CharProps { vert_align: Some(VertAlign::Baseline), ..Default::default() }));
+    assert!(!rtf.contains("\\super"), "{rtf}");
+    let sub = CharProps { vert_align: Some(VertAlign::Subscript), ..Default::default() };
+    let rtf = export(&styled_run_doc("Sub", sub, CharProps { vert_align: Some(VertAlign::Baseline), ..Default::default() }));
+    assert!(!rtf.contains("\\sub"), "{rtf}");
+    let lit = CharProps { highlight: Some(Highlight::Yellow), ..Default::default() };
+    let rtf = export(&styled_run_doc("Lit", lit.clone(), CharProps { highlight: Some(Highlight::None), ..Default::default() }));
+    assert!(!rtf.contains("\\chcbpat"), "{rtf}");
+    assert!(export(&styled_run_doc("Lit", lit, CharProps::default())).contains("\\chcbpat"), "the style's highlight stays where the run says none");
+    let dbl = CharProps { double_strike: Some(true), ..Default::default() };
+    let rtf = export(&styled_run_doc("Dbl", dbl.clone(), CharProps { double_strike: Some(false), ..Default::default() }));
+    assert!(!rtf.contains("\\strike"), "{rtf}");
+    assert!(
+        export(&styled_run_doc("Dbl", dbl, CharProps::default())).contains("\\strike"),
+        "the style's double strike stays where the run says none"
+    );
+}
+
+/// A tracked change that is not a font change does not record one on a monospaced run.
+#[test]
+fn a_tracked_change_on_a_monospaced_run_records_no_font_change() {
+    use craft_wordmodel::props::PropChange;
+    use craft_wordmodel::{Revision, RevisionKind};
+    let rev = vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")];
+    let cp = CharProps {
+        bold: Some(true),
+        font: Some("Consolas".into()),
+        fmt_change: PropChange::boxed(0, CharProps { font: Some("Consolas".into()), ..Default::default() }),
+        ..Default::default()
+    };
+    let rtf = export(&doc_with(vec![craft_wordmodel::Paragraph::with_text("mono", cp)], rev));
+    let start = rtf.find("\\oldcprops").expect("old properties");
+    let old = &rtf[start..start + rtf[start..].find('}').expect("group end")];
+    assert!(!old.contains("\\f"), "the old properties say nothing of the font: {rtf}");
+    assert!(!rtf.contains("Courier New"), "{rtf}");
+}
+
+/// A note reference in hidden text is not exported with its note.
+#[test]
+fn a_footnote_in_hidden_text_is_not_exported() {
+    let mut d = import(br"{\rtf1\ansi A{\super\chftn}{\footnote\pard\plain\fs20 {\super\chftn} SECRET\par} B\par}").unwrap();
+    assert!(export(&d).contains("SECRET"), "a visible note is written");
+    let mut p = first_para(&d).clone();
+    for r in &mut p.runs {
+        r.props.hidden = Some(true);
+    }
+    d.body = vec![craft_wordmodel::para_block(p)];
+    let rtf = export(&d);
+    assert!(!rtf.contains("SECRET") && !rtf.contains("\\footnote"), "{rtf}");
+}
