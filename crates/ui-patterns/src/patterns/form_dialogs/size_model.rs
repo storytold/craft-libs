@@ -581,7 +581,9 @@ impl LinkedSize {
         let (current, original) = (pixels_along(self.current, side), pixels_along(self.original, side));
         let Some(pixels) = self.unit_pixels(side, value, original, self.relative) else { return };
         if self.fitted_paper.is_some() {
-            if value == self.shown(side) {
+            // The other axis can retain a fit after an unlinked edit. Only an
+            // intact edited axis owns this no-op; an invalidated one must scale.
+            if self.paper_pixels(side, self.ppi).is_some() && value == self.shown(side) {
                 self.remember(side, value);
                 return;
             }

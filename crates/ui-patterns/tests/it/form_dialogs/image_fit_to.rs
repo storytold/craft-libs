@@ -262,6 +262,34 @@ fn image_fit_to_equal_unlinked_edits_keep_both_retained_sides() {
 }
 
 #[trial]
+fn image_fit_to_relinked_invalidated_axis_uses_ordinary_linked_scaling() {
+    for (edited, value, intact, paper, unlinked, linked) in [
+        ("width", 8.6, "height", 6.375, PixelSize::new(2580, 1913), PixelSize::new(2580, 1935)),
+        ("height", 6.4, "width", 8.5, PixelSize::new(2550, 1920), PixelSize::new(2560, 1920)),
+    ] {
+        let (mut fixture, host) = rig(true);
+        set(&fixture, &host, "fitTo", json!("letter"));
+        set(&fixture, &host, "constrain", json!(false));
+        set(&fixture, &host, edited, json!(value));
+        fixture.settle();
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, unlinked);
+        assert_eq!(fields(&host)[edited], json!(value));
+        assert_eq!(fields(&host)[intact], json!(paper), "the other axis retains its exact physical fit");
+        set(&fixture, &host, "constrain", json!(true));
+        // An equal edit of the intact axis remains a no-op even after relinking.
+        set(&fixture, &host, intact, json!(paper));
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, unlinked);
+        // The hosted setter deliberately submits equal values: the invalidated
+        // side must now apply the opening ratio to its paired dimension.
+        set(&fixture, &host, edited, json!(value));
+        fixture.settle();
+        assert_eq!(host.borrow_mut().get_mut::<HostedImageSize>().unwrap().confirm(fixture.ctx()).unwrap().size, linked);
+        assert_eq!(fields(&host)[edited], json!(value));
+        assert_eq!(fields(&host)["constrain"], json!(true));
+    }
+}
+
+#[trial]
 fn image_fit_to_two_manual_sides_return_to_ordinary_linked_edit_behavior() {
     use craft_ui::patterns::form_dialogs::LinkedSize;
     for edits in [[("width", 8.6), ("height", 6.4)], [("height", 6.4), ("width", 8.6)]] {
