@@ -62,8 +62,10 @@ fn one_pass_vbr_does_not_starve_the_opening_or_the_pictures_after_an_idr() {
     let opening = mean_psnr(&pics[..6]);
     assert!(opening > steady - 3.0, "opening {opening:.2} dB, steady {steady:.2} dB");
 
-    // The quarter second after a later IDR is not coded coarser than the one before it to pay for the IDR
-    // (2.2 dB lower before the fix).
-    let drop = idrs[1..].iter().map(|&i| mean_psnr(&pics[i - 6..i]) - mean_psnr(&pics[i + 1..i + 7])).sum::<f64>() / 2.0;
-    assert!(drop < 1.25, "the pictures after an IDR are {drop:.2} dB below those before it");
+    // The quarter second after each later IDR is not coded coarser than the one before it to pay for the IDR
+    // (2.2 and 2.1 dB lower before the fix).
+    for &i in &idrs[1..] {
+        let drop = mean_psnr(&pics[i - 6..i]) - mean_psnr(&pics[i + 1..i + 7]);
+        assert!(drop < 1.25, "the pictures after the IDR at {i} are {drop:.2} dB below those before it");
+    }
 }
