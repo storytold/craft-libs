@@ -52,7 +52,6 @@ fn the_first_line_starts_after_a_marker_wider_than_its_hanging_indent() {
 
 struct Options {
     flags: Vec<NotesFlag>,
-    flag_marks: Vec<Option<FlagMark>>,
     policy: NotesFlagPolicy,
     form: NotesEditorForm,
     zoom: f32,
@@ -70,14 +69,8 @@ struct NotesBed {
 
 fn notes_bed(text: &str, flags: Vec<NotesFlag>) -> NotesBed {
     let notes = Rc::new(RefCell::new(NotesText::new(text.split('\n').map(|line| paragraph(vec![run(line, false)])).collect())));
-    let options = Rc::new(RefCell::new(Options {
-        flags,
-        flag_marks: Vec::new(),
-        policy: NotesFlagPolicy::All,
-        form: NotesEditorForm::Document,
-        zoom: 1.0,
-        read_only: false,
-    }));
+    let options =
+        Rc::new(RefCell::new(Options { flags, policy: NotesFlagPolicy::All, form: NotesEditorForm::Document, zoom: 1.0, read_only: false }));
     let contexts = Rc::new(RefCell::new(Vec::new()));
     let discard = Rc::new(Cell::new(false));
     let inks = Rc::new(Cell::new([Color32::TRANSPARENT; 2]));
@@ -98,7 +91,6 @@ fn notes_bed(text: &str, flags: Vec<NotesFlag>) -> NotesBed {
                 let options = shown_options.borrow();
                 let output = NotesEditor::new("Notes", &mut shown_notes.borrow_mut())
                     .flags(&options.flags)
-                    .flag_marks(&options.flag_marks)
                     .flag_policy(options.policy)
                     .form(options.form)
                     .zoom(options.zoom)
@@ -267,7 +259,7 @@ fn same_tone_flags_keep_distinct_marks_and_original_context_targets() {
     let legacy = bed.fixture.frame_shapes();
     assert!(waves(&legacy) > 1 && lines(&legacy).is_empty(), "both legacy flags inherit waves");
 
-    bed.options.borrow_mut().flag_marks = vec![None, Some(FlagMark::Straight)];
+    bed.options.borrow_mut().flags[1] = NotesFlag::new(start..wrapped.chars().count(), Tone::Bad).mark(FlagMark::Straight);
     let mixed = bed.fixture.frame_shapes();
     let straight = lines(&mixed);
     assert!(waves(&mixed) > 0, "the first flag still inherits the wave");

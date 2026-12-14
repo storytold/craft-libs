@@ -86,12 +86,21 @@ pub struct NotesFlag {
     pub range: Range<usize>,
     /// The tone used to paint the flag.
     pub tone: Tone,
+    /// The mark shape of this flag; [`None`] uses the environment's [`FlagMark`]. It never changes context targeting.
+    pub mark: Option<FlagMark>,
 }
 
 impl NotesFlag {
-    /// A flagged character range painted in `tone`.
+    /// A flagged character range painted in `tone` with the environment's [`FlagMark`].
     pub fn new(range: Range<usize>, tone: Tone) -> Self {
-        Self { range, tone }
+        Self { range, tone, mark: None }
+    }
+
+    /// Paints this flag with `mark` instead of the environment's [`FlagMark`].
+    #[must_use]
+    pub fn mark(mut self, mark: FlagMark) -> Self {
+        self.mark = Some(mark);
+        self
     }
 }
 
@@ -195,9 +204,8 @@ impl Cursor {
 /// - An empty editor shows the placeholder, or the empty word when read-only; the editor is named by the notes word.
 /// - Read-only (`Props::read_only`) it filters input to what changes no text and is the presenter's view.
 /// - Bold, italic and underline toggles are the app's commands, not the editor's.
-/// - [`flags`](NotesEditor::flags) paint character ranges with their tone and the environment's [`FlagMark`].
-///   [`flag_marks`](NotesEditor::flag_marks) can override the shape per flag, and [`flag_policy`](NotesEditor::flag_policy)
-///   can hide flags containing the focused live caret.
+/// - [`flags`](NotesEditor::flags) paint character ranges with their tone and the environment's [`FlagMark`], or the
+///   flag's own [`NotesFlag::mark`]; [`flag_policy`](NotesEditor::flag_policy) can hide flags containing the focused live caret.
 /// - Pointer and keyboard context requests report their character and the first containing flag's original index
 ///   through [`NotesEditorOutput::context`], including in read-only editors.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -206,13 +214,9 @@ pub struct NotesEditor<'a> {
     #[common]
     common: Common,
     notes: &'a mut NotesText,
-    /// Flagged character ranges painted with the environment's flag mark and each flag's tone.
+    /// Flagged character ranges painted with each flag's tone and mark, or the environment's flag mark.
     #[prop]
     flags: &'a [NotesFlag],
-    /// Overrides the paint shape of flags by their index in [`Self::flags`].
-    /// Missing entries and [`None`] use the environment's [`FlagMark`]. This leaves context targeting unchanged.
-    #[prop]
-    flag_marks: &'a [Option<FlagMark>],
     /// Hides the caret's flag in paint only when requested.
     #[prop]
     flag_policy: NotesFlagPolicy,
@@ -234,7 +238,6 @@ impl<'a> NotesEditor<'a> {
             common: Common::new(),
             notes,
             flags: Default::default(),
-            flag_marks: &[],
             flag_policy: Default::default(),
             form: Default::default(),
             zoom: 1.0,
@@ -568,14 +571,14 @@ impl Component for NotesEditor<'_> {
                 let clipped = painter.painter.with_clip_rect(painter.painter.clip_rect().intersect(area));
                 let default_mark = cx.env.get::<FlagMark>();
                 let width = painter.stroke_width(StrokeWidth::Thin);
-                for (index, flag) in self.flags.iter().enumerate() {
+                for flag in self.flags {
                     if self.flag_policy == NotesFlagPolicy::OutsideCaret && cx.is_focused() && flag.range.start <= caret && caret <= flag.range.end {
                         continue;
                     }
                     let from = flag.range.start.max(range.start);
                     let to = flag.range.end.min(range.end);
                     if from < to {
-                        let mark = self.flag_marks.get(index).copied().flatten().unwrap_or(default_mark);
+                        let mark = flag.mark.unwrap_or(default_mark);
                         let ink = painter.style_cx().tone(flag.tone).egui();
                         let flag = (from - range.start..to - range.start, ink);
                         paint_galley_flags(&clipped, top_left, 0.0, &layout.galley, &[flag], mark, width);
