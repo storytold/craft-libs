@@ -40,6 +40,8 @@ struct Shown {
     read_only: Rc<Cell<bool>>,
     drawn: Rc<RefCell<Vec<GradientLineDraw>>>,
     draw_parts: Rc<RefCell<Vec<Option<LinePart>>>>,
+    camera: Rc<Cell<(egui::Vec2, f64)>>,
+    last_view: Rc<Cell<Option<CanvasView>>>,
 }
 
 fn shown() -> Shown {
@@ -63,9 +65,18 @@ fn shown_options(arrows_turn: bool, shift_draws_line: bool) -> Shown {
     let parts = Rc::clone(&draw_parts);
     let (held, chosen, asked, edits) = (Rc::clone(&value), Rc::clone(&selected), Rc::clone(&requested), Rc::clone(&ended));
     let locked = Rc::clone(&read_only);
+    let camera = Rc::new(Cell::new((egui::Vec2::ZERO, 1.0)));
+    let last_view = Rc::new(Cell::new(None));
+    let (camera_now, viewed) = (camera.clone(), last_view.clone());
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
-        let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+        let (pan, zoom) = camera_now.get();
+        let view = CanvasView::new(
+            room,
+            Point::new(f64::from(room.width()) / 2.0 + f64::from(pan.x), f64::from(room.height()) / 2.0 + f64::from(pan.y)),
+            zoom,
+        );
+        viewed.set(Some(view));
         Canvas::new("Document").view(view).show(ui, |ui, body| {
             let mut value = held.borrow_mut();
             let mut selection = chosen.borrow_mut();
@@ -90,7 +101,7 @@ fn shown_options(arrows_turn: bool, shift_draws_line: bool) -> Shown {
         });
     });
     fixture.settle();
-    Shown { fixture, value, selected, requested, ended, read_only, drawn, draw_parts }
+    Shown { fixture, value, selected, requested, ended, read_only, drawn, draw_parts, camera, last_view }
 }
 
 /// A host may draw a fresh gradient from an overlay control without editing the old gradient. The request uses
@@ -159,7 +170,7 @@ fn a_shift_click_or_cancelled_new_line_does_not_edit_the_gradient_or_selection()
     let line = s.fixture.by_label("Start point").unwrap().center().lerp(s.fixture.by_label("End point").unwrap().center(), 0.35);
     s.fixture.hold(Modifiers::SHIFT).drag_at(line, egui::Vec2::ZERO).settle();
     assert_eq!(*s.value.borrow(), before, "a click adds no stop");
-    assert!(s.drawn.borrow().iter().all(|draw| draw.phase != GesturePhase::Commit));
+    assert!(s.drawn.borrow().is_empty(), "a click has no Begin and therefore no terminal phase");
     s.fixture.advance(1.0).drag_hold_at(line, egui::vec2(37.0, 29.0)).key(Key::Escape, Modifiers::NONE).release_at(line).settle();
     assert_eq!(*s.value.borrow(), before);
     assert_eq!(*s.selected.borrow(), Some(StopRef::Color(0)));
@@ -358,4 +369,121 @@ fn the_midpoint_outline_marks_keyboard_focus_but_not_pointer_selection() {
     s.fixture.click(&midpoint).settle();
     assert_eq!(*s.selected.borrow(), selected, "a click still selects the midpoint");
     assert_eq!(diamond_outline(&mut s.fixture, midpoint.center()), neutral, "pointer selection keeps its neutral outline");
+}
+
+/// A real button-up event may carry different modifiers from the frame's held keys.
+fn release_event(s: &mut Shown, at: Pos2, modifiers: Modifiers) {
+    s.fixture
+        .hold(Modifiers::NONE)
+        .frame(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers }])
+        .settle();
+}
+
+fn line_lifecycle(draws: &[GradientLineDraw], terminal: craft_behavior::GesturePhase) {
+    use craft_behavior::GesturePhase;
+    assert_eq!(draws.first().map(|draw| draw.phase), Some(GesturePhase::Begin));
+    assert_eq!(draws.last().map(|draw| draw.phase), Some(terminal));
+    assert_eq!(draws.iter().filter(|draw| draw.phase == GesturePhase::Begin).count(), 1);
+    assert_eq!(draws.iter().filter(|draw| matches!(draw.phase, GesturePhase::Commit | GesturePhase::Cancel)).count(), 1);
+    assert!(draws.iter().skip(1).take(draws.len().saturating_sub(2)).all(|draw| draw.phase == GesturePhase::Update));
+}
+
+#[trial]
+fn a_fresh_line_keeps_its_press_document_point_through_pan_zoom_and_late_shift() {
+    use craft_behavior::GesturePhase;
+    for late in [false, true] {
+        for cancel in [false, true] {
+            let mut s = shown_options(false, true);
+            let before = s.value.borrow().clone();
+            *s.selected.borrow_mut() = Some(StopRef::Color(0));
+            let at = s.fixture.by_label("End point").unwrap().center();
+            let origin = s.last_view.get().unwrap().to_doc(at);
+            s.fixture.hold(if late { Modifiers::NONE } else { Modifiers::SHIFT }).drag_hold_at(at, egui::vec2(35.0, 29.0));
+            s.camera.set((egui::vec2(10.0, -15.0), 2.0));
+            let to = at + egui::vec2(87.0, 91.0);
+            s.fixture.hold(Modifiers::SHIFT).frame(vec![egui::Event::PointerMoved(to)]).settle();
+            assert_ne!(s.last_view.get().unwrap().to_doc(at), origin, "the camera change exercises a different document projection");
+            let endpoint = s.last_view.get().unwrap().to_doc(to);
+            assert_eq!(s.drawn.borrow().last().unwrap().line.end, endpoint, "the moving pointer uses the current view");
+            if cancel {
+                s.fixture.key(Key::Escape, Modifiers::NONE).settle();
+                release_event(&mut s, to, Modifiers::NONE);
+            } else {
+                release_event(&mut s, to, Modifiers::NONE);
+            }
+            let draws = s.drawn.borrow();
+            line_lifecycle(&draws, if cancel { GesturePhase::Cancel } else { GesturePhase::Commit });
+            assert!(draws.iter().all(|draw| draw.line.start == origin), "the press point is fixed even when Shift arrives later");
+            if cancel {
+                assert_eq!(draws.last().unwrap().line.end, origin, "cancel retains the original document-space basis");
+            } else {
+                assert_eq!(draws.last().unwrap().line.end, endpoint);
+            }
+            assert_eq!(*s.value.borrow(), before);
+            assert_eq!(*s.selected.borrow(), Some(StopRef::Color(0)));
+            assert_eq!(*s.ended.borrow(), (0, 0));
+        }
+    }
+}
+
+#[trial]
+fn a_cmd_modified_button_up_finishes_an_already_owned_line_request() {
+    use craft_behavior::GesturePhase;
+    let mut s = shown_options(false, true);
+    let before = s.value.borrow().clone();
+    *s.selected.borrow_mut() = Some(StopRef::Color(0));
+    let at = s.fixture.by_label("End point").unwrap().center();
+    let by = egui::vec2(37.0, 29.0);
+    s.fixture.hold(Modifiers::SHIFT).drag_hold_at(at, by);
+    assert!(s.drawn.borrow().iter().any(|draw| draw.phase == GesturePhase::Begin));
+    release_event(&mut s, at + by, Modifiers::COMMAND);
+    line_lifecycle(&s.drawn.borrow(), GesturePhase::Commit);
+    assert_eq!(*s.value.borrow(), before);
+    assert_eq!(*s.selected.borrow(), Some(StopRef::Color(0)));
+    assert_eq!(*s.ended.borrow(), (0, 0));
+}
+
+#[trial]
+fn shift_first_seen_in_the_button_up_event_keeps_the_ordinary_edit_route() {
+    let mut reference = None;
+    for opted_in in [false, true] {
+        let mut s = shown_options(false, opted_in);
+        let before = s.value.borrow().clone();
+        let at = s.fixture.by_label("End point").unwrap().center();
+        let by = egui::vec2(-87.0, 91.0);
+        s.fixture.drag_hold_at(at, by);
+        assert!(s.drawn.borrow().is_empty());
+        release_event(&mut s, at + by, Modifiers::SHIFT);
+        assert!(s.drawn.borrow().is_empty(), "release-only Shift cannot invent a terminal line without Begin");
+        assert_eq!(*s.ended.borrow(), (1, 0), "the old fill's normal drag still commits");
+        let after = s.value.borrow().clone();
+        assert_ne!(after, before);
+        if let Some(expected) = &reference {
+            assert_eq!(&after, expected, "the opt-in does not change ordinary release routing");
+        } else {
+            reference = Some(after);
+        }
+    }
+}
+
+#[trial]
+fn cancelling_a_shift_press_before_slop_reports_no_unstarted_line() {
+    let mut s = shown_options(false, true);
+    let before = s.value.borrow().clone();
+    *s.selected.borrow_mut() = Some(StopRef::Color(0));
+    let at = s.fixture.by_label("End point").unwrap().center();
+    // The press event owns Shift even though the following frame's held modifiers are clear.
+    s.fixture
+        .hold(Modifiers::NONE)
+        .frame(vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT },
+        ])
+        .settle();
+    s.fixture.key(Key::Escape, Modifiers::NONE).settle();
+    release_event(&mut s, at, Modifiers::NONE);
+    assert!(s.drawn.borrow().is_empty(), "without Begin there is no Cancel or Commit");
+    assert_eq!(*s.value.borrow(), before);
+    assert_eq!(*s.selected.borrow(), Some(StopRef::Color(0)));
+    assert_eq!(*s.ended.borrow(), (0, 0));
 }

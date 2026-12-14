@@ -29,6 +29,10 @@ pub(super) struct Held {
     requested: bool,
     /// Shift chose a fresh line instead of an edit of `base`; kept until this press ends.
     draw_line: bool,
+    /// The press in document space, frozen before any pan or zoom during this gesture.
+    origin: Point,
+    /// A request has crossed slop and emitted Begin; armed clicks have no terminal report.
+    line_begun: bool,
 }
 
 /// What a pointer position makes of the held press.
@@ -68,7 +72,7 @@ impl GradientOverlay<'_> {
             let (mods, view) = (press.mods, &space.view);
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary && !mods.cmd => {
-                    *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods));
+                    *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods, view.to_doc(start.origin)));
                     if cx.press_slot::<Held>().as_ref().is_some_and(|held| held.draw_line) {
                         continue;
                     }
@@ -86,7 +90,7 @@ impl GradientOverlay<'_> {
                     if start.button == PointerButton::Primary && !mods.cmd =>
                 {
                     if cx.press_slot::<Held>().is_none() {
-                        *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods));
+                        *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods, view.to_doc(start.origin)));
                     }
                     if cx.press_slot::<Held>().as_ref().is_some_and(|held| held.requested) {
                         continue;
@@ -97,13 +101,12 @@ impl GradientOverlay<'_> {
                         held.draw_line = true;
                         cx.cancel(CancelReason::Dismissed);
                         self.select(cx, held.before);
-                        *cx.press_slot::<Held>() = Some(held.clone());
                     }
                     if held.draw_line {
-                        let phase =
-                            if fresh || matches!(press.phase, PressPhase::DragStart { .. }) { GesturePhase::Begin } else { GesturePhase::Update };
-                        self.report.line_draw =
-                            Some(GradientLineDraw { line: GradientLine::new(view.to_doc(start.origin), view.to_doc(pos)), phase });
+                        let phase = if held.line_begun { GesturePhase::Update } else { GesturePhase::Begin };
+                        held.line_begun = true;
+                        *cx.press_slot::<Held>() = Some(held.clone());
+                        self.report.line_draw = Some(GradientLineDraw { line: GradientLine::new(held.origin, view.to_doc(pos)), phase });
                         continue;
                     }
                     if matches!(press.phase, PressPhase::DragStart { .. }) {
@@ -114,15 +117,22 @@ impl GradientOverlay<'_> {
                     cx.propose(if dragged.torn { held.base.clone() } else { dragged.value });
                     self.follow(cx, dragged.selected);
                 }
-                PressPhase::Release { start, pos, click, .. } if start.button == PointerButton::Primary && !mods.cmd => {
+                PressPhase::Release { start, pos, click, .. } if start.button == PointerButton::Primary => {
                     let Some(held) = cx.press_slot::<Held>().clone() else { continue };
-                    if held.draw_line || (!held.requested && !click && self.draws_line(held.part, mods)) {
-                        cx.cancel(CancelReason::Dismissed);
-                        self.select(cx, held.before);
-                        self.report.line_draw = Some(GradientLineDraw {
-                            line: GradientLine::new(view.to_doc(start.origin), view.to_doc(pos)),
-                            phase: if click { GesturePhase::Cancel } else { GesturePhase::Commit },
-                        });
+                    // An owned request must end even if Cmd arrives with the button-up event. Shift first seen
+                    // at release cannot take over an ordinary edit: there was no line Begin for the host.
+                    if held.draw_line {
+                        if held.line_begun {
+                            cx.cancel(CancelReason::Dismissed);
+                            self.select(cx, held.before);
+                            self.report.line_draw = Some(GradientLineDraw {
+                                line: GradientLine::new(held.origin, view.to_doc(pos)),
+                                phase: if click { GesturePhase::Cancel } else { GesturePhase::Commit },
+                            });
+                        }
+                        continue;
+                    }
+                    if mods.cmd {
                         continue;
                     }
                     if click {
@@ -139,11 +149,9 @@ impl GradientOverlay<'_> {
                 PressPhase::Cancel { start, .. } if start.button == PointerButton::Primary => {
                     if let Some(held) = cx.press_slot::<Held>().take() {
                         self.select(cx, held.before);
-                        if held.draw_line {
-                            self.report.line_draw = Some(GradientLineDraw {
-                                line: GradientLine::new(view.to_doc(start.origin), view.to_doc(start.origin)),
-                                phase: GesturePhase::Cancel,
-                            });
+                        if held.line_begun {
+                            self.report.line_draw =
+                                Some(GradientLineDraw { line: GradientLine::new(held.origin, held.origin), phase: GesturePhase::Cancel });
                         }
                     }
                 }
@@ -159,7 +167,7 @@ impl GradientOverlay<'_> {
     }
 
     /// The press on `part` of `value`, taken now: the gradient and the selection it starts from.
-    fn held(&mut self, cx: &mut Cx<'_, Self>, part: LinePart, value: &LineGradient, mods: Mods) -> Held {
+    fn held(&mut self, cx: &mut Cx<'_, Self>, part: LinePart, value: &LineGradient, mods: Mods, origin: Point) -> Held {
         Held {
             part,
             base: value.clone(),
@@ -167,6 +175,8 @@ impl GradientOverlay<'_> {
             before: self.selection(cx),
             requested: false,
             draw_line: self.draws_line(part, mods),
+            origin,
+            line_begun: false,
         }
     }
 
