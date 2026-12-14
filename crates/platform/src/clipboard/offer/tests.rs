@@ -404,6 +404,39 @@ fn a_wayland_offer_serves_plain_text_from_the_text_only() {
     }
 }
 
+// A Wayland picture copy with RTF or MathML but no text or HTML does not offer RTF or MathML and
+// must not serve their raw markup under the plain-text names, while a non-picture copy with RTF
+// or MathML still falls back to it.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_wayland_picture_with_rtf_or_mathml_offers_no_plain_text() {
+    use super::Plan;
+    use super::unix::wayland_offer;
+    use crate::clipboard::types::{ClipboardImage, Flavor, MATHML, RTF};
+
+    let plain_names = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"];
+    let served = |offer: &[(&str, Vec<u8>)], name: &str| offer.iter().find(|&&(mime, _)| mime == name).map(|(_, data)| data.clone());
+    let image = ClipboardImage { width: 1, height: 1, rgba: vec![0, 0, 0, 255] };
+    let rtf = Flavor::new(RTF, b"{\\rtf1 hi}".to_vec());
+    let mathml = Flavor::new(MATHML, b"<math><mi>x</mi></math>".to_vec());
+
+    for extra in [rtf.clone(), mathml.clone()] {
+        let flavors = [Flavor::rgba8(&image), extra];
+        let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
+        assert_eq!(served(&offer, RTF), None);
+        assert_eq!(served(&offer, MATHML), None);
+        for name in plain_names {
+            assert_eq!(served(&offer, name), None, "{name}");
+        }
+    }
+
+    let (_, offer) = wayland_offer(&Plan::new(&[rtf], None), b"owner").expect("offer").expect("a Wayland offer");
+    assert_eq!(served(&offer, RTF).as_deref(), Some(&b"{\\rtf1 hi}"[..]));
+    for name in plain_names {
+        assert_eq!(served(&offer, name).as_deref(), Some(&b"{\\rtf1 hi}"[..]), "{name}");
+    }
+}
+
 /// Ported from WordCraft (#7317). An X11 property read is taken only when it came whole and within the cap: over the
 /// cap, or with bytes still left to read, it is refused rather than pasted truncated.
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -732,4 +765,42 @@ fn wayland_html_bom_and_image_decoding_respect_limits() {
         resolve_portal_or_fallback(Err(ClipboardError::Other("portal down".to_owned())), None),
         Err(ClipboardError::Other("portal down".to_owned()))
     );
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn encoded_and_rtf_reads_list_the_offer_once() {
+    use super::unix::{Offered, offered_name, read_offered_with, rtf_target};
+    use crate::clipboard::types::{PDF, PNG, SVG};
+
+    let mut listed = 0usize;
+    let mut read_targets = Vec::new();
+    let mut offered = None;
+    let mut state = ();
+
+    macro_rules! read_with {
+        ($pick:expr) => {
+            read_offered_with(
+                &mut state,
+                &mut offered,
+                |_| {
+                    listed += 1;
+                    Offered { formats: vec!["TARGETS".to_owned(), "Image/PNG".to_owned()], data_device: false, wayland: false }
+                },
+                $pick,
+                |_, wayland, target| {
+                    assert!(!wayland);
+                    read_targets.push(target.to_owned());
+                    Ok((target == "Image/PNG").then(|| b"png".to_vec()))
+                },
+            )
+        };
+    }
+
+    assert_eq!(read_with!(|formats| offered_name(formats, SVG).map(str::to_owned)).unwrap(), None);
+    assert_eq!(read_with!(|formats| offered_name(formats, PDF).map(str::to_owned)).unwrap(), None);
+    assert_eq!(read_with!(|formats| rtf_target(formats).map(str::to_owned)).unwrap(), None);
+    assert_eq!(read_with!(|formats| offered_name(formats, PNG).map(str::to_owned)).unwrap(), Some(b"png".to_vec()));
+    assert_eq!(listed, 1);
+    assert_eq!(read_targets, vec!["Image/PNG"]);
 }

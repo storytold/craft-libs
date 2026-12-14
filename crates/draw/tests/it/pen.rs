@@ -2,7 +2,7 @@
 //! node, driven through `ToolFixture`.
 
 use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
-use craft_behavior::kurbo::{CubicBez, Line, ParamCurveNearest as _, Point};
+use craft_behavior::kurbo::{CubicBez, Line, ParamCurveNearest as _, Point, Vec2 as DocVec};
 use craft_behavior::{Axis, CanvasView, EditEvent};
 use craft_draw::ui::pen::{EditSubpath, Knot, PathOptionsSettings, PenDraft, PenEnd, PenEvent, PenMode, PenShape, PenTool};
 use craft_ui::canvas::Snap;
@@ -140,6 +140,58 @@ impl Pen {
         }
         pen
     }
+}
+
+#[trial]
+fn pen_arrows_nudge_the_last_anchor_and_handles_inside_the_drawing_gesture() {
+    let mut p = pen_with(PenTool::new(), |room| CanvasView::new(room, MIDDLE, 2.0));
+    p.click_doc(100.0, 100.0);
+    p.click_doc(140.0, 100.0);
+    let (from, to) = (p.at(180.0, 140.0), p.at(205.0, 145.0));
+    p.drag(from, to, Modifiers::NONE);
+    let before = p.draft();
+    let knot = before.knots[2];
+    assert_ne!(knot.anchor, knot.out_ctrl, "the last anchor has a handle");
+    let events = p.log.len();
+    p.fixture.fixture().key(egui::Key::ArrowRight, Modifiers::NONE);
+    p.fixture.fixture().key(egui::Key::ArrowUp, Modifiers::SHIFT);
+    p.sync();
+    let moved = p.draft();
+    let last = moved.knots[2];
+    assert_eq!(&moved.knots[..2], &before.knots[..2]);
+    assert_eq!(last.anchor - knot.anchor, DocVec::new(1.0, -10.0));
+    assert_eq!(last.in_ctrl - last.anchor, knot.in_ctrl - knot.anchor);
+    assert_eq!(last.out_ctrl - last.anchor, knot.out_ctrl - knot.anchor);
+    assert_eq!(last.smooth, knot.smooth);
+    assert!(!moved.closed);
+    assert!(matches!(p.kinds()[events..], ["update", "update"]));
+
+    p.fixture.fixture().key(egui::Key::Enter, Modifiers::NONE);
+    p.sync();
+    assert_eq!(p.filed().as_ref(), Some(&moved));
+    assert_eq!(p.kinds().into_iter().filter(|kind| *kind == "commit").count(), 1);
+}
+
+#[trial]
+fn pen_arrows_leave_empty_foreign_and_pressed_drafts_alone() {
+    let mut p = pen();
+    p.fixture.fixture().key(egui::Key::ArrowLeft, Modifiers::NONE);
+    p.sync();
+    assert!(p.log.is_empty());
+
+    let from = p.at(100.0, 100.0);
+    p.press(from, Modifiers::NONE);
+    let held = p.draft();
+    p.fixture.fixture().key(egui::Key::ArrowLeft, Modifiers::NONE);
+    p.sync();
+    assert_eq!(p.draft(), held);
+    p.release(from, Modifiers::NONE);
+
+    let draft = p.draft();
+    p.fixture.tool_mut().draft(Some(PenDraft::Foreign(&draft)));
+    p.fixture.fixture().key(egui::Key::ArrowLeft, Modifiers::NONE);
+    p.sync();
+    assert_eq!(p.draft(), draft);
 }
 
 #[trial]
@@ -619,6 +671,46 @@ fn the_anchors_and_handle_ends_show_on_a_white_canvas() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// The radii and fills of the circles centred on `at`.
+fn circles_at(shapes: &[egui::Shape], at: Pos2) -> Vec<(f32, egui::Color32)> {
+    shapes
+        .iter()
+        .filter_map(|shape| if let egui::Shape::Circle(c) = shape { Some(c) } else { None })
+        .filter(|c| c.center.distance(at) < 0.5)
+        .map(|c| (c.radius, c.fill))
+        .collect()
+}
+
+/// The out handle end of the anchor before the last, which the Pen shows while drawing so ⌥ can take it, shows on a
+/// white canvas as the last anchor's handle ends do: some colour of it stands out 3:1 from white, and the filled
+/// handle circle is still drawn inside that ring, in every built-in theme light and dark (storytold/photocraft#22332).
+#[trial]
+fn the_out_handle_end_of_the_anchor_before_the_last_shows_on_a_white_canvas() {
+    for theme in craft_theme::builtins() {
+        for mode in [craft_theme::Mode::Light, craft_theme::Mode::Dark] {
+            let mut pen = pen();
+            pen.fixture.fixture().theme_id(theme.id.clone()).theme(mode, craft_theme::Contrast::Standard).settle();
+            pen.click_doc(60.0, 60.0);
+            let (anchor, out) = (pen.at(160.0, 100.0), pen.at(200.0, 140.0));
+            pen.drag(anchor, out, Modifiers::NONE);
+            pen.click_doc(300.0, 60.0);
+            pen.move_to(pen.at(380.0, 20.0), Modifiers::NONE);
+            let shapes = pen.fixture.fixture().frame_shapes();
+            let colours = colours_at(&shapes, out);
+            assert!(!colours.is_empty(), "{} {mode:?}: the handle end of the anchor before the last is drawn", theme.id.as_str());
+            let best = colours.iter().map(|&c| contrast_over(c, 255)).fold(0.0, f64::max);
+            assert!(best >= 3.0, "{} {mode:?}: the handle end stands out from a white canvas only {best:.2}:1 ({colours:?})", theme.id.as_str());
+            let circles = circles_at(&shapes, out);
+            let outer = circles.iter().map(|&(r, _)| r).fold(0.0, f32::max);
+            assert!(
+                circles.iter().any(|&(r, fill)| r < outer - 0.5 && fill.a() > 0),
+                "{} {mode:?}: a filled handle circle is drawn inside the handle end's ring ({circles:?})",
+                theme.id.as_str()
+            );
         }
     }
 }

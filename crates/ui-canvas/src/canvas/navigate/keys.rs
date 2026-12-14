@@ -2,7 +2,7 @@
 
 use super::{document_bounds, pan};
 use crate::canvas::scrollbars::KEPT_IN_VIEW;
-use craft_behavior::kurbo::{Point, Size, Vec2 as DocVec};
+use craft_behavior::kurbo::{Point, Rect, Size, Vec2 as DocVec};
 use craft_behavior::{CanvasView, MoveMods, NavMove};
 use egui::Vec2;
 
@@ -55,6 +55,11 @@ impl PageKey {
     /// stays. End leaves an already-visible corner in place. With Overscroll off the caller keeps an explicit limit
     /// jump and clamps other moves with the canvas's scroll limits. Returns whether the view changed.
     pub fn apply(self, view: &mut CanvasView, size: Size) -> bool {
+        self.apply_in(view, Rect::new(0.0, 0.0, size.width, size.height))
+    }
+
+    /// [`apply`](Self::apply) for a document that covers `document`, which may start anywhere.
+    pub fn apply_in(self, view: &mut CanvasView, document: Rect) -> bool {
         let before = *view;
         match self {
             PageKey::Scroll(delta) => pan(view, -delta),
@@ -64,7 +69,7 @@ impl PageKey {
                 // The document corner goes to the canvas corner the document runs on from: the top-left one in an
                 // upright view, another when it is turned or mirrored.
                 let toward = if end { -1.0 } else { 1.0 };
-                let corner = if end { Point::new(size.width, size.height) } else { Point::ORIGIN };
+                let corner = if end { Point::new(document.x1, document.y1) } else { document.origin() };
                 if self == PageKey::End && view.rect.contains(view.to_screen(corner)) {
                     return false;
                 }
@@ -72,7 +77,7 @@ impl PageKey {
                 let canvas = view.rect.size();
                 let at = if limit {
                     // Keep the same 100-point strip as the scroll bars, or the whole image if it is smaller.
-                    let Some(bounds) = document_bounds(view, size) else { return false };
+                    let Some(bounds) = document_bounds(view, document) else { return false };
                     let extent = bounds.size();
                     let kept = extent.min(canvas).min(Vec2::splat(KEPT_IN_VIEW as f32));
                     let mut at = Vec2::new(dir.x.signum() * (canvas.x / 2.0 - kept.x), dir.y.signum() * (canvas.y / 2.0 - kept.y));
@@ -102,13 +107,14 @@ impl PageKey {
 
     /// An explicit Ctrl/Cmd corner placement survives the ordinary Overscroll-off clamp on subsequent passes.
     /// The host may align a whole zoom to device pixels, so allow one screen point of settling.
-    pub(crate) fn at_limit(view: &CanvasView, size: Size) -> bool {
-        if !(size.is_finite() && size.width > 0.0 && size.height > 0.0 && view.zoom.is_finite() && view.zoom > 0.0 && view.rect.is_finite()) {
+    pub(crate) fn at_limit(view: &CanvasView, document: Rect) -> bool {
+        let size = document.size();
+        if !(document.is_finite() && size.width > 0.0 && size.height > 0.0 && view.zoom.is_finite() && view.zoom > 0.0 && view.rect.is_finite()) {
             return false;
         }
         [PageKey::StartLimit, PageKey::EndLimit].into_iter().any(|key| {
             let mut target = *view;
-            key.apply(&mut target, size);
+            key.apply_in(&mut target, document);
             view.map_vec(target.center - view.center).length_sq() <= 1.0
         })
     }
