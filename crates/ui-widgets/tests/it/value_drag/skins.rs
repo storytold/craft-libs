@@ -262,3 +262,76 @@ fn the_console_skin_s_parts_stand_out_in_both_modes() {
         assert!(on_slot >= least, "{mode:?}: the cap on its slot is {on_slot:.2}:1");
     }
 }
+
+/// A painter that takes over a cap slider only while the built-in cap is shorter than its own, as a painter that never
+/// shrinks a thumb would: it must be asked with the built-in size at paint as at layout, or it paints nothing.
+struct NeverShorter {
+    thumbs: Arc<AtomicUsize>,
+}
+
+/// The cap length [`NeverShorter`] paints: longer than any built-in cap.
+const NEVER_SHORTER: f32 = 100.0;
+
+impl SkinPainter for NeverShorter {
+    fn name(&self) -> &str {
+        "never shorter"
+    }
+
+    fn key(&self) -> u64 {
+        3
+    }
+
+    fn slider(&self, thumb: SliderThumb, _: Axis, standard: Vec2, _: &UiTokens) -> Option<Vec2> {
+        (thumb == SliderThumb::Cap && standard.y < NEVER_SHORTER).then_some(Vec2::new(standard.x, NEVER_SHORTER))
+    }
+
+    fn paint_slider_track(&self, _: &SkinCx<'_>, _: &SliderTrack) {}
+
+    fn paint_slider_thumb(&self, _: &SkinCx<'_>, _: &SliderHandle) {
+        self.thumbs.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[trial]
+fn a_skin_that_takes_a_fader_by_its_built_in_size_paints_the_thumb_it_sized() {
+    let thumbs = Arc::new(AtomicUsize::new(0));
+    let mut fixture = shown(fader, ControlSkin::painted(NeverShorter { thumbs: Arc::clone(&thumbs) }));
+    fixture.idle(2);
+    assert!(thumbs.load(Ordering::Relaxed) > 0, "the painter that sized the cap at layout paints it");
+}
+
+/// A fader shown on a track too short for the console's cap.
+fn short_fader(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rect = Rect::from_min_size(ui.max_rect().min + Vec2::splat(20.0), Vec2::new(40.0, 36.0));
+    Slider::new(data.bind("value", 0.0).reset(0.0), -60.0..=12.0).axis(Axis::Y).thumb(SliderThumb::Cap).label("Volume").show_at(ui, rect).into()
+}
+
+#[trial]
+fn a_skinned_cap_on_a_short_track_still_leaves_the_fader_room_to_move() {
+    for skin in [ControlSkin::Standard, ControlSkin::console()] {
+        let mut fixture = shown(short_fader, skin.clone());
+        let control = fixture.by_label("Volume").expect("the fader");
+        fixture.drag(&control, Vec2::new(0.0, -6.0));
+        fixture.idle(2);
+        assert!(value(&fixture) > 0.0, "{skin:?}: dragging the cap up raises the value");
+    }
+}
+
+/// A fader at `value` that is enabled or not.
+fn fader_at(ui: &mut Ui, data: &mut StoryData, enabled: bool) -> StoryOutput {
+    Slider::new(data.bind("value", -12.0), -60.0..=12.0).axis(Axis::Y).thumb(SliderThumb::Cap).label("Volume").enabled(enabled).show(ui).into()
+}
+
+/// The shaded meshes (gradients) a frame paints.
+fn shaded(fixture: &mut Fixture) -> usize {
+    fixture.frame_shapes().iter().filter(|shape| matches!(shape, egui::Shape::Mesh(_))).count()
+}
+
+#[trial]
+fn a_disabled_console_fader_draws_its_cap_flat_as_a_disabled_built_in_cap_does() {
+    let on = |ui: &mut Ui, data: &mut StoryData| fader_at(ui, data, true);
+    let off = |ui: &mut Ui, data: &mut StoryData| fader_at(ui, data, false);
+    let (mut enabled, mut disabled) = (shown(on, ControlSkin::console()), shown(off, ControlSkin::console()));
+    let (lit, flat) = (shaded(&mut enabled), shaded(&mut disabled));
+    assert!(flat < lit, "the disabled cap drops its shading: {flat} shaded shapes against {lit} enabled");
+}

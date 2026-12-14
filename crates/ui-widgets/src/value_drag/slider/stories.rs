@@ -56,6 +56,27 @@ fn slider_console_fader(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     .into()
 }
 
+/// A disabled console fader: its cap is drawn flat in the theme's disabled colours, as a disabled built-in cap is.
+#[story(Slider<'static>, covers = [], drive = Drive::Never, group = "Skins", title = "Console fader, disabled")]
+fn slider_console_fader_disabled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ControlSkin::console());
+        },
+        |ui| {
+            Slider::new(data.bind("volume", -12.0).reset(0.0), -60.0..=12.0)
+                .axis(Axis::Y)
+                .thumb(SliderThumb::Cap)
+                .marks_labelled([(12.0, "12"), (0.0, "0"), (-12.0, "12"), (-30.0, "30"), (-60.0, "60")])
+                .label("Volume")
+                .enabled(false)
+                .show(ui)
+        },
+    )
+    .into()
+}
+
 /// A slider of the "Values" group: `label` at `start` over 0 to 100.
 fn value_row(ui: &mut Ui, data: &mut StoryData, label: &str, start: f64) -> StoryOutput {
     Slider::new(data.bind_ranged("value", start, RANGE), RANGE).label(label.to_owned()).show(ui).into()

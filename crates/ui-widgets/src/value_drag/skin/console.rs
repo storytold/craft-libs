@@ -80,13 +80,18 @@ pub struct ConsolePalette {
     /// The cap, as its artwork: its rim, the top of its upper face, the bottom of its upper face, the top and the
     /// bottom of its lower face, and its groove. A cap is a physical part, light in every theme.
     pub cap: [Color32; 6],
+    /// A disabled cap's face, drawn flat as a disabled built-in cap is.
+    pub disabled_fill: Color32,
+    /// A disabled cap's rim, groove and notches.
+    pub disabled_edge: Color32,
 }
 
 impl ConsolePalette {
     /// The palette from the theme's colours: the knob takes `surface.sunken`, dark in a dark theme and light in a
     /// light one, so its pointer in `text.normal` and its ring in `text.muted` read on it; the arc and the slot are
     /// `line.frame`, near black in a dark theme and a mid grey in a light one; the lit arc is `status.good.fg`;
-    /// shadows are `surface.shadow` and lights `edge.light`.
+    /// shadows are `surface.shadow` and lights `edge.light`. A disabled cap is drawn flat in `state.disabled_fill`
+    /// with its edge in `text.disabled`, as a disabled built-in cap is.
     pub fn from_theme(colors: &ColorTokens) -> Self {
         let c = crate::style::rgba_color;
         let grey = Color32::from_gray;
@@ -101,6 +106,8 @@ impl ConsolePalette {
             light: c(colors.edge.light).to_opaque(),
             // design: allow(the cap is the skin's artwork, the same light grey part in every theme)
             cap: [grey(34), grey(236), grey(104), grey(214), grey(150), grey(30)],
+            disabled_fill: c(colors.state.disabled_fill),
+            disabled_edge: c(colors.text.disabled),
         }
     }
 }
@@ -198,6 +205,22 @@ impl SkinPainter for ConsoleSkin {
         let cap = thumb.rect;
         let y = cap.center().y;
         let [rim, upper_top, upper_bottom, lower_top, lower_bottom, groove] = palette.cap;
+        let (half, depth) = CAP_NOTCH;
+        let notches = |rim: Color32| {
+            for (x, dx) in [(cap.min.x, depth), (cap.max.x, -depth)] {
+                painter.add(Shape::convex_polygon(vec![Pos2::new(x, y - half), Pos2::new(x + dx, y), Pos2::new(x, y + half)], rim, Stroke::NONE));
+            }
+        };
+        // A disabled cap is flat, without shadow, shading or shine, as a disabled built-in cap is.
+        if !thumb.state.enabled {
+            let edge = palette.disabled_edge;
+            painter.rect_filled(cap, CAP_RADIUS, edge);
+            let face = cap.shrink(1.0);
+            painter.rect_filled(face, CAP_RADIUS - 1.0, palette.disabled_fill);
+            painter.hline(face.x_range(), y, Stroke::new(CAP_GROOVE, edge));
+            notches(edge);
+            return;
+        }
         let (drop, spread, radius, shadow) = CAP_SHADOW;
         painter.rect_filled(cap.translate(Vec2::new(0.0, drop)).expand(spread), radius, palette.shadow.gamma_multiply_u8(shadow));
         painter.rect_filled(cap, CAP_RADIUS, rim);
@@ -206,10 +229,7 @@ impl SkinPainter for ConsoleSkin {
         cx.vertical_gradient(Rect::from_x_y_ranges(face.x_range(), y + 1.0..=face.max.y - 2.0), 0.0, lower_top, lower_bottom);
         painter.hline(face.min.x + 2.0..=face.max.x - 2.0, face.min.y + 1.5, Stroke::new(1.0, palette.light.gamma_multiply_u8(CAP_SHINE)));
         painter.hline(face.x_range(), y, Stroke::new(CAP_GROOVE, groove));
-        let (half, depth) = CAP_NOTCH;
-        for (x, dx) in [(cap.min.x, depth), (cap.max.x, -depth)] {
-            painter.add(Shape::convex_polygon(vec![Pos2::new(x, y - half), Pos2::new(x + dx, y), Pos2::new(x, y + half)], rim, Stroke::NONE));
-        }
+        notches(rim);
     }
 }
 
