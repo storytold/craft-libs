@@ -2,7 +2,8 @@
 //!
 //! Typing, expressions, unit spellings and locale digits are the codec's (`quantity::Reader`); the field adds the
 //! range every written value stays in and the step that arrows, the wheel and a scrub move by. A drag on a field that
-//! is not in edit scrubs it; a click enters edit, where a drag selects text.
+//! is not in edit scrubs it (not with `label_scrub_only`); a click enters edit, where a drag selects text. An options
+//! bar's field opts into its own keys and scrub with `bar_steps` and `label_scrub_only`.
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -187,6 +188,12 @@ const ON_GRID: f64 = 1e-9;
 /// Whether the value is a number that is not finite; the field shows the dash for it, as for a mixed value.
 fn non_finite<V: NumberValue>(value: Option<&V>) -> bool {
     value.is_some_and(|v| v.named().is_none() && v.number().is_some_and(|number| !number.is_finite()))
+}
+
+/// Whether an options bar's field ([`NumberField::bar_steps`]) takes no step from `mv`: Page Up and Page Down never
+/// step it, and Up and Down don't with Ctrl held (`ctrl`).
+fn bar_skips(mv: NavMove, ctrl: bool) -> bool {
+    matches!(mv, NavMove::PageUp | NavMove::PageDown) || (matches!(mv, NavMove::Up | NavMove::Down) && ctrl)
 }
 
 /// The number `event` replaced with a blank value, when it committed one over a number.
@@ -441,6 +448,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// as a drag on the slider would.
     track: f32,
     picked: Option<NumberPick>,
+    /// Arrow keys step as an options bar's field does ([`bar_steps`](Self::bar_steps)).
+    bar_steps: bool,
+    /// Only the side label scrubs ([`label_scrub_only`](Self::label_scrub_only)).
+    label_scrub_only: bool,
     /// An arrow, the wheel or an AccessKit step or set proposed this pass's value, not the text: a draft the field
     /// still holds open is no keystroke of this pass, so it reports no live range alert.
     stepped: bool,
@@ -547,6 +558,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             scrub: false,
             track: 0.0,
             picked: None,
+            bar_steps: false,
+            label_scrub_only: false,
             stepped: false,
             leading: Vec::new(),
             trailing: Vec::new(),
@@ -637,6 +650,26 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// A drag on the field's side label scrubs the value too, with or without the focus in the field.
     #[must_use]
     pub fn scrub_by_label(mut self) -> Self {
+        self.scrub = true;
+        self
+    }
+
+    /// Arrow keys step as an options bar's field does: Up and Down add one step to the value as it is and Shift+Up and
+    /// Shift+Down ten, without going to a multiple first (53 goes to 63); Alt steps as the plain arrow, so a key never
+    /// gives a whole-number field a fraction. Ctrl+Up, Ctrl+Down, Page Up and Page Down change nothing. The range
+    /// still holds the result. The step arrows, the wheel and AccessKit step as usual.
+    #[must_use]
+    pub fn bar_steps(mut self) -> Self {
+        self.bar_steps = true;
+        self
+    }
+
+    /// Only the side label scrubs, as in an options bar: a drag on the field's body is the text's (it focuses the
+    /// field and selects), with or without the focus, and the pointer over the body is the text cursor. A drag on the
+    /// label scrubs as with [`scrub_by_label`](Self::scrub_by_label).
+    #[must_use]
+    pub fn label_scrub_only(mut self) -> Self {
+        self.label_scrub_only = true;
         self.scrub = true;
         self
     }
@@ -1023,9 +1056,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// One step of `notches` (up positive) scaled by `scale`, from the applied value or from blank, by the stepper when
-    /// the field has one and by the rule otherwise; with `from_blank`, from blank whatever the applied value. A wheel run
-    /// commits first and the step starts from the value it showed. Whether it set a value.
-    fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64, from_blank: bool) -> bool {
+    /// the field has one and by the rule otherwise: with `as_is` from the value as it is ([`Rule::added`]) unless the
+    /// field round-trips `f32`, else as [`ruled_step`](Self::ruled_step) does; with `from_blank`, from blank whatever the
+    /// applied value. A wheel run commits first and the step starts from the value it showed. Whether it set a value.
+    fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64, from_blank: bool, as_is: bool) -> bool {
         self.stepped = true;
         if cx.in_wheel_run() {
             cx.commit();
@@ -1035,6 +1069,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let from = applied.unwrap_or_else(|| rule.blank());
         let next = match &self.stepper {
             Some(stepper) => rule.settle(stepper.next(from, notches, scale)),
+            None if as_is && !self.round_trip_f32 => rule.added(from, notches, scale),
             None => self.ruled_step(&rule, from, notches, scale),
         };
         let next = self.write_number(self.to_stored(next));
@@ -1052,6 +1087,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         // Whether a step of this pass dropped the draft: the text outcome still reports it until the next pass, so the
         // later moves of the pass step on from the value that step set.
         let mut dropped = false;
+        // An options bar's field takes no step from Ctrl+Up and Ctrl+Down: off macOS Ctrl is the move's `lead`, on
+        // macOS the arrow arrives plain, so the key itself is read.
+        let bar = self.bar_steps;
+        let bar_ctrl = bar && cx.modifiers().ctrl;
+        // Alt is no fine step in a bar's field.
+        let key_fine = fine_shows && !bar;
         while let Some((mv, mods, keyed)) = cx.intents().take_keyed_move() {
             // Up and Down only ever come from a key: AccessKit Increment and Decrement arrive as Forward and Back.
             let from_typed = self.step_from_typed && matches!(mv, NavMove::Up | NavMove::Down);
@@ -1062,9 +1103,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             if invalid && !from_typed {
                 continue;
             }
+            let vertical = matches!(mv, NavMove::Up | NavMove::Down);
+            if bar && bar_skips(mv, mods.lead || bar_ctrl) {
+                continue;
+            }
             let (notches, scale) = match mv {
-                NavMove::Up => (1, key_scale(mods, fine_shows)),
-                NavMove::Down => (-1, key_scale(mods, fine_shows)),
+                NavMove::Up => (1, key_scale(mods, key_fine)),
+                NavMove::Down => (-1, key_scale(mods, key_fine)),
                 NavMove::PageUp => (1, LARGE_STEPS),
                 NavMove::PageDown => (-1, LARGE_STEPS),
                 // Left and Right move the text's caret (the inline look's from the end of its selected value), so only
@@ -1078,7 +1123,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 // dropping the draft below ends the run without putting back the value from before it.
                 cx.commit();
             }
-            let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty);
+            let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty, bar && vertical);
             if from_typed {
                 // A draft that is no value goes: the step starts from blank or the applied value, and its text
                 // replaces the draft.
@@ -1177,9 +1222,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
     }
 
-    /// A drag on the body scrubs a field that is not in edit; the wheel steps the value.
+    /// A drag on the body scrubs a field that is not in edit, unless only the label scrubs; the wheel steps the value.
     fn sense(&self) -> Sense {
-        Sense::CLICK | Sense::DRAG | Sense::FOCUS | Sense::TAKE_FOCUS | Sense::WHEEL_Y
+        let sense = Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS | Sense::WHEEL_Y;
+        if self.label_scrub_only { sense } else { sense | Sense::DRAG }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -1332,7 +1378,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         proposed == host || (proposed.named() == host.named() && at_precision(proposed) == at_precision(host))
     }
 
-    /// A drag on the body of a field not in edit, or on its side label with `scrub_by_label`, moves by the scrub step per point;
+    /// A drag on the body of a field not in edit (not with `label_scrub_only`), or on its side label with
+    /// `scrub_by_label`, moves by the scrub step per point;
     /// a drag on the popup slider's chevron moves the value as far as the same drag on the slider.
     fn scrub(&self) -> Option<Scrub<V>> {
         let rule = self.rule();
@@ -1367,8 +1414,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                     rule.settle(round_to(number, decimals)) / scale
                 })
             },
-        )
-        .on_field();
+        );
+        if !self.label_scrub_only {
+            scrub = scrub.on_field();
+        }
         if self.scrub {
             scrub = scrub.by_label();
         }
@@ -1427,7 +1476,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let (now, elapsed) = frame::running(&ctx).map_or((start.time, 0.0), |facts| (facts.now, facts.elapsed));
             let scale = key_scale(MoveMods::new(press.mods.shift, false, Granularity::Unit).fine(press.mods.alt), fine_shows);
             for _ in 0..if first { 1 } else { hold.due(now, elapsed) } {
-                self.step_by(cx, notches, scale, false);
+                self.step_by(cx, notches, scale, false, false);
             }
             frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
         }
