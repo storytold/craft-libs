@@ -175,6 +175,8 @@ pub struct OpenEntry {
     pub(crate) cover: Option<Layer>,
     /// The layer has a focus scope.
     pub(crate) scoped: bool,
+    /// The layer hangs from an opener (`Overlay::opener`, a control that opened it), not only from a rect.
+    pub(crate) opened: bool,
     /// A press outside its family closes it, and a primary one goes no further.
     pub(crate) absorbs: bool,
     /// A command run from outside it closes it (`Dismiss::commands`).
@@ -241,6 +243,7 @@ impl OpenEntry {
             layer,
             cover: None,
             scoped: false,
+            opened: false,
             absorbs: false,
             closes_on_commands: true,
             closes_under_modal: true,
@@ -533,13 +536,13 @@ pub fn open_popups(ctx: &Context) -> Vec<(Id, Rect, Rect)> {
     })
 }
 
-/// The popups and modals of the running viewport shown last frame: whether a modal is among them, and the screen rect of
-/// each popup.
-pub(crate) fn popups_and_modal(ctx: &Context) -> (bool, Vec<Rect>) {
+/// The popups and modals the running pass has shown, for the end of the pass: whether a modal is among them, and the id
+/// and screen rect of each popup.
+pub(crate) fn popups_and_modal(ctx: &Context) -> (bool, Vec<(Id, Rect)>) {
     with_pass(ctx, |pass| {
-        let live = || pass.last.iter().filter(|entry| !entry.exiting);
+        let live = || pass.current.iter().filter(|entry| !entry.exiting);
         let modal = live().any(|entry| entry.rank.is_modal());
-        (modal, live().filter(|entry| entry.rank == Rank::Popup).map(|entry| entry.rect).collect())
+        (modal, live().filter(|entry| entry.rank == Rank::Popup).map(|entry| (entry.id, entry.rect)).collect())
     })
 }
 
@@ -553,6 +556,25 @@ pub fn top(ctx: &Context) -> Option<Id> {
         let families = families(&live, &raised);
         families.iter().rev().find_map(|members| members.iter().rev().find(|entry| entry.takes_keys()).map(|entry| entry.id))
     })
+}
+
+/// Whether an Escape reaches the layer `layer`: it is the top layer that takes keys, or every layer that takes keys
+/// above it was shown from inside it with no opener control, leaves the focus where it was and holds none of it
+/// (`Initial::Keep`; a callout a palette shows beside a control): such a layer is not where the keys go, so the
+/// Escape of the layer that showed it stays that layer's. A layer a control opened keeps the Escape at that control
+/// to its own rule (`Dismiss::opener_escape`), and a keep-anchor layer (a dropdown) counts its opener's focus as its own.
+/// A layer's dismissal and the dialog Escape rules of the fields in it (`focus::escaping_dialog`) both read it.
+pub(crate) fn escape_reaches(ctx: &Context, layer: Id) -> bool {
+    let Some(top) = top(ctx) else { return false };
+    if top == layer {
+        return true;
+    }
+    let members = family(ctx, layer);
+    members.contains(&top)
+        && members
+            .iter()
+            .filter_map(|id| entry(ctx, *id).filter(|entry| entry.id != layer && !entry.exiting && entry.takes_keys()))
+            .all(|entry| !entry.opened && crate::runtime::focus::keeps_focus_elsewhere(ctx, entry.id))
 }
 
 /// Whether `layer` is the layer of a popup open above `below` in last pass's overlay stack: `layer` belongs to a
@@ -625,6 +647,11 @@ pub(crate) fn parent_space(ctx: &Context, id: Id) -> TSTransform {
 #[doc(hidden)]
 pub fn drawing_parent(ctx: &Context) -> Option<Id> {
     with_pass(ctx, |pass| pass.drawing.last().map(|(id, _)| *id))
+}
+
+/// The layers whose bodies are running, the outermost first.
+pub(crate) fn drawing_layers(ctx: &Context) -> SmallVec<[Id; 4]> {
+    with_pass(ctx, |pass| pass.drawing.iter().map(|(id, _)| *id).collect())
 }
 
 /// The tier a layer of `rank` opened now shows in: the higher of its rank's and that of the layer whose body is
@@ -1263,17 +1290,13 @@ pub(crate) fn end_pass(ctx: &Context) {
     }
     let modal_at = top_modal.filter(|entry| !entry.window).and_then(|entry| order.iter().position(|layer| *layer == entry.layer));
     with_pass(ctx, |pass| pass.modal_order = modal_at.map(|at| (at, order)));
-    let any = {
-        let here = top_modal.is_some();
-        here || modal_elsewhere(ctx, viewport)
-    };
+    let any = top_modal.is_some() || modal_viewport(ctx, viewport).is_some();
     commands::set_modal_open(ctx, any, viewport, top_modal.map(|entry| entry.id));
 }
 
-/// Whether a modal layer in another viewport blocks `viewport` (`modal_viewport`): the app-modal fact the input hook
-/// (H3), key ownership and the command state read.
+/// Whether a modal outside `viewport` blocks its input: a system dialog or a modal layer in another viewport.
 pub(crate) fn modal_elsewhere(ctx: &Context, viewport: ViewportId) -> bool {
-    modal_viewport(ctx, viewport).is_some()
+    crate::runtime::frame::external_modal_open(ctx) || modal_viewport(ctx, viewport).is_some()
 }
 
 /// Records that the input hook dropped a press for `viewport` because a modal is open elsewhere.
@@ -1370,8 +1393,13 @@ pub(crate) fn modal_above(ctx: &Context, layer: Id) -> bool {
 /// finished pass (`Persist::modal`), or the app's own egui modal (`FrameInput::app_modal`), which blocks the app's other
 /// windows as a modal layer does. With both, the one that opened later is the window's top modal.
 fn modal_viewports(ctx: &Context) -> impl Iterator<Item = (ViewportId, u64)> + '_ {
+    modals_among(ctx, pass::live_viewports(ctx))
+}
+
+/// [`modal_viewports`] among the viewports `open` instead of the live ones.
+fn modals_among(ctx: &Context, open: Vec<ViewportId>) -> impl Iterator<Item = (ViewportId, u64)> + '_ {
     let app_modal = crate::runtime::frame::app_modal(ctx);
-    pass::live_viewports(ctx).into_iter().filter_map(move |viewport| {
+    open.into_iter().filter_map(move |viewport| {
         let layer = with_persist(ctx, viewport, |persist| persist.modal);
         let app = app_modal.filter(|(shown, _)| *shown == viewport).map(|(_, since)| since);
         layer.max(app).map(|opened| (viewport, opened))
@@ -1390,7 +1418,13 @@ pub(crate) fn modal_viewport(ctx: &Context, viewport: ViewportId) -> Option<View
 
 /// The viewport at the top of the modal stack (`modal_viewports`): the window that blocks the app's other windows.
 pub(crate) fn app_modal_viewport(ctx: &Context) -> Option<ViewportId> {
-    modal_viewports(ctx).max_by_key(|(_, opened)| *opened).map(|(viewport, _)| viewport)
+    app_modal_among(ctx, pass::live_viewports(ctx))
+}
+
+/// [`app_modal_viewport`] among the viewports `open`, for the end of a root pass: the live ones leave out a window that
+/// opened in the frame and hold one that closed in it.
+pub(crate) fn app_modal_among(ctx: &Context, open: Vec<ViewportId>) -> Option<ViewportId> {
+    modals_among(ctx, open).max_by_key(|(_, opened)| *opened).map(|(viewport, _)| viewport)
 }
 
 /// Whether a layer of key class `class` that is not fading out was shown last frame and the screen point `at` lies in
@@ -1400,6 +1434,11 @@ pub(crate) fn class_open_away_from(ctx: &Context, class: OwnerClass, at: Pos2) -
         let mut open = pass.last.iter().filter(|entry| !entry.exiting && entry.keys == class).peekable();
         open.peek().is_some() && open.all(|entry| !entry.rect.contains(at))
     })
+}
+
+/// The result is the screen rect of a layer of key class `class` that contained `at` last frame and is not fading out.
+pub(crate) fn class_rect_at(ctx: &Context, class: OwnerClass, at: Pos2) -> Option<Rect> {
+    with_pass(ctx, |pass| pass.last.iter().find(|entry| !entry.exiting && entry.keys == class && entry.rect.contains(at)).map(|entry| entry.rect))
 }
 
 /// Records that the transformed body's layer `child` is shown in this pass as a sublayer of `parent`.

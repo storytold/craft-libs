@@ -33,6 +33,9 @@ mod gsm_oracle;
 #[cfg(feature = "mpa-encode")]
 #[path = "mp2_encoder_oracle.rs"]
 mod mp2_encoder_oracle;
+#[cfg(feature = "peaks")]
+#[path = "peak_file.rs"]
+mod peak_file;
 #[cfg(feature = "qoa")]
 #[path = "qoa_oracle.rs"]
 mod qoa_oracle;

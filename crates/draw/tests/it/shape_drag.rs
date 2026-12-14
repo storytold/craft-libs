@@ -156,6 +156,23 @@ fn a_shift_line_snaps_to_the_axis_or_the_diagonal_and_commits_what_it_proposed()
     assert_eq!(shapes.proposed(), shapes.committed());
 }
 
+/// The Line takes the options' weight as it is, down to 0 (a line only its stroke shows); a negative weight is 0.
+#[trial]
+fn a_line_drag_keeps_a_weight_below_one_and_a_weight_of_zero() {
+    let weight_of = |weight: f64| {
+        let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Line).line_weight(weight));
+        shapes.drag(PRESS, PRESS + Vec2::new(60.0, 0.0), Modifiers::NONE);
+        match shapes.committed() {
+            Some(ShapeGeometry::Line { weight, .. }) => weight,
+            other => panic!("a line: {other:?}"),
+        }
+    };
+    assert_eq!(weight_of(0.0), 0.0, "a weight of 0 draws no bar");
+    assert_eq!(weight_of(0.5), 0.5);
+    assert_eq!(weight_of(-3.0), 0.0);
+    assert_eq!(weight_of(12.0), 12.0);
+}
+
 /// ⇧ squares the box from the drag's shorter side, ⇧⌥ from the press as the centre; an Ellipse becomes a circle.
 #[trial]
 fn shift_squares_the_box_from_the_shorter_side() {
@@ -588,6 +605,57 @@ fn create_triangle_takes_one_corner_radius() {
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     let radii = host.borrow().get::<CreateShapeDialog>().map(|dialog| dialog.options().radii);
     assert_eq!(radii, Some([30.0; 4]), "the typed radius is the triangle's");
+}
+
+/// Preview edits affect the drawn line immediately and never the committed Star outline.
+#[trial]
+fn a_shape_preview_uses_its_opted_in_style_without_changing_geometry() {
+    let mut plain = Shapes::new(ShapeDragOptions::new(ShapeKind::Star).star_ratio(0.5));
+    let mut styled = Shapes::new(ShapeDragOptions::new(ShapeKind::Star).star_ratio(0.5));
+    let (from, to) = (Point::new(30.0, 40.0), Point::new(190.0, 150.0));
+    for h in [&mut plain, &mut styled] {
+        h.press(from, Modifiers::NONE);
+        h.move_to(to, Modifiers::NONE);
+    }
+    let mut options = craft_draw::ui::PathOptionsSettings { thickness: Some(6.0), color: Some([197, 37, 93]), ..Default::default() };
+    styled.fixture.tool_mut().path_options(Some(options));
+    let ink = egui::Color32::from_rgb(197, 37, 93);
+    let painted = styled.fixture.fixture().frame_shapes();
+    assert!(
+        painted.iter().any(|shape| matches!(shape, egui::Shape::Path(path)
+        if path.closed && path.points.len() == 10 && path.stroke.width > 2.0
+        && matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(color) if *color == ink))),
+        "the live Star line uses both preferences"
+    );
+    // Updating preferences during a held drag does not freeze the press-time appearance.
+    options.thickness = Some(2.0);
+    options.color = None;
+    styled.fixture.tool_mut().path_options(Some(options));
+    let changed = styled.fixture.fixture().frame_shapes();
+    assert!(!changed.iter().any(|shape| matches!(shape, egui::Shape::Path(path)
+        if matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(color) if *color == ink))));
+    assert!(
+        changed.iter().any(|shape| matches!(shape, egui::Shape::Path(path) if path.closed && path.points.len() == 10 && path.stroke.width < 6.0 && path.stroke.width > 0.0))
+    );
+    // Invalid stored widths fall back to the theme; extreme finite ones remain bounded.
+    for width in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        options.thickness = Some(width);
+        styled.fixture.tool_mut().path_options(Some(options));
+        assert_eq!(format!("{:?}", styled.fixture.fixture().frame_shapes()), format!("{:?}", plain.fixture.fixture().frame_shapes()));
+    }
+    for (width, expected) in [(-100.0, 0.5), (10000.0, 8.0)] {
+        options.thickness = Some(width);
+        styled.fixture.tool_mut().path_options(Some(options));
+        assert!(styled.fixture.fixture().frame_shapes().iter().any(|shape| matches!(shape,
+            egui::Shape::Path(path) if path.closed && path.points.len() == 10 && path.stroke.width == expected)));
+    }
+    // Opting out restores the complete original themed paint, not just its color.
+    styled.fixture.tool_mut().path_options(None);
+    assert_eq!(format!("{:?}", styled.fixture.fixture().frame_shapes()), format!("{:?}", plain.fixture.fixture().frame_shapes()));
+    for h in [&mut plain, &mut styled] {
+        h.release(to, Modifiers::NONE);
+    }
+    assert_eq!(styled.committed(), plain.committed());
 }
 
 // storytold/photocraft#16864: Photoshop's Rectangle tool does not pull a drawn shape's corners onto another layer's

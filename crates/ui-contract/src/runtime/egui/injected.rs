@@ -23,7 +23,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use craft_behavior::{PointerButton, PointerSample};
-use craft_keymap::{Key, Mods, Platform};
+use craft_keymap::{Chord, Key, Mods};
 use egui::{Context, Event, Id, Modifiers, Pos2, Vec2, ViewportId};
 
 use super::access::{AccessTree, Declared, NodeKey};
@@ -270,16 +270,6 @@ fn egui_button(button: PointerButton) -> Option<egui::PointerButton> {
         PointerButton::Extra1 => Some(egui::PointerButton::Extra1),
         PointerButton::Extra2 => Some(egui::PointerButton::Extra2),
         _ => None,
-    }
-}
-
-/// The modifiers egui reports for `mods` on `platform`, as the integration reports them: on macOS cmd is `mac_cmd`
-/// with `command` and ctrl stays the Control key; elsewhere cmd is Ctrl, so `ctrl` with `command`.
-pub(super) fn egui_modifiers(mods: Mods, platform: Platform) -> Modifiers {
-    if platform.is_mac() {
-        Modifiers { alt: mods.alt, ctrl: mods.ctrl, shift: mods.shift, mac_cmd: mods.cmd, command: mods.cmd }
-    } else {
-        Modifiers { alt: mods.alt, ctrl: mods.cmd, shift: mods.shift, mac_cmd: false, command: mods.cmd }
     }
 }
 
@@ -535,7 +525,7 @@ fn queue(ctx: &Context, viewport: ViewportId, request: impl FnOnce(&mut Request)
 
 /// The egui modifiers of `mods` on the running platform.
 fn platform_modifiers(ctx: &Context, mods: Mods) -> Modifiers {
-    egui_modifiers(mods, craft_keymap::egui::platform(ctx))
+    mods.to_egui(craft_keymap::egui::platform(ctx))
 }
 
 /// `at` when it is a point a window could report: a window never delivers a NaN or infinite pointer, so injected
@@ -574,7 +564,7 @@ pub(crate) fn inject_click(ctx: &Context, viewport: ViewportId, at: Pos2, button
 /// Queues `key` pressed with `mods` held. Without `hold` it is released in the next step and the modifiers with
 /// it; with `hold` both stay down until a release.
 pub(crate) fn inject_key(ctx: &Context, viewport: ViewportId, key: Key, mods: Mods, hold: bool) {
-    let (key, mods) = (key.to_egui(), platform_modifiers(ctx, mods));
+    let (key, mods) = Chord::new(mods, key).to_egui_input(craft_keymap::egui::platform(ctx));
     queue(ctx, viewport, |request| {
         request.step(mods, [key_press(key, mods)]);
         if !hold {
@@ -599,6 +589,12 @@ pub(crate) fn inject_wheel(ctx: &Context, viewport: ViewportId, at: Pos2, delta:
 /// (between steps no event carries the hold).
 pub(crate) fn held_button(ctx: &Context, viewport: ViewportId, button: egui::PointerButton) -> bool {
     Service::<Injected>::run(ctx, |injected| injected.held.get(&viewport).is_some_and(|held| held.buttons.contains(&button)))
+}
+
+/// Whether injected input holds the key that types `key` down in `viewport` with a key event, from the step that pressed
+/// it to the one that releases it.
+pub(crate) fn held_key(ctx: &Context, viewport: ViewportId, key: egui::Key) -> bool {
+    Service::<Injected>::run(ctx, |injected| injected.held.get(&viewport).is_some_and(|held| held.keys.contains(&key)))
 }
 
 /// Queues the release of what `released` names, at `at` (a move there first) or where the pointer is. Releasing

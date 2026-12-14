@@ -1,6 +1,8 @@
 //! When a layer closes by itself (15.4): presses outside, Escape, and activations that keep it open.
 
 use super::host::{Layer, LayerMemory};
+use super::opener::{Opener, Opening, opener_anchor};
+use super::place::{Anchor, Place};
 use super::props::{OpenerEscape, Outside};
 use crate::contract::{Component, Cx};
 use crate::runtime::commands::FireSource;
@@ -35,17 +37,27 @@ pub(super) fn dismissal(
     // A layer that stays open under a modal (an alert its own field raised) leaves the modal's presses and focus to it,
     // and its opener, blocked by the modal, is still there.
     let under_modal = !dismiss.modal && overlay::modal_above(ctx, layer.id);
-    if dismiss.anchor_gone && !under_modal && layer.overlay.opener.as_ref().is_some_and(|first| !first.active(ctx, None).0.enabled) {
+    // A disabled opener is gone. So is one a scroll moved out of its view, when the layer hangs from the opener: a
+    // layer hung from a rect apart from it (a drawer beside its rail's view) or from the pointer stays open.
+    if dismiss.anchor_gone
+        && !under_modal
+        && layer.overlay.opener.as_ref().is_some_and(|first| {
+            let (opener, opening) = first.active(ctx, memory.opening);
+            !opener.enabled || (!opener.shown && hangs_from_opener(opener, opening, &layer.overlay.place))
+        })
+    {
         return Some(CloseReason::AnchorGone);
     }
     // A popup of the root window that closes on outside presses also closes on a press in another window of the app,
-    // such as a palette window that stays shown beside it.
+    // such as a palette window that stays shown beside it. So does one of a document window, whose layers stay in it
+    // also at the palette level (a floating document kept above the main window): a press in the main window closes it.
+    let viewport = pass::current_viewport(ctx);
     if !under_modal
         && dismiss.outside != Outside::Keep
         && layer.overlay.rank == Rank::Popup
-        && pass::current_viewport(ctx) == egui::ViewportId::ROOT
+        && (viewport == egui::ViewportId::ROOT || crate::runtime::windows::is_document(ctx, viewport))
         && !overlay::opening(ctx, layer.id)
-        && crate::runtime::windows::pressed_outside_root(ctx, layer.id, dismiss.outside == Outside::Absorb)
+        && crate::runtime::windows::pressed_outside_window(ctx, layer.id, viewport, dismiss.outside == Outside::Absorb)
     {
         return Some(CloseReason::Outside);
     }
@@ -96,6 +108,17 @@ pub(super) fn dismissal(
     None
 }
 
+/// Whether a layer `opener` opened hangs from the opener: from its own rect, or from a rect that overlaps it (a submenu
+/// from its row's frame). A layer hung from a rect apart from the opener, a point, the pointer, a corner or its parent
+/// does not.
+fn hangs_from_opener(opener: &Opener, opening: Opening, place: &Place) -> bool {
+    match opener_anchor(opener, opening, place) {
+        Anchor::Response => true,
+        Anchor::Rect(rect) => rect.intersect(opener.rect).is_positive(),
+        _ => false,
+    }
+}
+
 /// The dismissal of a layer shown in the popup window `popup`, decided in its opener's pass, beside what the popup's
 /// own pass decides: a layer that closes on outside presses closes on one in the opener outside it and its anchor
 /// (absorbed or not, as its rule says), and on one in any other window of the app; a popup also closes once the app
@@ -138,7 +161,7 @@ fn focus_in_no_layer(ctx: &Context) -> bool {
 /// dialog (`focus::escape_closes_dialog`).
 fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: Option<bool>) -> Option<CloseReason> {
     let policy = scope?;
-    if policy.cancel == CancelRule::Ignore || overlay::top(ctx) != Some(layer.id) {
+    if policy.cancel == CancelRule::Ignore || !overlay::escape_reaches(ctx, layer.id) {
         return None;
     }
     // A modal on top also owns Escape while the focus is in no layer (nothing focused, or a stop of the window

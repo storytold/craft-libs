@@ -23,7 +23,7 @@ use crate::runtime::pass_state;
 use crate::runtime::reads::BindKey;
 use crate::runtime::shift::Shift;
 use egui::{Context, IdSet, RecordShift, Rect};
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::fmt;
@@ -187,6 +187,8 @@ pub(crate) struct Facts {
     pub(crate) derived_keeps: Vec<egui::Id>,
     /// The framework inputs the run read outside its props (`runtime::inputs`).
     pub(crate) inputs: Inputs,
+    /// Geometry types read through the inherited environment.
+    pub(crate) app_values: Vec<TypeId>,
     /// The command scope instances that registered in the run (`commands::register_instance`): a command queued for one
     /// is taken only by a run, so a replay waits until the queue holds none.
     pub(crate) instances: Vec<egui::Id>,
@@ -207,6 +209,9 @@ pub(crate) struct Facts {
     pub(crate) holes: Vec<Hole>,
     /// The wheel takers the run registered (`wheel::register`): a share of the wheel for one runs it.
     pub(crate) takers: Vec<egui::Id>,
+    /// The run opened a `WheelScope::Bar` scope (`note_bar`): its fields' wheel takers hold the area the scope showed,
+    /// in screen space (`WheelTaker::field_area`), which a move of the record would leave behind, so it is pinned.
+    pub(crate) opens_bar: bool,
 }
 
 /// An overlay layer a run showed: its egui layer and its rect in screen space.
@@ -262,9 +267,10 @@ impl Record {
     }
 
     /// Whether the record replays only where it ran, at the offset and clip of its run: it shows an overlay, which a
-    /// host places in screen space by its anchor, so a move of the record is no move of the layer.
+    /// host places in screen space by its anchor, so a move of the record is no move of the layer; or it opens a bar
+    /// scope, whose area its fields' wheel takers hold as the scope showed it (`Facts::opens_bar`).
     pub(crate) fn pinned(&self) -> bool {
-        !self.facts.overlays.is_empty()
+        !self.facts.overlays.is_empty() || self.facts.opens_bar
     }
 }
 
@@ -336,6 +342,7 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             let kept = outer.kept;
             outer.facts.reads.extend(open.facts.reads.iter().copied().filter(|key| !kept || !matches!(key, BindKey::Place(..))));
             outer.facts.inputs.extend(open.facts.inputs);
+            outer.facts.read_app_values(open.facts.app_values.iter().copied());
             outer.facts.instances.extend(open.facts.instances.iter().copied());
             outer.facts.overlays.extend(open.facts.overlays.iter().copied());
             outer.facts.layers.extend(open.facts.layers.iter().copied());
@@ -344,6 +351,7 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             // A hole is the outer record's too while that record also closes before the content shown in it runs.
             outer.facts.holes.extend(open.facts.holes.iter().filter_map(Hole::outward_one));
             outer.facts.takers.extend(open.facts.takers.iter().copied());
+            outer.facts.opens_bar |= open.facts.opens_bar;
         } else {
             recorder.journal.clear();
         }
@@ -440,11 +448,22 @@ impl Record {
             let list = |inputs: Inputs| Input::ALL.into_iter().filter(|input| inputs.contains(*input)).collect::<Vec<_>>();
             found.push(format!("inputs: left {:?} / right {:?}", list(self.facts.inputs), list(run.facts.inputs)));
         }
+        if self.facts.app_values.len() != run.facts.app_values.len() || self.facts.app_values.iter().any(|ty| !run.facts.app_values.contains(ty)) {
+            found.push(format!("app values: left {:?} / right {:?}", self.facts.app_values, run.facts.app_values));
+        }
         found
     }
 }
 
 impl Facts {
+    fn read_app_values(&mut self, reads: impl IntoIterator<Item = TypeId>) {
+        for ty in reads {
+            if !self.app_values.contains(&ty) {
+                self.app_values.push(ty);
+            }
+        }
+    }
+
     /// Whether the run these facts are of still holds at `now`, after the values `edited` changed in the frame: nothing
     /// in it moves, the time it asked to be shown again has not come, and it read none of them, nor a value overlapping one.
     pub(crate) fn quiet(&self, now: f64, edited: Option<&HashSet<BindKey>>) -> bool {
@@ -508,7 +527,9 @@ pub(crate) fn replay(ctx: &Context, record: &Record, shift: &RecordShift) {
         facts.derived_keeps.extend(record.facts.derived_keeps.iter().copied());
         facts.reads.extend(record.facts.reads.iter().copied());
         facts.inputs.extend(record.facts.inputs);
+        facts.read_app_values(record.facts.app_values.iter().copied());
         facts.wake = min_wake(facts.wake, record.facts.wake);
+        facts.opens_bar |= record.facts.opens_bar;
         // The replayed record's holes reach the record around the replay as a close of its run would have passed them.
         facts.holes.extend(record.facts.holes.iter().filter_map(Hole::outward_one).map(|hole| Hole { rect: shift.rect(hole.rect), ..hole }));
     });
@@ -619,6 +640,21 @@ pub(crate) fn note_env_input(owner: &pass_state::ContextOwner, input: Input) {
     }
 }
 
+/// Records geometry read from an env while its context is in a pass.
+pub(crate) fn note_env_value(owner: &pass_state::ContextOwner, ty: TypeId) {
+    pass_state::with_held_context(owner, |ctx| note_app_values(ctx, &[ty]));
+}
+
+pub(crate) fn note_app_values(ctx: &Context, reads: &[TypeId]) {
+    if reads.is_empty() {
+        return;
+    }
+    with_open(ctx, |facts| facts.read_app_values(reads.iter().copied()));
+    if frame::running(ctx).is_some() && (crate::runtime::layout_memory::handing_app_values() || crate::runtime::measure::active(ctx)) {
+        crate::runtime::layout_memory::note_app_values(ctx, reads);
+    }
+}
+
 /// Notes that the command scope instance `id` registered in the running code.
 pub(crate) fn note_instance(ctx: &Context, id: egui::Id) {
     with_open(ctx, |facts| facts.instances.push(id));
@@ -705,6 +741,11 @@ pub(crate) fn note_taker(ctx: &Context, owner: egui::Id) {
 /// Notes that the running code recorded the layer stack entry `id`, by a run or a replay.
 pub(crate) fn note_layer(ctx: &Context, id: egui::Id) {
     with_open(ctx, |facts| facts.layers.push(id));
+}
+
+/// Notes that the running code opened a `WheelScope::Bar` scope (`Facts::opens_bar`).
+pub(crate) fn note_bar(ctx: &Context) {
+    with_open(ctx, |facts| facts.opens_bar = true);
 }
 
 /// Notes that the running code did something a replay cannot repeat.

@@ -17,7 +17,7 @@ use craft_ui::form::{FieldGroup, SliderField, SliderFieldOutput};
 use craft_ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::style::DataColor;
-use craft_ui::value_drag::TrackFace;
+use craft_ui::value_drag::{SliderScale, TrackFace};
 use egui::{Response, Ui};
 
 use super::{AdjustContext, AdjustWords};
@@ -132,11 +132,12 @@ impl AdjustField {
     }
 
     /// The row's slider over `value`, with its colour track while `context` shows tracks.
-    fn slider(&self, ui: &Ui, value: f64, context: AdjustContext) -> SliderField<'_> {
+    fn slider(&self, ui: &Ui, value: f64, context: AdjustContext, scale: SliderScale) -> SliderField<'_> {
         // A wheel notch moves at least 0.01: a notch of 0.0001 across Offset's range would not move the thumb.
         let mut slider = SliderField::new(self.label.clone(), Bind::given(value).reset(self.default), self.range.clone())
             .step(self.stride())
-            .wheel_step(self.stride().max(0.01));
+            .wheel_step(self.stride().max(0.01))
+            .scale(scale);
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
         }
@@ -225,7 +226,7 @@ impl<'a> AdjustSliders<'a> {
             let mut run = Run::start(&mut values, context, now.clone(), cx.memory::<Memory>().began.clone());
             let mut tab_forward = false;
             for (i, field) in fields.iter().enumerate() {
-                let row = field.slider(ui, now[i], context).id_salt(field.key).show(ui);
+                let row = field.slider(ui, now[i], context, SliderScale::Linear).id_salt(field.key).show(ui);
                 if tab_forward
                     && field.live_whole_input
                     && let Some(id) = row.number_field_id
@@ -366,7 +367,20 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
     /// One row: `field`'s slider showing `value`, its edit lifted onto the editor's value by `set` with
     /// the number rounded to the field's step.
     pub(super) fn slider_row(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, field: &AdjustField, value: f64, set: impl Fn(&V, f64) -> V) {
-        let row = field.slider(ui, field.clamp(value), self.context).id_salt(field.key).show(ui);
+        self.slider_row_scaled(ui, cx, field, value, SliderScale::Linear, set);
+    }
+
+    /// One row with an optional track projection; editing and reported values stay in the field's model units.
+    pub(super) fn slider_row_scaled(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut BodyCx<'_>,
+        field: &AdjustField,
+        value: f64,
+        scale: SliderScale,
+        set: impl Fn(&V, f64) -> V,
+    ) {
+        let row = field.slider(ui, field.clamp(value), self.context, scale).id_salt(field.key).show(ui);
         self.push_slider_row(cx, field, row, set);
     }
 
