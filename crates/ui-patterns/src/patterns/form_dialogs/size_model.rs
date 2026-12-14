@@ -508,8 +508,9 @@ impl LinkedSize {
             return;
         }
         let pixels = if self.relative { original + pixels } else { pixels };
-        self.scale(side, pixels);
-        self.remember(side, value);
+        if self.scale(side, pixels) {
+            self.remember(side, value);
+        }
     }
 
     /// Keeps what was typed to show and report it back, unless `value` is outside the side's range: the size was then
@@ -521,24 +522,29 @@ impl LinkedSize {
         self.typed = Some(Typed { side, value, unit: self.side_unit(side), relative: self.relative, size: self.current, ppi: self.ppi });
     }
 
-    /// Sets one side in pixels, scaling the other by the opening ratio when locked.
-    fn scale(&mut self, side: Side, pixels: f64) {
+    /// Sets one side in pixels, scaling the other by the opening ratio when locked. Returns whether the other side
+    /// came out as scaled: `false` when it was clamped to the limits, so the typed side no longer describes the size.
+    fn scale(&mut self, side: Side, pixels: f64) -> bool {
         let (original_width, original_height) = (f64::from(self.original.width.max(1)), f64::from(self.original.height.max(1)));
-        match side {
+        let together = self.sides_scale_together();
+        let scaled = match side {
             Side::Width => {
                 self.current.width = clamp_pixels(pixels, self.current.width);
-                if self.sides_scale_together() {
-                    let scaled = f64::from(self.current.width) * original_height / original_width;
+                let scaled = f64::from(self.current.width) * original_height / original_width;
+                if together {
                     self.current.height = clamp_pixels(scaled, self.current.height);
                 }
+                scaled
             }
             Side::Height => {
                 self.current.height = clamp_pixels(pixels, self.current.height);
-                if self.sides_scale_together() {
-                    let scaled = f64::from(self.current.height) * original_width / original_height;
+                let scaled = f64::from(self.current.height) * original_width / original_height;
+                if together {
                     self.current.width = clamp_pixels(scaled, self.current.width);
                 }
+                scaled
             }
-        }
+        };
+        !together || (1.0..=MAX_DOCUMENT_SIDE).contains(&scaled.round())
     }
 }

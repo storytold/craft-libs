@@ -204,6 +204,16 @@ fn the_side_typed_last_stands_until_the_size_changes_otherwise() {
     size.set_width(0.0);
     assert_eq!(size.pixels().width, 1, "the width is clamped to one pixel");
     assert_eq!(typed(&size), None, "a value under the range is not what was applied");
+    size.lock(false);
     size.set_height(300_000.0);
-    assert_eq!(typed(&size), Some((false, 300_000.0, UnitKind::Pixels)), "the limit itself is in range");
+    assert_eq!(typed(&size), Some((false, 300_000.0, UnitKind::Pixels)), "the limit itself is in range, with the sides apart");
+
+    // With the sides linked, the other side is scaled from the opening ratio and clamped on its own: 300,000 high
+    // would make the 1200 × 800 image 450,000 wide, so the size is not what the typed side describes.
+    let mut size = document();
+    size.set_height(300_000.0);
+    assert_eq!(pixels(&size), (300_000, 300_000), "the linked width is clamped to the limit");
+    assert_eq!(typed(&size), None, "the typed height no longer describes the clamped size");
+    size.set_height(400.0);
+    assert_eq!(typed(&size), Some((false, 400.0, UnitKind::Pixels)), "a linked side within range is reported");
 }
