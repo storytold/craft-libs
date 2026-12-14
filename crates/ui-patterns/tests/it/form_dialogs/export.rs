@@ -1,7 +1,7 @@
 //! The export dialogs' own logic: the settings a document can take and what Export As answers.
 
 use craft_behavior::PixelSize;
-use craft_ui::contract::{Bind, Role, SaveKey};
+use craft_ui::contract::{Bind, Role, SaveKey, Show as _};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     ExportAsDialog, ExportAsResult, ExportFormat, ExportMetadata, ExportOptions, ExportOptionsKind, ExportPreview, ExportSize, FormatOptions,
