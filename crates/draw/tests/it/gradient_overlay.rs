@@ -388,6 +388,70 @@ fn angle_midpoint_drag_uses_clockwise_fraction_without_changing_radius() {
     assert_eq!(s.commits.get(), 1);
 }
 
+/// Moves the actual inset midpoint through a sampled circle, retaining one pointer press.
+/// Phases are unwrapped stop locations, so the oracle retains which turn the pointer is on.
+fn drag_midpoint_phases(s: &mut AngleShown, index: usize, phases: &[f32], reverse: bool) {
+    use craft_ui::testing::pointer;
+
+    let before = s.value.borrow().clone();
+    let before_commits = s.commits.get();
+    let a = before.stops.color[index].location;
+    let b = before.stops.color[index + 1].location;
+    let midpoint = s.fixture.by_label(&format!("Midpoint {}", index + 1)).unwrap();
+    let center = center(s);
+    s.fixture.press(&midpoint).settle();
+    let mut last = midpoint.center();
+    for phase in phases {
+        let angle = if reverse { 1.0 - phase } else { *phase } * std::f32::consts::TAU;
+        let (sin, cos) = angle.sin_cos();
+        last = center + egui::vec2(cos, sin) * 180.0;
+        s.fixture.frame(vec![pointer::moved(last)]).settle();
+        let after = s.value.borrow();
+        let expected = ((phase - a) / (b - a)).clamp(0.05, 0.95);
+        assert!(
+            (after.stops.color[index].midpoint - expected).abs() < 0.0001,
+            "reverse={reverse} phase={phase}: got {}, expected {expected}",
+            after.stops.color[index].midpoint
+        );
+        assert_eq!(after.line, before.line, "a midpoint does not move the centre or endpoint");
+        let mut expected_stops = before.stops.clone();
+        expected_stops.color[index].midpoint = after.stops.color[index].midpoint;
+        assert_eq!(after.stops, expected_stops, "other segment midpoints, stops, colours and tags stay unchanged");
+        assert_eq!(s.commits.get(), before_commits, "the held drag has not committed");
+    }
+    s.fixture.release_at(last).settle();
+    assert_eq!(s.commits.get(), before_commits + 1, "one pointer drag is one Commit");
+}
+
+#[trial]
+fn angle_midpoints_cross_either_side_of_the_ray_without_jumping_segments() {
+    for reverse in [false, true] {
+        let mut last = angle_shown_with(circle_style(), &[0.0, 0.2, 0.8, 1.0], reverse);
+        drag_midpoint_phases(&mut last, 2, &[0.94, 0.99, 1.01, 1.05, 0.98, 0.92], reverse);
+        let mut first = angle_shown_with(circle_style(), &[0.0, 0.2, 0.8, 1.0], reverse);
+        drag_midpoint_phases(&mut first, 0, &[0.06, 0.01, -0.01, -0.05, 0.02, 0.08], reverse);
+    }
+}
+
+#[trial]
+fn an_angle_midpoint_keeps_its_turn_through_a_full_circle_and_backtracking() {
+    for reverse in [false, true] {
+        let mut s = angle_shown_with(circle_style(), &[0.0, 1.0], reverse);
+        drag_midpoint_phases(&mut s, 0, &[0.7, 0.9, 0.99, 1.01, 1.2, 1.6, 2.01, 1.8, 1.4, 1.02, 0.98, 0.8, 0.6, 0.9, 1.2, 1.6, 2.01], reverse);
+        s.fixture.advance(1.0);
+        drag_midpoint_phases(&mut s, 0, &[0.9, 0.8], reverse);
+        assert_eq!(s.commits.get(), 2, "the next gesture starts from its own segment, not the previous turn");
+    }
+}
+
+#[trial]
+fn angle_midpoint_edits_within_adjacent_stops_keep_the_ordinary_fraction() {
+    for reverse in [false, true] {
+        let mut s = angle_shown_with(circle_style(), &[0.0, 0.2, 0.8, 1.0], reverse);
+        drag_midpoint_phases(&mut s, 1, &[0.56, 0.62, 0.68, 0.56, 0.44], reverse);
+    }
+}
+
 fn small_marker_shapes(fixture: &mut Fixture, at: Pos2) -> Vec<(f32, f32, Color32)> {
     fixture
         .frame_shapes()

@@ -11,7 +11,7 @@ use egui::Pos2;
 
 use super::parts::{keyboard_order, part_ref, selection_of};
 use super::{ANGLE_END_OFFSET, GradientOverlay, GradientStyle};
-use crate::ui::gradient::gradient_line::{MIN_MIDPOINT_GAP, project};
+use crate::ui::gradient::gradient_line::{MIN_MIDPOINT_GAP, midpoint_location, project};
 use crate::ui::gradient::{GradientLine, LineGradient, LinePart};
 use craft_color_ui::ui::gradient::stops::{self, round_location};
 use craft_color_ui::ui::gradient::{Sampler, StopRef, StopRow, default_sampler};
@@ -27,6 +27,8 @@ pub(super) struct Held {
     before: Option<StopRef>,
     /// The press asked for a stop's color (a double click): moving the pointer before its release moves nothing.
     requested: bool,
+    /// The last unwrapped angular midpoint position, so a drag can pass the ray without jumping.
+    midpoint_t: Option<f32>,
 }
 
 /// What a pointer position makes of the held press.
@@ -101,20 +103,23 @@ impl GradientOverlay<'_> {
                     if matches!(press.phase, PressPhase::DragStart { .. }) {
                         cx.begin();
                     }
-                    let Some(held) = cx.press_slot::<Held>().clone() else { continue };
-                    let dragged = self.drag_to(view, snap, &held, start.origin, pos, mods, cx.style.tear_off);
+                    let Some(mut held) = cx.press_slot::<Held>().clone() else { continue };
+                    let dragged = self.drag_to(view, snap, &mut held, start.origin, pos, mods, cx.style.tear_off);
+                    if let Some(current) = cx.press_slot::<Held>().as_mut() {
+                        current.midpoint_t = held.midpoint_t;
+                    }
                     self.report.torn = dragged.torn;
                     cx.propose(if dragged.torn { held.base.clone() } else { dragged.value });
                     self.follow(cx, dragged.selected);
                 }
                 PressPhase::Release { start, pos, click, .. } if start.button == PointerButton::Primary && !mods.cmd => {
-                    let Some(held) = cx.press_slot::<Held>().clone() else { continue };
+                    let Some(mut held) = cx.press_slot::<Held>().clone() else { continue };
                     if click {
                         if held.part == LinePart::Line {
                             self.add_at(cx, view, &held.base, pos);
                         }
                     } else if !held.requested {
-                        let dragged = self.drag_to(view, snap, &held, start.origin, pos, mods, cx.style.tear_off);
+                        let dragged = self.drag_to(view, snap, &mut held, start.origin, pos, mods, cx.style.tear_off);
                         cx.propose(dragged.value);
                         cx.commit();
                         self.follow(cx, dragged.selected);
@@ -144,6 +149,7 @@ impl GradientOverlay<'_> {
             copy: mods.alt && self.alt_copies && matches!(part, LinePart::Stop(_)),
             before: self.selection(cx),
             requested: false,
+            midpoint_t: None,
         }
     }
 
@@ -172,7 +178,7 @@ impl GradientOverlay<'_> {
 
     /// The held press's gradient with its part at screen point `pointer`: the whole edit of the gradient at the press.
     #[allow(clippy::too_many_arguments)]
-    fn drag_to(&self, view: &CanvasView, snap: Option<&Snap>, held: &Held, origin: Pos2, pointer: Pos2, mods: Mods, tear_off: f32) -> Dragged {
+    fn drag_to(&self, view: &CanvasView, snap: Option<&Snap>, held: &mut Held, origin: Pos2, pointer: Pos2, mods: Mods, tear_off: f32) -> Dragged {
         let base = &held.base;
         let mut out = Dragged { value: base.clone(), selected: None, torn: false };
         match held.part {
@@ -227,7 +233,15 @@ impl GradientOverlay<'_> {
                 }
             }
             LinePart::Midpoint(i) => {
-                let (t, _) = self.located(view, &base.line, pointer);
+                let (mut t, _) = self.located(view, &base.line, pointer);
+                if self.style == GradientStyle::Angle
+                    && let Some(reference) = held.midpoint_t.or_else(|| midpoint_location(&base.stops, i))
+                {
+                    // `located` is periodic. Keep the nearest turn to the previous pointer pass
+                    // (the base midpoint on the first pass), then let the existing segment rules clamp it.
+                    t += (reference - t).round();
+                    held.midpoint_t = Some(t);
+                }
                 if let (Some(a), Some(b)) = (base.stops.color.get(i), base.stops.color.get(i + 1))
                     && b.location - a.location > MIN_MIDPOINT_GAP
                     && let Some((stops, _)) =
