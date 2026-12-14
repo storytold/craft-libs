@@ -711,7 +711,23 @@ impl Component for Notice<'_> {
         let text = &cx.tokens.color.text;
         let disabled = cx.color(text.disabled);
         let stateful = |color: StyleColor| Stateful::new(color).off(States::new(color, color, color, disabled));
-        let tone = cx.tone(key.tone);
+        // The tone's ink is tuned for the ordinary surfaces and washes out on a toast's inverse card. There the icon and
+        // edge take the tone's solid colour, which keeps its full chroma in both modes, with its lightness moved until
+        // it reads on the card as text does.
+        let tone = if key.layout == NoticeLayout::Toast {
+            let colors = &cx.tokens.color;
+            let solid = match key.tone {
+                Tone::Info => colors.status.info.solid,
+                Tone::Good => colors.status.good.solid,
+                Tone::Warn => colors.status.warn.solid,
+                Tone::Bad => colors.status.bad.solid,
+                Tone::Accent => colors.accent.solid,
+                _ => colors.text.on_inverse,
+            };
+            cx.color(craft_theme::ensure_contrast(solid, colors.surface.inverse, craft_theme::text_contrast_min(cx.contrast())))
+        } else {
+            cx.tone(key.tone)
+        };
         let (normal, muted) = (cx.color(text.normal), cx.color(text.muted));
         let control = cx.control();
         let faint = cx.color(text.faint);

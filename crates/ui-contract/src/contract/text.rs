@@ -6,7 +6,7 @@
 //! `PaintUi::selectable_text` shows it, so it paints in the state's colours.
 
 use super::cx::{Cx, CxCore, PartsCx, RecordedText, gesture_key};
-use super::{Component, Edit as _, Focus as _, Overlays as _, ValueOf};
+use super::{Component, Edit as _, EscapeEdit, Focus as _, Overlays as _, ValueOf};
 use crate::primitives::text_adapter::{self as adapter, End, TextState};
 use crate::primitives::{TextKey, TextOptions, TextOutcome, TextRun, Wrap};
 use crate::runtime::access::text::{self as text_access, AccessSource, Splice};
@@ -16,8 +16,8 @@ use crate::runtime::keys;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::Animate as _;
 use craft_behavior::{
-    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, EditorInput, Ended, EscapeRule, Escaped, Gesture, NotAValue, PartKey, PartRef,
-    Typed, TypingRun,
+    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, EditorInput, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey,
+    PartRef, Typed, TypingRun,
 };
 use craft_keymap::Mods;
 use egui::{Rect, Ui};
@@ -191,6 +191,7 @@ pub(crate) struct TextPart {
     pub options: TextOptions,
     caret: Caret,
     filter: Box<dyn Fn(char) -> bool>,
+    filter_draft: Box<dyn Fn(&str) -> String>,
     /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
     takes_key: Box<dyn Fn(char) -> bool>,
 }
@@ -230,8 +231,13 @@ impl ValueOps {
 
 enum TextEvent<V> {
     Propose(V),
+    /// The draft was emptied and does not apply as typed: a running gesture goes back to this value, the one from
+    /// before the typing (or to the mixed value it began with), so a host that commits the preview before the field's own commit keeps no deleted number.
+    PutBack(V),
     Commit(V),
     Cancel(CancelReason),
+    /// An Escape with no typing to drop: it ends a gesture the typing did not begin, as `Component::ESCAPE` says.
+    Escape,
 }
 
 /// What the typing run decided this pass.
@@ -289,8 +295,10 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
             let start = run.start.clone();
             let (typed, dropped) = typing.edit(&mut run, &start, &draft);
             refused |= dropped;
-            if let Typed::Apply(applied) = typed {
-                events.push(TextEvent::Propose(applied));
+            match typed {
+                Typed::Apply(applied) => events.push(TextEvent::Propose(applied)),
+                _ if run.draft.as_deref().is_some_and(|draft| typing.codec().is_blank(draft)) => events.push(TextEvent::PutBack(start)),
+                _ => {}
             }
         }
         let draft_text = run.draft.clone().unwrap_or_default();
@@ -332,6 +340,9 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                         state.normalised = Some(typing.codec().normalise("", &cleared));
                         events.push(TextEvent::Commit(cleared));
                     }
+                    // With no typing to drop, the Escape ends what else edits the field: a wheel run, which the part
+                    // would otherwise keep from the component by taking the key.
+                    _ if !run.is_open() => events.push(TextEvent::Escape),
                     _ => {}
                 }
             }
@@ -405,6 +416,7 @@ impl<C: Component> PartsCx<'_, C> {
         let shown = if options.mixed { String::new() } else { codec.format(value) };
         let reads = codec.clone();
         let filters = codec.clone();
+        let drafts = codec.clone();
         let keys = codec.clone();
         let declared = TextOptions { whole_paste: Some(Arc::new(move |pasted: &str| reads.whole_paste(pasted))), ..options.clone() };
         let resolve = Box::new(resolver(codec.clone(), &declared, rect, value.clone()));
@@ -416,6 +428,7 @@ impl<C: Component> PartsCx<'_, C> {
                 shown,
                 options: declared,
                 filter: Box::new(move |c| filters.filter(c)),
+                filter_draft: Box::new(move |text| drafts.filter_draft(text)),
                 takes_key: Box::new(move |c| keys.takes_key(c)),
             },
             resolve: Some(resolve),
@@ -697,7 +710,7 @@ fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapt
         state.rows = None;
         return;
     }
-    let rows = adapter::Rows::of(&out.layout, out.layout.full(), rect.min);
+    let rows = adapter::Rows::keep(&mut state.rows, &out.layout, rect.min);
     let text = out.layout.full().to_owned();
     let selection = adapter::selection(&core.ctx, widget).map(|(caret, anchor)| (rows.pos(&text, anchor), rows.pos(&text, caret)));
     *core.text_access.borrow_mut() = Some(text_access::TextFacts {
@@ -712,7 +725,6 @@ fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapt
         lines: rows.lines.clone(),
         selection,
     });
-    state.rows = Some(rows);
 }
 
 /// The component's shown copy of its value, shared.
@@ -742,6 +754,10 @@ fn apply_events<C: Component>(cx: &mut Cx<'_, C>, events: Vec<TextEvent<ValueOf<
         let running = cx.core.memory.recall::<Gesture<ValueOf<C>>>(gesture_key(id)).is_running();
         match event {
             TextEvent::Propose(value) => cx.propose(value),
+            // A mixed value cannot be proposed, so the gesture that typed over it is dropped instead.
+            TextEvent::PutBack(_) if running && matches!(cx.gesture_before(), Some(Mixed::Mixed)) => cx.cancel(CancelReason::Dismissed),
+            TextEvent::PutBack(start) if running && cx.value() != Some(&start) => cx.propose(start),
+            TextEvent::PutBack(_) => {}
             TextEvent::Commit(value) => {
                 committed |= cx.value() != Some(&value);
                 if running {
@@ -753,6 +769,8 @@ fn apply_events<C: Component>(cx: &mut Cx<'_, C>, events: Vec<TextEvent<ValueOf<
             }
             TextEvent::Cancel(reason) if running => cx.cancel(reason),
             TextEvent::Cancel(_) => {}
+            TextEvent::Escape if C::ESCAPE == EscapeEdit::Commit => cx.commit(),
+            TextEvent::Escape => cx.cancel(CancelReason::Escape),
         }
     }
     committed
@@ -890,6 +908,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             rect: decl.rect,
             shown: &decl.shown,
             options: &decl.options,
+            filter_draft: &*decl.filter_draft,
             takes_key: &*decl.takes_key,
             keys,
             read_only,
@@ -1135,12 +1154,12 @@ pub(crate) fn refresh_target<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>, ste
     // A field with an edit target that was hidden last pass kept no record of its target, so a swipe it owned before
     // it was hidden may belong to another target: momentum that resumes the swipe edits nothing.
     if decl.part.options.edit_target.is_some() && !crate::runtime::memory::shown_last_pass(&cx.core.ctx, cx.core.id) {
-        cx.block_wheel_run();
+        cx.core.block_wheel_run();
     }
     if !target_changed(cx.core, step) {
         return false;
     }
-    cx.block_wheel_run();
+    cx.core.block_wheel_run();
     cx.cancel(CancelReason::HostChanged);
     // Step 4 may already have canceled the gesture. Keep its reason, but never restore the old target's value.
     for event in &mut cx.events {

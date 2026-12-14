@@ -3,6 +3,7 @@
 
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
+use craft_host::target::Os;
 use craft_ui::canvas::{
     Autoscroll, Canvas, NavigationOptions, PageKey, ToolHost, ViewCommands, ViewRequest, ViewTarget, ZoomTool, canvas_space, tool_pass,
 };
@@ -14,6 +15,7 @@ use std::rc::Rc;
 
 use super::tools::options;
 
+const PC: Os = Os::Windows;
 const ROOM: Vec2 = vec2(800.0, 600.0);
 const AT_ZERO: DocRect = DocRect::new(0.0, 0.0, 3000.0, 2000.0);
 /// Where the shifted document starts: above and left of zero, so a canvas that fits or clamps to a document at zero
@@ -48,7 +50,8 @@ impl Rig {
             });
             shown.set(replied.or(canvas.output.view).unwrap_or(given));
         });
-        fixture.pixels_per_point(1.0).room(ROOM).settle();
+        // The keys follow a PC, not the host's OS; a gesture that checks another OS's keys sets that OS.
+        fixture.os(PC).pixels_per_point(1.0).room(ROOM).settle();
         Rig { fixture, view }
     }
 }
@@ -104,22 +107,26 @@ fn a_first_fit_shows_the_whole_document_wherever_it_starts() {
 #[trial]
 fn the_commands_and_keys_reach_the_same_part_of_the_document() {
     let overscroll = |on| options(|o| (o.overscroll, o.animated_zoom) = (on, false));
-    let pressed = |key, modifiers| {
+    let pressed = |os, key, modifiers| {
         move |rig: &mut Rig| {
+            rig.fixture.os(os);
             rig.fixture.key(Key::Tab, Modifiers::NONE);
             rig.fixture.key(key, modifiers);
         }
     };
+    // The overscroll limits are Ctrl+Home and Ctrl+End off macOS and Cmd+Home and Cmd+End on it.
+    let platforms = [(PC, Modifiers::CTRL | Modifiers::COMMAND), (Os::Mac, Modifiers::MAC_CMD | Modifiers::COMMAND)];
     for on in [true, false] {
         for command in [ViewCommands::FitOnScreen, ViewCommands::FillScreen] {
             same(&format!("{command:?}"), overscroll(on), START, Some(command), still);
         }
-        for key in [Key::Home, Key::End, Key::PageDown] {
-            same(&format!("{key:?} overscroll {on}"), overscroll(on), START, None, pressed(key, Modifiers::NONE));
-        }
-        for key in [Key::Home, Key::End] {
-            let limit = pressed(key, Modifiers::CTRL | Modifiers::COMMAND);
-            same(&format!("limit {key:?} overscroll {on}"), overscroll(on), START, None, limit);
+        for (os, lead) in platforms {
+            for key in [Key::Home, Key::End, Key::PageDown] {
+                same(&format!("{os:?} {key:?} overscroll {on}"), overscroll(on), START, None, pressed(os, key, Modifiers::NONE));
+            }
+            for key in [Key::Home, Key::End] {
+                same(&format!("{os:?} limit {key:?} overscroll {on}"), overscroll(on), START, None, pressed(os, key, lead));
+            }
         }
     }
 }
