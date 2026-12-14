@@ -514,11 +514,16 @@ fn later_component_sampled_larger(seg: &[u8]) -> bool {
 /// sequential frames of [`sampled_larger_than_first`], which zune-jpeg 0.5.15 decodes with wrong colours (#12588).
 /// `frame` is the file's [`craft_jpeg::frame`].
 fn uses_craft_jpeg(frame: Option<craft_jpeg::FrameKind>, meta: &JpegMeta) -> bool {
+    not_sequential_8_bit(frame) || frame.is_some_and(|f| sampled_larger_than_first(f, meta))
+}
+
+/// Whether the frame is arithmetic-coded, lossless or a DCT frame whose precision isn't 8 bits: the frames
+/// [`uses_craft_jpeg`] routes for their coding, which [`JpegBands`] doesn't decode either.
+fn not_sequential_8_bit(frame: Option<craft_jpeg::FrameKind>) -> bool {
     match frame {
         Some(f) if (0xC9..=0xCB).contains(&f.marker) || f.marker == 0xC3 => true,
-        Some(f) if matches!(f.marker, 0xC0..=0xC2) && f.precision != 8 => true,
-        Some(f) => sampled_larger_than_first(f, meta),
-        None => false,
+        Some(f) if matches!(f.marker, 0xC0..=0xC2) => f.precision != 8,
+        _ => false,
     }
 }
 
@@ -757,7 +762,8 @@ impl<'a> JpegBands<'a> {
             4 => ChannelLayout::Cmyk,
             _ => return Ok(None),
         };
-        if uses_craft_jpeg(craft_jpeg::frame(bytes), &meta) || meta.exif.as_deref().is_some_and(|e| (2..=8).contains(&crate::exif_orientation(e))) {
+        // The frames routed for #12588 stay here: the bands decode with craft-jpeg, not zune-jpeg.
+        if not_sequential_8_bit(craft_jpeg::frame(bytes)) || meta.exif.as_deref().is_some_and(|e| (2..=8).contains(&crate::exif_orientation(e))) {
             return Ok(None);
         }
         // Two passes over the scan data, side by side: where the data ends, and where its restart
@@ -2060,6 +2066,19 @@ mod tests {
         let total: u64 = img.data().iter().zip(&inks).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
         let mean = total as f64 / inks.len() as f64;
         assert!(mean < 2.0, "mean {mean} levels off the inks encoded");
+        // The bands decode with craft-jpeg, so the file still opens in bands, with the same inks.
+        let mut bands = JpegBands::open(&bytes, &Limits::banded()).unwrap().expect("the file opens in bands");
+        let mut got = Vec::new();
+        bands
+            .decode(|_, rows: &Image| -> Result<(), CodecError> {
+                got.extend_from_slice(rows.data());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(got.len(), inks.len());
+        let total: u64 = got.iter().zip(&inks).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        let mean = total as f64 / inks.len() as f64;
+        assert!(mean < 2.0, "bands mean {mean} levels off the inks encoded");
     }
 
     #[test]
