@@ -457,19 +457,20 @@ fn a_corners_pen_drag_on_an_end_anchor_pulls_no_handle() {
 fn the_cursor_has_the_close_badge_only_over_the_first_anchor() {
     use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
     let mut pen = Pen::three();
-    let mut badge_at = |x: f64, y: f64| {
+    let mut badge_at = |x: f64, y: f64, modifiers: Modifiers| {
         let at = pen.at(x, y);
-        pen.move_to(at, Modifiers::NONE);
+        pen.move_to(at, modifiers);
         pen.fixture.fixture().frame(Vec::new());
         match craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()) {
             Some(Cursor::Painted(PaintedCursor::Tool { badge, .. })) => badge,
             other => panic!("the Pen shows its own cursor: {other:?}"),
         }
     };
-    assert_eq!(badge_at(60.0, 60.0), Some(CursorBadge::Close), "over the first anchor");
-    assert_eq!(badge_at(300.0, 250.0), None, "over empty canvas");
-    assert_eq!(badge_at(160.0, 160.0), None, "the last anchor does not close");
-    assert_eq!(badge_at(60.0, 60.0), Some(CursorBadge::Close), "back on the first anchor");
+    assert_eq!(badge_at(60.0, 60.0, Modifiers::NONE), Some(CursorBadge::Close), "over the first anchor");
+    assert_eq!(badge_at(60.0, 60.0, Modifiers::ALT), Some(CursorBadge::Close), "Alt does not change the Pen's close action");
+    assert_eq!(badge_at(300.0, 250.0, Modifiers::NONE), None, "over empty canvas");
+    assert_eq!(badge_at(160.0, 160.0, Modifiers::NONE), None, "the last anchor does not close");
+    assert_eq!(badge_at(60.0, 60.0, Modifiers::NONE), Some(CursorBadge::Close), "back on the first anchor");
 }
 
 #[trial]
@@ -1072,6 +1073,40 @@ fn curvature_drawing() -> Pen {
     pen
 }
 
+/// Only a fresh Curvature draft's exact Alt-only first-anchor action replaces close with a corner toggle.
+#[trial]
+fn alt_corner_suppresses_the_curvature_close_badge_only_when_it_toggles() {
+    use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
+
+    let mut fresh = curvature_drawing();
+    let mut badge_at = |modifiers: Modifiers| {
+        let at = fresh.at(CURVE[0].0, CURVE[0].1);
+        fresh.move_to(at, modifiers);
+        fresh.fixture.fixture().frame(Vec::new());
+        match craft_ui::runtime::cursor::current(fresh.fixture.fixture().ctx()) {
+            Some(Cursor::Painted(PaintedCursor::Tool { badge, .. })) => badge,
+            other => panic!("the Curvature Pen shows its own cursor: {other:?}"),
+        }
+    };
+    assert_eq!(badge_at(Modifiers::ALT), None, "Alt toggles this fresh draft's first anchor");
+    assert_eq!(badge_at(Modifiers::NONE), Some(CursorBadge::Close), "without Alt the first anchor closes");
+    assert_eq!(badge_at(Modifiers::ALT | Modifiers::SHIFT), Some(CursorBadge::Close), "Alt+Shift is not the corner-toggle action");
+
+    let mut carried = curvature_drawing();
+    carried.fixture.tool_mut().kept(CURVE.len());
+    carried.fixture.fixture().settle();
+    let first = carried.at(CURVE[0].0, CURVE[0].1);
+    carried.move_to(first, Modifiers::ALT);
+    carried.fixture.fixture().frame(Vec::new());
+    assert!(
+        matches!(
+            craft_ui::runtime::cursor::current(carried.fixture.fixture().ctx()),
+            Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Close), .. }))
+        ),
+        "Alt on the first carried anchor still closes"
+    );
+}
+
 /// The point of the segment leaving knot `i` of `draft` at its parameter `t`: the curve the drawing shows there.
 fn point_on(draft: &EditSubpath, i: usize, t: f64) -> Point {
     let (a, b) = (draft.knots[i], draft.knots[i + 1]);
@@ -1337,6 +1372,63 @@ fn curvature_alt_click_inserts_a_corner_on_the_hit_segment() {
     assert_eq!(&anchors[3..], &prior[2..]);
     assert!(near(anchors[2], on, 1.0));
     assert!(!draft.knots[2].smooth);
+}
+
+/// An Alt hover over an insertable segment or anchor previews the exact draft a press produces; plain empty-canvas
+/// hover keeps the ordinary next-segment preview.
+#[trial]
+fn curvature_alt_hover_previews_the_click_edit_and_keeps_plain_append_preview() {
+    let mut segment_hover = curvature_drawing();
+    let before = segment_hover.draft();
+    let on = point_on(&before, 1, 0.5);
+    let at = segment_hover.at(on.x, on.y);
+    segment_hover.move_to(at, Modifiers::ALT);
+    let preview = band(&mut segment_hover);
+
+    let mut segment_click = curvature_drawing();
+    segment_click.click(at, Modifiers::ALT);
+    let inserted = segment_click.draft();
+    assert_eq!(inserted.knots.len(), CURVE.len() + 1, "the click inserts one corner");
+    assert!(!inserted.knots[2].smooth, "the inserted anchor is a corner");
+    assert_band_follows_draft(&preview, &inserted, "Alt over a segment previews its insertion");
+
+    let mut anchor_hover = curvature_drawing();
+    let end = anchor_hover.at(CURVE[4].0, CURVE[4].1);
+    anchor_hover.move_to(end, Modifiers::ALT);
+    let preview = band(&mut anchor_hover);
+
+    let mut anchor_click = curvature_drawing();
+    anchor_click.click(end, Modifiers::ALT);
+    let toggled = anchor_click.draft();
+    assert_eq!(toggled.knots.len(), CURVE.len(), "the click toggles the endpoint, it does not append");
+    assert!(!toggled.knots[4].smooth, "the endpoint becomes a corner");
+    assert_band_follows_draft(&preview, &toggled, "Alt over an endpoint previews its toggle");
+
+    let mut append_hover = curvature_drawing();
+    let append_to = append_hover.at(300.0, 280.0);
+    append_hover.move_to(append_to, Modifiers::NONE);
+    let preview = band(&mut append_hover);
+
+    let mut append_click = curvature_drawing();
+    append_click.click(append_to, Modifiers::NONE);
+    let appended = append_click.draft();
+    assert_eq!(appended.knots.len(), CURVE.len() + 1, "plain empty-canvas click still appends");
+    let [a, b] = &appended.knots[CURVE.len() - 1..] else { unreachable!("the append adds one final segment") };
+    let segment = CubicBez::new(a.anchor, a.out_ctrl, b.in_ctrl, b.anchor);
+    assert_band_is(&preview, segment, "plain empty-canvas hover previews the appended segment");
+}
+
+/// Every dashed point is on the exact reflowed draft that the corresponding click produced.
+fn assert_band_follows_draft(band: &[Point], draft: &EditSubpath, what: &str) {
+    assert!(!band.is_empty(), "{what}: the draft preview is visible");
+    for &point in band {
+        let nearest = draft
+            .knots
+            .windows(2)
+            .map(|pair| CubicBez::new(pair[0].anchor, pair[0].out_ctrl, pair[1].in_ctrl, pair[1].anchor).nearest(point, 1e-6).distance_sq.sqrt())
+            .fold(f64::INFINITY, f64::min);
+        assert!(nearest < 0.8, "{what}: preview point {point:?} misses the clicked draft by {nearest:.2}");
+    }
 }
 
 /// A closed-shape Curvature draft closed by Enter or Escape reflows over its closing segment as one closed by a press

@@ -444,7 +444,8 @@ impl PenTool {
     /// anchor of a draft that can close (2 or more anchors with the Pen, 3 or more in Curvature mode).
     pub fn closes(&self, cx: &ToolContext<'_>) -> bool {
         let (Some(space), Some(pointer)) = (cx.space(), cx.pointer) else { return false };
-        self.sensing && self.drag.is_none() && self.closes_at(&self.shown, pointer.pos, &space.view, reach(cx))
+        let alt_corner = self.mode == PenMode::Curvature && self.alt_corner(&self.shown, cx.mods);
+        self.sensing && self.drag.is_none() && !alt_corner && self.closes_at(&self.shown, pointer.pos, &space.view, reach(cx))
     }
 
     /// Whether a press at the pointer would grab a handle: sensing, the Pen, ⌥ held without ⌘ (the Pen does not take a ⌘
