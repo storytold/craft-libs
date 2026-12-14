@@ -40,12 +40,19 @@ craft_ui::words! {
         start: "gradient.start" = "Start point";
         /// The end handle.
         end: "gradient.end" = "End point";
-        /// The handle that changes the perpendicular radius.
-        aspect_ratio: "gradient.aspectRatio" = "Elliptical ratio";
         /// An end handle's value. `{x}` and `{y}` stand for its coordinates in the canvas's units.
         point_value: template "gradient.pointValue" = "{x}, {y}";
         /// The group's value when the host gives none. `{n}` stands for the number of colour stops.
         stops: count "gradient.lineStops" = "{n} stop" | "{n} stops";
+    }
+}
+
+craft_ui::words! {
+    /// Additional words for the opt-in elliptical gradient controls. Kept separate so existing
+    /// exhaustive [`GradientLineWords`] literals retain their public shape.
+    pub struct EllipticalGradientWords {
+        /// The handle that changes the perpendicular radius.
+        aspect_ratio: "gradient.aspectRatio" = "Elliptical ratio";
     }
 }
 
@@ -361,7 +368,7 @@ impl Component for GradientOverlay<'_> {
         }
         if self.has_ellipse() {
             let node = access.node(ASPECT_RATIO, Role::BUTTON);
-            node.name = Name::Text(words.aspect_ratio.as_str().to_owned());
+            node.name = Name::Text(cx.words::<EllipticalGradientWords>().aspect_ratio.as_str().to_owned());
             node.value(cx.format().number(f64::from(valid_ratio(value.aspect_ratio)), 4));
         }
         let gradient_words = cx.words::<GradientWords>();

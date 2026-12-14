@@ -145,6 +145,35 @@ fn elliptical_ratio_keyboard_edit_uses_real_focus_without_turning_the_radius() {
     assert_eq!(*s.ended.borrow(), (1, 0));
 }
 
+#[trial]
+fn an_unchanged_host_nan_ratio_does_not_create_idle_sets_or_block_endpoint_keys() {
+    for elliptical in [false, true] {
+        let mut s = shown_options(false, GradientStyle::Radial, elliptical);
+        s.value.borrow_mut().aspect_ratio = f32::NAN;
+        let bits = s.value.borrow().aspect_ratio.to_bits();
+        focus_line(&mut s);
+        for _ in 0..3 {
+            s.fixture.frame(vec![]).settle();
+        }
+        assert_eq!(s.ended.borrow().0, 0, "focused idle frames must not Set a host's NaN");
+        assert_eq!(s.value.borrow().aspect_ratio.to_bits(), bits);
+        let before = s.value.borrow().clone();
+        // Page Down from the line reaches the start handle through real roving focus.
+        s.fixture.key(Key::PageDown, Modifiers::NONE).settle();
+        let start = s.fixture.by_label("Start point").unwrap();
+        assert_eq!(s.fixture.tree().focused_key(), start.node);
+        s.fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+        assert_eq!(s.value.borrow().line.start.x, before.line.start.x + 1.0);
+        assert_eq!(s.value.borrow().line.start.y, before.line.start.y);
+        assert_eq!(s.value.borrow().line.end, before.line.end);
+        assert_eq!(s.value.borrow().stops, before.stops);
+        assert_eq!(s.value.borrow().aspect_ratio.to_bits(), bits, "unrelated endpoint editing keeps host metadata");
+        assert_eq!(s.ended.borrow().0, 1, "the real endpoint key still makes exactly one Set");
+        s.fixture.frame(vec![]).settle();
+        assert_eq!(s.ended.borrow().0, 1, "returning to idle adds no edits");
+    }
+}
+
 /// The pointer drifting while the second press of a double click on a stop is held asks for its color and moves
 /// nothing; the next drag moves the stop again.
 #[trial]
