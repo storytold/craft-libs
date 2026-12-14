@@ -991,6 +991,55 @@ Before {\*\bkmkstart BodyRange}one{\header Header{\*\bkmkend BodyRange}\par}two{
     assert_eq!(bookmark_edges(paras[0]), [(7, '+', "BodyRange"), (13, '-', "BodyRange")]);
 }
 
+/// The names of the bookmark ends in `blocks`' paragraphs, in order.
+fn flow_ends(blocks: &[FBlock]) -> Vec<String> {
+    blocks
+        .iter()
+        .filter_map(|b| if let FBlock::Para(p) = b { Some(p) } else { None })
+        .flat_map(|p| p.inlines.iter())
+        .filter_map(|i| if let Inline::AnchorEnd(n) = i { Some(n.clone()) } else { None })
+        .collect()
+}
+
+#[test]
+fn rtf_import_bookmark_end_after_the_last_cell_adds_no_cell() {
+    // Handwritten RTF. The end follows the row's last \cell, before \row.
+    let row = |end: &str| format!(r"{{\rtf1\ansi \trowd\cellx1000\cellx2000 \pard\intbl {{\*\bkmkstart X}}a\cell b\cell {end}\row \pard after\par}}");
+    let with = parse(row(r"{\*\bkmkend X}").as_bytes()).unwrap();
+    let without = parse(row("").as_bytes()).unwrap();
+    let (FBlock::Table(t), FBlock::Table(u)) = (&with.blocks[0], &without.blocks[0]) else { panic!("no table") };
+    assert_eq!(t.rows[0].len(), 2, "the end must not add a cell");
+    assert_eq!(t.widths, u.widths, "the file's column widths must survive");
+    assert_eq!(texts(&with), texts(&without));
+    assert_eq!(flow_ends(&t.rows[0][1].blocks), ["X"]);
+}
+
+#[test]
+fn rtf_import_bookmark_end_after_the_last_par_or_sect_adds_no_block() {
+    for (with, without) in [
+        (r"{\rtf1\ansi {\*\bkmkstart X}one\par two\par {\*\bkmkend X}}", r"{\rtf1\ansi {\*\bkmkstart X}one\par two\par }"),
+        (r"{\rtf1\ansi {\*\bkmkstart X}one\par two\sect {\*\bkmkend X}}", r"{\rtf1\ansi {\*\bkmkstart X}one\par two\sect }"),
+    ] {
+        let (a, b) = (parse(with.as_bytes()).unwrap(), parse(without.as_bytes()).unwrap());
+        assert_eq!(texts(&a), texts(&b), "{with}");
+        assert_eq!(flow_ends(&a.blocks), ["X"], "{with}");
+        let (da, db) = (import(with.as_bytes()).unwrap(), import(without.as_bytes()).unwrap());
+        assert_eq!(da.sections().len(), db.sections().len(), "{with}");
+        assert_eq!(doc_paras(&da).len(), doc_paras(&db).len(), "{with}");
+        let last = doc_paras(&da).last().copied().unwrap();
+        assert_eq!(bookmark_edges(last).last().map(|e| (e.1, e.2)), Some(('-', "X")), "{with}");
+    }
+}
+
+#[test]
+fn rtf_import_bookmark_end_closing_a_header_adds_no_paragraph() {
+    let (with, without) =
+        (r"{\rtf1\ansi {\header {\*\bkmkstart X}Head\par {\*\bkmkend X}}one\par}", r"{\rtf1\ansi {\header {\*\bkmkstart X}Head\par }one\par}");
+    let (a, b) = (import(with.as_bytes()).unwrap(), import(without.as_bytes()).unwrap());
+    let blocks = |d: &Document| d.parts.values().map(|p| p.blocks.len()).collect::<Vec<_>>();
+    assert_eq!(blocks(&a), blocks(&b));
+}
+
 /// A hand-written RTF with tracked changes: Alice inserts "added ", Bob deletes "gone", and
 /// "both" is inserted by Alice then deleted by Bob.
 pub(crate) const TRACKED: &[u8] = br"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}{\*\revtbl {Unknown;}{Alice;}{Bob;}}

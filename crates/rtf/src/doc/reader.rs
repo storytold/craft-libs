@@ -187,6 +187,7 @@ impl Reader {
     /// The header or footer group closed: keep what it held and go back to the body.
     pub(super) fn end_header_footer(&mut self) {
         let Some((_, which, body)) = self.hf.take() else { return };
+        self.attach_trailing_bookmark_ends();
         if self.para_has || !self.para.inlines.is_empty() {
             self.end_para(false);
         }
@@ -220,6 +221,7 @@ impl Reader {
     /// The footnote or comment group closed: keep its text and leave a marker in the body.
     pub(super) fn end_sub(&mut self) {
         let Some(sub) = self.sub.take() else { return };
+        self.attach_trailing_bookmark_ends();
         if self.para_has || !self.para.inlines.is_empty() {
             self.end_para(false);
         }
@@ -456,6 +458,39 @@ impl Reader {
         self.para_has = true;
     }
 
+    /// The last paragraph read into the current story, in the open cell, row or table or else the body.
+    fn last_para_mut(&mut self) -> Option<&mut Para> {
+        let blocks = if !self.cell.is_empty() {
+            &mut self.cell
+        } else if let Some(c) = self.row.last_mut() {
+            &mut c.blocks
+        } else if let Some(c) = self.table.last_mut().and_then(|r| r.last_mut()) {
+            &mut c.blocks
+        } else {
+            &mut self.body
+        };
+        match blocks.last_mut() {
+            Some(FBlock::Para(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// When the pending paragraph holds only bookmark ends, and the story is about to close, move
+    /// them to the end of its last paragraph so that they don't make a paragraph (or cell) of their own.
+    pub(super) fn attach_trailing_bookmark_ends(&mut self) {
+        if self.para.inlines.is_empty() || !self.para.inlines.iter().all(|i| matches!(i, Inline::AnchorEnd(_))) {
+            return;
+        }
+        let ends = std::mem::take(&mut self.para.inlines);
+        match self.last_para_mut() {
+            Some(p) => {
+                p.inlines.extend(ends);
+                self.para_has = false;
+            }
+            None => self.para.inlines = ends,
+        }
+    }
+
     pub(super) fn commit_author(&mut self) {
         let name = std::mem::take(&mut self.rev_name).trim().to_string();
         if self.rev_authors.len() < MAX_REV_AUTHORS {
@@ -523,6 +558,7 @@ impl Reader {
     }
 
     pub(super) fn end_row(&mut self) {
+        self.attach_trailing_bookmark_ends();
         if self.para_has {
             self.end_cell();
         }
