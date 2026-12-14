@@ -587,6 +587,47 @@ fn a_kept_font_table_in_utf16_is_written_back_only_when_it_decodes_without_repai
 }
 
 #[test]
+fn a_kept_font_table_with_bytes_that_arent_utf8_gives_way_to_one_naming_the_documents_fonts() {
+    // The strict read refuses bytes that aren't UTF-8 where it reads text, but it skips the XML
+    // declaration and a document type declaration, so a table with such bytes there was written
+    // back as read: a saved part that isn't UTF-8. A table that is UTF-8 throughout still is.
+    let ty = format!("{REL}/fontTable");
+    let body = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif"/></w:rPr><w:t>Body</w:t></w:r></w:p>"#;
+    let ct = CT.replace(
+        "</Types>",
+        r#"<Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/></Types>"#,
+    );
+    let decl: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
+    let open = format!(r#"<w:fonts xmlns:w="{W}">"#);
+    let table = |decl: &[u8], fonts: &[u8]| [decl, open.as_bytes(), fonts, b"</w:fonts>"].concat();
+    let font = |name: &[u8]| [br#"<w:font w:name=""#.as_slice(), name, br#""><w:family w:val="swiss"/></w:font>"#].concat();
+    for (name, kept, written_back) in [
+        ("a multi-byte character in a font name", table(decl, &font("Quill Sans \u{20AC}".as_bytes())), true),
+        ("0xFF in a font name", table(decl, &font(b"Quill\xFF Sans")), false),
+        ("a truncated sequence in a font name", table(decl, &font(b"Quill Sans \xE2\x82")), false),
+        ("0xFF in an attribute name", table(decl, b"<w:font w:na\xFFme=\"Quill Sans\"><w:family w:val=\"swiss\"/></w:font>"), false),
+        ("a byte-order mark, then 0xFF in a font name", [b"\xEF\xBB\xBF".as_slice(), &table(decl, &font(b"Quill\xFF Sans"))].concat(), false),
+        ("0xFF in the XML declaration", table(b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\xFF\"?>", &font(b"Quill Sans")), false),
+        ("0xFF in a document type declaration", table(&[decl, b"<!DOCTYPE w:fonts SYSTEM \"fonts\xFF.dtd\">"].concat(), &font(b"Quill Sans")), false),
+    ] {
+        let mut files = unzip(&package(body, &[("rIdF", &ty, "fontTable.xml")], &[], &[("[Content_Types].xml", &ct)]));
+        files.insert("word/fontTable.xml".to_string(), kept.clone());
+        let entries: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let saved = save(&craft_docx::read(&zip(&entries)).unwrap());
+        let saved = &saved["word/fontTable.xml"];
+        assert_eq!(saved == &kept, written_back, "{name}: the file's table is written back only when it is UTF-8 throughout");
+        assert!(std::str::from_utf8(saved).is_ok(), "{name}: the saved table isn't UTF-8");
+        if !written_back {
+            let table = craft_xml::Options::default().strict().parse(saved).unwrap_or_else(|e| panic!("{name}: the writer's table isn't XML: {e}"));
+            assert!(
+                table.children("w:font").any(|f| f.attr("w:name") == Some("Liberation Serif")),
+                "{name}: the writer's table names the text's font"
+            );
+        }
+    }
+}
+
+#[test]
 fn comment_ids_keep_sparse_threads_reservations_and_missing_parts() {
     use craft_wordmodel::{Comment, Document, Paragraph, Part, PartKind, para_block};
     let mut doc = Document::from_text("Original thread fixture.");

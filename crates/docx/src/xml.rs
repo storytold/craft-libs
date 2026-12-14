@@ -359,10 +359,11 @@ pub fn parse_strict_counted(bytes: &[u8], max: usize) -> Result<(El, usize), Doc
 /// entity reference but XML's five, no character reference to a character XML doesn't allow, and
 /// nothing outside the root but white space, comments, processing instructions, an XML
 /// declaration and a document type declaration (XML 1.0 (Fifth Edition) §2.1). The read skips
-/// the two declarations without reading what they hold; outside them, the text has to be UTF-8,
-/// or UTF-16 with no unpaired surrogate and no trailing odd byte (§4.3.3). Read as a stream,
-/// without a tree, within the depth and attribute limits of [`parse`]. For bytes kept from a file
-/// to be written back as they are: the reader's lenient read reads past some damage.
+/// the two declarations without reading what they hold, so the encoding is checked on its own:
+/// all of the text, the declarations included, has to be UTF-8, or UTF-16 with no unpaired
+/// surrogate and no trailing odd byte (§4.3.3). Read as a stream, without a tree, within the
+/// depth and attribute limits of [`parse`]. For bytes kept from a file to be written back as they
+/// are: the reader's lenient read reads past some damage.
 ///
 /// The strict read doesn't refuse everything XML does. Among what it lets through are a `&` that
 /// starts no reference, in text or in an attribute value, a `<` in an attribute value, a control
@@ -377,6 +378,11 @@ pub(crate) fn well_formed(bytes: &[u8]) -> bool {
     }
     let limits = craft_xml::Limits { max_input: 2 << 30, max_depth: MAX_DEPTH + 1, max_attrs: MAX_ATTRS, ..craft_xml::Limits::DEFAULT };
     let text = craft_xml::to_utf8(bytes);
+    // The strict read doesn't decode the XML declaration or a document type declaration, so
+    // bytes there that aren't UTF-8 would pass it.
+    if std::str::from_utf8(&text).is_err() {
+        return false;
+    }
     let mut events = craft_xml::Options::default().with_limits(limits).strict().events(&text);
     let mut root = false;
     loop {
