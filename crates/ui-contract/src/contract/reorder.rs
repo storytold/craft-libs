@@ -203,6 +203,22 @@ pub fn tree_gap_at(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, 
     TreeGap { insert: over + 1, parent: holder_below(outline, over, landed), mark: line(row.max.y, landed) }
 }
 
+/// [`tree_gap_at`] for items that cannot lie at the top level. Where `tree_gap_at` would land the drop beside a root
+/// row, it lands first inside that row, marked on the whole row, if the row allows a center drop; otherwise it returns
+/// `None`. Below the last row of a root's subtree the drop stays in that root. Every other place is the one
+/// `tree_gap_at` gives, the line above the first child of an open root included.
+pub fn tree_gap_below_top(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, step: f32, at: Pos2) -> Option<TreeGap> {
+    let gap = tree_gap_at(outline, over, row, rtl, step, at);
+    if gap.parent.is_some() {
+        return Some(gap);
+    }
+    match holder_below(outline, over, 1) {
+        Some(root) if root != over => Some(TreeGap { insert: gap.insert, parent: Some(root), mark: tree_line(row, rtl, step, 1, row.max.y) }),
+        _ if outline.allows_center_drop(over) => Some(TreeGap { insert: over + 1, parent: Some(over), mark: DropMark::Into(row) }),
+        _ => None,
+    }
+}
+
 /// Where a stacking-key move lands: the gap before position `insert` of the display order (`len` after the last), in
 /// the group row `parent` (`None` at the top level).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +228,17 @@ pub struct KeyGap {
     pub insert: usize,
     /// The group row the items land in.
     pub parent: Option<usize>,
+}
+
+/// `gap` for items that cannot lie at the top level: before a root row it is the first place inside that row, and after
+/// the last row the last place inside the last root. `None` where that root row does not allow a drop inside it.
+pub fn key_gap_below_top(outline: &dyn NavOutline, gap: KeyGap) -> Option<KeyGap> {
+    if gap.parent.is_some() {
+        return Some(gap);
+    }
+    let last = outline.len().checked_sub(1)?;
+    let (root, insert) = if gap.insert <= last { (gap.insert, gap.insert + 1) } else { (holder_below(outline, last, 1)?, gap.insert) };
+    outline.allows_center_drop(root).then_some(KeyGap { insert, parent: Some(root) })
 }
 
 /// Where a stacking key moves the items at `places` (display positions in order, none inside another) of an order of

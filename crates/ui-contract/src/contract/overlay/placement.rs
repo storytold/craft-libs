@@ -5,11 +5,11 @@ use super::opener::{Opening, opener_anchor};
 use super::place::{Anchor, FloatPlace, OverlayFit, Place, ViewportShare};
 use super::props::Overlay;
 use crate::runtime::egui::areas::{self};
-use crate::runtime::env::Env;
+use crate::runtime::env::{Env, PopupRegion};
 use crate::runtime::memory::MemoryStage;
 use crate::runtime::overlay::{self};
 use craft_behavior::OwnerClass;
-use craft_behavior::overlay::{PlaceRequest, Side};
+use craft_behavior::overlay::{PlaceRequest, Side, place, place_with_horizontal_fallback};
 use egui::{Context, Id, Pos2, Rect};
 
 /// The anchor of `overlay` in screen space: the opener's rect through the opener's own layer, else `own` (the
@@ -90,26 +90,6 @@ pub(super) fn layer_covers_anchor(ctx: &Context, overlay: &Overlay, stored: Opti
 /// The opening the layer `id` decided when it appeared, `None` before the host has run for it.
 fn stored_opening(ctx: &Context, id: Id) -> Option<Opening> {
     MemoryStage::peek::<LayerMemory>(ctx, memory_slot(id)).opening
-}
-
-/// The screen rect the popups opened in an env are contained in, and the popups opened from those: the menus of a menu
-/// bar stay below the bar ([`OverlayUi::contain_popups_below`](super::OverlayUi::contain_popups_below)). `None`, the
-/// root's, lets popups take the whole safe rect.
-#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
-#[non_exhaustive]
-pub struct PopupRegion(pub Option<Rect>);
-
-impl PopupRegion {
-    /// Popups contained in `region`; `None` lets them take the whole safe rect.
-    pub fn new(region: Option<Rect>) -> Self {
-        PopupRegion(region)
-    }
-}
-
-impl crate::runtime::env::EnvValue for PopupRegion {
-    fn root() -> Self {
-        PopupRegion(None)
-    }
 }
 
 /// The region a layer opened in `env` is contained in: for a modal or floating window layer the region of the
@@ -284,8 +264,12 @@ fn cap(overlay: &Overlay, bounds: Rect, anchor: Rect, gap: f32) -> egui::Vec2 {
 pub(crate) fn content_room(overlay: &Overlay, covers: bool, bounds: Rect, kept: Rect, anchor: Rect, rtl: bool, gap: f32) -> egui::Vec2 {
     let cap = cap(overlay, bounds, anchor, gap);
     let Place::Anchored { side, .. } = &overlay.place else { return cap.min(bounds.size()) };
+    if overlay.keys == OwnerClass::Menu && matches!(side, Side::Start | Side::End) {
+        // Measure the menu before deciding whether it fits beside its opener or needs the vertical fallback.
+        return cap.min(kept.size());
+    }
     let request = PlaceRequest::new(anchor, cap, kept).side(*side).rtl(rtl).min_width(overlay.min_width).covers_anchor(covers);
-    let on = |side: Side| craft_behavior::overlay::place(&request.kept(Some(side))).rect.size();
+    let on = |side: Side| place(&request.kept(Some(side))).rect.size();
     let (vertical, other) = match side {
         Side::Below => (true, Side::Above),
         Side::Above => (true, Side::Below),
@@ -307,21 +291,32 @@ pub(super) struct Placed {
     pub(super) room: egui::Vec2,
 }
 
-/// The pure placement of the anchored forms; the centre or the given position for floats, kept inside the safe rect
-/// within the overlay's bounds (`within_bounds`) by the keep rule moves follow (`Overlay::drag_bounds`). A float that
-/// keeps only its title strip inside has the room it would have with the whole of it inside, so a move past an edge
+/// The pure placement of the anchored forms; the center or the given position for floats, kept inside the safe rect
+/// within the overlay's bounds (`within_bounds`). An automatically centered float keeps its whole rect inside when it fits and
+/// remembers its opening top edge (`memory`, [`LayerMemory::kept_top`]) as its height changes. Other floats follow
+/// the keep rule moves follow (`Overlay::drag_bounds`). A float that keeps only its title strip inside has the room
+/// it would have with the whole of it inside, so a move past an edge
 /// leaves its size as it was. An anchored layer takes its side by its size: below its anchor, above when the room below
 /// is too short and the room above is larger, and keeps that side while it stays open, asks for the same side, and the
 /// content fits there or that side is the larger. A layer that `covers` its anchor ([`layer_covers_anchor`]) and fits
 /// neither side keeps its height within the bounds and slides over the anchor. Before its size is known (a popup's
 /// first, hidden pass) it takes no side and its body is offered `content_room`, so the size it measures decides the
 /// side.
-pub(super) fn placement(ctx: &Context, layer: &Layer<'_>, covers: bool, size: Option<egui::Vec2>, bounds: Rect, anchor: Rect) -> Placed {
+pub(super) fn placement(
+    ctx: &Context,
+    layer: &Layer<'_>,
+    covers: bool,
+    size: Option<egui::Vec2>,
+    bounds: Rect,
+    anchor: Rect,
+    memory: &mut LayerMemory,
+) -> Placed {
     let rtl = layer.env.layer_direction().is_rtl();
     let gap = layer.env.tokens.space.inset.screen;
     let cap = cap(layer.overlay, bounds, anchor, gap);
     match &layer.overlay.place {
         Place::Anchored { side, align, flips_across, offset, clear, .. } => {
+            memory.forget_top();
             let kept = off_edge(layer.overlay, layer_bounds(layer, bounds), anchor, layer.env.tokens.space.pad.regular);
             let Some(size) = size else {
                 let room = content_room(layer.overlay, covers, bounds, kept, anchor, rtl, gap);
@@ -330,7 +325,12 @@ pub(super) fn placement(ctx: &Context, layer: &Layer<'_>, covers: bool, size: Op
             // The side taken in an earlier pass is the preferred one while the layer stays open and asks for the same side:
             // it stays while the content fits there or that side is the larger, so a size measured later (a body that
             // grew) still flips it. A host that asks for another side gets that side's placement.
-            let taken = overlay::entry(ctx, layer.id).filter(|entry| entry.asked == Some(*side)).and_then(|entry| entry.side).unwrap_or(*side);
+            let vertical = |side| matches!(side, Side::Above | Side::Below);
+            let taken = overlay::entry(ctx, layer.id)
+                .filter(|entry| entry.asked == Some(*side))
+                .and_then(|entry| entry.side)
+                .filter(|taken| vertical(*taken) == vertical(*side))
+                .unwrap_or(*side);
             let request = PlaceRequest::new(anchor, size, kept)
                 .side(taken)
                 .align(*align)
@@ -340,19 +340,27 @@ pub(super) fn placement(ctx: &Context, layer: &Layer<'_>, covers: bool, size: Op
                 .covers_anchor(covers)
                 .offset(*offset)
                 .clear(*clear);
-            let placed = craft_behavior::overlay::place(&request);
+            let menu = layer.overlay.keys == OwnerClass::Menu;
+            let placed = place_with_horizontal_fallback(&request, menu);
             // The room is what the side the layer took leaves for a body as large as the cap, or for a layer that covers
             // its anchor, what the bounds leave.
-            let room = craft_behavior::overlay::place(&request.kept(Some(placed.side)).size(cap)).rect.size();
+            let room = place(&request.kept(Some(placed.side)).size(cap)).rect.size();
             Placed { at: placed.rect.min, side: Some(placed.side), asked: Some(*side), room }
         }
         Place::Float(float) => {
             let kept = within_bounds(layer.overlay, bounds);
-            let size = size.unwrap_or(egui::Vec2::ZERO);
-            let min = float.top_left_in(kept, size);
+            let mut min = float.top_left_in(kept, size.unwrap_or_default());
+            if !float.is_centered() {
+                memory.forget_top();
+            } else if size.is_some() {
+                min.y = memory.kept_top(ctx, kept, min.y);
+            }
+            let size = size.unwrap_or_default();
             let rect = Rect::from_min_size(min, size);
-            let at = layer.overlay.drag_bounds.keep(rect, kept, &layer.env.tokens).min;
             let inside = crate::contract::body::keep_inside(rect, kept).min;
+            // Automatic centering uses whole-rectangle containment; explicit and user-moved positions still use
+            // the configured drag rule. Keep the opening top unchanged for shrinking.
+            let at = if float.is_centered() { inside } else { layer.overlay.drag_bounds.keep(rect, kept, &layer.env.tokens).min };
             Placed { at, side: None, asked: None, room: (kept.max - inside).max(egui::Vec2::ZERO).min(cap) }
         }
     }

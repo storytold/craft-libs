@@ -6,7 +6,6 @@ use std::sync::{Arc, LazyLock};
 use craft_behavior::{Metrics, Sense};
 use craft_color_ui::gradient::GradientStops;
 use craft_theme::Srgba;
-use craft_ui::choice::SwatchMetrics;
 use craft_ui::contract::{
     Bind, CanvasGesture, Common, Component, Cx, DisabledLook, Entry, MeasureCx, PaintUi, Props as _, Role, Sampler as _, Show as _,
 };
@@ -70,15 +69,15 @@ impl LayerStyleOutput {
 /// Paints the preview swatch beside the footer buttons from the draft.
 type PreviewPaint = dyn Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + Sync;
 
-/// The style of the preview swatch: a square across the width of the button column, at least as tall as a colour
-/// swatch.
+/// The style of the square preview under the dialog buttons.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PreviewSwatchStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The least side of the square.
+    /// The side of the framed square.
     side: f32,
+    gap: f32,
 }
 
 /// The preview swatch: the host's painting of the draft's style, in a square. It shows a picture and takes no input.
@@ -117,11 +116,15 @@ impl Component for PreviewSwatch<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: PreviewSwatchStyleKey) -> PreviewSwatchStyle {
-        PreviewSwatchStyle { metrics: Metrics::new(), side: SwatchMetrics::of(cx).side }
+        let gap = cx.tokens.space.gap.tight;
+        let side = cx.tokens.size.dialog.side_button + 2.0 * (gap + cx.tokens.stroke.thin);
+        PreviewSwatchStyle { metrics: Metrics::new(), side, gap }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        cx.picture_size(cx.style.side, f32::INFINITY, |width| width)
+        // The footer measures height before the button labels settle its width. A wider label must
+        // not grow the square past the height the footer reserved on its first pass.
+        cx.picture_size(cx.style.side, cx.style.side, |width| width)
     }
 
     fn sense(&self) -> Sense {
@@ -129,7 +132,9 @@ impl Component for PreviewSwatch<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        (self.paint)(&ui.content_painter(cx), cx.rect, self.draft);
+        let painter = ui.content_painter(cx);
+        let inside = painter.plot_frame(cx.rect).shrink(cx.style.gap);
+        (self.paint)(&painter, inside, self.draft);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

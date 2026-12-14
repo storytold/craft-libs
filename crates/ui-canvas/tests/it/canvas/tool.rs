@@ -587,6 +587,8 @@ enum Crowd {
     MomentaryHand,
     SecondCanvas,
     Modal,
+    /// A floating panel: window rank, taking keys only inside its own focus scope.
+    FloatingPanel,
 }
 
 /// A `Band` canvas inset in the room with one `Crowd` around it. Returns the fixture, the app's view and the canvas's
@@ -630,6 +632,12 @@ fn crowded_canvas(crowd: Crowd) -> CanvasRig<Rect> {
                 Text::new("Modal").show(ui);
             });
         }
+        if crowd == Crowd::FloatingPanel {
+            let mut open = true;
+            Dialog::new("Beside the canvas").modeless().opened(Bind::bound(&mut open)).show(ui, |ui, _| {
+                Text::new("Panel").show(ui);
+            });
+        }
         let reply = reply.unwrap_or_default();
         let mut next = reply.view.or(shown.output.view).unwrap_or(current);
         if let Some(step) = reply.scroll
@@ -644,7 +652,7 @@ fn crowded_canvas(crowd: Crowd) -> CanvasRig<Rect> {
 }
 
 fn a_hover_past_the_edge_scrolls_nothing_under_a_momentary_tool_a_modal_or_another_canvas() {
-    for crowd in [Crowd::Nothing, Crowd::MomentaryHand, Crowd::SecondCanvas, Crowd::Modal] {
+    for crowd in [Crowd::Nothing, Crowd::MomentaryHand, Crowd::SecondCanvas, Crowd::Modal, Crowd::FloatingPanel] {
         let (mut fixture, view, canvas) = crowded_canvas(crowd);
         let canvas = canvas.get();
         // Over the second canvas the pointer is past the first's edge and inside the other's background.
@@ -657,8 +665,8 @@ fn a_hover_past_the_edge_scrolls_nothing_under_a_momentary_tool_a_modal_or_anoth
         let entered = view.get().expect("the canvas ran").center;
         fixture.idle(3);
         let rested = view.get().expect("the canvas ran").center;
-        if crowd == Crowd::Nothing {
-            assert!(rested.x > entered.x, "the rig scrolls when nothing is in the way: {entered:?} -> {rested:?}");
+        if matches!(crowd, Crowd::Nothing | Crowd::FloatingPanel) {
+            assert!(rested.x > entered.x, "{crowd:?}: the rig scrolls when nothing that takes the keys is in the way: {entered:?} -> {rested:?}");
         } else {
             assert_eq!(rested, entered, "{crowd:?}: a pointer resting past the edge scrolls nothing");
         }
@@ -840,6 +848,8 @@ struct Setup {
     rerun: Rc<Cell<bool>>,
     /// Requests explicit cancellation through the host on the next canvas body pass.
     cancel: Rc<Cell<bool>>,
+    /// Set by a trial: the host is disabled while it holds `true`.
+    disabled: Rc<Cell<bool>>,
 }
 
 /// A canvas at 100 % with a `Probe` as the selected tool and two stand-in probes, `command` and `alt`.
@@ -881,7 +891,8 @@ impl Rig {
                     let mut host = ToolHost::new()
                         .stand_in(StandInKey::Command, &mut *command)
                         .stand_in(StandInKey::Alt, &mut *alt)
-                        .smart_guide_color(setup.smart_color);
+                        .smart_guide_color(setup.smart_color)
+                        .enabled(!setup.disabled.get());
                     if let Some(momentary) = setup.momentary.as_mut() {
                         host = host.momentary(momentary);
                     }
@@ -2047,7 +2058,7 @@ fn momentary_canvas(main: Probe) -> CanvasRig<Id> {
 
 /// `momentary_canvas` with `body` as the canvas's body.
 fn momentary_canvas_with(main: Probe, body: impl FnMut(&mut egui::Ui, &mut craft_ui::contract::BodyCx<'_>) + 'static) -> CanvasRig<Id> {
-    momentary_canvas_under(NavigationOptions::default(), Rc::default(), main, body)
+    momentary_canvas_under(NavigationOptions::default(), Rc::default(), main, None, body)
 }
 
 /// `momentary_canvas_with` under the navigation choices `options`, its host told in each pass whether the pointer
@@ -2056,6 +2067,7 @@ fn momentary_canvas_under(
     options: NavigationOptions,
     navigates: Rc<Cell<bool>>,
     main: Probe,
+    editor: Option<craft_ui::primitives::EditorPurpose>,
     mut body: impl FnMut(&mut egui::Ui, &mut craft_ui::contract::BodyCx<'_>) + 'static,
 ) -> CanvasRig<Id> {
     let main = RefCell::new(main);
@@ -2066,7 +2078,11 @@ fn momentary_canvas_under(
         let room = ui.available_rect_before_wrap();
         let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 4.0));
         let mut reply = None;
-        let shown = Canvas::new("Document").document(DOCUMENT).view(current).show(ui, |ui, cx| {
+        let mut component = Canvas::new("Document").document(DOCUMENT).view(current);
+        if let Some(purpose) = editor {
+            component = component.editor(purpose);
+        }
+        let shown = component.show(ui, |ui, cx| {
             body(ui, cx);
             if let Some(pass) = tool_pass(&cx.env) {
                 reply = Some(ToolHost::new().momentary(&mut set).navigates(navigates.get()).run(ui, &pass, &mut *main.borrow_mut()));
@@ -2078,6 +2094,37 @@ fn momentary_canvas_under(
     });
     fixture.settle();
     (fixture, view, canvas)
+}
+
+#[trial]
+fn a_queued_space_leaves_a_focused_document_editors_tool_selected() {
+    let log = Log::default();
+    let (mut fixture, view, canvas) = momentary_canvas_under(
+        NavigationOptions::default(),
+        Rc::default(),
+        Probe::new("main", &log),
+        Some(craft_ui::primitives::EditorPurpose::Text),
+        |_, _| {},
+    );
+    let document = fixture.by_role(Role::CANVAS)[0];
+    fixture.click(&document).settle();
+    assert!(craft_ui::runtime::focus::has(fixture.ctx(), canvas.get()), "the document editor has focus");
+    log.borrow_mut().clear();
+    let at = document.rect.center();
+    let before = view.get().expect("the canvas ran").center;
+    let space = craft_keymap::Key::Space;
+    for input in [
+        ToolInput::hold(space),
+        ToolInput::down(PointerButton::Primary, at),
+        ToolInput::moved(at + BY),
+        ToolInput::up(at + BY),
+        ToolInput::let_go(space),
+    ] {
+        ToolHost::inject(fixture.ctx(), canvas.get(), input);
+    }
+    fixture.run_injected();
+    assert_eq!(view.get().expect("the canvas ran").center, before, "Space does not pan while the editor has focus");
+    assert!(log.borrow().iter().any(|call| call == "main drag"), "the drag reaches the selected tool");
 }
 
 #[trial]
@@ -2112,7 +2159,8 @@ fn a_queued_space_held_over_a_press_pans_with_the_hand_and_the_press_after_its_r
 fn a_press_the_host_says_navigates_pans_with_the_hand_to_its_release() {
     let log = Log::default();
     let navigates = Rc::new(Cell::new(true));
-    let (mut fixture, view, _) = momentary_canvas_under(NavigationOptions::default(), Rc::clone(&navigates), Probe::new("main", &log), |_, _| {});
+    let (mut fixture, view, _) =
+        momentary_canvas_under(NavigationOptions::default(), Rc::clone(&navigates), Probe::new("main", &log), None, |_, _| {});
     let at = fixture.by_role(Role::CANVAS)[0].rect.center();
     let before = view.get().expect("the canvas ran").center;
     fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY * 0.5)]);
@@ -2136,7 +2184,7 @@ fn space_pressed_again_moves_a_cmd_space_zoom_rectangle() {
     let mut options = NavigationOptions::default();
     options.scrubby_zoom = false;
     options.animated_zoom = false;
-    let (mut fixture, view, _) = momentary_canvas_under(options, Rc::default(), Probe::new("main", &log), |_, _| {});
+    let (mut fixture, view, _) = momentary_canvas_under(options, Rc::default(), Probe::new("main", &log), None, |_, _| {});
     let room = fixture.by_role(Role::CANVAS)[0].rect;
     let at = room.center() - Vec2::new(180.0, 90.0);
     let before = view.get().expect("the canvas ran").zoom;
@@ -3218,6 +3266,64 @@ fn a_secondary_click_during_a_drag_asks_for_the_menu_and_the_drag_goes_on() {
     assert_eq!(calls.iter().filter(|call| call.ends_with("press")).count(), 1, "one gesture: {calls:?}");
     assert_eq!(calls.last().map(String::as_str), Some("main release"), "it ends on the primary release: {calls:?}");
     assert_eq!(rig.contexts.borrow().len(), 1, "and asks no more");
+}
+
+/// The menu a right-click during a drag asks for carries the modifiers of its own press, as one outside a drag does.
+#[trial]
+fn a_secondary_click_during_a_drag_carries_the_modifiers_of_its_press() {
+    let log = Log::default();
+    let mut rig = Rig::new(Probe::new("main", &log), &log, None);
+    let at = rig.centre();
+    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]);
+    rig.fixture.hold(Modifiers::SHIFT).frame_held(vec![pointer::secondary(at + BY, true)]);
+    rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::secondary(at + BY, false)]);
+    let mods: Vec<Mods> = rig.contexts.borrow().iter().map(|request| request.mods).collect();
+    assert_eq!(mods, [Mods::SHIFT], "Shift was held at the press and not at the release");
+    rig.fixture.frame_held(vec![pointer::secondary(at + BY, true)]);
+    rig.fixture.hold(Modifiers::SHIFT).frame_held(vec![pointer::secondary(at + BY, false)]);
+    let last = rig.contexts.borrow().last().map(|request| request.mods);
+    assert_eq!(last, Some(Mods::NONE), "the next right-click has its own press");
+}
+
+/// A right-click during a drag asks with its own press's modifiers when its release shares a pass with the next secondary
+/// press: one that comes up in the frame where the next goes down, and one that goes down and comes up in one frame,
+/// whose release arrives with the next frame.
+#[trial]
+fn a_secondary_click_during_a_drag_keeps_its_press_modifiers_within_one_pass() {
+    let log = Log::default();
+    let mut rig = Rig::new(Probe::new("main", &log), &log, None);
+    let at = rig.centre();
+    let menu = at + BY;
+    let secondary = |pressed, modifiers| Event::PointerButton { pos: menu, button: egui::PointerButton::Secondary, pressed, modifiers };
+    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(menu)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::SHIFT), secondary(false, Modifiers::NONE)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::ALT)]);
+    rig.fixture.frame(vec![secondary(false, Modifiers::NONE), secondary(true, Modifiers::NONE)]);
+    rig.fixture.frame(vec![secondary(false, Modifiers::SHIFT)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::ALT), secondary(false, Modifiers::NONE)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::SHIFT), secondary(false, Modifiers::NONE)]).idle(2);
+    let mods: Vec<Mods> = rig.contexts.borrow().iter().map(|request| request.mods).collect();
+    assert_eq!(mods, [Mods::SHIFT, Mods::ALT, Mods::NONE, Mods::ALT, Mods::SHIFT], "each right-click asks with the modifiers of its own press");
+}
+
+/// A right-click during a drag that goes down while the host is disabled and comes up after it is enabled again asks
+/// with its own press's modifiers, not those of an earlier right-click.
+#[trial]
+fn a_secondary_press_while_the_host_is_disabled_keeps_its_modifiers() {
+    let log = Log::default();
+    let disabled = Rc::new(Cell::new(false));
+    let mut rig = Rig::with(Probe::new("main", &log), &log, None, Setup { disabled: Rc::clone(&disabled), ..Setup::default() });
+    let at = rig.centre();
+    let menu = at + BY;
+    let secondary = |pressed, modifiers| Event::PointerButton { pos: menu, button: egui::PointerButton::Secondary, pressed, modifiers };
+    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(menu)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::ALT)]).frame(vec![secondary(false, Modifiers::NONE)]);
+    disabled.set(true);
+    rig.fixture.frame(vec![secondary(true, Modifiers::SHIFT)]);
+    disabled.set(false);
+    rig.fixture.frame(vec![secondary(false, Modifiers::NONE)]).idle(1);
+    let mods: Vec<Mods> = rig.contexts.borrow().iter().map(|request| request.mods).collect();
+    assert_eq!(mods, [Mods::ALT, Mods::SHIFT], "the second right-click asks with the Shift of its press");
 }
 
 #[trial]

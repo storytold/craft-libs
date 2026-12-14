@@ -389,6 +389,10 @@ pub struct TimelineRuler<'a> {
     /// the playhead as anywhere else on the ruler (a subclip's fixed range).
     #[prop]
     in_out_fixed: bool,
+    /// Whether the monitor's In/Out body can move both marks. Defaults to true. When false, the band still draws,
+    /// presses on its body scrub, and each endpoint remains independently editable unless the range is fixed.
+    #[prop]
+    in_out_body_movable: bool,
     /// The work area, drawn as a bar.
     #[prop]
     work_area: Option<TimeRange>,
@@ -451,6 +455,7 @@ impl<'a> TimelineRuler<'a> {
             playhead,
             in_out: (None, None),
             in_out_fixed: false,
+            in_out_body_movable: true,
             work_area: None,
             render_bar: &[],
             split_marks: SplitMarks::default(),
@@ -570,7 +575,7 @@ impl<'a> TimelineRuler<'a> {
         let (in_inner, out_inner) = if both { ((a + grab / 2.0).min(mid), (b - grab / 2.0).max(mid)) } else { (a + grab / 2.0, b - grab / 2.0) };
         let reason = "the Mark In and Mark Out commands set them";
         let column = |x0: f32, x1: f32| Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.bottom())).intersect(rect);
-        if both {
+        if both && self.in_out_body_movable {
             let band = monitor_band(rect, cx.style);
             let body = Rect::from_min_max(Pos2::new(in_inner, band.top()), Pos2::new(out_inner, band.bottom())).intersect(rect);
             if body.width() > 0.0 {
@@ -980,7 +985,8 @@ impl Component for TimelineRuler<'_> {
         let in_out_live = live && self.look == RulerLook::Monitor && self.marked(&axis).is_some();
         if let Some(range) = self.marked(&axis).filter(|_| in_out_live) {
             for (grab, key) in [(RangeGrab::Move, IN_OUT_BAND), (RangeGrab::Start, IN_END), (RangeGrab::End, OUT_END)] {
-                if cx.part_if_declared(key).is_none() {
+                // A disappearing part may still receive the release of a captured press.
+                if (grab == RangeGrab::Move && !self.in_out_body_movable) || cx.part_if_declared(key).is_none() {
                     continue;
                 }
                 if let PressPhase::Release { start, pos, click: true, .. } = cx.part(key).press.phase
@@ -994,15 +1000,14 @@ impl Component for TimelineRuler<'_> {
                 }
             }
         }
-        // A range drag whose ruler turned read-only or disabled, or whose range went, mid-drag ends as cancelled, so
-        // the host hears the close of the begin it was sent; a press on the ruler that runs on edits nothing more.
+        // If a range or its gesture is disabled during a drag, close the begin the host received with a cancel.
         let held_on = cx.press_slot::<RangeHold>().map(|hold| (hold.of, hold.grab));
         match held_on {
             Some((Moving::WorkArea, _)) if !live || self.work_area.is_none() => {
                 *cx.press_slot::<RangeHold>() = None;
                 self.work = Some(DragEvent::Cancel);
             }
-            Some((Moving::InOut, grab)) if !in_out_live => {
+            Some((Moving::InOut, grab)) if !in_out_live || (grab == RangeGrab::Move && !self.in_out_body_movable) => {
                 *cx.press_slot::<RangeHold>() = None;
                 self.in_out_drag = Some(in_out_event(grab, DragEvent::Cancel));
             }
@@ -1194,7 +1199,7 @@ impl Component for TimelineRuler<'_> {
             let parts = [
                 (
                     IN_OUT_BAND,
-                    mark_in.is_some() && mark_out.is_some(),
+                    self.in_out_body_movable && mark_in.is_some() && mark_out.is_some(),
                     &words.in_out_range,
                     start,
                     latest,

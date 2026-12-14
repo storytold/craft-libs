@@ -79,6 +79,12 @@ pub trait Hits: Send + Sync {
     fn background(&self) -> Option<[u8; 3]> {
         None
     }
+
+    /// Whether a press activates the window. A window that does not gets the press and leaves the keyboard where it is,
+    /// as a menu's window does.
+    fn activates(&self) -> bool {
+        true
+    }
 }
 
 /// The `WM_NCHITTEST` result for `zone`, or `None` for the default hit test. Only the maximize button is the
