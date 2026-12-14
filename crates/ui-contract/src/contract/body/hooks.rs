@@ -705,9 +705,11 @@ impl BodyHooks<'_> {
                 // A positive wheel moves the offset back on y, and on x in left-to-right flow.
                 let (positive, negative) = if rtl { (Vec2::new(after.x, before.y), Vec2::new(before.x, after.y)) } else { (before, after) };
                 if vertical || horizontal {
+                    // The wheel reaches the region only over the container: a fill-width body is offered the room's
+                    // whole height, which for a row reaches far below the container it lies in.
                     wheel::register(
                         &ctx,
-                        WheelTaker::new(here.id, at)
+                        WheelTaker::new(here.id, at.intersect(rect))
                             .vertical(vertical)
                             .horizontal(horizontal)
                             .scrolls(true)
