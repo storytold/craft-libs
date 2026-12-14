@@ -4,6 +4,7 @@ use super::host::{monitors, scale_of};
 use super::{Geometry, Record, shared};
 use crate::runtime::egui::viewports;
 use crate::runtime::frame::PerViewport;
+use craft_behavior::Monitor;
 use craft_behavior::placement::{Placement, monitor_of};
 use egui::{Context, Rect, ViewportId, ViewportInfo};
 
@@ -61,13 +62,15 @@ impl RootStandardRestart {
 /// The root's input for the running pass, including changes since its last rendered frame.
 fn root_standard_facts(ctx: &Context) -> Option<(bool, Option<bool>, Option<Placement>)> {
     let zoom = ctx.zoom_factor();
+    // Read before `ctx.input`, which holds the context while the closure runs.
+    let monitors = monitors(ctx);
     ctx.input(|input| {
         let info = input.raw.viewports.get(&ViewportId::ROOT).filter(|info| info.minimized != Some(true))?;
-        Some((info.fullscreen?, info.maximized, normal_placement(info, zoom)))
+        Some((info.fullscreen?, info.maximized, normal_placement(info, zoom, &monitors)))
     })
 }
 
-fn normal_placement(info: &ViewportInfo, zoom: f32) -> Option<Placement> {
+fn normal_placement(info: &ViewportInfo, zoom: f32, monitors: &[Monitor]) -> Option<Placement> {
     if info.fullscreen != Some(false) || info.maximized != Some(false) {
         return None;
     }
@@ -79,6 +82,11 @@ fn normal_placement(info: &ViewportInfo, zoom: f32) -> Option<Placement> {
         let pos = outer.min * zoom;
         normal.normal.pos = [pos.x, pos.y];
         normal.position_px = Some([(pos.x * scale).round() as i32, (pos.y * scale).round() as i32]);
+        // The monitor showing most of the window, as `placement_of` records it.
+        let outer_px = Rect::from_min_max(outer.min * zoom * scale, outer.max * zoom * scale);
+        if let Some(monitor) = monitor_of(monitors, outer_px) {
+            normal.monitor = Some(monitor.key.clone());
+        }
     }
     normal.repaired()
 }

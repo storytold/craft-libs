@@ -253,6 +253,33 @@ fn graceful_restart_keeps_the_unmaximized_rect_and_the_pre_fullscreen_maximize_i
 }
 
 #[trial]
+fn graceful_restart_names_the_monitor_showing_most_of_the_normal_window() {
+    use craft_behavior::{Monitor, MonitorKey};
+    let system = Arc::new(FakeSystem::new());
+    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let second = Monitor::new(MonitorKey::new("second", [2880, 1800]), [1920, 0], [2880, 1800], 2.0);
+    system.set_monitors(vec![first, second.clone()]);
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, system));
+    let host = WindowHost::of(&windows.ctx);
+    // At a scale of 2, 1200 points is 2400 pixels: inside the second monitor.
+    let normal = Rect::from_min_size(Pos2::new(1200.0, 100.0), Vec2::new(400.0, 300.0));
+    windows.root_info(reported_root(normal, false, false));
+    windows.frame(vec![], vec![], |_| {});
+    windows.frame(vec![], vec![], |_| {
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+    });
+    let screen = Rect::from_min_size(Pos2::new(960.0, 0.0), Vec2::new(1440.0, 900.0));
+    windows.root_info(reported_root(screen, false, true));
+    windows.frame(vec![], vec![], |_| {});
+
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().expect("the final save sees Standard geometry");
+    let placement = standard.placement.expect("normal geometry");
+    assert_eq!(placement.monitor, Some(second.key.clone()), "the capture keeps the monitor key the ordinary record keeps");
+}
+
+#[trial]
 fn graceful_restart_keeps_maximize_intent_without_inventing_geometry_for_a_maximized_start() {
     let windows = windows_for_standard_restart();
     let host = WindowHost::of(&windows.ctx);
