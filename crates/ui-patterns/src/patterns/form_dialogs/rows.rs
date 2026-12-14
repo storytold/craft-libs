@@ -1404,6 +1404,9 @@ impl<'p> Pass<'p> {
             let mut field = UnitSelect::new(line.name.clone(), line.bind(Some(base / factor), None), Bind::given(chosen.kind), &entries)
                 .unit_label(unit_name.clone())
                 .id_salt("field");
+            if let Some(help) = line.param.tooltip_text().filter(|_| line.report_hover_help) {
+                field = field.child_help(help.clone());
+            }
             if let Some(key) = &line.automation_key {
                 field = field.automation_key(key.clone());
             }
@@ -2018,6 +2021,9 @@ impl<'p> Pass<'p> {
             let typed = match &browse {
                 Some(kind) => {
                     let mut row = PathRow::new(line.name.clone(), Bind::given(value.clone()));
+                    if let Some(help) = line.param.tooltip_text().filter(|_| line.report_hover_help) {
+                        row = row.child_help(help.clone());
+                    }
                     if let Some(key) = &line.automation_key {
                         row = row.automation_key(key.clone());
                     }

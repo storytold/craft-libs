@@ -4,7 +4,7 @@
 pub(crate) mod stories;
 
 use crate::buttons::{Button, IconButton};
-use crate::contract::{Bind, NoValue, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
+use crate::contract::{Bind, NoValue, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, Sizing, Tooltip, TooltipSpec, clicked};
 use crate::layout_components::Row;
 use crate::runtime::env::{Env, Label};
 use crate::text::TextField;
@@ -82,6 +82,10 @@ pub struct PathRow<'a> {
     /// Browse is disabled and this tells why.
     #[prop(into)]
     browse_reason: Option<Label>,
+    /// Help for the path and Browse accessibility nodes. An unavailable Browse keeps its own explanation.
+    /// Unset by default and independent of painted tooltips.
+    #[prop(into)]
+    child_help: Option<Tooltip>,
     /// Gives the text field the automation key `key` and the Browse button `<key>.browse`. Without a key nothing is keyed.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
@@ -112,6 +116,7 @@ impl<'a> PathRow<'a> {
             placeholder: None,
             pick: None,
             browse_reason: None,
+            child_help: None,
             automation_key: None,
             browse_key: None,
             sizing: Sizing::FillWidth,
@@ -121,9 +126,15 @@ impl<'a> PathRow<'a> {
 
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
-        let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key, sizing, browse_look } = self;
+        let PathRow { name, mut value, button, placeholder, pick, browse_reason, child_help, automation_key, browse_key, sizing, browse_look } = self;
         let browse_key = browse_key.or_else(|| automation_key.as_deref().map(|key| crate::runtime::access::part_key(key, "browse")));
         let button = button.unwrap_or_else(|| Env::of(ui).words::<PathRowWords>().browse.clone());
+        let env = Env::of(ui);
+        let child_description = child_help.as_ref().map(|help| {
+            let spec = help.spec();
+            let text = if env.enabled { &spec.text } else { spec.disabled_text.as_ref().unwrap_or(&spec.text) };
+            env.resolve(text).as_str().to_owned()
+        });
         let mut edit = EditEvents::new();
         let mut browse = false;
         let mut browsing = None;
@@ -153,6 +164,9 @@ impl<'a> PathRow<'a> {
             if let Some(placeholder) = placeholder.clone() {
                 field = field.placeholder(placeholder);
             }
+            if let Some(description) = &child_description {
+                field = field.description(description.clone());
+            }
             let field = field.show(ui);
             observe(field.response());
             edit = field.events;
@@ -172,6 +186,11 @@ impl<'a> PathRow<'a> {
                     if let Some(key) = &browse_key {
                         shown = shown.automation_key(key.clone());
                     }
+                    if browse_reason.is_none()
+                        && let Some(description) = &child_description
+                    {
+                        shown = shown.description(description.clone());
+                    }
                     let shown = shown.show(ui);
                     observe(shown.response());
                     clicked(&shown)
@@ -183,6 +202,11 @@ impl<'a> PathRow<'a> {
                     }
                     if let Some(key) = &browse_key {
                         shown = shown.automation_key(key.clone());
+                    }
+                    if browse_reason.is_none()
+                        && let Some(description) = &child_description
+                    {
+                        shown = shown.description(description.clone());
                     }
                     let shown = shown.show(ui);
                     observe(shown.response());

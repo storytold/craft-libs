@@ -2,7 +2,7 @@
 
 use super::select::Select;
 use crate::contract::{
-    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Outcome, PaintUi, Props as _, Resolved, Role, Sizing,
+    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Outcome, PaintUi, Props as _, Resolved, Role, Sizing, Tooltip,
     WordSetCx as _,
 };
 use crate::runtime::env::{Label, UnitKind, Units};
@@ -87,6 +87,10 @@ pub struct UnitSelect<'a> {
     /// The unit select's accessible name.
     #[prop(into)]
     unit_label: Option<Label>,
+    /// Help for the actual number and unit accessibility nodes, without changing their painted tooltips.
+    /// Unset by default; a host that reports row help can opt in.
+    #[prop(into)]
+    child_help: Option<Tooltip>,
     /// Whether the number field takes edits; the unit select stays as the component's own enabled state leaves it.
     #[prop]
     number_enabled: Option<bool>,
@@ -114,6 +118,7 @@ impl<'a> UnitSelect<'a> {
             units,
             range: None,
             unit_label: None,
+            child_help: None,
             number_enabled: None,
             cell_number: false,
             refuse_typed_decimal: false,
@@ -139,6 +144,14 @@ impl<'a> UnitSelect<'a> {
             Some((kind, units)) => field.codec(NumberCodec::new(units.reader(Some(kind)), *kind.decimals().end())).step(kind.step()),
             None => field,
         }
+    }
+
+    fn child_description(&self, env: &crate::runtime::env::EnvView<'_>, enabled: bool) -> Option<String> {
+        self.child_help.as_ref().map(|help| {
+            let spec = help.spec();
+            let text = if enabled { &spec.text } else { spec.disabled_text.as_ref().unwrap_or(&spec.text) };
+            env.resolve(text).as_str().to_owned()
+        })
     }
 
     fn select_name(&self, group: &Label) -> Label {
@@ -196,10 +209,20 @@ impl Component for UnitSelect<'_> {
         let shown = shown_of(cx.value());
         let start = cx.value().and_then(|value| *value);
         let units = cx.env.units();
-        let number = ui.child("number", place(number_rect), self.number(group.clone(), shown, kind.map(|kind| (kind, &units))));
+        let number = self.number(group.clone(), shown, kind.map(|kind| (kind, &units)));
+        let number = match self.child_description(&cx.env.view(), cx.resolved.enabled && self.number_enabled.unwrap_or(true)) {
+            Some(description) => number.description(description),
+            None => number,
+        };
+        let number = ui.child("number", place(number_rect), number);
         cx.adopt(&number, &start, |value, mine| *mine = *value);
         self.out_of_range = number.out_of_range;
+        let unit_description = self.child_description(&cx.env.view(), cx.resolved.enabled);
         let select = sized(Select::new(self.select_name(&group), self.unit.reborrowed(), self.units), cx.resolved);
+        let select = match unit_description {
+            Some(description) => select.description(description),
+            None => select,
+        };
         let unit = ui.child("unit", place(select_rect), select);
         self.hovered_child = [number.edit.response.id, unit.response.id].into_iter().find(|id| crate::runtime::pointer::hovers(&cx.core.ctx, *id));
         self.unit_event = unit.events;

@@ -1318,6 +1318,7 @@ fn print_hover_description_tracks_unit_and_path_children_then_clears() {
         let target =
             fixture.by_role(role).into_iter().find(|target| fixture.tree().name_of(target.node) == Some(label)).expect("the actual composite child");
         let before = fixture.tree().value_of(target.node).map(str::to_owned);
+        assert_eq!(fixture.tree().description_of(target.node), Some(help), "{label}: the actual accessible child exposes its help");
         fixture.frame(vec![pointer::moved(target.center())]).idle(3);
         assert!(description_paints(&fixture, help), "{label}: current help survives over the winning child");
         assert_eq!(fixture.tree().value_of(target.node), before.as_deref(), "hover edits no value");
@@ -1364,5 +1365,54 @@ fn print_hover_description_prefers_a_disabled_radio_reason_to_parent_help() {
         assert_eq!(description_paints(&fixture, parent), parent_help, "enabled options keep their parent fallback");
         fixture.frame(vec![pointer::moved(Pos2::ZERO)]);
         assert!(!description_paints(&fixture, reason) && !description_paints(&fixture, parent));
+    }
+}
+
+#[trial]
+fn print_hover_help_child_descriptions_respect_opt_in_and_disabled_reasons() {
+    use craft_ui::contract::{Role, TooltipSpec};
+    use craft_ui::patterns::form_dialogs::NumberUnit;
+    use craft_ui::runtime::{env::UnitKind, requests::PathKind};
+    let normal = "Set this row's physical amount.";
+    let disabled = "This row cannot be changed for the selected printer.";
+    for reporting in [false, true] {
+        for enabled in [false, true] {
+            let unit =
+                Param::number_with_units("scale", "Physical amount", 72.0, 1.0, 2, vec![NumberUnit::new("in", UnitKind::Inches, "Inches", 72.0)])
+                    .tooltip(TooltipSpec::new(normal).disabled_text(disabled));
+            let path = Param::new("folder", "Output folder", ParamKind::text("unchanged"))
+                .browse(PathKind::Folder)
+                .browse_enabled(false)
+                .tooltip(TooltipSpec::new(normal).disabled_text(disabled));
+            let params = if enabled { vec![unit, path] } else { vec![unit.disabled(), path.disabled()] };
+            let section = PrintSection::new("Placement", params);
+            let section = if reporting { section.description() } else { section };
+            let fixture = description_layout_rig(PrintLayout::Panes, vec![section]);
+            let expected = if enabled { normal } else { disabled };
+            for (role, label) in [(Role::SPIN_BUTTON, "Physical amount"), (Role::COMBO_BOX, "Unit"), (Role::TEXT_INPUT, "Output folder")] {
+                let target = fixture
+                    .by_role(role)
+                    .into_iter()
+                    .find(|target| fixture.tree().name_of(target.node) == Some(label))
+                    .expect("the actual accessible leaf");
+                assert_eq!(fixture.tree().is_disabled_key(target.node), !enabled, "the child retains its enabled state");
+                let description = fixture.tree().description_of(target.node);
+                if reporting {
+                    assert_eq!(description, Some(expected), "{label}: enabled/disabled row help reaches its child");
+                } else {
+                    assert!(
+                        description.is_none_or(|text| !text.contains(normal) && !text.contains(disabled)),
+                        "default hosts receive no propagated row help"
+                    );
+                }
+            }
+            let browse = fixture.by_role(Role::BUTTON).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Browse…")).unwrap();
+            assert!(fixture.tree().is_disabled_key(browse.node));
+            assert_eq!(
+                fixture.tree().description_of(browse.node),
+                Some("No file picker is available here."),
+                "the disabled child keeps its own explanation, not its parent row help"
+            );
+        }
     }
 }
