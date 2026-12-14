@@ -324,10 +324,11 @@ impl Reader<'_> {
             }
             if f.phase == Phase::Result && !nested_in_instr && f.form.is_empty() {
                 f.range = true;
-                pb.push_obj(InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty }, &f.props);
+                let form = std::mem::take(&mut f.form);
+                pb.push_obj(InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty, form }, &f.props);
             } else {
-                // Incomplete codes and legacy form definitions keep the existing fallback;
-                // the range representation has no place to keep a form's `ffData` yet.
+                // Incomplete codes and legacy form definitions keep the existing fallback: a
+                // legacy form stays the compact field it was before this change.
                 f.spilled = true;
                 let form = std::mem::take(&mut f.form);
                 pb.push_obj(
