@@ -1295,3 +1295,26 @@ fn after_alt_tab_a_lone_alt_focuses_the_bar_only_where_alt_reaches_it() {
         assert_eq!(on_bar, alt_keys, "alt_keys {alt_keys}: the next lone Alt focuses the bar only where Alt reaches it");
     }
 }
+
+/// Alt reveals the mnemonic without shortening the title or moving its neighbours.
+#[trial]
+fn a_menu_title_keeps_its_full_text_and_width_when_alt_is_held() {
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![
+            MenuTitle::new("File", |_| {}),
+            MenuTitle::new("Type", |_| {}).mnemonic('Y'),
+            MenuTitle::new("Select", |_| {}),
+        ];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let title = fixture.by_label("Type").expect("the Type title").rect;
+    let neighbour = fixture.by_label("Select").expect("the Select title").rect;
+    for modifiers in [Modifiers::NONE, Modifiers::ALT, Modifiers::NONE] {
+        fixture.hold(modifiers);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|run| run.text == "Type"), "the title stays whole: {modifiers:?}");
+        assert_eq!(fixture.by_label("Type").expect("the Type title").rect, title);
+        assert_eq!(fixture.by_label("Select").expect("the Select title").rect, neighbour);
+    }
+}
