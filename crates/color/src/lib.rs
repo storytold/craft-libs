@@ -557,7 +557,8 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
     [f(h + 1.0 / 3.0), f(h), f(h - 1.0 / 3.0)]
 }
 
-/// Parse `#rrggbb` / `#rrggbbaa` into 0..1 floats.
+/// Parse `#rrggbb` / `#rrggbbaa`, or the short forms `#rgb` / `#rgba` (each digit doubled, as in
+/// CSS), into 0..1 floats. The `#` is optional.
 pub fn parse_hex(s: &str) -> Option<[f32; 4]> {
     let s = s.trim();
     let s = s.strip_prefix('#').unwrap_or(s);
@@ -565,7 +566,11 @@ pub fn parse_hex(s: &str) -> Option<[f32; 4]> {
         return None;
     }
     let b = |i: usize| u8::from_str_radix(s.get(i..i + 2)?, 16).ok().map(|v| v as f32 / 255.0);
+    // One digit `d` stands for `dd`, which is `d * 17`.
+    let d = |i: usize| u8::from_str_radix(s.get(i..=i)?, 16).ok().map(|v| f32::from(v * 17) / 255.0);
     match s.len() {
+        3 => Some([d(0)?, d(1)?, d(2)?, 1.0]),
+        4 => Some([d(0)?, d(1)?, d(2)?, d(3)?]),
         6 => Some([b(0)?, b(2)?, b(4)?, 1.0]),
         8 => Some([b(0)?, b(2)?, b(4)?, b(6)?]),
         _ => None,
@@ -594,6 +599,17 @@ mod tests {
         assert_eq!(parse_hex("#0f0f0"), None);
         assert!(parse_hex("#0f0f0f").is_some());
         assert!(parse_hex("0f0f0f80").is_some());
+    }
+
+    #[test]
+    fn parse_hex_short_forms_double_each_digit() {
+        assert_eq!(parse_hex("#f80"), parse_hex("#ff8800"));
+        assert_eq!(parse_hex("#F80"), parse_hex("#ff8800"));
+        assert_eq!(parse_hex("1a2c"), parse_hex("11aa22cc"));
+        assert_eq!(parse_hex("#+f+"), None);
+        for bad in ["#f", "#f8", "#f8008", "#f80080a"] {
+            assert_eq!(parse_hex(bad), None, "{bad}");
+        }
     }
 
     #[test]
