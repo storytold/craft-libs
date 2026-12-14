@@ -922,10 +922,11 @@ impl<'p> Pass<'p> {
             }
             Head::Group { open } => {
                 let shown = Section::new(title).initially_open(open).id_salt(salt).show(ui, |ui, _| self.body(ui, body));
-                if head.option().report_group_expansion && !crate::runtime::measure::active(ui.ctx()) {
-                    if let Some(expanded) = shown.output.expanded {
-                        self.groups.push(GroupExpansion { key: head.key.clone(), expanded });
-                    }
+                if head.option().report_group_expansion
+                    && !crate::runtime::measure::active(ui.ctx())
+                    && let Some(expanded) = shown.output.expanded
+                {
+                    self.groups.push(GroupExpansion { key: head.key.clone(), expanded });
                 }
             }
             Head::Rule => {
