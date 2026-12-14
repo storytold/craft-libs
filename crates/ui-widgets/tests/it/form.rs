@@ -384,6 +384,46 @@ fn an_edit_target_changed_at_the_release_does_not_commit_the_drag_to_the_new_tar
     assert_eq!((rig.values[0].get(), rig.values[1].get()), (dragged, dragged), "the release changes neither target");
 }
 
+#[trial]
+fn an_explicit_slider_target_switch_blocks_the_old_wheel_but_accepts_a_fresh_gesture() {
+    use craft_behavior::{CancelReason, EditEvent, GESTURE_GAP};
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+
+    for equal_value in [true, false] {
+        let mut rig = TargetDrag::new();
+        let slider = rig.fixture.by_role(Role::SLIDER).into_iter().next().unwrap();
+        rig.fixture.access(AccessActionKind::Focus, &slider).settle();
+        assert_eq!(rig.fixture.tree().focused_key(), slider.node);
+        rig.fixture.frame(vec![moved(slider.center())]);
+        rig.fixture.frame(vec![wheel_lines(1.0)]);
+        let first = rig.values[0].get();
+        assert!(first > 20.0, "the old target has a real wheel proposal");
+        assert!(rig.events.borrow().iter().any(|event| matches!(event, EditEvent::Begin { .. })));
+        assert!(!rig.events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })));
+        rig.events.borrow_mut().clear();
+        // Different values let the value step cancel first; equal values require the explicit target check.
+        let replacement = if equal_value { first } else { 70.0 };
+        rig.values[1].set(replacement);
+        rig.target.set(1);
+        rig.fixture.frame(Vec::new());
+        rig.fixture.frame(vec![wheel_lines(1.0)]);
+        rig.fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!((rig.values[0].get(), rig.values[1].get()), (first, replacement), "old wheel shares change neither target");
+        let events = rig.events.borrow();
+        assert_eq!(events.len(), 1, "only the original actor's cancellation is emitted: {events:?}");
+        assert!(matches!(&events[0], EditEvent::Cancel { reason: CancelReason::HostChanged, before: None, .. }));
+        drop(events);
+        rig.events.borrow_mut().clear();
+        rig.fixture.frame(vec![wheel_lines(1.0)]);
+        rig.fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(rig.values[0].get(), first);
+        assert!(rig.values[1].get() > replacement, "a fresh wheel gesture edits the replacement target");
+        let events = rig.events.borrow();
+        assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1);
+        assert!(!events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })));
+    }
+}
+
 /// A press on the track that has not yet become a drag when the edit target changes neither drags nor sets the new
 /// target, whether it ends as a click or moves on into a drag.
 #[trial]

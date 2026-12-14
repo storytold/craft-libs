@@ -465,6 +465,12 @@ impl<C: Component> Cx<'_, C> {
 }
 
 impl<C: Component> Cx<'_, C> {
+    /// Blocks the remaining shares of the wheel gesture this component owns after its edit target changes.
+    /// This also works when an earlier value step already ended the edit; a fresh wheel gesture is unaffected.
+    pub fn block_wheel_run(&mut self) {
+        self.core.block_wheel_run();
+    }
+
     /// Advances the component's wheel run, one edit gesture through the gesture slot: a notch with `Some(next)`
     /// proposes it (the first notch begins the run), and a `WheelPhase::End` share, which the runtime hands a value
     /// control when the wheel gesture ends, commits a running run. A `WheelPhase::Start` share, which the runtime

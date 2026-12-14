@@ -380,6 +380,9 @@ impl<'a> Slider<'a> {
         let held = dead && phases.iter().any(PressPhase::button_down);
         *cx.memory::<Target>() = Target { seen: true, key: self.edit_target, dead: held };
         if changed {
+            // The value step or Escape may already have ended this edit. Still block the old target's
+            // remaining wheel shares before they can start another edit on the replacement target.
+            cx.block_wheel_run();
             cx.cancel(craft_behavior::CancelReason::HostChanged);
         }
         dead
