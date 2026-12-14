@@ -99,35 +99,44 @@ fn a_click_reports_the_picture_point_under_it() {
     assert!(near(kept, pos2(PICTURE.x / 2.0 + 2.0, PICTURE.y / 2.0 + 1.0)) && !moved, "{kept:?} {moved}");
 }
 
-/// Pixel-aligned painting covers either settled pan edge and keeps a fitting axis on the device-pixel grid.
+/// Pixel-aligned painting covers either settled pan edge and keeps a fitting axis on the device-pixel grid in a
+/// fractional-sized room.
 #[trial]
 fn pixel_aligned_pictures_cover_pan_edges_and_align_the_fitting_axis() {
     let view = Rc::new(RefCell::new(PreviewView::new(CanvasTransform::new(1.0, Vec2::ZERO))));
     let shown_view = Rc::clone(&view);
-    let painted = Rc::new(RefCell::new(None::<(Rect, Rect, f32)>));
+    let painted = Rc::new(RefCell::new(None::<(Rect, Rect, Rect, f32, f32)>));
+    let overlay_paint = Rc::new(RefCell::new(None::<(Rect, Rect, f32, f32)>));
+    let observed_paint = Rc::clone(&overlay_paint);
     let observed = Rc::clone(&painted);
     let mut fixture = Fixture::new(move |ui| {
         let view = shown_view.borrow().clone();
-        let observed = Rc::clone(&observed);
+        let observed_paint = Rc::clone(&observed_paint);
         let pane = PreviewPane::new("Preview", SizedTexture::new(TextureId::default(), vec2(800.0, 160.0)), &view)
             .pixel_aligned_origin(true)
             .overlay(move |painter, _, picture| {
-                *observed.borrow_mut() = Some((painter.painter.clip_rect(), picture, painter.pixels_per_point()));
+                *observed_paint.borrow_mut() =
+                    Some((painter.painter.clip_rect(), picture, painter.pixels_per_point(), painter.style_cx().tokens.stroke.thin));
             });
-        let _ = pane.show(ui);
+        let output = pane.show(ui);
+        if let Some((parent_clip, picture, pixels_per_point, thin)) = overlay_paint.borrow_mut().take() {
+            *observed.borrow_mut() = Some((output.response.rect, parent_clip, picture, pixels_per_point, thin));
+        }
     });
-    fixture.room(vec2(400.0, 300.0)).pixels_per_point(2.0).settle();
+    fixture.room(vec2(400.3, 300.3)).pixels_per_point(2.0).settle();
 
     let observation = || painted.borrow().expect("the preview overlay sees the painted picture");
     let on_device_pixel = |origin: f32, pixels_per_point: f32| (origin * pixels_per_point - (origin * pixels_per_point).round()).abs() < 0.01;
-    let (clip, fitted, pixels_per_point) = observation();
+    let (rect, parent_clip, fitted, pixels_per_point, thin) = observation();
+    let clip = rect.shrink(thin).intersect(parent_clip);
     assert!(fitted.height() < clip.height(), "the vertical axis fits: {fitted:?} in {clip:?}");
     assert_eq!(fitted.size(), vec2(800.0, 160.0), "pixel alignment does not change the picture scale");
     assert!(on_device_pixel(fitted.min.y, pixels_per_point), "the fitting axis aligns: {fitted:?}");
 
     view.borrow_mut().transform.offset.x = 10_000.0;
     fixture.settle();
-    let (clip, leading, pixels_per_point) = observation();
+    let (rect, parent_clip, leading, pixels_per_point, thin) = observation();
+    let clip = rect.shrink(thin).intersect(parent_clip);
     assert!(leading.width() > clip.width(), "the horizontal axis overflows: {leading:?} in {clip:?}");
     assert_eq!(leading.size(), fitted.size(), "panning preserves the picture scale");
     assert!(leading.min.x <= clip.min.x, "the leading edge stays covered: {leading:?} in {clip:?}");
@@ -135,7 +144,8 @@ fn pixel_aligned_pictures_cover_pan_edges_and_align_the_fitting_axis() {
 
     view.borrow_mut().transform.offset.x = -10_000.0;
     fixture.settle();
-    let (clip, trailing, pixels_per_point) = observation();
+    let (rect, parent_clip, trailing, pixels_per_point, thin) = observation();
+    let clip = rect.shrink(thin).intersect(parent_clip);
     assert!(trailing.width() > clip.width(), "the horizontal axis still overflows: {trailing:?} in {clip:?}");
     assert_eq!(trailing.size(), fitted.size(), "panning preserves the picture scale");
     assert!(trailing.max.x >= clip.max.x, "the trailing edge stays covered: {trailing:?} in {clip:?}");

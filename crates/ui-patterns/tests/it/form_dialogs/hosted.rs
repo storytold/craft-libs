@@ -13,7 +13,7 @@ use craft_ui::patterns::form_dialogs::{
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::measure;
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -485,19 +485,25 @@ fn export_as_writes_one_file_per_scale_all_row_and_only_from_its_button() {
         [ScaleRow::default(), ScaleRow::new(ScaleSize::X0_5, "@0.5x"), ScaleRow::new(ScaleSize::X0_75, "@0.75x")],
         "+ adds the next sizes"
     );
-    if fixture.visible(&fixture.by_label("Remove size 3").expect("the third row's trash button")).is_none() {
-        // The resizable form can put the last Scale All row below the body viewport. Scroll that actual section
-        // until the button is visible before clicking; a locator's full rect alone is not a reachable target.
+    let visible_third = |fixture: &Fixture| -> Option<Target> {
+        let target = fixture.by_label("Remove size 3")?;
+        let rect = fixture.platform_tree().bounds_of(target.node)?;
+        Some(Target { node: target.node, rect })
+    };
+    if !visible_third(&fixture).is_some_and(|target| target.rect.width() > 0.0 && target.rect.height() > 0.0) {
+        // The root arena clip misses this body's nested scroll clip. Use platform-clamped bounds and scroll until the
+        // button has visible area before clicking; a fully clipped node has zero-area bounds.
         for _ in 0..8 {
-            if fixture.visible(&fixture.by_label("Remove size 3").expect("the third row's trash button")).is_some() {
+            if visible_third(&fixture).is_some_and(|target| target.rect.width() > 0.0 && target.rect.height() > 0.0) {
                 break;
             }
             let scale_all = fixture.by_label("Scale All").expect("the Scale All section");
             fixture.frame(vec![pointer::moved(scale_all.center()), pointer::wheel(-120.0)]).settle();
         }
     }
-    let third = fixture.by_label("Remove size 3").expect("the third row's trash button after scrolling");
-    let third = fixture.visible(&third).expect("the third row's visible part after scrolling");
+    let third = visible_third(&fixture)
+        .filter(|target| target.rect.width() > 0.0 && target.rect.height() > 0.0)
+        .expect("the third row's nonempty platform-visible part after scrolling");
     fixture.click(&third).idle(4);
     assert_eq!(options(&host).scale_all.len(), 2);
 
