@@ -69,7 +69,7 @@ use super::system::ui_face;
 /// proportional family.
 pub const SEMIBOLD: &str = "semibold";
 
-/// The family [`crate::style`] draws the `TabTitle` type role with (document tab titles in the semibold look), led by the
+/// The family [`crate::style`] draws the `TabTitle` type role with (condensed document tab titles in the semibold look), led by the
 /// craft face with the `tab` role. Without it, that role draws as the semibold roles do.
 pub const TAB_TITLE: &str = "tab-title";
 

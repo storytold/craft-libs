@@ -98,7 +98,9 @@ pub(crate) fn write_status(ctx: &Context, id: Id, text: &str, assertive: bool) {
         node.set_role(accesskit::Role::Status);
         node.set_live(if assertive { accesskit::Live::Assertive } else { accesskit::Live::Polite });
         node.set_live_atomic();
-        if !text.is_empty() {
+        if text.is_empty() {
+            node.clear_label();
+        } else {
             node.set_label(text);
         }
     });

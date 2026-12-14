@@ -403,3 +403,39 @@ fn a_rendered_gallery_tile_paints_a_checker_unless_it_opts_out() {
     let (with, without) = (shapes_of_rendered(false), shapes_of_rendered(true));
     assert!(with > without, "the default paints {with} shapes, the opt-out {without}: the grid is the difference");
 }
+
+/// The rect of the first overflow tile inside the More popup for a gallery at `size` and `aspect`.
+fn more_popup_tile_with(size: ThumbSize, aspect: ThumbAspect) -> Rect {
+    let mut fixture = Fixture::new(move |ui| {
+        let paint = |_: &ContentPainterCx, _: Rect| {};
+        let items: Vec<GalleryItem<'_, usize>> =
+            (0..10).map(|at| GalleryItem { key: at, label: Label::from(format!("Tile {at}")), face: GalleryFace::Paint(&paint) }).collect();
+        let _ = Gallery::new("Shapes", &items, None).tiles(3, 3).thumb(size).aspect(aspect).show(ui);
+    });
+    fixture.room(egui::Vec2::new(800.0, 600.0)).settle();
+    let more = fixture.by_label("More").expect("More button");
+    fixture.click(&more).settle();
+    fixture.by_label("Tile 3").map_or(Rect::NOTHING, |tile| tile.rect)
+}
+
+/// The rect of the first overflow tile inside the More popup for a gallery at `size`.
+fn more_popup_tile(size: ThumbSize) -> Rect {
+    more_popup_tile_with(size, ThumbAspect::SQUARE)
+}
+
+#[trial]
+fn the_more_popup_passes_the_gallery_thumb_size() {
+    let (small, medium, large) = (more_popup_tile(ThumbSize::Small), more_popup_tile(ThumbSize::Medium), more_popup_tile(ThumbSize::Large));
+    assert!(small.is_positive(), "small More tile shows: {small:?}");
+    assert!(medium.width() > small.width(), "medium More tile is wider than small: {medium:?} vs {small:?}");
+    assert!(large.width() > medium.width(), "large More tile is wider than medium: {large:?} vs {medium:?}");
+}
+
+#[trial]
+fn the_more_popup_keeps_thumb_height_and_scales_width_by_gallery_aspect() {
+    let square = more_popup_tile_with(ThumbSize::Medium, ThumbAspect::SQUARE);
+    let wide = more_popup_tile_with(ThumbSize::Medium, ThumbAspect::new(2, 1));
+    assert!(square.is_positive() && wide.is_positive(), "both More tiles show: {square:?} vs {wide:?}");
+    assert!((wide.height() - square.height()).abs() < 0.5, "wide More tile keeps square thumb height: {wide:?} vs {square:?}");
+    assert!(wide.width() > 1.5 * square.width(), "wide More tile scales width by gallery aspect: {wide:?} vs {square:?}");
+}
