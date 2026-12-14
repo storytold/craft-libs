@@ -176,7 +176,7 @@ fn window_at_height(layout: PreferencesLayout, descriptions: bool, tooltips: boo
 
 /// The visible rect of the painted run that holds exactly `text`.
 fn run_of(fixture: &Fixture, text: &str) -> Option<Rect> {
-    fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect.intersect(run.clip))
+    fixture.texts().iter().filter(|run| run.text == text).map(|run| run.rect.intersect(run.clip)).find(Rect::is_positive)
 }
 
 /// Whether a run holding `text` is painted.
