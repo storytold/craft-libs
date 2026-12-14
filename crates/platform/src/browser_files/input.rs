@@ -1,36 +1,21 @@
 //! File input with a browser-handled click, for browsers that reject a queued programmatic click.
 
-use craft_host::{PickRequest, Picked};
+use craft_host::PickRequest;
 use js_sys::{Promise, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{FileList, HtmlDialogElement, HtmlInputElement};
+use web_sys::{File, FileList, HtmlDialogElement, HtmlInputElement};
 
-pub(super) async fn pick(request: &PickRequest, many: bool, max_files: usize, remaining: usize) -> Picked {
-    match choose(request, many).await {
-        Ok(Some(files)) => {
-            let mut remaining = remaining;
-            let mut contents = Vec::new();
-            for file in (0..files.length()).take(max_files).filter_map(|index| files.get(index)) {
-                let bytes = if file.size() > remaining as f64 {
-                    Vec::new()
-                } else {
-                    match JsFuture::from(file.array_buffer()).await {
-                        Ok(buffer) => Uint8Array::new(&buffer).to_vec(),
-                        Err(error) => return Picked::Failed(super::js_text(&error)),
-                    }
-                };
-                remaining = remaining.saturating_sub(bytes.len());
-                contents.push((file.name(), bytes));
-            }
-            if contents.is_empty() { Picked::Cancelled } else { Picked::Contents(contents) }
-        }
-        Ok(None) => Picked::Cancelled,
-        Err(error) => Picked::Unavailable(super::js_text(&error)),
+/// The whole content of `file`, or the text of the error that stopped the read.
+pub(super) async fn read(file: &File) -> Result<Vec<u8>, String> {
+    match JsFuture::from(file.array_buffer()).await {
+        Ok(buffer) => Ok(Uint8Array::new(&buffer).to_vec()),
+        Err(error) => Err(super::js_text(&error)),
     }
 }
 
-async fn choose(request: &PickRequest, many: bool) -> Result<Option<FileList>, JsValue> {
+/// Shows the dialog and answers the files the user picked; `None` when it was closed without a pick.
+pub(super) async fn choose(request: &PickRequest, many: bool) -> Result<Option<FileList>, JsValue> {
     let document = web_sys::window().and_then(|window| window.document()).ok_or("no browser document")?;
     let body = document.body().ok_or("no document body")?;
     let dialog: HtmlDialogElement = document.create_element("dialog")?.dyn_into()?;
