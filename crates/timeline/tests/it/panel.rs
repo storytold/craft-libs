@@ -1768,6 +1768,52 @@ fn an_apps_transition_painter_replaces_the_panels_box() {
     assert!((cut_off.span.width() - place.span.width()).abs() < 0.5, "and keeps its whole span");
 }
 
+/// With cut controls on, a transition offers a trim on each side of its cut, and only while both clips that meet there are
+/// shown. Without one of them, and in a host that has not opted in, neither trim is offered and a drag there edits no clip.
+#[trial]
+fn a_transition_offers_its_cut_trims_only_between_two_clips() {
+    let mut panel = panel();
+    let (left, right) = ((ClipId(1), V1, span(2.0, 6.0)), (ClipId(3), V1, span(6.0, 10.0)));
+    panel.set(|sequence| {
+        sequence.cut_controls = true;
+        sequence.clips = vec![left, right];
+        sequence.transitions = vec![craft_timeline::ui::TransitionInfo::new(1, span(4.0, 8.0), secs(6.0)).name("Dissolve")];
+    });
+    let key = |part: &str| format!("timeline.transition.1{part}");
+    let whole = keyed_target(&panel.fixture, &key("")).rect;
+    let [trim_out, trim_in] = [".trimOut", ".trimIn"].map(|part| keyed_target(&panel.fixture, &key(part)).rect);
+    let cut = panel.at(V1, 6.0).x;
+    assert!(whole.contains_rect(trim_out) && whole.left() < trim_out.left() && trim_out.right() <= cut, "{trim_out:?} in {whole:?}");
+    assert!(whole.contains_rect(trim_in) && cut <= trim_in.left() && trim_in.right() < whole.right(), "{trim_in:?} in {whole:?}");
+
+    let cases = [
+        ("both clips", true, vec![left, right], true),
+        ("no incoming clip", true, vec![left], false),
+        ("no outgoing clip", true, vec![right], false),
+        ("both clips, not opted in", false, vec![left, right], false),
+        ("no incoming clip, not opted in", false, vec![left], false),
+    ];
+    for (case, cut_controls, clips, trims) in cases {
+        panel.set(|sequence| (sequence.cut_controls, sequence.clips) = (cut_controls, clips));
+        let offered = |part: &str| !panel.fixture.tree().find_key(&key(part)).is_empty();
+        assert!(["", ".in", ".out"].into_iter().all(offered), "{case}: the transition and its ends stay");
+        assert_eq!([".trimOut", ".trimIn"].map(offered), [trims; 2], "{case}: the trims");
+        // A host that has not opted in keeps the transition's own roll, which needs no clips.
+        assert_eq!(offered(".cut"), trims || !cut_controls, "{case}: the cut");
+        for (at, clip, edge) in [(trim_out.center(), left.0, ClipEdge::Out), (trim_in.center(), right.0, ClipEdge::In)] {
+            panel.clear();
+            panel.fixture.drag_hold_at(at, Vec2::new(TRIM_TRAVEL, 0.0));
+            let trimmed = panel.clip_events().iter().find_map(|event| match event.value()? {
+                ClipEdit::Trim { clip, edge, .. } => Some((*clip, *edge)),
+                other => panic!("{case}: {other:?}"),
+            });
+            assert_eq!(trimmed, trims.then_some((clip, edge)), "{case}: a drag on the {edge:?} side");
+            panel.escape();
+            panel.fixture.release_at(at + Vec2::new(TRIM_TRAVEL, 0.0));
+        }
+    }
+}
+
 /// Selection rolls the underlying pair. The transition painter follows the host's updated cut exactly once.
 #[trial]
 fn a_selection_roll_moves_the_transition_with_the_clip_pair() {
