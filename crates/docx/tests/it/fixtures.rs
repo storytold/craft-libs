@@ -1481,6 +1481,73 @@ mod field_paragraphs {
             doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
         }
     }
+
+    /// The link targets the body's text carries.
+    fn links(doc: &craft_wordmodel::Document) -> std::collections::BTreeSet<String> {
+        let paths = doc.para_paths(StoryRef::Body);
+        paths.iter().filter_map(|path| doc.para(StoryRef::Body, path)).flat_map(|p| &p.runs).filter_map(|r| r.props.link.clone()).collect()
+    }
+
+    /// Each `(paragraph, text, link)`: the link on the first character of `text` in the body's
+    /// paragraph `paragraph`. All are compared at once, so a failure shows every link.
+    fn assert_links(doc: &craft_wordmodel::Document, want: &[(usize, &str, Option<&str>)], why: &str) {
+        let found: Vec<_> = want
+            .iter()
+            .map(|(p, text, _)| {
+                let p = doc.body[*p].as_para().unwrap();
+                (*text, p.props_of_char(p.text.find(text).unwrap()).link.as_deref())
+            })
+            .collect();
+        let want: Vec<_> = want.iter().map(|(_, text, link)| (*text, *link)).collect();
+        assert_eq!(found, want, "{why}");
+    }
+
+    /// Each range field of the body: its code and the paragraphs of its start and end.
+    fn ranges(doc: &craft_wordmodel::Document) -> Vec<(String, Path, Path)> {
+        doc.field_ranges(StoryRef::Body).into_iter().map(|r| (r.instr, r.start.path, r.end.path)).collect()
+    }
+
+    #[test]
+    fn a_field_begun_in_a_full_result_cannot_close_the_link_around_it() {
+        // A field's result holds 100,000 pieces and drops the rest. The ADDIN begins in an
+        // unclosed link's result, as its last piece or past them, and ends in the next
+        // paragraph: either way its end closes the ADDIN, and the link links nothing.
+        for pieces in [99_999, 100_000] {
+            let body = format!(
+                r#"<w:p>{}<w:r>{}</w:r>{}</w:p><w:p><w:r><w:t>Two</w:t></w:r>{END}<w:r><w:t>After</w:t></w:r></w:p>"#,
+                start(r#"HYPERLINK \l "outer""#),
+                "<w:tab/>".repeat(pieces),
+                start("ADDIN cite")
+            );
+            let mut doc = read_body(&body);
+            for cycle in 0..2 {
+                assert!(links(&doc).is_empty(), "{pieces} pieces, save {cycle}: {:?}", links(&doc));
+                assert_eq!(ranges(&doc), [("ADDIN cite".to_string(), Path::top(0), Path::top(1))], "{pieces} pieces, save {cycle}");
+                doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_field_ended_in_a_full_result_cannot_take_the_links_end() {
+        // The ADDIN's result runs past the 100,000 pieces a field's result holds, in a link in a
+        // link. Its end still closes it, so the inner link's end closes the inner link, and the
+        // outer link keeps its own text.
+        let body = format!(
+            r#"<w:p>{}<w:r><w:t>x</w:t></w:r>{}<w:r>{}</w:r>{}<w:r>{}</w:r>{END}</w:p><w:p><w:r><w:t>z</w:t></w:r>{END}<w:r><w:t>w</w:t></w:r>{END}<w:r><w:t>After</w:t></w:r></w:p>"#,
+            start(r#"HYPERLINK \l "outer""#),
+            start(r#"HYPERLINK \l "inner""#),
+            "<w:tab/>".repeat(99_990),
+            start("ADDIN cite"),
+            "<w:tab/>".repeat(20)
+        );
+        let mut doc = read_body(&body);
+        for cycle in 0..2 {
+            let want = [(0, "x", Some("#outer")), (0, "\t", Some("#inner")), (1, "z", Some("#inner")), (1, "w", Some("#outer")), (1, "After", None)];
+            assert_links(&doc, &want, &format!("save {cycle}"));
+            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        }
+    }
 }
 
 #[test]
