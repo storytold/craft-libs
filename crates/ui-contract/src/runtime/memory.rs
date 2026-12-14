@@ -654,6 +654,11 @@ pub(crate) fn owner_pass(ctx: &Context, owner: Id) -> Option<u64> {
     pass_state::with::<Registry, _>(ctx, |reg| reg.owners.get(&owner).map(|record| owner_stamp(reg, record).pass))
 }
 
+/// The viewport that last registered `owner`, until eviction.
+pub(crate) fn owner_viewport(ctx: &Context, owner: Id) -> Option<ViewportId> {
+    pass_state::with::<Registry, _>(ctx, |reg| reg.owners.get(&owner).map(|record| owner_stamp(reg, record).viewport))
+}
+
 /// Drops the evicted slots, outside every lock and hook, so a slot's `Drop` may touch the `Context`.
 pub(crate) fn dispose_evicted(ctx: &Context) {
     if QUEUED.load(Ordering::Acquire) == 0 {

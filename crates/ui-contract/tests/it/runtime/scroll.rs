@@ -1,0 +1,485 @@
+//! Resetting a retained body offset clears pending moves too and leaves other bodies alone.
+
+use craft_behavior::ScrollPos;
+use craft_ui::contract::{
+    ContainerProps, Lazy, MemoProps, MemoView, Props as _, Scroll, Show as _, ShowContainer as _, reset_scroll, scroll_position, scroll_step,
+};
+use craft_ui::runtime::focus::{FocusTarget, request};
+use craft_ui::testing::contract::take_reveal;
+use craft_ui::testing::focus::{AccessActionKind, access_request};
+use craft_ui::testing::layout::{Block, in_region};
+use craft_ui::testing::{Frames, MemoRun, input, is_measuring, last_frame_memo_runs, pointer, trial};
+use craft_ui_test_kit::body::Slab;
+use craft_ui_test_kit::contract::{Probe, Seen};
+use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, ViewportId, vec2};
+use std::cell::{Cell, RefCell};
+
+fn body(ui: &mut Ui, id: Id) {
+    in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0)), |ui| {
+        Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(id).show(ui, |ui, _| {
+            for _ in 0..40 {
+                Block::new(vec2(100.0, 20.0)).show(ui);
+            }
+        });
+    });
+}
+
+#[trial]
+fn resetting_from_inside_the_owning_body_survives_write_back() {
+    let mut frames = Frames::new();
+    let id = Id::unique("reset inside owner");
+    let armed = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0)), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(id).show(ui, |ui, _| {
+                for _ in 0..40 {
+                    Block::new(vec2(100.0, 20.0)).show(ui);
+                }
+                if !ui.is_sizing_pass() && armed.replace(false) {
+                    reset_scroll(ui.ctx(), id);
+                }
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    frames.frame(vec![pointer::moved(Pos2::new(100.0, 100.0))], &mut show);
+    frames.frame(vec![pointer::wheel(-80.0)], &mut show);
+    assert!(scroll_position(&frames.ctx, id).y > 0.0, "the body starts scrolled");
+    armed.set(true);
+    frames.idle(1, &mut show);
+    assert!(!armed.get(), "the real body invoked the reset");
+    assert_eq!(scroll_position(&frames.ctx, id), ScrollPos::default(), "the owning stage cannot restore the old offset");
+    frames.idle(3, &mut show);
+    assert_eq!(scroll_position(&frames.ctx, id), ScrollPos::default(), "the reset survives later layouts");
+    frames.frame(vec![pointer::wheel(-80.0)], &mut show);
+    assert!(scroll_position(&frames.ctx, id).y > 0.0, "later input can scroll the body again");
+}
+
+#[trial]
+fn resetting_inside_a_body_cancels_an_access_scroll_from_its_old_offset() {
+    let mut frames = Frames::new();
+    let owner = Id::unique("reset inside access scroll");
+    let armed = Cell::new(false);
+    let width = Cell::new(300.0);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(width.get(), 200.0)), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(owner).show(ui, |ui, _| {
+                for _ in 0..40 {
+                    Block::new(vec2(100.0, 20.0)).show(ui);
+                }
+                if armed.replace(false) {
+                    reset_scroll(ui.ctx(), owner);
+                }
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    frames.frame(vec![access_request(AccessActionKind::ScrollDown, owner)], &mut show);
+    assert!(scroll_position(&frames.ctx, owner).y > 0.0, "the access action scrolls before reset");
+    width.set(320.0);
+    armed.set(true);
+    frames.frame(vec![access_request(AccessActionKind::ScrollDown, owner)], &mut show);
+    assert!(!armed.get(), "the body invoked the reset during the access action");
+    assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "the action cannot restore the superseded offset");
+    frames.idle(3, &mut show);
+    assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "the reset survives later layouts");
+    frames.frame(vec![access_request(AccessActionKind::ScrollDown, owner)], &mut show);
+    assert!(scroll_position(&frames.ctx, owner).y > 0.0, "later access actions can scroll again");
+}
+
+#[trial]
+fn resetting_an_end_anchored_body_stops_following_content() {
+    for inside in [false, true] {
+        let mut frames = Frames::new();
+        let id = Id::unique("reset end anchor");
+        let armed = Cell::new(false);
+        let rows = Cell::new(40);
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0)), |ui| {
+                Slab::new(ContainerProps::new().scroll(Scroll::vertical().anchored_end())).id(id).show(ui, |ui, _| {
+                    for _ in 0..rows.get() {
+                        Block::new(vec2(100.0, 20.0)).show(ui);
+                    }
+                    if !ui.is_sizing_pass() && armed.replace(false) {
+                        reset_scroll(ui.ctx(), id);
+                    }
+                });
+            });
+        };
+        frames.idle(3, &mut show);
+        let old_end = scroll_position(&frames.ctx, id).y;
+        assert!(old_end > 0.0, "overflow initially follows the end");
+        rows.set(60);
+        frames.idle(3, &mut show);
+        assert!(scroll_position(&frames.ctx, id).y > old_end, "growing content follows the end before reset");
+        if inside {
+            armed.set(true);
+        } else {
+            reset_scroll(&frames.ctx, id);
+        }
+        frames.idle(3, &mut show);
+        assert_eq!(scroll_position(&frames.ctx, id), ScrollPos::default(), "reset stays at the top despite the end anchor");
+        rows.set(80);
+        frames.idle(3, &mut show);
+        assert_eq!(scroll_position(&frames.ctx, id), ScrollPos::default(), "later growth cannot re-enable following");
+    }
+}
+
+#[trial]
+fn resetting_a_scroll_body_preserves_other_bodies_and_handles_an_unshown_body() {
+    let mut frames = Frames::new();
+    let first = Id::unique("first body");
+    let second = Id::unique("second body");
+    for id in [first, second] {
+        frames.idle(3, |ui| body(ui, id));
+        frames.frame(vec![pointer::moved(Pos2::new(100.0, 100.0))], |ui| body(ui, id));
+        frames.frame(vec![pointer::wheel(-80.0)], |ui| body(ui, id));
+        assert!(scroll_position(&frames.ctx, id).y > 0.0, "each body starts scrolled");
+    }
+    let kept = scroll_position(&frames.ctx, second);
+    reset_scroll(&frames.ctx, Id::unique("unshown body"));
+    assert_eq!(scroll_position(&frames.ctx, second), kept, "resetting an unshown body changes no existing offset");
+    reset_scroll(&frames.ctx, first);
+    frames.idle(3, |ui| body(ui, first));
+    assert_eq!(scroll_position(&frames.ctx, first), ScrollPos::default(), "the reset body stays at the top");
+    assert_eq!(scroll_position(&frames.ctx, second), kept, "the other body's reading position survives");
+}
+
+#[trial]
+fn resetting_a_scroll_body_cancels_a_pending_access_move() {
+    let mut frames = Frames::new();
+    let id = Id::unique("reset pending body");
+    let other = Id::unique("keep pending body");
+    let mut bodies = |ui: &mut Ui| {
+        body(ui, id);
+        body(ui, other);
+    };
+    frames.idle(3, &mut bodies);
+    let moved = Cell::new(false);
+    frames.frame(vec![access_request(AccessActionKind::ScrollDown, id), access_request(AccessActionKind::ScrollDown, other)], |ui| {
+        bodies(ui);
+        if scroll_position(ui.ctx(), id).y > 0.0 {
+            moved.set(true);
+            let kept = scroll_position(ui.ctx(), other);
+            assert!(kept.y > 0.0, "the other body also has a pending move");
+            reset_scroll(ui.ctx(), id);
+            assert_eq!(scroll_position(ui.ctx(), id), ScrollPos::default(), "the queued move is discarded");
+            assert_eq!(scroll_position(ui.ctx(), other), kept, "the other body's pending move survives");
+        }
+    });
+    assert!(moved.get(), "the access action queued a scroll move");
+    frames.idle(3, &mut bodies);
+    assert_eq!(scroll_position(&frames.ctx, id), ScrollPos::default(), "the discarded move never reappears");
+    assert!(scroll_position(&frames.ctx, other).y > 0.0, "the other body's move still applies");
+}
+
+#[trial]
+fn resetting_a_scroll_body_cancels_all_pending_rect_reveals_for_only_that_owner() {
+    let mut frames = Frames::new();
+    let id = Id::unique("reset rect reveals");
+    let other = Id::unique("keep rect reveals");
+    let view = Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0));
+    let unit = Rect::from_min_size(Pos2::new(400.0, 600.0), vec2(100.0, 20.0));
+    let mut bodies = |ui: &mut Ui| {
+        body(ui, id);
+        body(ui, other);
+    };
+    frames.idle(3, &mut bodies);
+    for owner in [id, other] {
+        for _ in 0..2 {
+            assert!(scroll_step(&frames.ctx, owner, view, &[unit], true), "an offscreen unit queues a reveal");
+        }
+    }
+    reset_scroll(&frames.ctx, Id::unique("unshown rect owner"));
+    reset_scroll(&frames.ctx, id);
+    assert_eq!(take_reveal(&frames.ctx, id), None, "no rect reveal survives the reset");
+    frames.idle(3, &mut bodies);
+    assert_eq!(scroll_position(&frames.ctx, id), ScrollPos::default(), "the reset body stays at the top");
+    assert!(scroll_position(&frames.ctx, other).y > 0.0, "the other body's queued reveal still scrolls it");
+    assert!(scroll_step(&frames.ctx, id, view, &[unit], true), "a new request can follow the reset");
+    frames.idle(3, &mut bodies);
+    assert!(scroll_position(&frames.ctx, id).y > 0.0, "resetting cancels existing requests without blocking later ones");
+}
+
+#[trial]
+fn resetting_a_scroll_body_cancels_a_pending_child_reveal() {
+    let mut frames = Frames::new();
+    let id = Id::unique("reset child reveal");
+    let other = Id::unique("keep child reveal");
+    let reveal = Cell::new(false);
+    let mut bodies = |ui: &mut Ui| {
+        for owner in [id, other] {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0)), |ui| {
+                Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(owner).show(ui, |ui, _| {
+                    Block::new(vec2(100.0, 600.0)).show(ui);
+                    Lazy::new("target", 20.0).reveal(reveal.get()).show(ui, |ui| {
+                        Block::new(vec2(100.0, 20.0)).show(ui);
+                    });
+                });
+            });
+        }
+        if !ui.is_sizing_pass() && reveal.replace(false) {
+            reset_scroll(ui.ctx(), id);
+        }
+    };
+    frames.idle(3, &mut bodies);
+    reveal.set(true);
+    frames.idle(20, &mut bodies);
+    assert_eq!(scroll_position(&frames.ctx, id), ScrollPos::default(), "the reset body never starts the child glide");
+    assert!(scroll_position(&frames.ctx, other).y > 0.0, "the other body's child reveal still scrolls it");
+}
+
+#[trial]
+fn resetting_a_scroll_body_cancels_pending_keyboard_moves() {
+    for reset in [false, true] {
+        let mut frames = Frames::new();
+        let id = Id::unique("keyboard body");
+        let child = Id::unique("focused child");
+        let seen = RefCell::new(Seen::default());
+        let armed = Cell::new(false);
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0)), |ui| {
+                Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(id).show(ui, |ui, _| {
+                    Probe::new(&seen).id(child).show(ui);
+                    Block::new(vec2(100.0, 800.0)).show(ui);
+                });
+            });
+            if !ui.is_sizing_pass() && armed.replace(false) {
+                reset_scroll(ui.ctx(), if reset { id } else { Id::unique("unshown keyboard owner") });
+            }
+        };
+        frames.idle(3, &mut show);
+        request(&frames.ctx, FocusTarget::Id(child));
+        frames.idle(2, &mut show);
+        armed.set(true);
+        frames.frame(vec![input::key_press(Key::PageDown, Modifiers::NONE)], &mut show);
+        frames.idle(3, &mut show);
+        let offset = scroll_position(&frames.ctx, id);
+        if reset {
+            assert_eq!(offset, ScrollPos::default(), "the queued keyboard move never scrolls the reset body");
+        } else {
+            assert!(offset.y > 0.0, "without a reset the focused child's page move scrolls its owner");
+        }
+    }
+}
+
+#[derive(Clone, Copy, MemoProps)]
+struct ResetView {
+    owner: Id,
+}
+
+fn reset_view(props: &mut ResetView, ui: &mut Ui) -> Rect {
+    let mut first = Rect::NOTHING;
+    Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(props.owner).show(ui, |ui, _| {
+        first = Block::new(vec2(100.0, 20.0)).show(ui).rect;
+        for _ in 0..40 {
+            Block::new(vec2(100.0, 20.0)).show(ui);
+        }
+    });
+    first
+}
+
+fn nested_reset_view(props: &mut ResetView, ui: &mut Ui) -> Rect {
+    MemoView::new("inner", *props, reset_view).show(ui).unwrap_or(Rect::NOTHING)
+}
+
+fn reset_after_view(props: &mut ResetView, ui: &mut Ui) -> Rect {
+    let first = reset_view(props, ui);
+    if ui.input(|input| input.key_pressed(Key::Home))
+        && !ui.is_sizing_pass()
+        && !is_measuring(ui.ctx())
+        && scroll_position(ui.ctx(), props.owner).y > 0.0
+    {
+        reset_scroll(ui.ctx(), props.owner);
+    }
+    first
+}
+
+#[trial]
+fn resetting_after_a_body_show_does_not_settle_its_scrolled_memoized_layout() {
+    let mut frames = Frames::new();
+    let owner = Id::unique("reset after memoized body");
+    let first = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0)), |ui| {
+            first.set(MemoView::new(owner, ResetView { owner }, reset_after_view).show(ui).unwrap_or(Rect::NOTHING));
+        });
+    };
+    frames.idle(30, &mut show);
+    let top = first.get();
+    frames.frame(vec![pointer::moved(Pos2::new(100.0, 100.0))], &mut show);
+    frames.frame(vec![pointer::wheel(-80.0)], &mut show);
+    frames.frame(vec![pointer::moved(Pos2::new(700.0, 400.0))], &mut show);
+    frames.idle(30, &mut show);
+    assert!(scroll_position(&frames.ctx, owner).y > 0.0, "the memoized body starts scrolled");
+    assert!(first.get().top() < top.top(), "the recorded content moved up");
+    frames.frame(vec![pointer::moved(Pos2::new(100.0, 100.0)), input::key_press(Key::Home, Modifiers::NONE)], &mut show);
+    assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "the view reset after showing its body");
+    assert_eq!(first.get(), top, "the reset frame reruns the pre-reset layout");
+    frames.idle(30, &mut show);
+    assert_eq!(first.get(), top, "the view cannot replay the pre-reset layout");
+    assert!(last_frame_memo_runs(&frames.ctx).iter().all(|(_, _, run)| *run == MemoRun::Replayed), "the corrected view settles again");
+}
+
+#[trial]
+fn resetting_a_memoized_body_on_the_last_allowed_pass_reruns_next_frame() {
+    for nested in [false, true] {
+        let mut frames = Frames::new();
+        let owner = Id::unique("reset memoized body on last pass");
+        let first = Cell::new(Rect::NOTHING);
+        let reset = Cell::new(false);
+        let view = if nested {
+            |props: &mut LastPassResetView, ui: &mut Ui| MemoView::new("inner", *props, last_pass_reset_view).show(ui).unwrap_or(Rect::NOTHING)
+        } else {
+            last_pass_reset_view
+        };
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0)), |ui| {
+                first.set(MemoView::new(owner, LastPassResetView { owner, reset: reset.get() }, view).show(ui).unwrap_or(Rect::NOTHING));
+            });
+        };
+        frames.idle(30, &mut show);
+        let top = first.get();
+        frames.frame(vec![pointer::moved(Pos2::new(100.0, 100.0))], &mut show);
+        frames.frame(vec![pointer::wheel(-80.0)], &mut show);
+        frames.frame(vec![pointer::moved(Pos2::new(700.0, 400.0))], &mut show);
+        frames.idle(30, &mut show);
+        assert!(scroll_position(&frames.ctx, owner).y > 0.0, "the memoized body starts scrolled");
+        assert!(first.get().top() < top.top(), "the recorded content moved up");
+        frames.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+        reset.set(true);
+        frames.idle(1, &mut show);
+        assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "the last pass reset the retained offset");
+        assert!(first.get().top() < top.top(), "the exhausted pass still contains the pre-reset geometry");
+        frames.idle(1, &mut show);
+        assert_eq!(first.get(), top, "the next frame cannot replay the pre-reset layout");
+        frames.idle(30, &mut show);
+        assert_eq!(first.get(), top, "the corrected layout survives later replays");
+        assert!(last_frame_memo_runs(&frames.ctx).iter().all(|(_, _, run)| *run == MemoRun::Replayed), "the corrected views settle again");
+    }
+}
+
+#[derive(Clone, Copy, MemoProps)]
+struct LastPassResetView {
+    owner: Id,
+    reset: bool,
+}
+
+fn last_pass_reset_view(props: &mut LastPassResetView, ui: &mut Ui) -> Rect {
+    let first = reset_view(&mut ResetView { owner: props.owner }, ui);
+    if props.reset && !ui.is_sizing_pass() && !is_measuring(ui.ctx()) && scroll_position(ui.ctx(), props.owner).y > 0.0 {
+        reset_scroll(ui.ctx(), props.owner);
+    }
+    first
+}
+
+#[trial]
+fn resetting_a_body_invalidates_only_memoized_views_containing_it() {
+    for nested in [false, true] {
+        let mut frames = Frames::new();
+        let owner = Id::unique("memoized reset body");
+        let other = Id::unique("unrelated memoized body");
+        let first = Cell::new(Rect::NOTHING);
+        let view = if nested { nested_reset_view } else { reset_view };
+        let mut show = |ui: &mut Ui| {
+            for (id, x) in [(owner, 10.0), (other, 350.0)] {
+                in_region(ui, Rect::from_min_size(Pos2::new(x, 10.0), vec2(300.0, 200.0)), |ui| {
+                    let rect = MemoView::new(id, ResetView { owner: id }, view).show(ui).unwrap_or(Rect::NOTHING);
+                    if id == owner {
+                        first.set(rect);
+                    }
+                });
+            }
+        };
+        frames.idle(30, &mut show);
+        let top = first.get();
+        frames.frame(vec![pointer::moved(Pos2::new(100.0, 100.0))], &mut show);
+        frames.frame(vec![pointer::wheel(-80.0)], &mut show);
+        frames.frame(vec![pointer::moved(Pos2::new(700.0, 400.0))], &mut show);
+        frames.idle(30, &mut show);
+        assert!(scroll_position(&frames.ctx, owner).y > 0.0, "the memoized body starts scrolled");
+        assert!(first.get().top() < top.top(), "its recorded content moved up");
+        assert!(last_frame_memo_runs(&frames.ctx).iter().all(|(_, _, run)| *run == MemoRun::Replayed), "both views settled");
+        reset_scroll(&frames.ctx, Id::unique("absent memoized owner"));
+        frames.idle(1, &mut show);
+        assert!(last_frame_memo_runs(&frames.ctx).iter().all(|(_, _, run)| *run == MemoRun::Replayed), "an absent owner invalidates nothing");
+        reset_scroll(&frames.ctx, owner);
+        assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default());
+        frames.idle(1, &mut show);
+        assert_eq!(first.get(), top, "the next frame lays out the content at the top instead of replaying its old position");
+        let runs = last_frame_memo_runs(&frames.ctx);
+        assert!(runs.iter().any(|(_, _, run)| *run == MemoRun::Ran), "the containing views ran");
+        assert!(runs.iter().any(|(_, _, run)| *run == MemoRun::Replayed), "the unrelated view stayed settled");
+        frames.idle(30, &mut show);
+        assert_eq!(first.get(), top, "the rebuilt run keeps the reset position");
+        assert!(last_frame_memo_runs(&frames.ctx).iter().all(|(_, _, run)| *run == MemoRun::Replayed), "the reset views settle again");
+    }
+}
+
+#[trial]
+fn resetting_a_scroll_body_from_another_viewport_repaints_without_a_memoized_view() {
+    let mut frames = Frames::new();
+    let viewport = ViewportId::from_hash_of("plain scroll window");
+    let owner = Id::unique("plain cross-viewport reset body");
+    let first = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0)), |ui| {
+            first.set(reset_view(&mut ResetView { owner }, ui));
+        });
+    };
+    for _ in 0..30 {
+        frames.frame_in_viewport(viewport, Vec::new(), &mut show);
+    }
+    let top = first.get();
+    frames.frame_in_viewport(viewport, vec![pointer::moved(Pos2::new(100.0, 100.0))], &mut show);
+    frames.frame_in_viewport(viewport, vec![pointer::wheel(-80.0)], &mut show);
+    frames.frame_in_viewport(viewport, vec![pointer::moved(Pos2::new(700.0, 400.0))], &mut show);
+    for _ in 0..30 {
+        frames.frame_in_viewport(viewport, Vec::new(), &mut show);
+    }
+    assert!(scroll_position(&frames.ctx, owner).y > 0.0, "the child viewport starts scrolled");
+    assert!(first.get().top() < top.top(), "the content moved up");
+    assert!(!frames.ctx.has_requested_repaint_for(&viewport), "the child viewport is idle");
+    frames.frame(Vec::new(), |ui| reset_scroll(ui.ctx(), owner));
+    assert!(frames.ctx.has_requested_repaint_for(&viewport), "reset wakes the child viewport without a cached run");
+    frames.frame_in_viewport(viewport, Vec::new(), &mut show);
+    assert_eq!(first.get(), top, "the awakened viewport shows the reset position");
+}
+
+#[trial]
+fn resetting_a_scroll_body_from_another_viewport_invalidates_its_memoized_content() {
+    let mut frames = Frames::new();
+    let viewport = ViewportId::from_hash_of("memoized scroll window");
+    let owner = Id::unique("cross-viewport reset body");
+    let first = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(300.0, 200.0)), |ui| {
+            first.set(MemoView::new(owner, ResetView { owner }, reset_view).show(ui).unwrap_or(Rect::NOTHING));
+        });
+    };
+    for _ in 0..30 {
+        frames.frame_in_viewport(viewport, Vec::new(), &mut show);
+    }
+    let top = first.get();
+    frames.frame_in_viewport(viewport, vec![pointer::moved(Pos2::new(100.0, 100.0))], &mut show);
+    frames.frame_in_viewport(viewport, vec![pointer::wheel(-80.0)], &mut show);
+    frames.frame_in_viewport(viewport, vec![pointer::moved(Pos2::new(700.0, 400.0))], &mut show);
+    for _ in 0..30 {
+        frames.frame_in_viewport(viewport, Vec::new(), &mut show);
+    }
+    assert!(scroll_position(&frames.ctx, owner).y > 0.0, "the child viewport starts scrolled");
+    assert!(first.get().top() < top.top(), "the recorded content moved up");
+    assert!(last_frame_memo_runs(&frames.ctx).iter().all(|(_, _, run)| *run == MemoRun::Replayed), "the child view settled");
+    frames.frame(Vec::new(), |ui| {
+        assert_eq!(ui.ctx().viewport_id(), ViewportId::ROOT);
+        reset_scroll(ui.ctx(), owner);
+    });
+    assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default());
+    frames.frame_in_viewport(viewport, Vec::new(), &mut show);
+    assert_eq!(first.get(), top, "the child viewport shows the top instead of replaying its scrolled content");
+    for _ in 0..30 {
+        frames.frame_in_viewport(viewport, Vec::new(), &mut show);
+    }
+    assert_eq!(first.get(), top, "the rebuilt view keeps the top position");
+    assert!(last_frame_memo_runs(&frames.ctx).iter().all(|(_, _, run)| *run == MemoRun::Replayed), "the child view settles again");
+}

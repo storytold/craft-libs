@@ -358,7 +358,12 @@ impl<T: Stored> PerViewport<T> {
 
     /// Runs `f` on the record of every viewport that has one.
     pub(crate) fn each(ctx: &Context, mut f: impl FnMut(&mut T)) {
-        T::records(ctx, |records| records.records.iter_mut().for_each(|(_, record)| f(record)));
+        Self::each_viewport(ctx, |_, record| f(record));
+    }
+
+    /// Runs `f` on every existing record with its viewport.
+    pub(crate) fn each_viewport(ctx: &Context, mut f: impl FnMut(ViewportId, &mut T)) {
+        T::records(ctx, |records| records.records.iter_mut().for_each(|(viewport, record)| f(*viewport, record)));
     }
 
     fn register_prune(ctx: &Context) {

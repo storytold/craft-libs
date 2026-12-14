@@ -354,6 +354,48 @@ fn changing_the_description_resets_its_scroll_position() {
     }
 }
 
+/// Repeated caption changes reuse their memory rather than retaining one scroll state per change.
+#[trial]
+fn changing_the_description_reuses_its_scroll_state() {
+    for layout in [PreferencesLayout::Paged, PreferencesLayout::Classic, PreferencesLayout::Cards, PreferencesLayout::ClassicFooter] {
+        let (mut fixture, model) = window_at_height(layout, true, true, 400.0);
+        let first = [ZOOM; 16].join(" ");
+        let second = first.replace("Zooms", "Moves");
+        model.borrow_mut().snap_description.clone_from(&first);
+        model.borrow_mut().zoom_description.clone_from(&second);
+        let mut warmed = None;
+        for round in 0..12 {
+            for (label, text) in [("Snap to grid", &first), ("Zoom with wheel", &second)] {
+                let row = control(&fixture, label);
+                point(&mut fixture, row.rect.center());
+                assert!(caption_offset(&fixture, text).abs() < 1.0, "the changed description starts at the top");
+            }
+            let slots = craft_ui::testing::memory::slot_records(fixture.ctx());
+            if round == 3 {
+                warmed = Some(slots);
+            } else if let Some(warmed) = warmed {
+                assert!(slots <= warmed, "{layout:?}: caption changes retained more memory: {slots} slots after warming with {warmed}");
+            }
+        }
+    }
+}
+
+/// Moving between rows with the same description keeps the current reading position.
+#[trial]
+fn rows_with_the_same_description_share_the_reading_position() {
+    let (mut fixture, model) = window(true, true);
+    let text = [ZOOM; 16].join(" ");
+    model.borrow_mut().snap_description.clone_from(&text);
+    model.borrow_mut().zoom_description.clone_from(&text);
+    let row = control(&fixture, "Snap to grid");
+    point(&mut fixture, row.rect.center());
+    scroll_caption(&mut fixture, &text);
+    let offset = caption_offset(&fixture, &text);
+    let row = control(&fixture, "Zoom with wheel");
+    point(&mut fixture, row.rect.center());
+    assert!((caption_offset(&fixture, &text) - offset).abs() < 1.0, "unchanged text keeps its reading position across rows");
+}
+
 /// Updating the selected row's text resets scrolling too, without a hover or focus change.
 #[trial]
 fn updating_the_selected_description_resets_its_scroll_position() {

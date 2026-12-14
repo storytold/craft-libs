@@ -156,6 +156,49 @@ pub(crate) fn child_reveal(ctx: &Context, owner: Id, quiet: bool) -> Option<Id> 
 /// Each move carries whether it came through a region's fallback collection (`ContainerProps::fallback_collection`).
 pub(crate) struct ScrollMoves(Vec<(Id, NavMove, MoveMods, bool)>);
 
+/// Cancels the reveals and keyboard moves addressed to a body whose scroll position is being reset.
+pub(crate) fn clear_scroll_requests(ctx: &Context, owner: Id) {
+    pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.retain(|reveal| reveal.owner != owner));
+    pass_state::with::<ScrollMoves, _>(ctx, |moves| moves.0.retain(|(id, ..)| *id != owner));
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod reset_tests {
+    use super::{ScrollMoves, scroll_and_fallback_moves, scroll_moves};
+    use crate::contract::reset_scroll;
+    use crate::runtime::pass_state;
+    use crate::testing::trial;
+    use craft_behavior::{MoveMods, NavMove};
+    use egui::{Context, Id};
+
+    #[trial]
+    fn resetting_a_scroll_body_cancels_queued_keyboard_and_fallback_moves() {
+        let ctx = Context::default();
+        let owner = Id::unique("reset keyboard queue");
+        let other = Id::unique("keep keyboard queue");
+        let moves = [(NavMove::PageDown, MoveMods::PLAIN), (NavMove::End, MoveMods::PLAIN)];
+        pass_state::with::<ScrollMoves, _>(&ctx, |queue| {
+            for id in [owner, other] {
+                for fallback in [false, true] {
+                    queue.0.extend(moves.map(|(mv, mods)| (id, mv, mods, fallback)));
+                }
+            }
+        });
+        reset_scroll(&ctx, Id::unique("unshown keyboard queue"));
+        assert_eq!(scroll_and_fallback_moves(&ctx, owner, true), (moves.to_vec(), moves.to_vec()), "an unrelated reset preserves pending moves");
+        reset_scroll(&ctx, owner);
+        let (scrolls, fallback) = scroll_and_fallback_moves(&ctx, owner, false);
+        assert!(scrolls.is_empty() && fallback.is_empty(), "the reset cancels every queued keyboard and fallback move");
+        assert_eq!(
+            scroll_and_fallback_moves(&ctx, other, false),
+            (moves.to_vec(), moves.to_vec()),
+            "another owner's moves keep their order and routing"
+        );
+        pass_state::with::<ScrollMoves, _>(&ctx, |queue| queue.0.push((owner, NavMove::PageDown, MoveMods::PLAIN, false)));
+        assert_eq!(scroll_moves(&ctx, owner, false), vec![moves[0]], "new keyboard moves still arrive after the reset");
+    }
+}
+
 /// The scroll moves addressed to `owner`, in the order they arrived: taken, or left queued when `quiet`.
 pub(crate) fn scroll_moves(ctx: &Context, owner: Id, quiet: bool) -> Vec<(NavMove, MoveMods)> {
     pass_state::with::<ScrollMoves, _>(ctx, |moves| {

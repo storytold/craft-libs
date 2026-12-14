@@ -27,7 +27,7 @@ use crate::primitives::SurfaceSlot;
 use crate::runtime::access::scope;
 use crate::runtime::access::{self, Politeness};
 use crate::runtime::commands;
-use crate::runtime::egui::{alloc, areas, child, repaint, response, style};
+use crate::runtime::egui::{alloc, areas, child, repaint, response, sizing, style};
 use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, Env, FooterSlotOf, Installed, Label, Message, RowLine, ThemeScope};
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::memory::{MemoryStage, sub};
@@ -949,6 +949,17 @@ impl BodyHooks<'_> {
                 state.row_line = row_line;
             }
         }
+        // The body may have reset itself while this stage held its old scroll state. Apply that request after all
+        // ordinary writes, so neither its offset, content anchor nor glide can bring the old reading position back.
+        if !stage.is_peek() && MemoryStage::peek_session::<ScrollState>(ctx, sub(id, "scroll")).reset_pending {
+            pass_state::with::<Jumps, _>(ctx, |jumps| jumps.0.retain(|(owner, ..)| *owner != id));
+            let state = stage.session::<ScrollState>(sub(id, "scroll"));
+            *state = ScrollState { follow_end: Some(false), extent: state.extent, ..ScrollState::default() };
+            sizing::request_discard(ctx, sizing::Rerun::HeldUpdate);
+            if !ctx.will_discard() {
+                repaint::request(ctx);
+            }
+        }
     }
 }
 
@@ -1046,6 +1057,7 @@ impl BodyHooks<'_> {
         if opening && bound_scroll.is_none() {
             *stage.session::<ScrollState>(sub(id, "scroll")) = ScrollState::default();
         }
+        stage.session::<ScrollState>(sub(id, "scroll")).reset_pending = false;
         self.last_extent = stage.session::<ScrollState>(sub(id, "scroll")).extent;
         self.scroll_bound = bound_scroll.is_some();
         let held = match bound_scroll {

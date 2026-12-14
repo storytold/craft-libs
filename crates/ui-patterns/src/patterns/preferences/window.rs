@@ -10,7 +10,7 @@ use super::model::{Closed, PreferencesDraft, PreferencesOutput};
 use super::page::{PreferencesLayout, PreferencesPage};
 use super::words::PreferencesWords;
 use crate::buttons::Button;
-use crate::contract::{Bind, Props as _, SaveKey, Scroll, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Props as _, SaveKey, Scroll, Show as _, ShowContainer as _, clicked, reset_scroll};
 use crate::dialog::{ButtonPlace, Dialog, DialogOutput};
 use crate::display::{Shade, Text};
 use crate::layout_components::{Row, Stack};
@@ -196,11 +196,10 @@ struct Session<'h, 'b, H: ?Sized> {
 /// The memory part of the description line under the page.
 const DESCRIPTION_PART: &str = "description line";
 
-/// Each change gets a fresh scroll identity, including a return to a previously shown description.
+/// The text last shown by the caption, whose scroll identity stays the same as the text changes.
 #[derive(Clone, Debug, Default)]
 struct DescriptionMemory {
     text: Option<Label>,
-    revision: u64,
 }
 
 impl<H: PreferencesDraft + ?Sized> Session<'_, '_, H> {
@@ -462,6 +461,7 @@ impl<'a> PreferencesWindow<'a> {
                 let (mut color_request, mut page, mut pages) = (None, None, Vec::new());
                 // The page fills the space above the description. Both layout passes use the last description.
                 let last = cx.memory_at::<DescriptionMemory>(DESCRIPTION_PART).clone();
+                let caption_id = cx.key(DESCRIPTION_PART);
                 let mut description = None;
                 Stack::new().fill().enabled(!nested).show(ui, |ui, body| {
                     let mut shown_page = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout);
@@ -478,17 +478,14 @@ impl<'a> PreferencesWindow<'a> {
                     if let Some(text) = last.text.as_ref().filter(|_| descriptions) {
                         let three_lines = Text::new("M\nM\nM").role(TypeRole::Caption).measure_in(ui, Proposal::Ideal).y;
                         let height = three_lines.min(body.rect.height().max(0.0) / 3.0);
-                        Stack::new().id_salt((DESCRIPTION_PART, last.revision)).fill_width().scroll(Scroll::vertical()).room_height(height).show(
-                            ui,
-                            |ui, _| {
-                                Text::new(text.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-                            },
-                        );
+                        Stack::new().id(caption_id).fill_width().scroll(Scroll::vertical()).room_height(height).show(ui, |ui, _| {
+                            Text::new(text.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                        });
                     }
                 });
                 if description != last.text && !ui.is_sizing_pass() {
-                    *cx.memory_at::<DescriptionMemory>(DESCRIPTION_PART) =
-                        DescriptionMemory { text: description, revision: last.revision.wrapping_add(1) };
+                    reset_scroll(ui.ctx(), caption_id);
+                    *cx.memory_at::<DescriptionMemory>(DESCRIPTION_PART) = DescriptionMemory { text: description };
                     request_repaint(ui.ctx());
                 }
                 if let Some(request) = color_request {
