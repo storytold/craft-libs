@@ -1097,7 +1097,7 @@ pub struct FontPicker<'a> {
     /// What a click on the closed field's name does.
     #[prop]
     name_click: NameClick,
-    /// Escape that dismisses the Library popup also leaves the exact family field's key focus.
+    /// Escape leaves the focused Library family field, also when dismissing its popup.
     /// Off by default: other pickers and dialogs retain their existing focus behavior. Tab and Enter are unchanged.
     #[prop]
     escape_leaves: bool,

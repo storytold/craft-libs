@@ -450,7 +450,7 @@ pub struct FontPickerSource<'a> {
     pub host: &'a [HostFontGroup<'a>],
     /// The key of the host row shown as the field's value.
     pub current_host: Option<String>,
-    /// Escape that dismisses this family picker's Library popup also leaves its key focus.
+    /// Escape leaves this focused Library family field, including when dismissing its popup.
     /// Off by default; hosts opt in only for fields that should return shortcuts to the canvas.
     pub escape_leaves: bool,
 }
@@ -474,7 +474,7 @@ impl<'a> FontPickerSource<'a> {
         }
     }
 
-    /// Gives up the family field's key focus when Escape dismisses its Library popup.
+    /// Gives up the focused Library family field's key focus on Escape, with or without its popup.
     /// Tab traversal, Enter, normal picks and clients that do not opt in are unchanged.
     pub fn escape_leaves(mut self, on: bool) -> Self {
         self.escape_leaves = on;
