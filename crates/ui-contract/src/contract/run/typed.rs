@@ -178,6 +178,10 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         self.comp.get_ref().fills()
     }
 
+    fn fill_most(&self) -> Option<f32> {
+        self.comp.get_ref().fill_most(step_style(&self.style))
+    }
+
     fn height_follows_width(&self) -> bool {
         self.comp.get_ref().height_follows_width()
     }

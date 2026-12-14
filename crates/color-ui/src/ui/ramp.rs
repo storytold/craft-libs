@@ -3,7 +3,7 @@
 use super::channels::primary;
 use craft_behavior::{Axis, Metrics, NavMove, PartKey, PressPhase, Sense};
 use craft_cms::convert::CmykConverter;
-use craft_theme::{Hsb, Srgba};
+use craft_theme::{Hsb, Srgba, Tokens};
 use craft_ui::canvas::context_click;
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Outcome, PaintUi,
@@ -34,6 +34,15 @@ const CELLS_X: usize = 48;
 const CELLS_Y: usize = 8;
 /// Cells a Shift arrow moves.
 const FAR: i64 = 10;
+/// The least height of a ramp with square boxes, in sides of an end box: the two boxes stacked.
+const LEAST_SIDES: f32 = 2.0;
+/// The most height of a ramp with square boxes that fills, in sides of an end box: a side for each row of its grid.
+const MOST_SIDES: f32 = CELLS_Y as f32;
+
+/// The side of an end box.
+fn box_side(tokens: &Tokens) -> f32 {
+    tokens.size.icon.lg
+}
 
 craft_ui::words! {
     /// The words of colour ramps.
@@ -269,7 +278,8 @@ pub struct ColorRamp<'a> {
     boxes: bool,
     /// Whether the ramp is at least as tall as its two end boxes stacked, each as tall as it is wide, in place of a
     /// color band; off by default. A ramp that takes the room under other rows keeps this height in a host sized by
-    /// its content and in a short one.
+    /// its content and in a short one, and in a taller host it grows up to eight box sides and leaves the rest of the
+    /// room empty after the rows under it.
     #[prop]
     square_boxes: bool,
     /// The ramp's kind as the host names it ("RGB Spectrum"), the bar's accessible value.
@@ -316,6 +326,12 @@ impl<'a> ColorRamp<'a> {
         }
         .label(label)
         .ltr_axis()
+    }
+
+    /// How much taller a ramp with [`square_boxes`](ColorRamp::square_boxes) grows in a taller host than in one sized by
+    /// its content, under `tokens`.
+    pub(crate) fn growth(tokens: &Tokens) -> f32 {
+        (MOST_SIDES - LEAST_SIDES) * box_side(tokens)
     }
 
     fn default_ends() -> [Srgba; 2] {
@@ -467,7 +483,7 @@ impl Component for ColorRamp<'_> {
             metrics: Metrics::new().min_size(Vec2::new(tokens.size.length.track, tokens.size.ramp.bar)),
             focus: cx.focus_look(),
             edge: cx.color(tokens.color.line.control_edge),
-            boxes: tokens.size.icon.lg,
+            boxes: box_side(tokens),
             boxes_gap: tokens.space.gap.tight,
             marker: cx.marker(),
         }
@@ -480,7 +496,11 @@ impl Component for ColorRamp<'_> {
     /// With [`square_boxes`](ColorRamp::square_boxes), as tall as its two end boxes stacked, each as tall as it is wide;
     /// else the style's least, a color band.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        if self.square_boxes { Vec2::new(0.0, cx.style.boxes * 2.0) } else { Vec2::ZERO }
+        if self.square_boxes { Vec2::new(0.0, cx.style.boxes * LEAST_SIDES) } else { Vec2::ZERO }
+    }
+
+    fn fill_most(&self, style: &ColorRampStyle) -> Option<f32> {
+        self.square_boxes.then_some(style.boxes * MOST_SIDES)
     }
 
     fn sense(&self) -> Sense {
