@@ -416,6 +416,7 @@ impl StackDialog for HostedImageSize {
 
     /// `width`, `height`, `unit` and `widthUnit` (as the size rows show them), `resolution`, `resolutionUnit`,
     /// `resample` (the method, `null` while Resample is off), `constrain` and `scaleStyles`.
+    /// `noise` is present only for opted-in Preserve Details with Resample on.
     fn json_fields(&self) -> Option<serde_json::Value> {
         let values = &self.values;
         let mut fields = size_json(&values.size);
