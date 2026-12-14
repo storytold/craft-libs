@@ -352,6 +352,7 @@ struct SourceEntry {
     /// The sync after set_selection, or None once a later selection has superseded local reads.
     local_read_sync: Option<u64>,
     /// The compositor offered exactly these formats back before that sync: it published this source.
+    /// A later selection that arrives while we have focus replaced it, and clears this.
     published: bool,
 }
 
@@ -359,9 +360,9 @@ struct CurrentOffer {
     offer: WlDataOffer,
     mimes: Vec<String>,
     expired: bool,
-    /// A selection after our write's sync that offers exactly the formats of our source, which the
-    /// compositor published and has not cancelled: its echo of our copy, sent again on each refocus.
-    /// While it is expired (no focus) our source still answers.
+    /// A selection that arrives on the way into focus after our write's sync and offers exactly the formats
+    /// of our source, which the compositor published and has neither cancelled nor replaced: its echo of
+    /// our copy, sent again on each refocus. While it is expired (no focus) our source still answers.
     own_echo: bool,
 }
 
@@ -1139,9 +1140,15 @@ impl Dispatch<WlDataDevice, u32> for State {
                     if source.local_read_sync.is_some_and(|sync| state.last_sync_done < sync) {
                         source.published |= own_formats;
                     } else {
-                        // Format names alone also match another program's copy of the same kind; only a
-                        // source the compositor published, and has not cancelled, can come back as an echo.
                         source.local_read_sync = None;
+                        // The compositor sends a selection while we have focus only when a new one is set, so it
+                        // replaced ours even if our source's cancellation has not arrived yet. On the way into focus
+                        // it sends the current selection again. Format names alone also match another program's copy
+                        // of the same kind: only a source it published, and has neither cancelled nor replaced since,
+                        // can come back as an echo.
+                        if entry.has_keyboard_focus {
+                            source.published = false;
+                        }
                         own_echo = source.published && own_formats;
                     }
                 }
@@ -1262,7 +1269,8 @@ mod tests {
             pub(super) stop_on_get_data_device: Arc<AtomicBool>,
             pub(super) ignore_new_source: bool,
             pub(super) offer_destroyed: Option<Sender<()>>,
-            pub(super) offer_source_on_enter: bool,
+            pub(super) offer_selection_on_enter: bool,
+            pub(super) withhold_cancel: bool,
         }
 
         pub(super) struct ServerState {
@@ -1271,6 +1279,7 @@ mod tests {
             pub(super) keyboards: Vec<ServerKeyboard>,
             pub(super) data_devices: Vec<ServerDataDevice>,
             pub(super) client_source: Option<(ServerDataSource, Vec<String>)>,
+            pub(super) external_selection: Option<OfferItems>,
             pub(super) serial: u32,
             pub(super) stop_now: bool,
         }
@@ -1424,6 +1433,7 @@ mod tests {
                                 offer.offer(mime.clone());
                             }
                             device.selection(Some(&offer));
+                            state.external_selection = Some(items);
                         }
                         state.data_devices.push(device);
                     }
@@ -1471,6 +1481,7 @@ mod tests {
                             // No publication, no cancellation. The server still processes the sync.
                             return;
                         }
+                        state.external_selection = None;
                         if let Some((old_source, _)) = state.client_source.take() {
                             old_source.cancelled();
                         }
@@ -1590,6 +1601,7 @@ mod tests {
                     keyboards: Vec::new(),
                     data_devices: Vec::new(),
                     client_source: None,
+                    external_selection: None,
                     serial: 0,
                     stop_now: false,
                 };
@@ -1604,16 +1616,28 @@ mod tests {
                     if state.shared.send_enter.swap(false, Ordering::SeqCst)
                         && let (Some(kb), Some(surface)) = (state.keyboards.first(), &state.surface)
                     {
-                        // A compositor sends the selection just before the keyboard enter: here, the client's own copy.
-                        if state.shared.offer_source_on_enter
-                            && let (Some((_, mimes)), Some(device)) = (&state.client_source, state.data_devices.first())
-                            && let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(&dh, 1, Vec::new())
+                        // A compositor sends the current selection again just before the keyboard enter. The client's
+                        // own copy carries no bytes here; another program's selection keeps its bytes.
+                        if state.shared.offer_selection_on_enter
+                            && let Some(device) = state.data_devices.first()
                         {
-                            device.data_offer(&offer);
-                            for mime in mimes {
-                                offer.offer(mime.clone());
+                            let selection = match (&state.client_source, &state.external_selection) {
+                                (Some((_, mimes)), _) => Some((mimes.clone(), Vec::new())),
+                                (None, Some(items)) => Some((items.iter().map(|(mime, _)| mime.clone()).collect(), items.clone())),
+                                (None, None) => None,
+                            };
+                            match selection {
+                                Some((mimes, items)) => {
+                                    if let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(&dh, 1, items) {
+                                        device.data_offer(&offer);
+                                        for mime in mimes {
+                                            offer.offer(mime);
+                                        }
+                                        device.selection(Some(&offer));
+                                    }
+                                }
+                                None => device.selection(None),
                             }
-                            device.selection(Some(&offer));
                         }
                         state.serial += 1;
                         kb.enter(state.serial, surface, Vec::new());
@@ -1637,7 +1661,12 @@ mod tests {
                     if let Some(items) = state.shared.push_external.lock().unwrap_or_else(PoisonError::into_inner).take()
                         && let Some(device) = state.data_devices.first().cloned()
                     {
-                        if let Some((old_source, _)) = state.client_source.take() {
+                        // With withhold_cancel the client's source is replaced without its cancelled event, as by a
+                        // compositor that sends it late.
+                        let replaced = state.client_source.take();
+                        if let Some((old_source, _)) = replaced
+                            && !state.shared.withhold_cancel
+                        {
                             old_source.cancelled();
                         }
                         if let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(&dh, 1, items.clone()) {
@@ -1647,6 +1676,7 @@ mod tests {
                             }
                             device.selection(Some(&offer));
                         }
+                        state.external_selection = Some(items);
                     }
                     let _ = display.dispatch_clients(&mut state);
                     let _ = display.flush_clients();
@@ -1889,7 +1919,7 @@ mod tests {
     fn a_published_copy_stays_readable_while_unfocused_after_each_refocus() {
         let (server_end, client_end) = UnixStream::pair().unwrap();
         let (done, destroyed) = mpsc::channel();
-        let shared = server::Shared { offer_source_on_enter: true, offer_destroyed: Some(done), ..Default::default() };
+        let shared = server::Shared { offer_selection_on_enter: true, offer_destroyed: Some(done), ..Default::default() };
         let mime = "text/plain";
         let marker = "application/x-craft-clipboard-owner";
         let stop = Arc::new(AtomicBool::new(false));
@@ -1926,6 +1956,64 @@ mod tests {
         server_thread.join().unwrap();
 
         assert_eq!(unfocused, vec![(true, Ok(Some(b"own".to_vec())), Ok(Some(true))); 2]);
+    }
+
+    // Another program can take over from a copy the compositor published, with the same format names and
+    // other bytes, while the window has focus, and the compositor may send our source's cancellation late.
+    // The replaced copy must not answer once focus leaves, nor after the next refocus, before it arrives.
+    #[test]
+    fn a_replaced_copy_does_not_return_before_its_cancellation_arrives() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let (done, destroyed) = mpsc::channel();
+        let shared = server::Shared { withhold_cancel: true, offer_selection_on_enter: true, offer_destroyed: Some(done), ..Default::default() };
+        let mime = "text/plain";
+        let marker = "application/x-craft-clipboard-owner";
+        let external = b"external".to_vec();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let clip = WaylandClipboard::start("test-replaced-copy", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+
+        clip.write(vec![(mime.to_owned(), b"own".to_vec()), (marker.to_owned(), b"token".to_vec())]).unwrap();
+        *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(vec![(mime.to_owned(), external.clone()), (marker.to_owned(), b"theirs".to_vec())]);
+        let replaced = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+        let focused = (clip.read(mime, 1024), clip.owns(marker, b"token"));
+        let mut unfocused = Vec::new();
+        for refocus in [false, true] {
+            let mut offered_again = false;
+            if refocus {
+                // Before the enter, the compositor offers the other program's selection again.
+                shared.send_enter.store(true, Ordering::SeqCst);
+                offered_again = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+            }
+            shared.send_leave.store(true, Ordering::SeqCst);
+            // The read stops returning the other program's bytes once the client has the leave.
+            let mut read = clip.read(mime, 1024);
+            for _ in 0..100 {
+                if read != Ok(Some(external.clone())) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                read = clip.read(mime, 1024);
+            }
+            unfocused.push((refocus, offered_again, read, clip.read(marker, 1024), clip.owns(marker, b"token")));
+        }
+        drop(clip);
+        stop.store(true, Ordering::SeqCst);
+        server_thread.join().unwrap();
+
+        assert!(replaced, "the client must have processed the other program's selection");
+        assert_eq!(focused, (Ok(Some(external.clone())), Ok(Some(false))));
+        for (refocus, offered_again, read, token, owns) in &unfocused {
+            assert_eq!(offered_again, refocus, "the selection before the enter must have reached the client");
+            assert!(
+                *read != Ok(Some(external.clone()))
+                    && *read != Ok(Some(b"own".to_vec()))
+                    && *token != Ok(Some(b"token".to_vec()))
+                    && *owns != Ok(Some(true)),
+                "unfocused, the replaced copy answered: {unfocused:?}"
+            );
+        }
     }
 
     #[test]
