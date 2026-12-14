@@ -1189,6 +1189,45 @@ fn one_anchor_previews_the_line_to_the_pointer() {
     }
 }
 
+/// The preview ends on the point the canvas snaps the pointer to, where the click puts the anchor, and every
+/// re-solved segment is computed through it.
+#[trial]
+fn the_curvature_preview_is_computed_through_the_snapped_point() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 260.0, SnapKind::Guide));
+    let snap = Snap::new(std::sync::Arc::new(targets), SnapOptions::default());
+    let mut tool = PenTool::new();
+    tool.mode(PenMode::Curvature).path_options(options_with(true));
+    let mut pen = Pen { fixture: ToolFixture::with_snap("Pen", tool, view_of, snap, |_, _| {}), view: view_of, log: Vec::new() };
+    pen.click_doc(60.0, 160.0);
+    pen.click_doc(160.0, 60.0);
+    pen.move_to(pen.at(255.0, 160.0), Modifiers::NONE);
+    let shown = dashes_of(&painted(&mut pen));
+    assert!(!shown.is_empty(), "a preview runs to the pointer");
+    pen.click_doc(255.0, 160.0);
+    let solved = pen.draft();
+    assert_eq!(solved.knots.len(), 3, "the click adds the pointer as an anchor");
+    assert_eq!(solved.knots[2].anchor, doc(260.0, 160.0), "the click puts the anchor on the guide");
+    assert!(gap_along(&cubic(&pen, &solved.knots[1], &solved.knots[2]), &shown) < 3.0, "the segment to the snapped anchor is previewed");
+    assert!(gap_along(&cubic(&pen, &solved.knots[0], &solved.knots[1]), &shown) < 3.0, "the re-solved segment before it is previewed");
+}
+
+/// Over an anchor of the draft a press only grabs it and a click changes nothing, so no preview shows there; away from
+/// it the preview is back, and over the first anchor, where the click closes the path, it stays.
+#[trial]
+fn no_curvature_preview_over_an_anchor_a_press_grabs() {
+    let mut pen = curvature_drawing();
+    pen.fixture.tool_mut().path_options(options_with(true));
+    pen.move_to(pen.at(190.0, 220.0), Modifiers::NONE);
+    assert!(dashes_of(&painted(&mut pen)).is_empty(), "over the third anchor");
+    pen.move_to(pen.at(191.0, 221.0), Modifiers::NONE);
+    assert!(dashes_of(&painted(&mut pen)).is_empty(), "within reach of the third anchor");
+    pen.move_to(pen.at(190.0, 150.0), Modifiers::NONE);
+    assert!(!dashes_of(&painted(&mut pen)).is_empty(), "away from every anchor");
+    pen.move_to(pen.at(40.0, 220.0), Modifiers::NONE);
+    assert!(!dashes_of(&painted(&mut pen)).is_empty(), "over the first anchor, where the click closes the path");
+}
+
 /// The Pen mode keeps its own rubber band on the same option: the band from the last anchor to the pointer with
 /// Rubber Band on, nothing with it off. Guard test, unchanged by this work.
 #[trial]
