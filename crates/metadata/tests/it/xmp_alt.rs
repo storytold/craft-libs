@@ -242,3 +242,122 @@ fn attribute_and_element_fields_never_choose_an_ambiguous_target() {
         assert!(edit_xmp_default_text(&before, &path, Some("New")).is_err());
     }
 }
+
+#[test]
+fn bom_element_spans_preserve_the_original_packet_when_reading_replacing_inserting_and_removing() {
+    let repeated = format!("\u{feff}\u{feff}{}", packet("<e:Event><r:Alt><r:li xml:lang='x-default'>Old</r:li></r:Alt></e:Event>"));
+    assert!(xmp_default_text(&repeated, EVENT).is_err());
+    assert!(edit_xmp_default_text(&repeated, EVENT, Some("New")).is_err());
+    for item in [
+        "<r:li xml:lang='x-default'>Old</r:li>",
+        "<r:li xml:lang='x-default' r:parseType='Resource'><r:value>Old</r:value><q:source>keep</q:source></r:li>",
+        "<r:li xml:lang='x-default'><r:Description r:value='Old' q:source='keep'/></r:li>",
+    ] {
+        let before =
+            format!("\u{feff}<?xml version='1.0'?>{}", packet(&format!("<e:Event><r:Alt>{item}<r:li xml:lang='de'>Wien</r:li></r:Alt></e:Event>")));
+        assert_eq!(xmp_default_text(&before, EVENT).unwrap().as_deref(), Some("Old"));
+        assert_eq!(edit_xmp_default_text(&before, EVENT, Some("Old")).unwrap(), before);
+        assert_eq!(edit_xmp_default_text(&before, EVENT, Some("New")).unwrap(), before.replace("Old", "New"));
+        let removed = edit_xmp_default_text(&before, EVENT, None).unwrap();
+        assert_eq!(removed, before.replace(item, ""));
+        let inserted = edit_xmp_default_text(&removed, EVENT, Some("Inserted")).unwrap();
+        assert!(inserted.starts_with('\u{feff}'));
+        assert_eq!(xmp_default_text(&inserted, EVENT).unwrap().as_deref(), Some("Inserted"));
+        assert!(inserted.contains("<r:li xml:lang='de'>Wien</r:li>"));
+    }
+    let empty = format!("\u{feff}{}", packet("<e:Event><r:Alt><r:li xml:lang='x-default'/></r:Alt></e:Event>"));
+    assert_eq!(
+        edit_xmp_default_text(&empty, EVENT, Some("New")).unwrap(),
+        empty.replace("<r:li xml:lang='x-default'/>", "<r:li xml:lang='x-default'>New</r:li>")
+    );
+}
+
+#[test]
+fn declarations_validate_every_field_and_order_without_rewriting_valid_bytes() {
+    let body = packet("<e:Event><r:Alt><r:li xml:lang='x-default'>Old</r:li></r:Alt></e:Event>");
+    for declaration in [
+        "<?xml version='1.0'?>",
+        "<?xml version = \"1.0\" standalone='yes' ?>",
+        "<?xml version='1.0' encoding='UTF-8' standalone='no'?>",
+        "<?xml version='1.0' encoding='utf-8'?>",
+        "<?xml version='1.0' encoding='US-ASCII'?>",
+        "<?xml version='1.0' encoding='ISO-8859-1' standalone='yes'?>",
+    ] {
+        let before = format!("{declaration}{body}");
+        assert_eq!(edit_xmp_default_text(&before, EVENT, Some("New")).unwrap(), before.replace("Old", "New"));
+    }
+    for declaration in [
+        "<?xml version='1.0' standalone='maybe'?>",
+        "<?xml version='1.0' standalone='YES'?>",
+        "<?xml version='1.0' standalone='yes' encoding='UTF-8'?>",
+        "<?xml encoding='UTF-8' version='1.0'?>",
+        "<?xml version='1.0' extra='value'?>",
+        "<?xml version='1.0' version='1.0'?>",
+        "<?xml version='1.0' encoding='8UTF'?>",
+        "<?xml version='1.0' encoding='UTF 8'?>",
+        "<?xml version='1.0' encoding=''?>",
+        "<?xml version='1.0' standalone='yes' standalone='no'?>",
+        "<?xml version='1.0' encoding='UTF-8'encoding='UTF-8'?>",
+        "<?xml version='1.0' standalone='y&#101;s'?>",
+    ] {
+        let before = format!("{declaration}{body}");
+        assert!(xmp_default_text(&before, EVENT).is_err(), "{declaration}");
+        assert!(edit_xmp_default_text(&before, EVENT, Some("New")).is_err(), "{declaration}");
+    }
+}
+
+#[test]
+fn alternative_properties_refuse_competing_value_attributes_but_descriptions_keep_ordinary_properties() {
+    let body = "<e:Event><r:Alt><r:li xml:lang='x-default'>Old</r:li></r:Alt></e:Event>";
+    for attribute in ["r:value='Other'", "q:source='Other'", "r:nodeID='other'"] {
+        let before = packet(&body.replace("<e:Event>", &format!("<e:Event {attribute}>")));
+        assert!(xmp_default_text(&before, EVENT).is_err(), "{attribute}");
+        assert!(edit_xmp_default_text(&before, EVENT, Some("New")).is_err(), "{attribute}");
+    }
+    let before = packet(body).replace("xmlns:q='urn:original:qualifier'", "xmlns:q='urn:original:qualifier' q:source='keep' r:nodeID='description'");
+    assert_eq!(edit_xmp_default_text(&before, EVENT, Some("New")).unwrap(), before.replace("Old", "New"));
+}
+
+#[test]
+fn a_blank_node_reference_is_not_an_empty_default_but_an_empty_literal_remains_valid() {
+    for item in [
+        "<r:li xml:lang='x-default' r:nodeID='shared'/>",
+        "<r:li xml:lang='x-default' r:nodeID='shared' r:value='Old'/>",
+        "<r:li xml:lang='x-default' r:nodeID='shared'><r:Description><r:value>Old</r:value></r:Description></r:li>",
+    ] {
+        let before = packet(&format!("<e:Event><r:Alt>{item}</r:Alt></e:Event>"));
+        assert!(xmp_default_text(&before, EVENT).is_err());
+        assert!(edit_xmp_default_text(&before, EVENT, Some("New")).is_err());
+        assert!(edit_xmp_default_text(&before, EVENT, None).is_err());
+    }
+    let empty = packet("<e:Event><r:Alt><r:li xml:lang='x-default'/></r:Alt></e:Event>");
+    assert_eq!(xmp_default_text(&empty, EVENT).unwrap().as_deref(), Some(""));
+    assert_eq!(
+        edit_xmp_default_text(&empty, EVENT, Some("New")).unwrap(),
+        empty.replace("<r:li xml:lang='x-default'/>", "<r:li xml:lang='x-default'>New</r:li>")
+    );
+}
+
+#[test]
+fn a_nested_description_cannot_compete_with_outer_value_or_property_attributes() {
+    for attribute in ["r:value='Outer'", "q:source='Outer'"] {
+        let before = packet(&format!(
+            "<e:Event><r:Alt><r:li xml:lang='x-default' {attribute}><r:Description><r:value>Old</r:value><q:source>keep</q:source></r:Description></r:li></r:Alt></e:Event>"
+        ));
+        assert!(xmp_default_text(&before, EVENT).is_err());
+        assert!(edit_xmp_default_text(&before, EVENT, Some("New")).is_err());
+    }
+}
+
+#[test]
+fn attribute_values_allow_qualifier_children_without_accepting_a_competing_value_element() {
+    let item = "<r:li xml:lang='x-default'><r:Description r:nodeID='description' r:value='Old'><q:source r:resource='urn:author'/><q:unknown>keep</q:unknown></r:Description></r:li>";
+    let before = packet(&format!("<e:Event><r:Alt>{item}<r:li xml:lang='de'>Wien</r:li></r:Alt></e:Event>"));
+    assert_eq!(xmp_default_text(&before, EVENT).unwrap().as_deref(), Some("Old"));
+    assert_eq!(edit_xmp_default_text(&before, EVENT, Some("New")).unwrap(), before.replace("Old", "New"));
+    for child in ["<r:value>Other</r:value>", "<r:value/>"] {
+        let malformed = before.replace("<q:unknown>", &format!("{child}<q:unknown>"));
+        assert!(xmp_default_text(&malformed, EVENT).is_err());
+        assert!(edit_xmp_default_text(&malformed, EVENT, Some("New")).is_err());
+    }
+}
