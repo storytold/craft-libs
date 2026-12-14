@@ -431,6 +431,39 @@ fn space_moves_an_outward_box_without_changing_its_snapped_size() {
 }
 
 #[trial]
+fn outward_sizing_applies_space_offset_before_snapping_to_a_guide() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::X, 120.0, SnapKind::Guide));
+    let snap = Snap::new(std::sync::Arc::new(targets), SnapOptions::default()).whole_pixels(true);
+    let mut tool = ShapeDragTool::new();
+    tool.options(ShapeDragOptions::new(ShapeKind::Rectangle)).box_snap(BoxSnap::Outward);
+    let fixture = ToolFixture::with_snap("Shape", tool, room_view, snap, |_, _| {});
+    let mut shapes = Shapes { fixture, log: Vec::new() };
+
+    let from = Point::new(100.25, 100.25);
+    let end = Point::new(110.75, 110.75);
+    shapes.press(from, Modifiers::NONE);
+    shapes.move_to(end, Modifiers::NONE);
+    shapes.space(true);
+    shapes.move_to(end + Vec2::new(0.5, 0.5), Modifiers::NONE);
+    shapes.space(false);
+    shapes.move_to(Point::new(119.5, 119.5), Modifiers::NONE);
+    let snapped = shapes.proposed().expect("the drag has a rectangle").bounds();
+    assert_eq!(snapped.x1, 120.0, "the adjusted endpoint still snaps to the exact guide");
+
+    shapes.space(true);
+    shapes.move_to(Point::new(129.5, 129.5), Modifiers::NONE);
+    let moved = shapes.proposed().expect("Space keeps the rectangle").bounds();
+    assert_eq!(moved.x0 - snapped.x0, 10.0, "later Space movement follows pointer motion from the snapped position");
+    assert_eq!(moved.x1 - snapped.x1, 10.0, "later Space movement preserves the box size");
+    shapes.space(false);
+    shapes.release(Point::new(129.5, 129.5), Modifiers::NONE);
+
+    let bounds = shapes.committed_box().expect("the drag commits a rectangle");
+    assert_eq!(bounds.x1, 130.0, "releasing Space preserves the moved outward edge");
+}
+
+#[trial]
 fn the_shape_tool_owes_the_canvas_what_every_tool_owes() {
     ToolFixture::with_view("Shape", tool(ShapeKind::Rectangle), room_view, |_, _| {}).check();
 }

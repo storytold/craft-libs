@@ -280,7 +280,9 @@ impl ShapeDragTool {
                 drag.at = space.at + delta;
                 drag.pointer_offset = drag.at - at;
             } else {
-                drag.at = at + drag.pointer_offset;
+                // Re-snap the adjusted sizing endpoint. Applying the fractional Space offset
+                // after snapping can move an endpoint off an exact canvas target.
+                drag.at = cx.snap_to_without_pixel_rounding(point + drag.pointer_offset, self.snap);
             }
         } else if cx.held(Key::Space) {
             drag.start += at - drag.at;
