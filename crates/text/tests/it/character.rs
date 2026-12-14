@@ -624,6 +624,7 @@ fn character_submit_fixture(
         let mut size_edit = None;
         let mut invalid = false;
         let out = Dialog::new("Type settings")
+            .close_on_enter(true)
             .opened(Bind::bound(&mut now))
             .buttons([FooterButton::new("Apply", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
             .show(ui, |ui, _| {
@@ -780,6 +781,7 @@ fn character_dialog_default_parity(character: bool) {
     let mut fixture = Fixture::new(move |ui| {
         let mut now = shown.get();
         let out = Dialog::new("Type settings")
+            .close_on_enter(true)
             .opened(Bind::bound(&mut now))
             .buttons([FooterButton::new("Apply", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
             .show(ui, |ui, _| {
