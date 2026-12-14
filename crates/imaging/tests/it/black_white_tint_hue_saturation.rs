@@ -2,7 +2,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_behavior::GesturePhase;
+use craft_behavior::{CancelReason, EditEvent, GesturePhase};
 use craft_imaging::ui::adjust::{BlackWhite, BlackWhiteEditor};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, Role};
@@ -15,18 +15,31 @@ struct TintHost {
     value: BlackWhite,
     requests: Vec<ColorRequest>,
     phases: Vec<GesturePhase>,
+    events: Vec<EditEvent<BlackWhite>>,
 }
 fn editor(value: BlackWhite) -> (Fixture, Rc<RefCell<TintHost>>) {
     editor_for(value, Rc::new(Cell::new(0)))
 }
 fn editor_for(value: BlackWhite, identity: Rc<Cell<u64>>) -> (Fixture, Rc<RefCell<TintHost>>) {
-    let host = Rc::new(RefCell::new(TintHost { value, requests: Vec::new(), phases: Vec::new() }));
+    editor_with_policy(value, identity, false)
+}
+fn editor_with_policy(value: BlackWhite, identity: Rc<Cell<u64>>, commit_only: bool) -> (Fixture, Rc<RefCell<TintHost>>) {
+    let host = Rc::new(RefCell::new(TintHost { value, requests: Vec::new(), phases: Vec::new(), events: Vec::new() }));
     let held = host.clone();
     let mut fixture = Fixture::new(move |ui| {
         let mut host = held.borrow_mut();
         ui.push_id(identity.get(), |ui| {
-            let out = BlackWhiteEditor::new("Black & White", Bind::bound(&mut host.value)).show(ui);
+            let binding = if commit_only { Bind::given(host.value) } else { Bind::bound(&mut host.value) };
+            let out = BlackWhiteEditor::new("Black & White", binding).show(ui);
+            if commit_only {
+                for event in &out.edit.events {
+                    if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
+                        let _ = event.apply(&mut host.value);
+                    }
+                }
+            }
             host.phases.extend(out.edit.events.iter().filter_map(|event| event.phase()));
+            host.events.extend(out.edit.events.iter().cloned());
             if let Some(request) = out.pick_color {
                 host.requests.push(request);
             }
@@ -246,5 +259,84 @@ fn same_target_gray_picker_answers_keep_hue_through_brightness_and_alpha_changes
         assert!(color.r.abs() < 0.00001 && color.g.abs() < 0.00001, "the retained hue still resaturates blue: {color:?}");
         assert!((color.b - brightness).abs() < 0.00001, "the picker answer's brightness survives");
         assert_eq!(color.a, alpha, "the picker answer's alpha survives");
+    }
+}
+
+#[trial]
+fn a_gray_host_replacement_during_hue_drag_cancels_once_without_restoring_the_old_value() {
+    for weights_only in [false, true] {
+        for escape in [false, true] {
+            let (mut fixture, host) = editor(gray_tint());
+            type_into(&mut fixture, "Hue", "240");
+            host.borrow_mut().events.clear();
+            let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| name(fixture.tree(), target.node) == Some("Hue")).unwrap();
+            let by = vec2(slider.rect.width() * 0.15, 0.0);
+            fixture.drag_hold_at(slider.center(), by).settle();
+            let hue = shown(&fixture, "Hue");
+            assert_ne!(hue, 240.0, "the real held Hue gesture has a proposal");
+            assert!(host.borrow().events.iter().any(|event| matches!(event, EditEvent::Begin { .. })));
+            let mut replacement = host.borrow().value;
+            if weights_only {
+                replacement.weights[0] += 20.0;
+            } else {
+                replacement.tint_color = Srgba::new(0.3, 0.3, 0.3, 0.8);
+            }
+            host.borrow_mut().value = replacement;
+            fixture.settle();
+            assert_eq!(host.borrow().value, replacement);
+            assert_eq!(shown(&fixture, "Hue"), hue, "a gray answer keeps the selected hue");
+            let next = slider.center() + by + vec2(30.0, 0.0);
+            fixture.frame(vec![craft_ui::testing::pointer::moved(next)]).settle();
+            if escape {
+                fixture.key(Key::Escape, Modifiers::NONE).settle();
+            }
+            fixture.release_at(next).settle();
+            assert_eq!(host.borrow().value, replacement, "neither movement, release nor Escape restores stale brightness, alpha or weights");
+            let held = host.borrow();
+            let cancels: Vec<_> = held
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    EditEvent::Cancel { reason, before, .. } => Some((*reason, before)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(cancels.len(), 1, "the old gesture ends exactly once: {:?}", held.events);
+            assert_eq!(cancels[0].0, CancelReason::HostChanged);
+            assert!(cancels[0].1.is_none(), "a host replacement must carry no stale restore value");
+            assert!(!held.events.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the cancelled old press never commits");
+        }
+    }
+}
+
+#[trial]
+fn hue_drag_ownership_accepts_normal_preview_echoes_and_commit_only_hosts() {
+    for commit_only in [false, true] {
+        for gray in [false, true] {
+            let value = if gray { gray_tint() } else { BlackWhite::new([5.0; 6], true, Srgba::new(0.7, 0.2, 0.3, 0.4)) };
+            let (mut fixture, host) = editor_with_policy(value, Rc::new(Cell::new(0)), commit_only);
+            let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| name(fixture.tree(), target.node) == Some("Hue")).unwrap();
+            let by = vec2(slider.rect.width() * 0.15, 0.0);
+            fixture.drag_hold_at(slider.center(), by).settle();
+            if commit_only {
+                assert_eq!(host.borrow().value, value, "the host really waits for Commit");
+            }
+            let end = slider.center() + by + vec2(15.0, 0.0);
+            fixture.frame(vec![craft_ui::testing::pointer::moved(end)]).settle();
+            fixture.release_at(end).settle();
+            let held = host.borrow();
+            assert!(
+                !held.events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })),
+                "own echo/unchanged given value must not cancel: {:?}",
+                held.events
+            );
+            assert_eq!(held.events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1);
+            assert_eq!(held.value.tint_color.a, value.tint_color.a);
+            assert_eq!(held.value.weights, value.weights);
+            assert!((held.value.tint_color.to_hsb().b - value.tint_color.to_hsb().b).abs() < 0.00001);
+            if !gray {
+                assert_ne!(held.value.tint_color, value.tint_color);
+            }
+        }
     }
 }

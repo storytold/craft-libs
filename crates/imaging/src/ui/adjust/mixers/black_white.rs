@@ -58,6 +58,9 @@ struct BlackWhiteMemory {
     hue: Option<f32>,
     /// The chosen hue at the start of the Hue row's existing edit gesture, for Escape rollback.
     began_hue: Option<(GestureId, f32)>,
+    /// Last host answer and own preview during Hue's gesture. A commit-only host can keep the former unchanged.
+    hue_owner: Option<(BlackWhite, BlackWhite)>,
+    hue_target: u64,
 }
 
 /// What [`BlackWhiteEditor::show`] reports.
@@ -131,6 +134,11 @@ impl<'a> BlackWhiteEditor<'a> {
         let shown = editor_group(ui, label, context, |ui, cx| {
             let now = read(&mut value, cx).unwrap_or_default();
             let mut memory = cx.memory::<BlackWhiteMemory>().clone();
+            if memory.began_hue.is_some() && memory.hue_owner.is_some_and(|(given, emitted)| now != given && now != emitted) {
+                // Retained Hue alone cannot reveal an external gray brightness/alpha (or other field) change.
+                // A new edit target makes the existing scalar actor cancel and ignore the rest of this press.
+                memory.hue_target = memory.hue_target.wrapping_add(1);
+            }
             let mut hsb = now.tint_color.to_hsb();
             // A gray picker answer can change brightness or alpha without carrying a hue. Keep this editor's
             // chosen hue; install one only for its first value or an actual chromatic replacement.
@@ -175,7 +183,7 @@ impl<'a> BlackWhiteEditor<'a> {
                 ui,
                 |scope| scope.enabled = Some(now.tint),
                 |ui| {
-                    run.slider_row(ui, cx, &hue, f64::from(hsb.h).round().clamp(0.0, 359.0), |now, h| {
+                    run.slider_row_targeted(ui, cx, &hue, f64::from(hsb.h).round().clamp(0.0, 359.0), egui::Id::new(memory.hue_target), |now, h| {
                         chosen_hue.set(Some(h as f32));
                         let hsb = now.tint_color.to_hsb();
                         BlackWhite { tint_color: Srgba::from_hsb(Hsb { h: h as f32, ..hsb }).with_alpha(now.tint_color.a), ..*now }
@@ -188,6 +196,7 @@ impl<'a> BlackWhiteEditor<'a> {
                 },
             );
             memory.began = run.began();
+            let landed = run.landed();
             let edit = run.finish();
             for event in &edit.events {
                 match event {
@@ -215,6 +224,7 @@ impl<'a> BlackWhiteEditor<'a> {
                     _ => {}
                 }
             }
+            memory.hue_owner = memory.began_hue.map(|_| (now, landed));
             *cx.memory::<BlackWhiteMemory>() = memory;
             out = Some((edit, pick_color, auto));
         });
