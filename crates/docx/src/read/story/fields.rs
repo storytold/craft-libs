@@ -1,6 +1,8 @@
+use std::ops::Range;
+
 use super::{CharProps, FieldState, InlineObject, Item, MAX_FIELD_DEPTH, PB, Phase, Reader, StoryCtx};
 use craft_wordmodel::link::hyperlink_target;
-use craft_wordmodel::{Pos, StoryRef};
+use craft_wordmodel::{Paragraph, Pos, Run, StoryRef};
 
 /// Enclosed characters (`eq \o\ac(○,字)`), with their style from the code's font sizes: Word
 /// enlarges the symbol (bigger than the text, which keeps the field's size) or shrinks the text
@@ -26,11 +28,69 @@ fn is_range_instr(instr: &str) -> bool {
     crate::read::is_toc(instr) || instr.trim_start().get(..5).is_some_and(|k| k.eq_ignore_ascii_case("ADDIN"))
 }
 
+/// What [`restyle`] does to the formatting of a span.
+enum Restyle<'a> {
+    /// Changes each character's own formatting.
+    Apply(&'a dyn Fn(&mut CharProps)),
+    /// Replaces it.
+    Set(&'a CharProps),
+    /// Replaces it with the formatting of the character before the span, as the spans before
+    /// have left it, or with the paragraph mark's at the paragraph's start.
+    LikeBefore,
+}
+
+/// Restyle the `spans` of `p`, in order and not overlapping, in one pass over its runs, as one
+/// `Paragraph::format` call per span in turn would. A call per content control marker walked
+/// every run each time, so a linked paragraph of many controls took time quadratic in them.
+fn restyle(p: &mut Paragraph, spans: &[(Range<usize>, Restyle<'_>)]) {
+    #[cfg(test)]
+    if tests::PER_SPAN.get() {
+        tests::restyle_per_span(p, spans);
+        return;
+    }
+    if spans.iter().all(|(span, _)| span.is_empty()) {
+        return;
+    }
+    #[cfg(test)]
+    tests::RESTYLE_WORK.set(tests::RESTYLE_WORK.get() + p.runs.len() + spans.len());
+    let mut runs: Vec<Run> = Vec::with_capacity(p.runs.len() + 2 * spans.len());
+    let mut spans = spans.iter().filter(|(span, _)| !span.is_empty()).peekable();
+    let mut start = 0;
+    for run in std::mem::take(&mut p.runs) {
+        let end = start + run.len;
+        let mut at = start;
+        while at < end {
+            while spans.next_if(|(span, _)| span.end <= at).is_some() {}
+            let (to, how) = match spans.peek() {
+                Some((span, how)) if span.start <= at => (span.end.min(end), Some(how)),
+                Some((span, _)) => (span.start.min(end), None),
+                None => (end, None),
+            };
+            let props = match how {
+                Some(Restyle::Apply(f)) => {
+                    let mut props = run.props.clone();
+                    f(&mut props);
+                    props
+                }
+                Some(Restyle::Set(props)) => (*props).clone(),
+                Some(Restyle::LikeBefore) => runs.last().map_or_else(|| p.mark.clone(), |before| before.props.clone()),
+                None => run.props.clone(),
+            };
+            runs.push(Run { len: to - at, props });
+            at = to;
+        }
+        start = end;
+    }
+    p.runs = runs;
+    p.normalize();
+    p.touch();
+}
+
 /// Give the content control markers of `p` the formatting reading `p` gives them: the
 /// block-level control starts opening it that of the first character after them
 /// (`read_block_sdt`), each control end that of the character before it, and all of them the
 /// paragraph mark's when it holds nothing else.
-fn control_markers_like_their_neighbours(p: &mut craft_wordmodel::Paragraph) {
+fn control_markers_like_their_neighbours(p: &mut Paragraph) {
     let width = craft_wordmodel::para::OBJ.len_utf8();
     let markers: Vec<(usize, bool)> = p
         .objects_with_offsets()
@@ -49,11 +109,9 @@ fn control_markers_like_their_neighbours(p: &mut craft_wordmodel::Paragraph) {
         tail = *at;
     }
     let first = if lead < tail { p.props_of_char(lead).clone() } else { p.mark.clone() };
-    let _ = p.format(0, lead, &|c| *c = first.clone());
-    for (at, _) in markers.iter().filter(|(_, start)| !start) {
-        let before = if *at == 0 { p.mark.clone() } else { p.props_of_char(at - 1).clone() };
-        let _ = p.format(*at, at + width, &|c| *c = before.clone());
-    }
+    let mut spans = vec![(0..lead, Restyle::Set(&first))];
+    spans.extend(markers.iter().filter(|(_, start)| !start).map(|(at, _)| (*at..at + width, Restyle::LikeBefore)));
+    restyle(p, &spans);
 }
 
 struct FieldLink {
@@ -121,17 +179,16 @@ impl Reader<'_> {
                     // Importing a link must not change the paragraph mark's own formatting, nor an
                     // inline content control's start: a link is written inside a control, never
                     // round its start, so the start reads back without it.
-                    let starts: Vec<usize> = p
-                        .objects_with_offsets()
-                        .filter(|(at, o)| (from..to).contains(at) && matches!(o, InlineObject::ControlStart { control } if !control.block))
-                        .map(|(at, _)| at)
-                        .collect();
+                    let mut spans = Vec::new();
                     let mut at = from;
-                    for start in starts {
-                        let _ = p.format(at, start, &link);
-                        at = start + craft_wordmodel::para::OBJ.len_utf8();
+                    for (start, o) in p.objects_with_offsets() {
+                        if (from..to).contains(&start) && matches!(o, InlineObject::ControlStart { control } if !control.block) {
+                            spans.push((at..start, Restyle::Apply(&link)));
+                            at = start + craft_wordmodel::para::OBJ.len_utf8();
+                        }
                     }
-                    let _ = p.format(at, to, &link);
+                    spans.push((at..to, Restyle::Apply(&link)));
+                    restyle(p, &spans);
                 }
                 touched.push(path);
             }
@@ -350,5 +407,206 @@ impl Reader<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::io::Write;
+    use std::ops::Range;
+
+    use craft_wordmodel::{Document, Paragraph, StoryRef};
+
+    use super::Restyle;
+
+    std::thread_local! {
+        /// Makes [`super::restyle`] format one span at a time, as before it: the reference its one
+        /// pass is compared with.
+        pub(super) static PER_SPAN: Cell<bool> = const { Cell::new(false) };
+        /// The runs and spans [`super::restyle`] walked on this thread.
+        pub(super) static RESTYLE_WORK: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// The formatting [`super::restyle`] replaced: one `Paragraph::format` call per span, in turn.
+    pub(super) fn restyle_per_span(p: &mut Paragraph, spans: &[(Range<usize>, Restyle<'_>)]) {
+        for (span, how) in spans {
+            let _ = match how {
+                Restyle::Apply(f) => p.format(span.start, span.end, *f),
+                Restyle::Set(props) => p.format(span.start, span.end, &|c| *c = (*props).clone()),
+                Restyle::LikeBefore => {
+                    let before = if span.start == 0 { p.mark.clone() } else { p.props_of_char(span.start - 1).clone() };
+                    p.format(span.start, span.end, &|c| *c = before.clone())
+                }
+            };
+        }
+    }
+
+    const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+    const END: &str = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+
+    /// A package with `body`, and `header` as the default header when given.
+    fn package(body: &str, header: Option<&str>) -> Vec<u8> {
+        let section = if header.is_some() { r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/></w:sectPr>"# } else { "" };
+        let document = format!("<w:document {NS}><w:body>{body}{section}</w:body></w:document>");
+        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#;
+        let mut files = vec![("word/document.xml", document)];
+        if let Some(header) = header {
+            files.push(("word/_rels/document.xml.rels", rels.to_string()));
+            files.push(("word/header1.xml", format!("<w:hdr {NS}>{header}</w:hdr>")));
+        }
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, xml) in files {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(xml.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn link(target: &str) -> String {
+        format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>HYPERLINK \l "{target}"</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#
+        )
+    }
+
+    fn t(text: &str) -> String {
+        format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+    }
+
+    fn bold(text: &str) -> String {
+        format!(r#"<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+    }
+
+    fn p(content: &str) -> String {
+        format!("<w:p>{content}</w:p>")
+    }
+
+    fn sdt(content: &str) -> String {
+        format!(r#"<w:sdt><w:sdtPr><w:tag w:val="box"/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#)
+    }
+
+    /// The link targets a story's text carries.
+    fn targets(doc: &Document, story: StoryRef) -> Vec<String> {
+        let paths = doc.para_paths(story);
+        let runs = paths.iter().filter_map(|path| doc.para(story, path)).flat_map(|p| &p.runs);
+        runs.filter_map(|r| r.props.link.clone()).collect()
+    }
+
+    #[test]
+    fn restyling_in_one_pass_reads_as_a_format_call_per_span_did() {
+        let a = || link("a");
+        let shapes = [
+            ("no controls", p(&format!("{}{}{}", a(), t("One "), bold("bold"))) + &p(&format!("{}{END}{}", bold("Two"), t("After"))), None),
+            (
+                "a link over four paragraphs",
+                [p(&format!("{}{}{}", t("Before"), a(), t("One"))), p(&t("Two")), p(""), p(&format!("{}{END}{}", bold("Four"), t("After")))].concat(),
+                None,
+            ),
+            (
+                "inline controls in the link",
+                p(&format!("{}{}", a(), t("One")))
+                    + &p(&format!(
+                        "{}{}{}{}{}{}{}{END}{}",
+                        t("Two"),
+                        sdt(&t("In")),
+                        sdt(""),
+                        sdt(&bold("Bold")),
+                        sdt(&t("x")),
+                        sdt(&t("y")),
+                        t("Three"),
+                        t("After")
+                    )),
+                None,
+            ),
+            (
+                "nested inline controls",
+                p(&format!("{}{}", a(), t("One")))
+                    + &p(&format!("{}{END}{}", sdt(&format!("{}{}{}", t("A"), sdt(&format!("{}{}", t("B"), sdt(""))), t("C"))), t("After"))),
+                None,
+            ),
+            (
+                "a block control round the link's start",
+                sdt(&(p(&t("Before")) + &p(&format!("{}{}", a(), t("In"))))) + &p(&format!("{}{END}{}", t("Mid"), t("After"))),
+                None,
+            ),
+            (
+                "a block control round the link's end",
+                p(&format!("{}{}", a(), t("One"))) + &sdt(&(p(&format!("{}{END}{}", t("Two"), t("After"))) + &p(&t("Next")))),
+                None,
+            ),
+            (
+                "nested block controls round both ends",
+                sdt(&(p(&t("x")) + &sdt(&p(&format!("{}{}", a(), t("In"))))))
+                    + &p(&t("Mid"))
+                    + &sdt(&(sdt(&p(&format!("{}{END}", t("Last")))) + &p(&t("y")))),
+                None,
+            ),
+            (
+                "an inline control round the link's start",
+                p(&format!("{}{}{}", t("Before"), sdt(&format!("{}{}", a(), t("In"))), t("Out"))) + &p(&format!("{}{END}", t("Two"))),
+                None,
+            ),
+            (
+                "an inline control round the link's end",
+                p(&format!("{}{}", a(), t("One"))) + &p(&format!("{}{}{}", t("Two"), sdt(&format!("{}{END}{}", t("B"), t("C"))), t("After"))),
+                None,
+            ),
+            (
+                "a link in a link",
+                [
+                    p(&format!("{}{}{}", link("outer"), t("A"), sdt(&t("x")))),
+                    p(&format!("{}{}{}", link("inner"), t("B"), sdt(""))),
+                    p(&format!("{}{END}{}{}{END}{}", t("C"), sdt(&t("y")), t("D"), t("After"))),
+                ]
+                .concat(),
+                None,
+            ),
+            (
+                "a link over a table cell's two paragraphs",
+                format!(
+                    "<w:tbl><w:tr><w:tc>{}{}</w:tc></w:tr></w:tbl>{}",
+                    p(&format!("{}{}", a(), sdt(&t("x")))),
+                    p(&format!("{}{END}", t("y"))),
+                    p(&t("After"))
+                ),
+                None,
+            ),
+            ("many controls", p(&format!("{}{}", a(), t("One"))) + &p(&format!("{}{END}", sdt(&t("x")).repeat(40))), None),
+            (
+                "a header",
+                p(&t("Body")),
+                Some(p(&format!("{}{}{}", link("h"), t("Head"), sdt(&t("x")))) + &p(&format!("{}{}{END}", t("Two"), sdt("")))),
+            ),
+        ];
+        for (name, body, header) in shapes {
+            let bytes = package(&body, header.as_deref());
+            RESTYLE_WORK.set(0);
+            let one_pass = crate::read(&bytes).unwrap();
+            assert!(RESTYLE_WORK.get() > 0, "{name}: nothing was restyled");
+            let story = if header.is_some() { StoryRef::Part(one_pass.last_section.headers.default.unwrap()) } else { StoryRef::Body };
+            assert!(!targets(&one_pass, story).is_empty(), "{name}: nothing was linked");
+            PER_SPAN.set(true);
+            let per_span = crate::read(&bytes);
+            PER_SPAN.set(false);
+            assert_eq!(one_pass, per_span.unwrap(), "{name}");
+        }
+    }
+
+    /// The work [`super::restyle`] does while a link over two paragraphs is read, the second
+    /// holding `n` inline content controls.
+    fn restyle_work(n: usize) -> usize {
+        let bytes = package(&(p(&format!("{}{}", link("a"), t("One"))) + &p(&format!("{}{END}", sdt(&t("x")).repeat(n)))), None);
+        RESTYLE_WORK.set(0);
+        crate::read(&bytes).unwrap();
+        RESTYLE_WORK.get()
+    }
+
+    #[test]
+    fn a_link_round_many_content_controls_is_formatted_in_linear_work() {
+        // A format call per control start and per control end walked every run of the paragraph
+        // each time: 8x the controls cost about 64x the work.
+        let (small, big) = (restyle_work(500), restyle_work(4000));
+        assert!(small >= 500, "{small}: the work count no longer sees the link's and the controls' formatting");
+        assert!(big <= 12 * small, "8x the controls cost {:.1}x the work ({small} -> {big})", big as f64 / small as f64);
     }
 }
