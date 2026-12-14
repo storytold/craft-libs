@@ -717,12 +717,13 @@ impl Board {
     fn pick(&self, ctx: &Context, scope: &str, from: &Vantage) -> Option<Id> {
         let viewport = pass::current_viewport(ctx);
         // Other windows retain their focus chains. Use those only if the originating
-        // window has no focused instance for this scope.
+        // window has no focused or last-focused instance for this scope and no held-open canvas matches.
         let local = from.focused.iter().find(|(at, _)| *at == viewport).map_or(&[][..], |(_, chain)| chain.as_slice());
         let others = from.focused.iter().filter(|(at, _)| *at != viewport).flat_map(|(_, chain)| chain.iter());
-        let focused: Vec<Id> = self.held_open.iter().chain(others).chain(local).copied().collect();
         let last = self.views.get(&viewport).map_or(&[][..], |view| view.last_focused.as_slice());
-        pick_instance(&self.live_instances(ctx, scope), &focused, last)
+        // Lowest rank first: `pick_instance` searches from the end.
+        let ranked: Vec<Id> = others.chain(last).chain(self.held_open.iter()).chain(local).copied().collect();
+        pick_instance(&self.live_instances(ctx, scope), &ranked, &[])
     }
 
     /// The non-app scopes around the focus, innermost first. An instance of a child scope also brings the scopes it
@@ -2678,7 +2679,12 @@ pub(crate) mod tests {
                 .map(|id| (id, ViewportInfo { focused: Some(id == viewport), ..Default::default() }))
                 .collect();
             let input = RawInput { viewport_id: viewport, viewports, ..Default::default() };
+            // The same window with its focus moved off every instance.
+            board.views.entry(viewport).or_default().last_focused = vec![expected];
+            let mut off = from.clone();
+            off.focused.iter_mut().filter(|(at, _)| *at == viewport).for_each(|(_, chain)| chain.clear());
             let mut output = ctx.run_ui(input, |_| {
+                assert_eq!(board.pick(&ctx, canvas.name(), &off), Some(expected), "the last-focused canvas beats another window's chain");
                 assert_eq!(board.pick(&ctx, canvas.name(), &from), Some(expected));
                 assert_eq!(board.pick(&ctx, panel.name(), &from), Some(right_panel), "a scope in another viewport remains reachable");
             });
