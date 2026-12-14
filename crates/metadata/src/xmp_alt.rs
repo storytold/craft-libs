@@ -1,5 +1,6 @@
 //! Byte-preserving typed edits of existing XMP alternatives and structure arrays.
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
@@ -268,6 +269,9 @@ fn scan(packet: &str) -> Result<Vec<Element>, XmpError> {
             // them rather than expand external data or return a lossy default.
             Event::DocType(_) => return Err(invalid("XMP document types are unsupported")),
             Event::Text(ref value) => {
+                if value.as_ref().windows(3).any(|bytes| bytes == b"]]>") {
+                    return Err(invalid("literal CDATA terminator in ordinary XMP text"));
+                }
                 let decoded = value.xml10_content().map_err(|e| XmpError::Xml(e.to_string()))?;
                 mark_text(&mut scan.nodes, &scan.stack, &decoded)?;
             }
@@ -290,9 +294,13 @@ fn scan(packet: &str) -> Result<Vec<Element>, XmpError> {
                 }
                 declaration_fields(declaration)?;
             }
+            Event::Comment(ref value) => xml_event_characters(value.as_ref())?,
+            Event::PI(ref value) => xml_event_characters(value.as_ref())?,
             Event::Eof => break,
-            _ => {}
         }
+    }
+    if !scan.root_seen {
+        return Err(invalid("missing XMP document element"));
     }
     if !scan.stack.is_empty() {
         return Err(invalid("unclosed XMP element"));
@@ -325,6 +333,14 @@ fn declaration_fields(declaration: &quick_xml::events::BytesDecl<'_>) -> Result<
 fn encoding_name(value: &[u8]) -> bool {
     value.first().is_some_and(u8::is_ascii_alphabetic)
         && value.iter().skip(1).all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn xml_event_characters(bytes: &[u8]) -> Result<(), XmpError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid("invalid UTF-8 in XMP comment or instruction"))?;
+    if !text.chars().all(xml_character) {
+        return Err(invalid("invalid XML character in XMP comment or instruction"));
+    }
+    Ok(())
 }
 
 fn xml_character(c: char) -> bool {
@@ -367,8 +383,8 @@ fn children<'a>(nodes: &'a [Element], parent: &'a Element) -> impl Iterator<Item
 
 fn structure(nodes: &[Element], parent: usize) -> Result<&Element, XmpError> {
     let parent = node(nodes, parent)?;
-    if parent.mixed_text || parent.non_text {
-        return Err(invalid("XMP field parent is not a structure"));
+    if parent.mixed_text || parent.non_text || (parent.resource && attribute(parent, RDF, "nodeID").is_some()) {
+        return Err(invalid("XMP field parent is not an unambiguous inline structure"));
     }
     // An RDF structure may spell its fields directly (parseType=Resource) or
     // inside one rdf:Description. Never search arbitrary descendants.
@@ -440,13 +456,13 @@ fn property_node(nodes: &[Element], path: &[XmpAltStep<'_>]) -> Result<usize, Xm
             XmpAltStep::Field { namespace, local } => field(nodes, current, namespace, local)?,
             XmpAltStep::Item(index) => {
                 let parent = node(nodes, current)?;
-                plain_wrapper(parent)?;
+                array_wrapper(parent)?;
                 let array = unique(children(nodes, parent).filter(|(_, n)| n.is(RDF, "Bag") || n.is(RDF, "Seq")).map(|(id, _)| id))?;
                 if parent.children.len() != 1 || parent.mixed_text {
                     return Err(invalid("ambiguous XMP array"));
                 }
                 let array = node(nodes, array)?;
-                plain_wrapper(array)?;
+                array_wrapper(array)?;
                 if array.mixed_text || children(nodes, array).any(|(_, n)| !n.is(RDF, "li")) {
                     return Err(invalid("invalid XMP array item"));
                 }
@@ -463,10 +479,7 @@ fn container(nodes: &[Element], path: &[XmpAltStep<'_>]) -> Result<usize, XmpErr
 
 fn alt_container(nodes: &[Element], current: usize) -> Result<usize, XmpError> {
     let property = node(nodes, current)?;
-    plain_wrapper(property)?;
-    if property.attributes.iter().any(property_attribute) || attribute(property, RDF, "nodeID").is_some() {
-        return Err(invalid("conflicting XMP alternative property attributes"));
-    }
+    array_wrapper(property)?;
     if property.children.len() != 1 || property.mixed_text {
         return Err(invalid("XMP property is not one language alternative"));
     }
@@ -480,8 +493,18 @@ fn plain_wrapper(element: &Element) -> Result<(), XmpError> {
     Ok(())
 }
 
+// This span editor does not resolve RDF graph identities or container properties.
+// Apply this only to selected/traversed XMP arrays, not ordinary descriptions.
+fn array_wrapper(element: &Element) -> Result<(), XmpError> {
+    plain_wrapper(element)?;
+    if element.attributes.iter().any(property_attribute) || attribute(element, RDF, "nodeID").is_some() {
+        return Err(invalid("unsupported identity or property attributes on an XMP array"));
+    }
+    Ok(())
+}
+
 fn default_item(nodes: &[Element], alt: usize) -> Result<Option<usize>, XmpError> {
-    plain_wrapper(node(nodes, alt)?)?;
+    array_wrapper(node(nodes, alt)?)?;
     let mut languages = HashSet::new();
     let mut default = None;
     for (id, item) in children(nodes, node(nodes, alt)?) {
@@ -629,8 +652,25 @@ fn edit_encoding(packet: &str) -> Result<EditEncoding, XmpError> {
     Err(invalid("editing XMP with this declared encoding is unsupported; normalize the packet to UTF-8 first"))
 }
 
-fn escape_text(packet: &str, value: &str) -> Result<String, XmpError> {
-    let encoding = edit_encoding(packet)?;
+// One lazy classification per editor invocation. The initializer is private,
+// synchronous and never calls back into this context or caller code.
+struct EditContext<'a> {
+    packet: &'a str,
+    encoding: OnceCell<Result<EditEncoding, XmpError>>,
+}
+
+impl<'a> EditContext<'a> {
+    fn new(packet: &'a str) -> Self {
+        Self { packet, encoding: OnceCell::new() }
+    }
+
+    fn encoding(&self) -> Result<&EditEncoding, XmpError> {
+        self.encoding.get_or_init(|| edit_encoding(self.packet)).as_ref().map_err(Clone::clone)
+    }
+}
+
+fn escape_text(context: &EditContext<'_>, value: &str) -> Result<String, XmpError> {
+    let encoding = context.encoding()?;
     let escaped = quick_xml::escape::escape(value).replace('\r', "&#13;");
     if matches!(encoding, EditEncoding::Utf8) {
         return Ok(escaped);
@@ -699,8 +739,9 @@ pub fn edit_xmp_default_text(packet: &str, path: &[XmpAltStep<'_>], replacement:
     }
     let nodes = scan(packet)?;
     let alt = container(&nodes, path)?;
-    let Some(patch) = default_patch(packet, &nodes, alt, replacement)? else { return Ok(packet.into()) };
-    let output = splice(packet, vec![patch])?;
+    let context = EditContext::new(packet);
+    let Some(patch) = default_patch(&context, &nodes, alt, replacement)? else { return Ok(packet.into()) };
+    let output = splice(&context, vec![patch])?;
     if xmp_default_text(&output, path)?.as_deref() != replacement {
         return Err(invalid("XMP default edit did not read back"));
     }
@@ -723,12 +764,13 @@ struct Patch {
     value: String,
 }
 
-fn text_patch(packet: &str, target: TextValue<'_>, value: &str) -> Result<Option<Patch>, XmpError> {
+fn text_patch(context: &EditContext<'_>, target: TextValue<'_>, value: &str) -> Result<Option<Patch>, XmpError> {
+    let packet = context.packet;
     validate_text(value)?;
     if text(packet, target)? == value {
         return Ok(None);
     }
-    let escaped = escape_text(packet, value)?;
+    let escaped = escape_text(context, value)?;
     let (start, end, value) = if let Some(attribute) = target.attribute {
         (attribute.start, attribute.end, escaped.replace('\n', "&#10;").replace('\t', "&#9;"))
     } else if target.element.empty {
@@ -753,7 +795,8 @@ fn append_patch(packet: &str, parent: &Element, at: usize, value: String) -> Res
     Ok(Patch { start, end: parent.end, value: format!(">{value}</{}>", parent.raw_name) })
 }
 
-fn default_patch(packet: &str, nodes: &[Element], alt: usize, replacement: Option<&str>) -> Result<Option<Patch>, XmpError> {
+fn default_patch(context: &EditContext<'_>, nodes: &[Element], alt: usize, replacement: Option<&str>) -> Result<Option<Patch>, XmpError> {
+    let packet = context.packet;
     let item = default_item(nodes, alt)?;
     if let Some(item) = item {
         simple_value(nodes, item)?;
@@ -764,34 +807,36 @@ fn default_patch(packet: &str, nodes: &[Element], alt: usize, replacement: Optio
             let item = node(nodes, item)?;
             Ok(Some(Patch { start: item.start, end: item.end, value: String::new() }))
         }
-        (Some(item), Some(value)) => text_patch(packet, simple_value(nodes, item)?, value),
+        (Some(item), Some(value)) => text_patch(context, simple_value(nodes, item)?, value),
         (None, Some(value)) => {
             validate_text(value)?;
             let alt = node(nodes, alt)?;
-            let escaped = escape_text(packet, value)?;
+            let escaped = escape_text(context, value)?;
             let fresh = format!("<rdf:li xmlns:rdf=\"{RDF}\" xml:lang=\"x-default\">{escaped}</rdf:li>");
             append_patch(packet, alt, alt.content, fresh).map(Some)
         }
     }
 }
 
-fn splice(packet: &str, mut patches: Vec<Patch>) -> Result<String, XmpError> {
+fn splice(context: &EditContext<'_>, mut patches: Vec<Patch>) -> Result<String, XmpError> {
+    let packet = context.packet;
     if !patches.is_empty() {
-        edit_encoding(packet)?;
+        context.encoding()?;
     }
     patches.sort_by_key(|patch| (patch.start, patch.end));
-    let mut length = packet.len();
+    let mut removed = 0usize;
+    let mut added = 0usize;
     let mut cursor = 0;
     for patch in &patches {
         if patch.start < cursor || packet.get(patch.start..patch.end).is_none() {
             return Err(invalid("overlapping or invalid XMP edits"));
         }
         cursor = patch.end;
-        length = length.checked_sub(patch.end - patch.start).and_then(|n| n.checked_add(patch.value.len())).ok_or(XmpError::TooComplex)?;
-        if length > MAX_PACKET {
-            return Err(XmpError::TooComplex);
-        }
+        removed = removed.checked_add(patch.end - patch.start).ok_or(XmpError::TooComplex)?;
+        added = added.checked_add(patch.value.len()).ok_or(XmpError::TooComplex)?;
     }
+    // No intermediate packet is materialized; only the complete plan must fit.
+    let length = packet.len().checked_sub(removed).and_then(|n| n.checked_add(added)).filter(|n| *n <= MAX_PACKET).ok_or(XmpError::TooComplex)?;
     let mut output = String::with_capacity(length);
     cursor = 0;
     for patch in patches {

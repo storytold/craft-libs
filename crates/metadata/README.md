@@ -125,7 +125,11 @@ available.
 Structure batches allow at most 1,024 operations, 128 fields in an inserted row,
 and a 4 MiB aggregate input budget that also charges field/item overhead. All
 existing packet, namespace and nesting bounds apply; the output cannot exceed
-8 MiB. None of these APIs implements a general RDF graph editor or resolves
+8 MiB after the complete edit plan is counted. Encoding classification is shared
+once per invocation and remains lazy for byte-identical no-ops. Selected array
+paths use the same role-specific guards as direct array edits; an ordinary nested
+`rdf:Description` may retain its node identifier, and unrelated RDF stays opaque.
+None of these APIs implements a general RDF graph editor or resolves
 external resources and blank-node references.
 
 ## Limits

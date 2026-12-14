@@ -1,5 +1,6 @@
 use craft_metadata::{
-    XmpAltStep, XmpArrayKind, XmpFieldData, XmpName, XmpRead, XmpStructEdit, XmpStructField, edit_xmp_struct_array, xmp_default_text,
+    XmpAltStep, XmpArrayKind, XmpFieldData, XmpName, XmpRead, XmpStructEdit, XmpStructField, edit_xmp_default_text, edit_xmp_struct_array,
+    xmp_default_text,
 };
 
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -62,7 +63,8 @@ fn removal_uses_original_ordinals_even_when_an_identical_row_is_inserted_before_
     ];
     let output = edit_xmp_struct_array(&source, &path(), XmpArrayKind::Bag, &edits).unwrap();
     assert_eq!(output.matches(first.as_str()).count(), 1);
-    assert!(output.contains("<!--between-->"));
+    let retained_before_comment = format!("{first}<!--between-->");
+    assert!(output.contains(retained_before_comment.as_str()), "the original first row remains on its original side of the comment");
     assert_eq!(xmp_default_text(&output, &title_path(1)).unwrap().as_deref(), Some("duplicate"));
     assert!(xmp_default_text(&output, &title_path(2)).is_err());
 }
@@ -264,5 +266,127 @@ fn typed_fields_and_rows_share_the_packets_encoding_policy_without_rewriting_oth
         )
         .unwrap(),
         source
+    );
+}
+
+#[test]
+fn malformed_raw_text_comments_and_instructions_fail_before_either_editor_changes_metadata() {
+    let source = packet(&row("Old"));
+    for extra in ["<q:bad>a]]>b</q:bad>", "<!--bad\0comment-->", "<?note bad\0instruction?>", "<!--bad\u{1f}comment-->"] {
+        let bad = source.replace("<q:outside", &format!("{extra}<q:outside"));
+        assert!(XmpRead::new(&bad).is_err());
+        assert!(edit_xmp_default_text(&bad, &title_path(0), Some("New")).is_err());
+        assert!(
+            edit_xmp_struct_array(
+                &bad,
+                &path(),
+                XmpArrayKind::Bag,
+                &[XmpStructEdit::SetField { row: 0, field: field("Title", XmpFieldData::DefaultText(Some("New".into()))) },]
+            )
+            .is_err()
+        );
+    }
+    for extra in ["<q:valid>a]]&gt;b</q:valid>", "<!--valid & comment-->", "<?note valid & instruction?>"] {
+        let good = source.replace("<q:outside", &format!("{extra}<q:outside"));
+        let output = edit_xmp_default_text(&good, &title_path(0), Some("New")).unwrap();
+        assert!(output.contains(extra));
+        assert_eq!(xmp_default_text(&output, &title_path(0)).unwrap().as_deref(), Some("New"));
+    }
+}
+
+#[test]
+fn read_views_require_one_document_element_without_requiring_an_xmp_target() {
+    for empty in ["", " \n\t", "<!--comment-->", "<?xpacket begin=''?>", "<?xml version='1.0'?>"] {
+        assert!(XmpRead::new(empty).is_err());
+    }
+    let valid = XmpRead::new("<unrelated xmlns='urn:other'/>").unwrap();
+    assert!(valid.default_text(&title_path(0)).is_err());
+}
+
+#[test]
+fn selected_array_and_inline_resource_guards_do_not_reject_independent_description_ids() {
+    let source = packet(&row("Old"));
+    for bad in [
+        source.replace("<a:Artwork>", "<a:Artwork r:nodeID='reference'>"),
+        source.replace("<r:Bag>", "<r:Bag r:nodeID='reference'>"),
+        source.replace("<r:Alt>", "<r:Alt r:nodeID='reference'>"),
+        source.replace("<r:Alt>", "<r:Alt r:value='competing'>"),
+        source.replace("<r:li r:parseType='Resource'>", "<r:li r:parseType='Resource' r:nodeID='reference'>"),
+    ] {
+        assert!(XmpRead::new(&bad).unwrap().default_text(&title_path(0)).is_err());
+        assert!(edit_xmp_default_text(&bad, &title_path(0), Some("New")).is_err());
+        assert!(
+            edit_xmp_struct_array(
+                &bad,
+                &path(),
+                XmpArrayKind::Bag,
+                &[XmpStructEdit::SetField { row: 0, field: field("Title", XmpFieldData::DefaultText(Some("New".into()))) },]
+            )
+            .is_err()
+        );
+    }
+    let conflicting_resource = source.replace("<r:li r:parseType='Resource'>", "<r:li r:parseType='Resource' r:nodeID='reference'>");
+    assert!(edit_xmp_struct_array(&conflicting_resource, &path(), XmpArrayKind::Bag, &[XmpStructEdit::Remove { row: 0 }]).is_err());
+    let nested = packet(
+        "<r:li><r:Description r:nodeID='retained'><a:Title><r:Alt><r:li xml:lang='x-default'>Old</r:li></r:Alt></a:Title></r:Description></r:li>",
+    );
+    let independent = "<q:graph><r:Bag r:nodeID='untargeted'><r:li>opaque</r:li></r:Bag></q:graph>";
+    let nested = nested.replace("<q:outside", &format!("{independent}<q:outside"));
+    let output = edit_xmp_struct_array(
+        &nested,
+        &path(),
+        XmpArrayKind::Bag,
+        &[XmpStructEdit::SetField { row: 0, field: field("Title", XmpFieldData::DefaultText(Some("New".into()))) }],
+    )
+    .unwrap();
+    assert!(output.contains("<r:Description r:nodeID='retained'>"));
+    assert!(output.contains(independent));
+    assert_eq!(xmp_default_text(&output, &title_path(0)).unwrap().as_deref(), Some("New"));
+}
+
+#[test]
+fn the_output_cap_applies_after_a_same_position_insertion_and_removal_are_both_planned() {
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let mut source = packet(&row("Old"));
+    source.extend(std::iter::repeat_n(' ', LIMIT - source.len()));
+    let output = edit_xmp_struct_array(
+        &source,
+        &path(),
+        XmpArrayKind::Bag,
+        &[XmpStructEdit::Insert { before: 0, fields: vec![] }, XmpStructEdit::Remove { row: 0 }],
+    )
+    .unwrap();
+    assert!(output.len() < LIMIT);
+    assert!(output.len() > 7 * 1024 * 1024, "the input exercised the full packet boundary");
+    assert!(XmpRead::new(&output).is_ok());
+    assert!(
+        edit_xmp_struct_array(&source, &path(), XmpArrayKind::Bag, &[XmpStructEdit::Insert { before: 0, fields: vec![] },]).is_err(),
+        "a final packet beyond the cap is still refused"
+    );
+}
+
+#[test]
+fn a_bounded_bulk_sequence_insert_shares_one_lazy_encoding_context() {
+    let mut source = format!("<?xml version='1.0' encoding='US-ASCII'?>{}", packet(""));
+    source.extend(std::iter::repeat_n(' ', 7 * 1024 * 1024 - source.len()));
+    let fields = (0..31).map(|index| field(&format!("Sequence{index}"), XmpFieldData::TextSequence(vec![String::new(); 1024]))).collect();
+    let output = edit_xmp_struct_array(&source, &path(), XmpArrayKind::Bag, &[XmpStructEdit::Insert { before: 0, fields }]).unwrap();
+    assert!(output.is_ascii());
+    assert!(output.len() < 8 * 1024 * 1024);
+    assert_eq!(output.matches("<rdf:Seq>").count(), 31);
+    assert_eq!(output.matches("<rdf:li></rdf:li>").count(), 31 * 1024);
+    assert!(XmpRead::new(&output).is_ok());
+    // Unsupported declarations remain untouched when no field requires serialization.
+    let unsupported = packet(&row("Old"));
+    let unsupported = format!("<?xml version='1.0' encoding='UTF-16'?>{unsupported}");
+    assert_eq!(
+        edit_xmp_struct_array(
+            &unsupported,
+            &path(),
+            XmpArrayKind::Bag,
+            &[XmpStructEdit::SetField { row: 0, field: field("Title", XmpFieldData::DefaultText(Some("Old".into()))) },]
+        )
+        .unwrap(),
+        unsupported
     );
 }
