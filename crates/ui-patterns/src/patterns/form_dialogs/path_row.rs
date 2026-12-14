@@ -133,7 +133,7 @@ impl<'a> PathRow<'a> {
         let child_description = child_help.as_ref().map(|help| {
             let spec = help.spec();
             let text = if env.enabled { &spec.text } else { spec.disabled_text.as_ref().unwrap_or(&spec.text) };
-            env.resolve(text).as_str().to_owned()
+            env.view().resolve(text).as_str().to_owned()
         });
         let mut edit = EditEvents::new();
         let mut browse = false;
