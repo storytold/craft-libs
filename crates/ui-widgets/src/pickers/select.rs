@@ -217,6 +217,21 @@ pub struct Select<'a, T: Value + 'static> {
     /// closing the list without a pick restores the value.
     #[prop(flag)]
     preview: bool,
+    /// Reports changes to the enabled option under the pointer separately from edits. The preview ends on pointer
+    /// leave, dismissal or activation. On activation, process the preview end before the returned edit. If a select
+    /// disappears while showing a preview, `FrameOutput::ended_previews` names its response id.
+    ///
+    /// Use the returned select to keep the preview output attached. Discarding it triggers `unused_must_use`.
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// use craft_behavior::Preview;
+    /// use craft_ui_widgets::{contract::Bind, pickers::Select};
+    ///
+    /// let mut preview = Preview::Unchanged;
+    /// Select::new("Style", Bind::given(1u8), &[]).hover_preview(&mut preview);
+    /// ```
+    #[prop(must_use)]
     hover_preview: Option<&'a mut Preview<T>>,
     /// A button in the popup header opens a menu of these rows (a list's own options: sort, view).
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>)")]
@@ -278,15 +293,6 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             wheeled: None,
         }
         .label(label)
-    }
-
-    /// Reports changes to the enabled option under the pointer separately from edits. The preview ends on pointer
-    /// leave, dismissal or activation. On activation, process the preview end before the returned edit. If a select
-    /// disappears while showing a preview, `FrameOutput::ended_previews` names its response id.
-    #[must_use]
-    pub fn hover_preview(mut self, output: &'a mut Preview<T>) -> Self {
-        self.hover_preview = Some(output);
-        self
     }
 
     fn position(&self, value: Option<&T>) -> Option<usize> {
