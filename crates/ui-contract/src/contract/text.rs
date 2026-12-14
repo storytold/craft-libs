@@ -191,6 +191,7 @@ pub(crate) struct TextPart {
     pub options: TextOptions,
     caret: Caret,
     filter: Box<dyn Fn(char) -> bool>,
+    filter_draft: Box<dyn Fn(&str) -> String>,
     /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
     takes_key: Box<dyn Fn(char) -> bool>,
 }
@@ -415,6 +416,7 @@ impl<C: Component> PartsCx<'_, C> {
         let shown = if options.mixed { String::new() } else { codec.format(value) };
         let reads = codec.clone();
         let filters = codec.clone();
+        let drafts = codec.clone();
         let keys = codec.clone();
         let declared = TextOptions { whole_paste: Some(Arc::new(move |pasted: &str| reads.whole_paste(pasted))), ..options.clone() };
         let resolve = Box::new(resolver(codec.clone(), &declared, rect, value.clone()));
@@ -426,6 +428,7 @@ impl<C: Component> PartsCx<'_, C> {
                 shown,
                 options: declared,
                 filter: Box::new(move |c| filters.filter(c)),
+                filter_draft: Box::new(move |text| drafts.filter_draft(text)),
                 takes_key: Box::new(move |c| keys.takes_key(c)),
             },
             resolve: Some(resolve),
@@ -905,6 +908,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             rect: decl.rect,
             shown: &decl.shown,
             options: &decl.options,
+            filter_draft: &*decl.filter_draft,
             takes_key: &*decl.takes_key,
             keys,
             read_only,

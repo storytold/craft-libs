@@ -320,10 +320,16 @@ pub trait NodeKind<E: 'static = ()> {
     }
 
     /// Where port `port` sits, from the node's top left, a pure function of the kind and the node's size. `Node`
-    /// and `NodeGraph` (its wires) call this one function, so wires read no item part. The default spaces the
-    /// ports evenly down the left edge.
+    /// and `NodeGraph` (its wires) call this one function, so wires read no item part. The default places the port
+    /// on the edge `port_side` gives it, using its position in the port list to space it along that edge.
     fn port_offset(&self, port: usize, node_size: Vec2) -> Vec2 {
-        Vec2::new(0.0, node_size.y * (port as f32 + 1.0) / (self.port_count() as f32 + 1.0))
+        let along = |span| span * (port as f32 + 1.0) / (self.port_count() as f32 + 1.0);
+        match self.port_side(port) {
+            PortSide::Left => Vec2::new(0.0, along(node_size.y)),
+            PortSide::Right => Vec2::new(node_size.x, along(node_size.y)),
+            PortSide::Top => Vec2::new(along(node_size.x), 0.0),
+            PortSide::Bottom => Vec2::new(along(node_size.x), node_size.y),
+        }
     }
 
     /// The size of the kind's inline controls; `Vec2::ZERO` when it has none.

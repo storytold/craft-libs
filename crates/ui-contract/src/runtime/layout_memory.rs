@@ -14,7 +14,7 @@
 //! A measuring run can run as a draft (`draft`): its caller sees its result before it hands anything forward for good,
 //! and a draft taken back leaves the pass as it found it.
 
-use crate::runtime::egui::sizing;
+use crate::runtime::egui::{memory::FastHasher, sizing};
 use crate::runtime::frame::{self, PerViewport};
 use crate::runtime::inputs::Input;
 use crate::runtime::reads::BindKey;
@@ -25,6 +25,7 @@ use smallvec::SmallVec;
 use std::any::{Any, TypeId};
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::hash::BuildHasherDefault;
 use std::sync::{Arc, Mutex};
 
 /// What an entry holds.
@@ -180,7 +181,7 @@ struct Transcript {
 /// The bindings, inherited geometry and framework inputs a measuring run read, behind boundaries too.
 #[derive(Default)]
 struct Read {
-    bindings: HashSet<BindKey>,
+    bindings: HashSet<BindKey, BuildHasherDefault<FastHasher>>,
     app_values: AppValueReads,
     sensed: bool,
 }
