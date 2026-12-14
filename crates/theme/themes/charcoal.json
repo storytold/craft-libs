@@ -56,6 +56,11 @@
     "text.on_accent": "#ffffff",
     "status.info.fg": "#56a0ff"
   },
+  "high_contrast": {
+    "dark": {
+      "accent.pressed": "#80adff"
+    }
+  },
   "apps": {
     "filmcraft": {
       "shape": {

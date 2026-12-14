@@ -186,6 +186,20 @@ fn samples_resolve_and_derived_tokens_meet_every_minimum() {
     }
 }
 
+/// An on checkbox with the accent look changes only its fill when pressed, so Charcoal's two accent
+/// fills must differ enough to be seen, in high contrast too.
+#[test]
+fn charcoals_pressed_accent_stands_out_from_the_resting_one() {
+    let def = crate::builtins().iter().find(|d| d.id.as_str() == "craft.charcoal").expect("Charcoal is built in");
+    for app in std::iter::once(None).chain(def.apps.keys().map(Some)) {
+        for a in appearances() {
+            let r = resolve(def, a, app);
+            let ratio = contrast_ratio(r.tokens.color(T::AccentPressed), r.tokens.color(T::AccentSolid));
+            assert!(ratio >= 1.15, "{:?} {a:?}: accent.pressed on accent.solid is {ratio:.2}", app.map(|a| a.as_str()));
+        }
+    }
+}
+
 #[test]
 fn builtin_app_sections_meet_every_minimum() {
     use crate::values::ControlDerivation;
