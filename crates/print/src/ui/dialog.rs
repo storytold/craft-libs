@@ -598,10 +598,17 @@ fn crop_handles(image: Rect, paper: Rect, crop: PrintCrop, visible: Rect, half: 
     let half = half.min(visible.width().min(visible.height()) / (count as f32 * 3.0));
     let safe = visible.shrink(half);
     let original = crop_markers(image, paper, crop);
-    let in_view = original.map(|point| {
+    let mut in_view = original.map(|point| {
         let bounds = Rect::from_center_size(point, Vec2::splat(half * 2.0));
         bounds.is_positive() && visible.contains_rect(bounds)
     });
+    // A positive normalized crop can collapse to one f32 screen coordinate. Keep the first
+    // marker there and give its same-axis twin a proxy; identical shapes cannot own distinct presses.
+    for (first, later) in [(0, 1), (2, 3)] {
+        if in_view[first] && in_view[later] && original[first] == original[later] {
+            in_view[later] = false;
+        }
+    }
     let mut points = original;
     let mut available = in_view;
     // Existing visible targets retain both their positions and the crossing-triangle rule.
@@ -623,7 +630,7 @@ fn crop_handles(image: Rect, paper: Rect, crop: PrintCrop, visible: Rect, half: 
             }
         };
         consider(preferred);
-        // Only displaced proxies use these bounded top/left ruler lanes. In-view edges never move
+        // Only displaced proxies use these bounded top/left ruler lanes. Distinct in-view edges never move
         // to make room for an offscreen one, including a visible right/top or left/bottom crossing.
         for lane in 0..count {
             for along in 0..count {
@@ -779,10 +786,10 @@ impl Component for PrintPreview<'_> {
                     .any(|(other, hit)| handles.available[other] && (other < 2) != (i < 2) && hit.intersect(bounds[i]).is_positive());
                 let shape =
                     if crosses_axis { HitShape::Polygon(crop_marker_points(at, handles.half, i).to_vec()) } else { HitShape::Rect(bounds[i]) };
-                cx.part(key, shape)
-                    .sense(Sense::DRAG)
-                    .priority(HitPriority::new(HitLevel::Handle, 0))
-                    .cursor(if i < 2 { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical })
+                let part = cx.part(key, shape).sense(Sense::DRAG).priority(HitPriority::new(HitLevel::Handle, 0));
+                // Expanded triangle hits would take presses in the other axis's painted region.
+                let part = if crosses_axis { part.exact_hit() } else { part };
+                part.cursor(if i < 2 { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical })
                     .pointer_only("the host exposes the selected area through its command parameters");
             }
         }

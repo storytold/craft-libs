@@ -515,3 +515,90 @@ fn thin_fractional_clip_keeps_original_corner_controls_and_distinct_proxies() {
         assert_eq!(crop.get(), full);
     }
 }
+
+#[trial]
+fn coincident_same_axis_edges_get_distinct_proxies_and_keep_relative_drag_mapping() {
+    let next = f32::from_bits(0.5_f32.to_bits() + 1);
+    for edge in 0..4 {
+        let horizontal = edge < 2;
+        let initial =
+            if horizontal { Rect::from_min_max(pos2(0.5, 0.25), pos2(next, 0.75)) } else { Rect::from_min_max(pos2(0.25, 0.5), pos2(0.75, next)) };
+        let CropFixture { fixture: mut f, crop, moves, .. } = rig_with(true, IMAGE, initial, None);
+        let image = f.by_label("Image box").unwrap().rect;
+        let first = if horizontal { 0 } else { 2 };
+        let a = image.min + image.size() * initial.min.to_vec2();
+        let b = image.min + image.size() * initial.max.to_vec2();
+        assert_eq!(if horizontal { a.x } else { a.y }, if horizontal { b.x } else { b.y }, "fixture must exercise screen-coordinate collapse");
+        let before = f.by_label(CROP_LABELS[first]).unwrap();
+        let after = f.by_label(CROP_LABELS[first + 1]).unwrap();
+        assert_ne!(before.center(), after.center(), "both same-axis edges need their own press location");
+        let target = f.by_label(CROP_LABELS[edge]).unwrap();
+        let by = if horizontal { vec2(if edge == 0 { -12.0 } else { 12.0 }, 0.0) } else { vec2(0.0, if edge == 2 { -12.0 } else { 12.0 }) };
+        f.drag_hold_at(target.center(), by).settle();
+        let changed = crop.get();
+        let mut expected = initial;
+        match edge {
+            0 => expected.min.x += by.x / image.width(),
+            1 => expected.max.x += by.x / image.width(),
+            2 => expected.min.y += by.y / image.height(),
+            _ => expected.max.y += by.y / image.height(),
+        }
+        assert!(
+            (changed.min - expected.min).length() < 1e-5 && (changed.max - expected.max).length() < 1e-5,
+            "edge {edge}: {changed:?} != {expected:?}"
+        );
+        assert_eq!(moves.get(), 0);
+        f.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(crop.get(), initial, "edge {edge}: Cancel restores the narrow crop");
+    }
+}
+
+#[trial]
+fn enlarged_pointer_targets_keep_crossing_triangles_separate_and_rectangles_expanded() {
+    use craft_theme::{AppSizes, SizeValue};
+    use craft_ui::runtime::env::RootEnv;
+    use std::sync::Arc;
+
+    for horizontal in [true, false] {
+        let full = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        let paper = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
+        let CropFixture { fixture: mut f, crop, moves, .. } = rig_with(true, paper, full, None);
+        let mut sizes = AppSizes::default();
+        sizes.all.insert("size.hit.target".to_owned(), SizeValue::Number(32.0));
+        let mut root = RootEnv::default();
+        root.sizes = Arc::new(sizes);
+        f.root(root).settle();
+        let left = f.by_label(CROP_LABELS[0]).unwrap();
+        let top = f.by_label(CROP_LABELS[2]).unwrap();
+        assert_eq!(left.center(), top.center());
+        let half = left.rect.width() / 2.0;
+        assert!(half * 2.0 < 32.0, "fixture must require target expansion without exact hits");
+        let at = left.center() + if horizontal { vec2(half * 0.5, -half * 0.75) } else { vec2(-half * 0.75, half * 0.5) };
+        let by = if horizontal { vec2(12.0, 0.0) } else { vec2(0.0, 12.0) };
+        f.drag_hold_at(at, by).settle();
+        if horizontal {
+            assert!(crop.get().left() > full.left());
+            assert_eq!((crop.get().top(), crop.get().bottom()), (full.top(), full.bottom()));
+        } else {
+            assert!(crop.get().top() > full.top());
+            assert_eq!((crop.get().left(), crop.get().right()), (full.left(), full.right()));
+        }
+        assert_eq!(moves.get(), 0);
+        f.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(crop.get(), full);
+    }
+
+    let CropFixture { fixture: mut f, crop, .. } = rig(true);
+    let mut sizes = AppSizes::default();
+    sizes.all.insert("size.hit.target".to_owned(), SizeValue::Number(32.0));
+    let mut root = RootEnv::default();
+    root.sizes = Arc::new(sizes);
+    f.root(root).settle();
+    let left = f.by_label(CROP_LABELS[0]).unwrap();
+    let at = pos2(left.center().x, left.rect.bottom() + 2.0);
+    assert!(!left.rect.contains(at));
+    f.drag_hold_at(at, vec2(12.0, 0.0)).settle();
+    assert!(crop.get().left() > initial().left(), "noncrossing rectangle retains its expanded pointer target");
+    f.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(crop.get(), initial());
+}
