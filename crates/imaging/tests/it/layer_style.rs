@@ -288,6 +288,13 @@ fn the_plus_stops_at_ten_drop_shadows() {
     fixture.idle(2);
     assert_eq!(drop_shadows(&host), 10, "the + key adds none at ten");
 
+    fixture.click(&one(&fixture, Role::BUTTON, "Add a layer style"));
+    fixture.idle(2);
+    let entry = one(&fixture, Role::MENU_ITEM, "Drop Shadow");
+    assert!(!is_interactive(fixture.tree(), entry.node), "the fx menu's Drop Shadow is greyed at ten");
+    fixture.type_key(Key::Escape, "");
+    fixture.idle(2);
+
     let minus = one(&fixture, Role::BUTTON, "Remove this Drop Shadow 1");
     fixture.click(&minus);
     fixture.idle(2);

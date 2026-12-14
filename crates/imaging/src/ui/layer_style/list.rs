@@ -142,7 +142,7 @@ fn instance_name(draft: &LayerStyleDraft, words: &LayerStyleWords, units: &Units
 /// Each effect row has a check box in a toggle column, and its name is muted while the effect is off. A kind that
 /// allows several has a `+` trailing part and, while it has more than one instance, a `−` before it; both keep the
 /// selection, and `+` and `−` on the lead row do the same through [`LayerStyleCommand`]. At the kind's
-/// [`EffectSpec::max_instances`] its `+` is greyed and the `+` key adds nothing. The list is one Tab stop; ↑, ↓,
+/// [`EffectSpec::max_instances`] its `+` and its fx menu entry are greyed and the `+` key adds nothing. The list is one Tab stop; ↑, ↓,
 /// Home and End move the lead and show the page of a page row, Enter shows the page of any row and Space flips the
 /// lead's check box. A kind with several instances numbers them ([`LayerStyleWords::instance_name`]), so no two rows,
 /// check boxes or buttons share a name.
@@ -255,7 +255,12 @@ pub(super) fn effect_list(
     };
     let picked = match bar.responses.get(BAR_FX) {
         Some(response) => {
-            let entries: Vec<Entry<EffectKind>> = specs.iter().map(|spec| Entry::new(spec.kind, words.effect(spec.kind).clone())).collect();
+            // A kind that allows several is greyed at its limit, where its pick could only be refused. A kind that
+            // takes one stays live: its pick turns the layer's own effect on.
+            let entries: Vec<Entry<EffectKind>> = specs
+                .iter()
+                .map(|spec| Entry::new(spec.kind, words.effect(spec.kind).clone()).enabled(!spec.kind.allows_several() || can_add(spec.kind)))
+                .collect();
             Menu::new(words.add_layer_style.clone()).opened_by(response, Trigger::Press).pick(ui, &entries).picked
         }
         None => None,
