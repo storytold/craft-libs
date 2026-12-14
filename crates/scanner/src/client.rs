@@ -95,7 +95,7 @@ impl Connector<()> for EdgeConnector {
     fn connect(&self, details: &ConnectionDetails, chained: Option<()>) -> Result<Option<Self::Out>, ureq::Error> {
         let edge = *self.edge.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(edge) = edge else { return self.inner.connect(details, chained) };
-        connect_before(&details.addrs, details.timeout, edge, Instant::now, |addr, timeout| {
+        connect_before(&details.addrs, details.timeout, edge, Instant::now, |addr, start, timeout| {
             let mut addrs = details.resolver.empty();
             addrs.push(addr);
             let details = ConnectionDetails {
@@ -104,7 +104,7 @@ impl Connector<()> for EdgeConnector {
                 config: details.config,
                 request_level: details.request_level,
                 resolver: details.resolver,
-                now: details.now,
+                now: ureq::unversioned::transport::time::Instant::Exact(start),
                 timeout,
                 current_time: details.current_time.clone(),
                 run_connector: details.run_connector.clone(),
@@ -122,17 +122,20 @@ fn connect_before<T>(
     timeout: NextTimeout,
     edge: Instant,
     now: impl Fn() -> Instant,
-    mut connect: impl FnMut(std::net::SocketAddr, NextTimeout) -> Result<T, ureq::Error>,
+    mut connect: impl FnMut(std::net::SocketAddr, Instant, NextTimeout) -> Result<T, ureq::Error>,
 ) -> Result<T, ureq::Error> {
     use std::io::ErrorKind as Io;
     let end = if timeout.after.is_not_happening() { edge } else { now().checked_add(*timeout.after).unwrap_or(edge).min(edge) };
     let mut last = ureq::Error::ConnectionFailed;
     for (index, &address) in addresses.iter().enumerate() {
-        let mut budget = cap_connect_at(timeout, Some(end), now())?;
+        // TLS measures elapsed time from this attempt, whose budget already
+        // excludes the time spent on earlier addresses.
+        let start = now();
+        let mut budget = cap_connect_at(timeout, Some(end), start)?;
         if index + 1 < addresses.len() {
             budget.after = ureq::unversioned::transport::time::Duration::Exact((*budget.after / 2).max(LEAST_CONNECT));
         }
-        match connect(address, budget) {
+        match connect(address, start, budget) {
             Err(e @ ureq::Error::Timeout(_)) => last = e,
             Err(ureq::Error::Io(e))
                 if matches!(e.kind(), Io::ConnectionRefused | Io::HostUnreachable | Io::NetworkUnreachable | Io::AddrNotAvailable)
@@ -1636,11 +1639,12 @@ mod transfer_tests {
                 timeout,
                 end,
                 || clock.get(),
-                |addr, budget| {
+                |addr, attempt, budget| {
                     if addr == addresses[0] {
                         clock.set(end - left);
                         return Err(ureq::Error::Timeout(timeout.reason));
                     }
+                    assert_eq!(attempt, clock.get(), "an earlier address was charged to this TLS handshake");
                     assert!(*budget.after <= left);
                     Ok(addr)
                 },

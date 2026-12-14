@@ -66,15 +66,15 @@ pub(in super::super) fn exchange(
     // Bounded, so a flood of datagrams cannot grow memory while the browse runs to its deadline: past the bound, the
     // sockets drop what arrives until discovery catches up.
     let (sender, replies) = mpsc::sync_channel(QUEUED);
-    let (links, subnets) = open(&sender, &over).map_err(|e| format!("Windows could not browse network devices: {}", e.message()))?;
+    let (links, subnets) = open(&sender, &over, routes).map_err(|e| format!("Windows could not browse network devices: {}", e.message()))?;
     drop(sender);
-    routes(subnets.clone(), links.iter().map(|link| link.number).collect());
     // A cancel during setup ends the exchange as one during the replies does: with nothing sent, and no error.
     if cancelled() {
         return Ok(Sent::new());
     }
     if links.is_empty() {
-        return Err("No active multicast interface.".into());
+        // A numbered candidate whose bind failed can still answer next round.
+        return if subnets.is_empty() { Err("No active multicast interface.".into()) } else { Ok(Sent::new()) };
     }
     let send = || {
         let mut sent = Posted::new();
@@ -131,22 +131,28 @@ fn post(link: &Link, question: &[u8], over: &impl Fn() -> bool) -> windows::core
 }
 
 /// One socket per active adapter with an IPv4 address, numbered by [`number_round`], and the subnets of each.
-fn open(sender: &mpsc::SyncSender<Datagram>, over: &impl Fn() -> bool) -> windows::core::Result<(Vec<Link>, Vec<Subnet>)> {
+fn open(
+    sender: &mpsc::SyncSender<Datagram>,
+    over: &impl Fn() -> bool,
+    routes: impl FnOnce(Vec<Subnet>, std::collections::BTreeSet<u32>),
+) -> windows::core::Result<(Vec<Link>, Vec<Subnet>)> {
     let group = HostName::CreateHostName(&HSTRING::from(onlink::GROUP.to_string()))?;
     let (adapters, subnets) = numbered()?;
-    let mut links = Vec::new();
-    for (number, adapter) in &adapters {
-        // An adapter left unnumbered, or whose socket cannot be opened, such as one that went down, is left out.
-        if over() {
-            break;
-        }
-        if let Some(number) = *number
-            && let Ok(link) = bind(adapter, number, &group, sender, over)
-        {
-            links.push(link);
-        }
-    }
+    let links = open_candidates(&adapters, &subnets, routes, over, |adapter, number| bind(adapter, number, &group, sender, over).ok());
     Ok((links, subnets))
+}
+
+/// Numbering already excludes loopback. Report every eligible link even if
+/// its socket cannot open or setup runs out of time before reaching it.
+fn open_candidates<A, T>(
+    adapters: &[(Option<u32>, A)],
+    subnets: &[Subnet],
+    routes: impl FnOnce(Vec<Subnet>, std::collections::BTreeSet<u32>),
+    over: &impl Fn() -> bool,
+    mut connect: impl FnMut(&A, u32) -> Option<T>,
+) -> Vec<T> {
+    routes(subnets.to_vec(), adapters.iter().filter_map(|(number, _)| *number).collect());
+    adapters.iter().take_while(|_| !over()).filter_map(|(number, adapter)| connect(adapter, (*number)?)).collect()
 }
 
 /// The links' IPv4 subnets, numbered as the browse numbers its links; none when Windows cannot list them.
@@ -376,6 +382,35 @@ mod tests {
         // Past the bound a new adapter gets no number, rather than one already used.
         let mut full = (0..MOST_ADAPTERS as u128).map(|n| GUID::from_u128(n + 10)).collect::<Vec<_>>();
         assert_eq!(number_round(&mut full, &[a, GUID::from_u128(10)]), [None, Some(1)]);
+    }
+
+    #[test]
+    fn service_queries_retry_adapters_whose_sockets_failed_to_open() {
+        use crate::discovery::{PTR, SERVICES, browse_with, dns};
+        let subnets = [1, 2].map(|link| Subnet { link, address: Ipv4Addr::new(192, 168, link as u8, 1), prefix: 24 });
+        for (first, recovers) in [(Some(1), true), (None, true), (None, false)] {
+            let mut rounds = 0;
+            let result = browse_with(
+                subnets.to_vec(),
+                &|| false,
+                |_| {},
+                |questions, routes, _| {
+                    rounds += 1;
+                    assert!(questions.contains(&dns::question(SERVICES[0], PTR).unwrap()));
+                    let links = open_candidates(&[(Some(1), ()), (Some(2), ()), (None, ())], &subnets, routes, &|| false, |_, number| {
+                        ((rounds > 1 && recovers) || Some(number) == first).then_some(number)
+                    });
+                    Ok(links.into_iter().flat_map(|link| (0..questions.len()).map(move |i| ((link, i), true))).collect())
+                },
+            );
+            if recovers {
+                result.unwrap();
+                assert_eq!(rounds, 2, "stop when all candidates have been queried");
+            } else {
+                assert!(result.is_err(), "no socket ever opened");
+                assert!(rounds > 1, "setup was never retried");
+            }
+        }
     }
 
     #[test]

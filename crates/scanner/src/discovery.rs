@@ -729,6 +729,9 @@ fn browse_with(
                 break;
             }
         };
+        // A complete bind failure leaves candidates uncovered. Let the normal
+        // bounded retry run, but do not report success if no exchange recovers.
+        result = if sent.is_empty() && !eligible.is_empty() && !cancelled() { Err("No active multicast interface.".into()) } else { Ok(()) };
         for &(link, place) in sent.keys() {
             if let Some((_, name)) = ptr_asked.iter().find(|(index, _)| *index == place) {
                 covered.insert((link, name.clone()));

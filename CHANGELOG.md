@@ -701,8 +701,9 @@ Breaking (migrate as shown):
   no PDF. A page counts only once its PDF is kept, and a finished count no inspector checked cannot account for
   itself. A cancel heard while the tray is read wins over its fault, and a failed transfer's error stays with a
   cancel heard after it. A refused connection during `Scanner::capabilities()` reports `Offline`.
-  Each address in a retry gets only the remaining connection budget. Cancellation is checked before
-  the glass job is sent, and cleanup preserves PDF inspection errors.
+  Each address in a retry gets only the remaining connection budget. TLS measures elapsed time from
+  the start of that address attempt. Cancellation is checked before the glass job is sent, and cleanup
+  preserves PDF inspection errors.
 - Automatic resolution offers use first-profile order when the shared comparison budget runs out.
   `Capabilities::resolutions_complete` says whether `resolutions` is the whole offer. An automatic source compares
   every resolution range of the glass with the feeder's, within a bounded amount of work. Past that bound the list
@@ -792,8 +793,9 @@ Breaking (migrate as shown):
   cancel or the browse's deadline. On a system whose sockets cannot say which interface a reply arrived on and where
   it was sent, discovery fails as `Unsupported` instead of trusting private source addresses. A network interface
   that is down has no subnet, and an address the scan client would refuse is not offered. A link that missed
-  service questions is asked again only when eligible for discovery. Each Windows question has its own
-  response window. A withdrawn last address also withdraws the hostname. A TXT question sent with only part of its window does not settle the
+  service questions is asked again only when eligible for discovery. Windows keeps eligible adapters in the
+  retry set even when their sockets fail to open. Each Windows question has its own response window.
+  A withdrawn last address also withdraws the hostname. A TXT question sent with only part of its window does not settle the
   scan path, and a printer's scan path does not go to a scanner whose UUID names another device. On Windows, a
   socket operation still pending when the browse ends is cancelled, not waited for.
 
