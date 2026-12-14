@@ -1260,6 +1260,38 @@ fn default_font_escape_keeps_focus_in_window_and_dialog_clients() {
 }
 
 #[trial]
+fn default_font_escape_inside_a_real_dialog_closes_only_its_popup_first() {
+    use craft_ui::dialog::Dialog;
+    use craft_ui::sections::{DialogRole, FooterButton};
+    let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
+    let family = Rc::new(RefCell::new(String::from("Inter")));
+    let open = Rc::new(Cell::new(true));
+    let field = Rc::new(Cell::new(None));
+    let (shown_family, shown_open, shown_field) = (family.clone(), open.clone(), field.clone());
+    let mut fx = Fixture::new(move |ui| {
+        if !shown_open.get() {
+            return;
+        }
+        let out = Dialog::new("Font settings").buttons([FooterButton::new("Cancel", DialogRole::Cancel)]).show(ui, |ui, _| {
+            let out = FontPicker::new("Font family", Bind::bound(&mut *shown_family.borrow_mut()), &catalog).show(ui);
+            shown_field.set(Some(out.edit.response.id));
+        });
+        if out.closed.is_some() {
+            shown_open.set(false);
+        }
+    });
+    fx.settle();
+    fx.click(&fx.by_label("Font family").expect("the dialog's family field")).type_text("qzz").settle();
+    fx.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(open.get(), "the first Escape dismisses only the font popup");
+    assert!(field.get().is_some_and(|id| craft_ui::runtime::focus::has(fx.ctx(), id)), "the default dialog field retains focus");
+    assert!(family_shows(&fx, "Inter"));
+    assert_eq!(*family.borrow(), "Inter");
+    fx.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!open.get(), "the next Escape still reaches normal dialog Cancel");
+}
+
+#[trial]
 fn opted_in_font_escape_policy_leaves_enter_and_tab_traversal_unchanged() {
     let (mut fx, seen) = escape_focus_rig(true, Room::Window);
     fx.click(&fx.by_label("Font family").expect("the field")).type_text("Hack").settle();
