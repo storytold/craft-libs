@@ -1194,10 +1194,26 @@ fn print_hover_description_reports_plain_and_described_document_radio_options() 
             .into_iter()
             .find(|target| fixture.tree().name_of(target.node) == Some(label))
             .unwrap();
+        let focus_before = fixture.focused_stop();
         fixture.frame(vec![pointer::moved(option.center())]);
+        assert_eq!(fixture.focused_stop(), focus_before, "hover changes no focus");
         assert!(description_paints(&fixture, help), "the inline {label} option reports its row's help");
         fixture.frame(vec![pointer::moved(egui::Pos2::ZERO)]);
         assert!(!description_paints(&fixture, help));
+    }
+    // After both original hover-only/leave cases, independently identify each actual option owner.
+    for label in ["Natural size", "Fit page"] {
+        let option = fixture
+            .by_role(craft_ui::contract::Role::RADIO_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some(label))
+            .unwrap();
+        fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &option).settle();
+        let (owner, _) = fixture.focused_stop().expect("the real radio option takes focus");
+        assert_eq!(craft_ui::runtime::egui::access::NodeKey::of(owner), option.node, "the owner belongs to the option, not its caption");
+        fixture.frame(vec![pointer::moved(option.center())]);
+        assert!(craft_ui::runtime::pointer::hovers(fixture.ctx(), owner), "the current pointer really targets the {label} option");
+        fixture.frame(vec![pointer::moved(egui::Pos2::ZERO)]);
     }
 }
 
@@ -1232,4 +1248,121 @@ fn print_hover_description_keeps_range_help_over_the_actual_field_and_track_then
     fixture.frame(vec![pointer::moved(marker.center())]);
     assert!(description_paints(&fixture, plain_help), "plain rows keep their current help matching");
     assert!(!description_paints(&fixture, range_help));
+}
+
+#[trial]
+fn print_hover_descriptions_in_printer_setup_fold_independently() {
+    use craft_ui::contract::Role;
+    let sections = vec![
+        PrintSection::new("Unrelated", vec![Param::new("mark", "Unrelated mark", ParamKind::bool(false))]),
+        PrintSection::new("Placement", vec![Param::number("scale", "Scale", 100.0, 1.0, 0).tooltip(HOVER_SCALE)]).in_printer_setup().description(),
+        PrintSection::new("Marks", vec![Param::new("target", "Target", ParamKind::bool(false)).tooltip(HOVER_MARK)]).in_printer_setup().description(),
+    ];
+    let mut fixture = description_layout_rig(PrintLayout::Panes, sections);
+    let disclosures =
+        fixture.by_role(Role::BUTTON).into_iter().filter(|target| fixture.tree().name_of(target.node) == Some("Description")).collect::<Vec<_>>();
+    assert_eq!(disclosures.len(), 2, "separate descriptions expose separate disclosure controls");
+    assert_ne!(disclosures[0].node, disclosures[1].node);
+    let headings =
+        fixture.by_role(Role::HEADING).into_iter().filter(|target| fixture.tree().name_of(target.node) == Some("Description")).collect::<Vec<_>>();
+    assert_eq!(headings.len(), 2);
+    fixture.click(&headings[0]).settle();
+    assert_eq!(fixture.tree().expanded_of(disclosures[0].node), Some(false));
+    assert_eq!(fixture.tree().expanded_of(disclosures[1].node), Some(true), "closing the first leaves the second expanded");
+    fixture.advance(1.0).settle();
+    let second =
+        fixture.by_role(Role::HEADING).into_iter().filter(|target| fixture.tree().name_of(target.node) == Some("Description")).nth(1).unwrap();
+    fixture.click(&second).settle();
+    assert_eq!(fixture.tree().expanded_of(disclosures[0].node), Some(false));
+    assert_eq!(fixture.tree().expanded_of(disclosures[1].node), Some(false));
+    let first = fixture.by_role(Role::HEADING).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Description")).unwrap();
+    fixture.click(&first).settle();
+    assert_eq!(fixture.tree().expanded_of(disclosures[0].node), Some(true));
+    assert_eq!(fixture.tree().expanded_of(disclosures[1].node), Some(false), "reopening the first leaves the second collapsed");
+}
+
+#[trial]
+fn print_hover_description_tracks_unit_and_path_children_then_clears() {
+    use craft_ui::contract::Role;
+    use craft_ui::patterns::form_dialogs::NumberUnit;
+    use craft_ui::runtime::{env::UnitKind, requests::PathKind};
+    let unit_help = "Choose the physical scale and its unit.";
+    let path_help = "Choose the folder used for this output.";
+    let section = PrintSection::new(
+        "Placement",
+        vec![
+            Param::number_with_units(
+                "scale",
+                "Physical scale",
+                72.0,
+                1.0,
+                2,
+                vec![
+                    NumberUnit::new("in", UnitKind::Inches, "Inches", 72.0),
+                    NumberUnit::new("cm", UnitKind::Centimetres, "Centimeters", 72.0 / 2.54),
+                ],
+            )
+            .tooltip(unit_help),
+            Param::new("folder", "Output folder", ParamKind::text("unchanged")).browse(PathKind::Folder).tooltip(path_help),
+            Param::new("mark", "Separate marker", ParamKind::bool(false)).tooltip(HOVER_MARK),
+        ],
+    )
+    .description();
+    let mut fixture = description_layout_rig(PrintLayout::Panes, vec![section]);
+    for (role, label, help) in [
+        (Role::SPIN_BUTTON, "Physical scale", unit_help),
+        (Role::COMBO_BOX, "Unit", unit_help),
+        (Role::TEXT_INPUT, "Output folder", path_help),
+        (Role::BUTTON, "Browse…", path_help),
+    ] {
+        let target =
+            fixture.by_role(role).into_iter().find(|target| fixture.tree().name_of(target.node) == Some(label)).expect("the actual composite child");
+        let before = fixture.tree().value_of(target.node).map(str::to_owned);
+        fixture.frame(vec![pointer::moved(target.center())]).idle(3);
+        assert!(description_paints(&fixture, help), "{label}: current help survives over the winning child");
+        assert_eq!(fixture.tree().value_of(target.node), before.as_deref(), "hover edits no value");
+        fixture.frame(vec![pointer::moved(Pos2::ZERO)]);
+        assert!(!description_paints(&fixture, help), "{label}: leaving clears help");
+    }
+    let marker = fixture.by_label("Separate marker").unwrap();
+    fixture.frame(vec![pointer::moved(marker.center())]);
+    assert!(description_paints(&fixture, HOVER_MARK), "unrelated leaf rows retain their current help");
+    assert!(!description_paints(&fixture, unit_help) && !description_paints(&fixture, path_help));
+}
+
+#[trial]
+fn print_hover_description_prefers_a_disabled_radio_reason_to_parent_help() {
+    use craft_ui::contract::Role;
+    let parent = "Choose the sheet placement method.";
+    let reason = "The selected printer cannot use this placement.";
+    for parent_help in [false, true] {
+        let option = Param::new(
+            "method",
+            "Placement method",
+            ParamKind::radio(
+                vec![("normal".into(), "Normal placement".into()), ("locked".into(), "Unavailable placement".into())],
+                Some("normal".into()),
+            ),
+        )
+        .disabled_option("locked", reason);
+        let option = if parent_help { option.tooltip(parent) } else { option };
+        let section = PrintSection::new("Placement", vec![option]).description();
+        let mut fixture = description_layout_rig(PrintLayout::Panes, vec![section]);
+        let locked = fixture
+            .by_role(Role::RADIO_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Unavailable placement"))
+            .unwrap();
+        assert!(fixture.tree().is_disabled_key(locked.node));
+        fixture.frame(vec![pointer::moved(locked.center())]).idle(3);
+        assert!(description_paints(&fixture, reason), "the disabled child's own explanation wins, with or without parent help");
+        assert!(!description_paints(&fixture, parent));
+        let normal =
+            fixture.by_role(Role::RADIO_BUTTON).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Normal placement")).unwrap();
+        fixture.frame(vec![pointer::moved(normal.center())]).idle(3);
+        assert!(!description_paints(&fixture, reason), "enabled siblings never retain the disabled reason");
+        assert_eq!(description_paints(&fixture, parent), parent_help, "enabled options keep their parent fallback");
+        fixture.frame(vec![pointer::moved(Pos2::ZERO)]);
+        assert!(!description_paints(&fixture, reason) && !description_paints(&fixture, parent));
+    }
 }

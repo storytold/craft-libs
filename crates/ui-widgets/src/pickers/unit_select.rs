@@ -39,6 +39,8 @@ pub struct UnitSelectOutput {
     /// A typed number the field clamped to its range, in the pass it committed (the number field's own
     /// `out_of_range`): the app shows the range alert.
     pub out_of_range: Option<RangeAlert>,
+    /// The actual number or unit child under the pointer in this pass.
+    pub hovered_child: Option<egui::Id>,
 }
 
 impl Deref for UnitSelectOutput {
@@ -99,6 +101,7 @@ pub struct UnitSelect<'a> {
     unit_event: EditEvents<UnitKind>,
     /// The number child's range alert of this pass, kept from `paint` to `finish`.
     out_of_range: Option<RangeAlert>,
+    hovered_child: Option<egui::Id>,
 }
 
 impl<'a> UnitSelect<'a> {
@@ -116,6 +119,7 @@ impl<'a> UnitSelect<'a> {
             refuse_typed_decimal: false,
             unit_event: EditEvents::new(),
             out_of_range: None,
+            hovered_child: None,
         }
         .label(label)
     }
@@ -196,11 +200,13 @@ impl Component for UnitSelect<'_> {
         cx.adopt(&number, &start, |value, mine| *mine = *value);
         self.out_of_range = number.out_of_range;
         let select = sized(Select::new(self.select_name(&group), self.unit.reborrowed(), self.units), cx.resolved);
-        self.unit_event = ui.child("unit", place(select_rect), select).events;
+        let unit = ui.child("unit", place(select_rect), select);
+        self.hovered_child = [number.edit.response.id, unit.response.id].into_iter().find(|id| crate::runtime::pointer::hovers(&cx.core.ctx, *id));
+        self.unit_event = unit.events;
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> UnitSelectOutput {
-        UnitSelectOutput { edit: cx.edit_response(), unit: self.unit_event, out_of_range: self.out_of_range }
+        UnitSelectOutput { edit: cx.edit_response(), unit: self.unit_event, out_of_range: self.out_of_range, hovered_child: self.hovered_child }
     }
 }
 

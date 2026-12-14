@@ -1406,9 +1406,11 @@ impl<'a> PrintDialog<'a> {
                                         let above = Stack::new().show(ui, |ui, _| {
                                             Section::fixed(words.printer_setup.clone()).id_salt("printer").show(ui, |ui, _| {
                                                 let mut host_rows = |ui: &mut Ui| {
-                                                    for section in sections.iter().filter(|section| section.in_setup) {
+                                                    for (at, section) in sections.iter().enumerate().filter(|(_, section)| section.in_setup) {
                                                         param_rows(ui, requests, &section.title, &section.params, values, help);
-                                                        section.show_description(ui, shown_help.as_ref());
+                                                        Stack::new().id_salt(("setup description", at)).show(ui, |ui, _| {
+                                                            section.show_description(ui, shown_help.as_ref());
+                                                        });
                                                     }
                                                 };
                                                 let panel = PrintPanel::new(settings.reborrowed(), printers)

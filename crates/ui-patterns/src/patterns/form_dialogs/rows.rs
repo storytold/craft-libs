@@ -39,7 +39,7 @@ use craft_keymap::{Chord, Key};
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use egui::{Id, Response, Ui};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -542,6 +542,7 @@ struct Line<'r> {
     /// The row's help button was pressed in this pass.
     helped: Cell<bool>,
     hover_target: &'r Cell<Option<Id>>,
+    hover_explanation: RefCell<Option<Label>>,
     report_hover_help: bool,
     /// The row stands in a shared line: it takes its content's width, not the form's.
     compact: bool,
@@ -575,6 +576,18 @@ impl Line<'_> {
             && !crate::runtime::measure::active(&response.ctx)
         {
             self.hover_target.set(Some(response.id));
+        }
+    }
+
+    fn observe_explained(&self, response: &Response, explanation: Option<&Label>) {
+        self.observe(response);
+        // Radio responses reflect their arena's member state (disabled members report no hover).
+        // Match Description's current exact-owner validation rather than requiring an enabled member response.
+        if self.report_hover_help && !crate::runtime::measure::active(&response.ctx) && crate::runtime::pointer::hovers(&response.ctx, response.id) {
+            self.hover_target.set(Some(response.id));
+        }
+        if self.hover_target.get() == Some(response.id) {
+            *self.hover_explanation.borrow_mut() = explanation.cloned();
         }
     }
 
@@ -1002,6 +1015,7 @@ impl<'p> Pass<'p> {
             mixed: self.work.is_mixed(key),
             helped: Cell::new(false),
             hover_target,
+            hover_explanation: RefCell::new(None),
             report_hover_help: self.report_hover_help,
             compact,
             nested,
@@ -1045,11 +1059,14 @@ impl<'p> Pass<'p> {
             self.hovered_help = line
                 .hover_target
                 .get()
-                .zip(param.tooltip_text())
-                .map(|(target, tooltip)| {
-                    let spec = tooltip.spec();
-                    let text = if line.enabled { &spec.text } else { spec.disabled_text.as_ref().unwrap_or(&spec.text) };
-                    (line.key.to_owned(), target, text.clone())
+                .and_then(|target| {
+                    let text = line.hover_explanation.borrow().clone().or_else(|| {
+                        param.tooltip_text().map(|tooltip| {
+                            let spec = tooltip.spec();
+                            if line.enabled { spec.text.clone() } else { spec.disabled_text.as_ref().unwrap_or(&spec.text).clone() }
+                        })
+                    });
+                    text.map(|text| (line.key.to_owned(), target, text))
                 })
                 .or(previous_help);
         }
@@ -1389,6 +1406,9 @@ impl<'p> Pass<'p> {
             }
             let shown = line.explained(field).show(ui);
             line.observe(shown.response());
+            if let Some(target) = shown.hovered_child.filter(|_| line.report_hover_help && !crate::runtime::measure::active(ui.ctx())) {
+                line.hover_target.set(Some(target));
+            }
             self.alert(shown.out_of_range);
             self.unparsed |= shown.edit.unparsed;
             self.note(&shown.edit.events, |v| v.map(|v| FieldValue::Number(v * factor)));
@@ -1716,7 +1736,7 @@ impl<'p> Pass<'p> {
                             Some(text) => {
                                 let side = SideLabel::new().layout(FieldLayout::After).detail(text.clone());
                                 let shown = cx.labelled(ui, id.as_str(), label.clone(), side, radio);
-                                line.observe(shown.response());
+                                line.observe_explained(shown.response(), line.param.disabled_reason(id));
                             }
                             None if beside => {
                                 let least = LeastWidth::Points(widest.ceil().clamp(0.0, f32::from(u16::MAX)) as u16);
@@ -1725,7 +1745,7 @@ impl<'p> Pass<'p> {
                                     if let Some(radio) = radio.take() {
                                         let left = ui.min_rect().left();
                                         let shown = radio.show(ui);
-                                        line.observe(shown.response());
+                                        line.observe_explained(shown.response(), line.param.disabled_reason(id));
                                         // The radio's whole run, its label included: the content it took in the stack.
                                         let right = ui.min_rect().right().max(Outcome::response(&shown).rect.right());
                                         measured.set(measured.get().max(right - left));
@@ -1734,7 +1754,7 @@ impl<'p> Pass<'p> {
                             }
                             None => {
                                 let shown = radio.label(label.clone()).show(ui);
-                                line.observe(shown.response());
+                                line.observe_explained(shown.response(), line.param.disabled_reason(id));
                             }
                         }
                         self.under(ui, nested, id, in_row || beside);
@@ -2004,6 +2024,9 @@ impl<'p> Pass<'p> {
                     }
                     let shown = row.show(ui);
                     line.observe(shown.response());
+                    if let Some(target) = shown.hovered_child.filter(|_| line.report_hover_help && !crate::runtime::measure::active(ui.ctx())) {
+                        line.hover_target.set(Some(target));
+                    }
                     if shown.browse {
                         self.path = Some(PathRequest::new(line.key, kind.clone()));
                     }

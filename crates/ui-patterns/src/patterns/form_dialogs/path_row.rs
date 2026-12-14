@@ -26,6 +26,8 @@ craft_ui::words! {
 pub struct PathRowOutput {
     /// The row's response.
     pub response: Response,
+    /// The actual path field or Browse child under the pointer in this pass.
+    pub hovered_child: Option<egui::Id>,
     /// The text field's edits of the path in this pass; a given value is applied by the caller.
     pub edit: EditEvents<String>,
     /// Browse was pressed this pass: the host asks for a path by its own route and writes the answer into the value.
@@ -126,6 +128,12 @@ impl<'a> PathRow<'a> {
         let mut browse = false;
         let mut browsing = None;
         let mut picked = None;
+        let mut hovered_child = None;
+        let mut observe = |response: &Response| {
+            if crate::runtime::pointer::hovers(&response.ctx, response.id) {
+                hovered_child = Some(response.id);
+            }
+        };
         let shown = Row::new().sizing(sizing).show(ui, |ui, cx| {
             if pick.is_some()
                 && let Some(ticket) = cx.memory::<Ticket>().0
@@ -145,7 +153,9 @@ impl<'a> PathRow<'a> {
             if let Some(placeholder) = placeholder.clone() {
                 field = field.placeholder(placeholder);
             }
-            edit = field.show(ui).events;
+            let field = field.show(ui);
+            observe(field.response());
+            edit = field.events;
             // A disabled button with a reason stays focusable, so the reason is reachable without a pointer. An icon
             // button tells its words in a tooltip.
             let tooltip = match &browse_reason {
@@ -162,7 +172,9 @@ impl<'a> PathRow<'a> {
                     if let Some(key) = &browse_key {
                         shown = shown.automation_key(key.clone());
                     }
-                    clicked(&shown.show(ui))
+                    let shown = shown.show(ui);
+                    observe(shown.response());
+                    clicked(&shown)
                 }
                 BrowseLook::Icon => {
                     let mut shown = IconButton::new(IconId::new("folder_open")).label(button.clone()).id_salt("browse").enabled(enabled);
@@ -172,7 +184,9 @@ impl<'a> PathRow<'a> {
                     if let Some(key) = &browse_key {
                         shown = shown.automation_key(key.clone());
                     }
-                    clicked(&shown.show(ui))
+                    let shown = shown.show(ui);
+                    observe(shown.response());
+                    clicked(&shown)
                 }
             };
             if browse
@@ -184,6 +198,6 @@ impl<'a> PathRow<'a> {
                 browsing = Some(id);
             }
         });
-        PathRowOutput { response: shown.output, edit, browse, browsing, picked }
+        PathRowOutput { response: shown.output, hovered_child, edit, browse, browsing, picked }
     }
 }
