@@ -266,15 +266,8 @@ impl<'a> CommentBalloons<'a> {
                     BalloonItem::Thread { thread, .. } => (thread.color, state.selected.lead == Some(thread.id) || highlighted == Some(thread.id)),
                     BalloonItem::Revision { color, .. } => (color, false),
                 };
-                let attach_top = (rect.top() + gap).min(rect.bottom());
-                let attach_bottom = (rect.bottom() - gap).max(attach_top);
-                leaders.push(Leader {
-                    anchor,
-                    edge: Pos2::new(edge, anchor.y),
-                    card: Pos2::new(attach, anchor.y.clamp(attach_top, attach_bottom)),
-                    color,
-                    selected,
-                });
+                let attach_y = if anchor.y < rect.top() { (rect.top() + gap).min(rect.bottom()) } else { anchor.y.min(rect.bottom()) };
+                leaders.push(Leader { anchor, edge: Pos2::new(edge, anchor.y), card: Pos2::new(attach, attach_y), color, selected });
                 rows.push((row, thread, rect));
             }
             // The leaders go first so the cards, shown after, sit above them for hits.

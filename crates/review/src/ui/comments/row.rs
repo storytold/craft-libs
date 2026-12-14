@@ -39,6 +39,8 @@ pub(crate) struct CommentRowStyle {
     shadow_offset: f32,
     /// The corner radius of a balloon card.
     card_corners: CornerRadius,
+    /// The width of a balloon card's leading author-colour stripe.
+    stripe_width: f32,
     /// The ink of a resolved label on a balloon card.
     resolved: StyleColor,
     avatar: StyleColor,
@@ -395,7 +397,7 @@ impl CommentRow<'_> {
             return h + 2.0 * pad;
         }
         if let Some(note) = &self.note {
-            let x = if self.actions == CardActions::Buttons { pad + st.bar_width } else { pad };
+            let x = if self.actions == CardActions::Buttons { pad + st.stripe_width } else { pad };
             let note_room = (width - x - pad).max(h);
             let mut y = pad;
             let title = Spec::new(TypeRole::BodyStrong, Tone::Normal, Wrap::Wrap);
@@ -517,7 +519,7 @@ impl CommentRow<'_> {
         words: &CommentsWords,
         sink: &mut dyn Sink,
     ) -> f32 {
-        let (h, gap, pad, x) = (st.height, st.gap, st.pad, st.pad + st.bar_width);
+        let (h, gap, pad, x) = (st.height, st.gap, st.pad, st.pad + st.stripe_width);
         let (room, mut y, mut end) = ((width - x - pad).max(h), pad, width - pad);
         if thread.locked {
             end -= h;
@@ -1032,6 +1034,7 @@ impl Component for CommentRow<'_> {
             shadow: cx.color(color.surface.shadow),
             shadow_offset: cx.tokens.stroke.thin,
             card_corners: UiTokens::corner(cx.tokens.shape.radius.control),
+            stripe_width: cx.tokens.stroke.heavy,
             resolved: cx.color(color.status.good.on_neutral),
             avatar: cx.color(color.line.border),
             avatar_ink: cx.color(color.text.normal),
@@ -1095,12 +1098,8 @@ impl Component for CommentRow<'_> {
         let st = cx.style;
         let rect = cx.rect;
         let rtl = cx.env.direction().is_rtl();
-        let leading_bar = |r: Rect| {
-            if rtl {
-                Rect::from_min_max(Pos2::new(r.max.x - st.bar_width, r.min.y), r.max)
-            } else {
-                Rect::from_min_max(r.min, Pos2::new(r.min.x + st.bar_width, r.max.y))
-            }
+        let leading_bar = |r: Rect, w: f32| {
+            if rtl { Rect::from_min_max(Pos2::new(r.max.x - w, r.min.y), r.max) } else { Rect::from_min_max(r.min, Pos2::new(r.min.x + w, r.max.y)) }
         };
         // A balloon card sits beside or over the page with rounded corners, a cast shadow, an author-coloured
         // leading stripe and border, and a soft accent tint while selected.
@@ -1112,7 +1111,7 @@ impl Component for CommentRow<'_> {
             draw.fill(&shape, if self.selected { st.selected_card } else { st.card });
             let stripe_corners =
                 if rtl { CornerRadius { nw: 0, sw: 0, ne: r.ne, se: r.se } } else { CornerRadius { nw: r.nw, sw: r.sw, ne: 0, se: 0 } };
-            let stripe_shape = PaintShape::Rect(leading_bar(rect), stripe_corners);
+            let stripe_shape = PaintShape::Rect(leading_bar(rect, st.stripe_width), stripe_corners);
             let border = if self.selected { StrokeWidth::Medium } else { StrokeWidth::Thin };
             match self.thread.and_then(|thread| thread.color).or(self.note_color) {
                 Some([r, g, b]) => {
@@ -1135,7 +1134,7 @@ impl Component for CommentRow<'_> {
             }
         } else if self.selected {
             ui.draw().fill(&PaintShape::Rect(rect, CornerRadius::ZERO), st.highlight);
-            ui.draw().fill(&PaintShape::Rect(leading_bar(rect), CornerRadius::ZERO), st.bar);
+            ui.draw().fill(&PaintShape::Rect(leading_bar(rect, st.bar_width), CornerRadius::ZERO), st.bar);
         }
         let mut events = std::mem::take(&mut self.events);
         let age = |then: i64| self.when(&cx.env, then);
