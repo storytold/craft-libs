@@ -169,6 +169,10 @@ impl Thumbnail {
 
     /// Validate a thumbnail read from a file; `None` when it is not one this crate accepts.
     fn from_json(j: ThumbnailJson) -> Option<Self> {
+        Self::from_json_decoded(j).map(|(thumbnail, _)| thumbnail)
+    }
+
+    fn from_json_decoded(j: ThumbnailJson) -> Option<(Self, ThumbnailImage)> {
         let side_ok = |v: u32| (1..=MAX_THUMBNAIL_SIDE).contains(&v);
         if !side_ok(j.width) || !side_ok(j.height) || j.data.len() > MAX_DATA_CHARS {
             return None;
@@ -177,7 +181,9 @@ impl Thumbnail {
         if data.is_empty() || data.len() > MAX_THUMBNAIL_BYTES || !j.format.has_signature(&data) {
             return None;
         }
-        Some(Self { format: j.format, width: j.width, height: j.height, data })
+        let thumbnail = Self { format: j.format, width: j.width, height: j.height, data };
+        let image = thumbnail.decode_rgba().ok()?;
+        Some((thumbnail, image))
     }
 
     /// The thumbnail held in a JSON value (an envelope's `thumbnail`), or `None` when it cannot be read.
@@ -192,8 +198,8 @@ pub(crate) fn deserialize_optional<'de, D>(deserializer: D) -> Result<Option<Thu
 where
     D: serde::Deserializer<'de>,
 {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(Thumbnail::from_value(value))
+    let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+    Ok(serde_json::from_str::<ThumbnailJson>(raw.get()).ok().and_then(Thumbnail::from_json))
 }
 
 /// `width × height` scaled to fit `side` on its longest side (never enlarged, at least 1 × 1).
@@ -252,17 +258,17 @@ fn span(i: usize, out: usize, len: usize) -> (usize, usize) {
 /// are not a FilmCraft project (missing or mismatched `format`), have no thumbnail there, or it
 /// cannot be read; never an error. `bytes` may be cut off anywhere after `format` and `thumbnail`.
 pub fn scan_thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
-    find(bytes, false)
+    find_decoded(bytes, false).map(|(thumbnail, _)| thumbnail)
 }
 
 /// The thumbnail of a whole project file, wherever its key is: like [`scan_thumbnail`], but a file
 /// whose thumbnail (or `format`) follows `project` (rewritten by another tool) keeps it too. The
 /// project is skipped, not built.
 pub fn find_thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
-    find(bytes, true)
+    find_decoded(bytes, true).map(|(thumbnail, _)| thumbnail)
 }
 
-fn find(bytes: &[u8], past_project: bool) -> Option<Thumbnail> {
+fn find_decoded(bytes: &[u8], past_project: bool) -> Option<(Thumbnail, ThumbnailImage)> {
     struct State {
         format_ok: bool,
         thumbnail: Option<ThumbnailJson>,
@@ -311,7 +317,7 @@ fn find(bytes: &[u8], past_project: bool) -> Option<Thumbnail> {
     // Stopping early leaves the rest of the document unread, which serde_json reports as an
     // error: what was found before it is what counts.
     let _ = serde::Deserializer::deserialize_map(&mut de, Finder { state: &mut state, past_project });
-    if state.format_ok { state.thumbnail.and_then(Thumbnail::from_json) } else { None }
+    if state.format_ok { state.thumbnail.and_then(Thumbnail::from_json_decoded) } else { None }
 }
 
 /// Read the thumbnail of the project file at `path`, decoded, for a Recent Projects list. Reads at
@@ -323,7 +329,7 @@ fn find(bytes: &[u8], past_project: bool) -> Option<Thumbnail> {
 pub fn read_thumbnail(path: &std::path::Path) -> std::io::Result<Option<ThumbnailImage>> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?.take(READ_LIMIT).read_to_end(&mut bytes)?;
-    Ok(scan_thumbnail(&bytes).and_then(|t| t.decode_rgba().ok()))
+    Ok(find_decoded(&bytes, false).map(|(_, img)| img))
 }
 
 #[cfg(test)]

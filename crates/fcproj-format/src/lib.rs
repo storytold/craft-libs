@@ -57,14 +57,14 @@ pub struct EnvelopeOut<'a, P, V> {
     pub view: Option<&'a V>,
 }
 
-/// Serialized current-schema envelope with an optional thumbnail placed before `project`.
+/// Serialized current-schema envelope with an optional thumbnail placed before `generator` and `project`.
 #[derive(Serialize)]
 struct EnvelopeWithThumbnail<'a, P, V> {
     format: &'static str,
     schema_version: u32,
-    generator: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     thumbnail: Option<thumbnail::ThumbnailJson>,
+    generator: String,
     project: &'a P,
     #[serde(skip_serializing_if = "Option::is_none")]
     view: Option<&'a V>,
@@ -91,9 +91,9 @@ pub fn encode<P: Serialize, V: Serialize>(project: &P, view: Option<&V>, generat
 
 /// Serialize the current envelope with optional editor view and optional thumbnail.
 ///
-/// When a thumbnail is present it is written under [`THUMBNAIL_KEY`] before `project`, so
-/// [`read_thumbnail`] and [`scan_thumbnail`] find it by reading only the start of the file.
-/// When `thumbnail` is `None`, the output matches [`encode`].
+/// When a thumbnail is present it is written under [`THUMBNAIL_KEY`] before `generator` and
+/// `project`, so [`read_thumbnail`] and [`scan_thumbnail`] find it by reading only the start of the
+/// file. When `thumbnail` is `None`, the output matches [`encode`].
 pub fn encode_with_thumbnail<P: Serialize, V: Serialize>(
     project: &P,
     view: Option<&V>,
@@ -104,8 +104,8 @@ pub fn encode_with_thumbnail<P: Serialize, V: Serialize>(
     let envelope = EnvelopeWithThumbnail {
         format: FORMAT_ID,
         schema_version: SCHEMA_VERSION,
-        generator,
         thumbnail: thumbnail.map(Thumbnail::to_json),
+        generator,
         project,
         view,
     };
@@ -528,5 +528,55 @@ mod tests {
         let (env, version): (EnvelopeIn<Value>, _) = decode(&serde_json::to_vec(&doc).unwrap()).unwrap();
         assert_eq!(version, SCHEMA_VERSION - 1);
         assert_eq!(env.thumbnail, Some(thumb));
+    }
+
+    #[test]
+    fn long_generator_does_not_push_thumbnail_past_read_limit() {
+        let project = json!({"items": {}, "root": {}});
+        let px = vec![128u8; 4 * 4 * 4];
+        let thumb = Thumbnail::from_rgba8(4, 4, &px).unwrap();
+        let long_generator = "g".repeat(READ_LIMIT as usize);
+        for pretty in [false, true] {
+            let plain = encode(&project, None::<&Value>, long_generator.clone(), pretty);
+            assert_eq!(encode_with_thumbnail(&project, None::<&Value>, None, long_generator.clone(), pretty), plain);
+
+            let bytes = encode_with_thumbnail(&project, None::<&Value>, Some(&thumb), long_generator.clone(), pretty);
+            let prefix = &bytes[..bytes.len().min(READ_LIMIT as usize)];
+            assert_eq!(scan_thumbnail(prefix).as_ref(), Some(&thumb));
+        }
+    }
+
+    #[test]
+    fn mismatched_thumbnail_dimensions_and_deeply_nested_thumbnail_drop_to_none() {
+        let project = json!({"items": {}, "root": {}});
+        let thumb_2x2 = Thumbnail::from_rgba8(2, 2, &[200u8; 2 * 2 * 4]).unwrap();
+        let mut wrong_width = thumb_2x2.to_value();
+        wrong_width["width"] = json!(1);
+        assert_eq!(Thumbnail::from_value(wrong_width.clone()), None);
+
+        let mismatched = json!({
+            "format": FORMAT_ID,
+            "schema_version": SCHEMA_VERSION,
+            "thumbnail": wrong_width,
+            "project": project,
+        });
+        let mismatched_bytes = serde_json::to_vec(&mismatched).unwrap();
+        let (env, version): (EnvelopeIn<Value>, _) = decode(&mismatched_bytes).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(env.thumbnail, None);
+        assert_eq!(env.project, project);
+        assert_eq!(scan_thumbnail(&mismatched_bytes), None);
+        assert_eq!(find_thumbnail(&mismatched_bytes), None);
+
+        let nested = format!("{}null{}", "[".repeat(130), "]".repeat(130));
+        let deep_bytes =
+            format!(r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"thumbnail":{nested},"project":{{"items":{{}},"root":{{}}}}}}"#)
+                .into_bytes();
+        assert_eq!(detect_bytes(&deep_bytes).unwrap(), SCHEMA_VERSION);
+        let (env, version): (EnvelopeIn<Value>, _) = decode(&deep_bytes).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(env.thumbnail, None);
+        assert_eq!(env.project, project);
+        assert_eq!(scan_thumbnail(&deep_bytes), None);
     }
 }
