@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use crate::XmpError;
 
 use super::{
-    Element, NamedAttribute, Patch, RDF, XML, XMLNS, XmpAltStep, alt_container, append_patch, attribute, children, default_patch, invalid, node,
-    plain_wrapper, property_attribute, property_node, scan, simple_value, splice, structure, text_patch, unique, validate_text,
+    Element, NamedAttribute, Patch, RDF, XML, XMLNS, XmpAltStep, alt_container, append_patch, attribute, children, default_patch, escape_text,
+    invalid, node, plain_wrapper, property_attribute, property_node, scan, simple_value, splice, structure, text_patch, unique, validate_text,
 };
 
 const MAX_EDITS: usize = 1024;
@@ -123,27 +123,25 @@ fn array(nodes: &[Element], property: usize, kind: XmpArrayKind) -> Result<&Elem
     Ok(array)
 }
 
-fn escaped(value: &str) -> String {
-    quick_xml::escape::escape(value).replace('\r', "&#13;")
-}
-
-fn field_xml(field: &XmpStructField) -> Result<String, XmpError> {
+fn field_xml(packet: &str, field: &XmpStructField) -> Result<String, XmpError> {
     let name = &field.name;
     let content = match &field.data {
-        XmpFieldData::Text(value) => escaped(value),
+        XmpFieldData::Text(value) => escape_text(packet, value)?,
         XmpFieldData::TextSequence(values) => {
             let mut content = String::from("<rdf:Seq>");
             for value in values {
-                content.push_str(&format!("<rdf:li>{}</rdf:li>", escaped(value)));
+                content.push_str(&format!("<rdf:li>{}</rdf:li>", escape_text(packet, value)?));
             }
             content.push_str("</rdf:Seq>");
             content
         }
-        XmpFieldData::DefaultText(Some(value)) => format!("<rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt>", escaped(value)),
+        XmpFieldData::DefaultText(Some(value)) => {
+            format!("<rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt>", escape_text(packet, value)?)
+        }
         XmpFieldData::DefaultText(None) => "<rdf:Alt/>".into(),
         XmpFieldData::Remove => return Err(invalid("removed field cannot be inserted")),
     };
-    Ok(format!("<f:{} xmlns:f=\"{}\" xmlns:rdf=\"{RDF}\">{content}</f:{}>", name.local, escaped(&name.namespace), name.local))
+    Ok(format!("<f:{} xmlns:f=\"{}\" xmlns:rdf=\"{RDF}\">{content}</f:{}>", name.local, escape_text(packet, &name.namespace)?, name.local))
 }
 
 fn data_size(field: &XmpStructField) -> Result<usize, XmpError> {
@@ -196,7 +194,7 @@ fn sequence_patches(packet: &str, nodes: &[Element], property: usize, values: &[
     }
     let mut added = String::new();
     for value in values.iter().skip(seq.children.len()) {
-        added.push_str(&format!("<rdf:li xmlns:rdf=\"{RDF}\">{}</rdf:li>", escaped(value)));
+        added.push_str(&format!("<rdf:li xmlns:rdf=\"{RDF}\">{}</rdf:li>", escape_text(packet, value)?));
     }
     if !added.is_empty() {
         patches.push(append_patch(packet, seq, seq.close, added)?);
@@ -218,7 +216,7 @@ fn set_field(
             XmpFieldData::Remove => Some(Patch { start: attr.whole_start, end: attr.whole_end, value: String::new() }),
             XmpFieldData::Text(value) if value == &attr.value => None,
             XmpFieldData::Text(value) => {
-                Some(Patch { start: attr.start, end: attr.end, value: escaped(value).replace('\n', "&#10;").replace('\t', "&#9;") })
+                Some(Patch { start: attr.start, end: attr.end, value: escape_text(packet, value)?.replace('\n', "&#10;").replace('\t', "&#9;") })
             }
             _ => return Err(invalid("attribute field is not the requested XMP type")),
         };
@@ -244,7 +242,7 @@ fn set_field(
             XmpFieldData::TextSequence(values) => sequence_patches(packet, nodes, id, values, patches)?,
         }
     } else if !matches!(&field.data, XmpFieldData::Remove | XmpFieldData::DefaultText(None)) {
-        added.push_str(&field_xml(field)?);
+        added.push_str(&field_xml(packet, field)?);
     }
     Ok(())
 }
@@ -285,7 +283,7 @@ pub fn edit_xmp_struct_array(packet: &str, path: &[XmpAltStep<'_>], kind: XmpArr
                 let content = inserts.entry(*before).or_default();
                 content.push_str(&format!("<rdf:li xmlns:rdf=\"{RDF}\" rdf:parseType=\"Resource\">"));
                 for field in fields {
-                    content.push_str(&field_xml(field)?);
+                    content.push_str(&field_xml(packet, field)?);
                 }
                 content.push_str("</rdf:li>");
             }

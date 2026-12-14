@@ -225,3 +225,44 @@ fn a_validated_read_view_reuses_immutable_spans_across_independent_defaults_and_
         );
     }
 }
+
+#[test]
+fn typed_fields_and_rows_share_the_packets_encoding_policy_without_rewriting_other_bytes() {
+    for encoding in ["US-ASCII", "ISO-8859-1"] {
+        let source = format!("<?xml version='1.0' encoding='{encoding}'?>{}", packet(&row("Old")));
+        let output = edit_xmp_struct_array(
+            &source,
+            &path(),
+            XmpArrayKind::Bag,
+            &[
+                XmpStructEdit::SetField { row: 0, field: field("Title", XmpFieldData::DefaultText(Some("\u{e9}".into()))) },
+                XmpStructEdit::SetField { row: 0, field: field("Creator", XmpFieldData::TextSequence(vec!["\u{6771}".into()])) },
+                XmpStructEdit::SetField {
+                    row: 0,
+                    field: XmpStructField::new(XmpName::new("urn:extra:\u{e9}", "Name").unwrap(), XmpFieldData::Text("\u{e9}".into())),
+                },
+                XmpStructEdit::Insert { before: 1, fields: vec![field("Title", XmpFieldData::DefaultText(Some("\u{3a9}".into())))] },
+            ],
+        )
+        .unwrap();
+        assert!(output.is_ascii());
+        assert_eq!(xmp_default_text(&output, &title_path(0)).unwrap().as_deref(), Some("\u{e9}"));
+        assert_eq!(xmp_default_text(&output, &title_path(1)).unwrap().as_deref(), Some("\u{3a9}"));
+        assert!(output.contains(FR));
+        assert!(output.contains("<q:foreign attr='unchanged'/>"));
+        assert!(output.contains("urn:extra:&#233;"));
+        assert!(output.contains("&#26481;"));
+    }
+    let source = format!("<?xml version='1.0' encoding='UTF-16'?>{}", packet(&row("Old")));
+    assert!(edit_xmp_struct_array(&source, &path(), XmpArrayKind::Bag, &[XmpStructEdit::Remove { row: 0 }]).is_err());
+    assert_eq!(
+        edit_xmp_struct_array(
+            &source,
+            &path(),
+            XmpArrayKind::Bag,
+            &[XmpStructEdit::SetField { row: 0, field: field("Title", XmpFieldData::DefaultText(Some("Old".into()))) },]
+        )
+        .unwrap(),
+        source
+    );
+}

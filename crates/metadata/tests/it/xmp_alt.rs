@@ -361,3 +361,59 @@ fn attribute_values_allow_qualifier_children_without_accepting_a_competing_value
         assert!(edit_xmp_default_text(&malformed, EVENT, Some("New")).is_err());
     }
 }
+
+#[test]
+fn literal_fragment_boms_are_text_and_do_not_turn_a_changed_value_into_a_noop() {
+    for text in ["\u{feff}Old", "\u{feff}\u{feff}Old", "\u{feff}"] {
+        let before = packet(&format!("<e:Event><r:Alt><r:li xml:lang='x-default'>{text}</r:li><r:li xml:lang='de'>Wien</r:li></r:Alt></e:Event>"));
+        assert_eq!(xmp_default_text(&before, EVENT).unwrap().as_deref(), Some(text));
+        assert_eq!(edit_xmp_default_text(&before, EVENT, Some(text)).unwrap(), before);
+        let output = edit_xmp_default_text(&before, EVENT, Some("Old")).unwrap();
+        let original = format!(">{text}</r:li>");
+        assert_eq!(output, before.replace(original.as_str(), ">Old</r:li>"));
+        assert_eq!(xmp_default_text(&output, EVENT).unwrap().as_deref(), Some("Old"));
+    }
+    for content in ["&#65279;Old", "<![CDATA[\u{feff}Old]]>", "<!--prefix-->\u{feff}Old"] {
+        let before = packet(&format!("<e:Event><r:Alt><r:li xml:lang='x-default'>{content}</r:li></r:Alt></e:Event>"));
+        assert_eq!(xmp_default_text(&before, EVENT).unwrap().as_deref(), Some("\u{feff}Old"));
+        assert_eq!(edit_xmp_default_text(&before, EVENT, Some("\u{feff}Old")).unwrap(), before);
+    }
+}
+
+#[test]
+fn declared_ascii_compatible_packets_keep_unicode_replacements_in_character_references() {
+    for encoding in ["US-ASCII", "ISO-8859-1"] {
+        for item in ["<r:li xml:lang='x-default'>Old</r:li>", "<r:li xml:lang='x-default' r:value='Old' q:source='keep'/>"] {
+            let before = format!(
+                "<?xml version='1.0' encoding='{encoding}'?>{}",
+                packet(&format!("<e:Event><r:Alt>{item}<r:li xml:lang='de'>Wien</r:li></r:Alt></e:Event>"))
+            );
+            let output = edit_xmp_default_text(&before, EVENT, Some("\u{e9}\u{6771} & '")).unwrap();
+            assert!(output.is_ascii(), "every byte remains compatible with the preserved declaration");
+            assert_eq!(output, before.replace("Old", "&#233;&#26481; &amp; &apos;"));
+            assert_eq!(xmp_default_text(&output, EVENT).unwrap().as_deref(), Some("\u{e9}\u{6771} & '"));
+            assert_eq!(edit_xmp_default_text(&output, EVENT, Some("\u{e9}\u{6771} & '")).unwrap(), output);
+            let removed = edit_xmp_default_text(&output, EVENT, None).unwrap();
+            let inserted = edit_xmp_default_text(&removed, EVENT, Some("\u{e9}")).unwrap();
+            assert!(inserted.is_ascii());
+            assert_eq!(xmp_default_text(&inserted, EVENT).unwrap().as_deref(), Some("\u{e9}"));
+            assert!(inserted.contains("<r:li xml:lang='de'>Wien</r:li>"));
+        }
+    }
+    for encoding in ["UTF-16", "UTF-16LE", "UTF-32", "X-UNKNOWN"] {
+        let before = format!(
+            "<?xml version='1.0' encoding='{encoding}'?>{}",
+            packet("<e:Event><r:Alt><r:li xml:lang='x-default'>Old</r:li></r:Alt></e:Event>")
+        );
+        assert!(edit_xmp_default_text(&before, EVENT, Some("New")).is_err(), "{encoding}");
+        assert!(edit_xmp_default_text(&before, EVENT, None).is_err(), "{encoding}");
+        assert_eq!(edit_xmp_default_text(&before, EVENT, Some("Old")).unwrap(), before, "a byte-identical no-op does not serialize new content");
+    }
+    let original_non_ascii = format!(
+        "<?xml version='1.0' encoding='ISO-8859-1'?>{}",
+        packet("<e:Event><r:Alt><r:li xml:lang='x-default'>\u{e9}</r:li></r:Alt></e:Event>")
+    );
+    assert!(edit_xmp_default_text(&original_non_ascii, EVENT, Some("New")).is_err());
+    let utf8 = format!("<?xml version='1.0' encoding='UTF-8'?>{}", packet("<e:Event><r:Alt><r:li xml:lang='x-default'>Old</r:li></r:Alt></e:Event>"));
+    assert_eq!(edit_xmp_default_text(&utf8, EVENT, Some("\u{e9}")).unwrap(), utf8.replace("Old", "\u{e9}"));
+}

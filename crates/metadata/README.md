@@ -86,6 +86,15 @@ steps, 64 XML levels, 200,000 elements and 512 namespace declarations in scope.
 Namespace expansion has a separate 8 MiB budget. No existing reader or merge API
 changes its behavior or limits.
 
+These edit APIs receive an already-decoded Unicode `&str`, not arbitrary encoded
+file bytes. Changed packets support absent/UTF-8 declarations, plus ASCII-only
+source packets declaring US-ASCII or ISO-8859-1. New non-ASCII text in those two
+forms uses numeric character references, retaining the declaration and all other
+bytes. Other declared encodings (including UTF-16/UTF-32), or literal non-ASCII
+bytes under a supported non-UTF-8 declaration, require caller normalization to
+UTF-8 before editing. A byte-identical semantic no-op retains the original packet.
+Packet-level BOM handling is separate from literal U+FEFF in a text value.
+
 ## Editing existing structure arrays
 
 `edit_xmp_struct_array` applies a typed batch to an existing Bag or Seq selected
