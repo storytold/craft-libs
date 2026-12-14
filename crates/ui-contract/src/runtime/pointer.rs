@@ -1901,7 +1901,11 @@ struct TextClicks {
     by_widget: IdMap<TextClick>,
 }
 
-impl crate::runtime::frame::Stored for TextClicks {}
+impl crate::runtime::frame::Stored for TextClicks {
+    fn forget_restarted(ctx: &Context, viewport: ViewportId) {
+        let _ = PerViewport::<Self>::with_existing(ctx, viewport, |clicks| clicks.by_widget.clear());
+    }
+}
 
 /// One text widget's press machine and what it reported in the pass it last ran in.
 #[derive(Default)]
