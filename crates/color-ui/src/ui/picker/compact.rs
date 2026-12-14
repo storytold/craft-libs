@@ -99,7 +99,7 @@ impl<'a> Body<'a> {
                     let mut row = ChannelRow::new(
                         channel_name(model, i, &visible),
                         Bind::given(pass.shows(f64::from(values.values[i]))),
-                        ChannelRule::in_model(model, channel),
+                        ChannelRule::in_scope(ui, model, channel),
                     )
                     .short(channel.label)
                     .unit(ChannelUnit::of(channel.unit));

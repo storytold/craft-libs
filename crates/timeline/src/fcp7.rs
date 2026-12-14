@@ -464,11 +464,7 @@ impl<'a> Imp<'a, '_, '_> {
             match c.name() {
                 "clipitem" | "generatoritem" => {
                     if let Some((ti_item, refs)) = self.clip_item(c, kind, rate, frame) {
-                        let xml_id = node_key(c);
-                        self.xml_clip_ids.insert((seq_id, xml_id), ti_item.id);
-                        if !refs.is_empty() {
-                            self.links.push(PendingLink { seq: seq_id, kind, track: ti, clip: ti_item.id, refs });
-                        }
+                        let clip = ti_item.id;
                         let t = &mut seq.tracks_mut(kind)[ti];
                         if t.items.iter().any(|o| o.start < ti_item.end() && ti_item.start < o.end()) {
                             self.report
@@ -478,9 +474,15 @@ impl<'a> Imp<'a, '_, '_> {
                                     self.report_limit,
                                     format!("FCP7 {kind:?} track exceeds the {MAX_IMPORTED_TRACKS}-track import limit; clip was skipped"),
                                 );
+                                continue;
                             }
                         } else {
                             t.items.push(ti_item);
+                        }
+                        // Only placed clips can be link targets.
+                        self.xml_clip_ids.insert((seq_id, node_key(c)), clip);
+                        if !refs.is_empty() {
+                            self.links.push(PendingLink { seq: seq_id, kind, track: ti, clip, refs });
                         }
                     }
                 }

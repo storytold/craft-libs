@@ -514,6 +514,19 @@ fn a_sym_character_round_trips_as_w_sym() {
 }
 
 #[test]
+fn a_symbol_at_a_hyphen_code_keeps_its_font_through_a_save() {
+    for code in ["2011", "00AD"] {
+        let body = format!(r#"<w:p><w:r><w:t>a</w:t></w:r><w:r><w:sym w:font="Synthetic Symbols" w:char="{code}"/></w:r></w:p>"#);
+        let d = craft_docx::read(&docx(&body, &[], &[])).unwrap();
+        let again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+        let (p, q) = (paras(&d)[0], paras(&again)[0]);
+        assert_eq!(q.plain_text(), p.plain_text(), "{code}");
+        assert!(p.props_of_char(1).sym_font.is_some(), "{code}");
+        assert_eq!(q.props_of_char(1).sym_font, p.props_of_char(1).sym_font, "{code}");
+    }
+}
+
+#[test]
 fn a_tracked_formatting_change_on_a_sym_character_keeps_the_symbol_in_the_formatting_before_it() {
     // A symbol's font is its `w:sym` element's own (ECMA-376 Part 1 §17.3.3.30): run content,
     // which the formatting before a tracked change (`w:rPrChange`, §17.13.5.31) has no place
@@ -1278,6 +1291,22 @@ fn with_settings(settings: Option<&str>) -> Document {
             let s = format!(r#"<w:settings {W_NS}>{inner}</w:settings>"#);
             craft_docx::read(&docx(body, &[("rId1", "settings", "settings.xml")], &[("word/settings.xml", &s)])).unwrap()
         }
+    }
+}
+
+/// `w:adjustLineHeightInTable` puts table-cell text on the document grid; it is off when absent.
+#[test]
+fn table_line_grid_compatibility_flag_is_read() {
+    assert!(!with_settings(None).settings.adjust_line_height_in_table);
+    for (flag, expected) in [
+        ("", false),
+        (r#"<w:adjustLineHeightInTable w:val="0"/>"#, false),
+        (r#"<w:adjustLineHeightInTable w:val="false"/>"#, false),
+        (r#"<w:adjustLineHeightInTable/>"#, true),
+        (r#"<w:adjustLineHeightInTable w:val="1"/>"#, true),
+    ] {
+        let settings = format!("<w:compat>{flag}</w:compat>");
+        assert_eq!(with_settings(Some(&settings)).settings.adjust_line_height_in_table, expected, "{flag}");
     }
 }
 

@@ -1,6 +1,7 @@
 //! Dolby Vision decoder configuration records: the `dvcC`, `dvvC` and `dvwC` boxes of a video
 //! sample entry.
 
+use crate::dolby_vision::DolbyVisionSummary;
 use crate::isobmff::bytes::FourCc;
 use crate::isobmff::error::{Error, Result};
 
@@ -8,9 +9,10 @@ use crate::isobmff::error::{Error, Result};
 /// `dvvC` or `dvwC` box, kept byte for byte with the box type it came from, so writing it back
 /// reproduces the box exactly.
 ///
-/// The accessors decode the record's first five bytes: the version, profile, level, the RPU, EL
-/// and BL present flags, and the base layer's signal compatibility ID. The bytes after those are
-/// kept as they were read and not interpreted.
+/// The accessors decode the record's first five bytes: the version, then through
+/// [`summary`](Self::summary) the profile, level, the RPU, EL and BL present flags, and the base
+/// layer's signal compatibility ID. The bytes after those are kept as they were read and not
+/// interpreted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DolbyVisionConfig {
     box_kind: FourCc,
@@ -20,26 +22,32 @@ pub struct DolbyVisionConfig {
 impl DolbyVisionConfig {
     /// The box types that hold the record: `dvcC` (Dolby Vision Configuration), `dvvC` (Extended
     /// Configuration) and `dvwC` (Extended Configuration 2), as registered at mp4ra.org.
-    pub const BOX_KINDS: [FourCc; 3] = [FourCc(*b"dvcC"), FourCc(*b"dvvC"), FourCc(*b"dvwC")];
+    pub const BOX_KINDS: [FourCc; 3] = [
+        FourCc::new(&crate::dolby_vision::RECORD_TYPES[0]),
+        FourCc::new(&crate::dolby_vision::RECORD_TYPES[1]),
+        FourCc::new(&crate::dolby_vision::RECORD_TYPES[2]),
+    ];
     /// The shortest record read: the bytes up to and including the compatibility ID.
-    pub const MIN_RECORD_LEN: usize = 5;
+    pub const MIN_RECORD_LEN: usize = DolbyVisionSummary::MIN_RECORD_LEN;
     /// The longest record read, and the size of a new one: 24 bytes, the record's size in every
     /// file observed.
-    pub const MAX_RECORD_LEN: usize = 24;
+    pub const MAX_RECORD_LEN: usize = DolbyVisionSummary::MAX_RECORD_LEN;
 
     /// The record in the payload of a `box_kind` box, kept as it is. `None` when `box_kind` is not
     /// one of [`BOX_KINDS`](Self::BOX_KINDS) or the payload is shorter than
     /// [`MIN_RECORD_LEN`](Self::MIN_RECORD_LEN) or longer than
     /// [`MAX_RECORD_LEN`](Self::MAX_RECORD_LEN).
     pub fn from_box(box_kind: FourCc, payload: &[u8]) -> Option<Self> {
-        let fits = (Self::MIN_RECORD_LEN..=Self::MAX_RECORD_LEN).contains(&payload.len());
-        (fits && Self::BOX_KINDS.contains(&box_kind)).then(|| DolbyVisionConfig { box_kind, record: payload.to_vec() })
+        let readable = DolbyVisionSummary::from_record(payload).is_some();
+        (readable && Self::BOX_KINDS.contains(&box_kind)).then(|| DolbyVisionConfig { box_kind, record: payload.to_vec() })
     }
 
     /// A version 1.0 record for a new stream, [`MAX_RECORD_LEN`](Self::MAX_RECORD_LEN) bytes with
-    /// every byte after the compatibility ID zero. The box type follows the profile: `dvcC` up to
-    /// profile 7, `dvvC` for 8 to 10, `dvwC` above. Errors when a value does not fit its field:
-    /// 7 bits for the profile, 6 for the level, 4 for the compatibility ID.
+    /// every byte after the compatibility ID zero. The box type follows the profile as
+    /// draft-ietf-cellar-codec §6.2.7 to §6.2.9 assign it, citing Dolby's ISO BMFF specification:
+    /// `dvcC` for 0 to 7, `dvvC` for 8 to 10 and 20, `dvwC` for 11 to 19. Profiles no document
+    /// assigns (21 and up) go in `dvwC`. Errors when a value does not fit its field: 7 bits for the
+    /// profile, 6 for the level, 4 for the compatibility ID.
     pub fn new(profile: u8, level: u8, rpu_present: bool, el_present: bool, bl_present: bool, bl_signal_compatibility_id: u8) -> Result<Self> {
         if profile > 0x7F || level > 0x3F || bl_signal_compatibility_id > 0x0F {
             return Err(Error::Invalid(format!(
@@ -56,7 +64,8 @@ impl DolbyVisionConfig {
         record.resize(Self::MAX_RECORD_LEN, 0);
         let box_kind = FourCc(*match profile {
             0..=7 => b"dvcC",
-            8..=10 => b"dvvC",
+            8..=10 | 20 => b"dvvC",
+            // 11 to 19, and the profiles no document assigns.
             _ => b"dvwC",
         });
         Ok(DolbyVisionConfig { box_kind, record })
@@ -72,61 +81,56 @@ impl DolbyVisionConfig {
         &self.record
     }
 
-    /// Byte `i` of the record. Every record holds at least [`MIN_RECORD_LEN`](Self::MIN_RECORD_LEN)
-    /// bytes, so the fields read never fall back to 0.
-    fn byte(&self, i: usize) -> u8 {
-        self.record.get(i).copied().unwrap_or(0)
-    }
-
-    /// Profile (7 bits), level (6 bits) and the RPU, EL and BL present flags, from bytes 2 and 3.
-    fn fields(&self) -> u16 {
-        u16::from_be_bytes([self.byte(2), self.byte(3)])
+    /// The record's profile, level, layer flags and compatibility ID, and what its base layer
+    /// shows as.
+    pub fn summary(&self) -> DolbyVisionSummary {
+        // Every record holds at least MIN_RECORD_LEN bytes, so the fields read never fall back to 0.
+        DolbyVisionSummary::read_head(&self.record)
     }
 
     pub fn version_major(&self) -> u8 {
-        self.byte(0)
+        self.record.first().copied().unwrap_or(0)
     }
 
     pub fn version_minor(&self) -> u8 {
-        self.byte(1)
+        self.record.get(1).copied().unwrap_or(0)
     }
 
     /// The Dolby Vision profile (5, 7, 8, 9, 10, 20, …).
     pub fn profile(&self) -> u8 {
-        (self.fields() >> 9) as u8
+        self.summary().profile
     }
 
     pub fn level(&self) -> u8 {
-        ((self.fields() >> 3) & 0x3F) as u8
+        self.summary().level
     }
 
     /// The stream carries reference processing unit (RPU) metadata.
     pub fn rpu_present(&self) -> bool {
-        self.fields() & 4 != 0
+        self.summary().rpu_present
     }
 
     /// The stream carries an enhancement layer.
     pub fn el_present(&self) -> bool {
-        self.fields() & 2 != 0
+        self.summary().el_present
     }
 
     /// The stream carries a base layer.
     pub fn bl_present(&self) -> bool {
-        self.fields() & 1 != 0
+        self.summary().bl_present
     }
 
-    /// What the base layer is compatible with (Dolby's "Dolby Vision Profiles and Levels"): 0 none
-    /// (Dolby Vision only), 1 HDR10, 2 SDR, 4 HLG, 6 Ultra HD Blu-ray HDR; 3, 5, 7 and 15 are
-    /// reserved, and 8 to 14 are not listed.
+    /// What the base layer is compatible with, as the record states it;
+    /// [`DolbyVisionSummary::base_layer`] says what each ID means.
     pub fn bl_signal_compatibility_id(&self) -> u8 {
-        self.byte(4) >> 4
+        self.summary().bl_signal_compatibility_id
     }
 
-    /// True when the stream has a base layer that displays without the Dolby Vision metadata: its
-    /// compatibility ID is HDR10 (1), SDR (2), HLG (4) or Ultra HD Blu-ray HDR (6). Profile 5
-    /// (compatibility ID 0) is not.
+    /// True only for a base layer known to display without the Dolby Vision metadata, as
+    /// [`DolbyVisionSummary::base_layer_compatible`] decides. Profile 5 (compatibility ID 0) has
+    /// none.
     pub fn base_layer_compatible(&self) -> bool {
-        self.bl_present() && matches!(self.bl_signal_compatibility_id(), 1 | 2 | 4 | 6)
+        self.summary().base_layer_compatible()
     }
 }
 
@@ -174,9 +178,19 @@ mod tests {
     /// profile is stored in; values too wide for their field are refused, not cut.
     #[test]
     fn new_records_pick_the_box_type_from_the_profile() {
-        for (profile, kind) in
-            [(0, b"dvcC"), (5, b"dvcC"), (7, b"dvcC"), (8, b"dvvC"), (9, b"dvvC"), (10, b"dvvC"), (11, b"dvwC"), (20, b"dvwC"), (127, b"dvwC")]
-        {
+        for (profile, kind) in [
+            (0, b"dvcC"),
+            (5, b"dvcC"),
+            (7, b"dvcC"),
+            (8, b"dvvC"),
+            (9, b"dvvC"),
+            (10, b"dvvC"),
+            (11, b"dvwC"),
+            (19, b"dvwC"),
+            (20, b"dvvC"),
+            (21, b"dvwC"),
+            (127, b"dvwC"),
+        ] {
             let dv = DolbyVisionConfig::new(profile, 63, false, true, false, 15).unwrap();
             assert_eq!(dv.box_kind(), FourCc(*kind), "profile {profile}");
             assert_eq!(dv.record().len(), DolbyVisionConfig::MAX_RECORD_LEN);

@@ -72,13 +72,18 @@ impl Clipboard {
     }
 
     /// Replaces the clipboard with `flavors`, best first, unless fenced. What
-    /// [`holds_ours`](Self::holds_ours) compares is the flavour the backend reports it wrote.
+    /// [`holds_ours`](Self::holds_ours) compares is the flavour the backend reports it wrote, or
+    /// the bitmap's [`image_signature`] when the backend wrote pixels.
     pub fn write(&mut self, flavors: &[Flavor]) -> Result<Written, ClipboardError> {
         if self.synthetic {
             return Ok(Written::Fenced);
         }
         let wrote = self.backend.write(flavors)?;
-        self.ours = flavors.get(wrote).map(|f| Ours::Flavor { mime: f.mime.to_string(), hash: hash_bytes(&f.data) });
+        self.ours = self
+            .backend
+            .written_image_signature()
+            .map(Ours::Image)
+            .or_else(|| flavors.get(wrote).map(|f| Ours::Flavor { mime: f.mime.to_string(), hash: hash_bytes(&f.data) }));
         Ok(Written::Written)
     }
 

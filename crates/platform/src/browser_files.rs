@@ -11,6 +11,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 use crate::browser::{DownloadOptions, download_bytes};
+use crate::pick_budget::{PickedFile, read_picked};
 
 /// How much a browser pick may hand over.
 #[derive(Clone, Copy, Debug)]
@@ -117,6 +118,20 @@ impl State {
                 _ => None,
             })
             .fold(0, usize::saturating_add)
+    }
+}
+
+impl PickedFile for rfd::FileHandle {
+    fn name(&self) -> String {
+        self.file_name()
+    }
+
+    fn size(&self) -> f64 {
+        self.inner().size()
+    }
+
+    fn read(&self) -> impl std::future::Future<Output = Vec<u8>> {
+        rfd::FileHandle::read(self)
     }
 }
 
@@ -354,21 +369,9 @@ impl Files for BrowserFiles {
                 }
                 return;
             }
-            let mut files = Vec::new();
-            let mut this_pick = 0usize;
-            for handle in handles.into_iter().take(limits.files) {
-                let mut bytes = handle.read().await;
-                // Several files waiting to be taken stay under a byte cap. A file over it answers empty, so
-                // the feature reports that file on its own.
-                if many {
-                    let held = lock(&state).held_bytes().saturating_add(this_pick);
-                    if held.saturating_add(bytes.len()) > limits.pending_bytes {
-                        bytes = Vec::new();
-                    }
-                }
-                this_pick = this_pick.saturating_add(bytes.len());
-                files.push((handle.file_name(), bytes));
-            }
+            // Several files waiting to be taken stay under a byte cap, checked on each file's size before it is read.
+            let handles: Vec<_> = handles.into_iter().take(limits.files).collect();
+            let files = read_picked(handles, many, limits.pending_bytes, || lock(&state).held_bytes()).await;
             let picked = if files.is_empty() { Picked::Cancelled } else { Picked::Contents(files) };
             finish(&state, &wake, id, picked);
         });
