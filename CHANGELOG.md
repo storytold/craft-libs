@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a layer that resizes by its corners only
+
+- New `Resize::corners_only` field and `Overlay::resize_corners_only`, off by default, so existing layers are
+  unchanged. With it on, only the corner grips of the resize edges stand: a popover with `RIGHT` and `BOTTOM` resizes
+  by its bottom right corner and not by either edge. Keyboard Size mode still moves the edges
+  (storytold/photocraft#19786).
+
 ### craft-ui-widgets: semibold document tab titles can use the regular-width face
 
 - `TabTitleWidth`, an env value an app sets at its root, picks the face of a standard-size document tab's title under
