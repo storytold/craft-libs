@@ -41,6 +41,7 @@ struct Scene {
     selected: usize,
     fields: bool,
     policy: Option<ScalarKeyPolicy>,
+    page_bounds: Option<(f64, f64)>,
     pointer_native: bool,
     pointer_model_step: Option<f64>,
     track_press: TrackPress,
@@ -79,6 +80,7 @@ impl Rig {
             selected: 0,
             fields,
             policy,
+            page_bounds: None,
             pointer_native: false,
             pointer_model_step: None,
             track_press: TrackPress::OnRelease,
@@ -117,7 +119,8 @@ impl Rig {
                         continue;
                     }
                     let name = if row == 0 { "Exposure" } else { "Contrast" };
-                    let (range, grid) = if row == 0 { (-4.0..=4.0, 0.01) } else { (-100.0..=100.0, 1.0) };
+                    let (range, grid) =
+                        if row == 0 { (scene.page_bounds.map_or(-4.0..=4.0, |(min, max)| min..=max), 0.01) } else { (-100.0..=100.0, 1.0) };
                     let mut value = scene.values[selected][row];
                     let row_policy = scene
                         .policy
@@ -1016,6 +1019,29 @@ fn track_pages_count_pointer_grid_steps_in_both_directions() {
             let at = Pos2::new(slider.left() + slider.width() * fraction, thumb.y);
             rig.fixture.click_at(at).settle();
             close(rig.scene.borrow().values[0][0], expected);
+        }
+    }
+}
+
+#[trial]
+fn track_page_keeps_finite_out_of_range_sum_before_pointer_grid_clamping_at_off_grid_bounds() {
+    for fields in [false, true] {
+        for ((min, max), current, fraction, expected) in [((90.0, 94.0), 90.0, 0.85, 94.0), ((-94.0, -90.0), -90.0, 0.15, -94.0)] {
+            let mut rig = pointer_grid_rig(fields, Some(10.0));
+            {
+                let mut scene = rig.scene.borrow_mut();
+                scene.page_bounds = Some((min, max));
+                scene.values[0][0] = current;
+                scene.track_press = TrackPress::PageOnRelease(NonZeroU8::MIN);
+            }
+            rig.fixture.settle();
+            rig.focus_slider(0);
+            let slider = rig.fixture.by_role(Role::SLIDER)[0];
+            let owner = rig.fixture.ctx().memory(|memory| memory.focused()).expect("real slider focus");
+            let thumb = rig.fixture.part_rect(owner, Slider::THUMB).expect("real thumb part");
+            let at = Pos2::new(slider.rect.left() + thumb.width() * 0.5 + (slider.rect.width() - thumb.width()) * fraction, thumb.center().y);
+            rig.fixture.click_at(at).settle();
+            assert_eq!(rig.scene.borrow().values[0][0], expected, "fields={fields}, range={min}..={max}");
         }
     }
 }

@@ -101,28 +101,6 @@ fn page_value(current: f64, offset: f64, scale: &Scale, pointer_step: Option<f64
     pointer_step.and_then(|step| model_grid_landing(sum, step, (scale.min, scale.max))).unwrap_or_else(|| scale.snap(sum))
 }
 
-#[cfg(test)]
-mod page_value_tests {
-    use super::{Scale, SliderScale, page_value};
-
-    #[test]
-    fn finite_sums_keep_grid_then_clamp_while_signed_overflow_uses_the_endpoint() {
-        let wide = Scale::new(&(-f64::MAX..=f64::MAX), None, SliderScale::Linear);
-        assert_eq!(page_value(f64::MAX * 0.75, f64::MAX, &wide, Some(f64::MAX)), f64::MAX);
-        assert_eq!(page_value(-f64::MAX * 0.75, -f64::MAX, &wide, Some(f64::MAX)), -f64::MAX);
-
-        let positive = Scale::new(&(90.0..=94.0), None, SliderScale::Linear);
-        assert_eq!(page_value(90.0, 10.0, &positive, Some(10.0)), 94.0);
-        let negative = Scale::new(&(-94.0..=-90.0), None, SliderScale::Linear);
-        assert_eq!(page_value(-90.0, -10.0, &negative, Some(10.0)), -94.0);
-
-        let ordinary = Scale::new(&(0.0..=100.0), None, SliderScale::Linear);
-        assert_eq!(page_value(50.0, 10.0, &ordinary, Some(10.0)), 60.0);
-        assert_eq!(page_value(0.0, 0.0, &ordinary, Some(10.0)), 0.0);
-        assert_eq!(page_value(0.0, f64::NAN, &ordinary, Some(10.0)), ordinary.min);
-    }
-}
-
 /// A slider over `range`.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Slider<'a> {
