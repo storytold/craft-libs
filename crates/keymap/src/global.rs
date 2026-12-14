@@ -695,8 +695,8 @@ impl KeyMap {
     /// press with Shift, which the keymap writes without Shift (Ctrl+. for Ctrl+Shift+; on French
     /// AZERTY): the hotkey adds Shift, and the chord is refused when it holds Shift itself. Other
     /// keys must be at level 1. Other groups must not type a different key a chord names at the
-    /// level the grab selects. The comparison uses level 2 for symbols that add Shift and level 1
-    /// for other keys. Letters are compared without case. Digits match either level in the other group.
+    /// level selected by the registered modifiers. Letters are compared without case. Digits match
+    /// either level in the other group.
     fn grab(&self, hotkey: HotKey, chord: Chord) -> Result<(HotKey, u64), GlobalError> {
         let keysym = x11_keysym(hotkey.key).ok_or(GlobalError::Unbindable(chord))?;
         let (keycode, keysyms) = self.first_key(keysym).ok_or(GlobalError::Unbindable(chord))?;
@@ -720,7 +720,7 @@ impl KeyMap {
         } else {
             return Err(GlobalError::Unbindable(chord));
         };
-        let selected = if level == 2 && chord.key.is_symbol() { 1 } else { 0 };
+        let selected = usize::from(grabbed.mods.contains(Modifiers::SHIFT));
         if keysyms.iter().take(4).enumerate().any(|(i, &k)| {
             i / 2 != group
                 && i % 2 == selected
@@ -1984,6 +1984,14 @@ mod tests {
         for text in ["Ctrl+.", "Ctrl+;"] {
             assert_eq!(slot(&map, text), Err(GlobalError::Unbindable(chord(text))));
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[test]
+    fn x11_chords_holding_shift_compare_the_grabbed_level_in_other_groups() {
+        let map = key_map(&[(59, [0x3b, 0x2e, 0x3b, 0x2c, 0, 0])]);
+        assert!(slot(&map, "Ctrl+;").is_ok(), "both groups give semicolon without Shift");
+        assert_eq!(slot(&map, "Ctrl+Shift+;"), Err(GlobalError::Unbindable(chord("Ctrl+Shift+;"))));
     }
 
     #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
