@@ -859,6 +859,13 @@ fn a_scrub_stops_at_a_clips_end_by_its_setting_or_with_shift() {
         assert_eq!(at == end, stops, "snapping {snap}, the playhead's {snap_playhead}, {held:?}: {at:?} against {end:?}");
         // the pointer is let go past the clip's end: a playhead that did not stop there followed it, and did not stay behind
         assert!(stops || at > end, "snapping {snap}, the playhead's {snap_playhead}, {held:?}: {at:?} follows the pointer past {end:?}");
+        // ...and is under the pointer, to the frame
+        let frame = panel.at(V2, (end + RATE.tick_of(1)).seconds()).x - panel.at(V2, end.seconds()).x;
+        let off = (panel.at(V2, at.seconds()).x - to.x).abs();
+        assert!(
+            stops || off <= frame,
+            "snapping {snap}, the playhead's {snap_playhead}, {held:?}: {off} points from the pointer, a frame is {frame}"
+        );
     }
 }
 
