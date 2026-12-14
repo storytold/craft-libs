@@ -17,7 +17,7 @@ use craft_ui::contract::{
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
-use craft_ui::list::{HoverTint, List};
+use craft_ui::list::{HoverTint, List, SelectedTint};
 use craft_ui::runtime::env::{Env, Label, with_env};
 use egui::Ui;
 
@@ -119,17 +119,22 @@ pub(super) fn show_body<T: LayerTree>(
             }
         })
     };
-    // A host's tint (LayersPanel::hover_tint) stands on the rows' scope alone: other lists in the app keep the theme's
-    // hover fill. Without a tint the rows draw exactly as before.
-    let out = match cx.hover_tint {
-        Some(color) => with_env(
+    // A host's tints (LayersPanel::hover_tint, LayersPanel::selected_tint) stand on the rows' scope alone: other lists in
+    // the app keep the theme's fills. Without a tint the rows draw exactly as before.
+    let out = match (cx.hover_tint, cx.selected_tint) {
+        (None, None) => show_rows(ui),
+        (hover, selected) => with_env(
             ui,
             |overrides| {
-                overrides.values.set(HoverTint::new(color));
+                if let Some(color) = hover {
+                    overrides.values.set(HoverTint::new(color));
+                }
+                if let Some(color) = selected {
+                    overrides.values.set(SelectedTint::new(color));
+                }
             },
             show_rows,
         ),
-        None => show_rows(ui),
     };
 
     // The memoized order is the only filtering truth. Keep the list present even with no
