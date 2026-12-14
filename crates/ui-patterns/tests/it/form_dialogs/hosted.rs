@@ -497,7 +497,7 @@ fn export_as_writes_one_file_per_scale_all_row_and_only_from_its_button() {
         }
     }
     let third = fixture.by_label("Remove size 3").expect("the third row's trash button after scrolling");
-    assert!(fixture.visible(&third).is_some(), "the third row is visible before its button is clicked");
+    let third = fixture.visible(&third).expect("the third row's visible part after scrolling");
     fixture.click(&third).idle(4);
     assert_eq!(options(&host).scale_all.len(), 2);
 

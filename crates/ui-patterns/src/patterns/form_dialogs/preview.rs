@@ -572,6 +572,11 @@ impl Component for PreviewPane<'_> {
                     self.pressed = Self::picture_point(pos, well, shown, texture.size);
                 }
             }
+            PressPhase::DragStart { start, pos, .. } if !self.fixed => {
+                // The first drag phase carries the movement since the press; later Drag phases carry per-frame deltas.
+                next.offset += pos - start.origin;
+                cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
+            }
             PressPhase::DragStart { start, pos, .. } if self.fixed && start.button == PointerButton::Primary => {
                 self.pressed = Self::picture_point(pos, well, shown, texture.size);
             }
@@ -730,38 +735,6 @@ fn align_picture_origin(picture: Rect, clip: Rect, pixels_per_point: f32) -> Rec
     let origin =
         egui::pos2(snap(picture.min.x, picture.width(), clip.min.x, clip.max.x), snap(picture.min.y, picture.height(), clip.min.y, clip.max.y));
     Rect::from_min_size(origin, picture.size())
-}
-
-#[cfg(test)]
-mod pixel_alignment_tests {
-    use super::align_picture_origin;
-    use egui::{Rect, pos2, vec2};
-
-    #[test]
-    fn aligns_the_fit_axis_and_keeps_the_trailing_clip_edge_covered() {
-        let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.3, 50.0));
-        let picture = Rect::from_min_size(pos2(-0.3, 10.1), vec2(100.6, 20.0));
-        let aligned = align_picture_origin(picture, clip, 2.0);
-
-        assert_eq!(aligned.min.x, 0.0, "rounding would uncover the trailing clip edge, so snap outwards");
-        assert!(aligned.max.x >= clip.max.x);
-        assert_eq!(aligned.min.y, 10.0, "the axis that fits still aligns to the device-pixel grid");
-        assert_eq!(aligned.size(), picture.size(), "snapping does not change zoom or the source-to-UV scale");
-    }
-
-    #[test]
-    fn keeps_the_leading_clip_edge_covered_when_rounding_would_expose_it() {
-        let clip = Rect::from_min_max(pos2(0.3, 0.0), pos2(100.6, 50.0));
-        let picture = Rect::from_min_size(pos2(0.3, 10.1), vec2(100.6, 20.0));
-        let nearest = (picture.min.x * 2.0).round() / 2.0;
-        assert_eq!(picture.min.x, clip.min.x, "the picture is settled against the leading edge");
-        assert!(nearest > clip.min.x, "nearest-pixel rounding would uncover the leading edge");
-        let aligned = align_picture_origin(picture, clip, 2.0);
-
-        assert_eq!(aligned.min.x, 0.0, "rounding would uncover the leading clip edge, so snap outwards");
-        assert!(aligned.min.x <= clip.min.x);
-        assert_eq!(aligned.min.y, 10.0, "the fit axis remains pixel aligned");
-    }
 }
 
 /// What a zoom row reports.

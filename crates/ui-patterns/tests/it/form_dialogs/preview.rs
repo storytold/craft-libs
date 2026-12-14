@@ -6,7 +6,7 @@ use craft_ui::patterns::form_dialogs::{PreviewPane, PreviewView, PreviewZoom};
 use craft_ui::runtime::env::{ZoomPrecision, with_env};
 use craft_ui::testing::{Fixture, trial};
 use egui::load::SizedTexture;
-use egui::{Key, Modifiers, Pos2, TextureId, Vec2, pos2, vec2};
+use egui::{Key, Modifiers, Pos2, Rect, TextureId, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -97,6 +97,49 @@ fn a_click_reports_the_picture_point_under_it() {
     assert!(near(centred, pos2(PICTURE.x / 2.0 + 2.0, PICTURE.y / 2.0 + 1.0)) && moved, "{centred:?} {moved}");
     let (kept, moved) = click(8.0, false, vec2(16.0, 8.0));
     assert!(near(kept, pos2(PICTURE.x / 2.0 + 2.0, PICTURE.y / 2.0 + 1.0)) && !moved, "{kept:?} {moved}");
+}
+
+/// Pixel-aligned painting covers either settled pan edge and keeps a fitting axis on the device-pixel grid.
+#[trial]
+fn pixel_aligned_pictures_cover_pan_edges_and_align_the_fitting_axis() {
+    let view = Rc::new(RefCell::new(PreviewView::new(CanvasTransform::new(1.0, Vec2::ZERO))));
+    let shown_view = Rc::clone(&view);
+    let painted = Rc::new(RefCell::new(None::<(Rect, Rect, f32)>));
+    let observed = Rc::clone(&painted);
+    let mut fixture = Fixture::new(move |ui| {
+        let view = shown_view.borrow().clone();
+        let observed = Rc::clone(&observed);
+        let pane = PreviewPane::new("Preview", SizedTexture::new(TextureId::default(), vec2(800.0, 160.0)), &view)
+            .pixel_aligned_origin(true)
+            .overlay(move |painter, _, picture| {
+                *observed.borrow_mut() = Some((painter.painter.clip_rect(), picture, painter.pixels_per_point()));
+            });
+        let _ = pane.show(ui);
+    });
+    fixture.room(vec2(400.0, 300.0)).pixels_per_point(2.0).settle();
+
+    let observation = || painted.borrow().expect("the preview overlay sees the painted picture");
+    let on_device_pixel = |origin: f32, pixels_per_point: f32| (origin * pixels_per_point - (origin * pixels_per_point).round()).abs() < 0.01;
+    let (clip, fitted, pixels_per_point) = observation();
+    assert!(fitted.height() < clip.height(), "the vertical axis fits: {fitted:?} in {clip:?}");
+    assert_eq!(fitted.size(), vec2(800.0, 160.0), "pixel alignment does not change the picture scale");
+    assert!(on_device_pixel(fitted.min.y, pixels_per_point), "the fitting axis aligns: {fitted:?}");
+
+    view.borrow_mut().transform.offset.x = 10_000.0;
+    fixture.settle();
+    let (clip, leading, pixels_per_point) = observation();
+    assert!(leading.width() > clip.width(), "the horizontal axis overflows: {leading:?} in {clip:?}");
+    assert_eq!(leading.size(), fitted.size(), "panning preserves the picture scale");
+    assert!(leading.min.x <= clip.min.x, "the leading edge stays covered: {leading:?} in {clip:?}");
+    assert!(on_device_pixel(leading.min.x, pixels_per_point), "the leading edge aligns: {leading:?}");
+
+    view.borrow_mut().transform.offset.x = -10_000.0;
+    fixture.settle();
+    let (clip, trailing, pixels_per_point) = observation();
+    assert!(trailing.width() > clip.width(), "the horizontal axis still overflows: {trailing:?} in {clip:?}");
+    assert_eq!(trailing.size(), fitted.size(), "panning preserves the picture scale");
+    assert!(trailing.max.x >= clip.max.x, "the trailing edge stays covered: {trailing:?} in {clip:?}");
+    assert!(on_device_pixel(trailing.min.y, pixels_per_point), "the fitting axis remains aligned: {trailing:?}");
 }
 
 /// The zoom text the row shows for `scale`, under the env's zoom precision when one is given.
