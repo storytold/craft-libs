@@ -758,6 +758,18 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
                 pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
+                // A field result that crosses this mark keeps its text buffered until
+                // the field ends, but its objects belong to this paragraph (before the
+                // result buffered objects, they were emitted here): flush them now and
+                // remember their anchors, so `finish_field` skips the anchors it no
+                // longer owns. Boundaries stay buffered, as they always were.
+                if let Some(result) = field.as_mut().and_then(|f| f.sep.as_mut()) {
+                    let objects = std::mem::take(&mut result.objects);
+                    for (off, props, obj) in objects {
+                        result.early.push(off);
+                        pb.push_object(obj, props);
+                    }
+                }
                 let done = std::mem::take(&mut pb);
                 out.push(ParaOut {
                     para: Paragraph {
@@ -918,6 +930,10 @@ struct FieldResult {
     /// references): (byte offset of the anchor in `text`, the anchor's properties, object),
     /// in encounter order.
     objects: Vec<(usize, CharProps, InlineObject)>,
+    /// Byte offsets of anchors whose objects were already emitted into an earlier
+    /// paragraph (the result crossed a paragraph mark before the field ended);
+    /// `finish_field` skips these anchors instead of emitting an object for them.
+    early: Vec<usize>,
 }
 
 impl FieldResult {
@@ -1001,6 +1017,7 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
         let mut byte_pos = 0usize;
         let mut marks = result.marks.into_iter().peekable();
         let mut objects = result.objects.into_iter().peekable();
+        let mut early = result.early.into_iter().peekable();
         for (len, props) in result.runs {
             while marks.peek().is_some_and(|&(off, _)| off <= byte_pos) {
                 if let Some((_, obj)) = marks.next() {
@@ -1008,7 +1025,9 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
                 }
             }
             let run_end = byte_pos.saturating_add(len);
-            let has_mid = marks.peek().is_some_and(|&(off, _)| off < run_end) || objects.peek().is_some_and(|&(off, ..)| off < run_end);
+            let has_mid = marks.peek().is_some_and(|&(off, _)| off < run_end)
+                || objects.peek().is_some_and(|&(off, ..)| off < run_end)
+                || early.peek().is_some_and(|&off| off < run_end);
             let mut props = Some(props);
             let mut left = len;
             let mut need_push = true;
@@ -1022,16 +1041,34 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
                     }
                     // An object anchored here is emitted with its own anchor properties,
                     // not the link's; its anchor character is skipped in the result text.
-                    while objects.peek().is_some_and(|&(off, ..)| off == byte_pos) {
+                    // The loop stops when this run's bytes are spent: an adjacent object
+                    // belongs to its own run, whose formatting it must keep.
+                    let mut consumed_object = false;
+                    while left > 0 && objects.peek().is_some_and(|&(off, ..)| off == byte_pos) {
                         let Some((_, oprops, obj)) = objects.next() else { break };
                         pb.push_object(obj, oprops);
                         let clen = chars.next().map_or(3, |c| c.len_utf8());
                         byte_pos += clen;
                         left = left.saturating_sub(clen);
                         need_push = true;
+                        consumed_object = true;
                     }
                     if left == 0 {
                         break;
+                    }
+                    // After an object (or an anchor whose object an earlier paragraph
+                    // already took), marks at the new byte_pos are re-checked before
+                    // another character is consumed, so a boundary at the object's end
+                    // is not emitted after the following text.
+                    if consumed_object {
+                        continue;
+                    }
+                    if early.peek().is_some_and(|&off| off == byte_pos) {
+                        early.next();
+                        let clen = chars.next().map_or(3, |c| c.len_utf8());
+                        byte_pos += clen;
+                        left = left.saturating_sub(clen);
+                        continue;
                     }
                 }
                 let Some(c) = chars.next() else { break };
@@ -1055,6 +1092,20 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
     }
     let mut marks = result.marks;
     let mut objects = result.objects;
+    // The cached result text omits the buffered objects' anchors: it is read as the
+    // field's plain text, and an object's U+FFFC is not part of it (a + picture + b
+    // caches "ab"). Only the recorded anchor offsets are dropped, so a genuine U+FFFC
+    // elsewhere in the text survives. Hyperlink results keep their anchors — the
+    // emission above indexes into their text by offset.
+    let mut anchor_offsets: Vec<usize> = objects.iter().map(|(off, ..)| *off).collect();
+    anchor_offsets.extend_from_slice(&result.early);
+    anchor_offsets.sort_unstable();
+    let mut cached = String::with_capacity(result.text.len());
+    for (at, c) in result.text.char_indices() {
+        if anchor_offsets.binary_search(&at).is_err() {
+            cached.push(c);
+        }
+    }
     if !result.text.is_empty() {
         // Boundaries and objects at offset 0 precede the field anchor; every boundary
         // there was recorded before any object anchored there (a CP's boundaries are
@@ -1069,7 +1120,7 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
         }
     }
     pb.push('\u{FFFC}', f.anchor);
-    pb.objects.push(InlineObject::Field { instr, result: result.text, locked: false, dirty: false, code: false, form: String::new() });
+    pb.objects.push(InlineObject::Field { instr, result: cached, locked: false, dirty: false, code: false, form: String::new() });
     flush_rest(pb, marks, objects);
 }
 
