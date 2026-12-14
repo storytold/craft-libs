@@ -8,15 +8,16 @@
 //!
 //! Done: every cross-reference form (tables, streams, hybrid `/XRefStm`), object streams, repair
 //! by scanning, encryption on load and save (R2–R6, crypt filters, `/EFF`), incremental writing,
-//! and full saves that pack objects into compressed object streams with a cross-reference stream.
-//! Not yet: streaming very large files within a memory budget, and linearized output.
+//! full saves that pack objects into compressed object streams with a cross-reference stream, and
+//! linearized (fast web view) full saves ([`write_linearized`]).
+//! Not yet: streaming very large files within a memory budget.
 
 mod budget;
 mod bytes;
-/// Content streams: operators with source spans, inline images, the serializer, matrices.
 #[cfg(feature = "content")]
 pub mod content;
 mod document;
+mod linearize;
 mod object;
 pub mod page_labels;
 mod parser;
@@ -25,6 +26,9 @@ mod writer;
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod testkit;
+// For the cos tests (tests/cos/encryption.rs), which are not built for the web.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use security::{ALL_FOLLOWED, ALL_FOLLOWED_LIMIT, MAX_FOLLOWED};
 
 pub use crate::crypt::{
     Algorithm, Auth, Method as CryptMethod, NewEncryption, Permissions, SecurityHandler, effective_password, pdfdoc_byte, pdfdoc_char,
@@ -32,9 +36,10 @@ pub use crate::crypt::{
 pub use budget::{DecodeBudget, ImageBudget, MAX_PAGE_DECODED, MAX_PAGE_FORMS, MAX_REDACTED_IMAGE_PIXELS};
 pub use bytes::Bytes;
 pub use document::{DECODE_PARMS_KEYS, Document, ReadState, Revision, SourceIdentity, XrefEntry};
+pub use linearize::write_linearized;
 pub use object::{Dict, MAX_DECODED, MAX_JBIG2_GLOBALS, Name, ObjRef, Object, PdfString, Stream, TextChars};
 pub use parser::{Lexer, is_whitespace, parse_indirect};
-pub use writer::{SaveOptions, civil_from_days, new_file_id, pdf_date, reachable_objects, serialize, write_full, write_incremental};
+pub use writer::{SaveOptions, civil_from_days, new_file_id, pdf_date, reachable_objects, serialize, write_full, write_full_to, write_incremental};
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]
 pub enum CosError {
@@ -58,4 +63,8 @@ pub enum CosError {
     Poisoned,
     #[error("this document was opened read-only with a decode limit and cannot be saved")]
     ReadOnlyLimit,
+    /// The output sink given to [`write_full_to`] failed. `kind` is the sink's
+    /// [`std::io::ErrorKind`], for callers that branch on it; `message` is the error's text.
+    #[error("writing the output failed: {message}")]
+    Io { kind: std::io::ErrorKind, message: String },
 }

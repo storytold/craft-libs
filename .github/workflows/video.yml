@@ -3,9 +3,9 @@ name: Shared video
 on:
   push:
     branches: [main]
-    paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
+    paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "crates/snappy/**", "crates/jpeg/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
   pull_request:
-    paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
+    paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "crates/snappy/**", "crates/jpeg/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
   workflow_dispatch:
 
 permissions:
@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
@@ -58,7 +58,7 @@ jobs:
     name: Video tests with ffmpeg
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1

@@ -5,7 +5,7 @@ use crate::font::{Font, StandardFont};
 use crate::interpret::state::{ClipType, State, TextStateFont};
 use crate::ocg::OcgState;
 use crate::util::{BezPathExt, Float64Ext};
-use crate::{ClipPath, Device, FillRule, InterpreterSettings, InterpreterWarning, StrokeProps};
+use crate::{ClipPath, Device, FillRule, InterpreterSettings, StrokeProps};
 use hayro_syntax::content::ops::Transform;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
@@ -38,9 +38,11 @@ std::thread_local! {
     // `InterpreterWarning::ContentTruncated`.
     static CONTENT_TRUNCATED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     // PdfCraft patch (89): the form XObjects being drawn on this page, outermost first, across
-    // the contexts of the tiling patterns, Type 3 glyphs, soft masks and groups painted while
-    // they draw. A form already on it draws itself and is skipped. Its length is bounded by the
-    // nesting limits: every form on it is nested in the ones before it.
+    // the contexts of the groups painted while they draw; a soft mask's group, a tiling pattern's
+    // cell and a Type 3 glyph's procedure draw within the forms where the mask or pattern was set
+    // or the glyph was shown (`drawing_within`). A form already on it draws itself and is
+    // skipped. Its length is bounded by the nesting limits: every form on it is nested in the
+    // ones before it.
     static FORMS_DRAWING: RefCell<Vec<hayro_syntax::object::ObjectIdentifier>> =
         const { RefCell::new(Vec::new()) };
 }
@@ -136,6 +138,41 @@ pub(crate) fn hold_content(len: usize) -> Option<HeldContent> {
 /// PdfCraft patch: count `len` bytes held for the rest of the page (its own contents).
 pub(crate) fn charge_content(len: usize) {
     CONTENT_LEFT.with(|c| c.set(c.get().saturating_sub(len)));
+}
+
+/// PdfCraft patch (89): the forms being drawn now, outermost first.
+pub(crate) fn forms_drawing() -> Vec<hayro_syntax::object::ObjectIdentifier> {
+    FORMS_DRAWING.with(|forms| forms.try_borrow().map(|f| f.clone()).unwrap_or_default())
+}
+
+/// PdfCraft patch (89): runs `draw` with `forms` as the forms being drawn, then puts back the
+/// ones it replaced. A soft mask draws its group where the masked content paints, inside forms
+/// that only use the mask; it is nested in the forms drawing where it was set. A tiling pattern's
+/// cell and a Type 3 glyph's procedure are likewise nested in the forms drawing where the pattern
+/// was set or the glyph was shown, wherever the device interprets them.
+pub(crate) fn drawing_within<R>(
+    forms: &[hayro_syntax::object::ObjectIdentifier],
+    draw: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Vec<hayro_syntax::object::ObjectIdentifier>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = std::mem::take(&mut self.0);
+            FORMS_DRAWING.with(|forms| {
+                if let Ok(mut forms) = forms.try_borrow_mut() {
+                    *forms = outer;
+                }
+            });
+        }
+    }
+    let outer = FORMS_DRAWING.with(|current| {
+        current
+            .try_borrow_mut()
+            .map(|mut current| std::mem::replace(&mut *current, forms.to_vec()))
+    });
+    // Restored on unwind too, so a caught panic leaves the stack of the forms still drawing.
+    let _restore = outer.ok().map(Restore);
+    draw()
 }
 
 /// PdfCraft patch (18): whether content was skipped because the page's budget ran out.
@@ -239,9 +276,24 @@ impl<'a> InterpreterCache<'a> {
     }
 }
 
+/// The clip contributed by the current text object, pending until `ET`.
+#[derive(Default)]
+pub(crate) struct TextClip {
+    /// Glyph outlines in device space, using the transform at each text show.
+    pub(crate) path: BezPath,
+}
+
+/// The stream-local state to restore when interpretation returns to the caller.
+pub(crate) struct StreamState {
+    floor: usize,
+    text_clip: TextClip,
+}
+
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
 pub struct Context<'a> {
     states: Vec<State<'a>>,
+    /// Pending glyph outlines belong to a text object and are outside the `q/Q` state stack.
+    pub(crate) text_clip: TextClip,
     path: BezPath,
     sub_path_start: Point,
     last_point: Point,
@@ -257,9 +309,8 @@ pub struct Context<'a> {
     /// a limit was reached, the clip count to return to at its `Q`.
     saved_bytes: usize,
     skipped_saves: Vec<usize>,
-    /// PdfCraft patch (68): the `num_states` at which the nested content stream (a form, an
-    /// appearance, a glyph or pattern cell) being interpreted started, or 0 in page content. A
-    /// `Q` there has no `q` of its own stream to match (see `stream_floor_reached`).
+    /// The graphics-state depth at entry to page or nested content. A `Q` at this depth has
+    /// no matching `q` in the current content.
     stream_floor: usize,
     // PdfCraft patch (63).
     /// This is the content of a luminosity soft mask whose group colour space is `/DeviceCMYK`,
@@ -286,7 +337,6 @@ fn state_bytes(state: &State<'_>) -> usize {
                 .saturating_mul(size_of::<f32>()),
         )
         .saturating_add(state.clips.len().saturating_mul(size_of::<ClipType>()))
-        .saturating_add(state.text_state.clip_paths.elements().len().saturating_mul(size_of::<PathEl>()))
 }
 
 impl<'a> Context<'a> {
@@ -343,6 +393,7 @@ impl<'a> Context<'a> {
             sub_path_start: Point::default(),
             clip: None,
             bbox: vec![bbox],
+            text_clip: TextClip::default(),
             path: BezPath::new(),
             interpreter_cache: cache.clone(),
             ocg_state,
@@ -368,7 +419,8 @@ impl<'a> Context<'a> {
     /// The forms being drawn are those of this page's context and of every context painting
     /// inside it (a tiling pattern, a Type 3 glyph, a soft mask or a group), so a form that
     /// reaches itself through one of those is skipped too, while a form drawn again after it
-    /// has finished draws as usual.
+    /// has finished draws as usual. A soft mask, tiling pattern or Type 3 glyph draws inside
+    /// the forms it was set in, wherever the device interprets it ([`drawing_within`]).
     pub(crate) fn enter_form(
         &mut self,
         id: Option<hayro_syntax::object::ObjectIdentifier>,
@@ -609,16 +661,19 @@ impl<'a> Context<'a> {
         self.get().graphics_state.stroke_props.clone()
     }
 
-    /// PdfCraft patch (68): starts a nested content stream at the current depth and returns the
-    /// floor of the stream it runs inside, for `leave_stream`.
-    pub(crate) fn enter_stream(&mut self) -> usize {
+    /// Start page or nested content with its own pending text clip and graphics-state floor.
+    pub(crate) fn enter_stream(&mut self) -> StreamState {
         let depth = self.num_states();
-        std::mem::replace(&mut self.stream_floor, depth)
+        StreamState {
+            floor: std::mem::replace(&mut self.stream_floor, depth),
+            text_clip: std::mem::take(&mut self.text_clip),
+        }
     }
 
-    /// PdfCraft patch (68): ends a content stream begun with `enter_stream`.
-    pub(crate) fn leave_stream(&mut self, outer_floor: usize) {
-        self.stream_floor = outer_floor;
+    /// Discard unfinished text clipping before returning to the enclosing content.
+    pub(crate) fn leave_stream(&mut self, outer: StreamState) {
+        self.stream_floor = outer.floor;
+        self.text_clip = outer.text_clip;
     }
 
     /// PdfCraft patch (68): every `q` of the current content stream has been matched, so a `Q`

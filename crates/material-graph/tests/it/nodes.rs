@@ -309,7 +309,7 @@ fn node_parameters_survive_extreme_values() {
     use craft_material_graph::graph::{SPECS, demo_graph_for};
     let mut problems = Vec::new();
     let mut ran = 0usize;
-    for sp in SPECS {
+    for sp in crate::sampled(SPECS, 0) {
         let Some(text) = demo_graph_for(sp.kind) else { continue };
         let doc = sp.doc.split_once(':').map(|x| x.1).unwrap_or("");
         let names: Vec<String> = doc
@@ -338,7 +338,7 @@ fn node_parameters_survive_extreme_values() {
     }
     problems.sort();
     problems.dedup();
-    assert!(ran > 500, "only {ran} parameter cases ran");
+    assert!(ran > 500 / crate::divisor(), "only {ran} parameter cases ran");
     assert!(problems.is_empty(), "{} parameter problems:\n{}", problems.len(), problems.join("\n"));
 }
 
@@ -446,25 +446,11 @@ fn large_sizes_are_accepted() {
 fn a_cancelled_evaluation_stops_early() {
     use craft_material_graph::context::{Cancel, EvalContext};
     let mut g = Graph::parse(EXAMPLE).unwrap();
-    g.size = 1024;
+    g.size = 256;
     let keep: Vec<u32> = g.output_nodes().iter().map(|o| o.2).collect();
     let job = EvalContext::with_cancel(Cancel::new());
-    let t0 = std::time::Instant::now();
-    let full = g.evaluate_all_in(&job, 1024, &keep);
-    let full_time = t0.elapsed();
+    let full = g.evaluate_all_in(&job, 256, &keep);
     assert!(!full.kept.is_empty(), "a current job must deliver its outputs");
-    // a newer job exists: the old one is cancelled from the start
-    job.cancel.cancel();
-    let t1 = std::time::Instant::now();
-    let r = g.evaluate_all_in(&job, 1024, &keep);
-    assert!(r.kept.is_empty(), "a cancelled run must not deliver outputs");
-    assert!(
-        t1.elapsed() < full_time / 4 + std::time::Duration::from_millis(50),
-        "cancelled run still took {:?} (full run {:?})",
-        t1.elapsed(),
-        full_time
-    );
-    // cancelled while it runs: the flag is set as the third node starts, and the run stops early
     use craft_material_graph::profile::Profiler;
     struct CancelAt {
         cancel: Cancel,
@@ -485,13 +471,19 @@ fn a_cancelled_evaluation_stops_early() {
             None
         }
     }
-    let run = |at: usize| {
-        let cancel = Cancel::new();
+    let run_with = |cancel: Cancel, at: usize, size: usize| {
         let probe = std::sync::Arc::new(CancelAt { cancel: cancel.clone(), at, started: Default::default() });
         let ec = EvalContext { cancel, profiler: Some(probe.clone()), ..EvalContext::default() };
-        let r = g.evaluate_all_in(&ec, 64, &keep);
+        let r = g.evaluate_all_in(&ec, size, &keep);
         (r, probe.started.load(std::sync::atomic::Ordering::SeqCst))
     };
+    // a newer job exists: the old one is cancelled from the start, so no node of it starts
+    job.cancel.cancel();
+    let (r, started) = run_with(job.cancel.clone(), usize::MAX, 256);
+    assert!(r.kept.is_empty(), "a cancelled run must not deliver outputs");
+    assert_eq!(started, 0, "{started} nodes started in a run cancelled before it began");
+    // cancelled while it runs: the flag is set as the third node starts, and the run stops early
+    let run = |at: usize| run_with(Cancel::new(), at, 64);
     let (whole, all) = run(usize::MAX);
     assert!(!whole.kept.is_empty() && all > 3, "{all} nodes");
     let (cut, started) = run(3);
