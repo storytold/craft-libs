@@ -192,6 +192,8 @@ pub(super) struct NumberCell {
     keeps_decimals: bool,
     /// Only the caption scrubs, as in an options bar ([`NumberField::label_scrub_only`]).
     bar: bool,
+    /// Typing and the step keys change only the text until it commits ([`NumberField::applies_on_commit`]).
+    on_commit: bool,
 }
 
 /// The units of an options bar length cell's units menu, in the menu's order (the Crop bar's, without Columns).
@@ -247,6 +249,7 @@ impl NumberCell {
             codec: NumberCodec::new(units.length_reader(lengths), decimals),
             keeps_decimals: false,
             bar: false,
+            on_commit: false,
         }
     }
 
@@ -269,6 +272,7 @@ impl NumberCell {
             codec: NumberCodec::new(units.reader(unit), decimals),
             keeps_decimals: false,
             bar: false,
+            on_commit: false,
         }
     }
 
@@ -315,6 +319,13 @@ impl NumberCell {
         self.lengths.map_or(UnitKind::Pixels, |lengths| lengths.shown)
     }
 
+    /// While the field has the focus, typing and the step keys change only its text; the value changes when the text
+    /// commits ([`NumberField::applies_on_commit`]).
+    pub fn applies_on_commit(mut self) -> Self {
+        self.on_commit = true;
+        self
+    }
+
     /// The field over the cell's value.
     pub fn field(&self) -> NumberField<'static> {
         let value = Bind::given(self.value);
@@ -324,7 +335,8 @@ impl NumberCell {
         };
         let field = field.range(self.range.clone()).codec(self.codec.clone());
         let field = if self.keeps_decimals { field.step_keeps_decimals() } else { field };
-        if self.bar { field.label_scrub_only() } else { field }
+        let field = if self.bar { field.label_scrub_only() } else { field };
+        if self.on_commit { field.applies_on_commit() } else { field }
     }
 
     /// The edit of the field shown in `ui`, an emptied field as `None`, and the alert of a typed value that was

@@ -70,12 +70,13 @@ pub struct StrokeCells<'a> {
     keeps_decimals: bool,
     unit: Option<UnitKind>,
     bar: bool,
+    on_commit: bool,
 }
 
 impl<'a> StrokeCells<'a> {
     /// The cells for `appearance`, in a document of `pixels_per_inch`.
     pub fn new(appearance: &'a ShapeAppearance, pixels_per_inch: f64) -> Self {
-        StrokeCells { appearance, pixels_per_inch, corners: true, stroke_open: None, keeps_decimals: false, unit: None, bar: false }
+        StrokeCells { appearance, pixels_per_inch, corners: true, stroke_open: None, keeps_decimals: false, unit: None, bar: false, on_commit: false }
     }
 
     /// Whether the style popover offers corner joins; off for an ellipse.
@@ -112,14 +113,23 @@ impl<'a> StrokeCells<'a> {
         self
     }
 
+    /// While the width field has the focus, typing and the step keys change only its text; the width changes when the
+    /// text commits (Enter, Tab, a click elsewhere) and Escape puts the text back. Off by default: the width applies
+    /// as it is typed.
+    pub fn applies_on_commit(mut self) -> Self {
+        self.on_commit = true;
+        self
+    }
+
     /// Adds the cells to the bar's row `ui` and reports each change.
     pub fn show(self, ui: &mut Ui) -> StrokeCellsOutput {
-        let StrokeCells { appearance, pixels_per_inch, corners, mut stroke_open, keeps_decimals, unit, bar } = self;
+        let StrokeCells { appearance, pixels_per_inch, corners, mut stroke_open, keeps_decimals, unit, bar, on_commit } = self;
         let env = Env::of(ui);
         let (words, units) = (env.words::<ShapeWords>(), env.units());
         let mut events = Vec::new();
         let cell = width_cell(&words, &units, pixels_per_inch, appearance);
         let cell = if bar { cell.bar_field() } else { cell };
+        let cell = if on_commit { cell.applies_on_commit() } else { cell };
         let cell = if keeps_decimals { cell.step_keeps_decimals() } else { cell };
         let cell = match unit {
             Some(unit) => cell.shown_in(&units, unit),

@@ -55,6 +55,8 @@ pub struct ShapeBarOutput {
 /// - [`length_units`](Self::length_units) shows the stroke width and the Radius each in its own unit, with a units
 ///   menu on a right click (Pixels, Inches, Centimeters, Millimeters, Points, Picas, the field's unit checked). A
 ///   pick, or a length typed in another of those units, is reported for the host to keep; the values stay in pixels.
+/// - The stroke width changes when its typed or stepped text commits (Enter, Tab, a click elsewhere), not on each key;
+///   Escape puts the text back. The kind's cell applies as it is typed.
 #[must_use = "show the cells with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 pub struct ShapeBar<'a> {
@@ -154,7 +156,7 @@ impl<'a> ShapeBar<'a> {
                 if let Some(out) = stroke.inner {
                     pass.take_chip(ShapePaint::Stroke, out);
                 }
-                let mut cells = StrokeCells::new(appearance, pixels_per_inch).corners(kind != ShapeKind::Ellipse).step_keeps_decimals().bar_field();
+                let mut cells = StrokeCells::new(appearance, pixels_per_inch).corners(kind != ShapeKind::Ellipse).step_keeps_decimals().bar_field().applies_on_commit();
                 if let Some(open) = stroke_open.as_mut() {
                     cells = cells.stroke_open(open.reborrowed());
                 }

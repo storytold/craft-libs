@@ -96,7 +96,8 @@ impl Lengths<'_> {
     /// to the host to word as an alert. `decimals` writes the field's number at up to that many decimals, without
     /// trailing zeros ([`NumberField::max_decimals`]: "12 pt", "0.01 pt"), and the report names its range's ends at
     /// exactly that many; `None` keeps the unit's own display. The field fills its grid cell. It is an options bar's
-    /// field: only its side label scrubs, and a drag on the field selects its text (photocraft#16814).
+    /// field: only its side label scrubs, and a drag on the field selects its text (photocraft#16814); typing and the
+    /// step keys change only its text until the text commits ([`NumberField::applies_on_commit`], photocraft#19757).
     pub(crate) fn row_with_alert(
         &self,
         ui: &mut Ui,
@@ -113,7 +114,8 @@ impl Lengths<'_> {
     }
 
     /// Both knobs: the field carries `key` and, with `decimals`, writes up to that many decimals and reports the
-    /// clamped out-of-range value with its ends at exactly that many. With `bar`, only the side label scrubs.
+    /// clamped out-of-range value with its ends at exactly that many. With `bar`, only the side label scrubs and the
+    /// value changes when the text commits.
     fn row_keyed_alert(
         &self,
         ui: &mut Ui,
@@ -131,7 +133,7 @@ impl Lengths<'_> {
                 .mixed_word(true)
                 .sizing(Sizing::FillWidth);
             let field = self.targeted(field);
-            let field = if bar { field.label_scrub_only() } else { field };
+            let field = if bar { field.label_scrub_only().applies_on_commit() } else { field };
             let field = match key {
                 Some(key) => field.doc_key(key),
                 None => field,
