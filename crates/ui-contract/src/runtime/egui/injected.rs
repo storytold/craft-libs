@@ -462,7 +462,7 @@ fn retarget(
     tree: Option<&AccessTree>,
     events: &mut Vec<Event>,
 ) -> Option<StepId> {
-    let Some(lane) = injected.lanes.get_mut(&viewport) else { return None };
+    let lane = injected.lanes.get_mut(&viewport)?;
     let mut discard_held_pointer = None;
     let mut gone = None;
     let mut stale: Vec<u64> = Vec::new();
