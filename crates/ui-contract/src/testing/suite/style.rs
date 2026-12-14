@@ -71,7 +71,7 @@ fn read_sources(subject: &Subject) -> Result<Vec<Source>, String> {
 fn measuring_ctx<'a>(subject: &'a Subject<'_>) -> &'a egui::Context {
     subject.style_ctx.get_or_init(|| {
         let ctx = egui::Context::default();
-        drop(crate::runtime::egui::fixture::run_frame_shapes(&ctx, 0.0, egui::vec2(800.0, 600.0), |_| {}));
+        drop(crate::runtime::egui::fixture::run_frame_shapes(&ctx, 0.0, egui::vec2(800.0, 600.0), None, |_| {}));
         ctx
     })
 }

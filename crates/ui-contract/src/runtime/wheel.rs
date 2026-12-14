@@ -7,9 +7,10 @@ use crate::runtime::focus;
 use crate::runtime::frame::PerViewport;
 use crate::runtime::pointer;
 use crate::runtime::sampler;
+use craft_behavior::nav::WheelCarry;
 use craft_behavior::wheel::split;
 use craft_behavior::{
-    GESTURE_GAP, PointerButton, PointerEvent, Wheel, WheelEase, WheelFocus, WheelGesture, WheelPhase, WheelSource, WheelTaker, WheelUnit,
+    GESTURE_GAP, PointerButton, PointerEvent, Wheel, WheelEase, WheelFocus, WheelGesture, WheelNotch, WheelPhase, WheelSource, WheelTaker, WheelUnit,
 };
 use craft_keymap::Mods;
 use egui::{Context, Id, IdMap, Pos2, Vec2};
@@ -59,6 +60,8 @@ pub(crate) struct State {
     device_ended: Option<Ended>,
     /// The wheel ease each owner holds.
     eases: egui::IdMap<WheelEase>,
+    /// The part notch each value control's wheel turn left (`carry`), with the gesture it belongs to.
+    carries: IdMap<(u64, WheelCarry)>,
     /// Counts the gestures opened; a momentum run that resumes a device-ended swipe keeps the swipe's number.
     serial: u64,
 }
@@ -87,6 +90,7 @@ impl Default for State {
             cancellations: IdMap::default(),
             device_ended: None,
             eases: IdMap::default(),
+            carries: IdMap::default(),
             serial: 0,
         }
     }
@@ -258,7 +262,8 @@ pub(crate) fn note_held_by_modal(ctx: &Context, viewport: egui::ViewportId, now:
 impl State {
     /// Closes the gesture a press (`pressed`) or the gap at `now` ended, and returns the owner `WheelGesture::end`
     /// gave. A closed gesture's gathered scroll and mark go; a press also drops every ease and the ended swipe a
-    /// momentum run would resume, and an ease whose owner registered no taker last pass goes.
+    /// momentum run would resume, and an ease or a part notch whose owner registered no taker last pass goes. A closed
+    /// gesture's part notches go too.
     fn close_gesture(&mut self, pressed: bool, now: f64) -> Option<Id> {
         if pressed {
             self.eases.clear();
@@ -267,9 +272,11 @@ impl State {
         let last = &self.last;
         self.eases.retain(|id, _| last.iter().any(|taker| taker.owner == *id));
         self.cancellations.retain(|id, _| last.iter().any(|taker| taker.owner == *id));
+        self.carries.retain(|id, _| last.iter().any(|taker| taker.owner == *id));
         let open = self.gesture.last.is_finite();
         let ended = self.gesture.end(if pressed { f64::INFINITY } else { now });
         if open && !self.gesture.last.is_finite() {
+            self.carries.clear();
             self.gathered = Vec2::ZERO;
             self.zoom_gathered = Vec2::ZERO;
             self.moved = false;
@@ -698,5 +705,24 @@ pub(crate) fn take(ctx: &Context, id: Id) -> Option<Wheel> {
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
         let at = state.shares.iter().position(|(owner, _)| *owner == id)?;
         Some(state.shares.remove(at).1)
+    })
+}
+
+/// `wheel`, a share `id` took, as whole notches of the value control `id` ([`WheelCarry::carry`]): the part notch an
+/// earlier share of the running gesture left carries into it, and the part it leaves waits for the next share. A new
+/// gesture starts from no part. Point and page scroll count in the notch `id` registered, else the default notch.
+pub(crate) fn carry(ctx: &Context, id: Id, wheel: Wheel) -> Wheel {
+    PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
+        let notch = state.last.iter().find(|taker| taker.owner == id).map_or_else(
+            || Vec2::splat(WheelNotch::DEFAULT.points(0.0)),
+            |taker| Vec2::new(taker.notch.points(taker.rect.width()), taker.notch.points(taker.rect.height())),
+        );
+        let serial = state.serial;
+        let mut kept = state.carries.remove(&id).filter(|(at, _)| *at == serial).map_or_else(WheelCarry::default, |(_, kept)| kept);
+        let out = kept.carry(wheel, notch);
+        if !kept.is_empty() {
+            state.carries.insert(id, (serial, kept));
+        }
+        out
     })
 }

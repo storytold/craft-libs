@@ -125,7 +125,12 @@ Other differences:
 - `isobmff::Track`, `matroska::Track`, `ogg::Stream`, `avi::Stream`, `mxf::EssenceTrack` and `mpegts::Stream` have `codec_params()`, all returning a
   `CodecParams` (`CodecId::Unknown` for a codec without an identifier). The MP4 one describes
   the first sample's sample description; `codec_params_for(description_index)` gives any other,
-  and `has_mixed_descriptions()` says whether the samples use more than one.
+  and `has_mixed_descriptions()` says whether the samples use more than one. `decoded_entry()`
+  is the sample description `codec_params()` describes: describe the decoded stream (its size,
+  colour, Dolby Vision configuration) from it, while `video()` and `codec()` read the first entry.
+  A track whose samples use more than one description needs the entry per sample:
+  `decoded_entry()` describes only the samples that name it, and another sample's is the entry
+  its `description_index` names in `entries`.
   `isobmff::CodecConfig` has `codec_id()` and `extradata()`, and `OpusConfig::opus_head()`.
 - `ogg::Codec` and `ogg::Error`, and the `ogg` structs, are `#[non_exhaustive]`.
 
@@ -225,6 +230,29 @@ transfer-function identifier (`com.apple.rec2020.apple-log` for Apple Log), kept
 curve it names. It is non-empty UTF-8 without NUL of at most 255 bytes; anything else, or a second
 `logs` box, reads as unknown, and the writer refuses an identifier the reader would not accept. Audio entries parse QuickTime sound description v0/v1/v2 into `AudioParams`.
 
+#### Stereoscopic 3D (`st3d`)
+
+A video entry's `st3d` box, from the
+[Spherical Video V2 RFC](https://github.com/google/spatial-media/blob/8ddbd944c709291422b5a79bcb10539ce8145c22/docs/spherical-video-v2-rfc.md#stereoscopic-3d-video-box-st3d),
+is read into `VideoParams::stereo_mode`: the `stereo_mode` byte as the file holds it. The RFC
+defines 0 monoscopic, 1 top-bottom (left eye on top), 2 left-right (left eye on the left), 3
+stereo-custom (the layout is described elsewhere, for example one mesh per eye) and 4 right-left
+(right eye on the left), and reserves the other values; a reserved value is kept as read, and
+what it means is not guessed. Matroska's `StereoMode` is `matroska::VideoInfo::stereo_mode`, in
+[RFC 9559](https://www.rfc-editor.org/rfc/rfc9559)'s numbering; craft-media does not convert one
+numbering into the other.
+
+- The box is a version 0 FullBox. A box of another version is ignored, flags are not read, and
+  bytes after `stereo_mode` are skipped, as ISO/IEC 14496-12 (4.2.2) asks of a reader.
+- A box too short to hold `stereo_mode`, or a second `st3d` box in the entry (the RFC allows
+  zero or one), reads as `None`, never as an error.
+- The box is read wherever it is among the entry's children; the RFC's placement (after the
+  codec configuration, before `clap` and `pasp`) is a rule for writers.
+- The writer puts it back as a version 0, flags 0 FullBox after the codec configuration (and the
+  Dolby Vision configuration), before the descriptive boxes, where ffmpeg writes it too, so a
+  remux keeps the mark. The `SampleEntry` constructors leave it `None`; an encode that copies a
+  demuxed entry's `VideoParams` and changes how the frame holds the views must change it too.
+
 #### Dolby Vision
 
 A Dolby Vision entry (`dvh1`, `dvhe`, `dva1`, `dvav`, `dav1`) is read as the entry it is derived
@@ -321,8 +349,8 @@ let bytes = w.finish_faststart()?.into_inner(); // or finish() for moov-at-end
   sync), `stsc`, `stsz` (constant or table), `stco`/`co64`. Consecutive samples of one track share a chunk;
   a PCM chunk ends at 1 MiB.
 - Sample entries come from `SampleEntry` (`avc`, `hevc`, `prores`, `jpeg`, `aac`, `pcm`, or any demuxed
-  entry). Remuxing copies codec config, the Dolby Vision configuration, `colr`, `pasp`, `clap`,
-  `fiel`, `gama` and `btrt`.
+  entry). Remuxing copies codec config, the Dolby Vision configuration, `st3d`, `colr`, `pasp`,
+  `clap`, `fiel`, `gama` and `btrt`.
   PCM is written as `sowt`/`twos` (16-bit) or `raw ` (8-bit) or sound description v2 `lpcm` in MOV, and as
   `ipcm`/`fpcm` + `pcmC` in MP4. A PCM `write_sample` call can hold any whole number of frames, and the
   track timescale must equal the sample rate.

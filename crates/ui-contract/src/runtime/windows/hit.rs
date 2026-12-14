@@ -113,11 +113,14 @@ pub struct HitSink {
     /// The window's background as of its last pass (egui's panel fill, which the theme sets), for the window
     /// procedure to fill a growing window's new area with until the next frame reaches it.
     background: Arc<Mutex<Option<[u8; 3]>>>,
+    /// The window shows a layer of another window above the palettes: a press leaves the keyboard with that window, and
+    /// the window stays transparent.
+    lifted: bool,
 }
 
 impl HitSink {
-    pub(super) fn linked(ctx: &Context, viewport: ViewportId) -> Self {
-        HitSink { wake: Some((ctx.clone(), viewport)), ..HitSink::default() }
+    pub(super) fn linked(ctx: &Context, viewport: ViewportId, lifted: bool) -> Self {
+        HitSink { wake: Some((ctx.clone(), viewport)), lifted, ..HitSink::default() }
     }
 
     /// What lies at `pixel`, in physical pixels from the top left of the window's client area: the hit test's screen
@@ -170,7 +173,11 @@ impl Hits for HitSink {
         }
     }
     fn background(&self) -> Option<[u8; 3]> {
-        *self.background.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.background.lock().unwrap_or_else(std::sync::PoisonError::into_inner).filter(|_| !self.lifted)
+    }
+
+    fn activates(&self) -> bool {
+        !self.lifted
     }
 }
 
