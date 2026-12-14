@@ -22,7 +22,7 @@ use craft_ui::primitives::{ContentPainterCx, HAlign, PaintShape, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, TypeRole};
-use craft_ui::tile_grid::{CaptionPlace, Tile, TileGrid};
+use craft_ui::tile_grid::{CaptionPlace, GridZoom, Tile, TileGrid};
 use egui::{ColorImage, CornerRadius, Rect, Response, Ui, Vec2};
 
 use super::group::RowBottom;
@@ -363,7 +363,9 @@ struct GridResult {
 /// grid sizes its columns from the room it is given.
 fn grid<K>(ui: &mut Ui, label: &Label, items: &[GalleryItem<'_, K>], current: Option<usize>, aspect: ThumbAspect, size: ThumbSize) -> GridResult {
     let selection = Selection::new(current.into_iter().collect(), current, current);
-    let grid = TileGrid::<usize>::new(label.clone()).select(SelectMode::Single).selection(Bind::given(selection));
+    let ratio = aspect.ratio();
+    let grid = TileGrid::<usize>::new(label.clone()).thumb_size(size).select(SelectMode::Single).selection(Bind::given(selection));
+    let grid = if ratio != 1.0 { grid.aspect(ratio).zoom(GridZoom::Fixed(f64::from(ratio))) } else { grid };
     let out = grid.show_items(ui, &Indexes(items.len()), &mut |key, _| match items.get(*key) {
         Some(item) => Tile::new(item.label.clone()).picture(aspect, item.face.picture(aspect, size)),
         None => Tile::new(Label::default()),

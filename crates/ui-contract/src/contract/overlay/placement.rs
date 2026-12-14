@@ -9,7 +9,7 @@ use crate::runtime::env::{Env, PopupRegion};
 use crate::runtime::memory::MemoryStage;
 use crate::runtime::overlay::{self};
 use craft_behavior::OwnerClass;
-use craft_behavior::overlay::{PlaceRequest, Side};
+use craft_behavior::overlay::{PlaceRequest, Side, place, place_with_horizontal_fallback};
 use egui::{Context, Id, Pos2, Rect};
 
 /// The anchor of `overlay` in screen space: the opener's rect through the opener's own layer, else `own` (the
@@ -264,8 +264,12 @@ fn cap(overlay: &Overlay, bounds: Rect, anchor: Rect, gap: f32) -> egui::Vec2 {
 pub(crate) fn content_room(overlay: &Overlay, covers: bool, bounds: Rect, kept: Rect, anchor: Rect, rtl: bool, gap: f32) -> egui::Vec2 {
     let cap = cap(overlay, bounds, anchor, gap);
     let Place::Anchored { side, .. } = &overlay.place else { return cap.min(bounds.size()) };
+    if overlay.keys == OwnerClass::Menu && matches!(side, Side::Start | Side::End) {
+        // Measure the menu before deciding whether it fits beside its opener or needs the vertical fallback.
+        return cap.min(kept.size());
+    }
     let request = PlaceRequest::new(anchor, cap, kept).side(*side).rtl(rtl).min_width(overlay.min_width).covers_anchor(covers);
-    let on = |side: Side| craft_behavior::overlay::place(&request.kept(Some(side))).rect.size();
+    let on = |side: Side| place(&request.kept(Some(side))).rect.size();
     let (vertical, other) = match side {
         Side::Below => (true, Side::Above),
         Side::Above => (true, Side::Below),
@@ -321,7 +325,12 @@ pub(super) fn placement(
             // The side taken in an earlier pass is the preferred one while the layer stays open and asks for the same side:
             // it stays while the content fits there or that side is the larger, so a size measured later (a body that
             // grew) still flips it. A host that asks for another side gets that side's placement.
-            let taken = overlay::entry(ctx, layer.id).filter(|entry| entry.asked == Some(*side)).and_then(|entry| entry.side).unwrap_or(*side);
+            let vertical = |side| matches!(side, Side::Above | Side::Below);
+            let taken = overlay::entry(ctx, layer.id)
+                .filter(|entry| entry.asked == Some(*side))
+                .and_then(|entry| entry.side)
+                .filter(|taken| vertical(*taken) == vertical(*side))
+                .unwrap_or(*side);
             let request = PlaceRequest::new(anchor, size, kept)
                 .side(taken)
                 .align(*align)
@@ -331,10 +340,11 @@ pub(super) fn placement(
                 .covers_anchor(covers)
                 .offset(*offset)
                 .clear(*clear);
-            let placed = craft_behavior::overlay::place(&request);
+            let menu = layer.overlay.keys == OwnerClass::Menu;
+            let placed = place_with_horizontal_fallback(&request, menu);
             // The room is what the side the layer took leaves for a body as large as the cap, or for a layer that covers
             // its anchor, what the bounds leave.
-            let room = craft_behavior::overlay::place(&request.kept(Some(placed.side)).size(cap)).rect.size();
+            let room = place(&request.kept(Some(placed.side)).size(cap)).rect.size();
             Placed { at: placed.rect.min, side: Some(placed.side), asked: Some(*side), room }
         }
         Place::Float(float) => {
