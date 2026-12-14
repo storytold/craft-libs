@@ -587,6 +587,8 @@ enum Crowd {
     MomentaryHand,
     SecondCanvas,
     Modal,
+    /// A floating panel: window rank, taking keys only inside its own focus scope.
+    FloatingPanel,
 }
 
 /// A `Band` canvas inset in the room with one `Crowd` around it. Returns the fixture, the app's view and the canvas's
@@ -630,6 +632,12 @@ fn crowded_canvas(crowd: Crowd) -> CanvasRig<Rect> {
                 Text::new("Modal").show(ui);
             });
         }
+        if crowd == Crowd::FloatingPanel {
+            let mut open = true;
+            Dialog::new("Beside the canvas").modeless().opened(Bind::bound(&mut open)).show(ui, |ui, _| {
+                Text::new("Panel").show(ui);
+            });
+        }
         let reply = reply.unwrap_or_default();
         let mut next = reply.view.or(shown.output.view).unwrap_or(current);
         if let Some(step) = reply.scroll
@@ -644,7 +652,7 @@ fn crowded_canvas(crowd: Crowd) -> CanvasRig<Rect> {
 }
 
 fn a_hover_past_the_edge_scrolls_nothing_under_a_momentary_tool_a_modal_or_another_canvas() {
-    for crowd in [Crowd::Nothing, Crowd::MomentaryHand, Crowd::SecondCanvas, Crowd::Modal] {
+    for crowd in [Crowd::Nothing, Crowd::MomentaryHand, Crowd::SecondCanvas, Crowd::Modal, Crowd::FloatingPanel] {
         let (mut fixture, view, canvas) = crowded_canvas(crowd);
         let canvas = canvas.get();
         // Over the second canvas the pointer is past the first's edge and inside the other's background.
@@ -657,8 +665,8 @@ fn a_hover_past_the_edge_scrolls_nothing_under_a_momentary_tool_a_modal_or_anoth
         let entered = view.get().expect("the canvas ran").center;
         fixture.idle(3);
         let rested = view.get().expect("the canvas ran").center;
-        if crowd == Crowd::Nothing {
-            assert!(rested.x > entered.x, "the rig scrolls when nothing is in the way: {entered:?} -> {rested:?}");
+        if matches!(crowd, Crowd::Nothing | Crowd::FloatingPanel) {
+            assert!(rested.x > entered.x, "{crowd:?}: the rig scrolls when nothing that takes the keys is in the way: {entered:?} -> {rested:?}");
         } else {
             assert_eq!(rested, entered, "{crowd:?}: a pointer resting past the edge scrolls nothing");
         }
