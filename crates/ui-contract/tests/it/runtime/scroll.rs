@@ -56,6 +56,33 @@ fn resetting_from_inside_the_owning_body_survives_write_back() {
 }
 
 #[trial]
+fn resetting_before_body_layout_cancels_its_pending_wheel_share() {
+    let mut frames = Frames::new();
+    let owner = Id::unique("reset before wheel scroll");
+    let other = Id::unique("another scroll owner");
+    let reset = Cell::new(None);
+    let mut show = |ui: &mut Ui| {
+        if let Some(id) = reset.take() {
+            reset_scroll(ui.ctx(), id);
+        }
+        body(ui, owner);
+    };
+    frames.idle(3, &mut show);
+    frames.frame(vec![pointer::moved(Pos2::new(100.0, 100.0))], &mut show);
+    frames.frame(vec![pointer::wheel(-80.0)], &mut show);
+    assert!(scroll_position(&frames.ctx, owner).y > 0.0, "the wheel scrolls the body before the reset");
+
+    reset.set(Some(owner));
+    frames.frame(vec![pointer::wheel(-80.0)], &mut show);
+    assert!(reset.get().is_none(), "the frame invoked the reset");
+    assert_eq!(scroll_position(&frames.ctx, owner), ScrollPos::default(), "the pending wheel share cannot scroll past the reset");
+
+    reset.set(Some(other));
+    frames.frame(vec![pointer::wheel(-80.0)], &mut show);
+    assert!(scroll_position(&frames.ctx, owner).y > 0.0, "resetting another owner preserves the later wheel event");
+}
+
+#[trial]
 fn resetting_inside_a_body_cancels_an_access_scroll_from_its_old_offset() {
     let mut frames = Frames::new();
     let owner = Id::unique("reset inside access scroll");

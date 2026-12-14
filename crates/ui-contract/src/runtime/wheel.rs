@@ -708,6 +708,11 @@ pub(crate) fn take(ctx: &Context, id: Id) -> Option<Wheel> {
     })
 }
 
+/// Drops the wheel input already routed to `id` in any viewport.
+pub(crate) fn discard_share(ctx: &Context, id: Id) {
+    PerViewport::<State>::each(ctx, |state| state.shares.retain(|(owner, _)| *owner != id));
+}
+
 /// `wheel`, a share `id` took, as whole notches of the value control `id` ([`WheelCarry::carry`]): the part notch an
 /// earlier share of the running gesture left carries into it, and the part it leaves waits for the next share. A new
 /// gesture starts from no part. Point and page scroll count in the notch `id` registered, else the default notch.
