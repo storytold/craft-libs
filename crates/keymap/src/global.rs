@@ -1781,6 +1781,26 @@ mod tests {
     }
 
     #[test]
+    fn windows_rapid_repress_tracks_more_delayed_releases_than_registered_chords() {
+        let mut entries = vec![entry("Ctrl+F9", "mic.talk")];
+        let press = event(&entries[0], HotKeyState::Pressed);
+        let release = event(&entries[0], HotKeyState::Released);
+        let mut stale = Default::default();
+        let mut out = Vec::new();
+        let events = std::iter::repeat_n(press, MAX_GLOBAL + 2).collect();
+        drain(&mut entries, &mut stale, Queue { events, overflowed: false }, &mut out, Platform::Windows);
+        out.clear();
+
+        let events = std::iter::repeat_n(release, MAX_GLOBAL + 1).collect();
+        drain(&mut entries, &mut stale, Queue { events, overflowed: false }, &mut out, Platform::Windows);
+        assert!(out.is_empty(), "all releases from the earlier holds are accounted for");
+        assert!(entries[0].down);
+        let events = VecDeque::from([release]);
+        drain(&mut entries, &mut stale, Queue { events, overflowed: false }, &mut out, Platform::Windows);
+        assert_eq!(out.iter().map(|e| e.state).collect::<Vec<_>>(), [KeyState::Released]);
+    }
+
+    #[test]
     fn events_for_other_ids_are_ignored() {
         let mut entries = vec![entry("Ctrl+F9", "record.toggle")];
         let other = hk("Ctrl+F10", Platform::Windows);
