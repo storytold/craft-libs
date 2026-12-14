@@ -324,6 +324,12 @@ impl Rig {
     }
 }
 
+/// The chord that toggles a wire's selection from the keyboard: Control+Space on macOS, where Command+Space is not a
+/// collection key, and the platform command modifier elsewhere.
+fn toggle_chord() -> Modifiers {
+    if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND }
+}
+
 fn port(node: u32, port: usize) -> PortRef {
     PortRef::new(NodeId::new(node), port)
 }
@@ -707,7 +713,8 @@ fn keyboard_focus_can_move_between_and_select_visible_wires() {
     rig.enabled.set(false);
     rig.fixture.settle();
     assert_eq!(focused(&rig), Some(wire.at(12)), "the disabled reason keeps the wire focusable");
-    for (key, mods) in [(Key::Enter, Modifiers::NONE), (Key::Space, Modifiers::NONE), (Key::Space, Modifiers::COMMAND)] {
+    for (key, mods) in [(Key::Enter, Modifiers::NONE), (Key::Space, Modifiers::NONE), (Key::Space, Modifiers::COMMAND), (Key::Space, toggle_chord())]
+    {
         rig.fixture.key(key, mods).settle();
         assert!(rig.wires_selected().is_empty(), "{key:?} leaves the disabled graph's wire selection alone");
         assert!(rig.nodes.borrow().contains(&NodeId::new(0)), "{key:?} leaves the disabled graph's node selection alone");
@@ -762,7 +769,7 @@ fn wire_selection_stays_available_in_read_only_graphs() {
                         rig.fixture.key(Key::Space, Modifiers::NONE);
                     }
                     2 => {
-                        rig.fixture.key(Key::Space, Modifiers::COMMAND);
+                        rig.fixture.key(Key::Space, toggle_chord());
                     }
                     _ => {
                         let target = rig.fixture.by_label("Wire from A out to B in").expect("the wire node");
@@ -775,7 +782,7 @@ fn wire_selection_stays_available_in_read_only_graphs() {
                 assert_eq!(rig.nodes.borrow().contains(&NodeId::new(0)), keeps_nodes, "only a plain enabled selection clears nodes");
                 assert!(!rig.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(_))), "wire input never activates a node");
                 if action == 2 && enabled {
-                    rig.fixture.key(Key::Space, Modifiers::COMMAND).settle();
+                    rig.fixture.key(Key::Space, toggle_chord()).settle();
                     assert!(rig.wires_selected().is_empty(), "toggle removes an already selected wire");
                 }
             }
