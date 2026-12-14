@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use craft_behavior::{
-    CursorIcon, EditEvent, EditEvents, HitLevel, HitPriority, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value, keyed,
+    CursorIcon, EditEvent, EditEvents, HitLevel, HitPriority, HitShape, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value,
+    keyed,
 };
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
@@ -580,6 +581,15 @@ fn crop_markers(image: Rect, paper: Rect, crop: PrintCrop) -> [Pos2; 4] {
     [pos2(rect.left(), paper.top()), pos2(rect.right(), paper.top()), pos2(paper.left(), rect.top()), pos2(paper.left(), rect.bottom())]
 }
 
+/// The same original triangle is used for paint and for a corner's overlapping pointer targets.
+fn crop_marker_points(at: Pos2, half: f32, edge: usize) -> [Pos2; 3] {
+    if edge < 2 {
+        [at + vec2(-half, -half), at + vec2(half, -half), at + vec2(0.0, half)]
+    } else {
+        [at + vec2(-half, -half), at + vec2(-half, half), at + vec2(half, 0.0)]
+    }
+}
+
 fn crop_to_pointer(mut crop: PrintCrop, edge: usize, image: Rect, at: Pos2) -> Option<Rect> {
     if !at.is_finite() || !image.is_positive() {
         return None;
@@ -670,8 +680,18 @@ impl Component for PrintPreview<'_> {
         part.cursor(CursorIcon::Move);
         if let Some(crop) = self.sheet.crop {
             let paper = place.rect(Rect::from_min_size(Pos2::ZERO, self.sheet.paper));
-            for (i, (key, at)) in CROP_EDGES.into_iter().zip(crop_markers(place.rect(image), paper, crop)).enumerate() {
-                cx.part(key, Rect::from_center_size(at, Vec2::splat(cx.style.handle * 2.0)))
+            let markers = crop_markers(place.rect(image), paper, crop);
+            let bounds = markers.map(|at| Rect::from_center_size(at, Vec2::splat(cx.style.handle * 2.0)));
+            let corner_overlaps = bounds[0].intersect(bounds[2]).is_positive();
+            for (i, (key, at)) in CROP_EDGES.into_iter().zip(markers).enumerate() {
+                // A full-paper crop can put left and top at the same corner. Their painted triangles
+                // have distinct selectable portions; identical square hits would hide the left edge.
+                let shape = if corner_overlaps && matches!(i, 0 | 2) {
+                    HitShape::Polygon(crop_marker_points(at, cx.style.handle, i).to_vec())
+                } else {
+                    HitShape::Rect(bounds[i])
+                };
+                cx.part(key, shape)
                     .sense(Sense::DRAG)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
                     .cursor(if i < 2 { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical })
@@ -695,10 +715,15 @@ impl Component for PrintPreview<'_> {
                         *cx.press_slot::<[f32; 4]>() = Some([crop.rect.min.x, crop.rect.min.y, crop.rect.max.x, crop.rect.max.y]);
                         self.cropped = crop_to_pointer(crop, edge, place.rect(image), pos);
                     }
-                    PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, .. }
-                        if start.button == PointerButton::Primary && passed_slop =>
-                    {
+                    PressPhase::Drag { start, pos, .. } if start.button == PointerButton::Primary && passed_slop => {
                         self.cropped = crop_to_pointer(crop, edge, place.rect(image), pos);
+                    }
+                    PressPhase::Release { start, pos, .. } if start.button == PointerButton::Primary => {
+                        if passed_slop {
+                            self.cropped = crop_to_pointer(crop, edge, place.rect(image), pos);
+                        }
+                        // A later press can cancel before DragStart; it must not restore this completed drag.
+                        cx.press_slot::<[f32; 4]>().take();
                     }
                     PressPhase::Cancel { start, .. } if start.button == PointerButton::Primary => {
                         self.cropped = cx.press_slot::<[f32; 4]>().take().map(|[x0, y0, x1, y1]| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)));
@@ -769,15 +794,16 @@ impl Component for PrintPreview<'_> {
         let Some(place) = self.place(cx.rect) else { return };
         let tint = self.tint();
         let paper = place.rect(Rect::from_min_size(Pos2::ZERO, sheet.paper));
+        // A proposal is already displayed in this pass, before the host feeds its position back.
+        let displayed_image = sheet.image_box().map(|image| {
+            let position = cx.value().copied().unwrap_or(image.min);
+            place.rect(Rect::from_min_size(position, image.size()))
+        });
         {
             let painter = ui.content_painter(cx);
             painter.surface(cx.rect, SurfaceKind::Well, Corners::None);
             // Physical paper keeps its color in the selected area; the surrounding paper is dimmed.
-            let bright = self
-                .sheet
-                .crop
-                .and_then(|crop| self.sheet.image_box().map(|image| crop_on_image(place.rect(image), crop)))
-                .map_or(paper, |crop| crop.intersect(paper));
+            let bright = sheet.crop.zip(displayed_image).map(|(crop, image)| crop_on_image(image, crop)).map_or(paper, |crop| crop.intersect(paper));
             if self.sheet.crop.is_some() && self.sheet.image_box().is_some() {
                 painter.data_shapes([Shape::rect_filled(paper, 0.0, style.stand_in.egui())]);
             }
@@ -788,9 +814,8 @@ impl Component for PrintPreview<'_> {
         }
         // The box the marks stand around: the image box, or the pages' extent.
         let marked = match &sheet.content {
-            SheetContent::Image { image, picture } => {
-                let position = cx.value().copied().unwrap_or(image.min);
-                let image = place.rect(Rect::from_min_size(position, image.size()));
+            SheetContent::Image { picture, .. } => {
+                let Some(image) = displayed_image else { return };
                 let visible = image.intersect(paper).intersect(sheet.crop.map_or(image, |crop| crop_on_image(image, crop)));
                 if image.width() > 0.0 && image.height() > 0.0 && visible.width() > 0.0 && visible.height() > 0.0 {
                     let uv = Rect::from_min_max(
@@ -840,14 +865,9 @@ impl Component for PrintPreview<'_> {
             outline(RuleKind::Grid, place.rect(*sheet_outline));
         }
         outline(RuleKind::Edge, paper);
-        if let (Some(crop), Some(image)) = (sheet.crop, sheet.image_box()) {
-            let half = style.handle;
-            for (i, at) in crop_markers(place.rect(image), paper, crop).into_iter().enumerate() {
-                let points = if i < 2 {
-                    [at + vec2(-half, -half), at + vec2(half, -half), at + vec2(0.0, half)]
-                } else {
-                    [at + vec2(-half, -half), at + vec2(-half, half), at + vec2(half, 0.0)]
-                };
+        if let (Some(crop), Some(image)) = (sheet.crop, displayed_image) {
+            for (i, at) in crop_markers(image, paper, crop).into_iter().enumerate() {
+                let points = crop_marker_points(at, style.handle, i);
                 painter.data_shapes([Shape::mesh(fill_polygon(&points, style.ink.egui(), 0.0))]);
             }
         }

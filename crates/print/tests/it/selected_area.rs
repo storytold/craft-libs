@@ -21,7 +21,11 @@ struct CropFixture {
 }
 
 fn rig(enabled: bool) -> CropFixture {
-    let crop = Rc::new(Cell::new(initial()));
+    rig_with(enabled, IMAGE, initial(), None)
+}
+
+fn rig_with(enabled: bool, image: Rect, selected: Rect, paper_color: Option<Color32>) -> CropFixture {
+    let crop = Rc::new(Cell::new(selected));
     let current = crop.clone();
     let updates = Rc::new(RefCell::new(Vec::new()));
     let seen = updates.clone();
@@ -35,7 +39,10 @@ fn rig(enabled: bool) -> CropFixture {
     let mut fixture = Fixture::new(move |ui| {
         let id = TextureCache::texture(ui.ctx(), "crop-fixture", || ColorImage::filled([20, 20], Color32::from_rgb(80, 140, 200)));
         tex.set(Some(id));
-        let mut sheet = PrintSheet::new(vec2(300.0, 400.0), IMAGE, egui::load::SizedTexture::new(id, vec2(20.0, 20.0)), "Synthetic".into());
+        let mut sheet = PrintSheet::new(vec2(300.0, 400.0), image, egui::load::SizedTexture::new(id, vec2(20.0, 20.0)), "Synthetic".into());
+        if let Some(color) = paper_color {
+            sheet = sheet.paper_color(color);
+        }
         if enabled {
             sheet = sheet.crop(PrintCrop::new(current.get(), vec2(1.0 / 600.0, 1.0 / 400.0)).unwrap());
         }
@@ -145,4 +152,127 @@ fn invalid_crop_geometry_is_refused_before_creating_parts() {
         assert!(PrintCrop::new(rect, Vec2::splat(0.01)).is_none());
     }
     assert!(PrintCrop::new(initial(), Vec2::ZERO).is_none());
+}
+
+#[trial]
+fn full_paper_left_and_top_triangles_each_have_a_real_selectable_region() {
+    for selected in [Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Rect::from_min_max(Pos2::ZERO, pos2(0.8, 0.75))] {
+        for left_edge in [true, false] {
+            let paper = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0));
+            let CropFixture { fixture: mut f, crop, moves, .. } = rig_with(true, paper, selected, None);
+            let original_max = selected.max;
+            let left = f.by_label("Crop left edge").unwrap();
+            let top = f.by_label("Crop top edge").unwrap();
+            let half = left.rect.width() / 2.0;
+            let image = f.by_label("Image box").unwrap();
+            // These visible portions belong to different triangles even when their bounds coincide.
+            let (at, by) = if left_edge {
+                (left.center() + vec2(half * 0.5, -half * 0.75), vec2(image.rect.width() * 0.1, 0.0))
+            } else {
+                (top.center() + vec2(-half * 0.75, half * 0.5), vec2(0.0, image.rect.height() * 0.1))
+            };
+            f.drag_at(at, by).settle();
+            let selected = crop.get();
+            if left_edge {
+                assert!(selected.left() > 0.0);
+                assert_eq!(selected.top(), 0.0);
+            } else {
+                assert!(selected.top() > 0.0);
+                assert_eq!(selected.left(), 0.0);
+            }
+            assert_eq!(selected.max, original_max);
+            assert_eq!(moves.get(), 0);
+        }
+    }
+}
+
+#[trial]
+fn a_completed_crop_cannot_be_undone_by_a_later_unmoved_press_escape() {
+    let CropFixture { fixture: mut f, crop, updates, .. } = rig(true);
+    let left = f.by_label("Crop left edge").unwrap();
+    let image = f.by_label("Image box").unwrap();
+    f.drag(&left, vec2(image.rect.width() * 0.1, 0.0)).settle();
+    let committed = crop.get();
+    assert_ne!(committed, initial());
+    for click_release in [false, true] {
+        let top = f.by_label("Crop top edge").unwrap();
+        if click_release {
+            f.press(&top).release(&top).settle();
+        }
+        let count = updates.borrow().len();
+        f.press(&top).key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(crop.get(), committed);
+        assert_eq!(updates.borrow().len(), count, "an unmoved new press has no opening crop to roll back");
+        f.release(&top).settle();
+    }
+    let top = f.by_label("Crop top edge").unwrap();
+    f.drag_hold_at(top.center(), vec2(0.0, image.rect.height() * 0.1)).settle();
+    assert_ne!(crop.get(), committed);
+    f.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(crop.get(), committed, "a genuinely running new drag still restores its own origin");
+}
+
+fn texture_bounds(f: &mut Fixture, texture: egui::TextureId) -> Rect {
+    f.frame_shapes()
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            _ => None,
+        })
+        .expect("the cropped synthetic texture is painted")
+}
+
+fn bright_area(f: &mut Fixture, color: Color32, image: Rect) -> Rect {
+    f.frame_shapes()
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Rect(rect) if rect.fill == color && rect.rect.contains(image.center()) => Some(rect.rect),
+            _ => None,
+        })
+        .expect("the selected area retains the requested paper color")
+}
+
+fn painted_marker(f: &mut Fixture, texture: egui::TextureId, expected: Rect) -> Rect {
+    f.frame_shapes()
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Mesh(mesh)
+                if mesh.texture_id != texture
+                    && mesh.vertices.len() == 3
+                    && (mesh.calc_bounds().min - expected.min).length() < 0.05
+                    && (mesh.calc_bounds().max - expected.max).length() < 0.05 =>
+            {
+                Some(mesh.calc_bounds())
+            }
+            _ => None,
+        })
+        .expect("the crop triangle is painted at its expected displayed position")
+}
+
+#[trial]
+fn proposed_image_position_moves_crop_shading_and_markers_before_host_feedback() {
+    // The fixture deliberately never writes back out.moved, preserving the actual proposed-value path.
+    for color in [Color32::WHITE, Color32::BLACK] {
+        let CropFixture { fixture: mut f, moves, texture, .. } = rig_with(true, IMAGE, initial(), Some(color));
+        let texture = texture.get().unwrap();
+        let before = texture_bounds(&mut f, texture);
+        assert_eq!(bright_area(&mut f, color, before), before);
+        let markers = ["Crop left edge", "Crop right edge", "Crop top edge", "Crop bottom edge"].map(|name| f.by_label(name).unwrap().rect);
+        for expected in markers {
+            painted_marker(&mut f, texture, expected);
+        }
+        let image = f.by_label("Image box").unwrap();
+        let by = vec2(12.0, 10.0);
+        f.drag_hold_at(image.center(), by);
+        assert!(moves.get() > 0);
+        let moved = texture_bounds(&mut f, texture);
+        assert!((moved.min - before.min - by).length() < 0.05);
+        assert!((bright_area(&mut f, color, moved).min - moved.min).length() < 0.05);
+        assert!((bright_area(&mut f, color, moved).max - moved.max).length() < 0.05);
+        for (index, before) in markers.into_iter().enumerate() {
+            let delta = if index < 2 { vec2(by.x, 0.0) } else { vec2(0.0, by.y) };
+            painted_marker(&mut f, texture, before.translate(delta));
+        }
+        f.release_at(image.center() + by).settle();
+    }
 }
