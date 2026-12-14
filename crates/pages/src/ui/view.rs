@@ -843,7 +843,10 @@ impl<'a> PageView<'a> {
             if take_room { canvas.show_at_taking_room(ui, canvas_rect, &mut canvas_body) } else { canvas.show_at(ui, canvas_rect, &mut canvas_body) };
         // Once per pass, after the real run: the memory and the state the pass decided are stored.
         shown.settle(|cx, decided| {
-            if let Some(Next { started, state, mem, edit }) = decided.take() {
+            if let Some(Next { started, state, mut mem, candidate_pictures, edit }) = decided.take() {
+                if !craft_ui::runtime::frame::will_rerun(ui.ctx()) {
+                    mem.candidate_pictures = candidate_pictures;
+                }
                 *cx.memory::<Memory>() = mem;
                 if state != started {
                     held.write(cx, &started, state, &edit);
@@ -926,6 +929,7 @@ struct Next {
     started: PageViewState,
     state: PageViewState,
     mem: Memory,
+    candidate_pictures: Option<(u64, PictureSnapshot)>,
     edit: String,
 }
 
@@ -955,6 +959,8 @@ impl Seen {
     }
 }
 
+type PictureSnapshot = Vec<(usize, TextureState, Option<PageRevision>)>;
+
 /// What a pass hands to the next, kept in the body's memory: the last layout and what it was made from (a state
 /// that differs from it now means the app changed the display), and the offset the pass ended with (a different one
 /// now means a tool, a scroll bar or the app moved the view).
@@ -963,9 +969,12 @@ struct Memory {
     discrete_thumb: Option<ThumbPosition>,
     layout: Option<(LayoutKey, Arc<Placed>)>,
     offset: Option<(f64, f64)>,
-    /// Each placed page's picture state and revision from the last pass that painted, which a discarded pass hands
-    /// to `body` in place of asking the page store.
-    pictures: Vec<(usize, TextureState, Option<PageRevision>)>,
+    /// Each placed page's picture state and revision from the last accepted pass that painted, which a discarded pass
+    /// hands to `body` in place of asking the page store.
+    pictures: PictureSnapshot,
+    /// Candidate picture states from a pass of the given frame that had not been discarded when it settled; promoted
+    /// to `pictures` once a later frame proves that pass painted, or dropped on a rerun of the same frame.
+    candidate_pictures: Option<(u64, PictureSnapshot)>,
 }
 
 /// The mapping between the layout's screen points and the canvas view's document units: the view shows the shown
@@ -1106,6 +1115,12 @@ fn run_pass(
     let env = Env::of(ui);
     let words = env.words::<PageViewWords>();
     let mut mem = cx.memory::<Memory>().clone();
+    let frame_nr = ui.ctx().cumulative_frame_nr_for(ui.ctx().viewport_id());
+    if let Some((candidate_frame, candidate)) = mem.candidate_pictures.take()
+        && candidate_frame != frame_nr
+    {
+        mem.pictures = candidate;
+    }
     let (vw, vh) = (build.viewport.width, build.viewport.height);
     let count = build.sizes.len();
 
@@ -1355,7 +1370,7 @@ fn run_pass(
             Pasteboard::new(words.pasteboard.clone(), &frames).border(border).show_at(ui, cx.rect)
         };
 
-        let (pages, pasteboard, bar_moved, textures, resident) = if discarded {
+        let (pages, candidate_pictures, pasteboard, bar_moved, textures, resident) = if discarded {
             // A discarded pass never paints: skip picture requests, cache retention, and `PagePictures`,
             // while keeping pasteboard, scroll bars, `body`, and `Pending::finish` so the pass's input is not lost.
             // `body` gets the picture states of the last pass that painted, so it does not see a settled or loading
@@ -1378,7 +1393,7 @@ fn run_pass(
                 .collect();
             let pasteboard = show_pasteboard(ui);
             let bar_moved = show_bars(ui);
-            (pages, Some(pasteboard), bar_moved, TextureStatistics::default(), 0)
+            (pages, None, Some(pasteboard), bar_moved, TextureStatistics::default(), 0)
         } else {
             // Each page's picture state is asked of the page store before the pages are listed, once per page per pass,
             // then the pages near what shows (ahead of the travel) and the pages the app keeps, at their side in this
@@ -1404,7 +1419,8 @@ fn run_pass(
                     placed
                 })
                 .collect();
-            mem.pictures = pages.iter().map(|placed| (placed.page, placed.picture.clone(), placed.picture_revision)).collect();
+            let candidate_pictures =
+                Some((frame_nr, pages.iter().map(|placed| (placed.page, placed.picture.clone(), placed.picture_revision)).collect()));
             let near = near_pages(&drawn, state.continuous, &visible, count, &build.layout_options(&state), travel);
             let kept = keep.iter().copied().filter(|page| *page < count && !rows.contains(page) && !near.contains(page));
             for page in near.iter().copied().chain(kept) {
@@ -1465,7 +1481,7 @@ fn run_pass(
             let textures = thumbs.cache().statistics(&ctx) + details.cache().statistics(&ctx);
             PaintSlot::reserve(&ui.painter_at(cx.rect)).extend(&ctx, bar_shapes);
             PaintSlot::reserve(&ui.painter_at(cx.rect)).extend(&ctx, pre_shapes);
-            (pages, Some(pasteboard), bar_moved, textures, textures.entries)
+            (pages, candidate_pictures, Some(pasteboard), bar_moved, textures, textures.entries)
         };
         let bar_drag = bar_moved.is_some();
         scrolled |= bar_drag;
@@ -1492,8 +1508,20 @@ fn run_pass(
             resident,
             next: None,
         };
-        let pending =
-            Pending { started, state, mem, geo, want, bar_want, wheel_turned, pointer_zoom, started_on, space, edit: words.edit.as_str().to_owned() };
+        let pending = Pending {
+            started,
+            state,
+            mem,
+            candidate_pictures,
+            geo,
+            want,
+            bar_want,
+            wheel_turned,
+            pointer_zoom,
+            started_on,
+            space,
+            edit: words.edit.as_str().to_owned(),
+        };
         Some((seen, pending))
     })
 }
@@ -1504,6 +1532,7 @@ struct Pending {
     started: PageViewState,
     state: PageViewState,
     mem: Memory,
+    candidate_pictures: Option<(u64, PictureSnapshot)>,
     geo: Arc<Placed>,
     /// The offset the wheel, a pinch and a pan ask for.
     want: (f64, f64),
@@ -1520,7 +1549,20 @@ impl Pending {
     /// Folds the page keys and the arrow nothing in the body took into the state, with the app's step, the wheel's
     /// turn and the go-to, clamps the offset, and hands `seen` what the caller stores.
     fn finish(self, ctx: &egui::Context, seen: &mut Seen, inputs: &Inputs<'_>) {
-        let Pending { started, mut state, mut mem, mut geo, mut want, bar_want, wheel_turned, pointer_zoom, started_on, space, edit } = self;
+        let Pending {
+            started,
+            mut state,
+            mut mem,
+            candidate_pictures,
+            mut geo,
+            mut want,
+            bar_want,
+            wheel_turned,
+            pointer_zoom,
+            started_on,
+            space,
+            edit,
+        } = self;
         let build = inputs.build;
         let (vw, vh) = (build.viewport.width, build.viewport.height);
         let count = build.sizes.len();
@@ -1598,7 +1640,7 @@ impl Pending {
         mem.offset = Some(offset);
         mem.layout = build.cache.borrow().clone();
         seen.current_changed = state.current != started_on;
-        seen.next = Some(Next { started, state, mem, edit });
+        seen.next = Some(Next { started, state, mem, candidate_pictures, edit });
     }
 }
 

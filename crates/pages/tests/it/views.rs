@@ -3252,6 +3252,99 @@ fn pre_draw_discard_skips_page_pictures_while_running_body() {
 }
 
 #[trial]
+fn body_discard_does_not_commit_unpainted_pictures_to_rerun() {
+    let arm_body_discard = Rc::new(Cell::new(false));
+    let arm_before_discard = Rc::new(Cell::new(false));
+    let body_discards = Rc::new(Cell::new(0));
+    let before_discards = Rc::new(Cell::new(0));
+    type ObservedPage = (usize, TextureState, Option<PageRevision>);
+    let rerun_discarded_pages: Rc<RefCell<Option<Vec<ObservedPage>>>> = Rc::default();
+    let settled_page_pictures: Rc<RefCell<Vec<(usize, TextureState)>>> = Rc::default();
+    let pages = DemoPages::new(2);
+    let state = Rc::new(RefCell::new(state_with(|s| {
+        s.continuous = false;
+        s.fit = Fit::Page;
+    })));
+    let mut fixture = Fixture::new({
+        let state = Rc::clone(&state);
+        let arm_body_discard = Rc::clone(&arm_body_discard);
+        let arm_before_discard = Rc::clone(&arm_before_discard);
+        let body_discards = Rc::clone(&body_discards);
+        let before_discards = Rc::clone(&before_discards);
+        let rerun_discarded_pages = Rc::clone(&rerun_discarded_pages);
+        let settled_page_pictures = Rc::clone(&settled_page_pictures);
+        move |ui| {
+            ui.ctx().options_mut(|options| {
+                options.max_passes = std::num::NonZeroUsize::new(3).expect("non-zero max_passes");
+            });
+            let mut now = state.borrow().clone();
+            let mut hand = ();
+            let _ = PageView::new("Pages", &pages, &mut now, PAPER).options(LayoutOptions::ACROBAT).show_with(
+                ui,
+                &mut hand,
+                |ui, body, _| {
+                    if body.pass.is_some() && arm_before_discard.replace(false) {
+                        before_discards.set(before_discards.get() + 1);
+                        ui.ctx().request_discard("test rerun before discard");
+                    }
+                    None
+                },
+                |ui, body, _| {
+                    if body.pass.is_none() {
+                        return;
+                    }
+                    if arm_body_discard.replace(false) {
+                        body_discards.set(body_discards.get() + 1);
+                        arm_before_discard.set(true);
+                        ui.ctx().request_discard("test body discard");
+                    } else if ui.ctx().will_discard() {
+                        *rerun_discarded_pages.borrow_mut() =
+                            Some(body.pages.iter().map(|page| (page.page, page.picture.clone(), page.picture_revision)).collect());
+                    } else {
+                        *settled_page_pictures.borrow_mut() = body.pages.iter().map(|page| (page.page, page.picture.clone())).collect();
+                    }
+                },
+            );
+            *state.borrow_mut() = now;
+        }
+    });
+    fixture.room(vec2(800.0, 600.0));
+    fixture.settle();
+    assert_eq!(settled_page_pictures.borrow().len(), 1);
+    assert_eq!(settled_page_pictures.borrow()[0].0, 0);
+    assert!(matches!(settled_page_pictures.borrow()[0].1, TextureState::Ready(_)), "page 0 settled");
+
+    // Navigate to page 1; `body` discards pass 0, then `before` discards pass 1.
+    // Pass 0 never painted, so pass 1 must see page 1 as `Missing` rather than pass 0's unpainted state.
+    state.borrow_mut().go_to(1);
+    arm_body_discard.set(true);
+    fixture.frame(vec![]);
+    assert_eq!(body_discards.get(), 1, "body requested discard on pass 0");
+    assert_eq!(before_discards.get(), 1, "before requested discard on pass 1");
+    assert_eq!(state.borrow().current, 1, "navigation commit is preserved across discarded passes");
+    let rerun = rerun_discarded_pages.borrow().clone().expect("rerun discarded pass observed");
+    assert_eq!(rerun.len(), 1);
+    assert_eq!(rerun[0].0, 1);
+    assert!(matches!(rerun[0].1, TextureState::Missing), "unpainted page 1 must be Missing on rerun discard, got {:?}", rerun[0].1);
+    assert_eq!(rerun[0].2, None, "unpainted page 1 must have no picture revision on rerun discard");
+
+    // After page 1 paints and settles, a subsequent discarded pass hands `body` page 1's settled picture state.
+    fixture.settle();
+    let page1_settled = settled_page_pictures.borrow().clone();
+    assert_eq!(page1_settled.len(), 1);
+    assert_eq!(page1_settled[0].0, 1);
+    assert!(matches!(page1_settled[0].1, TextureState::Ready(_)), "page 1 settled after accepted pass");
+    *rerun_discarded_pages.borrow_mut() = None;
+    arm_before_discard.set(true);
+    fixture.frame(vec![]);
+    fixture.settle();
+    let after_settle = rerun_discarded_pages.borrow().clone().expect("post-settle discarded pass observed");
+    assert_eq!(after_settle.len(), 1);
+    assert_eq!(after_settle[0].0, 1);
+    assert_eq!(after_settle[0].1, page1_settled[0].1, "settled page 1 picture state is preserved on later discard");
+}
+
+#[trial]
 fn pre_requested_discard_keeps_keys_wheel_scroll_bar_and_typed_text() {
     let arm_discard = Rc::new(Cell::new(false));
     let state = Rc::new(RefCell::new(state_with(|s| {
