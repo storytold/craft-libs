@@ -1104,7 +1104,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
             chars: true,
             paras: true,
             boxes: true,
-            numbering: false,
+            ..Default::default()
         },
     );
     let accents = doc.settings.theme_colors.get(4..10).map(<[_]>::to_vec).unwrap_or_default();
