@@ -241,7 +241,13 @@ impl Replay {
         out.push(first);
         for pair in finite.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            let segment = (b.x - a.x).hypot(b.y - a.y) * scale;
+            let length = (b.x - a.x).hypot(b.y - a.y);
+            // `path_length` skips this overflowing segment when measuring the schedule, so the
+            // traversal skips it too instead of stalling on a non-finite head.
+            if !length.is_finite() {
+                continue;
+            }
+            let segment = length * scale;
             if segment <= remaining {
                 out.push(b);
                 remaining -= segment;
@@ -366,6 +372,20 @@ mod tests {
         replay.seek(0.5);
         let visible = replay.visible(0, &strokes[0].points);
         assert!(visible.iter().all(|p| p.x.is_finite() && p.y.is_finite()), "{visible:?}");
+    }
+
+    #[test]
+    fn timing_and_visibility_skip_the_same_overflowing_segment() {
+        // The first segment overflows, so the schedule measures only the final unit segment.
+        // Halfway through, the traversal must reach halfway along that segment, not stall on the
+        // overflowing one until the end.
+        let strokes = [stroke(&[[-f64::MAX, 0.0], [f64::MAX, 0.0], [f64::MAX, 1.0]], 0)];
+        let mut replay = Replay::new(&strokes, Options { min_duration: 1.0, max_duration: 1.0, ..Options::default() }).expect("a replay");
+        replay.seek(0.5);
+        let visible = replay.visible(0, &strokes[0].points);
+        assert!(visible.iter().all(|p| p.x.is_finite() && p.y.is_finite()), "{visible:?}");
+        let head = visible.last().expect("a visible head");
+        assert!((head.y - 0.5).abs() < 1e-6, "{head:?}");
     }
 
     #[test]

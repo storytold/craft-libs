@@ -81,7 +81,13 @@ impl Lasso {
             // the small difference and the denominator the large one, so neither end of the edge
             // loses the point's offset to rounding.
             let (near, far) = if (a[1] - y).abs() <= (b[1] - y).abs() { (a, b) } else { (b, a) };
-            if (a[1] > y) != (b[1] > y) && x < near[0] + (far[0] - near[0]) * ((y - near[1]) / (far[1] - near[1])) {
+            let dy = y - near[1];
+            let span = far[1] - near[1];
+            let ratio = dy / span;
+            // When the offset is so small that the ratio underflows to zero, multiply before
+            // dividing so the offset survives the crossing.
+            let along = if ratio == 0.0 && dy != 0.0 { ((far[0] - near[0]) * dy) / span } else { (far[0] - near[0]) * ratio };
+            if (a[1] > y) != (b[1] > y) && x < near[0] + along {
                 inside = !inside;
             }
         }
@@ -174,6 +180,14 @@ mod tests {
             assert!(lasso.contains([0.0, -1e-16]), "{polygon:?}");
             assert!(lasso.contains([0.0, -1.0]), "{polygon:?}");
             assert!(!lasso.contains([0.0, 1.0]), "{polygon:?}");
+        }
+        // Huge coordinates and the smallest positive offset: the ratio underflows, so the crossing
+        // must fall back to multiplying before dividing.
+        let giant = [[0.0, 0.0], [1e7, 1e7], [-1e7, 1e7]];
+        let reversed = [[-1e7, 1e7], [1e7, 1e7], [0.0, 0.0]];
+        for polygon in [giant, reversed] {
+            let lasso = Lasso::new(&polygon).expect("a triangle");
+            assert!(lasso.contains([0.0, f64::from_bits(1)]), "{polygon:?}");
         }
     }
 

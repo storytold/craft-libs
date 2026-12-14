@@ -518,6 +518,25 @@ fn read_context(el: &El) -> Result<Context, Error> {
         if channels.len() == MAX_CHANNELS {
             return Err(Error::BadValue { what: "channel count", value: (MAX_CHANNELS + 1).to_string() });
         }
+        if name == "F" {
+            // The model stores pressure as a device value 0..=MAX_PRESSURE and the writer declares
+            // that same channel. A physical unit or another range would change meaning on save.
+            if let Some(units) = channel.attr("units")
+                && units.trim() != "dev"
+            {
+                return Err(Error::BadValue { what: "channel units", value: units.to_owned() });
+            }
+            if let Some(min) = channel.attr("min")
+                && min.trim() != "0"
+            {
+                return Err(Error::BadValue { what: "channel range", value: format!("min {min}") });
+            }
+            if let Some(max) = channel.attr("max")
+                && max.trim().parse::<u16>().ok() != Some(MAX_PRESSURE)
+            {
+                return Err(Error::BadValue { what: "channel range", value: format!("max {max}") });
+            }
+        }
         // A resolution the part supplies must be usable and unambiguous; only an absent one takes
         // the default, and two for one channel are refused rather than resolved by document order.
         let mut supplied = None;
@@ -841,7 +860,17 @@ fn decode_trace(el: &El, context: &Context, max_points: usize) -> Result<Vec<Str
             Ok(cm)
         };
         let (x, y) = (coordinate(context.x)?, coordinate(context.y)?);
-        let pressure = context.f.map(|index| values.get(index).copied().unwrap_or(0).clamp(0, i64::from(MAX_PRESSURE)) as u16);
+        let pressure = match context.f {
+            Some(index) => {
+                let value = values.get(index).copied().unwrap_or(0);
+                let pressure = u16::try_from(value)
+                    .ok()
+                    .filter(|v| *v <= MAX_PRESSURE)
+                    .ok_or_else(|| Error::BadValue { what: "trace pressure", value: value.to_string() })?;
+                Some(pressure)
+            }
+            None => None,
+        };
         points.push(StrokePoint { x, y, pressure });
     }
     if points.is_empty() {

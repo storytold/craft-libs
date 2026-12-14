@@ -145,9 +145,11 @@ fn a_flood_of_input_is_bounded_not_fatal() {
     }
     let part = trace(&body);
     assert!(read(part.as_bytes(), &Limits::default()).is_err());
-    // A trace with NaN written as text, and one with an i64-overflowing difference.
-    let part = trace("!0 0,'9223372036854775807 0,\"9223372036854775807 0");
-    assert!(read(part.as_bytes(), &Limits::default()).is_err());
+    // A trace with NaN written as text, and one whose second difference overflows the checked
+    // velocity addition: the first delta establishes velocity 1, then `1 + i64::MAX` overflows.
+    let part = trace("!0 0,'1 0,\"9223372036854775807 0");
+    let error = read(part.as_bytes(), &Limits::default());
+    assert!(matches!(error, Err(InkmlError::BadValue { what: "trace value", .. })), "{error:?}");
 }
 
 #[test]
@@ -165,6 +167,12 @@ fn the_tree_budget_scales_with_the_byte_limit() {
     // answer `Xml` here.
     let raised = Limits { max_bytes: 65_536, ..Limits::default() };
     assert!(matches!(read(body.as_bytes(), &raised), Err(InkmlError::Unsupported(_))), "{:?}", read(body.as_bytes(), &raised));
+}
+
+fn pressure_part(channel_attrs: &str, body: &str) -> String {
+    format!(
+        r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/><inkml:channel name="F" type="integer" {channel_attrs}/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="X" name="resolution" value="1000" units="1/cm"/><inkml:channelProperty channel="Y" name="resolution" value="1000" units="1/cm"/><inkml:channelProperty channel="F" name="resolution" value="0" units="1/dev"/></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">{body}</inkml:trace></inkml:ink>"##
+    )
 }
 
 fn brush_part(properties: &str, traces: &str) -> String {
@@ -375,6 +383,37 @@ fn a_difference_without_history_is_refused() {
 fn a_brush_that_inherits_another_brush_is_refused() {
     let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="base"><inkml:brushProperty name="color" value="#FF0000"/></inkml:brush><inkml:brush xml:id="b" brushRef="#base"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##;
     assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { .. })));
+}
+
+#[test]
+fn a_pressure_channel_must_use_the_device_range() {
+    // The writer declares F as `units="dev" min="0" max="32767"`; another unit or range cannot be
+    // written back without changing what the samples mean.
+    for attrs in [r#"units="g" min="0" max="256""#, r#"min="0" max="256""#, r#"units="dev" min="1" max="32767""#, r#"min="0" max="100""#] {
+        let part = pressure_part(attrs, "!0 0 !43");
+        let error = read(part.as_bytes(), &Limits::default());
+        assert!(matches!(error, Err(InkmlError::BadValue { .. })), "{attrs}: {error:?}");
+    }
+    // The writer's own channel and a channel that declares no unit or range still read.
+    for attrs in [r#"units="dev" min="0" max="32767""#, ""] {
+        let part = pressure_part(attrs, "!0 0 !43");
+        let ink = read(part.as_bytes(), &Limits::default()).expect("reads");
+        assert_eq!(ink.strokes[0].points[0].pressure, Some(43));
+    }
+}
+
+#[test]
+fn out_of_range_pressure_samples_are_refused() {
+    let attrs = r#"units="dev" min="0" max="32767""#;
+    for (body, ok) in [("!0 0 !0", true), ("!0 0 !32767", true), ("!0 0 !-1", false), ("!0 0 !32768", false)] {
+        let part = pressure_part(attrs, body);
+        let result = read(part.as_bytes(), &Limits::default());
+        assert_eq!(result.is_ok(), ok, "{body}: {result:?}");
+    }
+    // A trace without an F channel keeps its pressure absent.
+    let part = trace("!0 0");
+    let ink = read(part.as_bytes(), &Limits::default()).expect("reads");
+    assert_eq!(ink.strokes[0].points[0].pressure, None);
 }
 
 #[test]

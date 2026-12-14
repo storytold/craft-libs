@@ -192,18 +192,59 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     let tail = *p.first()?;
     // The tip is a sample where the reach from the tail peaks: a barb leaves the tip into the
     // half-plane behind it (15 to 75 degrees off the shaft, at most half its length), so the tip
-    // stays a peak even when the barb's return overshoots it by a point or two. A dense return
-    // contributes one peak and shaft jitter contributes one per reversal, so keep every peak and
-    // try the 64 farthest: a real tip outranks the jitter before it, and one near-tip return
-    // cannot crowd out the peak before the first barb.
-    let mut candidates: Vec<(usize, f32)> = Vec::new();
+    // stays a peak even when the barb's return overshoots it by a point or two.
+    //
+    // Peaks separated only by a tiny dip belong to one excursion: a densely sampled return or a
+    // shaft-jitter reversal. Group them so they cannot fill the fitting budget; each group keeps
+    // its first and its farthest peak. A later real tip is the farthest peak of a shaft-jitter
+    // group, while the peak before a near-tip return is the first peak of its own group.
+    let mut peaks: Vec<(usize, f32, f32)> = Vec::new();
     let mut before = 0.0;
+    let mut trough = f32::INFINITY;
     for (i, q) in p.iter().enumerate() {
         let d = dist(tail, *q);
         if d >= before && p.get(i + 1).is_none_or(|after| d > dist(tail, *after)) {
-            candidates.push((i, d));
+            peaks.push((i, d, trough));
+            trough = d;
+        } else {
+            trough = trough.min(d);
         }
         before = d;
+    }
+    let reach = peaks.iter().map(|p| p.1).fold(0.0, f32::max);
+    let dip_allow = 0.02 * reach;
+    let mut candidates: Vec<(usize, f32)> = Vec::new();
+    let mut group_first: Option<(usize, f32)> = None;
+    let mut group_max: Option<(usize, f32)> = None;
+    let mut previous = f32::INFINITY;
+    for &(i, d, min_between) in &peaks {
+        if let Some(first) = group_first
+            && previous - min_between > dip_allow
+        {
+            candidates.push(first);
+            if let Some(max) = group_max
+                && max.0 != first.0
+            {
+                candidates.push(max);
+            }
+            group_first = None;
+            group_max = None;
+        }
+        if group_first.is_none() {
+            group_first = Some((i, d));
+        }
+        if group_max.is_none_or(|max| d >= max.1) {
+            group_max = Some((i, d));
+        }
+        previous = d;
+    }
+    if let Some(first) = group_first {
+        candidates.push(first);
+        if let Some(max) = group_max
+            && max.0 != first.0
+        {
+            candidates.push(max);
+        }
     }
     // Try the farthest peaks first: a farther sample can pass the shaft check yet leave only one
     // barb, and the earlier tip is then the real one.
@@ -215,7 +256,7 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
         let straight = p.get(..=ti)?.iter().all(|q| seg_distance(tail, tip, *q) <= (0.06 * shaft).max(1.5));
         if shaft >= MIN_SIZE
             && straight
-            && shaft_progress(p.get(..=ti)?, tail, tip, shaft)
+            && progresses(p.get(..=ti)?, tail, tip)
             && let Some(shape) = arrow_head(p, ti, tail, tip, shaft)
         {
             return Some(shape);
@@ -224,15 +265,19 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     None
 }
 
-/// Whether the shaft keeps moving from `tail` toward `tip`: every sample's projection on the
-/// chord stays within a small allowance of the furthest one reached. Pen jitter reverses by a
-/// point or two; a stroke that doubles back along the shaft does not.
-fn shaft_progress(p: &[[f32; 2]], tail: [f32; 2], tip: [f32; 2], shaft: f32) -> bool {
-    let dir = [(tip[0] - tail[0]) / shaft, (tip[1] - tail[1]) / shaft];
-    let tol = (0.03 * shaft).max(1.5);
+/// Whether `points` keeps moving from `a` toward `b`: every sample's projection on the chord
+/// stays within a small allowance of the furthest one reached. Pen jitter reverses by a point or
+/// two; a stroke that doubles back does not.
+fn progresses(points: &[[f32; 2]], a: [f32; 2], b: [f32; 2]) -> bool {
+    let seg = dist(a, b);
+    if seg <= 0.0 {
+        return true;
+    }
+    let dir = [(b[0] - a[0]) / seg, (b[1] - a[1]) / seg];
+    let tol = (0.03 * seg).max(1.5);
     let mut reach: f32 = 0.0;
-    p.iter().all(|q| {
-        let along = (q[0] - tail[0]) * dir[0] + (q[1] - tail[1]) * dir[1];
+    points.iter().all(|q| {
+        let along = (q[0] - a[0]) * dir[0] + (q[1] - a[1]) * dir[1];
         reach = reach.max(along);
         along >= reach - tol
     })
@@ -287,7 +332,11 @@ fn arrow_head(p: &[[f32; 2]], ti: usize, tail: [f32; 2], tip: [f32; 2], shaft: f
         let back_to = path.last().copied()?;
         // The last barb may end at its farthest point (the pen lifts there), but a return that
         // starts back toward the tip must actually get there; a hook after the barb does not.
+        // Each leg must also keep moving along its own direction: a retrace on the outgoing leg
+        // stays on the fitted segment but is not a straight barb.
         if (split + 1 < path.len() && dist(tip, back_to) > return_near)
+            || !progresses(path.get(..=split)?, tip, *end)
+            || !progresses(path.get(split..)?, *end, back_to)
             || path.get(..=split)?.iter().any(|q| seg_distance(tip, *end, *q) > 0.2 * len)
             || path.get(split..)?.iter().any(|q| seg_distance(*end, back_to, *q) > 0.2 * len)
         {
@@ -342,9 +391,9 @@ fn polygon_distance(c: &[[f32; 2]], p: [f32; 2]) -> f32 {
 /// How far the points stray from the ellipse inscribed in the `w` × `h` box at (`x0`, `y0`): the
 /// RMS of each point's normalised radius minus one (0 on the ellipse), over the points and the
 /// midpoints of the segments between them, so a sparse straight-sided figure cannot pass as an
-/// ellipse on its corners alone. Also whether one sample strays from the ellipse while both of
-/// its neighbours sit near it: a spur or spike the RMS averages away, unlike a smooth hand wobble
-/// that moves neighbouring samples together.
+/// ellipse on its corners alone. Also whether any sample strays more than a quarter of the radius
+/// from the ellipse: a spur of one or several samples that the RMS can average away in a densely
+/// sampled outline. Ordinary hand wobble stays well below that bound.
 fn ellipse_fit(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> (f32, bool) {
     let (rx, ry) = (w / 2.0, h / 2.0);
     if rx <= 0.0 || ry <= 0.0 || p.is_empty() {
@@ -352,24 +401,19 @@ fn ellipse_fit(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> (f32, bool) 
     }
     let (cx, cy) = (x0 + rx, y0 + ry);
     let deviation = |[x, y]: [f32; 2]| (((x - cx) / rx).hypot((y - cy) / ry) - 1.0).abs();
-    let (mut sum, mut spike) = (0.0f32, false);
-    let n = p.len();
-    for (i, q) in p.iter().enumerate() {
+    let (mut sum, mut far) = (0.0f32, false);
+    for q in p {
         let d = deviation(*q);
         sum += d * d;
-        if n >= 3 {
-            // The ring is closed, so the first and last samples are neighbours too.
-            let (before, after) = (deviation(p[(i + n - 1) % n]), deviation(p[(i + 1) % n]));
-            spike |= d > 0.25 && before.min(after) < 0.5 * d;
-        }
+        far |= d > 0.25;
     }
-    let mut count = n;
+    let mut count = p.len();
     for pair in p.windows(2) {
         let d = deviation([(pair[0][0] + pair[1][0]) / 2.0, (pair[0][1] + pair[1][1]) / 2.0]);
         sum += d * d;
         count += 1;
     }
-    ((sum / count as f32).sqrt(), spike)
+    ((sum / count as f32).sqrt(), far)
 }
 
 /// How far a point may stray from a polygon side, as a fraction of that side's length, for the
@@ -495,16 +539,18 @@ fn snap_square(x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
 /// at the point farthest from the start), then corners that barely turn or crowd a neighbour
 /// merged away.
 fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
-    let eps = 0.05 * diag;
+    let mut eps = 0.05 * diag;
     let Some(&start) = p.first() else { return Vec::new() };
     let far = p.iter().enumerate().fold((0, 0.0), |best, (i, q)| if dist(start, *q) > best.1 { (i, dist(start, *q)) } else { best }).0;
     let (a, b) = p.split_at(far.min(p.len()));
     let mut ring = simplify_closed(a, b, start, eps);
     // A shape thinner than the coarse tolerance loses its short-side corners before the polygon
-    // test can see them. A finer pass preserves a rotated thin rectangle's right angles; if they
-    // are noise rather than corners, the merge below removes them again.
-    if ring.len() < 3 {
-        ring = simplify_closed(a, b, start, 0.02 * diag);
+    // test can see them. Halve the tolerance until at least three corners survive (with a
+    // sub-point floor): a rotated thin rectangle's right angles are then preserved, while noise
+    // corners are removed again by the merge below.
+    while ring.len() < 3 && eps > 0.01 {
+        eps *= 0.5;
+        ring = simplify_closed(a, b, start, eps);
     }
     // A hostile stroke can simplify to thousands of corners while a polygon has at most eight;
     // the merge below is quadratic, so a ring this large is not a shape. A dense drawn rectangle
@@ -551,23 +597,31 @@ fn simplify_closed(a: &[[f32; 2]], b: &[[f32; 2]], start: [f32; 2], eps: f32) ->
     ring
 }
 
-/// Whether the closed stroke goes once around its bounds' inscribed ellipse: every one of eight
-/// angular sectors around the centre has a sample. A stroke that retraces an arc leaves the
-/// sectors it never reached empty, though its radius RMS is as low as a full ellipse's.
+/// Whether the closed stroke goes once around its bounds' inscribed ellipse: the signed angular
+/// progress between successive samples adds up to one full turn in either direction (small pen
+/// reversals cancel). Angular progress rather than sample occupancy accepts a complete ellipse
+/// with uneven sampling and rejects an arc that is retraced back to where it started.
 fn perimeter_traversal(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> bool {
     let (rx, ry) = (w / 2.0, h / 2.0);
-    if rx <= 0.0 || ry <= 0.0 {
+    if rx <= 0.0 || ry <= 0.0 || p.len() < 2 {
         return false;
     }
     let (cx, cy) = (x0 + rx, y0 + ry);
-    let mut sectors = [false; 8];
-    for q in p {
-        let angle = ((q[1] - cy) / ry).atan2((q[0] - cx) / rx).rem_euclid(std::f32::consts::TAU);
-        if let Some(sector) = sectors.get_mut(((angle / std::f32::consts::TAU) * 8.0) as usize % 8) {
-            *sector = true;
+    let angle = |q: &[f32; 2]| ((q[1] - cy) / ry).atan2((q[0] - cx) / rx);
+    let mut previous = angle(&p[0]);
+    let mut progress: f32 = 0.0;
+    for q in &p[1..] {
+        let next = angle(q);
+        let mut delta = next - previous;
+        if delta > std::f32::consts::PI {
+            delta -= std::f32::consts::TAU;
+        } else if delta < -std::f32::consts::PI {
+            delta += std::f32::consts::TAU;
         }
+        progress += delta;
+        previous = next;
     }
-    sectors.iter().all(|seen| *seen)
+    progress.abs() >= 0.95 * std::f32::consts::TAU
 }
 
 /// How far the path turns at `b` coming from `a` and going on to `c`, degrees (0 = straight on).
@@ -635,6 +689,11 @@ fn thin_rectangle(p: &[[f32; 2]], [x0, y0, w, h]: [f32; 4]) -> Option<(f32, f32,
     if !p.iter().all(|q| polygon_distance(&ring, *q) <= tol) {
         return None;
     }
+    // Every connecting segment must stay near the outline too: two samples on the corners can
+    // still be joined by a diagonal that cuts across the box.
+    if !p.windows(2).all(|pair| segment_within_box(pair[0], pair[1], [x0, y0, w, h], tol)) {
+        return None;
+    }
     let mut visits = [0usize; 4];
     for (corner, visit) in ring.iter().zip(&mut visits) {
         let nearest = p.iter().enumerate().map(|(i, q)| (i, dist(*corner, *q))).fold((0, f32::INFINITY), |m, x| if x.1 < m.1 { x } else { m });
@@ -652,49 +711,99 @@ fn thin_rectangle(p: &[[f32; 2]], [x0, y0, w, h]: [f32; 4]) -> Option<(f32, f32,
     // A forward traversal has at most one; a reversed one has at least three. Either direction
     // around the box is a rectangle.
     let descents = (0..4).filter(|&i| visits[i] > visits[(i + 1) % 4]).count();
-    ((descents <= 1 || descents >= 3) && sides_covered(p, &ring, tol)).then_some((x0, y0, w, h))
+    ((descents <= 1 || descents >= 3) && perimeter_covered(p, &ring, tol)).then_some((x0, y0, w, h))
 }
 
-/// Whether the stroke covers every side of `ring` from one end to the other: visiting all four
-/// corners is not enough when the pen turns back along a side and retraces the others. Reversals
-/// and corner rounding within `tol` are allowed, and a side counts in either direction.
-fn sides_covered(p: &[[f32; 2]], ring: &[[f32; 2]; 4], tol: f32) -> bool {
-    (0..4).all(|i| {
-        let (a, b) = (ring[i], ring[(i + 1) % 4]);
-        let len = dist(a, b);
-        if len <= 0.0 {
-            return false;
+/// Whether the straight segment from `q0` to `q1` stays within `tol` of the outline of the box.
+///
+/// The endpoints are checked against the outline separately, so only the part of the segment
+/// inside the box needs measuring. There the distance to the outline is the minimum of the four
+/// distances to the sides; that concave piecewise-linear function reaches its maximum at an end
+/// of the inside interval or where two side distances are equal.
+fn segment_within_box(q0: [f32; 2], q1: [f32; 2], [x0, y0, w, h]: [f32; 4], tol: f32) -> bool {
+    let (x1, y1) = (x0 + w, y0 + h);
+    let (dx, dy) = (q1[0] - q0[0], q1[1] - q0[1]);
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for (origin, delta, min, max) in [(q0[0], dx, x0, x1), (q0[1], dy, y0, y1)] {
+        if delta == 0.0 {
+            if origin < min || origin > max {
+                return true;
+            }
+        } else {
+            let (a, b) = ((min - origin) / delta, (max - origin) / delta);
+            lo = lo.max(a.min(b));
+            hi = hi.min(a.max(b));
         }
-        let dir = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
-        let project = |q: [f32; 2]| {
-            let (x, y) = (q[0] - a[0], q[1] - a[1]);
-            (x * dir[0] + y * dir[1], (x * dir[1] - y * dir[0]).abs())
-        };
-        let gap = tol.min(0.25 * len);
-        let mut spans: Vec<(f32, f32)> = Vec::new();
-        for pair in p.windows(2) {
-            let (t0, off0) = project(pair[0]);
-            let (t1, off1) = project(pair[1]);
-            if off0 <= tol && off1 <= tol {
-                let (lo, hi) = (t0.min(t1).max(0.0), t0.max(t1).min(len));
-                if hi > lo {
-                    spans.push((lo, hi));
+    }
+    if lo > hi {
+        // The whole segment is outside the box, where distance to the outline equals distance to
+        // the filled box; that is convex along the segment, so its maximum is at an endpoint.
+        return true;
+    }
+    let sides = [(dx, q0[0] - x0), (-dx, x1 - q0[0]), (dy, q0[1] - y0), (-dy, y1 - q0[1])];
+    let clearance = |t: f32| sides.iter().map(|(a, b)| a * t + b).fold(f32::INFINITY, f32::min);
+    if clearance(lo).max(clearance(hi)) > tol {
+        return false;
+    }
+    for i in 0..4 {
+        for j in i + 1..4 {
+            let ((ai, bi), (aj, bj)) = (sides[i], sides[j]);
+            if ai != aj {
+                let t = (bj - bi) / (ai - aj);
+                if t > lo && t < hi && clearance(t) > tol {
+                    return false;
                 }
             }
         }
-        spans.sort_by(|x, y| x.0.total_cmp(&y.0));
-        let mut reach = 0.0;
-        for (lo, hi) in spans {
-            if lo > reach + gap {
-                return false;
-            }
-            reach = reach.max(hi);
-            if reach >= len - gap {
-                return true;
-            }
+    }
+    true
+}
+
+/// A sample's distance along the perimeter of `ring` from `ring[0]`, and its distance from the
+/// ring.
+fn perimeter_position(q: [f32; 2], ring: &[[f32; 2]; 4]) -> (f32, f32) {
+    let mut base = 0.0f32;
+    let mut best = (0.0, f32::INFINITY);
+    for i in 0..4 {
+        let (a, b) = (ring[i], ring[(i + 1) % 4]);
+        let len = dist(a, b);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 { (((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        let d = dist([a[0] + t * dx, a[1] + t * dy], q);
+        if d < best.1 {
+            best = (base + t * len, d);
         }
-        reach >= len - gap
-    })
+        base += len;
+    }
+    best
+}
+
+/// Whether the closed stroke makes one consistent lap around `ring` in either direction: walking
+/// the samples in stroke order must advance along the perimeter by a whole lap, allowing small
+/// pen reversals and corner rounding. A stroke that visits every side but retraces them in a
+/// scattered order makes no net progress.
+fn perimeter_covered(p: &[[f32; 2]], ring: &[[f32; 2]; 4], tol: f32) -> bool {
+    let sides: Vec<f32> = (0..4).map(|i| dist(ring[i], ring[(i + 1) % 4])).collect();
+    let perimeter: f32 = sides.iter().sum();
+    let min_side = sides.iter().copied().fold(f32::INFINITY, f32::min);
+    if perimeter <= 0.0 || p.len() < 2 {
+        return false;
+    }
+    let mut previous = perimeter_position(p[0], ring).0;
+    let mut progress = 0.0f32;
+    for q in &p[1..] {
+        let s = perimeter_position(*q, ring).0;
+        let mut delta = s - previous;
+        if delta > 0.5 * perimeter {
+            delta -= perimeter;
+        } else if delta < -0.5 * perimeter {
+            delta += perimeter;
+        }
+        progress += delta;
+        previous = s;
+    }
+    progress.abs() >= perimeter - tol.min(0.25 * min_side)
 }
 
 /// A quadrilateral whose sides run (nearly) across and down the page, alternately.
@@ -899,6 +1008,11 @@ mod tests {
         let wider = [[0.0, 0.0], [100.0, 100.0], [92.0, 108.0], [-8.0, 8.0], [0.0, 0.0]];
         let Some(InkShape::Polygon(c)) = recognise(&wider) else { panic!("{:?}", recognise(&wider)) };
         assert_eq!(c.len(), 4, "{c:?}");
+        // A 100 x 2.83 rectangle: its short-side corners sit 2.83 from the split chords, under the
+        // first finer tolerance, so the tolerance keeps halving until the corners survive.
+        let thinner = [[0.0, 0.0], [100.0, 100.0], [98.0, 102.0], [-2.0, 2.0], [0.0, 0.0]];
+        let Some(InkShape::Polygon(c)) = recognise(&thinner) else { panic!("{:?}", recognise(&thinner)) };
+        assert_eq!(c.len(), 4, "{c:?}");
     }
 
     #[test]
@@ -917,10 +1031,27 @@ mod tests {
 
     #[test]
     fn a_sparse_ellipse_still_fills_the_sectors() {
-        // 13 samples at 30 degrees cover all eight sectors: the traversal check must not require
-        // the 16 samples the old sector count did.
+        // 13 samples at 30 degrees still add up to a full turn: the traversal check follows
+        // angular progress rather than requiring a sample in every sector.
         let sparse: Vec<[f32; 2]> = (0..=12).map(|i| i as f32 * 30.0f32.to_radians()).map(|a| [50.0 + 50.0 * a.cos(), 2.0 + 2.0 * a.sin()]).collect();
         assert!(matches!(recognise(&sparse), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&sparse));
+    }
+
+    #[test]
+    fn ellipse_traversal_follows_angular_progress() {
+        let ellipse = |deg: f32| {
+            let a = deg.to_radians();
+            [50.0 + 50.0 * a.cos(), 2.0 + 2.0 * a.sin()]
+        };
+        // A complete ellipse with no sample in the 135..180 degree sector: the segment across it
+        // still passes through the sector.
+        let angles = [0.0, 30.0, 60.0, 90.0, 120.0, 130.0, 180.0, 210.0, 240.0, 270.0, 300.0, 330.0, 360.0];
+        let uneven: Vec<[f32; 2]> = angles.into_iter().map(ellipse).collect();
+        assert!(matches!(recognise(&uneven), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&uneven));
+        // 0..340 and back: every sector has a sample, but the net turn is zero.
+        let mut retraced: Vec<[f32; 2]> = (0..=68).map(|i| ellipse(i as f32 * 5.0)).collect();
+        retraced.extend(retraced.clone().into_iter().rev());
+        assert!(!matches!(recognise(&retraced), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&retraced));
     }
 
     #[test]
@@ -1319,6 +1450,14 @@ mod tests {
             let Some(InkShape::Rectangle { w, h, .. }) = recognise(&stroke) else { panic!("{:?}", recognise(&stroke)) };
             assert!((w - 100.0).abs() < 1e-3 && (h - 4.0).abs() < 1e-3, "{w} {h}");
         }
+        // The outline plus two diagonals: all four sides are covered, but the diagonals cut across
+        // the interior.
+        let diagonal = [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [0.0, 0.0], [100.0, 4.0], [0.0, 0.0]];
+        assert!(!matches!(recognise(&diagonal), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&diagonal));
+        // Retracing three sides and drawing the fourth separately: every side is covered, but the
+        // stroke does not make one lap around the perimeter.
+        let scattered = [[0.0, 0.0], [100.0, 0.0], [100.0, 4.0], [0.0, 4.0], [100.0, 4.0], [100.0, 0.0], [0.0, 0.0], [0.0, 4.0], [0.0, 0.0]];
+        assert!(!matches!(recognise(&scattered), Some(InkShape::Rectangle { .. })), "{:?}", recognise(&scattered));
     }
 
     #[test]
@@ -1332,6 +1471,28 @@ mod tests {
             let Some(InkShape::Arrow { b, .. }) = recognise(&arrow) else { panic!("{n}: {:?}", recognise(&arrow)) };
             assert_eq!(b, [100.0, 0.0], "{n}");
         }
+    }
+
+    #[test]
+    fn return_jitter_does_not_crowd_the_arrow_tip_out_of_the_candidates() {
+        // 65 jittered peaks on the 1.5-point return to the tip: grouping them as one excursion
+        // keeps the pre-barb tip at [100,0] in the budget.
+        let mut arrow = vec![[0.0, 0.0], [100.0, 0.0], [95.0, -5.0]];
+        for _ in 0..65 {
+            arrow.push([101.0, 0.0]);
+            arrow.push([101.5, 0.0]);
+        }
+        arrow.push([95.0, 5.0]);
+        let Some(InkShape::Arrow { b, .. }) = recognise(&arrow) else { panic!("{:?}", recognise(&arrow)) };
+        assert_eq!(b, [100.0, 0.0]);
+    }
+
+    #[test]
+    fn a_barb_that_retraces_along_its_own_leg_is_not_an_arrow() {
+        // The first barb goes out to 80,-20, back to 90,-10 and out again before the return: the
+        // retrace stays on the fitted outgoing segment but is not a straight barb.
+        let retraced = [[0.0, 0.0], [100.0, 0.0], [80.0, -20.0], [90.0, -10.0], [80.0, -20.0], [100.0, 0.0], [80.0, 20.0]];
+        assert!(!matches!(recognise(&retraced), Some(InkShape::Arrow { .. })), "{:?}", recognise(&retraced));
     }
 
     #[test]
@@ -1356,6 +1517,20 @@ mod tests {
         let mut spurred = vec![[100.0, 2.0], [60.0, 2.0], [100.0, 2.0]];
         spurred.extend(ellipse(1024));
         assert!(!matches!(recognise(&spurred), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&spurred));
+        // The same spur spread over several samples, before 2,048 ellipse samples: no single
+        // neighbour stands out, but the spur strays far from the ellipse.
+        let mut spanned = vec![[100.0, 2.0], [90.0, 2.0], [82.5, 2.0], [70.0, 2.0], [60.0, 2.0], [70.0, 2.0], [82.5, 2.0], [90.0, 2.0]];
+        spanned.extend(ellipse(2048));
+        assert!(!matches!(recognise(&spanned), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&spanned));
+        // A gently wobbled round outline is still an ellipse.
+        let wobbled: Vec<[f32; 2]> = (0..=64)
+            .map(|i| {
+                let a = i as f32 / 64.0 * std::f32::consts::TAU;
+                let r = 50.0 * (1.0 + 0.01 * (i as f32 * 0.7).sin());
+                [50.0 + r * a.cos(), 50.0 + r * a.sin()]
+            })
+            .collect();
+        assert!(matches!(recognise(&wobbled), Some(InkShape::Ellipse { .. })), "{:?}", recognise(&wobbled));
     }
 
     #[test]
