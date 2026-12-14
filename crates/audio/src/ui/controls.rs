@@ -154,12 +154,15 @@ pub struct ParamCell<'a> {
     /// The text under the control.
     #[prop(into)]
     value_text: Option<Label>,
+    /// The control's tooltip, in the host's words: the dial's or the button's hint.
+    #[prop(into)]
+    tooltip: Option<Tooltip>,
 }
 
 impl<'a> ParamCell<'a> {
     /// A cell captioned `label` around `control`.
     pub fn new(label: impl Into<Label>, control: ParamControl<'a>) -> Self {
-        Self { label: label.into(), control, key: None, value_text: None }
+        Self { label: label.into(), control, key: None, value_text: None, tooltip: None }
     }
 
     /// Names the cell's control for automation, as `Fader` and `PanKnob` name theirs: the dial of a `Dial` cell or the
@@ -171,7 +174,7 @@ impl<'a> ParamCell<'a> {
 
     /// Draws the cell and reports the edit; a `Steps` edit is reported as its index.
     pub fn show(self, ui: &mut Ui) -> EditResponse<f64> {
-        let ParamCell { label, mut control, key, value_text } = self;
+        let ParamCell { label, mut control, key, value_text, tooltip } = self;
         let stack = built_apart(|| Stack::new().gap(Gap::None)).show(ui, |ui, _| {
             centred(ui, |ui| {
                 Text::new(label.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
@@ -186,9 +189,12 @@ impl<'a> ParamCell<'a> {
                     if let Some(key) = &key {
                         dial = dial.automation_key(key.clone());
                     }
+                    if let Some(tooltip) = &tooltip {
+                        dial = dial.tooltip(tooltip.clone());
+                    }
                     dial.show(ui)
                 }
-                ParamControl::Steps(index, choices) => steps(ui, &label, key.as_ref(), index, *choices),
+                ParamControl::Steps(index, choices) => steps(ui, &label, key.as_ref(), tooltip.as_ref(), index, *choices),
             });
             if let Some(text) = &value_text {
                 centred(ui, |ui| {
@@ -220,7 +226,14 @@ fn step_choice(at: usize, count: usize, forward: bool) -> Option<usize> {
 /// The `Steps` control: a button in the accent look that shows the chosen label and steps to the next choice on a click
 /// or an activation key, and to the one before on a request for its context menu. A pass reports only the activation
 /// its own input made, so a second pass of a frame steps nothing.
-fn steps(ui: &mut Ui, label: &Label, key: Option<&Arc<str>>, index: &mut Bind<'_, usize>, choices: &[Label]) -> EditResponse<f64> {
+fn steps(
+    ui: &mut Ui,
+    label: &Label,
+    key: Option<&Arc<str>>,
+    tooltip: Option<&Tooltip>,
+    index: &mut Bind<'_, usize>,
+    choices: &[Label],
+) -> EditResponse<f64> {
     let at = match index.reborrow().get() {
         Some(Mixed::Same(at)) => at.min(choices.len().saturating_sub(1)),
         _ => 0,
@@ -232,6 +245,9 @@ fn steps(ui: &mut Ui, label: &Label, key: Option<&Arc<str>>, index: &mut Bind<'_
     }
     if let Some(key) = key {
         button = button.automation_key(key.clone());
+    }
+    if let Some(tooltip) = tooltip {
+        button = button.tooltip(tooltip.clone());
     }
     let output = button.show(ui);
     let picked = match (output.clicks > 0, output.context) {

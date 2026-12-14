@@ -65,10 +65,11 @@ fn pan_knob(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PanKnob::new("Pan", data.bind("pan", 0.0)).show(ui).edit.into()
 }
 
-/// A dial cell: the parameter's name over a knob, dragged up or down from where it is pressed.
+/// A dial cell: the parameter's name over a knob, dragged up or down from where it is pressed, hinted by the host's
+/// tooltip.
 #[story(ParamCell<'static>, covers = [], drive = Drive::DragChild(Grip::new(PartKey::new("face"))))]
 fn param_cell_dial(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    ParamCell::new("Mix", ParamControl::Dial(data.bind("mix", 0.5), 0.0..=1.0)).show(ui).into()
+    ParamCell::new("Mix", ParamControl::Dial(data.bind("mix", 0.5), 0.0..=1.0)).tooltip("Drag up or down to set the mix").show(ui).into()
 }
 
 /// The lowest frequency of the log range story, in Hz.
