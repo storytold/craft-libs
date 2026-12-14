@@ -460,7 +460,7 @@ fn straight_sides(p: &[[f32; 2]], corners: &[[f32; 2]]) -> bool {
     if n < 3 {
         return false;
     }
-    let narrow_rect = n == 4 && upright(corners) && {
+    let narrow_rect = n == 4 && (upright(corners) || rectangular(corners)) && {
         let sides: Vec<f32> = (0..n).map(|i| dist(corners[i], corners[(i + 1) % n])).collect();
         let min = sides.iter().copied().fold(f32::INFINITY, f32::min);
         let max = sides.iter().copied().fold(0.0f32, f32::max);
@@ -496,12 +496,13 @@ fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
     let Some(&start) = p.first() else { return Vec::new() };
     let far = p.iter().enumerate().fold((0, 0.0), |best, (i, q)| if dist(start, *q) > best.1 { (i, dist(start, *q)) } else { best }).0;
     let (a, b) = p.split_at(far.min(p.len()));
-    let mut ring: Vec<[f32; 2]> = rdp(&[a, b.get(..1).unwrap_or(&[])].concat(), eps);
-    let mut back = rdp(&[b, &[start]].concat(), eps);
-    // The halves share the far point and the start.
-    ring.pop();
-    back.pop();
-    ring.extend(back);
+    let mut ring = simplify_closed(a, b, start, eps);
+    // A shape thinner than the coarse tolerance loses its short-side corners before the polygon
+    // test can see them. A finer pass preserves a rotated thin rectangle's right angles; if they
+    // are noise rather than corners, the merge below removes them again.
+    if ring.len() < 3 {
+        ring = simplify_closed(a, b, start, 0.02 * diag);
+    }
     // A hostile stroke can simplify to thousands of corners while a polygon has at most eight;
     // the merge below is quadratic, so a ring this large is not a shape. A dense drawn rectangle
     // simplifies to its four corners well under this bound.
@@ -521,9 +522,9 @@ fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
             ring.remove(i);
         } else if let Some(j) = short {
             // A long thin rectangle's short side is not a crowded corner: its four right angles
-            // are the shape, so an upright quadrilateral whose corners all turn sharply (the
-            // barely-turning case above did not apply) keeps every one of them.
-            if ring.len() == 4 && upright(&ring) {
+            // are the shape, at any orientation, so a quadrilateral whose corners all turn
+            // sharply (the barely-turning case above did not apply) keeps every one of them.
+            if ring.len() == 4 && (upright(&ring) || rectangular(&ring)) {
                 break;
             }
             // Of the two crowded corners keep the sharper.
@@ -533,6 +534,17 @@ fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
             break;
         }
     }
+    ring
+}
+
+/// The two halves of a closed path simplified with RDP and rejoined into one ring.
+fn simplify_closed(a: &[[f32; 2]], b: &[[f32; 2]], start: [f32; 2], eps: f32) -> Vec<[f32; 2]> {
+    let mut ring = rdp(&[a, b.get(..1).unwrap_or(&[])].concat(), eps);
+    let mut back = rdp(&[b, &[start]].concat(), eps);
+    // The halves share the far point and the start.
+    ring.pop();
+    back.pop();
+    ring.extend(back);
     ring
 }
 
@@ -702,6 +714,16 @@ fn upright(c: &[[f32; 2]]) -> bool {
     dirs.iter().all(Option::is_some) && (0..n).all(|i| dirs.get(i) != dirs.get((i + 1) % n))
 }
 
+/// Whether the four corners are close to right angles: a rectangle at any orientation, as opposed
+/// to a parallelogram, rhombus or general quadrilateral.
+fn rectangular(c: &[[f32; 2]]) -> bool {
+    c.len() == 4
+        && (0..4).all(|i| {
+            let (Some(a), Some(b), Some(d)) = (c.get((i + 3) % 4), c.get(i), c.get((i + 1) % 4)) else { return false };
+            (turning(*a, *b, *d) - 90.0).abs() <= 15.0
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -860,6 +882,20 @@ mod tests {
         // The same shape drawn by hand, 15 points deep on a 200-point diagonal.
         let long = around(&[[0.0, 0.0], [200.0, 0.0], [200.0, 15.0], [0.0, 15.0]], 12);
         assert_eq!(recognise(&long).map(|s| s.name()), Some("rectangle"), "{:?}", recognise(&long));
+    }
+
+    #[test]
+    fn a_narrow_rotated_rectangle_keeps_its_four_corners() {
+        // A 100 x 5.66 rectangle turned 45 degrees: the short-side corners sit 5.65 points from
+        // their RDP chords, under the 7.35-point tolerance, and the ring is not upright. Its right
+        // angles are the shape, so both must survive simplification and the crowded-corner merge.
+        let thin = [[0.0, 0.0], [100.0, 100.0], [96.0, 104.0], [-4.0, 4.0], [0.0, 0.0]];
+        let Some(InkShape::Polygon(c)) = recognise(&thin) else { panic!("{:?}", recognise(&thin)) };
+        assert_eq!(c.len(), 4, "{c:?}");
+        // An 11.31-point short side survives RDP but used to lose one corner in the merge.
+        let wider = [[0.0, 0.0], [100.0, 100.0], [92.0, 108.0], [-8.0, 8.0], [0.0, 0.0]];
+        let Some(InkShape::Polygon(c)) = recognise(&wider) else { panic!("{:?}", recognise(&wider)) };
+        assert_eq!(c.len(), 4, "{c:?}");
     }
 
     #[test]

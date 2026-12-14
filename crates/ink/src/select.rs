@@ -77,7 +77,10 @@ impl Lasso {
         let mut inside = false;
         for i in 0..n {
             let (Some(a), Some(b)) = (self.polygon.get(i), self.polygon.get((i + n - 1) % n)) else { continue };
-            if (a[1] > y) != (b[1] > y) && x < a[0] + (b[0] - a[0]) * ((y - a[1]) / (b[1] - a[1])) {
+            // Evaluate the crossing from the lower-Y endpoint: the ratio then subtracts two nearby
+            // values, instead of losing a small offset against the larger endpoint's y.
+            let (low, high) = if a[1] <= b[1] { (a, b) } else { (b, a) };
+            if (a[1] > y) != (b[1] > y) && x < low[0] + (high[0] - low[0]) * ((y - low[1]) / (high[1] - low[1])) {
                 inside = !inside;
             }
         }
@@ -149,6 +152,18 @@ mod tests {
         // The origin moves the stroke with it.
         assert!(!lasso.contains_stroke(&six, [100.0, 0.0]));
         assert!(!lasso.contains_stroke(&[], [0.0, 0.0]));
+    }
+
+    #[test]
+    fn containment_is_independent_of_the_vertex_order() {
+        // The point sits a hair above the base of a triangle whose apex is at y = 10: the edge
+        // crossing must be evaluated from the lower endpoint or the offset is lost.
+        for polygon in [[[10.0, 10.0], [0.0, 0.0], [-10.0, 10.0]], [[-10.0, 10.0], [0.0, 0.0], [10.0, 10.0]]] {
+            let lasso = Lasso::new(&polygon).expect("a triangle");
+            assert!(lasso.contains([0.0, 1e-16]), "{polygon:?}");
+            assert!(lasso.contains([0.0, 1.0]), "{polygon:?}");
+            assert!(!lasso.contains([0.0, 20.0]), "{polygon:?}");
+        }
     }
 
     #[test]

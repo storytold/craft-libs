@@ -376,3 +376,64 @@ fn a_brush_that_inherits_another_brush_is_refused() {
     let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="base"><inkml:brushProperty name="color" value="#FF0000"/></inkml:brush><inkml:brush xml:id="b" brushRef="#base"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##;
     assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { .. })));
 }
+
+#[test]
+fn a_child_inside_an_ignored_timestamp_is_refused() {
+    // Both timestamps are skipped by the reader, but a save keeps only what the model holds: an
+    // unknown child would disappear, so it is refused as it is under the root timestamp.
+    let payload = r#"<inkml:timestamp timeString="t"><v:payload xmlns:v="urn:vendor"/></inkml:timestamp>"#;
+    let context = format!(
+        r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c">{payload}<inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##
+    );
+    let group =
+        body_with(&format!(r##"<inkml:traceGroup>{payload}<inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:traceGroup>"##));
+    for part in [context, group] {
+        let error = read(part.as_bytes(), &Limits::default());
+        assert!(matches!(error, Err(InkmlError::Unsupported(_))), "{error:?}");
+    }
+}
+
+#[test]
+fn a_duplicate_channel_resolution_is_refused() {
+    // Two resolutions for one axis would make the import depend on document order.
+    let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="X" name="resolution" value="100"/><inkml:channelProperty channel="X" name="resolution" value="1000"/><inkml:channelProperty channel="Y" name="resolution" value="1000"/></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##;
+    assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { what: "duplicate resolution", .. })));
+}
+
+#[test]
+fn an_extra_brush_property_with_units_is_refused() {
+    // The extra model stores only a name and a value; saving `2 mm` as `2` would change it.
+    let part = brush_part(
+        r##"<inkml:brushProperty name="vendorLength" value="2" units="mm"/>"##,
+        r##"<inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace>"##,
+    );
+    assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { what: "brush property units", .. })));
+}
+
+#[test]
+fn a_host_depth_limit_is_capped_before_the_stack_overflows() {
+    let groups = |n: usize| {
+        let mut body = "<inkml:traceGroup>".repeat(n);
+        body.push_str(r##"<inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace>"##);
+        body.push_str(&"</inkml:traceGroup>".repeat(n));
+        body
+    };
+    let limits = Limits { max_depth: usize::MAX, ..Limits::default() };
+    let shallow = body_with(&groups(100));
+    assert!(read(shallow.as_bytes(), &limits).is_ok(), "within the fixed cap");
+    // The parser bound is fixed at 256 levels, so this is a typed XML error, not a stack overflow.
+    let deep = body_with(&groups(300));
+    assert!(matches!(read(deep.as_bytes(), &limits), Err(InkmlError::Xml(_))), "{:?}", read(deep.as_bytes(), &limits));
+}
+
+#[test]
+fn empty_trace_samples_are_rejected_without_collecting_the_trace() {
+    // A comma-only trace must be refused from the first sample, not after retaining millions of
+    // empty slices.
+    let part = trace(&",".repeat(1024 * 1024));
+    assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { what: "trace point", .. })));
+    // The one optional trailing comma is still accepted.
+    let part = trace("!0 0,!1000 0,");
+    let ink = read(part.as_bytes(), &Limits::default()).expect("a trailing comma is allowed");
+    assert_eq!(ink.strokes[0].points.len(), 2);
+}

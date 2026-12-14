@@ -63,6 +63,10 @@ const MAX_CHANNELS: usize = 16;
 const DEFAULT_RESOLUTION: f64 = 1000.0;
 /// Longest timestamp text read or written.
 const MAX_TIMESTAMP: usize = 1024;
+/// Deepest XML nesting [`read`] accepts, whatever [`Limits::max_depth`] a host sets. The tree is
+/// walked and dropped recursively, so the host-set limit cannot be the only bound: a very large
+/// one would exhaust the thread stack instead of returning an error.
+const MAX_XML_DEPTH: usize = 256;
 /// Input bytes one XML tree node is budgeted at. The reader's own default of 2,000,000 nodes
 /// assumes a 256 MiB input; this codec's budget is [`Limits::max_bytes`], so its tree caps scale
 /// with it. `write` emits at least 20 bytes per node (fixed, unindented element names), so a part
@@ -83,6 +87,9 @@ pub struct Limits {
     /// Most points in one part, over all its strokes.
     pub max_points: usize,
     /// Deepest `<traceGroup>` nesting.
+    ///
+    /// The reader caps effective XML nesting at 256 levels whatever this value says, so a deeper
+    /// part is refused rather than parsed recursively into the thread stack.
     pub max_depth: usize,
 }
 
@@ -189,7 +196,7 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Ink, Error> {
         doctype: Doctype::Reject,
         ..Options::canonical(&CANONICAL).strict().with_limits(craft_xml::Limits {
             max_input: limits.max_bytes,
-            max_depth: limits.max_depth.saturating_add(16).max(16),
+            max_depth: limits.max_depth.saturating_add(16).clamp(16, MAX_XML_DEPTH),
             max_nodes: limits.max_bytes / BYTES_PER_NODE + 1,
             max_attrs_total: limits.max_bytes / BYTES_PER_ATTRIBUTE + 1,
             ..craft_xml::Limits::default()
@@ -477,8 +484,11 @@ fn only_children(allowed: &[&str], el: &El) -> Result<(), Error> {
 
 fn read_context(el: &El) -> Result<Context, Error> {
     // MS-ODRAWXML places a timestamp beside `inkSource` inside a context; it is ignored and not
-    // persisted.
+    // persisted, but it must be a leaf: a child would be dropped by a save.
     only_children(&["inkml:inkSource", "inkml:timestamp"], el)?;
+    if let Some(timestamp) = only_child(el, "inkml:timestamp")? {
+        only_children(&[], timestamp)?;
+    }
     let source = only_child(el, "inkml:inkSource")?.ok_or(Error::Missing("inkml:inkSource"))?;
     only_children(&["inkml:traceFormat", "inkml:channelProperties"], source)?;
     let format = only_child(source, "inkml:traceFormat")?.ok_or(Error::Missing("inkml:traceFormat"))?;
@@ -508,10 +518,17 @@ fn read_context(el: &El) -> Result<Context, Error> {
         if channels.len() == MAX_CHANNELS {
             return Err(Error::BadValue { what: "channel count", value: (MAX_CHANNELS + 1).to_string() });
         }
-        // A resolution the part supplies must be usable; only an absent one takes the default.
-        let resolution = match properties
-            .and_then(|p| p.children("inkml:channelProperty").find(|c| c.attr("channel") == Some(name) && c.attr("name") == Some("resolution")))
-        {
+        // A resolution the part supplies must be usable and unambiguous; only an absent one takes
+        // the default, and two for one channel are refused rather than resolved by document order.
+        let mut supplied = None;
+        if let Some(properties) = properties {
+            for property in properties.children("inkml:channelProperty") {
+                if property.attr("channel") == Some(name) && property.attr("name") == Some("resolution") && supplied.replace(property).is_some() {
+                    return Err(Error::BadValue { what: "duplicate resolution", value: name.to_owned() });
+                }
+            }
+        }
+        let resolution = match supplied {
             Some(property) => channel_resolution(property, name)?,
             None => DEFAULT_RESOLUTION,
         };
@@ -614,6 +631,12 @@ fn read_brush(el: &El) -> Result<BrushDef, Error> {
                 explicit_tool = Some(Tool::from_name(value).ok_or_else(|| Error::BadValue { what: "craftTool", value: value.to_owned() })?);
             }
             other => {
+                // The model keeps only a name and a value for an extra property; a unit would be
+                // dropped by a save, so an extra that supplies one is refused rather than
+                // written back without it.
+                if property.attr("units").is_some() {
+                    return Err(Error::BadValue { what: "brush property units", value: other.to_owned() });
+                }
                 if brush.extra.len() == MAX_EXTRA_PROPS
                     || other.len() > MAX_EXTRA_NAME
                     || value.len() > MAX_EXTRA_VALUE
@@ -700,7 +723,10 @@ fn collect_traces<'a>(
             "inkml:traceGroup" => {
                 collect_traces(child, child.attr("contextRef").or(context), child.attr("brushRef").or(brush), depth.saturating_add(1), limits, out)?
             }
-            "inkml:annotation" | "inkml:annotationXML" | "inkml:definitions" | "inkml:timestamp" => {}
+            // A trace-group timestamp is ignored like the context's, but its children would be
+            // dropped by a save, so it must be a leaf.
+            "inkml:timestamp" => only_children(&[], child)?,
+            "inkml:annotation" | "inkml:annotationXML" | "inkml:definitions" => {}
             other => return Err(Error::Unsupported(other.to_owned())),
         }
     }
@@ -729,12 +755,13 @@ fn decode_trace(el: &El, context: &Context, max_points: usize) -> Result<Vec<Str
     let mut state = vec![Channel::default(); context.channels.len()];
     let mut points: Vec<StrokePoint> = Vec::new();
     let text = el.text();
-    let samples: Vec<&str> = text.split(',').collect();
-    let last = samples.len().saturating_sub(1);
-    for (index, point) in samples.iter().enumerate() {
+    let mut samples = text.split(',').peekable();
+    while let Some(point) = samples.next() {
         // InkML allows one optional final comma; an empty sample anywhere else carries no point.
+        // The iterator is not collected: an 8 MiB comma-only trace would otherwise retain
+        // millions of empty slices before the first one is rejected.
         if point.trim().is_empty() {
-            if index == last {
+            if samples.peek().is_none() {
                 continue;
             }
             return Err(Error::BadValue { what: "trace point", value: String::new() });
@@ -742,7 +769,7 @@ fn decode_trace(el: &El, context: &Context, max_points: usize) -> Result<Vec<Str
         if points.len() == max_points {
             return Err(Error::TooManyPoints { max: max_points });
         }
-        let mut rest = *point;
+        let mut rest = point;
         let mut values: Vec<i64> = Vec::with_capacity(context.channels.len());
         for channel in state.iter_mut() {
             let (written, raw, tail) = scan_value(rest).ok_or_else(|| Error::BadValue { what: "trace value", value: point.trim().to_owned() })?;
