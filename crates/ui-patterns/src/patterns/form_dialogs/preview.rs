@@ -644,8 +644,7 @@ impl Component for PreviewPane<'_> {
                     let view = self.shown(cx.rect.size());
                     let size = texture.size * view.scale;
                     let picture = Rect::from_center_size(cx.rect.center() + view.offset, size);
-                    let picture =
-                        if self.pixel_aligned_origin { align_picture_origin(picture, inside, ui.ctx().pixels_per_point()) } else { picture };
+                    let picture = if self.pixel_aligned_origin { align_picture_origin(picture, inside, painter.pixels_per_point()) } else { picture };
                     let visible = picture.intersect(inside);
                     if size.x > 0.0 && size.y > 0.0 && visible.width() > 0.0 && visible.height() > 0.0 {
                         painter.checker(visible);
@@ -753,7 +752,10 @@ mod pixel_alignment_tests {
     #[test]
     fn keeps_the_leading_clip_edge_covered_when_rounding_would_expose_it() {
         let clip = Rect::from_min_max(pos2(0.3, 0.0), pos2(100.6, 50.0));
-        let picture = Rect::from_min_size(pos2(0.4, 10.1), vec2(100.6, 20.0));
+        let picture = Rect::from_min_size(pos2(0.3, 10.1), vec2(100.6, 20.0));
+        let nearest = (picture.min.x * 2.0).round() / 2.0;
+        assert_eq!(picture.min.x, clip.min.x, "the picture is settled against the leading edge");
+        assert!(nearest > clip.min.x, "nearest-pixel rounding would uncover the leading edge");
         let aligned = align_picture_origin(picture, clip, 2.0);
 
         assert_eq!(aligned.min.x, 0.0, "rounding would uncover the leading clip edge, so snap outwards");
