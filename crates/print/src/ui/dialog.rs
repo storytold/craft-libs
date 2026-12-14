@@ -393,16 +393,26 @@ impl PrintSection {
         self
     }
 
-    fn show_description(&self, ui: &mut Ui, shown_help: Option<&Label>) {
+    fn show_description(&self, ui: &mut Ui, shown_help: Option<&Label>, controls_width: f32) {
         if self.description {
             let words = Env::of(ui).words::<PrintDialogWords>();
             Section::new(words.description.clone()).initially_open(true).id_salt("description").show(ui, |ui, _| {
                 let height = Env::of(ui).tokens.size.control.sm * 6.0;
-                Row::new().fill_width().least_height(craft_ui::contract::LeastHeight::Points(height)).show(ui, |ui, body| {
-                    // The area has a fixed layout even when empty. A sentence found after sizing must
-                    // use that area, rather than the empty Text allocation of the measuring run.
-                    Text::new(shown_help.cloned().unwrap_or(Label::Empty)).show_at(ui, body.rect);
-                });
+                let body = |ui: &mut Ui| {
+                    Row::new().fill_width().least_height(craft_ui::contract::LeastHeight::Points(height)).show(ui, |ui, body| {
+                        // The area has a fixed layout even when empty. A sentence found after sizing must
+                        // use that area, rather than the empty Text allocation of the measuring run.
+                        Text::new(shown_help.cloned().unwrap_or(Label::Empty)).show_at(ui, body.rect);
+                    });
+                };
+                if controls_width.is_finite() && controls_width > 0.0 {
+                    // Horizontal scrolling offers no intrinsic width to empty help. Reuse the section controls'
+                    // measured column, bounded by the layout width API, without changing the scroll policy.
+                    let width = controls_width.ceil().min(f32::from(u16::MAX)) as u16;
+                    Stack::new().width(craft_ui::contract::LeastWidth::Points(width)).show(ui, |ui, _| body(ui));
+                } else {
+                    body(ui);
+                }
             });
         }
     }
@@ -421,7 +431,7 @@ impl PrintSection {
                 *help.borrow_mut() = Some(current);
             }
             requests.absorb(&mut rows);
-            self.show_description(ui, shown_help);
+            self.show_description(ui, shown_help, rows.response.rect.width());
         };
         if inline && self.untitled && self.buttons.is_empty() {
             rows(ui, values, requests);
@@ -997,13 +1007,14 @@ fn param_rows(
     params: &[Param],
     values: &mut DialogFields,
     help: Option<&RefCell<Option<HoverHelp>>>,
-) {
+) -> f32 {
     let rows = ParamRows::new(title.clone(), params, Bind::bound(values));
     let mut rows = if help.is_some() { rows.report_hover_help() } else { rows }.show(ui);
     if let (Some(help), Some(current)) = (help, rows.hovered_help.take()) {
         *help.borrow_mut() = Some(current);
     }
     requests.absorb(&mut rows);
+    rows.response.rect.width()
 }
 
 /// Photoshop's Print Settings: the preview at the start edge (paper, printable area, image box,
@@ -1407,9 +1418,9 @@ impl<'a> PrintDialog<'a> {
                                             Section::fixed(words.printer_setup.clone()).id_salt("printer").show(ui, |ui, _| {
                                                 let mut host_rows = |ui: &mut Ui| {
                                                     for (at, section) in sections.iter().enumerate().filter(|(_, section)| section.in_setup) {
-                                                        param_rows(ui, requests, &section.title, &section.params, values, help);
+                                                        let width = param_rows(ui, requests, &section.title, &section.params, values, help);
                                                         Stack::new().id_salt(("setup description", at)).show(ui, |ui, _| {
-                                                            section.show_description(ui, shown_help.as_ref());
+                                                            section.show_description(ui, shown_help.as_ref(), width);
                                                         });
                                                     }
                                                 };
@@ -1515,8 +1526,8 @@ impl<'a> PrintDialog<'a> {
                                     |title| ListRow::new(Label::from(title.clone())),
                                     |ui| {
                                         if let Some(section) = sections.iter().find(|section| section.title.as_str() == current) {
-                                            param_rows(ui, form.requests(), &section.title, &section.params, values, help);
-                                            section.show_description(ui, shown_help.as_ref());
+                                            let width = param_rows(ui, form.requests(), &section.title, &section.params, values, help);
+                                            section.show_description(ui, shown_help.as_ref(), width);
                                         }
                                     },
                                 );
