@@ -13,6 +13,7 @@ pub(crate) mod focus;
 pub(crate) mod menu_requests;
 pub(crate) mod panel_menu;
 pub(crate) mod runs;
+pub(crate) mod tab_menu;
 
 pub(crate) mod split;
 

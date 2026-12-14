@@ -167,6 +167,14 @@ pub trait DockPanels<P> {
         Vec::new()
     }
 
+    /// The host's rows of `panel`'s tab menu, shown after the dock's own tab rows (the default has none): the menu a
+    /// right click opens on `panel`'s tab in a docked group, with
+    /// [`DockConfig::tab_context_menu`](super::DockConfig::tab_context_menu) on. Command rows run by themselves in the
+    /// group's scope.
+    fn tab_rows(&mut self, _panel: &P) -> Vec<PanelRow> {
+        Vec::new()
+    }
+
     /// Whether the dock includes a command in this panel's menu. A host that supplies its own
     /// equivalent row can suppress the dock's row for that panel.
     fn show_dock_menu_command(&self, _panel: &P, _command: super::DockCommands) -> bool {
