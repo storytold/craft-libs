@@ -19,8 +19,9 @@
 //! reported by [`crate::dictionary_load_error`], and its language falls back to the next source.
 
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use crate::affix::AffixDict;
 use crate::lang::{PackLocale, ProofLang};
 
 /// Largest `.aff` or `.dic` accepted, in bytes: the cap of the dictionary files read from disk.
@@ -84,6 +85,17 @@ pub(crate) struct Pair {
     pub(crate) dic: Arc<str>,
     /// What the pair is called in load errors (there is no file).
     pub(crate) label: PathBuf,
+    /// The pair read as an affix dictionary, once (see [`Pair::affix`]).
+    parsed: Arc<OnceLock<Result<Arc<AffixDict>, String>>>,
+}
+
+impl Pair {
+    /// The pair read as an affix dictionary, on first use, and then kept: the regions of a language
+    /// that read it share the one copy, so it takes the memory the budget charged when it was
+    /// registered, however many regions there are. A replaced pair is read again.
+    pub(crate) fn affix(&self) -> Result<Arc<AffixDict>, String> {
+        self.parsed.get_or_init(|| AffixDict::from_hunspell(&self.aff, &self.dic, &[]).map(Arc::new)).clone()
+    }
 }
 
 struct Entry {
@@ -106,12 +118,14 @@ fn write() -> RwLockWriteGuard<'static, Vec<Entry>> {
 /// The key `tag` is registered under: the locale, except that an English is registered for the
 /// English `tag` reads as (`en` is `en-US`, `en-NZ` is `en-GB`), so it is the one its checks look for.
 fn key_of(tag: &str) -> Option<PackLocale> {
-    if tag.trim().is_empty() {
-        return None;
-    }
+    // What a POSIX `.UTF-8` or `@latin` follows must be shaped like a tag: a malformed one would
+    // otherwise be read as the language it starts with and replace that language's pair.
+    crate::lang::normalize_tag(tag.trim().split(['.', '@']).next().unwrap_or_default())?;
     match ProofLang::from_tag(Some(tag)) {
         ProofLang::Other => None,
         lang if lang.is_english() => PackLocale::new(crate::english::registered_name(lang)),
+        // Where the checks look: `sr_RS@latin` is `sr-latn`, not the `sr-rs` its letters spell.
+        ProofLang::Pack(locale) => Some(locale),
         _ => PackLocale::new(tag),
     }
 }
@@ -169,7 +183,8 @@ pub fn register_dictionary(tag: &str, aff: &[u8], dic: &[u8]) -> Result<(), Regi
     if !has_words(&dic_text) {
         return Err(RegisterError::Unreadable("the dictionary holds no words".into()));
     }
-    let pair = Pair { aff: aff_text.into(), dic: dic_text.into(), label: PathBuf::from(format!("registered dictionary {key}")) };
+    let pair =
+        Pair { aff: aff_text.into(), dic: dic_text.into(), label: PathBuf::from(format!("registered dictionary {key}")), parsed: Arc::default() };
     {
         let mut registry = write();
         let at = registry.iter().position(|e| e.key == key);
@@ -226,6 +241,12 @@ pub(crate) fn find(names: &[&str]) -> Option<Pair> {
         let key = PackLocale::new(n)?;
         registry.iter().find(|e| e.key == key).map(|e| e.pair.clone())
     })
+}
+
+/// The next source of a language whose registered pair did not parse: the first pair of files an
+/// installed pack or the system has for `names` ([`locate`]'s order).
+pub(crate) fn behind_registered(names: &[&str]) -> Option<(PathBuf, PathBuf)> {
+    crate::hunspell::candidate_tiers(names).1.into_iter().next()
 }
 
 /// Where a dictionary for `names` is found.

@@ -307,11 +307,12 @@ fn load(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
     let (aff, dic) = match crate::registered::locate(&refs) {
         crate::registered::Located::File(aff, dic) => (aff, dic),
         crate::registered::Located::Registered(pair) => {
-            return match crate::hunspell::note_load(key, &pair.label, AffixDict::from_hunspell(&pair.aff, &pair.dic, &[])) {
-                Ok(d) => (Arc::new(d), None, 0),
+            return match crate::hunspell::note_load(key, &pair.label, pair.affix()) {
+                Ok(d) => (d, None, 0),
+                // The next source serves the language, and the pair's error stays reported.
                 Err(e) => {
-                    log::warn!("{locale} spelling: {e}");
-                    (Arc::default(), None, 0)
+                    log::warn!("{locale} spelling: {e}; trying the next dictionary");
+                    behind_registered(locale, &refs)
                 }
             };
         }
@@ -320,9 +321,30 @@ fn load(locale: PackLocale) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
             return (Arc::default(), None, 0);
         }
     };
-    let size = |p: &std::path::Path| std::fs::metadata(p).map_or(0, |m| m.len());
-    let bytes = size(&aff).saturating_add(size(&dic)).saturating_mul(BYTES_PER_FILE_BYTE).max(1);
+    let bytes = file_bytes(&aff, &dic);
     match crate::hunspell::note_load(key, &dic, crate::hunspell::load(&aff, &dic)) {
+        Ok(d) => (Arc::new(d), Some(dic), bytes),
+        Err(e) => {
+            log::warn!("{locale} spelling: {e}");
+            (Arc::default(), None, 0)
+        }
+    }
+}
+
+/// The estimated memory of the dictionary read from `aff` and `dic`.
+fn file_bytes(aff: &std::path::Path, dic: &std::path::Path) -> u64 {
+    let size = |p: &std::path::Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    size(aff).saturating_add(size(dic)).saturating_mul(BYTES_PER_FILE_BYTE).max(1)
+}
+
+/// What serves `locale` when its registered pair did not parse: the next pair of files, read as
+/// [`load`] reads one, or nothing. Its error is not noted over the pair's.
+fn behind_registered(locale: PackLocale, names: &[&str]) -> (Arc<AffixDict>, Option<PathBuf>, u64) {
+    let Some((aff, dic)) = crate::registered::behind_registered(names) else {
+        return (Arc::default(), None, 0);
+    };
+    let bytes = file_bytes(&aff, &dic);
+    match crate::hunspell::load(&aff, &dic) {
         Ok(d) => (Arc::new(d), Some(dic), bytes),
         Err(e) => {
             log::warn!("{locale} spelling: {e}");
@@ -446,5 +468,29 @@ mod tests {
         assert_eq!(hyphenation_locales(l("fr-CA")), ["fr-ca", "fr"]);
         assert_eq!(hyphenation_locales(l("sr-Latn")), ["sr-latn"]);
         assert_eq!(hyphenation_locales(l("sr-Cyrl")), ["sr-cyrl", "sr"]);
+    }
+
+    /// Regions that resolve to one registered pair share one parsed copy. The budget charges a
+    /// registered pair once, so a copy for each region would take memory it does not count.
+    #[test]
+    fn regions_of_a_registered_pair_share_one_parsed_copy() {
+        crate::hold_dictionary_tests();
+        for tag in crate::registered_dictionaries() {
+            crate::unregister_dictionary(&tag);
+        }
+        crate::packs::set_packs_dir(None);
+        crate::set_dictionaries_folder(Some(crate::tests::shared_test_folder()));
+        crate::register_dictionary("qr", b"SET UTF-8\n", b"1\nregword\n").unwrap();
+        let of = |tag: &str| get(l(tag)).0;
+        let first = of("qr");
+        assert!(first.check("regword"));
+        for region in ["qr-aa", "qr-ab"] {
+            assert!(Arc::ptr_eq(&of(region), &first), "{region} shares the copy of the pair");
+        }
+        // A replaced pair is read again.
+        crate::register_dictionary("qr", b"SET UTF-8\n", b"1\nother\n").unwrap();
+        let after = of("qr-aa");
+        assert!(!Arc::ptr_eq(&after, &first) && after.check("other") && !after.check("regword"));
+        crate::unregister_dictionary("qr");
     }
 }
