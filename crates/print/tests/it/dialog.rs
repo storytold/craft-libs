@@ -1084,8 +1084,7 @@ fn print_hover_description_does_not_retain_a_hidden_source() {
 }
 
 fn description_layout_rig(layout: PrintLayout, sections: Vec<PrintSection>) -> Fixture {
-    let mut settings = Settings::default();
-    settings.destination = Destination::Printer("Office".into());
+    let mut settings = Settings { destination: Destination::Printer("Office".into()), ..Settings::default() };
     let mut fields = DialogFields::default();
     let printers = vec![Printer::new("Office")];
     let mut fixture = Fixture::new(move |ui| {
