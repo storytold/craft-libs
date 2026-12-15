@@ -123,6 +123,10 @@
         "editor": 144.0,
         "grown": 420.0,
         "height": 144.0,
+        "key_row": 13.0,
+        "key_row_least": 8.0,
+        "key_row_most": 28.0,
+        "lane": 64.0,
         "width": 240.0
       },
       "pointer_tip": {

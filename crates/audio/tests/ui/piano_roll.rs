@@ -68,6 +68,8 @@ struct Setup {
     top: f32,
     /// Who runs the cursor's editing keys.
     edit_keys: EditKeys,
+    /// The roll takes its own row height: the host gives none.
+    own_rows: bool,
 }
 
 /// What the host keeps and what the roll reported, pass by pass.
@@ -93,6 +95,8 @@ struct Host {
     erased: Vec<u64>,
     /// The notes whose properties the roll asked to open.
     opened: Vec<u64>,
+    /// The app's list row (`size.row.item`) and plot (`size.plot.height`) heights, as the roll's pass saw them.
+    sizes: (f32, f32),
 }
 
 /// A roll in a time view of 100 points a second, its host applying selections and its cursor binds, as an app does.
@@ -143,6 +147,9 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
             if std::mem::take(&mut host.rerun) {
                 ui.ctx().request_discard("the trial runs this pass again");
             }
+            let env = craft_ui::runtime::env::Env::of(ui);
+            let size = &env.tokens.tokens().size;
+            host.sizes = (size.row.item, size.plot.height);
             let mut targets = SnapTargets::new();
             targets.grid(Arc::clone(&divisions));
             for n in 0..64 {
@@ -162,8 +169,8 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
                             .ghosts_pickable(setup.ghosts_pickable)
                             .selection(&selection[..])
                             .snap(&targets)
-                            .key_height(0.0)
                             .edit_keys(setup.edit_keys);
+                        let roll = if setup.own_rows { roll } else { roll.key_height(0.0) };
                         let roll = match &setup.gutter {
                             Some(keys) => roll.keys(PianoKeys::new("Keys", keys.clone())),
                             None => roll,
@@ -305,6 +312,20 @@ fn a_note_edge_resizes_and_its_body_moves_on_the_pitch_rows() {
         Some(NoteEdit::Move { dt, dkey, .. }) => assert!(*dt == Tick::ZERO && *dkey == 0, "Escape restores: {cancelled:?}"),
         other => panic!("the cancel restores the move's start: {other:?}"),
     }
+}
+
+/// Regression (K05): a roll whose host gives no row height took the tallest list row for its key rows and a plot's
+/// height for its velocity lane, so it showed far fewer keys over a lane twice production's height. Its rows now stand
+/// shorter than a list row and its lane shorter than a plot.
+#[trial]
+fn a_roll_with_its_own_rows_has_rows_shorter_than_a_list_row_over_a_lane_shorter_than_a_plot() {
+    let note = PianoNote::new(1, beats(0), BEAT, 60);
+    let roll = Roll::new(Setup { notes: vec![note], levels: true, top: 66.0, own_rows: true, ..Setup::default() });
+    let (list_row, plot) = roll.host.borrow().sizes;
+    let row = roll.note(0).height();
+    let lane = roll.part(PartKey::new("lane")).height();
+    assert!(row > 0.0 && row < list_row, "a key row ({row}) is shorter than a list row ({list_row})");
+    assert!(lane > 0.0 && lane < plot, "the velocity lane ({lane}) is shorter than a plot ({plot})");
 }
 
 /// With the ghosts locked a press over a ghost reaches the grid under it, and with them pickable it reports the

@@ -197,11 +197,15 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.hit.grab", len(*grab));
     out.line("size.hit.edge", len(*edge));
     out.line("size.checker", len(*checker));
-    let PlotSizes { width, height, editor, grown } = plot;
+    let PlotSizes { width, height, editor, grown, lane, key_row, key_row_least, key_row_most } = plot;
     out.line("size.plot.width", len(*width));
     out.line("size.plot.height", len(*height));
     out.line("size.plot.editor", len(*editor));
     out.line("size.plot.grown", len(*grown));
+    out.line("size.plot.lane", len(*lane));
+    out.line("size.plot.key_row", len(*key_row));
+    out.line("size.plot.key_row_least", len(*key_row_least));
+    out.line("size.plot.key_row_most", len(*key_row_most));
     let LengthSizes {
         field,
         track,
