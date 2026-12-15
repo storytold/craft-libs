@@ -338,7 +338,7 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     /// The script name the host gives each source's access node; none from the host, no key.
     #[prop]
     source_key: Option<SourceKeyFn<'a, P>>,
-    /// The hint the host gives each handle ([`DockPanels::source_hint`](panels::DockPanels::source_hint)); none from
+    /// The hint the host gives each handle ([`DockPanels::source_hint`]); none from
     /// the host, no hint.
     #[prop]
     source_hint: Option<SourceHintFn<'a, P>>,
