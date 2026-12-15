@@ -176,6 +176,18 @@ fn near(a: Rect, b: Rect) -> bool {
     (a.min - b.min).abs().max_elem() < SLACK && (a.size() - b.size()).abs().max_elem() < SLACK
 }
 
+fn assert_keyboard_size_began(changes: &[PlacementChange], fitted: Rect) {
+    let began = *changes.last().expect("keyboard Size reports a phase");
+    assert_eq!(
+        began.phase,
+        GesturePhase::Begin,
+        "Size remains active after Menu activation: phases={:?}, rects={:?}, fitted={fitted:?}",
+        changes.iter().map(|change| change.phase).collect::<Vec<_>>(),
+        changes.iter().map(|change| change.rect).collect::<Vec<_>>()
+    );
+    assert!(near(began.rect, fitted), "Size begins at the displayed fitted geometry: {:?} vs {fitted:?}", began.rect);
+}
+
 fn header_of(rect: Rect) -> Pos2 {
     Pos2::new(rect.center().x, rect.min.y + 8.0)
 }
@@ -449,17 +461,7 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     pointer::click(&mut frames, probe_center(fitted), &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
     frames.idle(2, &mut show);
-    let changes = log.borrow();
-    let began = *changes.last().expect("keyboard Size reports a phase");
-    assert_eq!(
-        began.phase,
-        GesturePhase::Begin,
-        "Size remains active after Menu activation: phases={:?}, rects={:?}, fitted={fitted:?}",
-        changes.iter().map(|change| change.phase).collect::<Vec<_>>(),
-        changes.iter().map(|change| change.rect).collect::<Vec<_>>()
-    );
-    assert!(near(began.rect, fitted), "Size begins at the displayed fitted geometry: {:?} vs {fitted:?}", began.rect);
-    drop(changes);
+    assert_keyboard_size_began(&log.borrow(), fitted);
     frames.window(Vec2::new(1200.0, 900.0));
     frames.idle(3, &mut show);
     let grown_during_size = shown.get();
