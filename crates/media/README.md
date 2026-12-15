@@ -26,6 +26,7 @@ that codec crates use to describe a file and configure a decoder.
 | `mpegts` | `craft_media::mpegts` | none |
 | `vmd` | `craft_media::vmd` | none |
 | (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave`, `craft_media::timing`, `craft_media::dolby_vision` | none |
+| (none; remux behind `isobmff`/`matroska`) | `craft_media::stream_copy` | none |
 | `serde` | `Serialize`/`Deserialize` on `Container`, `CodecId`, `CodecParams`, `PcmFormat` and `DolbyVisionSummary` | `serde` |
 
 `default = ["isobmff"]`, so `bitstream` and `isobmff` build. `matroska` is opt-in: it is about as
@@ -423,6 +424,24 @@ for b in BoxIter::new(&bytes) {
   read, and chapter-track samples are read as titles only (`styl`/`hlit` atoms and per-chapter URLs or
   images are ignored). ffprobe ends the last chapter early by the empty edit when the first chapter
   starts after zero.
+
+## Smart stream copy
+
+`stream_copy::StreamCopyPlanner` plans a trim or cut (requested input ranges placed on an output
+timeline, all times in nanoseconds) into ranges that can be copied verbatim and ranges that must
+be re-encoded. A verbatim range is always a maximal run of *whole* GOPs fully inside a request —
+from the first video keyframe at or after the request start to the last keyframe at or before the
+request end — because a partial GOP may reference pictures outside the copied range. The head
+before that first keyframe and the tail after the last whole GOP are planned as re-encode ranges;
+audio-only material copies verbatim throughout.
+
+`stream_copy::SmartRemuxer` executes a plan against an `isobmff` MP4/MOV or a `matroska` MKV/WebM
+file (packet timings come from `SmartRemuxer::mp4_packets` / `::matroska_packets`): verbatim
+packets are copied byte for byte with timestamps/durations rebased onto the output timeline, and
+re-encode packets are passed to a caller callback that returns replacement bytes for the same
+timestamps — this crate does not encode. MP4 output intervals must tile contiguously from zero
+(the progressive writer cannot express a gap); Matroska output may have gaps. Mixed-description
+tracks are refused.
 
 ## `matroska`
 

@@ -20,6 +20,9 @@
 //!   the time order muxers take.
 //! - `timing` (no feature): back-to-back audio packet start positions from coarse container
 //!   timestamps.
+//! - `stream_copy` (planner always; remuxing behind `isobmff`/`matroska`): GOP-aware lossless
+//!   stream copy — whole GOPs copied byte for byte, only partial GOPs at cut boundaries planned
+//!   for re-encoding.
 //! - [`Container`] and [`CodecId`] (no feature): the identifiers the codec crates report a file's
 //!   container and codec with.
 //! - `FileReader` (native): a pooled file `ByteSource` so many clips can be open without holding a
@@ -50,6 +53,7 @@ pub mod mxf;
 #[cfg(feature = "ogg")]
 pub mod ogg;
 pub mod source;
+pub mod stream_copy;
 pub mod timing;
 #[cfg(feature = "vmd")]
 pub mod vmd;
