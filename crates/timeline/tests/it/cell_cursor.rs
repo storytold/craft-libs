@@ -186,6 +186,28 @@ fn the_stacks_value_words_the_cell_cursors_place() {
     assert!(after != before && after.contains(&format!("{row:?}")), "the value follows the cursor: {before} -> {after}");
 }
 
+/// Regression (L-208): the focused stack took Space as its rows' activation, so the app's Space (play) never ran
+/// from the playlist. Space reaches the app's command and leaves the cursor and the focus where they were.
+#[trial]
+fn space_on_the_focused_stack_runs_the_apps_command() {
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use craft_ui::runtime::frame::take_output;
+    const PLAY: &str = "trialApp.play";
+    let mut rig = cursor_rig(false);
+    let binding = Binding::parse("Space").expect("the trial's binding parses");
+    let catalog = AppCatalog::new(vec![CommandDef::new(PLAY, "Play", Scope::app()).with_default(binding)], 1).expect("the trial's catalog is taken");
+    rig.fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    rig.focus();
+    let (before, focused) = (rig.at(), rig.fixture.focused_stop());
+    let _ = take_output(rig.fixture.ctx());
+    rig.fixture.key(Key::Space, Modifiers::NONE);
+    rig.fixture.settle();
+    let fired = take_output(rig.fixture.ctx()).fired;
+    assert!(fired.iter().any(|fired| fired.command.id == PLAY), "Space ran the app's command: {fired:?}");
+    assert_eq!((rig.at(), rig.fixture.focused_stop()), (before, focused), "and left the cursor and the focus where they were");
+    assert!(rig.activated.borrow().is_empty(), "and activated no row");
+}
+
 /// A step at the exact start of a cell goes to the cell before, not the same one; the word step goes by bar; Up and
 /// Down stay inside the rows; Enter reports the cursor on its row; Left and Right swap under right to left; a frame of
 /// two passes steps once.

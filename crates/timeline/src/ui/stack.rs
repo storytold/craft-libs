@@ -30,7 +30,7 @@ use craft_ui::buttons::{ActiveLook, IconButton, SwitchMeaning, ToggleButton};
 use craft_ui::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, ContentAlign, Cx, Edit as _, Focus as _, ItemKeys, ItemOutput, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props,
-    Remember as _, Role, RowToggle, Scroll, ScrollAnchor, SelectMode, Show as _, Sizing, ToggleColumn, WordSetCx as _, put_toggle_names,
+    Remember as _, Role, RowToggle, Scroll, ScrollAnchor, SelectMode, Show as _, Sizing, SpaceAction, ToggleColumn, WordSetCx as _, put_toggle_names,
 };
 use craft_ui::display::Text;
 use craft_ui::primitives::{IconSpec, PaintShape, RectSide, RuleKind, TextRun};
@@ -810,7 +810,9 @@ impl<'a> TrackStack<'a> {
         TrackStack {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical()),
-            items: CollectionProps::new().select(SelectMode::None).columns(columns).header(false).item_keys(ItemKeys::Owner),
+            // Space is the app's (a transport's play), as it is on a timeline's lanes: the stack picks and activates
+            // nothing with it.
+            items: CollectionProps::new().select(SelectMode::None).columns(columns).header(false).item_keys(ItemKeys::Owner).space(SpaceAction::None),
             heights: Vec::new(),
             scroll: None,
             cursor: None,
