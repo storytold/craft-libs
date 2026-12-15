@@ -1,5 +1,5 @@
 //! Faces and the providers that hold them: weight tweaks, the face list asked per family, the regular-weight
-//! wrapper for the system font provider, and the baseline placement of fallback faces.
+//! wrapper for the system font provider, and the placement of fallback faces in the row.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -9,6 +9,7 @@ use egui::{FallbackRequest, FontData, FontFamily, FontInsert, FontPriority, Font
 use skrifa::MetadataProvider as _;
 
 use super::FontRef;
+use super::stack::{cjk_ink_extent, fitted_name, into_row};
 
 /// Sets a variable face's weight axis to `weight`, within the axis's range.
 ///
@@ -81,30 +82,61 @@ pub(crate) fn baseline_fallback(mut data: FontData) -> FontData {
     data
 }
 
-/// Wraps the system font provider so the text faces it finds sit on the row's baseline as
-/// fallbacks, as craft faces do. Emoji and symbol faces stay centred in the row.
-struct OnBaseline(Arc<dyn FontProvider>);
+/// The configured row faces that system CJK fallbacks fit into, shared with the stack that updates them.
+pub(super) type RowFaces = Arc<RwLock<BTreeMap<FontFamily, Arc<FontData>>>>;
+
+/// Wraps the system font provider so its text faces sit on the row's baseline. A CJK face the provider supplies up
+/// front or discovers for a family in `rows` is fitted to that family's first configured face. When fitting succeeds,
+/// the face gets a name for that family ([`fitted_name`]) and is registered only there. Other text faces keep their
+/// own metrics on the baseline. Emoji and symbol faces stay centered in the row.
+struct OnBaseline {
+    provider: Arc<dyn FontProvider>,
+    rows: RowFaces,
+}
 
 impl FontProvider for OnBaseline {
     fn fonts_for_family(&self, family: &FontFamily) -> Vec<FontInsert> {
-        self.0.fonts_for_family(family).into_iter().map(on_baseline_insert).collect()
+        let row = self.row(family);
+        let row = row.as_deref().map(|data| (family, data));
+        self.provider.fonts_for_family(family).into_iter().map(|insert| on_baseline_insert(row, insert)).collect()
     }
 
     fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
-        self.0.font_for(request).map(on_baseline_insert)
+        let insert = self.provider.font_for(request)?;
+        let row = self.row(request.family);
+        Some(on_baseline_insert(row.as_deref().map(|data| (request.family, data)), insert))
     }
 }
 
-/// `provider` with its text faces on the row's baseline.
-pub(crate) fn on_baseline(provider: Arc<dyn FontProvider>) -> Arc<dyn FontProvider> {
-    Arc::new(OnBaseline(provider))
+impl OnBaseline {
+    fn row(&self, family: &FontFamily) -> Option<Arc<FontData>> {
+        self.rows.read().unwrap_or_else(PoisonError::into_inner).get(family).cloned()
+    }
 }
 
-fn on_baseline_insert(mut insert: FontInsert) -> FontInsert {
-    if is_text_face(&insert.name, &insert.data) {
-        insert.data = baseline_fallback(insert.data);
+/// Fits a CJK text face to the family's configured row when possible. Other text faces keep their own metrics on
+/// the baseline.
+fn on_baseline_insert(row: Option<(&FontFamily, &FontData)>, mut insert: FontInsert) -> FontInsert {
+    if !is_text_face(&insert.name, &insert.data) {
+        return insert;
     }
+    if let Some((family, row)) = row
+        && let Some(ink) = cjk_ink_extent(&insert.data)
+    {
+        let max_scale = insert.data.tweak.scale;
+        if into_row(row, &mut insert.data, ink, max_scale) {
+            insert.name = fitted_name(&insert.name, family);
+            insert.families = vec![InsertFontFamily { family: family.clone(), priority: FontPriority::Lowest }];
+            return insert;
+        }
+    }
+    insert.data = baseline_fallback(insert.data);
     insert
+}
+
+/// Wraps `provider` to put text faces on the baseline and fit CJK faces to the configured rows in `rows`.
+pub(super) fn on_baseline(provider: Arc<dyn FontProvider>, rows: RowFaces) -> Arc<dyn FontProvider> {
+    Arc::new(OnBaseline { provider, rows })
 }
 
 /// Whether a face draws text rather than emoji or symbols: it has no colour glyphs, and neither

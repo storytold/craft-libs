@@ -115,6 +115,8 @@ pub use craft_ease as ease;
 pub use craft_ecproj_format as ecproj_format;
 #[cfg(feature = "elf")]
 pub use craft_elf as elf;
+#[cfg(feature = "embroidery")]
+pub use craft_embroidery as embroidery;
 #[cfg(feature = "eps")]
 pub use craft_eps as eps;
 #[cfg(feature = "epub")]
@@ -329,6 +331,8 @@ pub use craft_prc as prc;
 pub use craft_prepress as prepress;
 #[cfg(feature = "press-print")]
 pub use craft_press_print as press_print;
+#[cfg(feature = "preview-policy")]
+pub use craft_preview_policy as preview_policy;
 #[cfg(feature = "print")]
 pub use craft_print as print;
 #[cfg(feature = "proof")]

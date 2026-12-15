@@ -4,10 +4,11 @@
 //! - **X11 and Xwayland:** the XInput2 reader ([`crate::spawn_pen`]).
 //! - **Native Wayland** (feature `wayland` as well): the tablet v2 pointer reader ([`crate::spawn_wayland_pointer`]).
 //!   The compositor then stops moving the pointer with the pen, so its moves and presses become the window's pointer
-//!   input here, and the pen shows the cursor the UI last asked for. The compositor stops moving the pointer with the
-//!   pen for every surface of the reader's connection, but only the main window's surface gets those actions: over
-//!   the app's other viewports and the window's client-side decorations (the title bar the windowing library draws)
-//!   the pen gives no pointer input at all.
+//!   input here, and the pen shows the cursor the UI last asked for: at a display scale of 1 its cursor image when the
+//!   UI set one (`egui::Context::set_cursor_image`), else its cursor icon. The compositor stops moving the pointer
+//!   with the pen for every surface of the reader's connection, but only the main window's surface gets those
+//!   actions: over the app's other viewports and the window's client-side decorations (the title bar the windowing
+//!   library draws) the pen gives no pointer input at all.
 //! - **macOS:** the AppKit event monitor (`crate::macos::Monitor`).
 //! - **Windows:** the pointer hooks (`crate::windows_ink::Monitor`) read each Windows Ink pen message's samples
 //!   (pressure, tilt, rotation, eraser end, every coalesced frame) and add the barrel button and the eraser end, read
@@ -143,6 +144,14 @@ impl Feed {
         if lifted.is_some() {
             self.hear(lifted);
         }
+    }
+
+    /// Another pointer took over: the pen's sample ends, and so does a contact no frame has taken yet, so the mouse's
+    /// frame gets no pen pressure.
+    #[cfg(any(all(target_os = "linux", feature = "wayland"), test))]
+    fn mouse(&self) {
+        self.pen.lock().unwrap_or_else(PoisonError::into_inner).contact = None;
+        self.set(None);
     }
 
     fn now(&self) -> Option<Sample> {
@@ -352,8 +361,7 @@ impl Tablet {
         }
         #[cfg(all(target_os = "linux", feature = "wayland"))]
         if let Some(wayland) = &mut self.wayland {
-            let feed = self.feed.clone();
-            wayland.add_to(ctx, raw, &|sample| feed.set(sample));
+            wayland.add_to(ctx, raw, &self.feed);
         }
         #[cfg(all(windows, feature = "wintab"))]
         if self.wintab {
@@ -382,6 +390,21 @@ impl Tablet {
     /// The pen's last sample: `None` for a mouse, or once the pen left. For the frame's pressure, read [`pen_force`].
     pub fn sample(&self) -> Option<Sample> {
         self.feed.now()
+    }
+
+    /// Whether [`Tablet::start`] started the native Wayland reader (feature `wayland`) for the window. It stays true
+    /// after the reader stops. While the reader runs, the pen gives pointer input over the main window's surface
+    /// only, so a host that needs the pen over its other viewports embeds them (`egui::Context::set_embed_viewports`)
+    /// when this is true. False on other platforms and window systems, and when the reader did not start.
+    pub fn wayland_reader_started(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "wayland"))]
+        {
+            self.wayland.is_some()
+        }
+        #[cfg(not(all(target_os = "linux", feature = "wayland")))]
+        {
+            false
+        }
     }
 }
 
@@ -421,6 +444,7 @@ mod wayland {
 
     use std::sync::{Arc, Mutex, PoisonError};
 
+    use super::Feed;
     use crate::Sample;
     use crate::wayland::pointer::{Action, Button};
 
@@ -428,7 +452,11 @@ mod wayland {
     pub(super) struct Input {
         reader: crate::WaylandPointer,
         last: Option<egui::Pos2>,
+        /// The tool that holds the pointer, see [`one_tool`].
+        active: Option<u32>,
         cursor: RootCursor,
+        /// The UI's last cursor image and the pen's cursor made from it, see [`pen_cursor`].
+        image: ImageCache,
         /// The buttons the pen's actions pressed and did not release yet.
         held: Vec<egui::PointerButton>,
         /// Set by the reader thread when it stops; the next frame then ends what the pen left pressed.
@@ -464,31 +492,47 @@ mod wayland {
                 ctx.add_plugin(cursor.clone());
                 cursor
             });
-            Some(Self { reader, last: None, cursor, held: Vec::new(), closed, ended: false })
+            Some(Self { reader, last: None, active: None, cursor, image: None, held: Vec::new(), closed, ended: false })
         }
 
-        pub(super) fn add_to(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput, sink: &dyn Fn(Option<Sample>)) {
-            self.reader.set_cursor(cursor_for(self.cursor.icon()));
-            // One pen at a time: the window has one pointer, so every tool's actions go to it in order.
+        pub(super) fn add_to(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput, feed: &Feed) {
+            let (icon, image) = self.cursor.get();
+            let native = raw.viewport().native_pixels_per_point.unwrap_or(1.0);
+            self.reader.set_cursor(pen_cursor(&mut self.image, icon, image, native));
             if self.ended {
                 return;
             }
             // Read before the drain: the reader queues its last actions before it stops, so they are in this drain.
             let closed = self.closed.load(std::sync::atomic::Ordering::Acquire);
-            let actions = self.reader.drain().into_iter().map(|(_, action)| action).collect();
+            let actions = one_tool(self.reader.drain(), &mut self.active);
             let start = raw.events.len();
             let modifiers = ctx.input(|i| i.modifiers);
             // The scale egui gives this frame (as its `begin_pass` computes it), not the last pass's.
             let ppp = ctx.zoom_factor() * raw.viewport().native_pixels_per_point.unwrap_or(1.0);
-            add_actions(actions, raw, &mut self.last, ppp, modifiers, sink);
+            add_actions(actions, raw, &mut self.last, ppp, modifiers, feed);
             track_held(&mut self.held, &raw.events[start..]);
             // The reader stopped: it sends no more releases, so end what its pen left pressed, after its last actions.
             if closed {
                 self.ended = true;
                 raw.events.extend(end_events(std::mem::take(&mut self.held), self.last.take(), modifiers));
-                sink(None);
+                feed.set(None);
             }
         }
+    }
+
+    /// One pen at a time, as the window has one pointer: the tool that acts first holds it until it leaves, and other
+    /// tools' actions meanwhile are dropped, so another tool's leave cannot take the position a held press releases at.
+    pub(super) fn one_tool(actions: Vec<(u32, Action)>, active: &mut Option<u32>) -> Vec<Action> {
+        actions
+            .into_iter()
+            .filter_map(|(tool, action)| {
+                if active.is_some_and(|a| a != tool) {
+                    return None;
+                }
+                *active = (action != Action::Leave).then_some(tool);
+                Some(action)
+            })
+            .collect()
     }
 
     /// Follows which buttons `events` leave pressed.
@@ -510,14 +554,14 @@ mod wayland {
         releases.chain(std::iter::once(egui::Event::PointerGone)).collect()
     }
 
-    /// The main window's cursor icon at the end of its last pass. The input hook runs between frames, where egui has
-    /// already reset its output, so it reads the icon from here.
+    /// The main window's cursor icon and cursor image at the end of its last pass. The input hook runs between frames,
+    /// where egui has already reset its output, so it reads them from here.
     #[derive(Clone, Default)]
-    pub(super) struct RootCursor(Arc<Mutex<egui::CursorIcon>>);
+    pub(super) struct RootCursor(Arc<Mutex<(egui::CursorIcon, Option<egui::CustomCursorImage>)>>);
 
     impl RootCursor {
-        pub(super) fn icon(&self) -> egui::CursorIcon {
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        pub(super) fn get(&self) -> (egui::CursorIcon, Option<egui::CustomCursorImage>) {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
         }
     }
 
@@ -528,9 +572,38 @@ mod wayland {
 
         fn on_end_pass(&mut self, ui: &mut egui::Ui) {
             if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
-                let icon = ui.ctx().output(|o| o.cursor_icon);
-                *self.0.lock().unwrap_or_else(PoisonError::into_inner) = icon;
+                let cursor = ui.ctx().output(|o| (o.cursor_icon, o.cursor_image.clone()));
+                *self.0.lock().unwrap_or_else(PoisonError::into_inner) = cursor;
             }
+        }
+    }
+
+    /// The UI's last cursor image with the pen's image made from it, `None` where it could not be made.
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    type ImageCache = Option<(egui::CustomCursorImage, Option<crate::WaylandCursorImage>)>;
+
+    /// The pen's cursor for the UI's cursor: its image where it set one, as the window's own cursor shows it, else its
+    /// icon. The pen's cursor surface takes one image pixel per logical pixel, so the image shows only at a native
+    /// scale (`native_ppp`) of 1, the one scale at which the craft runtime hands a Wayland window an image; at other
+    /// scales the pen shows the icon. The image is converted once for each new image (`cache`); one that cannot be shown
+    /// (an invalid size or hotspot) is logged once and the pen shows the icon.
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    pub(super) fn pen_cursor(
+        cache: &mut ImageCache,
+        icon: egui::CursorIcon,
+        image: Option<egui::CustomCursorImage>,
+        native_ppp: f32,
+    ) -> crate::WaylandCursor {
+        let Some(image) = image.filter(|_| native_ppp == 1.0) else { return cursor_for(icon) };
+        if cache.as_ref().is_none_or(|(source, _)| *source != image) {
+            let made = crate::WaylandCursorImage::from_rgba(&image.rgba, image.size, image.hotspot)
+                .map_err(|e| log::warn!("tablet: the pen shows the cursor icon in place of the cursor image: {e}"))
+                .ok();
+            *cache = Some((image, made));
+        }
+        match cache {
+            Some((_, Some(made))) => crate::WaylandCursor::Image(made.clone()),
+            _ => cursor_for(icon),
         }
     }
 
@@ -542,12 +615,12 @@ mod wayland {
         last: &mut Option<egui::Pos2>,
         ppp: f32,
         before: egui::Modifiers,
-        sink: &dyn Fn(Option<Sample>),
+        feed: &Feed,
     ) {
         // The compositor moves no pointer for the pen, so pointer events already here are a mouse's: it must not paint
-        // with a hovering pen's reading.
+        // with the pen's reading or a contact no frame took yet.
         if raw.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. })) {
-            sink(None);
+            feed.mouse();
         }
         let modifiers = raw
             .events
@@ -561,7 +634,7 @@ mod wayland {
             .unwrap_or(before);
         let native = raw.viewport().native_pixels_per_point.unwrap_or(1.0);
         for action in actions {
-            if let Some(event) = event(action, last, native, ppp, modifiers, sink) {
+            if let Some(event) = event(action, last, native, ppp, modifiers, &|sample| feed.set(sample)) {
                 raw.events.push(event);
             }
         }
@@ -861,26 +934,91 @@ mod tests {
     #[test]
     fn wayland_input_follows_the_frames_mouse_and_modifiers() {
         let feed = Feed::default();
-        let sink = |s: Option<Sample>| feed.set(s);
         let mut last = Some(egui::pos2(5.0, 5.0));
-        feed.set(pen(0.0));
+        feed.set(pen(0.5));
         let mut raw = egui::RawInput { events: vec![egui::Event::PointerMoved(egui::pos2(9.0, 9.0))], ..Default::default() };
-        wayland::add_actions(Vec::new(), &mut raw, &mut last, 1.0, egui::Modifiers::NONE, &sink);
+        wayland::add_actions(Vec::new(), &mut raw, &mut last, 1.0, egui::Modifiers::NONE, &feed);
         assert_eq!(feed.now(), None, "the mouse is not the pen");
+        assert_eq!(frame(&feed), None, "and its frame gets none of the pen's pressure");
 
         let mut raw = egui::RawInput { events: vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)], ..Default::default() };
         let press = Action::Button { button: Button::Primary, pressed: true };
-        wayland::add_actions(vec![press], &mut raw, &mut last, 1.0, egui::Modifiers::NONE, &sink);
+        wayland::add_actions(vec![press], &mut raw, &mut last, 1.0, egui::Modifiers::NONE, &feed);
         assert!(matches!(raw.events.last(), Some(egui::Event::PointerButton { modifiers, .. }) if modifiers.shift), "{:?}", raw.events);
     }
 
-    /// The pen's cursor is the one the UI showed in its last frame, read between frames.
+    /// A second tool moving and leaving while the first holds its tip doesn't strand the first tool's release.
+    #[test]
+    fn another_tools_leave_does_not_strand_a_held_press() {
+        let at = |x: f64| Action::Move { x, y: 1.0, sample: Sample::default() };
+        let press = |pressed| Action::Button { button: Button::Primary, pressed };
+        let mut active = None;
+        let actions = wayland::one_tool(vec![(1, at(1.0)), (1, press(true)), (2, at(9.0)), (2, Action::Leave), (1, press(false))], &mut active);
+        let feed = Feed::default();
+        let mut raw = egui::RawInput::default();
+        wayland::add_actions(actions, &mut raw, &mut None, 1.0, egui::Modifiers::NONE, &feed);
+        let release = raw.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. }));
+        assert!(release, "{:?}", raw.events);
+        assert_eq!(active, Some(1));
+    }
+
+    /// A 2×2 cursor image with its hotspot at (1, 0).
+    fn cursor_image(rgba: [u8; 4]) -> egui::CustomCursorImage {
+        egui::CustomCursorImage { rgba: rgba.repeat(4).into(), size: [2, 2], hotspot: [1, 0] }
+    }
+
+    /// The pen's cursor is the one the UI showed in its last frame, read between frames: its icon, and its image while
+    /// it sets one.
     #[test]
     fn the_cursor_outlasts_the_frame() {
         let ctx = egui::Context::default();
         let cursor = wayland::RootCursor::default();
         ctx.add_plugin(cursor.clone());
-        ctx.run_ui(egui::RawInput::default(), |ui| ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair)).textures_delta.clear();
-        assert_eq!(cursor.icon(), egui::CursorIcon::Crosshair);
+        let image = cursor_image([9, 9, 9, 255]);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            ui.ctx().set_cursor_image(Some(image.clone()));
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(cursor.get(), (egui::CursorIcon::Crosshair, Some(image)));
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            ui.ctx().set_cursor_image(None);
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(cursor.get(), (egui::CursorIcon::Text, None), "a cleared image leaves the icon");
+    }
+
+    /// The UI's cursor image becomes the pen's, and a new image replaces it; without one, with one that cannot be
+    /// shown, or at a display scale other than 1, the pen shows the icon.
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    #[test]
+    fn the_pen_shows_the_uis_cursor_image() {
+        use crate::{CursorShape, WaylandCursor};
+        let mut cache = None;
+        let red = cursor_image([255, 0, 0, 255]);
+        let WaylandCursor::Image(first) = wayland::pen_cursor(&mut cache, egui::CursorIcon::Crosshair, Some(red.clone()), 1.0) else {
+            panic!("an image cursor")
+        };
+        assert_eq!((first.size(), first.hotspot()), ([2, 2], [1, 0]));
+        // The same image in a new `Arc`, as a new frame's output may hold it, gives the same cursor.
+        let again = egui::CustomCursorImage { rgba: red.rgba.to_vec().into(), ..red.clone() };
+        assert_eq!(wayland::pen_cursor(&mut cache, egui::CursorIcon::Crosshair, Some(again), 1.0), WaylandCursor::Image(first.clone()));
+        let blue = wayland::pen_cursor(&mut cache, egui::CursorIcon::Crosshair, Some(cursor_image([0, 0, 255, 255])), 1.0);
+        assert!(matches!(&blue, WaylandCursor::Image(image) if *image != first), "a new image: {blue:?}");
+        let text = WaylandCursor::Shape(CursorShape::Text);
+        assert_eq!(wayland::pen_cursor(&mut cache, egui::CursorIcon::Text, None, 1.0), text, "no image");
+        let bad = egui::CustomCursorImage { hotspot: [2, 0], ..cursor_image([0; 4]) };
+        assert_eq!(wayland::pen_cursor(&mut cache, egui::CursorIcon::Text, Some(bad), 1.0), text, "an image that cannot be shown");
+        assert_eq!(wayland::pen_cursor(&mut cache, egui::CursorIcon::Text, Some(red), 2.0), text, "an image at display scale 2");
+    }
+
+    /// A tablet with no window starts no Wayland reader, so a host leaves its viewports as they are.
+    #[test]
+    fn a_tablet_without_a_window_has_no_wayland_reader() {
+        let tablet = Tablet::start(&egui::Context::default(), None::<Arc<NoWindow>>, Options::new("test"));
+        assert!(!tablet.wayland_reader_started());
     }
 }

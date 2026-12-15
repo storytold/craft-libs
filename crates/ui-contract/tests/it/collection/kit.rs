@@ -235,6 +235,12 @@ impl<'a> List<'a> {
         self
     }
 
+    /// Reset the list's unbound scroll when its containing overlay opens.
+    pub fn reset_scroll_on_open(mut self, on: bool) -> Self {
+        self.items.reset_scroll_on_open = on;
+        self
+    }
+
     /// The end the offset follows, the end of the view short rows sit against, and whether a row's empty room lies
     /// before the first row inside the scroll range.
     pub fn placed(mut self, anchor: craft_ui::contract::ScrollAnchor, align: craft_ui::contract::ContentAlign, lead_room: bool) -> Self {

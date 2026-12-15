@@ -27,7 +27,8 @@ pub enum Anchor {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct FloatPlace {
-    /// Where the layer's `corner` sits, in the layer's parent space; `None` centres it in the viewport.
+    /// Where the layer's `corner` sits, in the layer's parent space; `None` centers it in the viewport as it opens
+    /// (unless `top` sets its top share).
     pub pos: Option<Pos2>,
     /// The corner of the layer that sits at `pos`.
     pub corner: Align2,
@@ -43,7 +44,9 @@ impl Default for FloatPlace {
 }
 
 impl FloatPlace {
-    /// Centred in the viewport.
+    /// Centered in the viewport as it opens. While it shows, a layer whose content grows or shrinks keeps its top edge
+    /// where it opened and stays centered across; it moves up only as far as its bottom edge needs to stay inside. It
+    /// is centered again when its available region changes.
     pub const fn centred() -> Self {
         FloatPlace { pos: None, corner: Align2::LEFT_TOP, top: None }
     }
@@ -64,6 +67,11 @@ impl FloatPlace {
     /// With its `corner` at `pos`.
     pub const fn corner_at(pos: Pos2, corner: Align2) -> Self {
         FloatPlace { pos: Some(pos), corner, top: None }
+    }
+
+    /// Whether the layer is centered on both axes: it has no position and no top share.
+    pub(crate) fn is_centered(&self) -> bool {
+        self.pos.is_none() && self.top.is_none()
     }
 
     /// The top left of a layer `size` large whose `corner` sits at `pos`; `None` for a centred layer.
@@ -245,17 +253,21 @@ pub struct Resize {
     /// OS window the app runs the grips' drag, reports each step, and the OS offers no resize of its own; the window
     /// takes the size the caller places. A layer resizes as any other and reports the same steps.
     pub by_caller: bool,
+    /// Only the corner grips stand, never the grips along the edges: a layer with `RIGHT` and `BOTTOM` resizes by its
+    /// bottom right corner alone. Off by default. Keyboard Size mode still moves the edges, and an OS window that the
+    /// OS resizes keeps the OS's own edges.
+    pub corners_only: bool,
 }
 
 impl Resize {
     /// The layer keeps its size.
-    pub const NONE: Resize = Resize { edges: ResizeEdges::NONE, by_caller: false };
+    pub const NONE: Resize = Resize { edges: ResizeEdges::NONE, by_caller: false, corners_only: false };
     /// Grips on every free edge and corner.
-    pub const GRIPS: Resize = Resize { edges: ResizeEdges::ALL, by_caller: false };
+    pub const GRIPS: Resize = Resize { edges: ResizeEdges::ALL, by_caller: false, corners_only: false };
 
     /// Grips on the given edges only.
     pub fn edges(edges: ResizeEdges) -> Resize {
-        Resize { edges, by_caller: false }
+        Resize { edges, by_caller: false, corners_only: false }
     }
 }
 

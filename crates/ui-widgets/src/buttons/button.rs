@@ -479,9 +479,10 @@ impl Component for Button<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let chord = self.chord_text(cx.command(), || (cx.env.shell().os, cx.words::<DisplayWords>()));
         let spec = self.spec(cx.resolved.label, cx.style, chord.as_deref());
-        let shown = face::measure(cx, &spec);
+        let icon_side = cx.style.icon.side;
+        let shown = face::measure(cx, &spec, icon_side);
         let mut size = match &self.room_for {
-            Some(room) => shown.max(face::measure(cx, &self.face_of(room.as_str(), cx.style, chord.as_deref()))),
+            Some(room) => shown.max(face::measure(cx, &self.face_of(room.as_str(), cx.style, chord.as_deref()), icon_side)),
             None => shown,
         };
         if cx.proposal == Proposal::Min
