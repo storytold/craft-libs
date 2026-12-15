@@ -1338,8 +1338,10 @@ fn route_access(
     }
     let owner = Some(node.owner);
     let stopless = stopless_part(ctx, &node);
-    // A request that only scrolls (a screen reader's Scroll Into View) shows the node and leaves focus where it is.
-    if node.focusable && nodes.contains_key(&request.node()) && !request.scrolls() {
+    // A request that only scrolls (a screen reader's Scroll Into View) shows the node and leaves focus where it is, as
+    // does a Click on a node whose press keeps the focus.
+    let keeps = node.keeps_focus && matches!(request.kind(), ActionKind::Click);
+    if node.focusable && nodes.contains_key(&request.node()) && !request.scrolls() && !keeps {
         let target = node.part.map_or(focus::FocusTarget::Id(node.owner), |part| focus::FocusTarget::Part(node.owner, part));
         focus::request_now(ctx, target);
     }

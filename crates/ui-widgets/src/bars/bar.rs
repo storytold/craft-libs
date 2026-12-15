@@ -4,7 +4,7 @@ use super::words::BarWords;
 use crate::buttons::IconButton;
 use crate::contract::{
     Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, EndRegion, Gap, HeaderRegion, InBar, NoValue, Outcome, Pad,
-    PadEdges, Politeness, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    PadEdges, Politeness, PressKeepsFocus, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::layout::RowAlign;
 use crate::layout_components::Row;
@@ -73,7 +73,8 @@ type TrailingFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum BarKind {
-    /// A strip of tools or commands.
+    /// A strip of tools or commands. They act on what holds the keyboard, so a pointer press on one leaves key focus
+    /// there (`PressKeepsFocus`): Space after a tool pick still reaches the app's chord.
     Tool,
     /// The options of the active tool.
     Options,
@@ -465,6 +466,9 @@ impl Component for Bar<'_> {
 
     fn content_env(&self, _: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         values.set(InBar(true));
+        if self.kind == BarKind::Tool {
+            values.set(PressKeepsFocus(true));
+        }
         if self.look == BarLook::OverPicture {
             values.set(crate::buttons::ControlPlace::OverPicture);
             // A track over a picture fills in the accent, as a player's progress does, so it reads on the scrim.

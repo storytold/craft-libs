@@ -56,6 +56,13 @@ impl Decls {
     pub(crate) fn iter(&self) -> std::iter::Zip<std::slice::Iter<'_, PartDecl>, std::slice::Iter<'_, PartExtras>> {
         self.parts.iter().zip(&self.extras)
     }
+
+    /// A press on any part leaves key focus where it is, as a press on the component itself does (`own_sense`).
+    pub(crate) fn keep_focus(&mut self) {
+        for part in &mut self.parts {
+            part.sense = part.sense.difference(Sense::TAKE_FOCUS).union(Sense::KEEP_FOCUS);
+        }
+    }
 }
 
 impl<'a> IntoIterator for &'a Decls {

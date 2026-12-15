@@ -118,6 +118,25 @@ fn scalar_contracts_pointer_shift_fine_alt_normal_are_exact_default_swaps() {
     }
 }
 
+/// A thumb press held past the longest click drags even within slop, as production's egui fader did (L-204, journey
+/// 14): a slow 3 pt drag moves the value, and the same drag made quickly leaves it.
+#[trial]
+fn scalar_contracts_a_held_thumb_press_drags_within_slop() {
+    let small = Vec2::new(3.0, 0.0);
+    let moved = |held: f64| {
+        let mut rig = Rig::new(false, None);
+        let thumb = rig.thumb(0);
+        rig.fixture.frame(vec![pointer::moved(thumb), pointer::press(thumb)]);
+        rig.fixture.advance(held);
+        rig.fixture.frame(vec![pointer::moved(thumb + small)]);
+        rig.fixture.frame(vec![pointer::release(thumb + small)]);
+        rig.fixture.settle();
+        rig.state.borrow().values[0][0]
+    };
+    assert!(moved(craft_behavior::press::MAX_CLICK_TIME * 2.0) > 50.0, "a held press drags the thumb");
+    assert_eq!(moved(0.0), 50.0, "a quick press within slop leaves it");
+}
+
 #[trial]
 fn scalar_contracts_pointer_policy_never_leaks_to_other_row_or_keyboard() {
     for fields in [false, true] {
