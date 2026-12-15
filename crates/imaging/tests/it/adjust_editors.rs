@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use craft_behavior::Mixed;
 use craft_imaging::ui::adjust::{
-    AdjustContext, AdjustField, AdjustSession, AdjustSliders, AdjustWords, BrightnessContrast, BrightnessContrastEditor, HueRangeValue, HueSaturation,
-    HueSaturationEditor,
+    AdjustContext, AdjustField, AdjustSession, AdjustSliders, AdjustWords, BrightnessContrast, BrightnessContrastEditor, HueRangeValue,
+    HueSaturation, HueSaturationEditor,
 };
 use craft_theme::Srgba;
 use craft_ui::contract::tooltip::DELAY;
