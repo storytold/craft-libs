@@ -116,6 +116,19 @@ pub enum TabCloseLook {
     Glyph,
 }
 
+/// How compact panel tabs size their height. An app may set this at its root or around a dock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum PanelTabSizing {
+    /// Keep the density preset's panel header height.
+    #[default]
+    Fixed,
+    /// Fit the resolved label and any glyphs with a gap of vertical room, keeping at least a control's target height.
+    /// Comfortable and large tabs retain their usual heights.
+    FitLabel,
+}
+
 /// The look of panel tabs ([`TabKind::Panel`]): a strip's choice ([`TabStrip::panel_look`](super::TabStrip)), which a
 /// dock makes for its groups' tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]

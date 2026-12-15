@@ -5,7 +5,7 @@
 //! measure is its natural width (`Proposal::Min` the room for the first letters of its title beside its icon and close
 //! button), and a narrower rect cuts the label first, then the detail, and shows the whole text as a tooltip.
 
-use super::rules::{CloseSide, PanelTabLook, TabCloseLook, TabKind, close_side};
+use super::rules::{CloseSide, PanelTabLook, PanelTabSizing, TabCloseLook, TabKind, close_side};
 use super::words::TabWords;
 use std::borrow::Cow;
 
@@ -23,7 +23,7 @@ use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, IconLook, RuleKind, Span, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{Flow, IconId, Insets, Metrics, PartKey, Proposal, Sense};
-use craft_theme::{Contrast, Rgba, Stateful, States, TypeRole};
+use craft_theme::{Contrast, Rgba, Size, Stateful, States, TypeRole};
 use egui::{Pos2, Rect, Response, Vec2};
 
 #[cfg(feature = "suite")]
@@ -194,6 +194,8 @@ pub struct TabStyle {
     /// button.
     close_glyph: Option<(f32, StyleColor, StyleColor)>,
     sizes: Sizes,
+    /// Total vertical padding for a panel tab fitted to its content, when enabled.
+    panel_fit: Option<f32>,
     /// Document tabs in [`DocumentTabLook::Shrinking`](super::DocumentTabLook::Shrinking): a name capped at
     /// `MAX_NAME_DIGITS` digits' width, a readable prefix at their least, and the marker dot for a modified tab.
     shrinking: bool,
@@ -444,6 +446,7 @@ impl<'a> Tab<'a> {
         let label_width = if label_width < label_natural && label_width < natural(&self.label_run(style, &least)) { 0.0 } else { label_width };
         let detail_width = detail_natural.min((band.width() - marks - label_width - detail_gap).max(0.0));
         let line = |rect: Rect, height: f32| {
+            let height = style.panel_fit.map_or(height, |padding| (content.height() - padding).max(0.0));
             let top = if sizes.text_only && !sizes.middle { content.top() } else { content.center().y - height / 2.0 };
             Rect::from_x_y_ranges(rect.x_range(), top..=top + height)
         };
@@ -505,9 +508,15 @@ impl Component for Tab<'_> {
         let accent_text = text_look == super::TextTabLook::Accent;
         let (role, idle_role) = label_roles(&key, strong, cx.env::<super::TabTitleWidth>(), text_look.semibold_shown());
         let line = |role: TypeRole| tokens.typography.get(role).line_height;
+        // Opted-in compact panels fit their live label while keeping a control-sized target.
+        let panel_fit =
+            (key.kind == TabKind::Panel && !key.large && cx.density() == Size::Compact && cx.env::<PanelTabSizing>() == PanelTabSizing::FitLabel)
+                .then_some(space.gap.item);
         // A ribbon tab is a bar's tab, its label in the middle of the old ribbon's 28-point strip (compact sizes) and
         // padded by an item and a tight gap on each side (10 points in the compact sizes, as the old ribbon padded them).
-        let height = if ribbon {
+        let height = if panel_fit.is_some() {
+            size.control.md
+        } else if ribbon {
             size.bar.tab + space.gap.tight
         } else if text_only {
             line(role) + space.gap.tight + stroke.thick
@@ -626,6 +635,7 @@ impl Component for Tab<'_> {
             close_side: close_side(cx.os, cx.direction.is_rtl()),
             close_glyph: (cx.env::<TabCloseLook>() == TabCloseLook::Glyph).then(|| (size.icon.sm, c(colors.text.muted), c(colors.text.normal))),
             sizes,
+            panel_fit,
             shrinking,
             clips: key.kind == TabKind::Panel && key.panel_look.clips_label(),
             least_ellipsis: key.kind == TabKind::Panel && key.panel_look.least_ellipsis(),
@@ -641,6 +651,15 @@ impl Component for Tab<'_> {
         let sizes = &cx.style.sizes;
         let shown = self.shown_label(cx.style, cx.resolved.label);
         let label: &str = &shown;
+        // The live text layout includes the active face's metrics, including host font-size changes.
+        let height = cx.style.panel_fit.map_or(sizes.label_line, |padding| {
+            let label_height = cx.layout_at(&self.label_run(cx.style, label), f32::INFINITY).size().y;
+            let detail_height =
+                self.detail_text().map_or(0.0, |text| cx.layout_at(&TextRun::new(text).role(cx.style.detail.role), f32::INFINITY).size().y);
+            let icon_height = if self.icon.is_some() { sizes.icon } else { 0.0 };
+            let close_height = if self.shows_close() { sizes.close_box } else { 0.0 };
+            label_height.max(detail_height).max(icon_height).max(close_height) + padding
+        });
         // What `place` takes before the label: the tail, the icon and the close button, each with its gap.
         let mut parts = sizes.tail;
         if self.icon.is_some() {
@@ -656,7 +675,7 @@ impl Component for Tab<'_> {
             cx.layout_at(&self.label_run(cx.style, &first), f32::INFINITY).size().x
         };
         if cx.proposal == Proposal::Min && !cx.style.shrinking {
-            return Vec2::new(parts + letters(), sizes.label_line);
+            return Vec2::new(parts + letters(), height);
         }
         let width = |run: &TextRun<'_>| cx.layout_at(run, f32::INFINITY).size().x;
         let label_width = width(&self.label_run(cx.style, label));
@@ -681,7 +700,7 @@ impl Component for Tab<'_> {
         } else {
             natural
         };
-        Vec2::new(measured, sizes.label_line)
+        Vec2::new(measured, height)
     }
 
     fn sense(&self) -> Sense {
