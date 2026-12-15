@@ -45,6 +45,24 @@ fn a_declared_charset_decodes_the_page() {
     assert_eq!(decode_as("é".as_bytes(), Some("utf-16")), "é");
 }
 
+#[test]
+fn charset_declarations_preserve_visible_imported_text() {
+    let utf8 = "<!-- charset=windows-1251 --><meta charset=utf-8><p>Café naïve résumé.</p>";
+    let flow = parse(&decode_as(utf8.as_bytes(), None));
+    assert_eq!(paras(&flow)[0].text(), "Café naïve résumé.");
+
+    let gbk = b"<meta charset=gbk><p>\xc4\xe3\xba\xc3 \xca\xc0\xbd\xe7\xa1\xa3</p>";
+    let flow = parse(&decode_as(gbk, None));
+    assert_eq!(paras(&flow)[0].text(), "你好 世界。");
+}
+
+#[test]
+fn a_legacy_content_charset_decodes_visible_text_without_a_semicolon() {
+    let html = b"<meta http-equiv=content-type content=\"text/html charset=windows-1251\"><p>\xe0</p>";
+    let flow = parse(&decode_as(html, None));
+    assert_eq!(paras(&flow)[0].text(), "а");
+}
+
 fn texts(f: &Flow) -> Vec<String> {
     f.blocks
         .iter()
@@ -588,14 +606,13 @@ fn table_cell_vertical_alignment() {
 }
 
 #[test]
-fn many_formatted_leading_breaks_trim_quickly() {
+fn many_formatted_leading_breaks_are_trimmed() {
     // #3705: a paragraph opening with alternating bold and italic `<br>` was trimmed one
-    // span at a time with `Vec::remove(0)`.
-    let html = format!("<p>{}x</p>", "<b><br></b><i><br></i>".repeat(100_000));
-    let t = std::time::Instant::now();
+    // span at a time with `Vec::remove(0)`. craft-flow's
+    // `trim_drops_a_long_run_of_blank_spans_in_linear_time` counts the spans `Para::trim_with`
+    // handles; this checks that the HTML paragraph is trimmed to its text.
+    let html = format!("<p>{}x</p>", "<b><br></b><i><br></i>".repeat(1_000));
     let f = parse(&html);
-    // About a second on a loaded machine; trimming one span at a time ran past 6 minutes.
-    assert!(t.elapsed() < std::time::Duration::from_secs(20), "{:?}", t.elapsed());
     let texts: Vec<String> = f.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.text()) } else { None }).collect();
     assert_eq!(texts, ["x"]);
 }
@@ -983,6 +1000,100 @@ fn hostile_style_sheets_never_panic() {
     for css in ["{", "}", "p {", "@media { p { x } ", "p { color: red", "/* open", ".{}", "p..a{}", "\u{0}.é{x:y}", many.as_str()] {
         let _ = parse_in(&format!("<style>{css}</style><p class='a é'>x</p><td style='width: 1e40px'>y</td>"), &|_| None, true);
     }
+}
+
+fn inline_text(s: &str) -> Inline {
+    Inline::Text(s.to_string(), Fmt::default())
+}
+
+fn bookmark(name: &str) -> Inline {
+    Inline::Anchor(name.to_string())
+}
+
+/// #4811: a space that ends the paragraph's visible text collapses in HTML unless it is `&nbsp;`.
+/// The bookmarks after it show nothing, so it is still the end.
+#[test]
+fn a_trailing_space_before_bookmarks_is_kept() {
+    let one = inlines_html(&[inline_text("Total: "), bookmark("a1")]);
+    assert_eq!(one, "Total:&nbsp;<a id=\"a1\"></a>");
+
+    // The same with many bookmarks after it: exactly one kept space. No time assertion — this
+    // documents the shape of the fix (the last visible inline found once), not a benchmark.
+    let mut many = vec![inline_text("Total: ")];
+    many.extend((0..10_000).map(|i| bookmark(&format!("a{i}"))));
+    let long = inlines_html(&many);
+    assert_eq!(long.matches("&nbsp;").count(), 1, "{}", &long[..40.min(long.len())]);
+    assert!(long.starts_with("Total:&nbsp;<a id=\"a0\"></a>"), "{}", &long[..40.min(long.len())]);
+}
+
+/// The other end: a bookmark at the start shows nothing, so the space after it starts the text.
+#[test]
+fn a_leading_space_after_bookmarks_is_kept() {
+    assert_eq!(inlines_html(&[bookmark("top"), inline_text(" next")]), "<a id=\"top\"></a>&nbsp;next");
+}
+
+/// A text of only spaces is visible content: the space starts the paragraph and is kept, and the
+/// text after it is not treated as the first.
+#[test]
+fn spaces_only_text_is_visible() {
+    assert_eq!(inlines_html(&[bookmark("a"), inline_text(" "), inline_text("b")]), "<a id=\"a\"></a>&nbsp;b");
+}
+
+/// An image is visible, so the space after it is interior and stays a plain one (as before).
+#[test]
+fn image_before_text_keeps_the_space() {
+    let html = inlines_html(&[Inline::Figure("chart".to_string()), inline_text(" next")]);
+    assert_eq!(html, "<img alt=\"chart\"> next");
+}
+
+/// A run that `esc` writes nothing for is not visible content: the space after it still starts the
+/// paragraph, and a trailing one does not become the paragraph's end.
+#[test]
+fn escaped_away_text_is_not_visible() {
+    for invisible in ["\u{000C}", "\u{000E}", "\u{000C}\u{000E}"] {
+        let lead = inlines_html(&[inline_text(invisible), inline_text(" x")]);
+        assert_eq!(lead, "&nbsp;x", "{invisible:?} at the start");
+        let trail = inlines_html(&[inline_text("Total: "), inline_text(invisible)]);
+        assert_eq!(trail, "Total:&nbsp;", "{invisible:?} at the end");
+    }
+    // A tab and a line break are written out, so they stay visible.
+    assert_eq!(inlines_html(&[inline_text("\t"), inline_text(" x")]), "<span style=\"white-space:pre\">\t</span> x");
+    assert_eq!(inlines_html(&[inline_text("\n"), inline_text(" x")]), "<br> x");
+
+    // A field result and a control's text go through the same `text_html`, so they need the same
+    // predicate: a result of only dropped characters shows nothing either.
+    let field = |result: &str| Inline::Field { instr: "REF a".to_string(), result: result.to_string(), fmt: Fmt::default(), locked: false };
+    let control = |text: &str| Inline::Control { control: Box::default(), text: text.to_string(), fmt: Fmt::default() };
+    for result in ["\u{000C}", "\u{000E}"] {
+        assert_eq!(inlines_html(&[field(result), inline_text(" x")]), "&nbsp;x", "field result {result:?} at the start");
+        assert_eq!(inlines_html(&[inline_text("Total: "), field(result)]), "Total:&nbsp;", "field result {result:?} at the end");
+        assert_eq!(inlines_html(&[control(result), inline_text(" x")]), "&nbsp;x", "control text {result:?} at the start");
+        assert_eq!(inlines_html(&[inline_text("Total: "), control(result)]), "Total:&nbsp;", "control text {result:?} at the end");
+    }
+    // A field whose result is real text stays visible.
+    assert_eq!(inlines_html(&[field("7"), inline_text(" x")]), "7 x");
+}
+
+/// A ruby with neither base nor annotation paints nothing, so the space before it still ends the
+/// paragraph; one with either text is visible.
+#[test]
+fn empty_ruby_is_not_visible() {
+    let empty = Inline::Ruby { base: String::new(), ruby: String::new(), fmt: Fmt::default() };
+    assert_eq!(inlines_html(&[inline_text("x "), empty]), "x&nbsp;<ruby><rt></rt></ruby>");
+    let filled = Inline::Ruby { base: String::new(), ruby: "kan".to_string(), fmt: Fmt::default() };
+    assert_eq!(inlines_html(&[inline_text("x "), filled]), "x <ruby><rt>kan</rt></ruby>");
+}
+
+/// A list item's further paragraph keeps its alignment (and page break) in its item.
+#[test]
+fn an_items_further_paragraph_keeps_its_alignment() {
+    let mut one = Para { list: Some(model::ListInfo { ordered: true, ..Default::default() }), ..Default::default() };
+    one.push_text("One", &Fmt::default());
+    let mut cont = Para { item: Some(0), align: Some(Align::Center), ..Default::default() };
+    cont.spacing.left = Some(36.0);
+    cont.push_text("Cont", &Fmt::default());
+    let html = export(&model::to_doc(&Flow { blocks: vec![FBlock::Para(one), FBlock::Para(cont)], meta: Meta::default() }));
+    assert!(html.contains("<li>One<p style=\"text-align:center\">Cont</p></li>"), "{html}");
 }
 
 #[test]
@@ -2135,7 +2246,7 @@ fn the_fragment_writes_a_paragraphs_spacing_and_indents() {
 /// Quotes, list items and code keep the fragment's plain markup, while a paragraph between them
 /// still writes its spacing.
 #[test]
-fn the_fragment_spaces_only_top_level_paragraphs_and_headings() {
+fn the_fragment_keeps_quotes_and_lists_plain() {
     let chr = craft_wordmodel::CharProps::default();
     let mut quote = craft_wordmodel::Paragraph::with_text("Quoted", chr.clone()).styled("Quote");
     quote.props.space_after = Some(10.0);
@@ -2153,14 +2264,250 @@ fn the_fragment_spaces_only_top_level_paragraphs_and_headings() {
     assert!(fragment.contains("<ul><li>Item</li></ul>"), "{fragment}");
 }
 
-/// Code blocks and the paragraphs of a table cell keep the fragment's plain markup, whatever their
-/// spacing.
+/// storytold/wordcraft#7133: two adjacent decimal lists with distinct numbering identities are
+/// separate lists; the export must not merge them into one `<ol>` (which would continue numbering).
 #[test]
-fn the_fragment_leaves_code_and_table_cells_unspaced() {
+fn adjacent_independent_ordered_lists_stay_separate() {
+    let chr = craft_wordmodel::CharProps::default();
+    let mut d = Document::new();
+    let first = std::sync::Arc::make_mut(&mut d.numbering).add_list(craft_wordmodel::ListKind::Numbered);
+    let second = std::sync::Arc::make_mut(&mut d.numbering).add_list(craft_wordmodel::ListKind::Numbered);
+    let item = |text: &str, num: u32| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, chr.clone()).styled("ListParagraph");
+        p.props.numbering = Some(craft_wordmodel::props::NumRef { num, level: 0 });
+        craft_wordmodel::para_block(p)
+    };
+    d.body = vec![item("one", first), item("two", first), item("three", second), item("four", second)];
+
+    let out = export(&d);
+    assert_eq!(out.matches("<ol>").count(), 2, "two independent ordered lists must export as two <ol>: {out}");
+}
+
+#[test]
+fn a_copied_table_keeps_single_and_multi_paragraph_cell_spacing() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut title = Paragraph::with_text("Name", CharProps::default());
+    title.props.space_after = Some(12.0);
+    title.props.line_spacing = Some(LineSpacing::Exactly(16.5));
+    let mut detail = Paragraph::with_text("Details", CharProps::default());
+    detail.props.space_before = Some(3.0);
+    detail.props.line_spacing = Some(LineSpacing::Multiple(1.5));
+    let title_props = title.props.clone();
+    let detail_props = detail.props.clone();
+    let mut table = Table::new(1, 2, 240.0);
+    table.rows[0].cells[0].blocks = vec![para_block(title.clone())];
+    table.rows[0].cells[1].blocks = vec![para_block(title), para_block(detail)];
+    let mut doc = Document::new();
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+    let imported = import(&export_fragment(&doc));
+    let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
+    for cell in &table.rows[0].cells {
+        let Block::Para(title) = &*cell.blocks[0] else { panic!("the cell keeps its title") };
+        assert_eq!(title.props.space_before, Some(0.0), "the wrapper must not introduce a browser margin");
+        assert_eq!(title.props.space_after, title_props.space_after);
+        assert_eq!(title.props.line_spacing, title_props.line_spacing);
+    }
+    let Block::Para(detail) = &*table.rows[0].cells[1].blocks[1] else { panic!("the cell keeps its detail paragraph") };
+    assert_eq!(detail.props.space_before, detail_props.space_before);
+    assert_eq!(detail.props.line_spacing, detail_props.line_spacing);
+    assert!(!export(&doc).contains("line-height:16.5pt"));
+}
+
+#[test]
+fn clipboard_table_margins_follow_the_source_defaults() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut doc = Document::new();
+    std::sync::Arc::make_mut(&mut doc.styles).default_para.space_before = Some(7.0);
+    let mut table = Table::new(1, 1, 120.0);
+    table.rows[0].cells[0].blocks = vec![para_block(Paragraph::with_text("Cell", CharProps::default()))];
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+    let imported = import(&export_fragment(&doc));
+    let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
+    let Block::Para(cell) = &*table.rows[0].cells[0].blocks[0] else { panic!("the clipboard keeps the cell paragraph") };
+    assert_eq!(cell.props.space_before, Some(7.0));
+    assert_eq!(cell.props.space_after, Some(0.0), "Table Grid overrides the document's default after spacing");
+}
+
+#[test]
+fn clipboard_automatic_spacing_is_zero_at_cell_boundaries() {
+    use craft_wordmodel::resolve::AUTO_SPACING;
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut automatic = Paragraph::with_text("Automatic spacing", CharProps::default());
+    automatic.props.space_before_auto = Some(true);
+    automatic.props.space_after_auto = Some(true);
+    let mut explicit = Paragraph::with_text("Explicit spacing", CharProps::default());
+    explicit.props.space_before = Some(5.0);
+    explicit.props.space_after = Some(9.0);
+    let mut table = Table::new(1, 3, 240.0);
+    let cells = &mut table.rows[0].cells;
+    cells[0].blocks = vec![para_block(automatic.clone())];
+    cells[1].blocks = vec![para_block(automatic.clone()), para_block(automatic)];
+    cells[2].blocks = vec![para_block(explicit)];
+    let mut doc = Document::new();
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+    let imported = import(&export_fragment(&doc));
+    let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
+    let spacing = |cell: usize, block: usize| {
+        let Block::Para(p) = &*table.rows[0].cells[cell].blocks[block] else { panic!("the clipboard keeps the paragraph") };
+        (p.props.space_before, p.props.space_after)
+    };
+    assert_eq!(spacing(0, 0), (Some(0.0), Some(0.0)));
+    assert_eq!(spacing(1, 0), (Some(0.0), Some(AUTO_SPACING)));
+    assert_eq!(spacing(1, 1), (Some(AUTO_SPACING), Some(0.0)));
+    assert_eq!(spacing(2, 0), (Some(5.0), Some(9.0)));
+}
+
+/// A list item's further paragraph keeps its alignment and page break in the fragment, without
+/// spacing or indents, as the item itself.
+#[test]
+fn the_fragment_leaves_a_list_items_further_paragraph_unspaced() {
+    let chr = craft_wordmodel::CharProps::default();
+    let mut d = Document::new();
+    let num = std::sync::Arc::make_mut(&mut d.numbering).add_list(craft_wordmodel::ListKind::Bullet);
+    let mut item = craft_wordmodel::Paragraph::with_text("Item", chr.clone()).styled("ListParagraph");
+    item.props.numbering = Some(craft_wordmodel::props::NumRef { num, level: 0 });
+    let mut more = craft_wordmodel::Paragraph::with_text("More", chr);
+    more.props.list_item = Some(0);
+    more.props.align = Some(craft_wordmodel::Align::Center);
+    more.props.page_break_before = Some(true);
+    more.props.indent_left = Some(72.0);
+    more.props.space_after = Some(6.0);
+    d.body = vec![craft_wordmodel::para_block(item), craft_wordmodel::para_block(more)];
+    let fragment = export_fragment(&d);
+    let more = fragment.split("<li>Item").nth(1).and_then(|s| s.split("</li>").next()).unwrap();
+    assert!(more.contains("More") && more.contains("text-align:center") && more.contains("break-before:page"), "{fragment}");
+    assert!(!fragment.contains("margin-"), "{fragment}");
+}
+
+/// Paragraphs in tables keep their indents. Code blocks keep the fragment's plain markup.
+#[test]
+fn the_fragment_keeps_table_cell_indents_and_plain_code() {
     let d = import(
         "<table><tr><td><p style='margin-left:20pt'>One</p><p style='margin-left:20pt'>Two</p></td></tr></table>         <pre style='margin-left:30pt'>code</pre>",
     );
     let fragment = export_fragment(&d);
-    assert!(fragment.contains("One") && fragment.contains("code"), "{fragment}");
-    assert!(!fragment.contains("margin-"), "{fragment}");
+    assert!(fragment.contains("margin-left:20pt;line-height:1.15\">One</p>"), "{fragment}");
+    assert!(fragment.contains("margin-left:20pt;line-height:1.15\">Two</p>"), "{fragment}");
+    assert!(fragment.contains("<pre><code>code</code></pre>"), "{fragment}");
+}
+
+/// A reopened ordered list (a distinct list identity, per the source) carries its own start
+/// number: its first item shows it instead of restarting at 1.
+#[test]
+fn a_reopened_ordered_list_carries_its_start() {
+    use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
+    use craft_wordmodel::props::NumRef;
+    let numbered = |id: u32, start: u32| {
+        let mut levels = levels_for(ListKind::Numbered);
+        levels[0].start = start;
+        AbstractNum { id, name: None, levels, ..Default::default() }
+    };
+    let mut d = craft_wordmodel::Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    numbering.abstracts = vec![numbered(0, 1), numbered(1, 3)];
+    numbering.nums = vec![Num { id: 1, abstract_id: 0, ..Default::default() }, Num { id: 2, abstract_id: 1, ..Default::default() }];
+    let item = |num: u32, text: &str| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+        p.props.numbering = Some(NumRef { num, level: 0 });
+        craft_wordmodel::para_block(p)
+    };
+    let mut mid = craft_wordmodel::Paragraph::with_text("mid", Default::default());
+    mid.props.style = Some("Normal".into());
+    d.body = vec![item(1, "first"), std::sync::Arc::new(craft_wordmodel::Block::Para(mid)), item(2, "reopened")];
+    let html = export(&d);
+    assert!(html.contains("<ol start=\"3\">"), "the reopened list keeps its start: {html}");
+}
+
+/// A heading numbered through its style keeps its number in the export: HTML has no heading
+/// numbering of its own, so the heading stays a list item and the list numbers it.
+#[test]
+fn a_style_numbered_heading_keeps_its_number() {
+    use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
+    use craft_wordmodel::props::NumRef;
+    let mut d = craft_wordmodel::Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    numbering.abstracts = vec![AbstractNum {
+        id: 0,
+        name: None,
+        levels: levels_for(ListKind::Numbered),
+        explicit_levels: None,
+        nsid: None,
+        tmpl: None,
+        multi_level_type: None,
+        ..Default::default()
+    }];
+    numbering.nums = vec![Num { id: 1, abstract_id: 0, ..Default::default() }];
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    let heading = styles.styles.iter_mut().find(|s| s.id == "Heading1").expect("builtin Heading1");
+    heading.para.numbering = Some(NumRef { num: 1, level: 0 });
+    let mut p = craft_wordmodel::Paragraph::with_text("Chapter", Default::default());
+    p.props.style = Some("Heading1".into());
+    p.props.outline_level = Some(0);
+    d.body = vec![craft_wordmodel::para_block(p)];
+    let html = export(&d);
+    assert!(html.contains("<ol>"), "the numbered heading renders as a list item: {html}");
+    assert!(html.contains("Chapter"), "{html}");
+}
+
+/// Items on different nums of one abstract list, with no start override, are one continuing
+/// sequence (the model counts per abstract list): one `<ol>`; a num that restarts the level
+/// opens another.
+#[test]
+fn nums_of_one_abstract_list_stay_one_list_unless_restarted() {
+    use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
+    use craft_wordmodel::props::NumRef;
+    let mut d = craft_wordmodel::Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    numbering.abstracts = vec![AbstractNum {
+        id: 0,
+        name: None,
+        levels: levels_for(ListKind::Numbered),
+        explicit_levels: None,
+        nsid: None,
+        tmpl: None,
+        multi_level_type: None,
+        ..Default::default()
+    }];
+    numbering.nums = vec![
+        Num { id: 1, abstract_id: 0, ..Default::default() },
+        Num { id: 2, abstract_id: 0, ..Default::default() },
+        Num { id: 3, abstract_id: 0, start_overrides: vec![(0, 1)], ..Default::default() },
+    ];
+    let item = |num: u32, text: &str| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+        p.props.numbering = Some(NumRef { num, level: 0 });
+        craft_wordmodel::para_block(p)
+    };
+    d.body = vec![item(1, "a"), item(1, "b"), item(2, "c"), item(2, "d")];
+    assert_eq!(export(&d).matches("<ol").count(), 1, "{}", export(&d));
+    d.body.push(item(3, "e"));
+    assert_eq!(export(&d).matches("<ol").count(), 2, "{}", export(&d));
+}
+
+/// A num whose start override sets the level's number (Word's "Set numbering value") exports its
+/// `<ol>` with that number as its start.
+#[test]
+fn a_start_override_sets_the_ol_start() {
+    use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
+    use craft_wordmodel::props::NumRef;
+    let mut d = craft_wordmodel::Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    numbering.abstracts = vec![AbstractNum { id: 0, levels: levels_for(ListKind::Numbered), ..Default::default() }];
+    numbering.nums =
+        vec![Num { id: 1, abstract_id: 0, ..Default::default() }, Num { id: 2, abstract_id: 0, start_overrides: vec![(0, 5)], ..Default::default() }];
+    let item = |num: u32, text: &str| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+        p.props.numbering = Some(NumRef { num, level: 0 });
+        craft_wordmodel::para_block(p)
+    };
+    d.body = vec![item(1, "a"), item(2, "b")];
+    let html = export(&d);
+    assert_eq!(html.matches("<ol").count(), 2, "{html}");
+    assert!(html.contains("<ol start=\"5\">"), "{html}");
 }
