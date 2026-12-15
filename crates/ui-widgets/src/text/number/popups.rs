@@ -12,7 +12,7 @@ use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
 use crate::value_drag::{Slider, SliderScale};
 use craft_behavior::overlay::{Align, MinWidth, Side};
-use craft_behavior::{CancelReason, DisplayOrder, EditEvent, GesturePhase, ItemSource, Selection};
+use craft_behavior::{CancelReason, DisplayOrder, EditEvent, EditEvents, GesturePhase, ItemSource, Mixed, Selection};
 use egui::vec2;
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
@@ -77,6 +77,21 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     pub(super) fn show_slider(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>, range: &RangeInclusive<f64>) {
         let popup = cx.popup("slider");
+        // A session is one opening of the slider: a snapshot never outlives it, however the slider closed.
+        let open = popup.is_open(cx);
+        let held = cx.value().cloned();
+        let session = cx.memory::<SliderStep<V>>();
+        if open && !session.open {
+            *session = SliderStep { open: true, gesture_from: None, before: None };
+        } else if !open {
+            *session = SliderStep::default();
+        }
+        // Without the option nothing is saved, and a value saved while it was on is dropped, so turning it back on
+        // later does not bring an older step back.
+        if !self.popup_slider_escape_undoes_step {
+            session.gesture_from = None;
+            session.before = None;
+        }
         let start = cx.value().and_then(NumberValue::number).unwrap_or_else(|| self.settle_stored((range.start() + range.end()) / 2.0));
         let mut shown = start;
         let name = cx.label();
@@ -170,8 +185,18 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 let continues = running && !closes_on_enter && popup.is_open(cx);
                 cx.memory::<AdoptedSliderGesture>().0 = continues;
             }
-            if let Some(edit) = edit {
+            let closing = ui.closing(popup);
+            if let Some(mut edit) = edit {
+                if self.popup_slider_escape_undoes_step {
+                    note_slider_steps(cx.memory::<SliderStep<V>>(), held, &mut edit.events, closing == Some(CloseReason::Escape));
+                }
                 cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = to_field(*value));
+            }
+            // After the adopted edits, so no step of this pass lands on top of the restore.
+            match closing {
+                Some(CloseReason::Escape) => self.restore_before_step(cx),
+                Some(_) => cx.memory::<SliderStep<V>>().before = None,
+                None => {}
             }
             return;
         }
@@ -292,3 +317,86 @@ impl DisplayOrder<usize> for Presets<'_> {
 }
 
 impl ItemSource<usize> for Presets<'_> {}
+
+impl<V: NumberValue + 'static> NumberField<'_, V> {
+    /// Escape's one restore of the value from before the slider's last step, and only with
+    /// `popup_slider_escape_undoes_step`. A number is settled under the field's current range and step, as adopting a
+    /// step is, so a range that narrowed while the slider was open still holds; a value with no number (a blank, a
+    /// name) comes back as it was. The saved value is used up either way.
+    fn restore_before_step(&self, cx: &mut Cx<'_, Self>) {
+        let saved = cx.memory::<SliderStep<V>>().before.take();
+        let Some(Some(before)) = saved.filter(|_| self.popup_slider_escape_undoes_step) else { return };
+        let before = match before.number() {
+            Some(number) => V::of_number(self.settle_stored(number)),
+            None => before,
+        };
+        cx.set(before);
+    }
+}
+
+/// Saves, for `popup_slider_escape_undoes_step`, the value from before the slider's last finished step in this pass's
+/// events. With `escaped`, the pass's own last step is dropped instead: the field never takes it, since a restore set
+/// here would land before the adopted step, and a finished drag ends as cancelled, back at its start.
+fn note_slider_steps<V: NumberValue>(session: &mut SliderStep<V>, held: Option<V>, events: &mut EditEvents<f64>, escaped: bool) {
+    // The events in order, with the field's value as each one finds it: the pass-start value until the first step
+    // lands, then that step's number. So of several steps in one pass only the first can start from a value with no
+    // number (a blank, a name); the later ones start from the number before them.
+    let mut current = held;
+    let mut last_step = None;
+    for (at, event) in events.iter().enumerate() {
+        match event {
+            // A drag reads the field when it begins; it may finish passes later, after the field took its values.
+            EditEvent::Begin { .. } => session.gesture_from = Some(current.clone()),
+            EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. } => {
+                let from = match event {
+                    EditEvent::Commit { .. } => session.gesture_from.take().unwrap_or_else(|| current.clone()),
+                    _ => current.clone(),
+                };
+                // A value with no number comes back as it was, not as the slider's stand-in number. A number is saved
+                // as the slider read it; the restore settles it under the field's rule of that pass.
+                let no_number = from.as_ref().is_some_and(|value| value.number().is_none());
+                if no_number {
+                    session.before = Some(from);
+                } else if let Mixed::Same(before) = before {
+                    session.before = Some(Some(V::of_number(*before)));
+                }
+                current = Some(V::of_number(*after));
+                last_step = Some(at);
+            }
+            _ => {}
+        }
+    }
+    if let Some(at) = last_step.filter(|_| escaped) {
+        session.before = None;
+        let mut kept = EditEvents::new();
+        for (index, event) in events.iter().enumerate() {
+            match (index == at, event) {
+                (false, _) => kept.push(event.clone()),
+                (true, EditEvent::Commit { id, before, .. }) => {
+                    kept.push(EditEvent::cancel(*id, CancelReason::Escape, Some(*before)));
+                }
+                (true, _) => {}
+            }
+        }
+        *events = kept;
+    }
+}
+
+/// The value the popup slider held before its last finished drag or arrow step, while it is open: Escape puts it back
+/// (`NumberField::popup_slider_escape_undoes_step`).
+#[derive(Clone)]
+struct SliderStep<V> {
+    /// Whether the slider was open in the last pass, so a fresh opening starts with no snapshot.
+    open: bool,
+    /// The field's value when the running drag began, until it finishes.
+    gesture_from: Option<Option<V>>,
+    /// `Some` once a step finished in this session; inside, the field's value before it, a number as the slider read
+    /// it (`None` when the field had no value to read). Only kept while `popup_slider_escape_undoes_step` is on.
+    before: Option<Option<V>>,
+}
+
+impl<V> Default for SliderStep<V> {
+    fn default() -> Self {
+        SliderStep { open: false, gesture_from: None, before: None }
+    }
+}
