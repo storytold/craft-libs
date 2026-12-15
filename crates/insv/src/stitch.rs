@@ -45,8 +45,12 @@ impl Projection {
     }
 
     /// Bake once, with at most 41 MiB of coordinate data even at 8K.
+    /// Rejects invalid sensor calibration just as the trailer reader does.
     pub fn new(lenses: [Lens; 2], side: u32) -> Option<Self> {
         let (w, h) = Self::dimensions(side)?;
+        if !lenses.iter().all(Lens::valid_for_projection) {
+            return None;
+        }
         let front = lenses[0].scale_to_circle(0, side)?;
         let rear = lenses[1].scale_to_circle(1, side)?;
         let mut grid = Vec::with_capacity((w as usize / STEP + 1) * (h as usize / STEP + 1));

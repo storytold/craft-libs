@@ -190,6 +190,23 @@ pub struct Lens {
 }
 
 impl Lens {
+    /// A usable MEI lens: a mirror beyond 1, positive finite focal lengths
+    /// and a principal point inside the sensor.
+    fn valid_for_projection(&self) -> bool {
+        self.xi.is_finite()
+            && self.xi > 1.0
+            && [self.fx, self.fy, self.cx, self.cy, self.yaw, self.pitch].iter().all(|v| v.is_finite())
+            && [self.k1, self.k2, self.k3, self.p1, self.p2].iter().all(|v| v.is_finite())
+            && self.fx > 0.0
+            && self.fy > 0.0
+            && self.sensor_w >= self.sensor_h
+            && self.sensor_h > 0
+            && self.cx > 0.0
+            && self.cx < f64::from(self.sensor_w)
+            && self.cy > 0.0
+            && self.cy < f64::from(self.sensor_h)
+    }
+
     /// Re-express this lens for a `circle_px` square video circle (the sensor
     /// is scaled to the decoded picture, and each lens's principal point moves
     /// relative to its own circle's centre). `index` is the lens's position in
@@ -244,8 +261,10 @@ pub struct Meta {
     pub lenses: Option<[Lens; 2]>,
 }
 
-/// Read the INSV trailer of `src`. `Ok(None)` when the file has no trailer
-/// this parser understands (it is then just an MP4).
+/// Read the INSV trailer of `src`. `Ok(None)` when there is no supported
+/// trailer or its INFO is damaged and no readable metadata remains. A damaged
+/// INFO may still return fields decoded before the damage. Valid INFO made up
+/// only of unknown fields recognizes the trailer but leaves the metadata empty.
 pub fn parse(src: &dyn ByteSource) -> Result<Option<Meta>> {
     let Some(h) = trailer_head(src)? else {
         return Ok(None);
@@ -265,7 +284,7 @@ pub fn parse(src: &dyn ByteSource) -> Result<Option<Meta>> {
         Ok(None) | Err(Error::Invalid(_)) => return Ok(None),
         Err(err) => return Err(err),
     };
-    Ok(Some(meta_from_protobuf(&info)))
+    Ok(meta_from_protobuf(&info))
 }
 
 fn i32_at(b: &[u8], at: usize) -> i32 {
@@ -353,46 +372,44 @@ fn read(src: &dyn ByteSource, at: u64, len: u64) -> Result<Vec<u8>> {
     Ok(v)
 }
 
-/// Top-level length-delimited fields of a proto3 message whose number is in
-/// `wanted`, as (number, body) pairs: unwanted fields are stepped over without
-/// copying their bytes, so a message stuffed with large fields this parser does
-/// not use (a firmware that embeds gyro or exif blobs in INFO) costs its real
-/// content, not its whole payload, per parse. Unknown wire types stop the walk
-/// (a damaged message yields what was readable before it, never a panic).
-fn pb_fields(buf: &[u8], wanted: &[u32]) -> Vec<(u32, Vec<u8>)> {
+/// The wanted length-delimited fields and whether the whole message was readable.
+/// Unknown fields are skipped without copying. A damaged message still yields
+/// the complete fields read before the damage.
+fn pb_fields(buf: &[u8], wanted: &[u32]) -> (Vec<(u32, Vec<u8>)>, bool) {
     let mut out = Vec::new();
     let mut i = 0;
     while i < buf.len() {
-        let Some((tag, n)) = varint(buf, i) else { break };
-        i = n;
-        let (Ok(num), wt) = (u32::try_from(tag >> 3), (tag & 7) as u8) else { break };
-        match wt {
-            0 => match varint(buf, i) {
-                Some((_, n)) => i = n,
-                None => break,
-            },
-            1 => i = i.saturating_add(8),
-            5 => i = i.saturating_add(4),
-            2 => match varint(buf, i) {
-                Some((len, n)) => {
-                    i = n;
-                    let Ok(len) = usize::try_from(len) else { break };
-                    let Some(end) = i.checked_add(len) else { break };
-                    if end > buf.len() {
-                        break;
-                    }
-                    if num > 0 && wanted.contains(&num) && out.len() < 64 {
-                        out.push((num, buf[i..end].to_vec()));
-                    }
-                    i = end;
-                }
-                None => break,
-            },
-            3 | 4 => break,
-            _ => break,
+        let Some((num, body, next)) = pb_field(buf, i) else { return (out, false) };
+        if let Some(body) = body
+            && wanted.contains(&num)
+            && out.len() < 64
+        {
+            out.push((num, body.to_vec()));
         }
+        i = next;
     }
-    out
+    (out, true)
+}
+
+/// One proto3 field, including its body only for a length-delimited field.
+fn pb_field(buf: &[u8], i: usize) -> Option<(u32, Option<&[u8]>, usize)> {
+    let (tag, start) = varint(buf, i)?;
+    let num = u32::try_from(tag >> 3).ok()?;
+    if !(1..=0x1fff_ffff).contains(&num) {
+        return None;
+    }
+    let end = match tag & 7 {
+        0 => varint(buf, start)?.1,
+        1 => start.checked_add(8)?,
+        2 => {
+            let (len, start) = varint(buf, start)?;
+            let end = start.checked_add(usize::try_from(len).ok()?)?;
+            return Some((num, Some(buf.get(start..end)?), end));
+        }
+        5 => start.checked_add(4)?,
+        _ => return None,
+    };
+    (end <= buf.len()).then_some((num, None, end))
 }
 
 fn varint(buf: &[u8], mut i: usize) -> Option<(u64, usize)> {
@@ -420,8 +437,12 @@ fn pb_string(buf: &[u8]) -> Option<String> {
 }
 
 /// The first-part path lives in a submessage (field 3 of field 26).
-fn pb_sub_string(buf: &[u8], want: u32) -> Option<String> {
-    pb_fields(buf, &[want]).into_iter().find(|(n, _)| *n == want).and_then(|(_, b)| pb_string(&b))
+fn pb_sub_string(buf: &[u8], want: u32) -> (Option<String>, bool) {
+    let (fields, complete) = pb_fields(buf, &[want]);
+    let Some((_, body)) = fields.first() else { return (None, complete) };
+    let value = pb_string(body);
+    let readable = complete && value.is_some();
+    (value, readable)
 }
 
 /// `OffsetV3` (field 54): `2_` then 19 tokens per lens — xi, fx, fy, cx, cy,
@@ -460,44 +481,45 @@ fn parse_offset_v3(s: &str) -> Option<[Lens; 2]> {
             sensor_w,
             sensor_h,
         };
-        // A usable MEI lens: a mirror beyond 1, positive finite focal lengths
-        // and a principal point inside the sensor. Anything else is damaged
-        // metadata and must not drive a stitch.
-        let ok = l.xi.is_finite()
-            && l.xi > 1.0
-            && [l.fx, l.fy, l.cx, l.cy, l.yaw, l.pitch].iter().all(|v| v.is_finite())
-            && [l.k1, l.k2, l.k3, l.p1, l.p2].iter().all(|v| v.is_finite())
-            && l.fx > 0.0
-            && l.fy > 0.0
-            && l.sensor_w >= l.sensor_h
-            && l.sensor_h > 0
-            && l.cx > 0.0
-            && l.cx < f64::from(l.sensor_w)
-            && l.cy > 0.0
-            && l.cy < f64::from(l.sensor_h);
-        ok.then_some(l)
+        l.valid_for_projection().then_some(l)
     };
     let a = lens(toks.get(..TOKENS)?)?;
     let b = lens(toks.get(TOKENS..2 * TOKENS)?)?;
     Some([a, b])
 }
 
-fn meta_from_protobuf(buf: &[u8]) -> Meta {
-    let mut m = Meta::default();
-    // The only fields Insta360 readers have been seen to define here; the rest
-    // of a real INFO message (motion data, thumbnails…) is skipped, not copied.
-    for (num, body) in pb_fields(buf, &[1, 2, 3, 22, 26, 54]) {
-        match num {
-            1 => m.serial = pb_string(&body),
-            2 => m.model = pb_string(&body),
-            3 => m.firmware = pb_string(&body),
-            22 => m.color_profile = pb_string(&body),
-            26 => m.first_part = pb_sub_string(&body, 3),
-            54 => m.lenses = pb_string(&body).as_deref().and_then(parse_offset_v3),
-            _ => {}
-        }
+/// Keep the last readable value; a damaged duplicate must not erase it.
+fn keep_readable<T>(slot: &mut Option<T>, value: Option<T>) -> bool {
+    if let Some(value) = value {
+        *slot = Some(value);
+        true
+    } else {
+        false
     }
-    m
+}
+
+fn meta_from_protobuf(buf: &[u8]) -> Option<Meta> {
+    let mut m = Meta::default();
+    // The rest of a real INFO message (motion data, thumbnails…) is skipped.
+    let (fields, mut complete) = pb_fields(buf, &[1, 2, 3, 22, 26, 54]);
+    for (num, body) in fields {
+        complete &= match num {
+            1 => keep_readable(&mut m.serial, pb_string(&body)),
+            2 => keep_readable(&mut m.model, pb_string(&body)),
+            3 => keep_readable(&mut m.firmware, pb_string(&body)),
+            22 => keep_readable(&mut m.color_profile, pb_string(&body)),
+            26 => {
+                let (path, readable) = pb_sub_string(&body, 3);
+                if path.is_some() {
+                    m.first_part = path;
+                }
+                readable
+            }
+            54 => keep_readable(&mut m.lenses, pb_string(&body).as_deref().and_then(parse_offset_v3)),
+            _ => true,
+        };
+    }
+    (complete || m != Meta::default()).then_some(m)
 }
 
 #[cfg(test)]
@@ -631,6 +653,58 @@ mod tests {
     }
 
     #[test]
+    fn damaged_info_without_readable_metadata_is_none() {
+        let invalid = [
+            vec![0x12, 0x05, b'a'], // truncated model string
+            vec![0x7d, 1, 2, 3],    // truncated unknown fixed32
+            vec![0x00, 0x00],       // forbidden field number zero
+            vec![0x12, 0x01, 0xff], // invalid model string encoding
+            pb_str(54, "not calibration"),
+            vec![0xd2, 0x01, 0x02, 0x1a, 0x03], // nested first-part field with truncated path
+        ];
+        for info in invalid {
+            assert_eq!(parse(&file_with(&info)).expect("read"), None, "no readable INFO in {info:02x?}");
+        }
+    }
+
+    #[test]
+    fn readable_partial_info_survives_damage_and_bad_duplicates() {
+        let mut info = pb_str(2, "Readable camera");
+        info.extend_from_slice(&[0x12, 0x01, 0xff]); // bad duplicate model
+        info.extend(pb_str(3, "Readable firmware"));
+        info.extend_from_slice(&[0x0a, 0x05, b'x']); // truncated serial at the end
+        let meta = parse(&file_with(&info)).expect("read").expect("usable prefix");
+        assert_eq!(meta.model.as_deref(), Some("Readable camera"));
+        assert_eq!(meta.firmware.as_deref(), Some("Readable firmware"));
+        assert_eq!(meta.serial, None);
+    }
+
+    #[test]
+    fn valid_unknown_only_info_still_recognizes_the_trailer() {
+        let mut info = pb_str(31, "unknown length-delimited data");
+        info.extend([0x78, 42, 0x79, 1, 2, 3, 4, 5, 6, 7, 8, 0x7d, 1, 2, 3, 4]); // unknown varint/fixed64/fixed32
+        assert_eq!(parse(&file_with(&info)).expect("read"), Some(Meta::default()));
+    }
+
+    #[test]
+    fn projection_rejects_direct_lenses_the_trailer_reader_would_reject() {
+        let valid = parse_offset_v3(X4_OFFSET).expect("valid calibration");
+        assert!(stitch::Projection::new(valid, 96).is_some());
+        for bad in [
+            Lens { fx: 0.0, ..valid[0] },
+            Lens { fy: -1.0, ..valid[0] },
+            Lens { xi: 1.0, ..valid[0] },
+            Lens { cx: f64::from(valid[0].sensor_w), ..valid[0] },
+            Lens { cy: f64::NAN, ..valid[0] },
+            Lens { k3: f64::INFINITY, ..valid[0] },
+            Lens { sensor_h: 0, ..valid[0] },
+        ] {
+            assert!(stitch::Projection::new([bad, valid[1]], 96).is_none(), "invalid first lens: {bad:?}");
+            assert!(stitch::Projection::new([valid[1], bad], 96).is_none(), "invalid second lens: {bad:?}");
+        }
+    }
+
+    #[test]
     fn no_trailer_is_none() {
         let b = vec![0u8; 200];
         assert!(!sniff(&b));
@@ -752,6 +826,6 @@ mod tests {
         let m = parse(&b).expect("parse").expect("trailer");
         assert_eq!(m.model.as_deref(), Some("Insta360 X4"));
         assert_eq!(m.first_part.as_deref(), Some(first), "junk around it must not hide the fields that matter");
-        assert_eq!(pb_fields(&info, &[26, 54]).len(), 1, "unkicked field numbers are never even copied");
+        assert_eq!(pb_fields(&info, &[26, 54]).0.len(), 1, "unkicked field numbers are never even copied");
     }
 }
