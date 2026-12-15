@@ -1,9 +1,11 @@
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
+
+use craft_wordmodel::styles::{Style, StyleKind};
 
 use super::reader::Reader;
 use super::state::{CommentData, Dest, HeaderFooter, HfPages, MARK_CLOSE, MARK_OPEN, MAX_PICT, NoteData, PageGeom};
-use super::{Arc, Block, Blocks, Cell, Document, FBlock, Flow, HashMap, InlineObject, Para, Paragraph, model};
+use super::{Arc, Block, Blocks, Cell, Document, FBlock, Flow, HashMap, Inline, InlineObject, Kind, Para, Paragraph, model};
 
 /// Parse RTF bytes into the flow model.
 pub fn parse(bytes: &[u8]) -> Result<Flow, String> {
@@ -27,6 +29,7 @@ struct Parsed {
     headers_footers: Vec<Vec<(HeaderFooter, Vec<FBlock>)>>,
     notes: Vec<NoteData>,
     comments: Vec<CommentData>,
+    custom_styles: Vec<Style>,
 }
 
 /// `marks`: also read footnotes, endnotes and comments (as place markers in the flow's text, for
@@ -259,7 +262,101 @@ fn finalize(mut r: Reader) -> Parsed {
         blocks.push(FBlock::Para(Para::default()));
     }
     let default_font = r.fonts.get(&r.deff).filter(|n| !model::is_mono(n)).map(|n| n.to_string());
-    Parsed { flow: Flow { blocks, meta: r.meta }, page: r.page, last_section, default_font, headers_footers, notes: r.notes, comments: r.comments }
+    let mut styles = ParagraphStyles::default();
+    if r.marks_on && !r.styles.is_empty() {
+        // Only document import can register styles. Leave the ordinary mapping alone when
+        // the document doesn't use contextual spacing, including in footnotes and endnotes.
+        if r.contextual_spacing {
+            styles.names = r.styles;
+        }
+        styles.blocks(&mut blocks, "Normal");
+        for (_, story) in headers_footers.iter_mut().flatten() {
+            styles.blocks(story, "Normal");
+        }
+        for note in &mut r.notes {
+            styles.blocks(&mut note.blocks, if note.endnote { "EndnoteText" } else { "FootnoteText" });
+        }
+        for comment in &mut r.comments {
+            styles.blocks(&mut comment.blocks, "Normal");
+        }
+    }
+    let custom_styles = styles.used.into_values().collect();
+    Parsed {
+        flow: Flow { blocks, meta: r.meta },
+        page: r.page,
+        last_section,
+        default_font,
+        headers_footers,
+        notes: r.notes,
+        comments: r.comments,
+        custom_styles,
+    }
+}
+
+/// Contextual spacing compares style ids. Give different RTF styles that flow maps to the
+/// same id distinct identities, inheriting the formatting they would otherwise have had.
+#[derive(Default)]
+struct ParagraphStyles {
+    names: HashMap<i32, String>,
+    first: HashMap<String, i32>,
+    used: BTreeMap<String, Style>,
+}
+
+impl ParagraphStyles {
+    fn blocks(&mut self, blocks: &mut [FBlock], default: &str) {
+        for block in blocks {
+            match block {
+                FBlock::Para(p) => {
+                    self.assign(p, default);
+                    if let Some(change) = p.fmt_change.as_deref_mut() {
+                        self.assign(&mut change.old, default);
+                    }
+                    for inline in &mut p.inlines {
+                        if let Inline::Shape { blocks, .. } = inline {
+                            self.blocks(blocks, "Normal");
+                        }
+                    }
+                }
+                FBlock::Table(t) => {
+                    for cell in t.rows.iter_mut().flatten() {
+                        self.blocks(&mut cell.blocks, "Normal");
+                    }
+                }
+            }
+        }
+    }
+
+    fn assign(&mut self, p: &mut Para, default: &str) {
+        let number = p.extra.as_mut().and_then(|x| x.style.take()).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+        if self.names.is_empty() {
+            return;
+        }
+        // Match the flow reader's selection, not a display-name lookup: e.g. a style
+        // named Caption should not suddenly acquire the built-in Caption spacing.
+        let base = match p.kind {
+            Kind::Heading(n) => format!("Heading{n}"),
+            Kind::Title => "Title".into(),
+            Kind::Quote => "Quote".into(),
+            Kind::Code => model::CODE_STYLE.into(),
+            Kind::Normal | Kind::Rule if p.list.is_some() => "ListParagraph".into(),
+            Kind::Normal | Kind::Rule => default.into(),
+        };
+        // Reserve the story's default for style zero. For other kinds keep the first
+        // source style on the usual built-in, and distinguish aliases only as needed.
+        let first = if base == default { 0 } else { number };
+        if *self.first.entry(base.clone()).or_insert(first) == number {
+            return;
+        }
+        let id = format!("Rtf{number}{base}");
+        self.used.entry(id.clone()).or_insert_with(|| Style {
+            id: id.clone(),
+            name: self.names.get(&number).cloned().unwrap_or_else(|| base.clone()),
+            kind: StyleKind::Paragraph,
+            based_on: Some(base),
+            ..Default::default()
+        });
+        p.extra.get_or_insert_with(Default::default).style = Some(id);
+    }
 }
 
 /// Most grid columns a table gets (the document model's own cap).
@@ -396,8 +493,11 @@ fn nearest_edge(grid: &[i32], x: i32) -> usize {
 /// Parse RTF bytes into a document.
 pub fn import(bytes: &[u8]) -> Result<Document, String> {
     model::begin_import();
-    let Parsed { flow, last_section, default_font, headers_footers, notes, comments, .. } = parse_full(bytes, true)?;
+    let Parsed { flow, last_section, default_font, headers_footers, notes, comments, custom_styles, .. } = parse_full(bytes, true)?;
     let mut doc = model::to_doc_in(&flow, last_section);
+    if !custom_styles.is_empty() {
+        Arc::make_mut(&mut doc.styles).styles.extend(custom_styles);
+    }
     // Each section's own headers and footers; those it leaves out stay linked to the previous.
     let mut sets = Vec::with_capacity(headers_footers.len());
     for parts in &headers_footers {
