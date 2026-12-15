@@ -321,6 +321,51 @@ fn a_toast_is_light_on_a_dark_theme_and_dark_on_a_light_one() {
     }
 }
 
+/// A toast of a status tone draws its edge in a colour that stands out on its inverse card, in a light and a dark
+/// theme at both contrasts: the tone's ink is tuned for the ordinary surfaces and washes out on the card.
+#[trial]
+fn a_toast_tone_edge_reads_on_the_card() {
+    use craft_theme::{Contrast, Mode, Rgba, contrast_ratio};
+    for mode in [Mode::Dark, Mode::Light] {
+        for contrast in [Contrast::Standard, Contrast::High] {
+            for tone in [Tone::Bad, Tone::Warn, Tone::Good, Tone::Info] {
+                let mut fixture = Fixture::new(move |ui| {
+                    Notice::new(tone, "").title("Display profile not used").layout(NoticeLayout::Toast).lines(["No profile"]).show(ui);
+                });
+                fixture.room(Vec2::new(600.0, 400.0));
+                fixture.theme(mode, contrast).settle();
+                let shapes = fixture.frame_shapes();
+                let text = fixture.texts().iter().find(|run| run.text == "No profile").expect("the line is painted").rect;
+                let smallest = |rects: &[(Rect, egui::Color32)]| {
+                    rects
+                        .iter()
+                        .filter(|(rect, _)| rect.contains_rect(text))
+                        .min_by(|a, b| a.0.area().total_cmp(&b.0.area()))
+                        .map(|(_, color)| *color)
+                };
+                let (mut fills, mut edges) = (Vec::new(), Vec::new());
+                rect_fills(&shapes, &mut fills);
+                rect_edges(&shapes, &mut edges);
+                let fill = smallest(&fills).expect("a card under the line");
+                let edge = smallest(&edges).expect("an edge around the line");
+                let ratio = contrast_ratio(Rgba::from(edge), Rgba::from(fill));
+                assert!(ratio >= 3.0, "{mode:?} {contrast:?} {tone:?}: the edge reads at {ratio:.2}:1 ({edge:?} on {fill:?})");
+            }
+        }
+    }
+}
+
+/// The rects drawn with an outline, each with its outline colour.
+fn rect_edges(shapes: &[egui::Shape], out: &mut Vec<(Rect, egui::Color32)>) {
+    for shape in shapes {
+        match shape {
+            egui::Shape::Vec(inner) => rect_edges(inner, out),
+            egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 => out.push((rect.rect, rect.stroke.color)),
+            _ => {}
+        }
+    }
+}
+
 /// The color the first vertex of the text run `label` is painted in.
 fn text_color(shapes: &[egui::Shape], label: &str) -> Option<egui::Color32> {
     shapes.iter().find_map(|shape| match shape {
@@ -621,6 +666,38 @@ fn centred_rect(fill: bool) -> Rect {
 fn a_centred_notice_fills_its_room_only_when_asked() {
     let (own, filled) = (centred_rect(false), centred_rect(true));
     assert!(own.height() < filled.height() - 1.0, "unasked, the notice is as tall as its content: {own:?} against {filled:?}");
+}
+
+/// The height a stack holding a centred empty-state notice measures at `width`, and the height its notice then shows
+/// at when the stack is shown that wide.
+fn centred_notice_in_column(width: f32) -> (f32, f32) {
+    const MESSAGE: &str = "Select a text object to edit its character attributes, then change them here.";
+    let sizes = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
+    let out = Rc::clone(&sizes);
+    let mut fixture = Fixture::new(move |ui| {
+        let body = |ui: &mut egui::Ui, _: &mut craft_ui::contract::BodyCx<'_>| {
+            Notice::new(Tone::Neutral, MESSAGE).title("No text selected").layout(NoticeLayout::Centred).show(ui).response.rect
+        };
+        let measured = Stack::new().measure_in(ui, craft_behavior::Proposal::Width(width), body).y;
+        let room = Rect::from_min_size(ui.cursor().min, Vec2::new(width, 600.0));
+        let shown = Stack::new().show_at(ui, room, body).inner.map_or(0.0, |rect| rect.height());
+        if !ui.is_sizing_pass() {
+            out.set((measured, shown));
+        }
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    sizes.get()
+}
+
+/// A centred notice measured in a column narrower than its reading width wraps onto the lines it shows there, so a
+/// container that sizes itself from that measure (a flyout fitting its panel) is tall enough for the notice.
+#[trial]
+fn a_centred_notice_measures_the_lines_it_shows_in_a_narrow_column() {
+    let (wide_measured, wide_shown) = centred_notice_in_column(600.0);
+    let (measured, shown) = centred_notice_in_column(160.0);
+    assert!(shown > wide_shown + 1.0, "the narrow column wraps the message onto more lines: {shown} against {wide_shown}");
+    assert!(wide_measured >= wide_shown - 0.5, "the wide column measures the notice it shows: {wide_measured} against {wide_shown}");
+    assert!(measured >= shown - 0.5, "the narrow column measures the lines it shows: {measured} against {shown}");
 }
 
 /// What a decision card shows under `look`: the title's and the message's text rects, the two actions' rects, the

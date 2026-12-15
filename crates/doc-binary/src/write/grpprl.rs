@@ -350,6 +350,7 @@ fn kul(u: Underline) -> u8 {
         Underline::Dotted => 0x04,
         Underline::Thick => 0x06,
         Underline::Dash => 0x07,
+        Underline::DashHeavy => 0x17,
         Underline::DotDash => 0x09,
         Underline::DotDotDash => 0x0A,
         Underline::Wave => 0x0B,

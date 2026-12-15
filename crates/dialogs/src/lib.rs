@@ -456,8 +456,9 @@ impl<T> Dialogs<T> {
     /// Stops the open dialog when `gone` says nobody waits for its answer any more (its pick was
     /// forgotten): a portal Save closes. An Open or Folder dialog cannot be closed from outside, so
     /// it is set aside and the next request shows beside it; its answer still comes as usual and
-    /// the caller drops it. Other dialogs stay open until they answer.
-    pub(crate) fn cancel_open_if(&mut self, gone: impl FnOnce(&T) -> bool) {
+    /// the caller drops it. Other dialogs stay open until they answer. Says whether the dialog was
+    /// set aside.
+    pub(crate) fn cancel_open_if(&mut self, gone: impl FnOnce(&T) -> bool) -> bool {
         if let Some(open) = &mut self.open
             && gone(&open.then)
         {
@@ -466,8 +467,10 @@ impl<T> Dialogs<T> {
                 && let Some(open) = self.open.take()
             {
                 self.set_aside.push(open);
+                return true;
             }
         }
+        false
     }
 
     /// Tests: show requests through `show` instead of a native dialog.

@@ -5,12 +5,13 @@ use std::cell::RefCell;
 use craft_behavior::EditEvents;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
-use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
+use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout, SliderFieldOutput};
 use craft_ui::layout_components::Stack;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::env::{Env, Label, WheelScope, with_env};
 use craft_ui::sections::{HeaderStrength, Section};
+use craft_ui::text::RangeAlert;
 use egui::Ui;
 
 use super::BlendIfBar;
@@ -24,8 +25,10 @@ pub(super) struct BlendingInput<'a> {
     pub style: &'a LayerStyle,
     /// The Blend If entry shown.
     pub blend_if_channel: usize,
-    /// The document's colour channels.
+    /// The document's colour channels: one Channels check each.
     pub channel_names: &'a [String],
+    /// The Blend If entries' names as the host gives them ([`blend_if_entry_label`]).
+    pub blend_if_names: Option<&'a [String]>,
     /// The blend modes the Blend Mode select offers; a separator entry divides the groups.
     pub blend_modes: &'a [Entry<String>],
 }
@@ -37,6 +40,10 @@ pub(super) struct BlendingOutput {
     pub edit: EditEvents<LayerStyle>,
     /// The Blend If select picked another entry (view state).
     pub blend_if_channel: Option<usize>,
+    /// A typed Opacity was clamped, with the editing stop the alert returns to.
+    pub range_alert: Option<(RangeAlert, egui::Id)>,
+    /// The Opacity field was emptied and keeps its value, with the editing stop the alert returns to.
+    pub invalid_entry: Option<(RangeAlert, egui::Id)>,
 }
 
 /// What a Blending Options control did to the [`Blending`]: the operation a held event replays.
@@ -125,8 +132,13 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
                     push(style_edit(&edit, style, |v: &String| StyleOp::Blending(BlendingOp::Blend(v.clone()))));
                 });
                 Field::new(words.opacity.clone()).show(ui, |ui, _| {
-                    let edit = percent(ui, &words.opacity, b.opacity);
-                    push(style_edit(&edit, style, |v: &f64| StyleOp::Blending(BlendingOp::Opacity(*v as f32))));
+                    let slider = percent(ui, &words.opacity, b.opacity);
+                    push(style_edit(&slider.edit, style, |v: &f64| StyleOp::Blending(BlendingOp::Opacity(*v as f32))));
+                    // In the inline SliderField, the number editor is the `field` child, after the track.
+                    let field = slider.edit.response.id.with("field");
+                    let mut out = out.borrow_mut();
+                    out.range_alert = slider.out_of_range.map(|alert| (alert, field));
+                    out.invalid_entry = slider.emptied.map(|alert| (alert, field));
                 });
             });
         });
@@ -134,7 +146,7 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
         Section::fixed(words.advanced_blending.clone()).strength(HeaderStrength::Caption).show(ui, |ui, _| {
             FieldGroup::new(words.advanced_blending.clone()).show(ui, |ui, _| {
                 Field::new(words.fill_opacity.clone()).show(ui, |ui, _| {
-                    let edit = percent(ui, &words.fill_opacity, b.fill_opacity);
+                    let edit = percent(ui, &words.fill_opacity, b.fill_opacity).edit;
                     push(style_edit(&edit, style, |v: &f64| StyleOp::Blending(BlendingOp::FillOpacity(*v as f32))));
                 });
                 let of = input.channel_names.len();
@@ -169,8 +181,7 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
         let shown = input.blend_if_channel.min(entries - 1);
         Section::fixed(words.blend_if.clone()).strength(HeaderStrength::Caption).show(ui, |ui, _| {
             FieldGroup::new(words.blend_if.clone()).show(ui, |ui, _| {
-                let names: Vec<Entry<usize>> =
-                    (0..entries).map(|i| Entry::new(i, blend_if_entry_label(i, entries, input.channel_names, &words))).collect();
+                let names: Vec<Entry<usize>> = (0..entries).map(|i| Entry::new(i, blend_if_entry_label(i, entries, input, &words))).collect();
                 Field::new(words.blend_if.clone()).show(ui, |ui, _| {
                     let edit = Select::new(words.blend_if.clone(), Bind::given(shown), &names).show(ui);
                     if let Some(&index) = edit.value() {
@@ -204,13 +215,12 @@ fn with_current(modes: &[Entry<String>], current: &str) -> Vec<Entry<String>> {
 }
 
 /// A 0..=100 % slider and field, whole percent.
-fn percent(ui: &mut Ui, label: &Label, value: f32) -> craft_ui::contract::EditResponse<f64> {
+fn percent(ui: &mut Ui, label: &Label, value: f32) -> SliderFieldOutput {
     SliderField::new(label.clone(), Bind::given(f64::from(value)), 0.0..=100.0)
         .step(1.0)
         .unit_kind(UnitKind::Percent)
         .layout(SliderFieldLayout::Inline)
         .show(ui)
-        .edit
 }
 
 /// The Advanced Blending checks' values, in Photoshop's order.
@@ -244,10 +254,14 @@ fn advanced_labels(words: &LayerStyleWords) -> [Label; 5] {
     ]
 }
 
-/// The name of Blend If entry `index` when the style has `entries` entries and the document's channels are
-/// `channel_names`: with as many entries as names (a one-channel document) the name itself; otherwise entry 0 is
-/// Gray and entry `i` is name `i − 1`.
-pub(super) fn blend_if_entry_label(index: usize, entries: usize, channel_names: &[String], words: &LayerStyleWords) -> Label {
+/// The name of Blend If entry `index` when the style has `entries` entries: the host's Blend If name `index` when it
+/// gave them, as given. Otherwise from the document's channel names: with as many entries as names (a one-channel
+/// document) the name itself; else entry 0 is Gray and entry `i` is name `i − 1`.
+pub(super) fn blend_if_entry_label(index: usize, entries: usize, input: &BlendingInput<'_>, words: &LayerStyleWords) -> Label {
+    if let Some(names) = input.blend_if_names {
+        return Label::from(names.get(index).cloned().unwrap_or_default());
+    }
+    let channel_names = input.channel_names;
     let name = |i: usize| Label::from(channel_names.get(i).cloned().unwrap_or_default());
     if entries == channel_names.len() {
         name(index)

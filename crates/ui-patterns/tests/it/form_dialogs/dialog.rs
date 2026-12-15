@@ -1669,6 +1669,56 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
     assert_eq!((opacity_of(&answered), alerts.get()), (Some(20.5), 0), "a row that is not whole-only answers the fraction");
 }
 
+// A row with its own unit menu forwards the refusal to its number field: "2.5" typed is 25; without the option the
+// field keeps the point.
+#[trial]
+fn a_row_with_its_own_unit_menu_refuses_a_typed_decimal() {
+    let opacity_of = |answered: &Answered| answered.borrow().as_ref().and_then(|fields| fields.number("opacity"));
+    let row = |refuse: bool| {
+        let units = vec![NumberUnit::new("percent", UnitKind::Percent, "Percent", 1.0)];
+        let row = Param::number_with_units("opacity", "Opacity", 100.0, 1.0, 1, units);
+        if refuse { row.refuse_typed_decimal() } else { row }
+    };
+    for (refuse, expected) in [(true, 25.0), (false, 2.5)] {
+        let (mut fixture, answered, _alerts) = opacity_row(row(refuse));
+        fixture.settle();
+        let field = fixture.by_label("Opacity").expect("the opacity row has a field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("2.5");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(opacity_of(&answered), Some(expected), "refuse {refuse}");
+    }
+}
+
+// A whole-only row that also refuses a typed decimal drops the "." as typed ("2.5" is 25, no alert); a pasted fraction
+// still reaches the commit, rounds and raises the alert.
+#[trial]
+fn a_whole_only_row_that_refuses_a_typed_decimal_ignores_it_and_rounds_a_paste() {
+    let opacity_of = |answered: &Answered| answered.borrow().as_ref().and_then(|fields| fields.number("opacity"));
+    let enter_with = |fixture: &mut Fixture, entry: &dyn Fn(&mut Fixture)| {
+        let field = fixture.by_label("Opacity").expect("the opacity row has a field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        entry(fixture);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+    };
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal());
+    fixture.settle();
+    enter_with(&mut fixture, &|fixture| {
+        fixture.type_text("2.5");
+    });
+    assert_eq!((opacity_of(&answered), alerts.get()), (Some(25.0), 0), "a typed point is ignored");
+
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal());
+    fixture.settle();
+    enter_with(&mut fixture, &|fixture| {
+        fixture.frame(vec![egui::Event::Paste("20.5".into())]);
+    });
+    assert_eq!((alerts.get(), answered.borrow().is_none()), (1, true), "a pasted fraction raises the alert");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(opacity_of(&answered), Some(21.0), "and the next Enter answers it rounded");
+}
+
 // Shift+Enter in a row's field confirms the dialog with the typed value.
 #[trial]
 fn shift_enter_in_a_row_answers_ok() {
@@ -2085,6 +2135,63 @@ fn escape_in_a_modeless_form_restores_the_field_before_closing() {
         assert!(fixture.focused().is_some(), "leaves {leaves}: the field keeps the focus");
         fixture.key(Key::Escape, Modifiers::NONE).idle(6);
         assert!(!open.get(), "leaves {leaves}: the second Escape closes the window");
+    }
+}
+
+/// An empty list's message counts in the size a form measures from its content: the footer stays below what follows
+/// the list, for a message on one line and for one long enough to wrap at the form's width.
+#[trial]
+fn an_empty_list_s_message_keeps_the_footer_below_the_body() {
+    use craft_behavior::keyed;
+    use craft_ui::contract::ShowCollection as _;
+    use craft_ui::list::{List, ListRow};
+    for message in [
+        "This document has no custom properties.",
+        "This document has no custom properties yet. Add one with a name and a value below, and it is saved with the document the next time you save it.",
+    ] {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = FormDialog::own("Custom Properties").show(ui, |ui, _cx, _value: &mut String| {
+                let keys: Vec<usize> = Vec::new();
+                let _ = List::new("Properties").max_rows(6).empty(message).show_items(ui, &keyed(&keys, |at| *at), &mut |_, _| ListRow::new("x"));
+                let _ = Button::new("After the list").show(ui);
+                true
+            });
+        });
+        fixture.idle(10);
+        let text = fixture.by_label(message).expect("the empty list shows its message").rect;
+        let after = fixture.by_label("After the list").expect("the button after the list").rect;
+        let ok = fixture.by_label("OK").expect("the footer's OK").rect;
+        assert!(above(text, after), "{message:?}: the button follows the message");
+        assert!(above(after, ok), "{message:?}: the footer is below the body, not over its last control");
+    }
+}
+
+/// An empty table's message adds to the width its header asks for in a form measured from its content: the table
+/// stays as wide as its columns, with a short message and with none.
+#[trial]
+fn an_empty_table_in_a_form_keeps_its_header_s_width() {
+    use craft_behavior::{ColumnKey, ColumnWidth, keyed};
+    use craft_ui::contract::{ColumnSpec, ShowCollection as _};
+    use craft_ui::list::ListRow;
+    use craft_ui::table::Table;
+    const WIDE: f32 = 520.0;
+    for message in [Some("None"), None] {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = FormDialog::own("Fields").show(ui, |ui, _cx, _value: &mut String| {
+                let keys: Vec<usize> = Vec::new();
+                let columns = vec![ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(WIDE))];
+                let table = Table::new("Fields", columns).max_rows(6);
+                let table = match message {
+                    Some(message) => table.empty(message),
+                    None => table,
+                };
+                let _ = table.show_items(ui, &keyed(&keys, |at| *at), &mut |_, _| ListRow::new("x"));
+                true
+            });
+        });
+        fixture.idle(10);
+        let table = fixture.by_label("Fields").expect("the table").rect;
+        assert!(table.width() >= WIDE, "{message:?}: the empty table is {} wide, narrower than its column", table.width());
     }
 }
 

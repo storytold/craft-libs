@@ -10,8 +10,8 @@ use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, belo
 use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
 use crate::buttons::ControlPlace;
 use crate::contract::{
-    Access, Bind, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowPressed,
-    Styled as _, WordSetCx as _,
+    Access, Bind, Component, Cx, DragPreview, Focus as _, MAX_EXTENT, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role,
+    RowPressed, Styled as _, WordSetCx as _,
 };
 use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
@@ -239,7 +239,10 @@ impl Component for ListRow<'_> {
             (None, None) => label,
         };
         let label = label.max(self.below_width(sizes)).max(self.label_field.as_ref().and_then(|field| field.size).map_or(0.0, |size| size.ideal.x));
-        let own = probe.ideal_width - sizes.min_label + label.max(sizes.min_label) + self.indent_full(sizes);
+        // A label laid out whole can be wider than any component may measure (a name of thousands of characters), and
+        // a row measured past `MAX_EXTENT` shows nothing; the label is cut to the row's room anyway, so the row asks for
+        // no more than that.
+        let own = (probe.ideal_width - sizes.min_label + label.max(sizes.min_label) + self.indent_full(sizes)).min((MAX_EXTENT - toggles).max(0.0));
         if cx.proposal == Proposal::Ideal {
             self.report_cell_widths(cx, own);
         }
@@ -372,9 +375,13 @@ impl Component for ListRow<'_> {
         let thumbs = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb));
         for (at, thumb) in thumbs.enumerate() {
             let target = target_at(at);
-            let sense =
-                if self.drag_at(RowDragSpot::Thumb(target)).is_some() { Sense::CLICK | Sense::DRAG } else { Sense::CLICK } | Sense::PICKS_ITEM;
-            let part = cx.part(target.part(), thumb).sense(sense).pointer_only("A thumbnail is a pointer target; the keys act on the row");
+            let part = cx.part(target.part(), thumb).pointer_only("A thumbnail is a pointer target; the keys act on the row");
+            let pick = Sense::CLICK | Sense::PICKS_ITEM;
+            let part = if self.drag_at(RowDragSpot::Thumb(target)).is_some() {
+                part.sense(pick | Sense::DRAG)
+            } else {
+                part.sense(pick | Sense::PASSES_DRAG).drag_to_root()
+            };
             if let Some((_, cursor)) = self.cursors.iter().find(|(held, _)| *held == target) {
                 part.cursor(cursor.clone());
             }
@@ -450,7 +457,7 @@ impl Component for ListRow<'_> {
                 Some(RowEvent::LeadClicked { mods: part_mods(cx, LEAD.into(), source), clicks: part_clicks(source, cx.part(LEAD).press.phase) });
         }
         for trailing in &self.trailing {
-            let TrailingItem::Part { part, .. } = &trailing.item else { continue };
+            let TrailingItem::Part { part, enabled, .. } = &trailing.item else { continue };
             let key = part.part();
             if let Some(payload) = self.drag_at(RowDragSpot::Trailing(*part)) {
                 // A handle's click is the row's: only its drag is its own.
@@ -461,6 +468,11 @@ impl Component for ListRow<'_> {
                     crate::runtime::drag::start(&cx.ctx, cx.id, &cx.env, payload.clone(), Vec::new(), preview);
                     self.event = Some(RowEvent::PartDrag(RowDragSpot::Trailing(*part)));
                 }
+                continue;
+            }
+            // A part disabled while it held the focus is still the active part until the pass ends: an Enter in this
+            // pass must not press it.
+            if !*enabled {
                 continue;
             }
             if let Some(source) = cx.part_activated(key) {
@@ -946,10 +958,11 @@ impl ListRow<'_> {
                     }
                 }
                 TrailingItem::Part { part, revealed, .. } if !Self::part_shown(cx, part.part(), *revealed, selected, self.menu_open) => {}
-                TrailingItem::Part { part, face, name, .. } => {
+                TrailingItem::Part { part, face, name, enabled, .. } => {
                     let name = self.part_name(*part, name, words, label);
                     let node = access.node(part.part(), Role::BUTTON);
                     node.name = Name::Text(name.as_str().to_owned());
+                    node.enabled = *enabled;
                     if let Some(key) = trailing_key(at) {
                         node.full_key(key);
                     }

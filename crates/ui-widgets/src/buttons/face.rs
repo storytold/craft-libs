@@ -579,22 +579,17 @@ pub(crate) fn focus(cx: &StyleCx<'_>) -> FocusLook {
     cx.focus_look()
 }
 
-/// The side of a non-stacked icon as a measure takes it: the side the style paints (`small_icon`), the ribbon's small
-/// side where one is set, else the control's icon.
-pub(crate) fn measured_icon<C: Component>(cx: &MeasureCx<'_, C>) -> f32 {
-    let small = cx.env.get::<RibbonLook>().small;
-    if small > 0 && cx.env.get::<ControlPlace>() == ControlPlace::Ribbon { f32::from(small) } else { cx.icon() }
-}
-
 /// The size of the face: its parts and the gaps between them, the detail line under them.
 /// The chord is dropped before the label elides; the label then elides in the room the icons and gaps leave, so a
 /// squeezed face is as wide as its room; at its least the label is at its readable least and the chord is dropped.
 /// The group level comes from the env (`GroupLevel` is a style value, so the measurement is keyed on it): a compact
-/// group's inline face measures without its label.
-pub(crate) fn measure<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>) -> Vec2 {
+/// group's inline face measures without its label. `icon_side` is the icon side the style paints (`style.icon.side`),
+/// so places that widen or shrink the icon (a side menu's large icon, a rack's caption line, a ribbon's small icon)
+/// measure with the same fixed width they paint.
+pub(crate) fn measure<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, icon_side: f32) -> Vec2 {
     let spec = &spec.at(cx.env.get::<GroupLevel>());
     if spec.arrangement == Arrangement::Stacked {
-        let side = arrow_room(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()).unwrap_or_else(|| measured_icon(cx));
+        let side = arrow_room(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()).unwrap_or(icon_side);
         let lead_side = stacked_side(cx.tokens, cx.icon(), cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>());
         let lines = spec.lines(one_line_chars(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()));
         let sizes = stacked_sizes(cx, spec, &lines, cx.room.unwrap_or(f32::INFINITY), side);
@@ -608,7 +603,7 @@ pub(crate) fn measure<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>) 
         let icon = if spec.leads() { lead_side + cx.gap() } else { 0.0 };
         return Vec2::new(size.x, size.y.max(icon + keep as f32 * line.max(if spec.trail.is_some() { side } else { 0.0 })));
     }
-    let (icon, gap) = (measured_icon(cx), cx.gap());
+    let (icon, gap) = (icon_side, cx.gap());
     let trail = arrow_room(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()).unwrap_or(icon);
     let fixed = spec.icons_width(icon, trail) + gap * spec.gaps() as f32;
     let detail = spec.detail_run();

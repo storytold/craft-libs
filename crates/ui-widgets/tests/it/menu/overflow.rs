@@ -153,6 +153,44 @@ fn a_submenu_closes_when_its_row_scrolls_out_of_the_menus_view() {
 }
 
 #[trial]
+fn a_programmatically_opened_context_menu_closes_when_its_opener_scrolls_under_the_pointer_outside_the_view() {
+    use crate::overlay::kit::{Leaf, Seen};
+    use std::cell::RefCell;
+
+    let offset = Rc::new(Cell::new(0.0_f32));
+    let wanted = Rc::new(Cell::new(false));
+    let target = Rc::new(Cell::new(Rect::NOTHING));
+    let visible = Rc::new(Cell::new(false));
+    let seen = RefCell::new(Seen::default());
+    let (scroll, open, rect, shown) = (offset.clone(), wanted.clone(), target.clone(), visible.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        ui.add_space(200.0);
+        let opening = open.replace(false);
+        let view = egui::ScrollArea::vertical().max_height(100.0).vertical_scroll_offset(scroll.get()).show(ui, |ui| {
+            let opener = Leaf::new(&seen, Vec2::new(80.0, 20.0)).id_salt("target").open_popup(opening).show(ui);
+            ui.add_space(1000.0);
+            opener
+        });
+        let opener = view.inner;
+        rect.set(opener.rect);
+        shown.set(opener.interact_rect.is_positive());
+        Menu::context("Target menu", &opener).show(ui, |ui, _| {
+            MenuItem::new("Inside").show(ui);
+        });
+    });
+    fixture.settle();
+    let at = target.get().center() - Vec2::new(0.0, 60.0);
+    fixture.frame(vec![pointer::moved(at)]);
+    wanted.set(true);
+    fixture.settle();
+    assert!(visible.get() && fixture.by_label("Inside").is_some(), "the programmatic open shows the menu beside the visible target");
+    offset.set(60.0);
+    fixture.settle();
+    assert!(!visible.get() && target.get().contains(at), "the hidden target moved beneath the stationary pointer");
+    assert!(fixture.by_label("Inside").is_none(), "the response-anchored menu closes when its target leaves the view");
+}
+
+#[trial]
 fn a_menu_that_fits_shows_no_strips_and_hugs_its_rows() {
     let (fixture, menu) = long_menu(2000.0);
     let menu = menu.get().expect("the menu's id");

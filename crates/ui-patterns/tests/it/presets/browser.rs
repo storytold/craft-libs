@@ -342,8 +342,7 @@ fn multi_selection_ranges_toggles_and_reports_select_for_each_plain_pick() {
         assert_eq!((items(), selects()), (vec![1, 3], 0), "Cmd/Ctrl toggles and reports no Select in {view:?}");
 
         let before = items();
-        // The Control key on every platform: on macOS Cmd+Space is the system's.
-        fixture.key(Key::Space, Modifiers::CTRL);
+        fixture.chord(craft_behavior::keys::COLLECTION_TOGGLE_CHORD);
         fixture.idle(2);
         assert_ne!(items(), before, "Ctrl+Space toggles the lead in {view:?}");
         assert_eq!(selects(), 0, "Ctrl+Space is no pick in {view:?}");
@@ -977,6 +976,89 @@ fn host_toolbar_tools_can_lead_the_view_controls_without_changing_the_default() 
         fixture.click(&target).settle();
         assert_eq!(state.borrow().view, PresetView::Grid);
     }
+}
+
+/// With `row_menu_needs_row`, a secondary click below the last row opens no row menu even while a preset is selected,
+/// and the selection stays; a secondary click on the row still opens its menu. Without it the empty area opens the
+/// selected preset's menu, as before.
+#[trial]
+fn a_secondary_click_on_the_empty_area_opens_the_lead_menu_only_without_row_menu_needs_row() {
+    use craft_ui::contract::Role;
+    for needs_row in [false, true] {
+        let selection = Rc::new(RefCell::new(Selection::single(ALPHA)));
+        let held = selection.clone();
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let mut chosen = held.borrow().clone();
+                let _ = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                    .view_lock(PresetView::List)
+                    .selection(Bind::bound(&mut chosen))
+                    .row_menu_needs_row(needs_row)
+                    .show(ui);
+                *held.borrow_mut() = chosen;
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        let alpha = fixture.by_label("Alpha").expect("the preset").rect;
+        let below = pos2(alpha.center().x, alpha.bottom() + 60.0);
+        assert!(BROWSER.contains(below), "the point below the row is inside the browser");
+        let secondary_click = |fixture: &mut Fixture, at: Pos2| {
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            fixture.frame(vec![Event::PointerMoved(at)]);
+            fixture.frame(vec![button(true)]);
+            fixture.frame(vec![button(false)]);
+            fixture.idle(2);
+        };
+        secondary_click(&mut fixture, below);
+        let menu_items = |fixture: &Fixture| fixture.by_role(Role::MENU_ITEM).len();
+        assert_eq!(menu_items(&fixture) > 0, !needs_row, "the empty area opens a row menu only without row_menu_needs_row ({needs_row})");
+        assert_eq!(selection.borrow().items, [ALPHA], "the selection stays ({needs_row})");
+
+        fixture.key(Key::Escape, Modifiers::NONE);
+        fixture.idle(2);
+        secondary_click(&mut fixture, alpha.center());
+        assert!(menu_items(&fixture) > 0, "a secondary click on the row opens its menu ({needs_row})");
+    }
+}
+
+/// With the host's tools at the start, the search field stands between them and the view buttons and gives up its width
+/// first: in a narrow dock column the tools and both view buttons stay whole, and the field still filters.
+#[trial]
+fn leading_tools_and_view_buttons_stay_in_view_beside_the_search_field() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+
+    let mut fields = Vec::new();
+    for width in [480.0, 220.0] {
+        let room = vec2(width, 320.0);
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0), PresetRow::item(2, "Beta", 0)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PresetBrowser::new("Swatches", Bind::bound(&mut state), &rows)
+                .toolbar(true)
+                .tools_at_start(true)
+                .tools(|ui: &mut egui::Ui| {
+                    Button::new("Tool").show(ui);
+                })
+                .show(ui);
+        });
+        fixture.room(room).settle();
+        let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows at {width}")).rect;
+        let (tool, field, grid, list) = (rect("Tool"), rect("Search"), rect("Grid View"), rect("List View"));
+        assert!(
+            tool.right() <= field.left() && field.right() <= grid.left() && grid.right() <= list.left(),
+            "at {width}: {tool:?} {field:?} {grid:?} {list:?}"
+        );
+        assert!(tool.left() >= 0.0 && list.right() <= width, "at {width}: {tool:?} and {list:?} are whole");
+        fields.push(field.width());
+        let target = fixture.by_label("Search").expect("the search field");
+        fixture.click(&target).type_text("Bet").settle();
+        assert!(fixture.by_label("Alpha").is_none(), "at {width}: the field filters");
+        assert!(fixture.by_label("Beta").is_some(), "at {width}: the match stays");
+    }
+    assert!(fields[1] < fields[0], "the narrow browser shortens the field: {fields:?}");
 }
 
 /// The list of `look` over one group holding Alpha and Beta, with the browser's events.
