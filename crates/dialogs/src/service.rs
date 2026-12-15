@@ -38,7 +38,7 @@ use craft_host::{PickKind, Picked};
 
 #[cfg(feature = "ui")]
 use crate::ui::FileChooser;
-use crate::{Answer, Dialogs, FileDialog, Filter, Kind, Message, MessageButtons, MessageLevel, MessageResult, SaveHint, probe};
+use crate::{Answer, DialogAnswer, Dialogs, FileDialog, Filter, Kind, Message, MessageButtons, MessageLevel, MessageResult, SaveHint, probe};
 
 /// The words of the Replace question: a native message box, so they come from the app's catalog
 /// (see `ReplaceLabels` in the `ui` feature) instead of `words!` at draw time.
@@ -200,31 +200,115 @@ pub(crate) fn normal(ext: &str) -> String {
     ext.trim_start_matches('.').to_ascii_lowercase()
 }
 
-/// Whether the file name `name` ends with the extension `ext` after a stem, in any letter case:
-/// `backup.tar.gz` ends with `gz` and with `tar.gz`, `.gz` ends with neither.
+/// The characters that make an extension a glob pattern for the portal (`t?r.gz`, `*`).
+const GLOB: [char; 5] = ['[', ']', '*', '?', '\\'];
+
+/// The suffix a filter can put on a filename. A glob pattern, the match-all `*` included, does not
+/// name a suffix.
+pub(crate) fn supported_suffix(extension: &str) -> Option<String> {
+    let suffix = normal(extension);
+    (!suffix.is_empty() && !suffix.contains(GLOB)).then_some(suffix)
+}
+
+/// Whether a filter's glob extension other than the match-all `*` matches the basename.
+/// The basename is matched against `*.{extension}` with ASCII case ignored, as the file service
+/// compares extensions elsewhere.
+pub(crate) fn matches_suffix_pattern(name: &str, extension: &str) -> bool {
+    use std::str::Chars;
+
+    fn literal(pattern: &mut Chars<'_>, c: char) -> Option<char> {
+        if c == '\\' { pattern.next() } else { Some(c) }
+    }
+
+    fn class_matches(pattern: &mut Chars<'_>, c: char) -> Option<bool> {
+        let negated = pattern.as_str().starts_with(['!', '^']);
+        if negated {
+            pattern.next();
+        }
+        let mut matched = false;
+        loop {
+            let start = pattern.next()?;
+            let start = literal(pattern, start)?.to_ascii_lowercase();
+            if pattern.as_str().strip_prefix('-').is_some_and(|rest| !rest.starts_with(']')) {
+                pattern.next();
+                let end = pattern.next()?;
+                let end = literal(pattern, end)?.to_ascii_lowercase();
+                matched |= (start..=end).contains(&c);
+            } else {
+                matched |= start == c;
+            }
+            if pattern.as_str().starts_with(']') {
+                pattern.next();
+                return Some(matched != negated);
+            }
+        }
+    }
+
+    let extension = extension.trim_start_matches('.');
+    if extension == "*" || !extension.contains(GLOB) {
+        return false;
+    }
+    let glob = format!("*.{extension}");
+    let mut pattern = glob.chars();
+    let mut name = name.chars();
+    let mut retry = None;
+    loop {
+        let part = pattern.next();
+        if part == Some('*') {
+            // Try the star with no characters first, then extend it after each mismatch.
+            retry = Some((pattern.clone(), name.clone()));
+            continue;
+        }
+        let Some(c) = name.next().map(|c| c.to_ascii_lowercase()) else { return part.is_none() };
+        let matched = match part {
+            Some('?') => true,
+            Some('[') => match class_matches(&mut pattern, c) {
+                Some(matched) => matched,
+                None => return false,
+            },
+            Some(part) => literal(&mut pattern, part).is_some_and(|part| part.eq_ignore_ascii_case(&c)),
+            None => false,
+        };
+        if !matched {
+            let Some((rest, start)) = &mut retry else { return false };
+            if start.next().is_none() {
+                return false;
+            }
+            pattern = rest.clone();
+            name = start.clone();
+        }
+    }
+}
+
+/// Whether the file name `name` ends with the literal extension `ext` after a stem, ignoring ASCII case.
+/// `backup.tar.gz` ends with `gz` and with `tar.gz`. `.gz` ends with neither.
 pub(crate) fn ends_with_extension(name: &str, ext: &str) -> bool {
+    if ext.contains(GLOB) {
+        return false;
+    }
     let (name, ext) = (name.to_ascii_lowercase(), normal(ext));
     !ext.is_empty() && name.strip_suffix(ext.as_str()).and_then(|rest| rest.strip_suffix('.')).is_some_and(|stem| !stem.is_empty())
 }
 
-/// `path` with the extension of the file type picked in the Save panel (`chosen`, its extensions
-/// without the dot), where the panel left the name alone: the format follows the extension, and
-/// the GTK file chooser keeps the typed name when another type is picked. Only a name that still
-/// has the extension the panel opened with (`opened_with`, `Untitled-1.psd` with PNG picked) or
-/// none gets the type's first extension, as PolyMeilex/rfd#341 does. An extension of the picked
-/// type stays (`.psb` for PSD), and so does one that any of the request's `filters` lists
-/// (`art.png` with the PSD type untouched): the user typed a type the app saves. Any other
-/// extension (`scan.2024`) is part of the name, and the type's extension is added after it. With
-/// no type picked the path is as typed. Extensions compare in any letter case, and an extension a
-/// filter lists with a dot in it (`tar.gz`) is compared whole, so a name that already ends with
-/// the picked type's extension is left as it is.
+/// Applies the picked type's first literal extension. The path stays as typed if the type has no
+/// literal extension, the name already has a literal extension of that type, or a glob other than
+/// the match-all `*` in that type matches the basename as `*.{pattern}`.
+/// A suffix that matches the panel's opening suffix (`opened_with`) is replaced. Otherwise, a
+/// literal extension listed by any of the request's `filters` stays. The picked extension is
+/// appended in the remaining cases, such as a bare name or a name with an unlisted extension
+/// (`scan.2024`). Comparisons ignore ASCII case. To compare with the opening suffix, use the
+/// longest matching literal suffix (`tar.gz` before `gz`) or the part after the last dot.
 // PLAN: fl.F9 says `&[Filter]`; `settled_save_path` holds a `PickRequest`, whose filters are `FileFilter`s
 // pc: apps/photocraft/src/services.rs:161 with_chosen_type
 pub(crate) fn with_chosen_type(path: &Path, opened_with: Option<&str>, chosen: &[String], filters: &[FileFilter]) -> PathBuf {
-    let Some(first) = chosen.first() else { return path.to_path_buf() };
-    let first = normal(first);
-    let listed = || chosen.iter().chain(filters.iter().flat_map(|f| f.extensions.iter()));
+    let Some(first) = chosen.iter().find_map(|extension| supported_suffix(extension)) else { return path.to_path_buf() };
     let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = file_name(path);
+    // Keep the basename when a glob other than `*` in the picked type matches it.
+    if chosen.iter().any(|extension| matches_suffix_pattern(&name, extension)) {
+        return path.to_path_buf();
+    }
+    let listed = || chosen.iter().chain(filters.iter().flat_map(|f| f.extensions.iter()));
     // The extension a name ends with: the longest one listed (`tar.gz` over `gz`), else the part
     // after the last dot.
     let suffix = |p: &Path| {
@@ -235,7 +319,6 @@ pub(crate) fn with_chosen_type(path: &Path, opened_with: Option<&str>, chosen: &
             .max_by_key(String::len)
             .or_else(|| p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase))
     };
-    let name = file_name(path);
     let opened_ext = opened_with.and_then(|n| suffix(Path::new(n)));
     if chosen.iter().any(|e| ends_with_extension(&name, e)) {
         return path.to_path_buf();
@@ -291,6 +374,8 @@ struct Pending {
     /// The owner dropped the ticket while its panel may still be on screen: the entry stays so the
     /// window stays held, and the panel's answer is dropped.
     forgotten: bool,
+    /// The forgotten pick's Open or Folder panel was set aside, so the next pick shows beside it.
+    set_aside: bool,
     /// The Save path waiting on the replace question's answer.
     awaiting_replace: Option<ReplaceQuestion>,
     /// What a [`Files::save`] writes to the settled path.
@@ -298,6 +383,8 @@ struct Pending {
     /// The name the Save panel was opened again with (`ask_again`): its answer is settled against
     /// this name instead of the request's.
     asked_name: Option<String>,
+    /// The type selected when the Save panel reopened, used if the reply omits the filter and keeps the basename.
+    asked_filter: Option<usize>,
 }
 
 /// A Save answer that collides with an existing file after the extension policy: the path the
@@ -306,7 +393,7 @@ struct Pending {
 struct ReplaceQuestion {
     answered: PathBuf,
     settled: PathBuf,
-    /// The file type the panel reported, handed back with the settled path.
+    /// The file type used to settle the answer, handed back with the settled path.
     file_type: Option<usize>,
 }
 
@@ -500,7 +587,7 @@ impl FilePanels {
         // answer is left to settle.
         loop {
             self.dialogs.show_pending(parent);
-            let answers = self.dialogs.take_answers();
+            let answers = self.dialogs.take_panel_answers();
             if answers.is_empty() {
                 break;
             }
@@ -542,7 +629,7 @@ impl FilePanels {
         self.cancel_forgotten();
         loop {
             self.dialogs.show_pending(parent);
-            let answers = self.dialogs.take_answers();
+            let answers = self.dialogs.take_panel_answers();
             if answers.is_empty() {
                 break;
             }
@@ -550,7 +637,7 @@ impl FilePanels {
                 // No native dialog could show: the chooser answers the pick, unless it was
                 // forgotten or is settling a replace question.
                 let answer = match answer {
-                    Answer::Unavailable(why) => {
+                    DialogAnswer { answer: Answer::Unavailable(why), .. } => {
                         let unsettled =
                             lock(&self.inner).pending.get(&id).filter(|p| p.awaiting_replace.is_none() && !p.forgotten).map(|p| p.request.clone());
                         match unsettled {
@@ -558,7 +645,7 @@ impl FilePanels {
                                 self.choosers.push(AskedChooser { id, request, cause: Some(why), dialog: None });
                                 continue;
                             }
-                            None => Answer::Unavailable(why),
+                            None => Answer::Unavailable(why).into(),
                         }
                     }
                     answer => answer,
@@ -705,16 +792,30 @@ impl FilePanels {
         let folder = lock(&self.inner).last_folder.get(&request.purpose).cloned();
         let dialog = self.file_dialog(request, folder.as_deref());
         // In a sandbox the portal grants only the name its Save panel answers, so that panel shows the
-        // whole name, extension included: a name left alone is granted as it is, and a second panel
-        // opens only when the person edits the extension (see `finish`).
-        let hint = SaveHint { keeps_extension: request.kind == PickKind::Save && (self.sandboxed)(), filter: None };
+        // whole name, extension included: a second panel opens only when the settled name differs from
+        // the answered one, as after an edited extension or another type picked (see `finish`).
+        let save = request.kind == PickKind::Save;
+        let hint = SaveHint { keeps_extension: save && (self.sandboxed)(), filter: None, picked_type: save && self.extension_policy.picked_type };
         self.dialogs.ask_save(dialog, hint, id);
     }
 
     /// Closes the open panel of a pick that was forgotten (a closed document's portal Save).
+    /// An Open or Folder panel, which cannot be closed, is set aside instead, and its pick marked so
+    /// that `pending_pick` reports the pick shown after it.
     fn cancel_forgotten(&mut self) {
         let inner = &self.inner;
-        self.dialogs.cancel_open_if(|id| !lock(inner).wanted(id));
+        let mut gone = None;
+        let set_aside = self.dialogs.cancel_open_if(|id| {
+            let forgotten = !lock(inner).wanted(id);
+            gone = forgotten.then_some(*id);
+            forgotten
+        });
+        if set_aside
+            && let Some(id) = gone
+            && let Some(pending) = lock(inner).pending.get_mut(&id)
+        {
+            pending.set_aside = true;
+        }
     }
 
     /// Translates a request into the panel builder: kind, title, filters, `request.directory`
@@ -801,27 +902,35 @@ impl FilePanels {
     /// forgotten pick is dropped. `from_panel` says a native panel answered, not the fallback
     /// chooser, whose Cancel is always the user's, nor a forced answer ([`Files::answer_next`]),
     /// whose Cancel is the caller's.
-    fn finish(&mut self, id: PickId, answer: Answer, from_panel: bool) -> Option<ReplaceQuestion> {
-        let Pending { request, forgotten, awaiting_replace, bytes, asked_name } = lock(&self.inner).pending.remove(&id)?;
+    fn finish(&mut self, id: PickId, answer: impl Into<DialogAnswer>, from_panel: bool) -> Option<ReplaceQuestion> {
+        let Pending { request, forgotten, awaiting_replace, bytes, asked_name, asked_filter, .. } = lock(&self.inner).pending.remove(&id)?;
         if forgotten {
             return None;
         }
+        let DialogAnswer { answer, settled_portal_path } = answer.into();
         let picked = match (answer, awaiting_replace) {
             (Answer::Message(result), Some(question)) => {
                 let replace =
                     matches!(&result, MessageResult::Ok) || matches!(&result, MessageResult::Custom(label) if *label == self.replace_words.replace);
                 if replace { Picked::Saved { path: question.settled, file_type: question.file_type } } else { Picked::Cancelled }
             }
+            // Only a forced answer gives an Open or Folder pick a Save answer, and the pick returns its path.
+            (Answer::Saved { path, .. }, _) if request.kind != PickKind::Save => Picked::Paths(vec![path]),
             (Answer::Saved { path, filter }, _) => {
+                let unchanged = asked_name.as_deref().is_some_and(|name| path.file_name().and_then(|name| name.to_str()) == Some(name));
+                let filter = filter.or(asked_filter.filter(|_| from_panel && unchanged));
                 // The name a second panel was opened with is the one its answer left alone or changed.
                 // The fallback chooser shows the request's name, so its answer is settled against that.
-                let settled = match asked_name.filter(|_| from_panel) {
+                // A portal panel reports a settled path only when it was opened under the picked-type
+                // policy, so that path holds even if the policy changed while the panel was open. The
+                // portal has already given that path its suffix, so the suggested extension does not apply.
+                let settled = settled_portal_path.unwrap_or_else(|| match asked_name.filter(|_| from_panel) {
                     Some(name) => {
                         let asked = PickRequest { file_name: Some(name), ..request.clone() };
                         Self::settled_save_path(self.extension_policy, &path, &asked, filter)
                     }
                     None => Self::settled_save_path(self.extension_policy, &path, &request, filter),
-                };
+                });
                 // Only a native panel's answer comes from the portal; a forced answer and the
                 // in-app chooser's are settled as before, without a panel the caller did not ask for.
                 // A later panel can only suggest a UTF-8 name; any other name keeps the answered one.
@@ -833,7 +942,15 @@ impl FilePanels {
                 }
                 if self.replace_guard == ReplaceGuard::AskWhenUnasked && Self::replaces_unasked(&path, &settled) {
                     let question = ReplaceQuestion { answered: path, settled, file_type: filter };
-                    let pending = Pending { request, forgotten: false, awaiting_replace: Some(question.clone()), bytes, asked_name: None };
+                    let pending = Pending {
+                        request,
+                        forgotten: false,
+                        set_aside: false,
+                        awaiting_replace: Some(question.clone()),
+                        bytes,
+                        asked_name: None,
+                        asked_filter: None,
+                    };
                     lock(&self.inner).pending.insert(id, pending);
                     return Some(question);
                 }
@@ -846,7 +963,15 @@ impl FilePanels {
                     let settled = Self::settled_save_path(self.extension_policy, &path, &request, None);
                     if self.replace_guard == ReplaceGuard::AskWhenUnasked && Self::replaces_unasked(&path, &settled) {
                         let question = ReplaceQuestion { answered: path, settled, file_type: None };
-                        let pending = Pending { request, forgotten: false, awaiting_replace: Some(question.clone()), bytes, asked_name: None };
+                        let pending = Pending {
+                            request,
+                            forgotten: false,
+                            set_aside: false,
+                            awaiting_replace: Some(question.clone()),
+                            bytes,
+                            asked_name: None,
+                            asked_filter: None,
+                        };
                         lock(&self.inner).pending.insert(id, pending);
                         return Some(question);
                     }
@@ -875,8 +1000,11 @@ impl FilePanels {
         let name = settled.file_name().map(|n| n.to_string_lossy().into_owned());
         dialog.directory = answered.parent().map(Path::to_path_buf);
         dialog.file_name = name.clone();
-        let hint = SaveHint { keeps_extension: true, filter: chosen_type(&request.filters, picked) };
-        lock(&self.inner).pending.insert(id, Pending { request, forgotten: false, awaiting_replace: None, bytes, asked_name: name });
+        let asked_filter = chosen_type(&request.filters, picked);
+        let hint = SaveHint { keeps_extension: true, filter: asked_filter, picked_type: self.extension_policy.picked_type };
+        lock(&self.inner)
+            .pending
+            .insert(id, Pending { request, forgotten: false, set_aside: false, awaiting_replace: None, bytes, asked_name: name, asked_filter });
         self.dialogs.ask_save(dialog, hint, id);
     }
 
@@ -923,7 +1051,16 @@ impl FileService {
             let mut inner = lock(&self.inner);
             inner.next += 1;
             let id = PickId(inner.next);
-            inner.pending.insert(id, Pending { request: request.clone(), forgotten: false, awaiting_replace: None, bytes, asked_name: None });
+            let pending = Pending {
+                request: request.clone(),
+                forgotten: false,
+                set_aside: false,
+                awaiting_replace: None,
+                bytes,
+                asked_name: None,
+                asked_filter: None,
+            };
+            inner.pending.insert(id, pending);
             id
         };
         // The panels gone (the app is shutting down) leaves the ticket unanswered.
@@ -954,10 +1091,12 @@ impl Files for FileService {
         inner.answered.retain(|a| a.id != id);
     }
 
-    // Tickets count up, so the smallest id is the oldest: the pick on screen.
+    // Tickets count up, so the smallest id is the oldest: the pick on screen. A forgotten pick whose panel was set
+    // aside no longer holds the queue, so the pick shown beside it (a Save sheet on macOS) comes first; the set-aside
+    // pick is reported only when nothing else is pending, since its panel may still be up.
     fn pending_pick(&self) -> Option<PendingPick> {
         let inner = lock(&self.inner);
-        let (_, pending) = inner.pending.iter().min_by_key(|(id, _)| **id)?;
+        let (_, pending) = inner.pending.iter().min_by_key(|(id, pending)| (pending.set_aside, **id))?;
         Some(PendingPick { request: pending.request.clone(), sheet: cfg!(target_os = "macos") && pending.request.kind == PickKind::Save })
     }
 
@@ -1025,6 +1164,10 @@ pub(crate) mod service_tests {
     use super::*;
     use crate::Request;
 
+    fn scratch_dir(tag: &str) -> craft_testkit::TempDir {
+        craft_testkit::TempDir::new(tag).expect("scratch dir")
+    }
+
     struct NoWindow;
 
     impl HasWindowHandle for NoWindow {
@@ -1056,6 +1199,19 @@ pub(crate) mod service_tests {
             seen.borrow_mut().push(request.clone());
             answers.next().unwrap_or(Answer::Cancelled)
         })));
+        (service, panels, log)
+    }
+
+    /// Simulates the native worker's reply, including name information that overrides cannot supply.
+    fn service_with_panel_answers(answers: Vec<DialogAnswer>) -> (FileService, FilePanels, Log) {
+        let (service, mut panels, log) = service_with(Vec::new());
+        let seen = log.clone();
+        let mut answers = answers.into_iter();
+        panels.dialogs.set_custom(move |request, reply| {
+            seen.borrow_mut().push(request);
+            reply.send(answers.next().expect("a native reply for each request"));
+            crate::native::Shown::default()
+        });
         (service, panels, log)
     }
 
@@ -1138,9 +1294,9 @@ pub(crate) mod service_tests {
             panels.pump(NONE);
             assert_eq!(answered(&service, id), Picked::Saved { path: folder.join("poster.png"), file_type: None });
             assert_eq!(log.borrow().len(), 2, "the Save panel opens again");
-            let shown = SaveHint { keeps_extension: true, filter: None };
+            let shown = SaveHint { keeps_extension: true, picked_type: true, ..SaveHint::default() };
             assert_eq!(save_panel(&log, &panels, 1), (Some(folder.clone()), Some("poster.png".into()), shown));
-            assert_eq!(save_panel(&log, &panels, 0).2, SaveHint::default(), "the first panel shows the request as asked");
+            assert_eq!(save_panel(&log, &panels, 0).2, SaveHint { picked_type: true, ..SaveHint::default() });
         }
 
         let folder = PathBuf::from("/run/user/1000/doc/a1b2c3d4");
@@ -1212,7 +1368,7 @@ pub(crate) mod service_tests {
         panels.pump(NONE);
         assert_eq!(answered(&service, id), Picked::Saved { path: folder.join("poster.png"), file_type: Some(0) });
         assert_eq!(log.borrow().len(), 1, "the name left alone needs no second panel");
-        assert_eq!(save_panel(&log, &panels, 0).2, SaveHint { keeps_extension: true, filter: None });
+        assert_eq!(save_panel(&log, &panels, 0).2, SaveHint { keeps_extension: true, picked_type: true, ..SaveHint::default() });
 
         // The extension edited to one no type lists gets the type's extension: asked again.
         let (service, mut panels, log) = service_with(vec![
@@ -1309,8 +1465,8 @@ pub(crate) mod service_tests {
     // asked about is not asked again.
     #[trial]
     fn a_replace_the_panel_did_not_ask_about_is_asked_here() {
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-replace-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-replace");
+        let dir = scratch.path();
         std::fs::write(dir.join("Photo.png"), b"old").expect("existing file");
         let typed = |name: &str| Answer::Saved { path: dir.join(name), filter: None };
         let typed_as_png = Answer::Saved { path: dir.join("Photo"), filter: Some(0) };
@@ -1340,15 +1496,14 @@ pub(crate) mod service_tests {
             "the picked type's rename names an existing file: asked, and the type is kept"
         );
         assert_eq!(log.borrow().len(), 5, "the save panel, then the question");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // A save is a ticketed pick that writes: the answer names the written file once; a target
     // that cannot be written answers `Failed`, which names no path.
     #[trial]
     fn a_save_writes_the_bytes_once_and_answers_by_ticket() {
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-save-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-save");
+        let dir = scratch.path();
         let written = dir.join("Notes.txt");
         let unwritable = dir.join("missing").join("Notes.txt");
         let typed = |path: &PathBuf| Answer::Saved { path: path.clone(), filter: None };
@@ -1368,7 +1523,52 @@ pub(crate) mod service_tests {
         assert!(matches!(picked, Picked::Failed(_)), "{picked:?}");
         assert_eq!(picked.first_path(), None);
         assert!(!unwritable.exists());
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A forced `Saved` answer to an existing path writes the save's bytes without a panel or replace question.
+    // An Open or Folder pick gets the path from a forced `Saved` answer. A forced `Paths` answer
+    // to a save returns `Paths` and writes nothing. A failed write reports failure without a path.
+    #[trial]
+    fn a_forced_save_answer_writes_the_save_and_an_open_pick_gets_its_path() {
+        let scratch = scratch_dir("craft-dialogs-forced-save");
+        let dir = scratch.path();
+        let written = dir.join("Out.txt");
+        std::fs::write(&written, b"existing").expect("existing file");
+        let (service, mut panels, log) = service_with(vec![]);
+        let save_answer = Picked::Saved { path: written.clone(), file_type: None };
+
+        assert_eq!(service.answer_next(save_answer.clone()), Ok(()));
+        let saved = service.save(PickRequest::save("export"), b"replacement".to_vec());
+        panels.pump(NONE);
+        assert_eq!(answered(&service, saved), save_answer);
+        assert_eq!(std::fs::read(&written).expect("the save wrote the file"), b"replacement");
+        assert!(log.borrow().is_empty());
+
+        for request in [PickRequest::open("document"), PickRequest::open_many("document"), PickRequest::folder("export")] {
+            assert_eq!(service.answer_next(save_answer.clone()), Ok(()));
+            let picked = service.pick(request);
+            panels.pump(NONE);
+            assert_eq!(answered(&service, picked), Picked::Paths(vec![written.clone()]));
+        }
+
+        let other = dir.join("Other");
+        let settled = other.with_extension("txt");
+        assert_eq!(service.answer_next(Picked::Paths(vec![other.clone()])), Ok(()));
+        let paths = service.save(PickRequest::save("export").suggested_extension("txt"), b"ignored".to_vec());
+        panels.pump(NONE);
+        assert_eq!(answered(&service, paths), Picked::Paths(vec![settled.clone()]));
+        assert!(!other.exists());
+        assert!(!settled.exists());
+
+        let unwritable = dir.join("missing").join("Out.txt");
+        assert_eq!(service.answer_next(Picked::Saved { path: unwritable.clone(), file_type: None }), Ok(()));
+        let failed = service.save(PickRequest::save("export"), b"lost".to_vec());
+        panels.pump(NONE);
+        let failure = answered(&service, failed);
+        assert!(matches!(failure, Picked::Failed(_)), "{failure:?}");
+        assert!(failure.first_path().is_none());
+        assert!(!unwritable.exists());
+        assert!(log.borrow().is_empty(), "forced answers never opened a panel");
     }
 
     // A closed document forgets its save: the portal Save on screen is cancelled, and the answer it
@@ -1376,7 +1576,8 @@ pub(crate) mod service_tests {
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
     #[trial]
     fn forgetting_a_pending_save_cancels_its_panel() {
-        let late = std::env::temp_dir().join(format!("craft-dialogs-forgotten-{}.txt", std::process::id()));
+        let scratch = scratch_dir("craft-dialogs-forgotten");
+        let late = scratch.path().join("late.txt");
         let (service, mut panels) = FileService::new(Wake::none());
         panels.backend_problem = || None;
         let cancel = crate::portal::Cancel::default();
@@ -1459,13 +1660,39 @@ pub(crate) mod service_tests {
         }
     }
 
+    // While a forgotten Open panel is still set aside, the close gate is told about the Save that
+    // shows after it (on macOS a sheet the window must not close under), not the stale Open.
+    #[trial]
+    fn the_pending_pick_is_the_live_one_after_a_forgotten_panel() {
+        let (service, mut panels) = FileService::new(Wake::none());
+        panels.backend_problem = || None;
+        panels.sandboxed = || false;
+        let replies: Rc<RefCell<Vec<crate::Reply>>> = Rc::default();
+        let kept = replies.clone();
+        panels.dialogs.set_custom(move |_, reply| {
+            kept.borrow_mut().push(reply);
+            crate::native::Shown::default()
+        });
+
+        let stale = service.pick(PickRequest::open("image"));
+        panels.pump(NONE);
+        service.forget(stale);
+        assert!(service.pending_pick().is_some(), "the forgotten panel still holds the window");
+        service.pick(PickRequest::save("export"));
+        panels.pump(NONE);
+        assert_eq!(replies.borrow().len(), 2, "the save shows beside the stale panel");
+        let pending = service.pending_pick().expect("the save is pending");
+        assert_eq!(pending.request.kind, PickKind::Save, "the close gate sees the save on screen");
+        assert_eq!(pending.sheet, cfg!(target_os = "macos"), "a macOS save is a sheet");
+    }
+
     // Saving over an existing `PHOTO.PNG` with Lowercase Extension on writes `PHOTO.PNG`, the
     // file the panel asked about, not a new `PHOTO.png` beside it (on a file system that tells
     // letter case apart) or a renamed one (on one that does not). A new name is still lowercased.
     #[trial]
     fn an_existing_file_keeps_its_extension_spelling() {
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-existing-case-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-existing-case");
+        let dir = scratch.path();
         std::fs::write(dir.join("PHOTO.PNG"), b"old").expect("existing file");
         let typed = |name: &str| Answer::Saved { path: dir.join(name), filter: None };
         let (service, mut panels, log) = service_with(vec![typed("PHOTO.PNG"), typed("Other.PNG")]);
@@ -1475,7 +1702,33 @@ pub(crate) mod service_tests {
         assert_eq!(saved_as(&service, &mut panels, lowercase), saved("PHOTO.PNG"), "the existing file is replaced");
         assert_eq!(log.borrow().len(), 1, "no second question: the panel asked about this file");
         assert_eq!(saved_as(&service, &mut panels, lowercase), saved("Other.png"), "a new file is lowercased");
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[trial]
+    fn a_glob_extension_matches_the_basename() {
+        let cases = [
+            ("backup.tar.gz", "t?r.gz", true),
+            ("backup.TaR.GZ", ".T?R.GZ", true),
+            ("report.png", "jp?g", false),
+            ("backup.[ab].gz", "[ab].gz", false),
+            ("x.a.gz", "[ab].gz", true),
+            ("x.B.gz", "[a-c].gz", true),
+            ("x.d.gz", "[a-c].gz", false),
+            ("x.Z.gz", "[!a-c].gz", true),
+            ("x.B.gz", "[^a-c].gz", false),
+            ("x.-.gz", "[a-].gz", true),
+            ("x.].gz", r"[a\]].gz", true),
+            ("x.t?r.gz", r"t\?r.gz", true),
+            ("backup.tar.gz", r"t\?r.gz", false),
+            ("backup.tar.gz", "t*.gz", true),
+            ("x.t.gz", "t*.gz", true),
+            ("backup.tar.gz.tmp", "t*.gz", false),
+            ("x.a.gz", "[ab.gz", false),
+            ("x.a.gz", "*", false),
+        ];
+        for (name, pattern, expected) in cases {
+            assert_eq!(matches_suffix_pattern(name, pattern), expected, "{name} with pattern {pattern}");
+        }
     }
 
     // The rename rule: the picked type decides a bare name's extension, and a typed extension wins
@@ -1485,10 +1738,21 @@ pub(crate) mod service_tests {
         let two = [FileFilter::new("Photoshop", &["psd", "psb"]), FileFilter::new("PNG", &["png"])];
         let only = [FileFilter::new("Swatches", &["aco"])];
         let archives = [FileFilter::new("Archive", &["tar.gz"]), FileFilter::new("Zip", &["zip"])];
+        let mixed = [FileFilter::new("PNG", &["*", "png"]), FileFilter::new("All files", &["*"])];
+        let globbed = [FileFilter::new("Archive", &["t?r.gz", "tgz"])];
+        let images = [FileFilter::new("PNG", &["png"]), FileFilter::new("JPEG", &["jpg", "jp?g"])];
+        let classes = [FileFilter::new("Archive", &["[ab].gz", "tgz"])];
         // (path, opened with, filters, picked type, expected path)
         type Case<'a> = (&'a str, Option<&'a str>, &'a [FileFilter], Option<usize>, &'a str);
-        let table: [Case; 11] = [
+        let table: &[Case] = &[
+            ("/s/backup", None, &globbed, Some(0), "/s/backup.tgz"),
+            ("/s/backup.tar.gz", Some("backup.tar.gz"), &globbed, Some(0), "/s/backup.tar.gz"),
+            ("/s/report.png", Some("report.png"), &images, Some(1), "/s/report.jpg"),
+            ("/s/report.jpeg", Some("report.jpeg"), &images, Some(1), "/s/report.jpeg"),
+            ("/s/x.a.gz", Some("x.a.gz"), &classes, Some(0), "/s/x.a.gz"),
+            ("/s/backup.[ab].gz", Some("backup.[ab].gz"), &classes, Some(0), "/s/backup.[ab].tgz"),
             ("/s/backup", None, &archives, Some(0), "/s/backup.tar.gz"),
+            ("/s/backup.TAR.gz", Some("backup.TAR.gz"), &archives, Some(0), "/s/backup.TAR.gz"),
             ("/s/backup.tar.gz", Some("backup.tar.gz"), &archives, Some(0), "/s/backup.tar.gz"),
             ("/s/my.backup.TAR.GZ", Some("my.backup.tar.gz"), &archives, Some(1), "/s/my.backup.zip"),
             ("/s/Untitled", Some("Untitled.psd"), &two, Some(1), "/s/Untitled.png"),
@@ -1499,14 +1763,145 @@ pub(crate) mod service_tests {
             ("/s/Swatches", None, &only, None, "/s/Swatches.aco"),
             ("/s/Swatches.aco", None, &only, None, "/s/Swatches.aco"),
             ("/s/free", None, &two, None, "/s/free"),
+            ("/s/free", None, &mixed, Some(0), "/s/free.png"),
+            ("/s/free", None, &mixed, Some(1), "/s/free"),
         ];
-        for (path, opened, filters, picked, expected) in table {
+        for &(path, opened, filters, picked, expected) in table {
             let chosen: &[String] = match chosen_type(filters, picked) {
                 Some(at) => &filters[at].extensions,
                 None => &[],
             };
             assert_eq!(with_chosen_type(Path::new(path), opened, chosen, filters), PathBuf::from(expected), "{path} with type {picked:?}");
         }
+    }
+
+    #[trial]
+    fn only_a_reported_portal_stem_takes_its_picked_type() {
+        let raw = PathBuf::from("/scratch/drawing.svg");
+        let settled = PathBuf::from("/scratch/drawing.svg.svg");
+        for (portal, policy, expected) in
+            [(true, ExtensionPolicy::default(), &settled), (false, ExtensionPolicy::default(), &raw), (false, ExtensionPolicy::AS_TYPED, &raw)]
+        {
+            let reply = DialogAnswer {
+                answer: Answer::Saved { path: raw.clone(), filter: portal.then_some(0) },
+                settled_portal_path: portal.then(|| settled.clone()),
+            };
+            let (service, mut panels, log) = service_with_panel_answers(vec![reply]);
+            panels.set_extension_policy(policy);
+            let request = PickRequest::save("export").file_name("drawing.svg.svg").filter("SVG", &["svg"]);
+            let id = service.pick(request);
+            panels.pump(NONE);
+            assert_eq!(save_panel(&log, &panels, 0).2.picked_type, policy.picked_type);
+            assert!(
+                matches!(answered(&service, id), Picked::Saved { path, file_type } if path == *expected && file_type == portal.then_some(0)),
+                "a result from the portal ({portal}) under {policy:?} should save {expected:?}"
+            );
+        }
+    }
+
+    #[trial]
+    fn a_restored_portal_suffix_is_not_replaced_by_the_suggested_extension() {
+        for (extension, suggested, restored, expected) in [
+            (None, Some("png"), "/scratch/report.tmp", "/scratch/report.tmp"),
+            (Some("*"), Some("png"), "/scratch/report.tmp", "/scratch/report.tmp"),
+            (Some("svg"), Some("png"), "/scratch/report.svg", "/scratch/report.svg"),
+            (None, None, "/scratch/report.tmp", "/scratch/report.tmp"),
+        ] {
+            let reply =
+                DialogAnswer { answer: Answer::Saved { path: "/scratch/report".into(), filter: None }, settled_portal_path: Some(restored.into()) };
+            let (service, mut panels, _) = service_with_panel_answers(vec![reply]);
+            let mut request = PickRequest::save("export").file_name("report.tmp");
+            if let Some(extension) = extension {
+                request = request.filter("Format", &[extension]);
+            }
+            if let Some(suggested) = suggested {
+                request = request.suggested_extension(suggested);
+            }
+            let id = service.pick(request);
+            panels.pump(NONE);
+            assert_eq!(answered(&service, id), Picked::Saved { path: expected.into(), file_type: None });
+        }
+    }
+
+    #[trial]
+    fn a_hidden_suffix_returns_when_the_policy_changes_while_the_panel_is_open() {
+        let (service, mut panels, log) = service_with(Vec::new());
+        let replies: Rc<RefCell<Vec<crate::Reply>>> = Rc::default();
+        let (kept, seen) = (replies.clone(), log.clone());
+        panels.dialogs.set_custom(move |request, reply| {
+            seen.borrow_mut().push(request);
+            kept.borrow_mut().push(reply);
+            crate::native::Shown::default()
+        });
+        let id = service.pick(PickRequest::save("export").file_name("drawing.v2.png").filter("PNG", &["png"]));
+        panels.pump(NONE);
+        assert!(save_panel(&log, &panels, 0).2.picked_type, "the panel opens under the picked-type policy");
+        panels.set_extension_policy(ExtensionPolicy::AS_TYPED);
+        let reply = replies.borrow_mut().remove(0);
+        reply.send(DialogAnswer {
+            answer: Answer::Saved { path: "/scratch/drawing.v2".into(), filter: Some(0) },
+            settled_portal_path: Some("/scratch/drawing.v2.png".into()),
+        });
+        panels.pump(NONE);
+        assert_eq!(answered(&service, id), Picked::Saved { path: "/scratch/drawing.v2.png".into(), file_type: Some(0) });
+    }
+
+    #[trial]
+    fn the_portal_asks_for_the_settled_compound_name_in_a_new_grant() {
+        let old_folder = Path::new("/run/user/1000/doc/a1b2c3d4");
+        let granted = Path::new("/run/user/1000/doc/ff112233").join("archive.v2.tar.gz");
+        let (service, mut panels, log) = service_with_panel_answers(vec![
+            DialogAnswer {
+                answer: Answer::Saved { path: old_folder.join("archive.v2"), filter: Some(0) },
+                settled_portal_path: Some(old_folder.join("archive.v2.tar.gz")),
+            },
+            Answer::Saved { path: granted.clone(), filter: Some(0) }.into(),
+        ]);
+        let id = service.pick(PickRequest::save("export").file_name("archive.v2.tar.gz").filter("Archive", &["gz", "tar.gz"]));
+        panels.pump(NONE);
+        assert_eq!(
+            save_panel(&log, &panels, 1),
+            (
+                Some(old_folder.to_path_buf()),
+                Some("archive.v2.tar.gz".to_owned()),
+                SaveHint { keeps_extension: true, filter: Some(0), picked_type: true }
+            ),
+            "use the settled basename and the raw answer's folder"
+        );
+        assert_eq!(answered(&service, id), Picked::Saved { path: granted, file_type: Some(0) });
+    }
+
+    #[trial]
+    fn a_reopened_portal_panel_keeps_its_initial_type_when_the_reply_omits_it() {
+        let old_folder = Path::new("/run/user/1000/doc/a1b2c3d4");
+        let new_folder = Path::new("/run/user/1000/doc/ff112233");
+        let granted = new_folder.join("archive.v2.tar.gz");
+        for (filter, expected) in [(None, 1), (Some(0), 0)] {
+            let (service, mut panels, log) = service_with_panel_answers(vec![
+                DialogAnswer {
+                    answer: Answer::Saved { path: old_folder.join("archive.v2"), filter: Some(1) },
+                    settled_portal_path: Some(old_folder.join("archive.v2.tar.gz")),
+                },
+                Answer::Saved { path: granted.clone(), filter }.into(),
+            ]);
+            let request = PickRequest::save("export").file_name("archive.v2.tar.gz").filter("Archive", &["tar.gz"]).filter("Backup", &["tar.gz"]);
+            let id = service.pick(request);
+            panels.pump(NONE);
+            assert_eq!(save_panel(&log, &panels, 1).2.filter, Some(1));
+            assert_eq!(answered(&service, id), Picked::Saved { path: granted.clone(), file_type: Some(expected) });
+        }
+
+        let edited = new_folder.join("poster.png");
+        let (service, mut panels, log) = service_with_panel_answers(vec![
+            Answer::Saved { path: old_folder.join("poster.png"), filter: Some(1) }.into(),
+            Answer::Saved { path: edited.clone(), filter: None }.into(),
+        ]);
+        let request = PickRequest::save("export").file_name("poster.png").filter("PNG", &["png"]).filter("JPEG", &["jpg"]);
+        let id = service.pick(request);
+        panels.pump(NONE);
+        let (_, name, hint) = save_panel(&log, &panels, 1);
+        assert_eq!((name.as_deref(), hint.filter), (Some("poster.jpg"), Some(1)));
+        assert_eq!(answered(&service, id), Picked::Saved { path: edited, file_type: None });
     }
 
     // A panel that reports the picked type gets its extension under the default policy; AS_TYPED keeps
@@ -1543,8 +1938,8 @@ pub(crate) mod service_tests {
         assert!(service.take_answer(first).is_none(), "the forgotten answer is dropped");
         assert_eq!(answered(&service, second), Picked::Cancelled);
 
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-pending-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-pending");
+        let dir = scratch.path();
         std::fs::write(dir.join("Photo.png"), b"old").expect("existing file");
         let (service, mut panels) = FileService::new(Wake::none());
         panels.backend_problem = || None;
@@ -1565,23 +1960,19 @@ pub(crate) mod service_tests {
         assert_eq!((asked.request.kind, asked.sheet), (PickKind::Save, cfg!(target_os = "macos")), "a Save is a sheet on macOS only");
         assert!(service.pending_pick().is_none(), "answered");
         assert_eq!(answered(&service, id), Picked::Cancelled);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // `FileService::exists` checks the real file system, so batch writers on desktop see files already on disk.
     #[trial]
     fn exists_checks_the_file_system() {
-        let dir = std::env::temp_dir().join(format!("craft-dialogs-exists-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let scratch = scratch_dir("craft-dialogs-exists");
+        let dir = scratch.path();
         let present = dir.join("present.pdf");
         let missing = dir.join("missing.pdf");
-        let _ = std::fs::remove_file(&present);
-        let _ = std::fs::remove_file(&missing);
         let (service, _panels) = FileService::new(Wake::none());
         assert!(!service.exists(&present));
         assert_eq!(service.write(&present, b"data", WriteIntent::SaveAs), Ok(false));
         assert!(service.exists(&present));
         assert!(!service.exists(&missing));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

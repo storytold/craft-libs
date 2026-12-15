@@ -54,8 +54,8 @@ pub struct Opener {
     /// Whether the opener was enabled in the pass that recorded it; a disabled opener closes the layer.
     pub enabled: bool,
     /// Whether any of the opener's rect lay inside its clip in the pass that recorded it. An opener a scroll moved out
-    /// of its view (a submenu row scrolled past its menu's strips) is no longer shown, and closes the layer as a
-    /// disabled one does. An opener with no area (no pass laid it out yet) counts as shown.
+    /// of its view (a submenu row scrolled past its menu's strips) is no longer shown, and closes a layer that hangs
+    /// from its rect as a disabled one does. An opener with no area (no pass laid it out yet) counts as shown.
     pub(crate) shown: bool,
     /// Where the layer hangs when this opener opened it. `None` hangs it at the opener's rect, or, for a
     /// `Trigger::Context` opener, at the pointer a release opened it at or the rect its key request named.

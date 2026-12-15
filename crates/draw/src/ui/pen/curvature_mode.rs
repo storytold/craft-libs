@@ -12,6 +12,18 @@ use craft_ui::primitives::{Dashes, Draw, StrokeWidth};
 use egui::Pos2;
 
 impl PenTool {
+    /// The closest Curvature draft anchor within the pointer's reach, shared by hover and press.
+    pub(super) fn curvature_anchor_at(draft: &EditSubpath, pointer: Pos2, view: &CanvasView, reach: f32) -> Option<usize> {
+        draft
+            .knots
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (i, view.to_screen(k.anchor).distance(pointer)))
+            .filter(|&(_, distance)| distance <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
     /// A press in Curvature mode against the draft now:
     ///
     /// - with no draft, on the end point of an open path ([`ends`](PenTool::ends)): [`PenEvent::Resumed`], as the Pen;
@@ -36,14 +48,7 @@ impl PenTool {
         let mut draft = self.shown.clone();
         let n = draft.knots.len();
         let shift_appended = self.shift_appended.take();
-        let hit = draft
-            .knots
-            .iter()
-            .enumerate()
-            .map(|(i, k)| (i, view.to_screen(k.anchor).distance(pointer.pos)))
-            .filter(|&(_, d)| d <= reach)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i);
+        let hit = Self::curvature_anchor_at(&draft, pointer.pos, view, reach);
         let under = hit.or_else(|| shift_double_clicked(&draft, shift_appended, pointer));
         if n == 0
             && let Some(&(path, knot, _)) = self.ends.iter().find(|(_, _, p)| view.to_screen(*p).distance(pointer.pos) <= reach)
@@ -51,7 +56,7 @@ impl PenTool {
             self.events.push(PenEvent::Resumed(path, knot));
             return ToolAction::Done;
         }
-        if under == Some(0) && n >= self.close_count() && !draft.closed {
+        if under == Some(0) && n >= self.pointer_close_count() && !draft.closed {
             draft.closed = true;
             draft.reflow_kept(self.kept);
             self.change(draft);
@@ -139,25 +144,47 @@ impl PenTool {
         self.events.push(PenEvent::Resumed(path, knot));
     }
 
+    /// Whether a single click at `pointer` only grabs an anchor of the draft, as [`press_curve`](Self::press_curve)
+    /// decides: the nearest anchor within `reach` that is not one of the [`kept`](PenTool::kept) ones. The first
+    /// anchor of a draft with enough anchors to close is left out: the click closes the path there.
+    fn grabs_anchor(&self, draft: &EditSubpath, pointer: Pos2, view: &CanvasView, reach: f32) -> bool {
+        let under = draft
+            .knots
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (i, view.to_screen(k.anchor).distance(pointer)))
+            .filter(|&(_, d)| d <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i);
+        match under {
+            Some(0) if draft.knots.len() >= self.close_count() => false,
+            Some(i) => i >= self.kept,
+            None => false,
+        }
+    }
+
     /// The draft line, the hover preview, the square anchors (the last filled) and the close cue.
     pub(super) fn paint_curve(&self, draw: &Draw<'_>, cx: &ToolContext<'_>, look: &PenStyle, view: &CanvasView) {
         let draft = &self.shown;
         paint_path(draw, look, view, draft);
         let held = cx.pointer.filter(|_| self.sensing);
         let pointer = held.map(|pointer| pointer.pos);
+        // Where a press only grabs an anchor, a click changes nothing: no preview there.
         if let Some(held) = held
             && self.drag.is_none()
             && !draft.closed
+            && self.rubber_band()
+            && !self.grabs_anchor(draft, held.pos, view, super::tool::reach(cx))
         {
             // With ⇧ (and no ⌥) the click puts the anchor where `added_anchor` does from the snapped pointer, so the
             // preview ends there; over an anchor the press closes the path or grabs that anchor and adds none, so the
             // preview stays at the pointer.
-            let at = view.to_doc(held.pos);
+            let at = cx.snap(view.to_doc(held.pos));
             let reach = super::tool::reach(cx);
             let on_anchor = self.closes_at(draft, held.pos, view, reach)
                 || draft.knots.iter().skip(self.kept).any(|k| view.to_screen(k.anchor).distance(held.pos) <= reach);
-            let end = if held.mods.shift && !held.mods.alt && !on_anchor { super::tool::added_anchor(draft, cx.snap(at), held.mods) } else { at };
-            let line = next_segment(draft, self.kept, view, end);
+            let end = if held.mods.shift && !held.mods.alt && !on_anchor { super::tool::added_anchor(draft, at, held.mods) } else { at };
+            let line = preview_curve(draft, self.kept, view, end);
             draw.dashed(&line, Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
         }
         paint_anchors(draw, look, view, draft);
@@ -181,14 +208,19 @@ fn shift_double_clicked(draft: &EditSubpath, shift_appended: Option<usize>, poin
     shift_appended.filter(|&i| i + 1 == draft.knots.len())
 }
 
-/// The screen line of the segment the next click would add: the curve through the anchors and the pointer, from the
-/// last anchor to `end`, the document point the click would put the anchor at.
-fn next_segment(draft: &EditSubpath, kept: usize, view: &CanvasView, end: Point) -> Vec<Pos2> {
+/// The screen line of the curve the next click would draw: the draft with a smooth anchor at `at`, the document
+/// point the click puts it (snapped), and its handles reflowed, over every segment that click changes. The first
+/// `kept` anchors keep their handles, so the line starts at the last of them, where a resumed draft carries on from,
+/// and at the first anchor with none kept.
+fn preview_curve(draft: &EditSubpath, kept: usize, view: &CanvasView, at: Point) -> Vec<Pos2> {
     let mut next = draft.clone();
-    next.knots.push(Knot { smooth: true, ..Knot::corner(end) });
+    next.knots.push(Knot { smooth: true, ..Knot::corner(at) });
     next.reflow_kept(kept);
+    // `kept` counts anchors of `draft`, and `next` has one more than `draft`, so the start is within range.
+    let from = kept.saturating_sub(1).min(next.knots.len() - 1);
     let mut line = Vec::new();
-    if let [.., a, b] = next.knots.as_slice() {
+    for pair in next.knots[from..].windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
         let mut segment = BezPath::new();
         segment.move_to(a.anchor);
         segment.curve_to(a.out_ctrl, b.in_ctrl, b.anchor);

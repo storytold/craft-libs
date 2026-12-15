@@ -24,10 +24,10 @@ pub use options::{MiddleAutoscrollFeel, MiddleButton, NavigationOptions, WheelSc
 pub use turn::{TurnAxis, wheel_turn};
 pub use wheel::{WheelAction, WheelInput, WheelNavigation};
 
-use super::frame_step;
-use craft_behavior::kurbo::{Rect as DocRect, Size, Vec2 as DocVec};
+use super::{CanvasScrollbars, CanvasSpace, ViewTarget, clamped, frame_step};
+use craft_behavior::kurbo::{Point, Rect as DocRect, Size, Vec2 as DocVec};
 use craft_behavior::{CanvasView, Wheel, WheelPhase, WheelUnit};
-use egui::{Rect, Vec2};
+use egui::{Pos2, Rect, Vec2};
 
 /// Moves `view` by `delta` screen points (a Hand drag, a scroll): the document follows the pointer, in any rotation
 /// or mirror.
@@ -344,6 +344,45 @@ impl TouchpadGlide {
 pub struct Autoscroll;
 
 impl Autoscroll {
+    /// The view for one pointer event outside the image area, before the tool reads the document below it.
+    pub(crate) fn at_pointer(
+        space: CanvasSpace,
+        target: ViewTarget,
+        navigation: &NavigationOptions,
+        image_area: Rect,
+        pointer: Pos2,
+    ) -> Option<CanvasView> {
+        let mut view = if space.easing() { space.view } else { space.target() };
+        let scale = space.pixels_per_point;
+        if target.is_unbounded() || !image_area.is_positive() || !pointer.is_finite() || !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        let past = pointer - image_area.clamp(pointer);
+        if past == Vec2::ZERO {
+            return None;
+        }
+        let axis = |distance: f32| {
+            if distance == 0.0 { 0.0 } else { distance.signum() * (distance.abs() * scale / 2.0).clamp(1.0, 32.0) / scale }
+        };
+        let step = Vec2::new(axis(past.x), axis(past.y));
+        // The scroll bars have no pasteboard range for a turned view: stop at the image's edge, as the edge scroll does.
+        if navigation.overscroll && view.rotation.abs() >= 1e-8 {
+            return Self::scroll_in(&mut view, step, target.bounds()).map(|_| view);
+        }
+        let delta = view.unmap_vec(step);
+        if !delta.x.is_finite() || !delta.y.is_finite() {
+            return None;
+        }
+        let before = view.center;
+        view.center += delta;
+        if navigation.overscroll {
+            CanvasScrollbars::clamp_overscroll(&mut view, DocRect::from_origin_size(Point::ZERO, target.document));
+        } else {
+            view = clamped(view, Some(target), navigation);
+        }
+        (view.center != before).then_some(view)
+    }
+
     /// Slowest scroll, points per second.
     pub const MIN_SPEED: f32 = 120.0;
     /// Fastest scroll, points per second.
@@ -366,10 +405,15 @@ impl Autoscroll {
     /// view already past a limit is not pulled back). Returns the move in document units, or `None` when the view did
     /// not move.
     pub fn scroll(view: &mut CanvasView, step: Vec2, size: Size) -> Option<DocVec> {
+        Self::scroll_in(view, step, DocRect::new(0.0, 0.0, size.width, size.height))
+    }
+
+    /// [`scroll`](Self::scroll) for a document that covers `document`, which may start anywhere.
+    pub fn scroll_in(view: &mut CanvasView, step: Vec2, document: DocRect) -> Option<DocVec> {
         if !step.is_finite() || step == Vec2::ZERO || !view.zoom.is_finite() || view.zoom <= 0.0 {
             return None;
         }
-        let image = document_bounds(view, size)?;
+        let image = document_bounds(view, document)?;
         let canvas = view.rect;
         // Screen axes are compared before unrotating: a document axis that fits before rotation may be clipped
         // afterwards, and a vertical screen drag stays vertical at any angle.
@@ -396,11 +440,11 @@ impl Autoscroll {
 }
 
 /// The document's bounds on screen as `view` draws it (the bounding box of the turned quad).
-fn document_bounds(view: &CanvasView, size: Size) -> Option<Rect> {
-    if !(size.width > 0.0 && size.height > 0.0) {
+fn document_bounds(view: &CanvasView, document: DocRect) -> Option<Rect> {
+    if !(document.width() > 0.0 && document.height() > 0.0) {
         return None;
     }
-    let quad = view.quad(DocRect::new(0.0, 0.0, size.width, size.height));
+    let quad = view.quad(document);
     let bounds = quad.iter().skip(1).fold(Rect::from_min_max(quad[0], quad[0]), |r, &p| r.union(Rect::from_min_max(p, p)));
     (bounds.is_finite() && view.rect.is_finite()).then_some(bounds)
 }

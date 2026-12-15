@@ -192,7 +192,7 @@ mod native {
             ));
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
-        Ok((add_header_vars(out.buf, &doc.header), notes))
+        Ok((add_purge_preventers(add_header_vars(out.buf, &doc.header), &doc, limits.max_dxf_bytes), notes))
     }
 
     /// The xdata application CADCraft keeps its own data under (DXF APPID `CADCRAFT`).
@@ -1476,6 +1476,166 @@ mod native {
         dxf
     }
 
+    /// Dynamic block purge preventers (`ACDB_DYNAMICBLOCKPURGEPREVENTER_VERSION`, in a dynamic
+    /// block record's extension dictionary) into the DXF. acadrust 0.6.5's DXF writer left them
+    /// out, entry and object (0.6.9 writes them, and then nothing is added), though its DXF reader
+    /// and DWG writer handle them; without them a DWG
+    /// saved by CADCraft lets AutoCAD's PURGE remove a dynamic block's representations after a
+    /// round trip through an older version. Each goes back (groups after the DXF Reference's
+    /// common object groups: 70 version, 340 block record) with its entry in its dictionary (before
+    /// the dictionary's xdata, when it has any: entries come before the 1001 groups); one whose
+    /// handle is already there, or already restored by this call, is left alone. A name that isn't a
+    /// plain DXF name, or a key with a line break, is left out, and so is what would take the text
+    /// past `limit` bytes (a later, smaller one still goes back). A key is written in the drawing's
+    /// code page before AC1021, with a caret escaped as an XRECORD string is, so the DXF reader's
+    /// `^ ` decoding gives the key back. The OBJECTS section is indexed once.
+    fn add_purge_preventers(mut dxf: Vec<u8>, doc: &acadrust::CadDocument, limit: usize) -> Vec<u8> {
+        use acadrust::objects::{DynamicBlockData, ObjectType};
+        let preventer = |name: &str| {
+            let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            let n: String = name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect();
+            plain && n.starts_with("ACDBDYNAMICBLOCKPURGEPREVENTER")
+        };
+        let mut found: Vec<(acadrust::Handle, &str, &acadrust::objects::DynamicBlockObject)> = Vec::new();
+        for (h, o) in &doc.objects {
+            let ObjectType::Dictionary(d) = o else { continue };
+            for (key, e) in &d.entries {
+                if let Some(ObjectType::DynamicBlock(p)) = doc.objects.get(e)
+                    && preventer(&p.dxf_name)
+                    && !key.contains(['\r', '\n'])
+                    && p.owner == *h
+                {
+                    found.push((*h, key.as_str(), p));
+                }
+            }
+        }
+        if found.is_empty() {
+            return dxf;
+        }
+        let find = |dxf: &[u8], pat: &[u8], from: usize| dxf.get(from..).and_then(|t| t.windows(pat.len()).position(|w| w == pat)).map(|p| p + from);
+        // The section's own header: a layer or block named OBJECTS has a group 2 of that value too.
+        let Some(objects) = find(&dxf, b"  0\r\nSECTION\r\n  2\r\nOBJECTS\r\n", 0) else { return dxf };
+        let Some(objects_end) = find(&dxf, b"  0\r\nENDSEC\r\n", objects) else { return dxf };
+        let index = ObjectIndex::of(&dxf, objects, objects_end);
+        // (where, groups): dictionary entries, then the objects at the section's end.
+        let mut inserts: Vec<(usize, Vec<u8>)> = Vec::new();
+        let mut restored = std::collections::HashSet::new();
+        let mut records = String::new();
+        let mut added = 0usize;
+        let hex = |h: acadrust::Handle| format!("{:X}", h.value());
+        for (dict, key, p) in found {
+            let DynamicBlockData::Representation(r) = &p.data else { continue };
+            let handle = hex(p.handle);
+            // Two keys naming one preventer restore it once, under the first.
+            if index.handles.contains(&handle) || restored.contains(&handle) {
+                continue;
+            }
+            let Some(&at) = index.dictionaries.get(&hex(dict)) else { continue };
+            let mut entry = Vec::new();
+            {
+                use acadrust::io::dxf::{DxfStreamWriter, DxfTextWriter};
+                let mut writer = DxfTextWriter::new(&mut entry);
+                if doc.version < acadrust::DxfVersion::AC1021
+                    && let Some(encoding) = acadrust::io::dxf::code_page::encoding_from_code_page(&doc.header.code_page)
+                {
+                    writer.set_encoding(encoding);
+                }
+                if writer.write_xrecord_string(3, key).is_err() {
+                    continue;
+                }
+            }
+            entry.extend_from_slice(format!("360\r\n{handle}\r\n").as_bytes());
+            let reactors: String = p.reactors.iter().map(|h| format!("330\r\n{}\r\n", hex(*h))).collect();
+            let reactors = if reactors.is_empty() { String::new() } else { format!("102\r\n{{ACAD_REACTORS\r\n{reactors}102\r\n}}\r\n") };
+            // Its extension dictionary, when the output holds that object.
+            let xdictionary = match p.xdictionary_handle.map(hex) {
+                Some(x) if index.handles.contains(&x) => format!("102\r\n{{ACAD_XDICTIONARY\r\n360\r\n{x}\r\n102\r\n}}\r\n"),
+                _ => String::new(),
+            };
+            let record = format!(
+                "  0\r\n{name}\r\n  5\r\n{h}\r\n{reactors}{xdictionary}330\r\n{owner}\r\n100\r\nAcDbDynamicBlockPurgePreventer\r\n 70\r\n{flags}\r\n340\r\n{block}\r\n",
+                name = p.dxf_name,
+                h = hex(p.handle),
+                owner = hex(p.owner),
+                flags = r.flags,
+                block = hex(r.block),
+            );
+            let grown = added.saturating_add(entry.len()).saturating_add(record.len());
+            if dxf.len().saturating_add(grown) > limit {
+                continue;
+            }
+            added = grown;
+            restored.insert(handle);
+            inserts.push((at, entry));
+            records.push_str(&record);
+        }
+        // First among insertions at the same place (stable sort; one spliced later goes before it):
+        // an entry for the section's last dictionary stays in it, ahead of the new objects.
+        inserts.insert(0, (objects_end, records.into_bytes()));
+        inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        for (at, text) in inserts {
+            dxf.splice(at..at, text);
+        }
+        dxf
+    }
+
+    /// The records of an ASCII DXF's OBJECTS section, read once: every record's own handle, and
+    /// for each DICTIONARY where a new entry goes: at the start of its xdata (its first 1001
+    /// group) when it has any, else at the end of its record (upper-case hex).
+    struct ObjectIndex {
+        handles: std::collections::HashSet<String>,
+        dictionaries: std::collections::HashMap<String, usize>,
+    }
+
+    impl ObjectIndex {
+        /// Index the records between `from` and `to` (the section's `ENDSEC` record).
+        fn of(dxf: &[u8], from: usize, to: usize) -> ObjectIndex {
+            let mut index = ObjectIndex { handles: Default::default(), dictionaries: Default::default() };
+            // The record being read: (kind, own handle, where its xdata starts).
+            let mut open: Option<(String, Option<String>, Option<usize>)> = None;
+            let close = |open: Option<(String, Option<String>, Option<usize>)>, end: usize, index: &mut ObjectIndex| {
+                if let Some((kind, Some(h), xdata)) = open {
+                    if kind == "DICTIONARY" {
+                        index.dictionaries.entry(h.clone()).or_insert(xdata.unwrap_or(end));
+                    }
+                    index.handles.insert(h);
+                }
+            };
+            let body = dxf.get(from..to).unwrap_or(&[]);
+            let mut at = 0;
+            let line = |at: usize| -> Option<(&[u8], usize)> {
+                let rest = body.get(at..)?;
+                let n = rest.windows(2).position(|w| w == b"\r\n")?;
+                Some((rest.get(..n)?, at + n + 2))
+            };
+            while let Some((code, next)) = line(at)
+                && let Some((value, after)) = line(next)
+            {
+                let value = String::from_utf8_lossy(value).trim().to_ascii_uppercase();
+                match String::from_utf8_lossy(code).trim() {
+                    "0" => {
+                        close(open.take(), from + at, &mut index);
+                        open = Some((value, None, None));
+                    }
+                    "5" => {
+                        if let Some((_, h @ None, _)) = &mut open {
+                            *h = Some(value);
+                        }
+                    }
+                    "1001" => {
+                        if let Some((_, _, x)) = &mut open {
+                            x.get_or_insert(from + at);
+                        }
+                    }
+                    _ => {}
+                }
+                at = after;
+            }
+            close(open, to, &mut index);
+            index
+        }
+    }
+
     /// [`add_header_vars`] for acadrust's binary DXF: the same variables, added before the
     /// HEADER section's ENDSEC with two-byte group codes, values as 8-byte doubles (codes 40, 50)
     /// or 2-byte integers (code 70), little-endian; a variable already written is left alone.
@@ -2260,9 +2420,16 @@ mod native {
         }))
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
         let data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
+        refuse_exhausted_handles(&data)?;
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
+        // The reader gives handles too (to records without group 5, and one past the largest), and
+        // wraps without checking in a release build, so a count at or below the largest handle
+        // it kept means it wrapped during the read.
+        if doc.next_handle() <= highest_kept_handle(&doc) {
+            return Err(HANDLES_EXHAUSTED.to_string());
+        }
         match version {
             Some(v) => doc.version = v,
             // Without a version asked for, write at least AutoCAD 2004 (AC1018) DWG: R2000 DWG
@@ -2313,10 +2480,95 @@ mod native {
         if let Some(e) = margin_error {
             return Err(e);
         }
+        // acadrust's allocator adds one per record without checking, so a fix-up that runs out of
+        // handles wraps it back towards zero in a release build and the writer renumbers records
+        // that clash (cadcraft#4018). A count at or below the largest handle it kept means that
+        // happened.
+        if doc.next_handle() <= highest_kept_handle(&doc) {
+            return Err(HANDLES_EXHAUSTED.to_string());
+        }
         let dwg = std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DwgWriter::write_to_vec(&doc)))
             .map_err(|_| "the DWG writer failed on this drawing".to_string())?
             .map_err(|e| format!("DWG write: {e}"))?;
         Ok((dwg, unwritten))
+    }
+
+    /// Handles kept free below `u64::MAX` for the records the reader and the fix-ups add. It is
+    /// the room CADCraft's own DXF writer reserves above its handle seed for generated records.
+    pub(super) const HANDLE_HEADROOM: u64 = 0x1000;
+
+    const HANDLES_EXHAUSTED: &str =
+        "DWG: this drawing's object handles are too close to the largest possible handle to add the records a DWG needs; save as DXF";
+
+    /// Refuses a DXF whose record handles (groups 5 and 105) leave less than [`HANDLE_HEADROOM`]
+    /// below `u64::MAX`. acadrust's reader sets its allocator one above the largest handle without
+    /// checking: at the top of the range that wraps to zero in a release build and the DWG
+    /// writer renumbers the records that clash, so the save would succeed with changed handles
+    /// (cadcraft#4018). A DXF the scan can't parse is left to the reader to report.
+    ///
+    /// The header's `$HANDSEED` counts toward the headroom like a record handle.
+    fn refuse_exhausted_handles(dxf: &[u8]) -> Result<(), String> {
+        let mut highest = 0u64;
+        let mut seed = 0u64;
+        let mut in_seed = false;
+        let scanned = craft_dxf::visit_with_limit(dxf, craft_dxf::max_tags(), |tag| {
+            if tag.code == 9 {
+                in_seed = matches!(&tag.value, craft_dxf::Value::Str(name) if name.trim() == "$HANDSEED");
+            } else if let (5 | 105, craft_dxf::Value::Str(hex)) = (tag.code, &tag.value)
+                && let Ok(handle) = u64::from_str_radix(hex.trim(), 16)
+            {
+                if tag.code == 5 && in_seed {
+                    seed = seed.max(handle);
+                } else {
+                    highest = highest.max(handle);
+                }
+                in_seed = false;
+            }
+        });
+        if scanned.is_ok() && highest.max(seed) > u64::MAX - HANDLE_HEADROOM {
+            return Err(HANDLES_EXHAUSTED.to_string());
+        }
+        Ok(())
+    }
+
+    /// The highest handle among the records acadrust keeps at document level, which is what its
+    /// allocator rises above (`synchronize_handle_allocator`). A handle that only appears in the
+    /// file, such as a polyline's VERTEX or SEQEND or an INSERT's ATTRIB, is not counted by
+    /// acadrust, so the allocator may be below it without having wrapped. The allocator must stay
+    /// above this bound: a count at or below it means a wrap.
+    fn highest_kept_handle(doc: &acadrust::CadDocument) -> u64 {
+        use acadrust::tables::TableEntry;
+        let mut highest = 0u64;
+        let mut keep = |handle: acadrust::Handle| highest = highest.max(handle.value());
+        macro_rules! table {
+            ($table:expr) => {
+                keep($table.handle());
+                for entry in $table.iter() {
+                    keep(entry.handle());
+                }
+            };
+        }
+        table!(doc.layers);
+        table!(doc.line_types);
+        table!(doc.text_styles);
+        table!(doc.dim_styles);
+        table!(doc.app_ids);
+        table!(doc.views);
+        table!(doc.vports);
+        table!(doc.ucss);
+        table!(doc.vx_table);
+        table!(doc.block_records);
+        for record in doc.block_records.iter() {
+            keep(record.block_entity_handle);
+            keep(record.block_end_handle);
+            record.entity_handles.iter().for_each(|h| keep(*h));
+        }
+        doc.entities().for_each(|e| keep(e.common().handle));
+        for (handle, object) in &doc.objects {
+            keep(*handle);
+            keep(object.intrinsic_handle());
+        }
+        highest
     }
 
     /// Before R14 (AC1014) a DWG has no LWPOLYLINE, so each one becomes the 2D POLYLINE those
@@ -2429,6 +2681,175 @@ mod native {
             if others.contains(&c.owner_handle) {
                 c.entity_mode = Some(0);
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod purge_preventer_tests {
+        use acadrust::objects::{BlockRepresentationData, DynamicBlockData, DynamicBlockObject, ObjectType};
+        use acadrust::{CadDocument, DxfVersion};
+
+        const NAME: &str = "ACDB_DYNAMICBLOCKPURGEPREVENTER_VERSION";
+
+        /// acadrust's DXF of `doc`, as an acadrust that leaves the purge preventer's record out writes
+        /// it: acadrust 0.6.9 writes the record itself, so it is cut out here, and these tests hold for
+        /// either version of the writer.
+        fn dxf_without_preventer(doc: &CadDocument) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let mut dxf = Vec::new();
+            acadrust::DxfWriter::new(doc).write_to_writer(&mut dxf)?;
+            let head = format!("  0\r\n{NAME}\r\n");
+            let Some(start) = dxf.windows(head.len()).position(|w| w == head.as_bytes()) else { return Ok(dxf) };
+            let from = start + head.len();
+            let end = dxf[from..].windows(5).position(|w| w == b"  0\r\n").map_or(dxf.len(), |n| from + n);
+            let record = String::from_utf8_lossy(&dxf[start..end]).into_owned();
+            dxf.drain(start..end);
+            // Its dictionary entries (`3` key, `360` handle) go too, as acadrust 0.6.6 leaves them out.
+            let handle = record.split("\r\n").skip_while(|l| l.trim() != "5").nth(1).ok_or("the record's handle")?.to_string();
+            let mut text = String::from_utf8(dxf)?;
+            let tail = format!("360\r\n{handle}\r\n");
+            while let Some(at) = text.find(&tail) {
+                let key_start = text[..at].trim_end_matches("\r\n").rfind("\r\n").ok_or("the entry's key")? + 2;
+                let group = text[..key_start - 2].rfind("\r\n").map_or(0, |n| n + 2);
+                text.replace_range(group..at + tail.len(), "");
+            }
+            Ok(text.into_bytes())
+        }
+
+        /// A document whose model space extension dictionary holds a purge preventer named `name`,
+        /// and its DXF without the preventer's record.
+        fn source(name: &str) -> Result<(CadDocument, Vec<u8>), Box<dyn std::error::Error>> {
+            let mut doc = CadDocument::with_version(DxfVersion::AC1032);
+            let ms = doc.block_records.get("*Model_Space").ok_or("model space")?.handle;
+            let xd = doc.ensure_extension_dictionary(ms);
+            let h = doc.allocate_handle();
+            let mut p = DynamicBlockObject::new(name, "AcDbDynamicBlockPurgePreventer");
+            p.handle = h;
+            p.owner = xd;
+            p.reactors = vec![xd];
+            p.data = DynamicBlockData::Representation(BlockRepresentationData { flags: 1, block: ms });
+            doc.objects.insert(h, ObjectType::DynamicBlock(p));
+            let Some(ObjectType::Dictionary(d)) = doc.objects.get_mut(&xd) else { return Err("extension dictionary".into()) };
+            d.entries.push(("AcDbDynamicBlockRoundTripPurgePreventer".into(), h));
+            let dxf = dxf_without_preventer(&doc)?;
+            Ok((doc, dxf))
+        }
+
+        /// How many times `pat` occurs in `dxf`.
+        fn count(dxf: &[u8], pat: &str) -> usize {
+            dxf.windows(pat.len()).filter(|w| *w == pat.as_bytes()).count()
+        }
+
+        /// A preventer goes back into the DXF once; a second pass leaves the text alone.
+        #[test]
+        fn a_preventer_goes_back_once() -> Result<(), Box<dyn std::error::Error>> {
+            let (doc, dxf) = source(NAME)?;
+            assert_eq!(count(&dxf, &format!("  0\r\n{NAME}\r\n")), 0, "the record is out");
+            let once = super::add_purge_preventers(dxf, &doc, usize::MAX);
+            assert_eq!(count(&once, &format!("  0\r\n{NAME}\r\n")), 1);
+            assert_eq!(count(&once, "AcDbDynamicBlockRoundTripPurgePreventer"), 1);
+            // Already there: left alone.
+            let twice = super::add_purge_preventers(once.clone(), &doc, usize::MAX);
+            assert_eq!(twice, once);
+            Ok(())
+        }
+
+        /// A DXF that has the record already (acadrust 0.6.9 writes it) keeps it once.
+        #[test]
+        fn a_record_acadrust_wrote_is_not_added_again() -> Result<(), Box<dyn std::error::Error>> {
+            let (doc, _) = source(NAME)?;
+            let mut dxf = Vec::new();
+            acadrust::DxfWriter::new(&doc).write_to_writer(&mut dxf)?;
+            let out = super::add_purge_preventers(dxf, &doc, usize::MAX);
+            assert_eq!(count(&out, &format!("  0\r\n{NAME}\r\n")), 1);
+            Ok(())
+        }
+
+        /// A layer named OBJECTS (its group 2 comes before the OBJECTS section's) doesn't take the
+        /// restored records: they go into the OBJECTS section.
+        #[test]
+        fn a_layer_named_objects_is_not_the_objects_section() -> Result<(), Box<dyn std::error::Error>> {
+            let (mut doc, _) = source(NAME)?;
+            doc.layers.add(acadrust::tables::Layer::new("OBJECTS"))?;
+            let dxf = dxf_without_preventer(&doc)?;
+            let out = super::add_purge_preventers(dxf, &doc, usize::MAX);
+            let text = String::from_utf8_lossy(&out);
+            let section = text.find("  0\r\nSECTION\r\n  2\r\nOBJECTS\r\n").ok_or("OBJECTS section")?;
+            let record = text.find(&format!("  0\r\n{NAME}\r\n")).ok_or("restored record")?;
+            let end = text[section..].find("  0\r\nENDSEC\r\n").ok_or("end of the OBJECTS section")? + section;
+            assert!(section < record && record < end, "the record is inside the OBJECTS section");
+            let entry = text.find("  3\r\nAcDbDynamicBlockRoundTripPurgePreventer\r\n360\r\n").ok_or("dictionary entry")?;
+            assert!(section < entry && entry < record, "the entry is in a dictionary, ahead of the new record");
+            Ok(())
+        }
+
+        /// A dictionary that carries xdata gets its entry before the xdata (the 1001 groups come
+        /// last in a record) and the preventer's record in the section (review on #4974).
+        #[test]
+        fn a_dictionary_with_xdata_gets_its_entry_before_the_xdata() -> Result<(), Box<dyn std::error::Error>> {
+            let (doc, dxf) = source(NAME)?;
+            let text = String::from_utf8(dxf)?;
+            // Mark the model space's extension dictionary as carrying xdata, after its entries.
+            let xd = doc.block_records.get("*Model_Space").and_then(|b| doc.extension_dictionary_handle(b.handle)).ok_or("extension dictionary")?;
+            let head = format!("  0\r\nDICTIONARY\r\n  5\r\n{:X}\r\n", xd.value());
+            let start = text.find(&head).ok_or("the dictionary")?;
+            let end = text[start + head.len()..].find("  0\r\n").ok_or("its end")? + start + head.len();
+            let marked = format!("{}1001\r\nCADCRAFT\r\n1000\r\nx\r\n{}", &text[..end], &text[end..]);
+            let out = String::from_utf8(super::add_purge_preventers(marked.into_bytes(), &doc, usize::MAX))?;
+            let entry = out.find("  3\r\nAcDbDynamicBlockRoundTripPurgePreventer\r\n360\r\n").ok_or("the entry is restored")?;
+            let xdata = out[start..].find("1001\r\nCADCRAFT").ok_or("the xdata")? + start;
+            assert!(start < entry && entry < xdata, "the entry comes before the dictionary's xdata");
+            assert_eq!(out.matches(&format!("  0\r\n{NAME}\r\n")).count(), 1);
+            Ok(())
+        }
+
+        /// Two keys naming one preventer restore it once; a smaller preventer after one that is
+        /// too big for the limit still goes back (review on #4974).
+        #[test]
+        fn one_preventer_is_restored_once_under_two_keys() -> Result<(), Box<dyn std::error::Error>> {
+            let (mut doc, _) = source(NAME)?;
+            let ms = doc.block_records.get("*Model_Space").and_then(|b| doc.extension_dictionary_handle(b.handle)).ok_or("extension dictionary")?;
+            let Some(ObjectType::Dictionary(d)) = doc.objects.get_mut(&ms) else { return Err("dictionary".into()) };
+            let (_, h) = d.entries.last().cloned().ok_or("entry")?;
+            d.entries.push(("AcDbDynamicBlockSecondKey".into(), h));
+            let dxf = dxf_without_preventer(&doc)?;
+            let out = super::add_purge_preventers(dxf, &doc, usize::MAX);
+            assert_eq!(count(&out, &format!("  0\r\n{NAME}\r\n")), 1);
+            Ok(())
+        }
+
+        /// A key with a caret is written escaped, as the DXF reader decodes `^ ` to `^`; the
+        /// preventer's extension dictionary reference goes back when the output holds it (review on
+        /// #4974).
+        #[test]
+        fn a_caret_key_is_escaped_and_the_extension_dictionary_reference_kept() -> Result<(), Box<dyn std::error::Error>> {
+            let (mut doc, _) = source(NAME)?;
+            let xd = doc.block_records.get("*Model_Space").and_then(|b| doc.extension_dictionary_handle(b.handle)).ok_or("extension dictionary")?;
+            for o in doc.objects.values_mut() {
+                match o {
+                    ObjectType::DynamicBlock(p) => p.xdictionary_handle = Some(xd),
+                    ObjectType::Dictionary(d) => d.entries.iter_mut().for_each(|(k, _)| *k = "A^ B^J".into()),
+                    _ => {}
+                }
+            }
+            let dxf = dxf_without_preventer(&doc)?;
+            let out = String::from_utf8(super::add_purge_preventers(dxf, &doc, usize::MAX))?;
+            assert!(out.contains("  3\r\nA^  B^ J\r\n360\r\n"), "the key's carets are escaped");
+            let record = out.find(&format!("  0\r\n{NAME}\r\n")).ok_or("restored record")?;
+            let tail = &out[record..];
+            let group = format!("102\r\n{{ACAD_XDICTIONARY\r\n360\r\n{:X}\r\n102\r\n}}\r\n", xd.value());
+            let at = tail.find(&group).ok_or("the extension dictionary reference")?;
+            assert!(at < tail.find("100\r\nAcDbDynamicBlockPurgePreventer").ok_or("subclass")?, "before the subclass marker");
+            Ok(())
+        }
+
+        /// A name that would break the DXF structure, or a record past the size limit, is left out.
+        #[test]
+        fn a_name_with_a_line_break_or_past_the_limit_is_left_out() -> Result<(), Box<dyn std::error::Error>> {
+            let (doc, dxf) = source(&format!("{NAME}\r\n  0\r\nLINE"))?;
+            assert_eq!(super::add_purge_preventers(dxf.clone(), &doc, usize::MAX), dxf);
+            let (doc, dxf) = source(NAME)?;
+            assert_eq!(super::add_purge_preventers(dxf.clone(), &doc, dxf.len()), dxf);
+            Ok(())
         }
     }
 
@@ -3462,6 +3883,44 @@ mod tests {
         }
     }
 
+    /// A DXF with a LINE at `handle`, in an otherwise minimal drawing.
+    #[cfg(not(no_dwg_bridge))]
+    fn line_at(handle: u64) -> String {
+        format!(
+            "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nSECTION\n  2\nENTITIES\n  0\nLINE\n  5\n{handle:X}\n  8\n0\n 10\n0\n 20\n0\n 30\n0\n 11\n1\n 21\n1\n 31\n0\n  0\nENDSEC\n  0\nEOF\n"
+        )
+    }
+
+    /// A record at the top of the handle range is refused by name, in release builds too, where
+    /// acadrust's allocator used to wrap and the save renumbered handles (cadcraft#4018). A debug
+    /// build failed before the fix only through an overflow panic, so the message is checked.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn a_drawing_without_handle_room_is_refused_by_name() {
+        let err = dxf_to_dwg(line_at(u64::MAX).as_bytes()).unwrap_err();
+        assert!(err.contains("handles are too close"), "{err}");
+
+        // A file whose highest handle passes the scan, followed by more records without handles
+        // than the room left, makes the reader's own allocator wrap. A debug build fails through
+        // the reader's overflow panic instead, so the message is only checked in release.
+        let mut dxf = line_at(u64::MAX - 0x1800);
+        let bare = "  0\nLINE\n  8\n0\n 10\n0\n 20\n0\n 30\n0\n 11\n1\n 21\n1\n 31\n0\n";
+        let at = dxf.find("  0\nENDSEC\n  0\nEOF").unwrap();
+        dxf.insert_str(at, &bare.repeat(0x2000));
+        let err = dxf_to_dwg(dxf.as_bytes()).unwrap_err();
+        assert!(cfg!(debug_assertions) || err.contains("handles are too close"), "{err}");
+    }
+
+    /// Below the headroom a large handle still saves and keeps its value.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn a_large_handle_with_room_keeps_its_value() {
+        let handle = u64::MAX - 2 * native::HANDLE_HEADROOM;
+        let dwg = dxf_to_dwg(line_at(handle).as_bytes()).unwrap();
+        let back = String::from_utf8(dwg_to_dxf(&dwg).unwrap()).unwrap();
+        assert!(back.lines().any(|l| l.trim() == format!("{handle:X}")), "handle {handle:X} is not in the reopened DXF");
+    }
+
     /// The public read reports a panic in the post-read fix-ups as an error: this fails if the
     /// `guarded` call around `post_process` is taken out (#2402).
     #[cfg(not(no_dwg_bridge))]
@@ -4100,6 +4559,39 @@ mod tests {
         let dxf = r2000(b"A\\U+00E7\\U+00E3o");
         let out = native::declare_version(&dxf, acadrust::DxfVersion::AC1032).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), String::from_utf8(dxf).unwrap().replacen("AC1015", "AC1032", 1));
+    }
+
+    /// Declared as 2007 or later, `declare_version` leaves the escapes CADCraft's R2000 DXF writes
+    /// alone; `decode_escapes`, which `convert` runs on it, turns them into their characters (a
+    /// surrogate pair into one), and an escaped backslash (`\U+005C`) gives back a literal
+    /// escape. A malformed escape stays as it is, and so does one for a line break, so no value is
+    /// cut in two; acadrust drops a lone surrogate.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn declare_version_decodes_escapes_for_utf8_versions() {
+        let cases: [(&[u8], &str); 7] = [
+            (b"A\\U+00E7\\U+00E3o", "Ação"),
+            (b"M\xe9dia \\U+03A9 \\U+6F22", "Média Ω 漢"),
+            (b"\\U+D83D\\U+DE00!", "😀!"),
+            (b"\\U+005CU+00E9", "\\U+00E9"),
+            (b"\\U+00G9 \\U+12", "\\U+00G9 \\U+12"),
+            (b"\\U+D800x", "x"),
+            (b"a\\U+000Ab", "a\\U+000Ab"),
+        ];
+        for (value, want) in cases {
+            let out = native::declare_version(&r2000(value), acadrust::DxfVersion::AC1032).unwrap();
+            let out = std::str::from_utf8(&out).unwrap();
+            let out = native::decode_escapes(out).unwrap_or_else(|| out.to_string());
+            let doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(out.into_bytes())).unwrap().read().unwrap();
+            let text = doc.entities().find_map(|e| match e {
+                acadrust::entities::EntityType::Text(t) => Some(t.value.clone()),
+                _ => None,
+            });
+            assert_eq!(text.as_deref(), Some(want), "{}", String::from_utf8_lossy(value));
+        }
+        // Read as an older version the escapes stay for acadrust's code page reader.
+        let legacy = native::declare_version(&r2000(b"A\\U+00E7"), acadrust::DxfVersion::AC1018).unwrap();
+        assert!(legacy.windows(8).any(|w| w == b"A\\U+00E7"), "{}", String::from_utf8_lossy(&legacy));
     }
 
     /// The code-page escapes of each line are decoded as acadrust decodes them before 2007

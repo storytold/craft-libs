@@ -278,6 +278,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let over = self.hovered_row(cx, layout);
         let held = lead.is_some() && self.lead.rested != lead && over.is_some_and(|row| lead.as_ref() == Some(&self.source.key(row)));
         let (ctx, id) = (cx.core.ctx.clone(), cx.core.id);
+        // Another lead restarts the wait: a rest that fired for the last lead does not hold off the next one, even when
+        // the pointer is on it in the first pass after.
+        let timed = cx.core.memory.shown::<Option<C::Key>>(sub(id, "rest key"));
+        if *timed != lead {
+            *timed = lead.clone();
+            crate::contract::overlay::dwell(&ctx, &mut *cx.core.memory, id, "rest", false, crate::contract::tooltip::DELAY);
+        }
         if crate::contract::overlay::dwell(&ctx, &mut *cx.core.memory, id, "rest", held, crate::contract::tooltip::DELAY)
             && let Some(key) = lead
         {

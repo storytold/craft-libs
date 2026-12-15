@@ -8,8 +8,8 @@ use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{
     Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, Momentary, MomentaryCommands, MomentaryKeys,
-    MomentaryTool, NavigationOptions, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath, ToolPointer,
-    ToolRegion, canvas_space, tool_pass,
+    MomentaryTool, NavigationOptions, ScrollBounds, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolInput,
+    ToolKey, ToolPath, ToolPointer, ToolRegion, ViewTarget, canvas_space, tool_pass,
 };
 use craft_ui::canvas_controls::Measure;
 use craft_ui::contract::tooltip::DELAY;
@@ -24,6 +24,7 @@ use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{self, AppCatalog, Binding, CommandDef, CommandGate, CommandInput, CommandSet as _, FirePhase, FireSource, Scope};
 use craft_ui::runtime::drag;
+use craft_ui::runtime::env::with_env;
 use craft_ui::runtime::frame;
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::style::{DataColor, StyleCx};
@@ -460,12 +461,185 @@ impl CanvasTool for Band {
     }
 }
 
+#[derive(Default)]
+struct PointerScroller {
+    sampled: Vec<Point>,
+    inset: f32,
+    snaps: bool,
+}
+
+impl CanvasTool for PointerScroller {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.sampled.push(cx.space().expect("the document view").view.to_doc(pointer.pos));
+        if self.snaps {
+            let mut targets = SnapTargets::new();
+            targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::LayerEdge));
+            let (_, lines) = targets.snap_rect(craft_behavior::kurbo::Rect::new(99.0, 0.0, 109.0, 10.0), 2.0);
+            cx.add_snapped(lines);
+        }
+    }
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn pointer_autoscroll_area(&self, mut view: Rect, _: &craft_ui::runtime::env::Env) -> Option<Rect> {
+        view.max -= Vec2::splat(self.inset);
+        Some(view)
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Freehand("the probe samples the pointer")
+    }
+}
+
+#[trial]
+fn pointer_autoscroll_samples_the_moved_view_and_steps_only_for_pointer_events() {
+    let tool = Rc::new(RefCell::new(PointerScroller::default()));
+    let (mut fixture, view) = scroll_canvas(Rc::clone(&tool), 0.0);
+    fixture.pixels_per_point(1.0).settle();
+    let initial = view.get().expect("the canvas ran");
+    let inside = Pos2::new(initial.rect.right() - 1.0, initial.rect.center().y);
+    let outside = Pos2::new(initial.rect.right() + 24.0, initial.rect.top() - 16.0);
+    fixture.frame(vec![pointer::moved(initial.rect.center()), pointer::press(initial.rect.center())]);
+    fixture.frame(vec![pointer::moved(inside)]).idle(2);
+    assert_eq!(view.get().unwrap().center, initial.center, "the inner edge is still inside the image area");
+    let sampled_before = tool.borrow().sampled.len();
+
+    fixture.frame(vec![pointer::moved(outside), pointer::moved(outside + Vec2::X)]);
+    let moved = view.get().unwrap();
+    assert!(moved.center.x > initial.center.x && moved.center.y < initial.center.y, "both axes step at the corner");
+    let move_step = initial.unmap_vec(Vec2::new(24.5, -16.0));
+    assert!((moved.center - initial.center - move_step).hypot() < 0.01, "both half-distance steps add in screen space");
+    assert_eq!(tool.borrow().sampled.len(), sampled_before + 2, "both moves reached the tool");
+    let sample = *tool.borrow().sampled.last().unwrap();
+    let expected = moved.to_doc(outside + Vec2::X);
+    assert!((sample - expected).hypot() < 0.3, "sample {sample:?} follows the published view {expected:?}");
+
+    fixture.idle(5);
+    assert_eq!(view.get().unwrap().center, moved.center, "idle passes must not pan");
+    assert_eq!(tool.borrow().sampled.len(), sampled_before + 2, "idle passes must not sample");
+
+    fixture.frame(vec![pointer::release(outside + Vec2::X)]);
+    let released = view.get().unwrap();
+    assert!(released.center.x > moved.center.x && released.center.y < moved.center.y, "release takes one final step");
+    let release_step = moved.unmap_vec(Vec2::new(12.5, -8.0));
+    assert!((released.center - moved.center - release_step).hypot() < 0.01, "release adds only one half-distance step");
+    assert_eq!(tool.borrow().sampled.len(), sampled_before + 3, "the scrolled release samples once");
+}
+
+#[trial]
+fn pointer_autoscroll_uses_the_tool_area_inside_the_canvas_and_respects_document_bounds() {
+    let inset = 24.0;
+    let tool = Rc::new(RefCell::new(PointerScroller { inset, ..Default::default() }));
+    let (mut fixture, view) = scroll_canvas(Rc::clone(&tool), 0.0);
+    fixture.pixels_per_point(1.0).settle();
+    let mut initial = view.get().expect("the canvas ran");
+    let right_limit = DOCUMENT.width - f64::from(initial.rect.width()) / (2.0 * initial.zoom);
+    initial.center.x = right_limit - 1.0;
+    view.set(Some(initial));
+
+    let center = initial.rect.center();
+    let inside = Pos2::new(initial.rect.right() - inset - 2.0, center.y);
+    let outside = Pos2::new(initial.rect.right() - 6.0, center.y);
+    assert!(initial.rect.contains(outside), "the pointer stays inside the canvas");
+    fixture.frame(vec![pointer::moved(center), pointer::press(center)]);
+    fixture.frame(vec![pointer::moved(inside)]);
+    let before = view.get().unwrap();
+    assert_eq!(before.center, initial.center, "the pointer is still inside the tool area");
+
+    fixture.frame(vec![pointer::moved(outside)]);
+    let moved = view.get().unwrap();
+    assert!(moved.center.x > before.center.x, "crossing the tool area scrolls inside the canvas");
+    assert!((moved.center.x - right_limit).abs() < 0.01, "scroll stops at the document edge");
+    let sampled = *tool.borrow().sampled.last().unwrap();
+    assert!((sampled - moved.to_doc(outside)).hypot() < 0.3, "sampling uses the clamped view");
+}
+
+#[trial]
+fn pointer_autoscroll_still_steps_a_turned_view_with_overscroll_on() {
+    let tool = Rc::new(RefCell::new(PointerScroller::default()));
+    let view = Rc::new(Cell::new(None::<CanvasView>));
+    let (shown_tool, shown_view) = (Rc::clone(&tool), Rc::clone(&view));
+    let mut navigation = NavigationOptions::default();
+    navigation.overscroll = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let current = shown_view.get().unwrap_or_else(|| {
+            let mut start = CanvasView::new(room, Point::new(600.0, 450.0), 4.0);
+            start.rotation = 90.0;
+            start
+        });
+        let mut reply = None;
+        let shown = Canvas::new("Document").document(DOCUMENT).navigation(navigation).view(current).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut()));
+            }
+        });
+        shown_view.set(Some(reply.unwrap_or_default().view.or(shown.output.view).unwrap_or(current)));
+    });
+    fixture.pixels_per_point(1.0).settle();
+    let initial = view.get().expect("the canvas ran");
+    let center = initial.rect.center();
+    let outside = Pos2::new(initial.rect.right() + 24.0, center.y);
+    fixture.frame(vec![pointer::moved(center), pointer::press(center)]);
+    fixture.frame(vec![pointer::moved(outside)]);
+    let moved = view.get().unwrap();
+    let step = moved.map_vec(moved.center - initial.center);
+    assert!(step.x > 0.0 && step.y.abs() < 0.01, "the view steps toward the pointer on screen: {step:?}");
+    let sampled = *tool.borrow().sampled.last().expect("the move reached the tool");
+    assert!((sampled - moved.to_doc(outside)).hypot() < 0.3, "sampling uses the scrolled view");
+}
+
+#[trial]
+fn a_pointer_autoscroll_release_replaces_the_move_snap_lines_in_the_same_pass() {
+    let tool = Rc::new(RefCell::new(PointerScroller { snaps: true, ..Default::default() }));
+    let committed_lines = Rc::new(Cell::new(None));
+    let observed = Rc::clone(&committed_lines);
+    let (mut fixture, view) = scroll_canvas_observing(Rc::clone(&tool), 0.0, move |reply| {
+        if reply.gesture == Some(GesturePhase::Commit) {
+            observed.set(Some(reply.snapped.len()));
+        }
+    });
+    fixture.pixels_per_point(1.0).settle();
+    let initial = view.get().expect("the canvas ran");
+    let center = initial.rect.center();
+    let outside = Pos2::new(initial.rect.right() + 24.0, center.y);
+    fixture.frame(vec![pointer::moved(center), pointer::press(center)]);
+    // Report DragStart while the pointer is still inside. The next pass can then deliver
+    // both its move and release without deferring the release behind DragStart.
+    fixture.frame(vec![pointer::moved(center + Vec2::new(20.0, 0.0))]);
+    assert_eq!(view.get().unwrap().center, initial.center, "starting the drag inside does not scroll");
+    let before = tool.borrow().sampled.len();
+
+    fixture.frame(vec![pointer::moved(outside), pointer::release(outside + Vec2::X)]);
+    let released = view.get().expect("the canvas reported its released view");
+    let step = initial.unmap_vec(Vec2::new(24.5, 0.0));
+    assert!((released.center - initial.center - step).hypot() < 0.01, "move and release both scroll in this pass");
+    assert_eq!(tool.borrow().sampled.len(), before + 2, "the move and release both sampled");
+    assert_eq!(committed_lines.get(), Some(1), "only the final sample's snap line remains");
+}
+
 type BandCanvas = (Fixture, Rc<RefCell<Band>>, Rc<Cell<Option<CanvasView>>>);
 
 /// A canvas inset in the room, so the window has room outside it, shown as an app runs it: the document is zoomed in
 /// past the canvas, and the app moves its view by the host's `scroll`. The view starts turned by `rotation` degrees.
 /// Returns the fixture and the app's view.
 fn scroll_canvas<T: CanvasTool + 'static>(tool: Rc<RefCell<T>>, rotation: f64) -> (Fixture, Rc<Cell<Option<CanvasView>>>) {
+    scroll_canvas_observing(tool, rotation, |_| {})
+}
+
+fn scroll_canvas_observing<T: CanvasTool + 'static>(
+    tool: Rc<RefCell<T>>,
+    rotation: f64,
+    mut observe: impl FnMut(&ToolHostResponse) + 'static,
+) -> (Fixture, Rc<Cell<Option<CanvasView>>>) {
     let view = Rc::new(Cell::new(None::<CanvasView>));
     let shown_view = Rc::clone(&view);
     let mut fixture = Fixture::new(move |ui| {
@@ -482,6 +656,7 @@ fn scroll_canvas<T: CanvasTool + 'static>(tool: Rc<RefCell<T>>, rotation: f64) -
             }
         });
         let reply = reply.unwrap_or_default();
+        observe(&reply);
         let mut next = reply.view.or(shown.output.view).unwrap_or(current);
         if let Some(step) = reply.scroll
             && Autoscroll::scroll(&mut next, step, DOCUMENT).is_some()
@@ -586,6 +761,8 @@ enum Crowd {
     MomentaryHand,
     SecondCanvas,
     Modal,
+    /// A floating panel: window rank, taking keys only inside its own focus scope.
+    FloatingPanel,
 }
 
 /// A `Band` canvas inset in the room with one `Crowd` around it. Returns the fixture, the app's view and the canvas's
@@ -629,6 +806,12 @@ fn crowded_canvas(crowd: Crowd) -> CanvasRig<Rect> {
                 Text::new("Modal").show(ui);
             });
         }
+        if crowd == Crowd::FloatingPanel {
+            let mut open = true;
+            Dialog::new("Beside the canvas").modeless().opened(Bind::bound(&mut open)).show(ui, |ui, _| {
+                Text::new("Panel").show(ui);
+            });
+        }
         let reply = reply.unwrap_or_default();
         let mut next = reply.view.or(shown.output.view).unwrap_or(current);
         if let Some(step) = reply.scroll
@@ -643,7 +826,7 @@ fn crowded_canvas(crowd: Crowd) -> CanvasRig<Rect> {
 }
 
 fn a_hover_past_the_edge_scrolls_nothing_under_a_momentary_tool_a_modal_or_another_canvas() {
-    for crowd in [Crowd::Nothing, Crowd::MomentaryHand, Crowd::SecondCanvas, Crowd::Modal] {
+    for crowd in [Crowd::Nothing, Crowd::MomentaryHand, Crowd::SecondCanvas, Crowd::Modal, Crowd::FloatingPanel] {
         let (mut fixture, view, canvas) = crowded_canvas(crowd);
         let canvas = canvas.get();
         // Over the second canvas the pointer is past the first's edge and inside the other's background.
@@ -656,8 +839,8 @@ fn a_hover_past_the_edge_scrolls_nothing_under_a_momentary_tool_a_modal_or_anoth
         let entered = view.get().expect("the canvas ran").center;
         fixture.idle(3);
         let rested = view.get().expect("the canvas ran").center;
-        if crowd == Crowd::Nothing {
-            assert!(rested.x > entered.x, "the rig scrolls when nothing is in the way: {entered:?} -> {rested:?}");
+        if matches!(crowd, Crowd::Nothing | Crowd::FloatingPanel) {
+            assert!(rested.x > entered.x, "{crowd:?}: the rig scrolls when nothing that takes the keys is in the way: {entered:?} -> {rested:?}");
         } else {
             assert_eq!(rested, entered, "{crowd:?}: a pointer resting past the edge scrolls nothing");
         }
@@ -839,6 +1022,8 @@ struct Setup {
     rerun: Rc<Cell<bool>>,
     /// Requests explicit cancellation through the host on the next canvas body pass.
     cancel: Rc<Cell<bool>>,
+    /// Set by a trial: the host is disabled while it holds `true`.
+    disabled: Rc<Cell<bool>>,
 }
 
 /// A canvas at 100 % with a `Probe` as the selected tool and two stand-in probes, `command` and `alt`.
@@ -880,7 +1065,8 @@ impl Rig {
                     let mut host = ToolHost::new()
                         .stand_in(StandInKey::Command, &mut *command)
                         .stand_in(StandInKey::Alt, &mut *alt)
-                        .smart_guide_color(setup.smart_color);
+                        .smart_guide_color(setup.smart_color)
+                        .enabled(!setup.disabled.get());
                     if let Some(momentary) = setup.momentary.as_mut() {
                         host = host.momentary(momentary);
                     }
@@ -1243,6 +1429,290 @@ fn a_pass_with_only_a_key_or_modifier_change_re_hovers_a_still_pointer_and_re_dr
     rig.fixture.frame(vec![key_press(Key::B, Modifiers::NONE)]);
     assert_eq!(count(&rig, "main drag"), 1, "a key press drags the still press once, the rerun pass not again: {:?}", rig.calls());
     rig.fixture.frame(vec![pointer::release(at + BY)]);
+}
+
+/// Scrolling the view under a still held drag — by the wheel or by the app advancing its view (autoscroll) — delivers
+/// one `drag` at the new document point, not again in a rerun pass or an idle pass; a tool that moves the view itself
+/// gets no second `drag` when the next pass shows the view it set.
+#[trial]
+fn a_view_scroll_under_a_still_pointer_updates_a_held_drag_once() {
+    #[derive(Default)]
+    struct ViewDragProbe {
+        doc_points: Vec<Point>,
+        pans_own_view: bool,
+    }
+
+    impl CanvasTool for ViewDragProbe {
+        fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+            ToolAction::Claimed
+        }
+
+        fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+            if let Some(space) = cx.space() {
+                self.doc_points.push(space.view.to_doc(pointer.pos));
+                if self.pans_own_view {
+                    let mut next = space.target();
+                    next.center.x += 25.0;
+                    cx.pan_view(next, false);
+                }
+            }
+        }
+
+        fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+        fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+        fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+        fn command_form(&self) -> ToolPath {
+            ToolPath::Command("the Select Area... command")
+        }
+    }
+
+    let probe = Rc::new(RefCell::new(ViewDragProbe::default()));
+    let view = Rc::new(Cell::new(None::<CanvasView>));
+    let rerun = Rc::new(Cell::new(false));
+    let (shown_probe, shown_view, shown_rerun) = (Rc::clone(&probe), Rc::clone(&view), Rc::clone(&rerun));
+    let mut navigation = NavigationOptions::default();
+    navigation.eased_wheel = false;
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 4.0));
+        let mut reply = None;
+        let shown = Canvas::new("Document").document(DOCUMENT).navigation(navigation).view(current).show(ui, |ui, cx| {
+            if let Some(pass) = tool_pass(&cx.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *shown_probe.borrow_mut()));
+            }
+        });
+        let reply = reply.unwrap_or_default();
+        shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
+        if shown_rerun.replace(false) && frame::discardable(ui.ctx()) {
+            frame::discard_pass(ui.ctx(), "a trial reruns the pass");
+        }
+    });
+    fixture.settle();
+
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    let held = at + Vec2::new(20.0, 12.0);
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::moved(held)]);
+    let start_doc = *probe.borrow().doc_points.last().expect("the initial drag ran");
+    probe.borrow_mut().doc_points.clear();
+    fixture.idle(1);
+    assert!(probe.borrow().doc_points.is_empty(), "an idle pass with an unmoved view delivers no drag");
+
+    rerun.set(true);
+    fixture.frame(vec![
+        pointer::moved(held),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -80.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    let wheeled = probe.borrow().doc_points.clone();
+    assert_eq!(wheeled.len(), 1, "a wheel scroll under a still pointer drags once, the rerun pass not again: {wheeled:?}");
+    assert!(wheeled[0].y > start_doc.y, "scrolling down moves the document point under the still pointer down: {start_doc:?} -> {:?}", wheeled[0]);
+
+    probe.borrow_mut().doc_points.clear();
+    let mut scrolled = view.get().expect("the canvas ran");
+    scrolled.center.y += 40.0;
+    view.set(Some(scrolled));
+    rerun.set(true);
+    fixture.frame(Vec::new());
+    let app_scrolled = probe.borrow().doc_points.clone();
+    assert_eq!(app_scrolled.len(), 1, "an app-driven view scroll under a still pointer drags once: {app_scrolled:?}");
+    assert!(
+        app_scrolled[0].y > wheeled[0].y,
+        "advancing the view center moves the dragged document point further: {:?} -> {:?}",
+        wheeled[0],
+        app_scrolled[0]
+    );
+
+    probe.borrow_mut().doc_points.clear();
+    fixture.idle(1);
+    assert!(probe.borrow().doc_points.is_empty(), "resting after the scroll delivers no more drags");
+    fixture.frame(vec![pointer::release(held)]);
+
+    // A tool that pans the view itself gets no extra drag when the next pass shows the view it asked for.
+    probe.borrow_mut().pans_own_view = true;
+    probe.borrow_mut().doc_points.clear();
+    let before_pan = view.get().expect("the canvas ran").center;
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::moved(held)]);
+    assert_ne!(view.get().expect("the canvas ran").center, before_pan, "the tool panned the view");
+    assert_eq!(probe.borrow().doc_points.len(), 1, "the pointer move dragged once");
+    probe.borrow_mut().doc_points.clear();
+    fixture.idle(2);
+    assert!(probe.borrow().doc_points.is_empty(), "showing the tool's own panned view on resting passes delivers no extra drag");
+    fixture.frame(vec![pointer::release(held)]);
+}
+
+/// A view-only tool (`HandTool`) does not receive a synthetic `drag` when the wheel scrolls the view under a still held
+/// pointer, so the wheel's scroll is not overwritten from the Hand gesture's press snapshot.
+#[trial]
+fn a_wheel_scroll_during_a_still_hand_drag_keeps_the_scrolled_view() {
+    let view = Rc::new(Cell::new(None::<CanvasView>));
+    let shown_view = Rc::clone(&view);
+    let mut navigation = NavigationOptions::default();
+    navigation.eased_wheel = false;
+    navigation.flick_panning = false;
+    let mut hand = HandTool::new(navigation);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 4.0));
+        let mut reply = None;
+        let shown = Canvas::new("Document").document(DOCUMENT).navigation(navigation).view(current).show(ui, |ui, cx| {
+            if let Some(pass) = tool_pass(&cx.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut hand));
+            }
+        });
+        let reply = reply.unwrap_or_default();
+        shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
+    });
+    fixture.settle();
+
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    let held = at + Vec2::new(24.0, 0.0);
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::moved(held)]);
+    let panned = view.get().expect("the canvas ran").center;
+
+    fixture.frame(vec![
+        pointer::moved(held),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -80.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    let scrolled = view.get().expect("the canvas ran").center;
+    assert!(scrolled.y > panned.y, "the wheel scrolls the view while the held Hand pointer is still: {panned:?} -> {scrolled:?}");
+    fixture.idle(2);
+    assert_eq!(view.get().expect("the canvas ran").center, scrolled, "resting passes keep the wheel-scrolled view");
+    fixture.frame(vec![pointer::release(held)]);
+}
+
+/// When a released momentary Hand continues gliding while a content tool holds a still drag, each glide step updates
+/// the held drag once with the glided view (clamped to the canvas's scroll bounds when the glide hits a limit), and
+/// stopping the glide delivers no duplicate drag on resting passes.
+#[trial]
+fn a_gliding_momentary_hand_updates_a_held_drag_and_stops_without_a_duplicate_drag() {
+    #[derive(Default)]
+    struct GlideDragProbe {
+        doc_points: Vec<Point>,
+    }
+
+    impl CanvasTool for GlideDragProbe {
+        fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+            ToolAction::Claimed
+        }
+
+        fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+            if let Some(space) = cx.space() {
+                self.doc_points.push(space.view.to_doc(pointer.pos));
+            }
+        }
+
+        fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+        fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+        fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+        fn command_form(&self) -> ToolPath {
+            ToolPath::Command("the Select Area... command")
+        }
+    }
+
+    const DT: f64 = 1.0 / 60.0;
+    for (start_x, hits_limit) in [(600.0, false), (150.0, true)] {
+        let probe = Rc::new(RefCell::new(GlideDragProbe::default()));
+        let view = Rc::new(Cell::new(None::<CanvasView>));
+        let (shown_probe, shown_view) = (Rc::clone(&probe), Rc::clone(&view));
+        let mut navigation = NavigationOptions::default();
+        navigation.flick_panning = true;
+        navigation.eased_wheel = false;
+        navigation.overscroll = false;
+        let mut momentary = Momentary::new(navigation);
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(start_x, 450.0), 4.0));
+            let mut reply = None;
+            let shown = Canvas::new("Document")
+                .document(ViewTarget::new(DOCUMENT).scroll(ScrollBounds::Image))
+                .navigation(navigation)
+                .view(current)
+                .show(ui, |ui, cx| {
+                    if let Some(pass) = tool_pass(&cx.env) {
+                        reply = Some(ToolHost::new().momentary(&mut momentary).run(ui, &pass, &mut *shown_probe.borrow_mut()));
+                    }
+                });
+            let reply = reply.unwrap_or_default();
+            shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
+        });
+        fixture.settle();
+
+        let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+        fixture.frame(vec![pointer::moved(at), key_press(Key::Space, Modifiers::NONE)]);
+        fixture.frame(vec![pointer::press(at)]);
+        for step in 1..=8 {
+            let pos = at + Vec2::new(20.0 * step as f32, 0.0);
+            fixture.advance(DT).frame(vec![pointer::moved(pos)]);
+        }
+        let flick_end = at + Vec2::new(160.0, 0.0);
+        fixture.advance(DT).frame(vec![pointer::release(flick_end), key_release(Key::Space, Modifiers::NONE)]);
+
+        // Start a content-tool drag immediately while the released momentary Hand is still gliding.
+        let held = at + Vec2::new(20.0, 12.0);
+        fixture.advance(DT).frame(vec![pointer::moved(at), pointer::press(at)]);
+        fixture.advance(DT).frame(vec![pointer::moved(held)]);
+        let drag_start_center = view.get().expect("the canvas ran").center;
+        probe.borrow_mut().doc_points.clear();
+
+        if !hits_limit {
+            // Advance on one pass with both an external view shift and the running glide.
+            let mut shifted = view.get().expect("the canvas ran");
+            shifted.center.y += 16.0;
+            view.set(Some(shifted));
+            fixture.advance(DT).frame(Vec::new());
+            let returned = view.get().expect("the canvas ran");
+            assert_eq!(probe.borrow().doc_points.len(), 1, "combined external scroll and glide step delivers one drag");
+            let delivered = probe.borrow().doc_points[0];
+            let expected = returned.to_doc(held);
+            assert!((delivered - expected).hypot() < 1e-6, "delivered {delivered:?} matches returned view {expected:?}");
+        }
+
+        let mut moved_frames = usize::from(!hits_limit);
+        for _ in 0..180 {
+            let before = view.get().expect("the canvas ran").center;
+            let count_before = probe.borrow().doc_points.len();
+            fixture.advance(DT).frame(Vec::new());
+            let after_view = view.get().expect("the canvas ran");
+            let after = after_view.center;
+            let count_after = probe.borrow().doc_points.len();
+            if after != before {
+                moved_frames += 1;
+                assert_eq!(count_after, count_before + 1, "each glide step updates the still held drag once");
+                let delivered = *probe.borrow().doc_points.last().expect("drag recorded");
+                let expected = after_view.to_doc(held);
+                assert!((delivered - expected).hypot() < 1e-6, "delivered {delivered:?} matches clamped returned view {expected:?}");
+            } else {
+                assert_eq!(count_after, count_before, "once the glide stops moving the view, resting passes deliver no duplicate drag");
+            }
+        }
+        if !hits_limit {
+            assert!(moved_frames >= 3, "the momentary Hand glide advanced across multiple still-drag passes ({moved_frames})");
+            assert!(view.get().expect("the canvas ran").center.x < drag_start_center.x, "the flick glide panned the view further left");
+        } else {
+            assert!(moved_frames >= 1, "the boundary glide advanced into the scroll limit ({moved_frames})");
+        }
+        let settled_points = probe.borrow().doc_points.len();
+        fixture.idle(3);
+        assert_eq!(probe.borrow().doc_points.len(), settled_points, "idle passes after the glide finishes deliver no extra drag");
+        fixture.frame(vec![pointer::release(held)]);
+    }
 }
 
 /// A pointer move to the position of the last move does not hover the still pointer again, in any number of passes. A
@@ -1762,7 +2232,7 @@ fn momentary_canvas(main: Probe) -> CanvasRig<Id> {
 
 /// `momentary_canvas` with `body` as the canvas's body.
 fn momentary_canvas_with(main: Probe, body: impl FnMut(&mut egui::Ui, &mut craft_ui::contract::BodyCx<'_>) + 'static) -> CanvasRig<Id> {
-    momentary_canvas_under(NavigationOptions::default(), Rc::default(), main, body)
+    momentary_canvas_under(NavigationOptions::default(), Rc::default(), main, None, body)
 }
 
 /// `momentary_canvas_with` under the navigation choices `options`, its host told in each pass whether the pointer
@@ -1771,6 +2241,7 @@ fn momentary_canvas_under(
     options: NavigationOptions,
     navigates: Rc<Cell<bool>>,
     main: Probe,
+    editor: Option<craft_ui::primitives::EditorPurpose>,
     mut body: impl FnMut(&mut egui::Ui, &mut craft_ui::contract::BodyCx<'_>) + 'static,
 ) -> CanvasRig<Id> {
     let main = RefCell::new(main);
@@ -1781,7 +2252,11 @@ fn momentary_canvas_under(
         let room = ui.available_rect_before_wrap();
         let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 4.0));
         let mut reply = None;
-        let shown = Canvas::new("Document").document(DOCUMENT).view(current).show(ui, |ui, cx| {
+        let mut component = Canvas::new("Document").document(DOCUMENT).view(current);
+        if let Some(purpose) = editor {
+            component = component.editor(purpose);
+        }
+        let shown = component.show(ui, |ui, cx| {
             body(ui, cx);
             if let Some(pass) = tool_pass(&cx.env) {
                 reply = Some(ToolHost::new().momentary(&mut set).navigates(navigates.get()).run(ui, &pass, &mut *main.borrow_mut()));
@@ -1793,6 +2268,37 @@ fn momentary_canvas_under(
     });
     fixture.settle();
     (fixture, view, canvas)
+}
+
+#[trial]
+fn a_queued_space_leaves_a_focused_document_editors_tool_selected() {
+    let log = Log::default();
+    let (mut fixture, view, canvas) = momentary_canvas_under(
+        NavigationOptions::default(),
+        Rc::default(),
+        Probe::new("main", &log),
+        Some(craft_ui::primitives::EditorPurpose::Text),
+        |_, _| {},
+    );
+    let document = fixture.by_role(Role::CANVAS)[0];
+    fixture.click(&document).settle();
+    assert!(craft_ui::runtime::focus::has(fixture.ctx(), canvas.get()), "the document editor has focus");
+    log.borrow_mut().clear();
+    let at = document.rect.center();
+    let before = view.get().expect("the canvas ran").center;
+    let space = craft_keymap::Key::Space;
+    for input in [
+        ToolInput::hold(space),
+        ToolInput::down(PointerButton::Primary, at),
+        ToolInput::moved(at + BY),
+        ToolInput::up(at + BY),
+        ToolInput::let_go(space),
+    ] {
+        ToolHost::inject(fixture.ctx(), canvas.get(), input);
+    }
+    fixture.run_injected();
+    assert_eq!(view.get().expect("the canvas ran").center, before, "Space does not pan while the editor has focus");
+    assert!(log.borrow().iter().any(|call| call == "main drag"), "the drag reaches the selected tool");
 }
 
 #[trial]
@@ -1827,7 +2333,8 @@ fn a_queued_space_held_over_a_press_pans_with_the_hand_and_the_press_after_its_r
 fn a_press_the_host_says_navigates_pans_with_the_hand_to_its_release() {
     let log = Log::default();
     let navigates = Rc::new(Cell::new(true));
-    let (mut fixture, view, _) = momentary_canvas_under(NavigationOptions::default(), Rc::clone(&navigates), Probe::new("main", &log), |_, _| {});
+    let (mut fixture, view, _) =
+        momentary_canvas_under(NavigationOptions::default(), Rc::clone(&navigates), Probe::new("main", &log), None, |_, _| {});
     let at = fixture.by_role(Role::CANVAS)[0].rect.center();
     let before = view.get().expect("the canvas ran").center;
     fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY * 0.5)]);
@@ -1851,7 +2358,7 @@ fn space_pressed_again_moves_a_cmd_space_zoom_rectangle() {
     let mut options = NavigationOptions::default();
     options.scrubby_zoom = false;
     options.animated_zoom = false;
-    let (mut fixture, view, _) = momentary_canvas_under(options, Rc::default(), Probe::new("main", &log), |_, _| {});
+    let (mut fixture, view, _) = momentary_canvas_under(options, Rc::default(), Probe::new("main", &log), None, |_, _| {});
     let room = fixture.by_role(Role::CANVAS)[0].rect;
     let at = room.center() - Vec2::new(180.0, 90.0);
     let before = view.get().expect("the canvas ran").zoom;
@@ -1993,6 +2500,120 @@ fn space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding() {
     assert!(space_runs_the_app_command(false, MomentaryKeys::PassedOn), "without the momentary set Space reaches the app's binding");
     assert!(!space_runs_the_app_command(true, MomentaryKeys::Taken), "by default, with the momentary set Space is the canvas's Hand");
     assert!(!space_runs_the_app_command(false, MomentaryKeys::Taken), "by default the canvas keeps Space without the momentary set too");
+}
+
+/// An app can pass Space through an individual `Canvas` (`Canvas::momentary_keys`) or subtree (`with_env`) that
+/// runs no momentary tools — including a canvas with no `ToolHost` — while leaving other canvases at `Taken`.
+#[trial]
+fn momentary_keys_can_be_passed_on_per_canvas_or_subtree() {
+    const PLAY: &str = "spacePerCanvasTrial.play";
+
+    enum Target {
+        PerCanvas(Option<MomentaryKeys>),
+        Subtree(bool),
+    }
+
+    let space_reaches_app = |target: Target, with_host: bool, hover_while_elsewhere_focused: bool| {
+        let log = Log::default();
+        let main = Rc::new(RefCell::new(Probe::new("main", &log)));
+        let canvas = Rc::new(Cell::new(Id::NULL));
+        let shown_canvas = Rc::clone(&canvas);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = Button::new("Elsewhere").show(ui);
+            let show_canvas = |ui: &mut egui::Ui, per_canvas: Option<MomentaryKeys>| {
+                let mut builder = Canvas::new("Document").document(DOCUMENT);
+                if let Some(keys) = per_canvas {
+                    builder = builder.momentary_keys(keys);
+                }
+                let shown = builder.show(ui, |ui, cx| {
+                    if with_host && let Some(pass) = tool_pass(&cx.env) {
+                        let _ = ToolHost::new().run(ui, &pass, &mut *main.borrow_mut());
+                    }
+                });
+                shown_canvas.set(shown.output.response.id);
+            };
+            match target {
+                Target::PerCanvas(keys) => show_canvas(ui, keys),
+                Target::Subtree(passed_on) => {
+                    if passed_on {
+                        with_env(
+                            ui,
+                            |o| {
+                                o.values.set(MomentaryKeys::PassedOn);
+                            },
+                            |ui| show_canvas(ui, None),
+                        );
+                    } else {
+                        show_canvas(ui, None);
+                    }
+                }
+            }
+        });
+        let space = Binding::parse("Space").expect("the trial's chord parses");
+        let catalog =
+            AppCatalog::new(vec![CommandDef::new(PLAY, "Play", Scope::app()).with_default(space)], 1).expect("the trial's catalog is taken");
+        fixture.commands(CommandInput::new().catalog(catalog)).settle();
+        if hover_while_elsewhere_focused {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            assert_ne!(fixture.focused(), Some(canvas.get()), "first Tab focuses the button");
+            let rect = fixture.by_role(Role::CANVAS)[0].rect;
+            fixture.frame(vec![pointer::moved(rect.center())]).settle();
+        } else {
+            fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle().idle(4);
+            assert_eq!(fixture.focused(), Some(canvas.get()), "second Tab focuses the canvas");
+        }
+        frame::take_output(fixture.ctx());
+        fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+        frame::take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id.as_str() == PLAY)
+    };
+
+    assert!(!space_reaches_app(Target::PerCanvas(None), true, false), "default keeps Space with a non-momentary host");
+    assert!(
+        space_reaches_app(Target::PerCanvas(Some(MomentaryKeys::PassedOn)), true, false),
+        "Canvas::momentary_keys(PassedOn) passes Space through a non-momentary host"
+    );
+    assert!(!space_reaches_app(Target::PerCanvas(None), false, false), "default keeps Space with no ToolHost");
+    assert!(
+        space_reaches_app(Target::PerCanvas(Some(MomentaryKeys::PassedOn)), false, false),
+        "Canvas::momentary_keys(PassedOn) passes Space through a canvas without a ToolHost"
+    );
+    assert!(
+        space_reaches_app(Target::PerCanvas(Some(MomentaryKeys::PassedOn)), false, true),
+        "Canvas::momentary_keys(PassedOn) passes Space when hovered over a canvas without a ToolHost"
+    );
+    assert!(!space_reaches_app(Target::Subtree(false), true, false), "sibling outside with_env keeps Space");
+    assert!(space_reaches_app(Target::Subtree(true), true, false), "with_env(PassedOn) passes Space through a non-momentary host");
+    assert!(!space_reaches_app(Target::Subtree(false), false, false), "sibling without ToolHost outside with_env keeps Space");
+    assert!(space_reaches_app(Target::Subtree(true), false, false), "with_env(PassedOn) passes Space through a canvas without a ToolHost");
+}
+
+/// `Canvas::momentary_keys` is the canvas's own: a canvas nested in the body of a canvas that passes Space on still
+/// keeps Space, as `Taken` is its default.
+#[trial]
+fn momentary_keys_of_a_canvas_do_not_reach_a_canvas_nested_in_its_body() {
+    const PLAY: &str = "spaceNestedTrial.play";
+    let inner = Rc::new(Cell::new(Id::NULL));
+    let shown_inner = Rc::clone(&inner);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Canvas::new("Outer").document(DOCUMENT).momentary_keys(MomentaryKeys::PassedOn).show(ui, |ui, _| {
+            let nested = Canvas::new("Inner").document(DOCUMENT).show(ui, |_, _| {});
+            shown_inner.set(nested.output.response.id);
+        });
+    });
+    let space = Binding::parse("Space").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(vec![CommandDef::new(PLAY, "Play", Scope::app()).with_default(space)], 1).expect("the trial's catalog is taken");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    for _ in 0..4 {
+        if fixture.focused() == Some(inner.get()) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).settle().idle(4);
+    }
+    assert_eq!(fixture.focused(), Some(inner.get()), "Tab reaches the nested canvas");
+    frame::take_output(fixture.ctx());
+    fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    let reached = frame::take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id.as_str() == PLAY);
+    assert!(!reached, "the nested canvas keeps Space");
 }
 
 /// A canvas under a dialog that keeps the canvas: returns the fixture, the app's view and the canvas's rect.
@@ -2821,6 +3442,64 @@ fn a_secondary_click_during_a_drag_asks_for_the_menu_and_the_drag_goes_on() {
     assert_eq!(rig.contexts.borrow().len(), 1, "and asks no more");
 }
 
+/// The menu a right-click during a drag asks for carries the modifiers of its own press, as one outside a drag does.
+#[trial]
+fn a_secondary_click_during_a_drag_carries_the_modifiers_of_its_press() {
+    let log = Log::default();
+    let mut rig = Rig::new(Probe::new("main", &log), &log, None);
+    let at = rig.centre();
+    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]);
+    rig.fixture.hold(Modifiers::SHIFT).frame_held(vec![pointer::secondary(at + BY, true)]);
+    rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::secondary(at + BY, false)]);
+    let mods: Vec<Mods> = rig.contexts.borrow().iter().map(|request| request.mods).collect();
+    assert_eq!(mods, [Mods::SHIFT], "Shift was held at the press and not at the release");
+    rig.fixture.frame_held(vec![pointer::secondary(at + BY, true)]);
+    rig.fixture.hold(Modifiers::SHIFT).frame_held(vec![pointer::secondary(at + BY, false)]);
+    let last = rig.contexts.borrow().last().map(|request| request.mods);
+    assert_eq!(last, Some(Mods::NONE), "the next right-click has its own press");
+}
+
+/// A right-click during a drag asks with its own press's modifiers when its release shares a pass with the next secondary
+/// press: one that comes up in the frame where the next goes down, and one that goes down and comes up in one frame,
+/// whose release arrives with the next frame.
+#[trial]
+fn a_secondary_click_during_a_drag_keeps_its_press_modifiers_within_one_pass() {
+    let log = Log::default();
+    let mut rig = Rig::new(Probe::new("main", &log), &log, None);
+    let at = rig.centre();
+    let menu = at + BY;
+    let secondary = |pressed, modifiers| Event::PointerButton { pos: menu, button: egui::PointerButton::Secondary, pressed, modifiers };
+    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(menu)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::SHIFT), secondary(false, Modifiers::NONE)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::ALT)]);
+    rig.fixture.frame(vec![secondary(false, Modifiers::NONE), secondary(true, Modifiers::NONE)]);
+    rig.fixture.frame(vec![secondary(false, Modifiers::SHIFT)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::ALT), secondary(false, Modifiers::NONE)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::SHIFT), secondary(false, Modifiers::NONE)]).idle(2);
+    let mods: Vec<Mods> = rig.contexts.borrow().iter().map(|request| request.mods).collect();
+    assert_eq!(mods, [Mods::SHIFT, Mods::ALT, Mods::NONE, Mods::ALT, Mods::SHIFT], "each right-click asks with the modifiers of its own press");
+}
+
+/// A right-click during a drag that goes down while the host is disabled and comes up after it is enabled again asks
+/// with its own press's modifiers, not those of an earlier right-click.
+#[trial]
+fn a_secondary_press_while_the_host_is_disabled_keeps_its_modifiers() {
+    let log = Log::default();
+    let disabled = Rc::new(Cell::new(false));
+    let mut rig = Rig::with(Probe::new("main", &log), &log, None, Setup { disabled: Rc::clone(&disabled), ..Setup::default() });
+    let at = rig.centre();
+    let menu = at + BY;
+    let secondary = |pressed, modifiers| Event::PointerButton { pos: menu, button: egui::PointerButton::Secondary, pressed, modifiers };
+    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(menu)]);
+    rig.fixture.frame(vec![secondary(true, Modifiers::ALT)]).frame(vec![secondary(false, Modifiers::NONE)]);
+    disabled.set(true);
+    rig.fixture.frame(vec![secondary(true, Modifiers::SHIFT)]);
+    disabled.set(false);
+    rig.fixture.frame(vec![secondary(false, Modifiers::NONE)]).idle(1);
+    let mods: Vec<Mods> = rig.contexts.borrow().iter().map(|request| request.mods).collect();
+    assert_eq!(mods, [Mods::ALT, Mods::SHIFT], "the second right-click asks with the Shift of its press");
+}
+
 #[trial]
 fn a_secondary_click_the_tool_did_not_take_asks_for_the_menu() {
     let log = Log::default();
@@ -3564,6 +4243,124 @@ fn a_pointer_resting_after_a_handled_press_gets_the_tip_again() {
     assert!(fixture.texts().iter().any(|run| run.text == TIP), "the tip shows again once the pointer rested for the tooltip delay");
 }
 
+/// A tool that asks for a hud beside a fixed screen point on every drag step.
+struct Pinned {
+    at: Pos2,
+}
+
+impl CanvasTool for Pinned {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
+        cx.hud_at(self.at, vec![(craft_ui::runtime::env::Label::from("W"), "123 px".to_owned())]);
+    }
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Pinned command")
+    }
+}
+
+#[trial]
+fn a_hud_at_a_point_stays_there_while_the_pointer_drags() {
+    let reported = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&reported);
+    let pinned = Rc::new(Cell::new(Pos2::ZERO));
+    let pin = Rc::clone(&pinned);
+    let tool = RefCell::new(Pinned { at: Pos2::ZERO });
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let mut reply = None;
+        tool.borrow_mut().at = pin.get();
+        let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 0.5)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()));
+            }
+        });
+        seen.set(reply.unwrap_or_default().readout.map(|readout| readout.at));
+    });
+    fixture.settle();
+    let centre = fixture.by_role(Role::CANVAS).into_iter().next().expect("a canvas").center();
+    pinned.set(centre);
+    fixture.frame(vec![pointer::moved(centre)]);
+    fixture.frame(vec![pointer::press(centre)]);
+    let mut places = Vec::new();
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(centre + BY * (step as f32 / 4.0))]);
+        let painted = fixture.texts().iter().find(|run| run.text.contains("123 px")).map(|run| run.rect.min);
+        places.push((reported.get(), painted));
+    }
+    assert!(places.iter().all(|(at, _)| *at == Some(centre)), "the host reports the hud at the pinned point: {places:?}");
+    assert!(places[0].1.is_some() && places.iter().all(|(_, painted)| *painted == places[0].1), "and paints it in one place: {places:?}");
+}
+
+/// A tool that asks on every pass for a hud, beside `at` when given and beside the pointer otherwise.
+struct Steady {
+    at: Option<Pos2>,
+}
+
+impl CanvasTool for Steady {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        let rows = vec![(craft_ui::runtime::env::Label::from("W"), "123 px".to_owned())];
+        match self.at {
+            Some(at) => cx.hud_at(at, rows),
+            None => cx.hud(rows),
+        }
+    }
+
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Steady command")
+    }
+}
+
+/// The place the host reports a [`Steady`] tool's hud at, with no pointer ever over the canvas, and whether its box
+/// is painted.
+fn hud_with_no_pointer(at: Option<Pos2>) -> (Option<Pos2>, bool) {
+    let reported = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&reported);
+    let tool = RefCell::new(Steady { at });
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let mut reply = None;
+        let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 0.5)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()));
+            }
+        });
+        seen.set(reply.unwrap_or_default().readout.map(|readout| readout.at));
+    });
+    fixture.settle();
+    (reported.get(), fixture.texts().iter().any(|run| run.text.contains("123 px")))
+}
+
+/// A hud at a named place needs no pointer to stand beside, so it shows with none over the canvas; a hud beside the
+/// pointer has nowhere to go then.
+#[trial]
+fn a_hud_at_a_point_shows_without_a_pointer() {
+    let at = Pos2::new(120.0, 80.0);
+    assert_eq!(hud_with_no_pointer(Some(at)), (Some(at), true), "the hud stands at its point, painted");
+    assert_eq!(hud_with_no_pointer(None), (None, false), "a hud beside the pointer waits for one");
+}
+
 /// A tool that keeps the points of its gesture: the press and every drag.
 #[derive(Default)]
 struct Trail {
@@ -4041,4 +4838,137 @@ fn invalid_or_nonfinite_zoom_schemes_do_not_report_selected_clicks() {
         rig.fixture.frame(vec![pointer::release(at)]).idle(3);
         assert!(rig.steps.borrow().is_empty(), "malformed scheme data cannot masquerade as a bounded selected click");
     }
+}
+
+/// A stable, modifier-qualified region is recorded before either the key or the pointer arrives.
+fn primary_alt_region_fixture() -> (ToolFixture<RegionRecorder>, Rc<RefCell<craft_behavior::geometry::CropBox>>, Rc<Cell<bool>>) {
+    let crop = Rc::new(RefCell::new(craft_behavior::geometry::CropBox::upright(craft_behavior::kurbo::Rect::new(100.0, 80.0, 300.0, 220.0))));
+    let value = Rc::clone(&crop);
+    let hovered = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&hovered);
+    let region = ToolRegion::polygon(vec![Point::new(85.0, 65.0), Point::new(115.0, 65.0), Point::new(115.0, 95.0), Point::new(85.0, 95.0)])
+        .primary_modifiers(Mods::ALT);
+    let tool = RegionRecorder { region, recorder: Recorder::default() };
+    let fixture = ToolFixture::with_view(
+        "Qualified document",
+        tool,
+        |rect| CanvasView::new(rect, Point::new(200.0, 150.0), 1.0),
+        move |ui, body| {
+            let out = CropOverlay::new("Qualified crop", Bind::bound(&mut *value.borrow_mut())).show_at(ui, body.rect);
+            seen.set(out.hovered.is_some());
+        },
+    );
+    (fixture, crop, hovered)
+}
+
+struct RegionRecorder {
+    region: ToolRegion,
+    recorder: Recorder,
+}
+
+impl CanvasTool for RegionRecorder {
+    fn regions(&self) -> Vec<ToolRegion> {
+        vec![self.region.clone()]
+    }
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        self.recorder.press(pointer, cx)
+    }
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.recorder.drag(pointer, cx);
+    }
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.recorder.release(pointer, cx);
+    }
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.recorder.cancel(reason, cx);
+    }
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.recorder.paint(draw, cx);
+    }
+    fn command_form(&self) -> ToolPath {
+        self.recorder.command_form()
+    }
+}
+
+fn raw_button(at: Pos2, pressed: bool, modifiers: Modifiers) -> Event {
+    Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers }
+}
+
+#[trial]
+fn a_qualified_region_takes_a_same_batch_alt_click_without_an_earlier_modifier_pass() {
+    for alt_released_before_button in [false, true] {
+        let (mut fixture, crop, _) = primary_alt_region_fixture();
+        let before = *crop.borrow();
+        let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+        let mut events = vec![Event::ModifiersChanged(Modifiers::ALT), pointer::moved(at), raw_button(at, true, Modifiers::ALT)];
+        if alt_released_before_button {
+            events.push(Event::ModifiersChanged(Modifiers::NONE));
+        }
+        events.push(raw_button(at, false, if alt_released_before_button { Modifiers::NONE } else { Modifiers::ALT }));
+        events.push(Event::ModifiersChanged(Modifiers::NONE));
+        fixture.fixture().frame(events).settle();
+        let tool = fixture.tool();
+        assert_eq!(tool.recorder.count(Call::Press), 1, "released Alt first: {alt_released_before_button}");
+        assert_eq!(tool.recorder.count(Call::Release), 1);
+        assert_eq!(*crop.borrow(), before, "the covered control receives no edit");
+    }
+}
+
+#[trial]
+fn a_qualified_region_keeps_ordinary_and_other_modified_presses_on_the_control() {
+    for mods in [Modifiers::NONE, Modifiers::ALT | Modifiers::SHIFT, Modifiers::ALT | Modifiers::CTRL] {
+        let (mut fixture, crop, _) = primary_alt_region_fixture();
+        let before = *crop.borrow();
+        let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+        fixture.fixture().hold(mods).frame(vec![Event::ModifiersChanged(mods), pointer::moved(at), raw_button(at, true, mods)]);
+        fixture.move_to(at + Vec2::new(30.0, 20.0)).release_at(at + Vec2::new(30.0, 20.0));
+        assert_eq!(fixture.tool().recorder.count(Call::Press), 0, "{mods:?}: the exact qualifier refuses other chords");
+        if mods == Modifiers::NONE {
+            assert_ne!(*crop.borrow(), before, "an ordinary drag still edits the covered control");
+        }
+    }
+}
+
+#[trial]
+fn a_qualified_regions_hover_follows_held_modifiers_and_returns_to_the_control() {
+    let (mut fixture, _, hovered) = primary_alt_region_fixture();
+    let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+    fixture.fixture().hold(Modifiers::NONE).frame(vec![pointer::moved(at)]).settle();
+    assert!(hovered.get(), "the stable region does not hide ordinary control hover");
+    fixture.fixture().hold(Modifiers::ALT).frame(vec![Event::ModifiersChanged(Modifiers::ALT)]).settle();
+    assert!(!hovered.get(), "the matching region owns Alt hover");
+    fixture.fixture().hold(Modifiers::NONE).frame(vec![Event::ModifiersChanged(Modifiers::NONE)]).settle();
+    assert!(hovered.get(), "releasing Alt restores ordinary hover without a press");
+    assert_eq!(fixture.tool().recorder.count(Call::Press), 0);
+}
+
+#[trial]
+fn a_qualified_regions_started_drag_keeps_its_owner_after_alt_is_released() {
+    let (mut fixture, crop, _) = primary_alt_region_fixture();
+    let before = *crop.borrow();
+    let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+    fixture.fixture().hold(Modifiers::ALT).frame(vec![
+        Event::ModifiersChanged(Modifiers::ALT),
+        pointer::moved(at),
+        raw_button(at, true, Modifiers::ALT),
+    ]);
+    fixture.fixture().hold(Modifiers::NONE).frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+    fixture.move_to(at + Vec2::new(90.0, 60.0)).release_at(at + Vec2::new(90.0, 60.0));
+    let tool = fixture.tool();
+    assert_eq!(tool.recorder.count(Call::Press), 1);
+    assert!(tool.recorder.count(Call::Drag) > 0);
+    assert_eq!(tool.recorder.count(Call::Release), 1);
+    assert_eq!(*crop.borrow(), before);
+}
+
+#[trial]
+fn a_qualified_region_does_not_steal_a_controls_drag_when_alt_is_pressed_later() {
+    let (mut fixture, crop, _) = primary_alt_region_fixture();
+    let before = *crop.borrow();
+    let at = fixture.fixture().by_label("Crop corner, top left").expect("the corner is shown").rect.center();
+    fixture.fixture().hold(Modifiers::NONE).frame(vec![pointer::moved(at), raw_button(at, true, Modifiers::NONE)]);
+    fixture.fixture().hold(Modifiers::ALT).frame(vec![Event::ModifiersChanged(Modifiers::ALT)]);
+    fixture.move_to(at + Vec2::new(30.0, 20.0)).release_at(at + Vec2::new(30.0, 20.0));
+    assert_eq!(fixture.tool().recorder.count(Call::Press), 0);
+    assert_ne!(*crop.borrow(), before, "the control that received the ordinary press finishes its drag");
 }

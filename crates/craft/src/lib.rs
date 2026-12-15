@@ -147,6 +147,8 @@ pub use craft_flags as flags;
 pub use craft_flow as flow;
 #[cfg(feature = "font-catalog")]
 pub use craft_font_catalog as font_catalog;
+#[cfg(feature = "font-features")]
+pub use craft_font_features as font_features;
 #[cfg(feature = "font-manager")]
 pub use craft_font_manager as font_manager;
 #[cfg(feature = "font-os-windows")]
@@ -331,6 +333,8 @@ pub use craft_prc as prc;
 pub use craft_prepress as prepress;
 #[cfg(feature = "press-print")]
 pub use craft_press_print as press_print;
+#[cfg(feature = "preview-policy")]
+pub use craft_preview_policy as preview_policy;
 #[cfg(feature = "print")]
 pub use craft_print as print;
 #[cfg(feature = "proof")]

@@ -26,7 +26,7 @@ fn stored(value: f64) -> f64 {
 
 /// Scrubs a given-bound field by its label; the host applies each event after `host` changed what it stores.
 /// Returns the cancel reasons and whether a commit arrived.
-fn scrub(host: impl Fn(f64) -> f64) -> (Vec<CancelReason>, bool) {
+fn scrub(truncate: bool, host: impl Fn(f64) -> f64) -> (Vec<CancelReason>, bool) {
     let mut frames = Frames::new();
     let mut doc = Some(START);
     let cancels = RefCell::new(Vec::new());
@@ -34,7 +34,9 @@ fn scrub(host: impl Fn(f64) -> f64) -> (Vec<CancelReason>, bool) {
     let mut show = |ui: &mut Ui| {
         Field::new("Size", SideLabel::new()).id_salt("row").show_at(ui, ROW, |ui, _| {
             let codec = NumberCodec::new(Reader::new(), DECIMALS);
-            let out = NumberField::new("Size", Bind::given(doc)).codec(codec).scrub_by_label().id_salt("scrubbed").show(ui);
+            let field = NumberField::new("Size", Bind::given(doc)).codec(codec).scrub_by_label().id_salt("scrubbed");
+            let field = if truncate { field.truncate_display(0) } else { field };
+            let out = field.show(ui);
             for event in &out.events {
                 match event {
                     EditEvent::Update { value, .. } => doc = value.map(&host),
@@ -64,10 +66,18 @@ fn scrub(host: impl Fn(f64) -> f64) -> (Vec<CancelReason>, bool) {
 /// value cancels with `HostChanged`.
 #[trial]
 fn a_write_back_at_the_codecs_precision_is_the_gestures_own() {
-    let (cancels, committed) = scrub(stored);
+    let (cancels, committed) = scrub(false, stored);
     assert!(cancels.is_empty() && committed, "rounded write-back: cancels {cancels:?}, committed {committed}");
-    let (cancels, _) = scrub(|value| value + OVERWRITE);
+    let (cancels, _) = scrub(false, |value| value + OVERWRITE);
     assert_eq!(cancels, vec![CancelReason::HostChanged], "a different value is a host change");
+}
+
+#[trial]
+fn a_shortened_number_readout_does_not_hide_a_host_change_during_a_scrub() {
+    // Keep the rounded whole number the same but replace the value at the field's normal precision.
+    let (cancels, committed) = scrub(true, |value| value + if value >= value.round() { -0.1 } else { 0.1 });
+    assert_eq!(cancels, vec![CancelReason::HostChanged]);
+    assert!(!committed, "the scrub must not commit over the host's write");
 }
 
 /// A slider field whose host keeps the value in float32 (a percentage stored as a fraction) gets each proposal back
@@ -121,6 +131,87 @@ fn typed_slider_value_keeps_precision_independent_of_step() {
     fixture.key(Key::A, Modifiers::COMMAND).type_text("36.1231");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert!((value.get() - 36.1231_f64).abs() < 0.00001, "typed value: {}", value.get());
+    let slider = fixture.by_role(craft_ui::runtime::access::Role::SLIDER).into_iter().next().expect("the slider");
+    assert_eq!(fixture.tree().value_of(slider.node), Some("36.1231"), "the slider reads the number the field shows");
+}
+
+/// A slider reads the number its field shows: whole where the field is told to show whole numbers over finer typed
+/// values, and rounded the same way on a boundary (0.295 is a little less than that in binary).
+#[trial]
+fn a_slider_reads_the_decimals_its_field_shows() {
+    use craft_ui::form::{FieldDecimals, SliderField};
+    use craft_ui::runtime::access::Role;
+    use craft_ui::testing::Fixture;
+    for (value, decimals, read) in
+        [(36.12, FieldDecimals::Look, "36.12"), (36.12, FieldDecimals::Fixed(0), "36"), (0.295, FieldDecimals::Look, "0.29")]
+    {
+        let mut fixture = Fixture::new(move |ui| {
+            SliderField::new("Size", Bind::given(value), 0.0..=100.0).step(1.0).typed_decimals(2).field_decimals(decimals).show(ui);
+        });
+        fixture.settle();
+        for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+            let control = fixture.by_role(role).into_iter().next().expect("the control");
+            assert_eq!(fixture.tree().value_of(control.node), Some(read), "{decimals:?} {role:?}");
+        }
+    }
+}
+
+/// Where the number field does not show the typed decimals (a codec of its own, a length, exact floats), the slider
+/// reads its value as it does without them.
+#[trial]
+fn a_slider_keeps_its_own_text_where_the_field_does_not_show_the_typed_decimals() {
+    use craft_ui::form::SliderField;
+    use craft_ui::runtime::access::Role;
+    use craft_ui::runtime::env::{LengthUnits, UnitKind};
+    use craft_ui::testing::Fixture;
+    type Setup = fn(SliderField<'static>) -> SliderField<'static>;
+    let setups: [(&str, Setup); 3] = [
+        ("codec", |field| field.number_codec(craft_behavior::NumberCodec::new(craft_behavior::Reader::new(), 1))),
+        ("length", |field| field.lengths(LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0))),
+        ("exact", |field| field.round_trip_f32(true)),
+    ];
+    for (name, setup) in setups {
+        let read = [None, Some(2)].map(|decimals| {
+            let mut fixture = Fixture::new(move |ui| {
+                let field = setup(SliderField::new("Size", Bind::given(36.12), 0.0..=100.0).step(1.0));
+                match decimals {
+                    Some(decimals) => field.typed_decimals(decimals).show(ui),
+                    None => field.show(ui),
+                };
+            });
+            fixture.settle();
+            let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+            fixture.tree().value_of(slider.node).map(str::to_owned)
+        });
+        assert!(read[0].is_some() && read[0] == read[1], "{name}: {read:?}");
+    }
+}
+
+/// A slider field whose typed numbers wait for the commit applies none of them while they are typed, and Escape leaves
+/// the value as it was; without the option each typed number applies at once.
+#[trial]
+fn a_slider_field_can_keep_typed_numbers_until_it_commits() {
+    use craft_ui::form::SliderField;
+    use craft_ui::testing::Fixture;
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    for waits in [true, false] {
+        let value = Rc::new(Cell::new(20.0));
+        let held = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            SliderField::new("Size", Bind::bound(&mut now), 0.0..=100.0).step(1.0).typed_decimals(2).commit_typed(waits).show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("36.12").settle();
+        assert_eq!(value.get(), if waits { 20.0 } else { 36.12 }, "waits {waits}: typed");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(value.get(), 20.0, "waits {waits}: Escape");
+    }
 }
 
 #[trial]

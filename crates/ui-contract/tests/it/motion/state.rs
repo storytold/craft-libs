@@ -9,7 +9,6 @@ use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Pos2, Response};
 use std::cell::Cell;
-use std::time::Duration;
 
 /// A component that reports the hover value its paint saw.
 #[derive(Component)]
@@ -54,7 +53,7 @@ fn state_easing_reaches_its_end_value_and_stops_requesting_repaints() {
     let rest = seen.get();
     frames.frame(vec![moved(Pos2::new(10.0, 10.0))], &mut show);
     let mut values = vec![seen.get()];
-    while frames.repaint_delay() == Some(Duration::ZERO) && values.len() < 60 {
+    while frames.next_frame_asked() && values.len() < 60 {
         frames.frame(Vec::new(), &mut show);
         values.push(seen.get());
     }
@@ -172,4 +171,64 @@ fn reduced_motion_snaps_travel_and_loops_and_runs_fades() {
     let shown = seen.presence.get();
     assert!(matches!(shown, Some((t, true, false)) if t >= ON), "the panel is fully shown: {shown:?}");
     assert_eq!(seen.travel.get(), ON, "the travel stayed at its end");
+}
+
+/// A component that follows a target it is given.
+#[derive(Component)]
+struct Follower<'a> {
+    #[common]
+    common: Common,
+    target: f32,
+    seen: &'a Cell<f32>,
+}
+
+impl Component for Follower<'_> {
+    const ROLE: Role = Role::None;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: FollowerStyleKey) -> PlainStyle {
+        PlainStyle::min(egui::vec2(40.0, 20.0))
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        self.seen.set(cx.anim("at", self.target, spec::FOLLOW));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A follow at rest starts in the frame its target moves, however long it rested; one under way keeps moving in every
+/// frame its target moves on.
+#[trial]
+fn a_follow_starts_when_its_target_moves_and_keeps_up_while_it_moves_on() {
+    let seen = Cell::new(0.0);
+    let target = Cell::new(0.0);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut egui::Ui| {
+        Follower { common: Common::new(), target: target.get(), seen: &seen }.show(ui);
+    };
+    frames.idle(3, &mut show);
+    frames.advance(5.0);
+    let mut last = 0.0;
+    for frame in 0..10 {
+        target.set(target.get() + 100.0);
+        frames.frame(Vec::new(), &mut show);
+        let now = seen.get();
+        if frame == 0 {
+            assert_eq!(now, 0.0, "the five seconds at rest are no part of the way");
+        } else {
+            assert!(now > last && now < target.get(), "frame {frame}: from {last} to {now} on the way to {}", target.get());
+        }
+        last = now;
+    }
+    frames.advance(2.0);
+    frames.frame(Vec::new(), &mut show);
+    assert_eq!(seen.get(), target.get(), "it arrives");
 }
