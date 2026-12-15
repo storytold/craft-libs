@@ -1141,13 +1141,13 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach)
 /// The egui roots of the last pass's stops (still the running ones: the begin hook rotates them) whose layer lies
 /// behind egui's modal layer, which egui keeps from the last pass until the running one sets it again.
 fn stops_behind_modal(ctx: &Context) -> IdSet {
-    if ctx.memory(|memory| memory.top_modal_layer()).is_none() {
+    if !crate::runtime::egui::areas::modal_layer_set(ctx) {
         return IdSet::default();
     }
     let roots: Vec<Id> = with(ctx, |state| state.stops.iter().map(|rec| rec.stop.root).collect());
     roots
         .into_iter()
-        .filter(|root| ctx.read_response(*root).is_some_and(|response| !ctx.memory(|memory| memory.is_above_modal_layer(response.layer_id))))
+        .filter(|root| ctx.read_response(*root).is_some_and(|response| crate::runtime::egui::areas::layer_behind_modal(ctx, response.layer_id)))
         .collect()
 }
 

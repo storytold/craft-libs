@@ -721,7 +721,7 @@ fn tab_goes_round_an_app_s_own_modal_area_over_its_canvas() {
         widget(ui, framework);
         register_stop(ui.ctx(), Stop::new(framework, KeyUse::of(Input::Pointer)));
         pop_scope(ui.ctx());
-        egui::Modal::new(named_id("app modal")).show(ui.ctx(), |ui| {
+        areas::show_modal(ui.ctx(), "app modal", |ui| {
             let at = ui.max_rect().min;
             fixture::host_button(ui, first, Rect::from_min_size(at, egui::vec2(80.0, 30.0)));
             fixture::host_button(ui, last, Rect::from_min_size(at + egui::vec2(100.0, 0.0), egui::vec2(80.0, 30.0)));
