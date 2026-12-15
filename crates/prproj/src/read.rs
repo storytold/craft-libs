@@ -27,7 +27,7 @@ pub const MAX_DOCUMENT_BYTES: usize = 512 * 1024 * 1024;
 /// Most caption and Source Text one read keeps, in bytes, counting each reference's copy. Many
 /// small references can share one large payload, so this is not bounded by the document's size.
 const MAX_RETAINED_TEXT: usize = 64 * 1024 * 1024;
-const MAX_COMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_COMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_NODES: u32 = 16_000_000;
 const MAX_TRACKS: usize = 256;
 const MAX_SEQUENCES: usize = 256;
