@@ -1,10 +1,16 @@
 //! Color Balance: its value, tone and editor.
 
+use crate::ui::curve::ToneRamp;
+use craft_behavior::EditEvent;
+use craft_theme::Srgba;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{Bind, EditResponse, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
-use craft_ui::form::Field;
+use craft_ui::contract::{FieldLayout, SideLabel};
+use craft_ui::form::{Field, SliderField};
 use craft_ui::layout_components::Row;
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::Label;
+use craft_ui::value_drag::TrackFace;
 use egui::Ui;
 
 use crate::ui::adjust::sliders::{Run, editor_group, lifted, read, words};
@@ -164,13 +170,20 @@ impl<'a> ColorBalanceEditor<'a> {
             let mut picked = None;
             Field::new(words.tone.clone()).show(ui, |ui, _| {
                 let group = RadioGroup::new(words.tone.clone(), Bind::given(tone)).show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
-                        for (member, name) in [
-                            (ColorBalanceTone::Shadows, &words.shadows),
-                            (ColorBalanceTone::Midtones, &words.midtones),
-                            (ColorBalanceTone::Highlights, &words.highlights),
+                    Row::new().show(ui, |ui, cx| {
+                        for (member, name, sample) in [
+                            (ColorBalanceTone::Shadows, &words.shadows, Srgba::BLACK),
+                            (ColorBalanceTone::Midtones, &words.midtones, Srgba::rgb(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0)),
+                            (ColorBalanceTone::Highlights, &words.highlights, Srgba::WHITE),
                         ] {
-                            Radio::new(member).label(name.clone()).show(ui);
+                            if context.is_dialog() {
+                                // A normal radio keeps the keyboard model and selected marker. Its tone sample
+                                // belongs to the label's hit area, so the sample and translated text select it too.
+                                let side = SideLabel::new().layout(FieldLayout::After).icon(IconSpec::swatch(sample));
+                                cx.labelled(ui, member, name.clone(), side, Radio::new(member));
+                            } else {
+                                Radio::new(member).label(name.clone()).show(ui);
+                            }
                         }
                     });
                 });
@@ -185,11 +198,38 @@ impl<'a> ColorBalanceEditor<'a> {
             let shifts = now.of_tone(tone);
             for (i, (key, name, stops)) in rows.into_iter().enumerate() {
                 let field = AdjustField::new(key, name.clone(), -100.0..=100.0, 0.0).track(super::super::AdjustTrack::Colors(stops.to_vec()));
-                run.slider_row(ui, cx, &field, shifts[i], move |now: &ColorBalance, x| {
-                    let mut next = now.of_tone(tone);
-                    next[i] = x;
-                    now.with_tone(tone, next)
-                });
+                if context.is_dialog() {
+                    // Keep the existing lower-bound fallback for a hostile NaN value.
+                    let displayed = if shifts[i].is_nan() { -100.0 } else { shifts[i].clamp(-100.0, 100.0) };
+                    let mut slider = SliderField::new(name.clone(), Bind::given(displayed).reset(0.0), -100.0..=100.0)
+                        .id_salt(key)
+                        .step(1.0)
+                        .wheel_step(1.0)
+                        .explicit_plus()
+                        .select_on_focus();
+                    if context.dynamic_color_sliders() {
+                        slider = slider.track_face(TrackFace::new(ToneRamp::new(&stops)));
+                    }
+                    let mut edit = slider.show(ui).edit;
+                    edit.events = std::mem::take(&mut edit.events)
+                        .into_iter()
+                        .map(|event| match event {
+                            EditEvent::Commit { .. } | EditEvent::Set { .. } => event.map(f64::round),
+                            running => running,
+                        })
+                        .collect();
+                    run.push(cx, edit, move |now: &ColorBalance, x| {
+                        let mut next = now.of_tone(tone);
+                        next[i] = *x;
+                        now.with_tone(tone, next)
+                    });
+                } else {
+                    run.slider_row(ui, cx, &field, shifts[i], move |now: &ColorBalance, x| {
+                        let mut next = now.of_tone(tone);
+                        next[i] = x;
+                        now.with_tone(tone, next)
+                    });
+                }
             }
             let preserve = Checkbox::new(Bind::given(now.preserve_luminosity)).label(words.preserve_luminosity.clone()).show(ui);
             run.push(cx, preserve, |now, on| ColorBalance { preserve_luminosity: *on, ..*now });
