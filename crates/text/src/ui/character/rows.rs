@@ -342,9 +342,14 @@ pub(crate) fn leading_events<T>(
                 })
             }
             EditEvent::Cancel { id, reason, before, .. } => {
+                // A cancel without a before (the document changed under the gesture) has nothing to restore: it
+                // stays without one, and only the stored entry goes.
                 let before = match before {
                     Some(before) => Some(began(id, before)),
-                    None => take(id),
+                    None => {
+                        take(id);
+                        None
+                    }
                 };
                 Some(EditEvent::cancel(id, reason, before.map(change)))
             }

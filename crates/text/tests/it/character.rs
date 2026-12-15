@@ -742,6 +742,54 @@ fn an_edit_after_a_live_update_keeps_auto_as_its_before() {
     }
 }
 
+/// When the host changes the leading under a running edit, the framework cancels the edit without a before (there is
+/// nothing to restore). The leading field passes that on: it does not put the before it stored at the start (Auto) back
+/// over the leading the host set.
+#[trial]
+fn a_host_change_during_a_leading_edit_cancels_without_a_before() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use craft_behavior::{CancelReason, EditEvent, Mixed};
+    use craft_text::ui::character::CharacterChange;
+
+    for size in [None, Some(36.0)] {
+        let held = Rc::new(Cell::new(Leading::Auto));
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let (holds, sink) = (held.clone(), edits.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { size, leading: Some(holds.get()), ..CharacterValues::default() };
+            let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+            for event in out.edits {
+                let landed = match &event {
+                    EditEvent::Cancel { before: Some(Mixed::Same(CharacterChange::Leading(before))), .. } => Some(*before),
+                    event => match event.value() {
+                        Some(CharacterChange::Leading(leading)) => Some(*leading),
+                        _ => None,
+                    },
+                };
+                if let Some(landed) = landed {
+                    holds.set(landed);
+                }
+                sink.borrow_mut().push(event);
+            }
+        });
+        fixture.room(vec2(402.0, 600.0)).settle();
+        let leading = fixture.by_label("Leading").expect("the leading field is shown");
+        fixture.click(&leading).settle();
+        fixture.type_text("30").settle();
+        held.set(Leading::Fixed(12.0));
+        fixture.settle();
+        let events = edits.borrow().clone();
+        let cancel = events.iter().rev().find_map(|event| match event {
+            EditEvent::Cancel { reason, before, .. } => Some((*reason, before.clone())),
+            _ => None,
+        });
+        assert_eq!(cancel, Some((CancelReason::HostChanged, None)), "{size:?}: the host's change cancels the edit with no before: {events:?}");
+        assert_eq!(held.get(), Leading::Fixed(12.0), "{size:?}: the host's leading stands: {events:?}");
+    }
+}
+
 #[trial]
 fn character_scale_menus_apply_the_selected_percentage() {
     use craft_text::ui::character::CharacterChange;
