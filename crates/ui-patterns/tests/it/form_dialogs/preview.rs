@@ -160,10 +160,11 @@ fn pixel_aligned_click_uses_the_painted_origin_without_changing_the_view() {
     let painted_result = Rc::clone(&painted);
     let view = PreviewView::new(CanvasTransform::new(0.8, Vec2::new(0.137, -0.219)));
     let original = view.transform;
+    let view_for_pane = view.clone();
     let texture = SizedTexture::new(TextureId::User(5), PICTURE);
     let mut fixture = Fixture::new(move |ui| {
         let transform = Rc::clone(&painted_result);
-        let out = PreviewPane::new("Preview", texture, &view)
+        let out = PreviewPane::new("Preview", texture, &view_for_pane)
             .pixel_aligned_origin(true)
             .overlay(move |_, painted, _| {
                 transform.set(Some(painted));
