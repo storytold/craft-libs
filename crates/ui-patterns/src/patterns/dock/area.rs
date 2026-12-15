@@ -2026,6 +2026,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if scene.config.current_outline && scene.current_panel == Some(&members[at]) {
                 group = group.current();
             }
+            if scene.config.content_separator {
+                group = group.content_separator();
+            }
             if let Some(key) = panel_key {
                 group = group.automation_key(key);
             }
