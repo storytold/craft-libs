@@ -16,12 +16,17 @@ use std::rc::Rc;
 /// document pixel) on a screen of `ppp`: how far the view centre moves, in document pixels, for `key` with `mods`, and
 /// the page a key without Shift scrolls in document pixels: the canvas size less the 16-point overlap.
 fn moved(ppp: f32, zoom: f64, key: Key, mods: Modifiers) -> ((f64, f64), (f64, f64)) {
+    moved_at_aspect(1.0, ppp, zoom, key, mods)
+}
+
+/// [`moved`] for a view whose document pixels are drawn `aspect` times as wide as they are tall.
+fn moved_at_aspect(aspect: f64, ppp: f32, zoom: f64, key: Key, mods: Modifiers) -> ((f64, f64), (f64, f64)) {
     let view = Rc::new(Cell::new(None::<CanvasView>));
     let shown = Rc::clone(&view);
     let mut fixture = Fixture::new(move |ui| {
         let given = shown.get().unwrap_or_else(|| {
             let zoom = CanvasView::points_per_unit(zoom, ui.ctx().pixels_per_point());
-            CanvasView::new(ui.available_rect_before_wrap(), Point::new(1500.0, 1000.0), zoom)
+            CanvasView::new(ui.available_rect_before_wrap(), Point::new(1500.0, 1000.0), zoom).aspect(aspect)
         });
         let canvas = Canvas::new("Document").document(Size::new(3000.0, 2000.0)).view(given).show(ui, |_, _| {});
         shown.set(Some(canvas.output.view.unwrap_or(given)));
@@ -61,6 +66,20 @@ fn shift_page_keys_scroll_ten_document_pixels_rounded_to_whole_device_pixels() {
     }
 }
 
+/// With non-square pixels (a pixel aspect of 2: a document pixel drawn twice as wide as it is tall) Shift still scrolls
+/// 10 document pixels sideways, not 5, and up and down as before.
+#[trial]
+fn shift_page_keys_scroll_ten_document_pixels_with_non_square_pixels() {
+    let shift_cmd = Modifiers::SHIFT | Modifiers::COMMAND;
+    for (ppp, zoom) in [(1.0, 1.0), (2.0, 1.0), (1.0, 2.0)] {
+        let at = format!("{ppp}x display scale, {} % zoom, aspect 2", zoom * 100.0);
+        assert_eq!(round(moved_at_aspect(2.0, ppp, zoom, Key::PageDown, shift_cmd).0), (10.0, 0.0), "Ctrl+Shift+Page Down, {at}");
+        assert_eq!(round(moved_at_aspect(2.0, ppp, zoom, Key::PageUp, shift_cmd).0), (-10.0, 0.0), "Ctrl+Shift+Page Up, {at}");
+        assert_eq!(round(moved_at_aspect(2.0, ppp, zoom, Key::PageDown, Modifiers::SHIFT).0), (0.0, 10.0), "Shift+Page Down, {at}");
+        assert_eq!(round(moved_at_aspect(2.0, ppp, zoom, Key::PageUp, Modifiers::SHIFT).0), (0.0, -10.0), "Shift+Page Up, {at}");
+    }
+}
+
 #[trial]
 fn page_keys_without_shift_still_scroll_a_canvas_page() {
     for (ppp, zoom) in [(1.0, 1.0), (1.25, 2.0), (2.0, 2.0)] {
@@ -83,5 +102,18 @@ fn the_small_step_is_whole_device_pixels_and_never_zero() {
     for (zoom, ppp) in [(f64::NAN, 1.0), (f64::INFINITY, 1.0), (1.0, 0.0), (1.0, f32::NAN), (-1.0, 1.0)] {
         let step = PageKey::small_step(zoom, ppp);
         assert!(step.is_finite() && step > 0.0, "{zoom} {ppp}: {step}");
+    }
+}
+
+#[trial]
+fn the_sideways_small_step_follows_the_pixel_aspect() {
+    let view = |aspect: f64| CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)), Point::ZERO, 1.0).aspect(aspect);
+    assert_eq!(PageKey::small_steps(&view(1.0), 1.0), egui::vec2(10.0, 10.0));
+    // A document pixel twice as wide: 10 of them sideways are 20 points; up and down stay 10.
+    assert_eq!(PageKey::small_steps(&view(2.0), 1.0), egui::vec2(20.0, 10.0));
+    assert_eq!(PageKey::small_steps(&view(0.5), 2.0), egui::vec2(5.0, 10.0));
+    // An aspect that is not a positive number steps as a square pixel.
+    for aspect in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(PageKey::small_steps(&view(aspect), 1.0), egui::vec2(10.0, 10.0), "aspect {aspect}");
     }
 }

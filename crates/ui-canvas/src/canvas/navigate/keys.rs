@@ -39,12 +39,21 @@ impl PageKey {
         device / ppp
     }
 
+    /// [`small_step`](Self::small_step) for each axis of `view` on a screen of `pixels_per_point`: sideways (`x`) at
+    /// the view's zoom times its pixel aspect, the width a document pixel is drawn at, and up and down (`y`) at its
+    /// zoom, so a Shift step is [`SMALL_STEP`](Self::SMALL_STEP) document pixels either way. An aspect that is not a
+    /// positive number counts as 1, as the view draws it.
+    pub fn small_steps(view: &CanvasView, pixels_per_point: f32) -> Vec2 {
+        let aspect = if view.aspect.is_finite() && view.aspect > 0.0 { view.aspect } else { 1.0 };
+        Vec2::new(Self::small_step(view.zoom * aspect, pixels_per_point), Self::small_step(view.zoom, pixels_per_point))
+    }
+
     /// Photoshop's page keys for the move a focused canvas took: Page Up and Page Down scroll a canvas height minus
     /// 16 screen points up or down, Cmd/Ctrl turns them sideways (Page Up left, Page Down right), Shift makes the step
-    /// `small` points ([`small_step`](Self::small_step)); Home and End show the corners, Ctrl/Cmd takes them to the
-    /// overscroll limits. `None` for other moves, with Alt, or with Shift on Home and End. `canvas` is the canvas size
-    /// in points.
-    pub fn of(step: NavMove, mods: MoveMods, canvas: Vec2, small: f32) -> Option<PageKey> {
+    /// `small.x` points sideways and `small.y` up and down ([`small_steps`](Self::small_steps)); Home and End show the
+    /// corners, Ctrl/Cmd takes them to the overscroll limits. `None` for other moves, with Alt, or with Shift on Home
+    /// and End. `canvas` is the canvas size in points.
+    pub fn of(step: NavMove, mods: MoveMods, canvas: Vec2, small: Vec2) -> Option<PageKey> {
         if mods.fine {
             return None;
         }
@@ -57,7 +66,8 @@ impl PageKey {
         };
         let sideways = mods.lead;
         let length = match (mods.extend, sideways) {
-            (true, _) => small,
+            (true, true) => small.x,
+            (true, false) => small.y,
             (false, true) => (canvas.x - 16.0).max(0.0),
             (false, false) => (canvas.y - 16.0).max(0.0),
         };
