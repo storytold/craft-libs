@@ -8,7 +8,7 @@ use craft_audio::ui::step_lane::{StepCells, StepEdit, StepFace, StepLane, StepVa
 use craft_behavior::nav::NavShape;
 use craft_behavior::{EditEvent, GesturePhase, Metrics, PartKey, PartRef, Roving, Sense};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, Props as _, Role, Show as _, ShowContainer as _};
+use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -328,6 +328,48 @@ fn steps_join_the_hosts_grid_so_up_and_down_cross_lanes_and_a_lone_lane_keeps_it
         alone.key(key, Modifiers::NONE);
         assert!(on_step(alone.focused_stop(), lone.get()).is_some(), "{key:?} keeps the focus on the lane's steps: {:?}", alone.focused_stop());
     }
+}
+
+/// A long lane in a narrow scroll area declares and describes only the steps in view, as production lays out only the
+/// cells in sight (rack.rs:643); with focus on a step it keeps that step and the steps its keys move to, wherever they
+/// are, so End reaches the last step and the step it lands on says its place in the whole lane (L-215).
+#[trial]
+fn a_long_lane_in_a_narrow_view_describes_the_steps_in_view_and_the_focused_one() {
+    const LONG: usize = 64;
+    let (lane, view) = (Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Rect::NOTHING)));
+    let (owner, shown) = (lane.clone(), view.clone());
+    let mut rack = Fixture::new(move |ui| {
+        let steps = [false; LONG];
+        let props = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::horizontal());
+        let out = Rack { common: Common::new(), props }.label("Rack").show(ui, |ui, _| {
+            owner.set(StepLane::new("Row", StepCells::Toggles(&steps)).automation_key("rack.0").show(ui).response.id);
+        });
+        shown.set(out.rect);
+    });
+    rack.room(vec2(200.0, 120.0)).settle();
+    let declared = |rack: &Fixture| (0..LONG).filter(|n| rack.part(lane.get(), STEP.at(*n as u64)).is_some()).collect::<Vec<_>>();
+    let described = |rack: &Fixture, n: usize| !rack.tree().find_key(&format!("rack.0.step{n}")).is_empty();
+
+    let at_rest = declared(&rack);
+    assert!(!at_rest.is_empty() && at_rest.len() < LONG, "some steps but not all are declared: {at_rest:?}");
+    for n in &at_rest {
+        let rect = rack.part(lane.get(), STEP.at(*n as u64)).map_or(Rect::NOTHING, |part| part.rect);
+        assert!(rect.intersects(view.get().expand(8.0)), "step {n} is declared because it is in view: {rect:?} {:?}", view.get());
+    }
+    assert!((0..LONG).all(|n| described(&rack, n) == at_rest.contains(&n)), "the steps described are the steps declared");
+
+    rack.key(Key::Tab, Modifiers::NONE);
+    rack.key(Key::End, Modifiers::NONE);
+    let last = rack.focused_stop().and_then(|(_, part)| part).and_then(|part| part.index);
+    assert_eq!(last, Some(LONG as u64 - 1), "End reaches the last step though it began out of view");
+    assert!(described(&rack, LONG - 1), "the focused step is described");
+    let place = rack.tree().position(craft_ui::runtime::access::sub_node_id(lane.get(), STEP.at(LONG as u64 - 1)));
+    assert_eq!(place, Some((LONG - 1, LONG)), "the step's place counts in the whole lane, zero-based");
+    let middle = LONG / 2;
+    assert!(!described(&rack, middle), "a step neither in view nor a key's target is not described");
+    rack.key(Key::Home, Modifiers::NONE);
+    let first = rack.focused_stop().and_then(|(_, part)| part).and_then(|part| part.index);
+    assert_eq!(first, Some(0), "Home goes back to the first step");
 }
 
 /// Production LoopCraft's rack row (#108, e2d7051): inside a group that names the channel, an unlabelled lane's steps

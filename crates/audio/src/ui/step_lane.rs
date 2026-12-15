@@ -4,12 +4,14 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use craft_behavior::nav::NavShape;
-use craft_behavior::{CancelReason, EditEvent, GestureId, Metrics, Mixed, NavMove, PartKey, PointerButton, PressPhase, Roving, Sense, lead_step};
+use craft_behavior::{
+    CancelReason, EditEvent, GestureId, Metrics, Mixed, NavMove, PartKey, PartRef, PointerButton, PressPhase, Roving, Sense, lead_step,
+};
 use craft_theme::Flags;
 use craft_theme::variant::Tone;
 use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Numeric, Outcome, PaintUi, PartsCx, Pointer as _, Props,
-    Remember as _, Role, WordSetCx as _,
+    Remember as _, Role, SetPosition, WordSetCx as _,
 };
 use craft_ui::primitives::{PaintShape, StrokeWidth};
 use craft_ui::runtime::edit::next_gesture_id;
@@ -91,6 +93,9 @@ pub struct StepLaneStyle {
 /// - The steps are members of the 2-D roving group of the body the lane is shown in, so Up and Down reach the same step
 ///   of the next lane; alone the lane is its own group. Ctrl+Left and Ctrl+Right (Cmd on macOS) move one beat.
 /// - The lane keeps its steps in time order under a right-to-left interface.
+/// - A long lane in a scroll area declares, describes and paints only the steps in view and, while it holds focus, the
+///   focused step and the steps its keys move to (a step and a beat either way, the first and the last), as production
+///   lays out only the cells in sight and the one with the keyboard. Keys and places stay by the step's own index.
 #[must_use = "show the lane"]
 #[derive(Component, Props)]
 pub struct StepLane<'a> {
@@ -110,6 +115,8 @@ pub struct StepLane<'a> {
     edit: Option<EditEvent<StepEdit>>,
     /// The values a running press has given its steps, which the host shows from the next pass: paint shows them now.
     live: Vec<(usize, StepValue)>,
+    /// The steps `parts` declared this pass, ascending: those in view and the focus's key targets. Access reads them.
+    kept: Vec<usize>,
 }
 
 impl<'a> StepLane<'a> {
@@ -123,6 +130,7 @@ impl<'a> StepLane<'a> {
             value_range: 0.0..=1.0,
             edit: None,
             live: Vec::new(),
+            kept: Vec::new(),
         }
         .label(label)
         .ltr_axis()
@@ -266,6 +274,28 @@ impl<'a> StepLane<'a> {
         }
         set(&mut sweep.now, n, wanted);
         set(&mut sweep.owed, n, wanted);
+    }
+
+    /// The steps to declare, ascending: those whose rect meets `view`, and with focus on step `n` the steps its keys
+    /// move to: `n` itself, a step and a beat either way, the first and the last. A Flat group moves along its
+    /// declared members, so each of those must be one for its key to land where the lane's order says.
+    fn in_reach(&self, layout: &Cells, view: Rect, focus: Option<PartRef>) -> Vec<usize> {
+        let len = self.len();
+        let mut kept = Vec::new();
+        let pitch = layout.width + layout.gap;
+        if len > 0 && pitch > 0.0 && view.intersects(layout.rect) {
+            // The steps meeting the view run from the one at its left edge to the one at its right.
+            let first = ((view.min.x - layout.rect.left()) / pitch).floor().max(0.0) as usize;
+            let last = (((view.max.x - layout.rect.left()) / pitch).floor().max(0.0) as usize).min(len - 1);
+            kept.extend((first..=last).filter(|n| layout.rect(*n).intersects(view)));
+        }
+        if let Some(n) = focus.filter(|part| part.key == STEP).and_then(|part| part.index).map(|n| n as usize).filter(|n| *n < len) {
+            let beat = self.beats.per_beat.max(1);
+            kept.extend([0, n.saturating_sub(beat), n.saturating_sub(1), n, n + 1, n + beat, len - 1].into_iter().filter(|m| *m < len));
+            kept.sort_unstable();
+            kept.dedup();
+        }
+        kept
     }
 
     /// The keys on the focused step: Space switches a toggle step, Up and Down move a bar, Ctrl+Left and Ctrl+Right move
@@ -527,12 +557,12 @@ impl Component for StepLane<'_> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let layout = Cells { rect, count: self.len(), width: cx.style.step_width, gap: cx.style.gap };
-        // Each step says what a press on it does (L-196): the lane's press, the same over every step. A tooltip the host
+        self.kept = self.in_reach(&layout, cx.clip.expand(layout.gap), cx.active_part()); // Each step says what a press on it does (L-196): the lane's press, the same over every step. A tooltip the host
         // gives the lane replaces the default.
         let words = cx.words::<StepLaneWords>();
         let default = if self.bars().is_some() { words.bar_hint.clone() } else { words.toggle_hint.clone() };
         let hint = cx.resolved.tooltip_text(&cx.env).map_or(default, Label::from);
-        for n in 0..self.len() {
+        for &n in &self.kept {
             let part = cx.part(STEP.at(n as u64), layout.rect(n)).sense(Sense::HOVER).focusable().tooltip(hint.clone());
             if self.given(n) == Some(StepValue::On(true)) {
                 part.flags(Flags::CHECKED);
@@ -561,7 +591,7 @@ impl Component for StepLane<'_> {
         }
         let (lo, hi) = self.range();
         let role = if self.bars().is_some() { Role::SLIDER } else { Role::SWITCH };
-        for n in 0..self.len() {
+        for &n in &self.kept {
             let place = (n + 1).to_string();
             let number = [("n", place.as_str())];
             let node = access.node(STEP.at(n as u64), role);
@@ -571,6 +601,7 @@ impl Component for StepLane<'_> {
                 Name::Joined(vec![cx.resolved.label.to_owned(), words.step.fill(&number)])
             };
             node.automation_key(&format!("step{n}"));
+            node.position = Some(SetPosition::new(n).of(self.len()));
             if self.bars().is_some() {
                 node.numeric = Some(match self.shown(n) {
                     Some(StepValue::Value(value)) => Numeric::new(value.clamp(lo, hi), lo..=hi).step((hi - lo) / KEY_STEPS),
@@ -608,7 +639,7 @@ impl Component for StepLane<'_> {
             if self.beats.shaded(n) {
                 draw.fill(&face, style.stripe);
             }
-            if cx.resolved.enabled && cx.part(STEP.at(n as u64)).hovered {
+            if cx.resolved.enabled && cx.part_if_declared(STEP.at(n as u64)).is_some_and(|part| part.hovered) {
                 draw.fill(&face, if pressing { style.pressed } else { style.hover });
             }
             draw.stroke(&face, StrokeWidth::Thin, style.edge);

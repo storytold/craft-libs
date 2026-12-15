@@ -436,6 +436,13 @@ impl<C: Component> PartsCx<'_, C> {
         self.stage.is_some_and(|(_, id)| crate::runtime::focus::is_focused(self.measure.ui.ctx(), id))
     }
 
+    /// The part that holds key focus now, when the component holds it on a part, so a component that declares only
+    /// the parts in view keeps the focused one (and the parts its keys move to) declared out of view too. `None`
+    /// for a collection's member.
+    pub fn active_part(&self) -> Option<PartRef> {
+        self.stage.and_then(|(_, id)| crate::runtime::focus::active_part(self.measure.ui.ctx(), id))
+    }
+
     /// The component's value gesture runs: begun in an earlier pass and not yet committed or cancelled. A part that
     /// only a gesture keeps declared reads it.
     pub fn gesture_running(&self) -> bool {

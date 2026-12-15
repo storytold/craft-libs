@@ -347,7 +347,8 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         let measure = steps::measure_cx::<C>(input, self.cx.style, self.cx.core.resolved, self.cx.shown.as_deref());
         let geometry = self.hooks.geometry(self.comp, &measure, (rect, content_rect), rtl);
         let mut pcx = PartsCx {
-            clip: self.cx.core.clip,
+            // The core's clip is set after the parts are sensed; the parts read the clip they are shown under now.
+            clip: input.ui.clip_rect(),
             content_rect,
             flow,
             decls: &mut parts.decls,
