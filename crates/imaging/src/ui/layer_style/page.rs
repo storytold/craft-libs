@@ -21,7 +21,7 @@ use craft_ui::text::{NumberField, RangeAlert};
 use craft_ui::value_drag::AngleDial;
 use egui::Ui;
 
-use super::blending::BlendingOp;
+use super::blending::{BlendingOp, settle_unlisted, with_current};
 use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, ContourSampler, contour_source};
 use super::labels::LayerStyleWords;
 use crate::layer_style::{
@@ -272,13 +272,11 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
         }
         FieldKind::Blend => {
             let current = text_of(shown.get(key)).unwrap_or("Normal");
-            let mut entries = input.blend_modes.to_vec();
-            if !entries.iter().any(|entry| entry.value().is_some_and(|value| value == current)) {
-                entries.push(Entry::new(current.to_owned(), current.to_owned()));
-            }
+            let entries = with_current(ui, key, input.blend_modes, current);
             // The wheel over the dropdown steps the mode without a click first, as Photoshop's does.
             let picked = with_env(ui, |scope| scope.wheel = Some(WheelScope::Free), |ui| pick_with(ui, key, &label, current, &entries, true));
             if let Some(response) = picked {
+                settle_unlisted(ui, key, &response);
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
         }

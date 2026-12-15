@@ -134,3 +134,25 @@ fn escape_puts_back_the_mode_the_keys_previewed() {
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(draft_blend(&host).as_deref(), Some("Normal"), "Escape puts the mode back");
 }
+
+/// The layer's own mode, which the list lacks, stays a row of the open list while another mode previews, so the
+/// pointer can still pick it; after a pick of a listed mode and a new list, the row is gone.
+#[trial]
+fn the_layers_unlisted_mode_stays_in_the_open_list_while_another_previews() {
+    let (mut fixture, host) = fixture(dialog(LayerStylePage::Blending, "Pass Through"));
+    open_modes(&mut fixture);
+    assert!(option(&fixture, "Pass Through").is_some(), "the layer's mode is offered");
+    let multiply = option(&fixture, "Multiply").expect("the Multiply row");
+    fixture.frame(vec![pointer::moved(multiply.rect.center())]).idle(4);
+    assert_eq!(draft_blend(&host).as_deref(), Some("Multiply"), "the hovered mode previews");
+    let own = option(&fixture, "Pass Through").expect("the layer's mode stays in the open list");
+    fixture.click(&own).settle();
+    assert_eq!(draft_blend(&host).as_deref(), Some("Pass Through"), "and a click on it picks it");
+
+    open_modes(&mut fixture);
+    let normal = option(&fixture, "Normal").expect("the Normal row");
+    fixture.click(&normal).settle();
+    assert_eq!(draft_blend(&host).as_deref(), Some("Normal"));
+    open_modes(&mut fixture);
+    assert!(option(&fixture, "Pass Through").is_none(), "a mode no longer in the draft is not offered");
+}
