@@ -250,7 +250,7 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-    fixture.room(Vec2::new(1440.0, 1000.0)).pixels_per_point(2.0);
+    fixture.window(Vec2::new(1440.0, 1000.0)).pixels_per_point(2.0);
     let source = PixelSize::new(6000, 400);
     host.borrow_mut().open(HostedExportAs::new("Poster", source, ExportOptions::default()));
     fixture.settle();
@@ -318,7 +318,10 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
         origin.to_vec2()
     };
     let _ = painted_origin(&mut fixture);
-    fixture.room(Vec2::new(1320.0, 920.0)).settle();
+    let sized_dialog = fixture.by_role(Role::DIALOG).first().expect("the resized dialog").rect;
+    fixture.window(Vec2::new(1320.0, 920.0)).settle();
+    let fitted_dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog fitted to the smaller window").rect;
+    assert!(fitted_dialog.width() < sized_dialog.width() && fitted_dialog.height() < sized_dialog.height());
     let before_pan = painted_origin(&mut fixture);
     let preview = fixture.by_label("Preview").expect("the resized preview well");
     fixture.drag_at(preview.center(), Vec2::new(8.25, 0.25)).idle(4);
@@ -342,7 +345,7 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     fixture.click_at(preview.center()).click_at(preview.center()).settle();
     assert_whole_picture(&mut fixture);
     let fitted_width = painted(&mut fixture).0.width();
-    fixture.room(Vec2::new(1440.0, 1000.0)).settle();
+    fixture.window(Vec2::new(1440.0, 1000.0)).settle();
     let larger_fitted_width = painted(&mut fixture).0.width();
     assert!(larger_fitted_width > fitted_width + 10.0, "a double-clicked Fit view follows the larger well: {fitted_width} -> {larger_fitted_width}");
     assert_whole_picture(&mut fixture);
