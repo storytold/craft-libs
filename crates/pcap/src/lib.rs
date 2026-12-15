@@ -1199,11 +1199,9 @@ fn dns(msg: &[u8], d: &mut Decoded, label: &'static str, mdns_wire_format: bool)
                     // RFC 1035 §3.3.14: one TXT RDATA holds one or more
                     // length-prefixed character strings, and a zero-length
                     // string does not end the record. Consumers join them all
-                    // (RFC 7208 §3.3), so keep every string instead of the
-                    // first one and skip the rest of the RDATA. A character-string
-                    // may hold UTF-8 (RFC 6763 §6.5): keep valid UTF-8 text readable and
-                    // escape control characters and bytes that are not valid UTF-8.
-                    let mut txt = String::new();
+                    // (RFC 7208 §3.3). Join the bytes before rendering the value:
+                    // a string boundary may fall inside a UTF-8 character.
+                    let mut txt = Vec::with_capacity(rd.len());
                     let mut pos = 0;
                     // UPDATE's answer section holds prerequisites. ANY/NONE
                     // prerequisites use empty RDATA and zero TTL (RFC 2136 §2.4).
@@ -1219,10 +1217,10 @@ fn dns(msg: &[u8], d: &mut Decoded, label: &'static str, mdns_wire_format: bool)
                             out.incomplete = true;
                             break;
                         };
-                        txt.push_str(&escaped_txt(part));
+                        txt.extend_from_slice(part);
                         pos = end;
                     }
-                    txt
+                    escaped_txt(&txt)
                 }
                 (35 | 39 | 44 | 52 | 64 | 65 | 256, _) if record_class == 1 => {
                     let Some(value) = discovery_answer(rt, rd) else {

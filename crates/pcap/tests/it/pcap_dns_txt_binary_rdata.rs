@@ -63,4 +63,14 @@ fn utf8_txt_rdata_stays_readable_and_controls_stay_escaped() {
     assert_eq!(txt_value(&[b"name=K\xc3\xbcche"]), "name=Küche");
     let controls = txt_value(&[b"a\nb\x00\x1b[0m\x7f\xc2\x85"]);
     assert!(!controls.contains(char::is_control), "{controls:?}");
+    assert_eq!(controls, r"a\nb\x00\x1b[0m\x7f\xc2\x85");
+}
+
+#[test]
+fn a_txt_string_boundary_can_fall_inside_a_utf8_character() {
+    let text = "name=Küche ☕";
+    for split in 1..text.len() {
+        let (left, right) = text.as_bytes().split_at(split);
+        assert_eq!(txt_value(&[left, right]), text, "split at byte {split}");
+    }
 }
