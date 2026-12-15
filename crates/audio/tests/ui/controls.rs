@@ -312,6 +312,35 @@ fn a_drag_from_the_keyed_fader_node_moves_the_fader() {
     assert_ne!(fixture.tree().value_of(node).map(str::to_owned), before, "the keyed node reads the lowered value");
 }
 
+/// A script's double click on the keyed fader resets it, also for a host that gives the value and applies the fader's
+/// edits. The injected double click sends the first release and the second press in one frame, as a host's paced
+/// click does (`HostWindow::inject_click` with a count of two).
+#[trial]
+fn a_double_click_on_the_keyed_fader_resets_it_when_the_second_press_shares_a_frame() {
+    use craft_ui::contract::Bind;
+    use craft_ui::testing::pointer;
+    use std::{cell::RefCell, rc::Rc};
+    let volume = Rc::new(RefCell::new(-12.0));
+    let bound = Rc::clone(&volume);
+    let mut fixture = Fixture::new(move |ui| {
+        let given = *bound.borrow();
+        let out = Fader::new("Volume", Bind::given(given), -96.0..=15.0).reset(0.0).automation_key("volume").show(ui);
+        if let Some(value) = out.events.iter().find_map(|event| match event {
+            craft_behavior::EditEvent::Set { after, .. } | craft_behavior::EditEvent::Commit { after, .. } => Some(*after),
+            _ => None,
+        }) {
+            *bound.borrow_mut() = value;
+        }
+    });
+    fixture.room(Vec2::new(300.0, 400.0)).settle();
+    let node = *fixture.tree().find_key("volume").first().expect("the keyed fader");
+    let at = fixture.target(node).expect("the keyed fader's bounds").center();
+    // A paced client's steps, a quarter second apart, the presses within the double-click time.
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).advance(0.25);
+    fixture.frame(vec![pointer::release(at), pointer::press(at)]).advance(0.25).frame(vec![pointer::release(at)]).settle();
+    assert_eq!(*volume.borrow(), 0.0, "the double click sets the fader's reset value");
+}
+
 /// The pan readout opens for typing with its value selected, by a click or a script's activation, so what is typed
 /// replaces it; Enter applies the typed pan to the knob and ends the edit, as production's readout did.
 #[trial]
