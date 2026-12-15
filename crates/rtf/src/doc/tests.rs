@@ -3177,3 +3177,65 @@ fn nosupersub_clears_an_exact_baseline_shift() {
     assert_eq!(props("Lowered").position, Some(-4.0), "{:?}", props("Lowered"));
     assert_eq!(props("Back").position, None, "{:?}", props("Back"));
 }
+
+#[test]
+fn note_and_comment_table_cells_keep_table_spacing() {
+    use craft_wordmodel::para::NoteKind;
+    use craft_wordmodel::{Block, Comment, PartKind, Table, para_block};
+
+    let mut d = Document::new();
+    let table_story = |text: &str| {
+        let mut table = Table::new(1, 1, 200.0);
+        table.props.style = Some("TableGrid".into());
+        if let Some(cell) = table.rows.first_mut().and_then(|row| row.cells.first_mut()) {
+            cell.blocks = vec![para_block(Paragraph::with_text(text, CharProps::default()))];
+        }
+        vec![Arc::new(Block::Table(table))]
+    };
+    let footnote = d.add_part(PartKind::Footnote, table_story("Foot table cell"));
+    let endnote = d.add_part(PartKind::Endnote, table_story("End table cell"));
+    let comment_part = d.add_part(PartKind::Comment, table_story("Comment table cell"));
+    let comment_id = 1;
+    d.comments.insert(comment_id, Comment { part: comment_part, ..Default::default() });
+
+    let mut anchor = Paragraph::with_text("Outside table", CharProps::default());
+    anchor
+        .insert_object(
+            anchor.text.len(),
+            InlineObject::NoteRef { kind: NoteKind::Footnote, id: footnote, custom: String::new() },
+            &Default::default(),
+        )
+        .unwrap();
+    anchor
+        .insert_object(anchor.text.len(), InlineObject::NoteRef { kind: NoteKind::Endnote, id: endnote, custom: String::new() }, &Default::default())
+        .unwrap();
+    anchor.insert_object(0, InlineObject::CommentStart { id: comment_id }, &Default::default()).unwrap();
+    anchor.insert_object(anchor.text.len(), InlineObject::CommentEnd { id: comment_id }, &Default::default()).unwrap();
+    d.body = vec![para_block(anchor)];
+
+    let rtf = export(&d);
+    let paragraph_controls = |text: &str| {
+        let end = rtf.find(text).expect("missing exported paragraph");
+        let start = rtf[..end].rfind("\\pard").expect("missing paragraph controls");
+        &rtf[start..end]
+    };
+    for text in ["Foot table cell", "End table cell", "Comment table cell"] {
+        let controls = paragraph_controls(text);
+        assert!(controls.contains("\\sa0") && controls.contains("\\slmult1"), "{text}: {controls}");
+        assert!(!controls.contains("\\sa160"), "{text}: {controls}");
+    }
+    assert!(paragraph_controls("Outside table").contains("\\sa160"), "{rtf}");
+}
+
+#[test]
+fn contextual_spacing_a_style_gives_is_saved() {
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+    let mut d = Document::new();
+    let mut item = Paragraph::with_text("item", CharProps::default());
+    item.props.style = Some("ListParagraph".into());
+    d.body = vec![para_block(item), para_block(Paragraph::with_text("other", CharProps::default()))];
+    let rtf = export(&d);
+    let line = |text: &str| rtf.lines().find(|l| l.contains(text)).unwrap_or_default().to_string();
+    assert!(line("item").contains("\\contextualspace"), "{rtf}");
+    assert!(!line("other").contains("\\contextualspace"), "{rtf}");
+}

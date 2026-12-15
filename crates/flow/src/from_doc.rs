@@ -738,6 +738,22 @@ pub fn flow_paras_with(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Par
     flow_paras_in(doc, p, opts, TableCtx::default(), &mut DrawingLinks::default())
 }
 
+/// [`flow_paras_with`] with the table-style context of one cell.
+pub fn flow_paras_in_table_cell(doc: &Document, p: &Paragraph, opts: FlowOpts, table: &Table, row: usize, cell: usize) -> Vec<Para> {
+    let style = table.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
+    let table_para = style.as_ref().map(|s| s.para.clone());
+    let ncols = table
+        .rows
+        .iter()
+        .map(|r| r.first_grid() + r.cells.iter().map(|c| c.span()).sum::<usize>() + r.grid_after())
+        .max()
+        .unwrap_or(0)
+        .max(table.grid.len());
+    let cell_chr = opts.spacing.then(|| cell_table_chr(table, style.as_ref(), (row, cell), ncols)).flatten();
+    let ctx = TableCtx { para: table_para.as_ref(), chr: cell_chr.as_ref() };
+    flow_paras_in(doc, p, opts, ctx, &mut DrawingLinks::default())
+}
+
 /// Build the continuation paragraph started by a page break inside `p`.
 fn continuation_para(p: &Paragraph, out: &Para, doc: &Document, table: TableCtx<'_>, opts: FlowOpts) -> Para {
     let extra = out.extra.as_ref().and_then(|x| {
@@ -779,6 +795,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, table: TableCtx<
     let (kind, list) = para_kind(doc, p);
     let list = flow_list(doc, kind, list, p, opts);
     let spacing = para_spacing(doc, p, list.is_some(), table, opts);
+    let contextual = opts.spacing && doc.styles.resolve_para_in(&p.props, table.para).contextual_spacing;
     let mut done: Vec<Para> = Vec::new();
     // A side of width 0 (a DOCX border without `w:sz`) is drawn at the thinnest line here: no
     // format below has a border that is drawn and still takes no room (storytold/wordcraft#5065).
@@ -807,6 +824,11 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, table: TableCtx<
         item: p.props.list_item.filter(|_| list.is_none()).map(|l| l.min(8)),
     };
     out.extra = flow_para_extra(doc, &p.props, opts);
+    // Contextual spacing the style gives is kept too: a format without the styles must say it, or
+    // its reader shows the space between items that the style hides.
+    if contextual {
+        out.extra.get_or_insert_with(Default::default).contextual_spacing = Some(true);
+    }
     let in_code = kind == Kind::Code;
     let mut k = 0usize;
     let mut control = OpenControl::default();
