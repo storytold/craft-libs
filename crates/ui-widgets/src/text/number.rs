@@ -29,6 +29,7 @@ use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 mod popups;
 mod rule;
@@ -36,7 +37,7 @@ mod value;
 
 pub use rule::NumberStepper;
 pub(crate) use rule::{MOST_WHEEL_NOTCHES, walk_notches};
-use rule::{Rule, Ruled, in_f32_range, key_scale, round_to};
+use rule::{Rule, Ruled, in_f32_range, key_scale, round_to, truncate_toward};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
 /// The step of an arrow press, the wheel and a scrub when the field sets none.
@@ -333,6 +334,12 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and -2.5 is -2. The range alert still reports the number as typed.
     #[prop(flag)]
     truncate_typed: bool,
+    /// A scrubbed value is cut toward the value the scrub started from, to the scrub's decimals, instead of rounded, so a
+    /// fine (Alt) scrub that moved half a step leaves the value where it was rather than moving it a step, whichever
+    /// way it was dragged and whatever the sign of the values. Applies to the field, label and popup-slider scrubs;
+    /// the default rounds.
+    #[prop(flag)]
+    truncate_scrubbed: bool,
     /// An arrow key, a Page key, a step button or an assistive step adds or takes away the step from the value as it
     /// is, keeping its decimals (2.5 up by 1 is 3.5), instead of first going to the next multiple of the step. The
     /// range still holds: a step past an end stops there. A custom stepper takes precedence over this flag. The sum is
@@ -394,6 +401,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A blank, mixed or named value is shown as it would be without this.
     #[prop]
     derived: bool,
+    /// With [`derived`](Self::derived), the word a derived value reads at rest in place of its number, in parentheses
+    /// and with no unit ("(Auto)" for an automatic leading); that text is its accessible value. Focus still starts an
+    /// edit from the plain number, and the field is sized for the word as it shows. Without `derived` it changes nothing.
+    #[prop(into)]
+    derived_word: Option<Label>,
     /// The field writes exactly this many decimals, zeros included ("1.00"), when it has no codec of its own.
     #[prop]
     fixed_decimals: Option<usize>,
@@ -516,12 +528,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             commit_typed: false,
             round_trip_f32: false,
             truncate_typed: false,
+            truncate_scrubbed: false,
             step_keeps_decimals: false,
             whole_steps: false,
             step_from_typed: false,
             automatic: false,
             mixed_word: false,
             derived: false,
+            derived_word: None,
             commit_decimals: None,
             whole_only: false,
             refuse_typed_decimal: false,
@@ -728,6 +742,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         match self.unit_label(units).filter(|_| self.look == NumberLook::Centred) {
             Some(unit) => format!("({number} {})", unit.as_str()),
             None => format!("({number})"),
+        }
+    }
+
+    /// A derived value as it reads at rest: the [`derived_word`](Self::derived_word) in parentheses when there is one,
+    /// else `number` as [`derived_text`](Self::derived_text) writes it.
+    fn derived_reading(&self, number: &str, env: &EnvView<'_>) -> String {
+        match &self.derived_word {
+            Some(word) => format!("({})", env.resolve(word).as_str()),
+            None => self.derived_text(number, &env.units()),
         }
     }
 
@@ -1297,10 +1320,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             // value is sized as it shows at rest, in parentheses with its unit.
             let derived = self.derives(shown);
             let role = self.value_role();
-            let units = cx.env.units();
+            let env = &cx.env;
             codec
                 .samples(shown.unwrap_or(&blank), if content { self.fit } else { NumberFit::Range })
-                .map(|sample| if derived { self.derived_text(sample.as_str(), &units) } else { sample })
+                .map(|sample| if derived { self.derived_reading(sample.as_str(), env) } else { sample })
                 .map(|sample| {
                     let span = Span::new(sample.as_str());
                     let span = if self.options.tabular { span.tabular() } else { span };
@@ -1349,7 +1372,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.value_width = cx.value().map_or(0.0, |value| {
             let text = self.floor_value_text(Some(value), &cx.env).unwrap_or_else(|| {
                 let text = self.ruled(&cx.env, false, names).format(value);
-                if self.derives(Some(value)) { self.derived_text(&text, &cx.env.units()) } else { text }
+                if self.derives(Some(value)) { self.derived_reading(&text, &cx.env) } else { text }
             });
             // Measured in the role and face the text part paints it in.
             let span = Span::new(text.as_str());
@@ -1382,7 +1405,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // edit to start from.
         self.options.resting = self
             .floor_value_text(shown, &cx.env)
-            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units())));
+            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_reading(&ruled.format(value), &cx.env)));
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {
@@ -1443,7 +1466,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
         // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
         // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
-        // moves by a share of it. A field that commits fewer decimals (`commit_decimals`, `whole_only`) scrubs to those,
+        // moves by a share of it. With `truncate_scrubbed` the fraction past those decimals is dropped instead. A field
+        // that commits fewer decimals (`commit_decimals`, `whole_only`) scrubs to those,
         // so a host that keeps only them writes back the scrub's own value and the drag runs on: a half-point move on
         // a whole-number field gives 12, not an 11.5 that the host's 12 would read as an outside change.
         let decimals = self.scrub_decimals.unwrap_or_else(|| self.decimals().max(decimals_for_step(rule.step)));
@@ -1452,19 +1476,26 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let shown_rule = rule.clone();
         let clamp_display = self.clamp_display;
         let exact = self.round_trip_f32;
+        let truncate = self.truncate_scrubbed;
         let range = self.range.clone();
         let fallback = if exact { in_f32_range(0.0, range.as_ref())? } else { 0.0 };
+        // The cut goes toward where the scrub started, so a fine drag away from the start in either direction, from a
+        // positive or a negative value, drops the fraction of a step instead of moving a whole one.
+        let write = move |start: f64, number: f64| {
+            V::of_number(if exact {
+                in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
+            } else {
+                field_rule.settle(if truncate { truncate_toward(start, number, decimals) } else { round_to(number, decimals) }) / scale
+            })
+        };
+        let write = Arc::new(write);
+        let plain = Arc::clone(&write);
         let mut scrub = Scrub::new(
             drag,
             move |value: &V| shown_rule.displayed(value.number().unwrap_or(0.0) * scale, clamp_display),
-            move |number| {
-                V::of_number(if exact {
-                    in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
-                } else {
-                    field_rule.settle(round_to(number, decimals)) / scale
-                })
-            },
+            move |number| plain(number, number),
         )
+        .write_from_start(move |start, number| write(start, number))
         .on_field();
         if self.scrub {
             scrub = scrub.by_label();

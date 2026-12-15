@@ -137,9 +137,11 @@
     },
     "photocraft": {
       "light": {
+        "line.focus": "#1e76e3",
         "overlay.cursor": "#ffffff"
       },
       "dark": {
+        "line.focus": "#3584f4",
         "overlay.cursor": "#ffffff"
       }
     },
