@@ -21,6 +21,8 @@ pub struct ParseNote {
     pub held: Option<f64>,
     /// The text held more than the codec reads; the value is what came before the cut.
     pub cut: bool,
+    /// The text used the other decimal separator and its leading number was accepted for recovery, in reader units.
+    pub wrong_decimal_separator: Option<f64>,
 }
 
 /// Where the caret goes when the part takes focus.
@@ -231,6 +233,8 @@ pub struct NumberCodec {
     plus: bool,
     /// The value empty text reads as ([`NumberCodec::empty_as`]); `None` reads it as no value.
     empty: Option<f64>,
+    /// Recover a leading number when the input uses the other decimal separator.
+    strict_decimal_input: bool,
     /// Only decimal digits, the locale decimal mark and a minus may be inserted.
     numeric_only: bool,
     /// A leading plus is an absolute sign when reading typed values.
@@ -259,6 +263,7 @@ impl fmt::Debug for NumberCodec {
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
             .field("empty", &self.empty)
+            .field("strict_decimal_input", &self.strict_decimal_input)
             .finish()
     }
 }
@@ -288,6 +293,7 @@ impl PartialEq for NumberCodec {
             && self.numeric_only == other.numeric_only
             && self.plus == other.plus
             && self.empty.map(f64::to_bits) == other.empty.map(f64::to_bits)
+            && self.strict_decimal_input == other.strict_decimal_input
             && self.absolute_plus == other.absolute_plus
             && self.whole_percent == other.whole_percent
             && same_custom
@@ -349,6 +355,7 @@ impl NumberCodec {
             round_trip_f32: false,
             plus: false,
             empty: None,
+            strict_decimal_input: false,
             numeric_only: false,
             absolute_plus: false,
             whole_percent: false,
@@ -359,6 +366,12 @@ impl NumberCodec {
     /// outside finite f32 and returns their f32 value, without decimal-place rounding.
     pub fn round_trip_f32(mut self, on: bool) -> Self {
         self.round_trip_f32 = on;
+        self
+    }
+
+    /// Recovers the leading number from strict numeric input that uses the other decimal separator.
+    pub fn strict_decimal_input(mut self, on: bool) -> Self {
+        self.strict_decimal_input = on;
         self
     }
 
