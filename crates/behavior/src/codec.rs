@@ -899,6 +899,29 @@ mod review_tests {
         assert_eq!(plain.parse("+\u{663}", &Some(10.0)).ok(), Some(Some(13.0)), "a plain field still adds it to the start");
     }
 
+    #[test]
+    fn strict_decimal_recovery_preserves_plus_modes_and_f32_bounds() {
+        let start = Some(20.0);
+        let text = "+12,5";
+        let relative = NumberCodec::new(Reader::new(), 2).strict_decimal_input(true);
+        let (value, note) = relative.parse_tagged(text, &start).unwrap();
+        assert_eq!(value, Some(32.0), "a plain leading plus remains relative during recovery");
+        assert_eq!(note.wrong_decimal_separator, Some(32.0));
+
+        for absolute in [
+            NumberCodec::new(Reader::new(), 2).strict_decimal_input(true).explicit_plus(),
+            NumberCodec::new(Reader::new(), 2).strict_decimal_input(true).absolute_plus(),
+        ] {
+            let (value, note) = absolute.parse_tagged(text, &start).unwrap();
+            assert_eq!(value, Some(12.0), "an absolute leading plus suppresses the edit start");
+            assert_eq!(note.wrong_decimal_separator, Some(12.0));
+        }
+
+        let beyond_f32 = format!("{:.0},5", f64::from(f32::MAX) * 2.0);
+        let float = NumberCodec::new(Reader::new(), 2).strict_decimal_input(true).round_trip_f32(true);
+        assert!(float.parse(&beyond_f32, &None).is_err(), "recovered values must still fit in finite f32");
+    }
+
     /// A share field's signed percentage is that number, not a share of the start value again.
     #[test]
     fn an_explicit_plus_share_codec_reads_a_signed_percentage_as_the_number() {
