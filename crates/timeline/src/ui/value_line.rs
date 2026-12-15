@@ -5,7 +5,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use craft_behavior::{
-    CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Mixed, PartKey, PartRef, PointerButton, PressPhase, Sense,
+    CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Mixed, PartKey, PartRef, PointerButton, PressCancel,
+    PressPhase, PressStart, Sense,
 };
 use craft_ui::contract::{Access, Component, ContentPainter, Cx, Focus as _, Name, PaintUi, PartsCx, Pointer as _, Remember as _, Role, Styled as _};
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
@@ -86,6 +87,8 @@ const BAND: PartKey = PartKey::new("valueLineBand");
 const KEY: PartKey = PartKey::new("valueLineKey");
 /// Keys per line that get a part of their own: the key index packs the owner above this many places.
 const KEYS_PER_LINE: u64 = 1 << 16;
+/// The points a level press moves up or down before it is a drag: less than the click distance, more than a resting hand.
+const LEVEL_SLOP: f32 = 2.0;
 
 /// The line ranks over the clip body (`Body, 2`) and under clip edges and keys, so an edge or a key at the same point
 /// wins the press.
@@ -162,6 +165,28 @@ struct LineDrag {
     rest: ValueLineEdit,
     /// The edit the drag has reached.
     now: ValueLineEdit,
+    /// The press that drags.
+    press: PressStart,
+    /// The drag was cancelled while its press is still down: the rest of that press does nothing.
+    over: bool,
+}
+
+/// Ends the drag that runs in the lane when its line is none of `lines`, the ones the lane works in this pass: the
+/// release of its press would not reach it. Gives its owner and the `Cancel` that puts back the edit it began from. The
+/// press may still be down and come back to the line, so the slot keeps it as over.
+pub(super) fn cancel_lost_drag<C: Component>(
+    cx: &mut Cx<'_, C>,
+    mut lines: impl Iterator<Item = LineOwner>,
+) -> Option<(LineOwner, EditEvent<ValueLineEdit>)> {
+    let drag = cx.press_slot::<LineDrag>().as_mut().filter(|drag| !drag.over && lines.all(|line| line != drag.owner))?;
+    drag.over = true;
+    Some((drag.owner, EditEvent::cancel(drag.id, PressCancel::Disabled.into(), Some(Mixed::Same(drag.rest.clone())))))
+}
+
+/// Whether `press` is the one whose line drag [`cancel_lost_drag`] ended.
+fn press_is_over<C: Component>(cx: &mut Cx<'_, C>, press: PressPhase) -> bool {
+    let start = press.start();
+    cx.press_slot::<LineDrag>().as_ref().is_some_and(|drag| drag.over && start == Some(drag.press))
 }
 
 impl Default for LineDrag {
@@ -173,6 +198,8 @@ impl Default for LineDrag {
             id: GestureId::default(),
             rest: rest.clone(),
             now: rest,
+            press: PressStart::new(Pos2::ZERO, PointerButton::Primary, 0.0, 1),
+            over: false,
         }
     }
 }
@@ -494,14 +521,14 @@ impl<'a> ValueLine<'a> {
                 }
             }
             let Some(press) = cx.part_if_declared(part).map(|result| result.press) else { continue };
-            if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
+            if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) || press_is_over(cx, press.phase) {
                 continue;
             }
             if let PressPhase::DragStart { start, .. } = press.phase {
                 let (lo, hi) = self.key_limits(&keys, n, axis.frame());
                 let grab = Grab::Key { n, from: key.at, offset: start.origin - self.key_center(axis, key), lo, hi };
                 let rest = ValueLineEdit::MoveKey { from: key.at, to: key.at, position: key.position };
-                events.edit = Some(self.begin(cx, grab, rest, label()));
+                events.edit = Some(self.begin(cx, start, grab, rest, label()));
             } else if let Some(edit) = self.follow(cx, press.phase, axis, |grab| matches!(grab, Grab::Key { n: held, .. } if held == n)) {
                 events.edit = Some(edit);
             }
@@ -516,25 +543,45 @@ impl<'a> ValueLine<'a> {
         }
         if let Some(press) = cx.part_if_declared(self.line_part()).map(|result| result.press)
             && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
+            && !press_is_over(cx, press.phase)
         {
-            match press.phase {
-                PressPhase::DragStart { start, .. } => {
-                    let t = axis.tick_at(start.origin.x, self.band.left());
-                    let position = self.position_at(t).unwrap_or_else(|| self.position_of(start.origin.y));
-                    let between = self.between(&keys, t);
-                    let grab = Grab::Level { between, position, y: start.origin.y };
-                    events.edit = Some(self.begin(cx, grab, ValueLineEdit::Level { between, position }, label()));
-                }
-                PressPhase::Release { start, click: true, .. } if !adding => events.passed = Some((press.mods, start.origin)),
-                PressPhase::Release { start, click: true, .. } if adding => {
-                    let at = axis.format.rate.snap_nearest(axis.tick_at(start.origin.x, self.band.left()));
-                    let position = self.position_at(at).unwrap_or_else(|| self.position_of(start.origin.y));
-                    let before = ValueLineEdit::DeleteKey { at };
-                    events.edit = Some(EditEvent::set(Mixed::Same(before), ValueLineEdit::AddKey { at, position }, label(), None));
-                }
-                phase => {
-                    if let Some(edit) = self.follow(cx, phase, axis, |grab| matches!(grab, Grab::Level { .. })) {
-                        events.edit = Some(edit);
+            // A level drag starts as soon as the pointer moves up or down, not only once it has left the distance that
+            // still counts as a click: the line stays under the pointer from the start. Adding keys, a press is a click.
+            let level_held = cx
+                .press_slot::<LineDrag>()
+                .as_ref()
+                .is_some_and(|drag| !drag.over && drag.owner == self.owner && matches!(drag.grab, Grab::Level { .. }));
+            let starts = match press.phase {
+                PressPhase::Held { start, pos, .. } if !adding && (pos.y - start.origin.y).abs() >= LEVEL_SLOP => Some(start),
+                PressPhase::DragStart { start, .. } => Some(start),
+                _ => None,
+            };
+            if let Some(start) = starts.filter(|_| !level_held) {
+                let t = axis.tick_at(start.origin.x, self.band.left());
+                let position = self.position_at(t).unwrap_or_else(|| self.position_of(start.origin.y));
+                let between = self.between(&keys, t);
+                let grab = Grab::Level { between, position, y: start.origin.y };
+                events.edit = Some(self.begin(cx, start, grab, ValueLineEdit::Level { between, position }, label()));
+                // The pointer may rest right here: one more pass reports the level it is at.
+                cx.response.ctx.request_repaint();
+            } else {
+                match press.phase {
+                    // A release within the click distance is still a click for the clip under the line, but one that moved
+                    // the level with Shift held does not toggle the clip in the selection.
+                    PressPhase::Release { start, click: true, .. } if !adding || level_held => {
+                        events.passed = (!adding && !(level_held && press.mods.shift)).then_some((press.mods, start.origin));
+                        events.edit = self.follow(cx, press.phase, axis, |grab| matches!(grab, Grab::Level { .. }));
+                    }
+                    PressPhase::Release { start, click: true, .. } => {
+                        let at = axis.format.rate.snap_nearest(axis.tick_at(start.origin.x, self.band.left()));
+                        let position = self.position_at(at).unwrap_or_else(|| self.position_of(start.origin.y));
+                        let before = ValueLineEdit::DeleteKey { at };
+                        events.edit = Some(EditEvent::set(Mixed::Same(before), ValueLineEdit::AddKey { at, position }, label(), None));
+                    }
+                    phase => {
+                        if let Some(edit) = self.follow(cx, phase, axis, |grab| matches!(grab, Grab::Level { .. })) {
+                            events.edit = Some(edit);
+                        }
                     }
                 }
             }
@@ -557,9 +604,16 @@ impl<'a> ValueLine<'a> {
     }
 
     /// Starts a drag of `grab` from `rest`: the gesture's `Begin`.
-    fn begin<C: Component>(&self, cx: &mut Cx<'_, C>, grab: Grab, rest: ValueLineEdit, label: Arc<str>) -> EditEvent<ValueLineEdit> {
+    fn begin<C: Component>(
+        &self,
+        cx: &mut Cx<'_, C>,
+        press: PressStart,
+        grab: Grab,
+        rest: ValueLineEdit,
+        label: Arc<str>,
+    ) -> EditEvent<ValueLineEdit> {
         let id = next_gesture_id(&cx.response.ctx);
-        *cx.press_slot::<LineDrag>() = Some(LineDrag { owner: self.owner, grab, id, rest: rest.clone(), now: rest.clone() });
+        *cx.press_slot::<LineDrag>() = Some(LineDrag { owner: self.owner, grab, id, rest: rest.clone(), now: rest.clone(), press, over: false });
         EditEvent::begin(id, Mixed::Same(rest), label, None)
     }
 
@@ -572,9 +626,9 @@ impl<'a> ValueLine<'a> {
         axis: &TimeAxis,
         mine: impl Fn(Grab) -> bool,
     ) -> Option<EditEvent<ValueLineEdit>> {
-        let drag = cx.press_slot::<LineDrag>().clone().filter(|drag| drag.owner == self.owner && mine(drag.grab))?;
+        let drag = cx.press_slot::<LineDrag>().clone().filter(|drag| !drag.over && drag.owner == self.owner && mine(drag.grab))?;
         match phase {
-            PressPhase::Drag { pos, .. } => {
+            PressPhase::Drag { pos, .. } | PressPhase::Held { pos, .. } | PressPhase::DragStart { pos, .. } => {
                 let now = self.edit_at(drag.grab, pos, axis);
                 // A drag at rest proposes the edit it already reached: the host is told an edit only when it changes,
                 // so a still drag doesn't redraw the host (or ask for another pass) every frame.
@@ -586,9 +640,11 @@ impl<'a> ValueLine<'a> {
                 }
                 Some(EditEvent::update(drag.id, now))
             }
-            PressPhase::Release { click: false, .. } => {
+            PressPhase::Release { pos, click, .. } => {
                 *cx.press_slot::<LineDrag>() = None;
-                Some(EditEvent::commit(drag.id, Mixed::Same(drag.rest), drag.now))
+                // A level drag short enough to count as a click may have had no pass since it last moved.
+                let now = if click { self.edit_at(drag.grab, pos, axis) } else { drag.now };
+                Some(EditEvent::commit(drag.id, Mixed::Same(drag.rest), now))
             }
             PressPhase::Cancel { reason, .. } => {
                 *cx.press_slot::<LineDrag>() = None;

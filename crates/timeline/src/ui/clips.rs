@@ -28,7 +28,7 @@ use craft_ui::style::{ComponentStyle, DataColor, Stateful, States, StyleColor, S
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
 use super::transition::{TransitionContent, TransitionInfo, TransitionSpanEvents, TransitionSpans};
-use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook};
+use super::value_line::{self, ValueLine, ValueLineEdit, ValueLineLook};
 use super::view::{TimelineLook, TimelineWords, time_axis};
 use super::{TimeAxis, label_palette};
 use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_time_except};
@@ -1117,6 +1117,7 @@ impl<'a> ClipLane<'a> {
     pub(super) fn lane_update<C: Component>(&mut self, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut Cx<'_, C>) -> ClipLaneEvents {
         let mut events = ClipLaneEvents::default();
         if !self.editing {
+            events.line = value_line::cancel_lost_drag(cx, std::iter::empty());
             return events;
         }
         let geometry = self.geometry(axis, lane, look);
@@ -1161,8 +1162,8 @@ impl<'a> ClipLane<'a> {
             events.transitions = self.spans().update(Self::transition_row(lane, look), axis, look, cx);
             // A span's own secondary click (`TransitionSpanEvents::context`) opens the transition's menu.
             events.context = events.transitions.context.map(|(id, rect, pointer)| (ContextTarget::Transition(id), rect, pointer));
-            self.run_lines(cx, axis, look, &geometry, &mut events);
         }
+        self.run_lines(cx, axis, look, &geometry, &mut events);
         self.run_picks(cx, &geometry, &mut events);
         self.run_marquee(cx, &geometry, &mut events);
         self.run_context(cx, &geometry, &mut events);
@@ -1171,12 +1172,12 @@ impl<'a> ClipLane<'a> {
 
     /// The value lines' edits, key menus and passed clicks: a line's edit is the lane's `line` event with its owner, a
     /// key's menu its [`ContextTarget::Key`], and a click the line did not use is the lane's own click pick on what lies
-    /// under the line.
+    /// under the line. A drag whose line is not worked any more (the lane locked, the tool changed, the host gives no such
+    /// line) ends as cancelled.
     fn run_lines<C: Component>(&self, cx: &mut Cx<'_, C>, axis: &TimeAxis, look: &ClipLook, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
-        if !self.tool.works_lines() {
-            return;
-        }
-        for (owner, info, band) in self.value_lines(geometry) {
+        let lines = if self.locked || !self.tool.works_lines() { Vec::new() } else { self.value_lines(geometry) };
+        events.line = value_line::cancel_lost_drag(cx, lines.iter().map(|line| line.0));
+        for (owner, info, band) in lines {
             let line = ValueLine::new(owner, info, band).update(axis, &look.lines, self.tool == TimelineTool::Pen, cx);
             if events.line.is_none() {
                 events.line = line.edit.map(|edit| (owner, edit));
