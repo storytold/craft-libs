@@ -480,7 +480,7 @@ impl BodyHooks<'_> {
             // A room change can clamp an already materialized keyboard resize on a later pass. Keep
             // using the displayed rectangle as the next step's baseline whenever the saved size is
             // still being fitted; otherwise arrows would keep changing the hidden oversized size.
-            let mut fitted_baseline = fit_saved_size && placement.size.is_some_and(|size| Vec2::from(size) != rect.size());
+            let mut fitted_baseline = fit_saved_size && placement.rect_over(rect) != rect;
             let mut fitted_move = (fit_saved_size && kind == WindowModeKind::Move).then_some(rect);
             let mut shown_step = rect;
             let mut changed = false;

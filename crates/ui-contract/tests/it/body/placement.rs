@@ -490,6 +490,67 @@ fn a_corners_only_layer_resizes_by_its_corner_and_not_its_edges() {
     }
 }
 
+/// Keyboard Size uses a fitted float's shifted displayed position even when its saved size already fits.
+#[trial]
+fn keyboard_size_on_a_position_fitted_saved_float_starts_at_its_displayed_rect() {
+    let (shown, log, seen, focus_press) =
+        (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()), RefCell::new(Vec::new()));
+    let overlay = Overlay::floating().movable(true).resizable(true).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true);
+    let probe_center = |rect: Rect| rect.min + Vec2::new(BODY.x / 2.0, HEADER.y + BODY.y / 2.0);
+    let mut show = |ui: &mut Ui| {
+        let props =
+            ContainerProps::new().mount(Mount::Layer(overlay.clone())).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
+        let out = FocusPane { common: Common::new(), props, log: &log, focus_press: &focus_press }.id_salt("keyboard-position-fitted-size").show(
+            ui,
+            |ui, _| {
+                Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            },
+        );
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.window(Vec2::new(1200.0, 900.0));
+    frames.idle(4, &mut show);
+    let opened = shown.get();
+    pointer::drag(&mut frames, header_of(opened), Vec2::new(850.0, 0.0), &mut show);
+    frames.idle(3, &mut show);
+    let remembered = shown.get();
+    assert!((remembered.size() - opened.size()).abs().max_elem() < SLACK, "moving keeps the saved size: {opened:?} -> {remembered:?}");
+    assert!(remembered.right() > 1100.0, "the saved float is near the room's right edge: {remembered:?}");
+
+    frames.window(Vec2::new(640.0, 900.0));
+    frames.idle(3, &mut show);
+    let fitted = shown.get();
+    assert!((fitted.size() - remembered.size()).abs().max_elem() < SLACK, "only position is fitted: {remembered:?} -> {fitted:?}");
+    assert!(fitted.min.x < remembered.min.x - SLACK, "the displayed float shifts left into the narrower room: {remembered:?} -> {fitted:?}");
+    log.borrow_mut().clear();
+    focus_press.borrow_mut().clear();
+    pointer::click(&mut frames, probe_center(fitted), &mut show);
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
+    frames.idle(1, &mut show);
+    let probe = seen.borrow().id.expect("the Probe has an instance id");
+    let focused = *focus_press.borrow().last().expect("Tab focus reports the current focus");
+    assert_keyboard_size_focus_and_press(focused, probe, "after the settled Tab focus step");
+    assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
+    frames.idle(1, &mut show);
+    let dispatched = *focus_press.borrow().last().expect("command consumption reports focus");
+    assert_keyboard_size_focus_and_press(dispatched, probe, "after Menu command consumption");
+    assert_keyboard_size_began(&log.borrow(), fitted);
+
+    frames.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let resized = shown.get();
+    assert!(resized.right() > fitted.right() + SLACK, "the first Size arrow grows from the displayed right edge: {fitted:?} -> {resized:?}");
+    assert!((resized.min - fitted.min).abs().max_elem() < SLACK, "the first Size arrow preserves the displayed left edge: {fitted:?} -> {resized:?}");
+    frames.frame(vec![key_press(Key::Escape, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let cancelled = *log.borrow().last().expect("Escape reports the Size cancellation");
+    assert_eq!(cancelled.phase, GesturePhase::Cancel);
+    assert!(near(shown.get(), fitted), "Escape restores the displayed pre-mode rectangle: {fitted:?} -> {:?}", shown.get());
+    frames.window(Vec2::new(1200.0, 900.0));
+    frames.idle(3, &mut show);
+    assert!(near(shown.get(), remembered), "room growth restores the remembered placement: {remembered:?} -> {:?}", shown.get());
+}
 /// Keyboard Size starts at the fitted size the user can see, while Escape preserves the remembered oversized placement.
 #[trial]
 fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
