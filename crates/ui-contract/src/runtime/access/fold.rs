@@ -23,6 +23,13 @@ pub(crate) struct Folded {
     pub disabled: bool,
 }
 
+/// What an inner component offered its owner, and the pass it did so in.
+#[derive(Clone)]
+struct Offer {
+    pass: u64,
+    folded: Folded,
+}
+
 fn owner_slot(inner: Id) -> Id {
     sub(inner, "fold_owner")
 }
@@ -59,10 +66,12 @@ pub(crate) fn owner_of(ctx: &Context, inner: Id) -> Option<Id> {
 
 /// The inner component's facts for `owner`'s report this pass.
 pub(crate) fn offer(ctx: &Context, owner: Id, folded: Folded) {
-    store::put(ctx, folded_slot(owner), folded);
+    store::put(ctx, folded_slot(owner), Offer { pass: ctx.cumulative_pass_nr(), folded });
 }
 
-/// The facts the inner component offered `owner` this pass.
+/// The facts the inner component offered `owner` this pass. An owner that reports no node leaves its offer; a later
+/// pass drops it.
 pub(crate) fn take(ctx: &Context, owner: Id) -> Option<Folded> {
-    store::take::<Folded>(ctx, folded_slot(owner))
+    let offer = store::take::<Offer>(ctx, folded_slot(owner))?;
+    (offer.pass == ctx.cumulative_pass_nr()).then_some(offer.folded)
 }

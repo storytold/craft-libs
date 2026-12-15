@@ -277,15 +277,14 @@ pub(crate) fn field_label(ctx: &Context) -> Option<FieldLabel> {
 }
 
 /// Starts the component's scope entry before its children run. An enclosing label click also needs the grouping
-/// of controls when the pass isn't building accessibility nodes.
-pub(crate) fn enter(ctx: &Context, id: Id, node: bool) {
+/// of controls when the pass isn't building accessibility nodes. Returns whether it made an entry.
+pub(crate) fn enter(ctx: &Context, id: Id, node: bool) -> bool {
     pass_state::with::<Stack, _>(ctx, |stack| {
-        if (node || stack.0.iter().rev().any(|scope| matches!(&scope.kind, Kind::Label(label) if label.activated)))
-            && let Some(scope) = stack.0.last_mut()
-        {
-            scope.open.push(Open { id, stops: focus::stop_count(ctx), held: Vec::new(), label_target: None });
-        }
-    });
+        let wanted = node || stack.0.iter().rev().any(|scope| matches!(&scope.kind, Kind::Label(label) if label.activated));
+        let Some(scope) = stack.0.last_mut().filter(|_| wanted) else { return false };
+        scope.open.push(Open { id, stops: focus::stop_count(ctx), held: Vec::new(), label_target: None });
+        true
+    })
 }
 
 /// Names `child` as the component whose stop a click on the label of the node component `id` focuses, in place of
@@ -316,14 +315,32 @@ pub(crate) fn register(ctx: &Context, mut node: ScopeNode) {
     unnamed.into_iter().for_each(|finding| report_unnamed(ctx, Some(finding)));
 }
 
-/// Registers the control of a clicked label without building its accessibility report.
-pub(crate) fn register_pointer_focus(ctx: &Context, id: Id, enabled: bool, display: bool) {
-    let tracked = pass_state::with::<Stack, _>(ctx, |stack| stack.0.last().is_some_and(|scope| scope.open.iter().any(|open| open.id == id)));
-    if !tracked {
-        return;
-    }
-    if super::fold::owner_of(ctx, id).is_some() {
+/// Whether the component `id` counts as a control of its label scope (`ScopeNode::focusable`): its root takes key
+/// focus (`root`), or one of its stops can be reached.
+pub(crate) fn is_focusable(ctx: &Context, id: Id, root: bool) -> bool {
+    root || focus::has_reachable_stop(ctx, id)
+}
+
+/// What a component without a node says about itself to the scope of a clicked label.
+pub(crate) struct PointerControl {
+    pub id: Id,
+    pub enabled: bool,
+    /// The component's text part takes input while the component is enabled, or there is none.
+    pub text_enabled: bool,
+    /// As `ScopeNode::display`.
+    pub display: bool,
+}
+
+/// Registers the control of a clicked label, which has an entry in its scope (`enter`), without building its
+/// accessibility report. `root_focusable` says whether the component's root takes key focus, given whether an inner
+/// component folded into it.
+pub(crate) fn register_pointer_focus(ctx: &Context, control: &PointerControl, root_focusable: impl FnOnce(bool) -> bool) {
+    let PointerControl { id, enabled, text_enabled, display } = *control;
+    let folded = super::fold::take(ctx, id);
+    let disabled = !enabled || folded.as_ref().is_some_and(|folded| folded.disabled);
+    if let Some(owner) = super::fold::owner_of(ctx, id) {
         leave(ctx, id);
+        super::fold::offer(ctx, owner, super::fold::Folded { inner: id, value: None, disabled: disabled || !text_enabled });
         return;
     }
     register(
@@ -335,8 +352,8 @@ pub(crate) fn register_pointer_focus(ctx: &Context, id: Id, enabled: bool, displ
             description: None,
             unnamed: None,
             inner_stop: None,
-            focusable: focus::has_reachable_stop(ctx, id),
-            disabled: !enabled,
+            focusable: is_focusable(ctx, id, root_focusable(folded.is_some())),
+            disabled,
             arranged: false,
             display,
         },
