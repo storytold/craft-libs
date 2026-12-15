@@ -50,3 +50,14 @@ fn reported_cases_match_only_the_chord_the_press_means() {
     assert_eq!(texts(&Layout::new().candidates(&at("Cmd+Shift++", Key::Equals))), ["Cmd++", "Cmd+Shift+=", "Cmd+="]);
     assert_eq!(texts(&Layout::new().candidates(&KeyInput::new(Mods::SHIFT).with_typed(Key::Equals))), ["Shift+=", "+"]);
 }
+
+/// A `+` typed with Shift alone is Shift+`=` on the US keyboard: it tries `+`, then Shift+`=`, but not plain `=`, which
+/// is often a different command (a time area's Zoom In beside an app's Shift+`=` Expand All Tracks). Plain `=` used to
+/// come last and run before the app's Shift+`=` could. A `+` key of its own (the keypad's) and `+` with Cmd still try `=`.
+#[test]
+fn a_shift_plus_does_not_fall_back_to_plain_equals() {
+    let layout = Layout::new();
+    assert_eq!(texts(&layout.candidates(&at("Shift++", Key::Equals))), ["+", "Shift+="]);
+    assert!(texts(&layout.candidates(&KeyInput::new(Mods::NONE).with_typed(Key::Plus))).contains(&"=".to_owned()), "a + key of its own");
+    assert!(texts(&layout.candidates(&at("Cmd+Shift++", Key::Equals))).contains(&"Cmd+=".to_owned()), "+ with Cmd");
+}
