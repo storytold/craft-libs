@@ -105,6 +105,37 @@ fn a_secondary_click_on_a_press_menu_button_opens_its_menu() {
     assert!(menu.min.y >= button.max.y - 1.0 || menu.max.y <= button.min.y + 1.0, "the menu hangs from the button, not the pointer");
 }
 
+#[trial]
+fn a_press_menu_ignores_the_previous_release_in_its_opening_pass() {
+    let ran = Rc::new(Cell::new(0));
+    let seen = ran.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Layers").show(ui);
+        Menu::new("Layers menu").opened_by(&opener, Trigger::Press).show(ui, |ui, _| {
+            if MenuItem::new("New layer").show(ui).ran {
+                seen.set(seen.get() + 1);
+            }
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Layers").expect("the button");
+    fixture.press(&opener).settle();
+    let row = fixture.by_label("New layer").expect("the visible row").center();
+    assert!(!opener.rect.contains(row), "the row lies outside the opener");
+    fixture.release(&opener).settle();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("New layer").is_none(), "the menu is closed before the two-press sequence");
+
+    fixture.frame(vec![pointer::press(row)]).settle();
+    fixture.frame(vec![pointer::release(row), pointer::press(opener.center())]).settle();
+    assert_eq!(ran.get(), 0, "the earlier release does not pick a row in the new menu");
+    assert!(fixture.by_label("New layer").is_some(), "the later press opens the menu");
+
+    fixture.frame(vec![pointer::moved(row)]).settle();
+    fixture.frame(vec![pointer::release(row)]).settle();
+    assert_eq!(ran.get(), 1, "the release that belongs to the opening press picks the row");
+}
+
 /// A right-click elsewhere on the widget while its context menu is open moves the menu to the new point.
 #[trial]
 fn a_new_right_click_moves_an_open_context_menu_to_the_pointer() {

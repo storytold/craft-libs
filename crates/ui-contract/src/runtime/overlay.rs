@@ -720,13 +720,17 @@ pub(crate) fn begin_layer(ctx: &Context, id: Id, tier: Tier, exiting: bool, side
         let released = frame.and_then(|frame| frame.releases.iter().find(|release| release.button == craft_behavior::PointerButton::Primary));
         (read.primary_down, released.map(|release| release.pos), frame.and_then(|frame| frame.pos), frame.map(|frame| frame.slop))
     });
-    let origin = if new && down { pointer::held_press_origin(ctx).or(at) } else { None };
+    let opening_press = new && down;
+    let origin = if opening_press { pointer::held_press_origin(ctx).or(at) } else { None };
+    // The input pass ends at its first press. Any release in the opening press's pass
+    // belongs to an earlier press.
+    let released = if opening_press { None } else { released };
     let release = with_persist(ctx, pass::current_viewport(ctx), |persist| {
         if exiting {
             return None;
         }
         // A layer that first shows while the primary button is held was opened by that press.
-        if new && down {
+        if opening_press {
             persist.held_open.insert(id, HeldOpen { origin, moved: false });
         }
         // The opening press counts as a drag once the pointer went past the slop from where it went down, even if it
