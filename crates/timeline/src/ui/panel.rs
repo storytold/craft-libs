@@ -1306,12 +1306,17 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 let through_edits: Vec<Vec<ClipId>> = tracks.iter().map(|track| model.through_edits(track.id, visible)).collect();
                 let track_lines: Vec<Option<ValueLineInfo<'_>>> = tracks.iter().map(|track| model.track_line(track.id)).collect();
                 let clip_lines = index_clip_lines(clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))));
-                let all_targets = {
+                // What the playhead snaps to: every target but itself, which it would stay on.
+                let scrub_targets = {
                     let mut targets = clip_targets(&clips);
-                    targets.push(playhead);
                     targets.extend(markers.iter().map(|marker| marker.start));
                     targets.extend(marked_edges((mark_in, mark_out), format.rate, duration));
                     targets.ranges(work_area);
+                    targets
+                };
+                let all_targets = {
+                    let mut targets = scrub_targets.clone();
+                    targets.push(playhead);
                     targets
                 };
                 let targets = snap.then_some(&all_targets);
@@ -1321,7 +1326,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     header: &header,
                     selection: &selection,
                     targets,
-                    scrub_targets: (&all_targets, snap && snap_playhead),
+                    scrub_targets: (&scrub_targets, snap && snap_playhead),
                     tool,
                     no_modifier_trims,
                     content: content.as_ref(),

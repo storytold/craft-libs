@@ -480,7 +480,8 @@ impl<'a> TimelineRuler<'a> {
     }
 
     /// Snaps the playhead to `targets`, in place of [`snap`](Self::snap)'s: `always`, or else only while Shift is held,
-    /// so it scrubs freely and stops at a cut on demand.
+    /// so it scrubs freely and stops at a cut on demand. They are what the playhead snaps to, so the playhead itself is
+    /// not among them: every one of them counts, also one at the time the playhead is on.
     #[must_use]
     pub fn scrub_snap(mut self, targets: &'a SnapTargets, always: bool) -> Self {
         self.scrub_snap = Some((targets, always));
@@ -508,7 +509,10 @@ impl<'a> TimelineRuler<'a> {
         if scrubbed.is_some_and(|(_, always)| !always && !shift) {
             return None;
         }
-        if let Some(targets) = scrubbed.map(|(targets, _)| targets).or(self.snap) {
+        if let Some((targets, _)) = scrubbed {
+            return Some(targets.times().collect());
+        }
+        if let Some(targets) = self.snap {
             let mut times: Vec<Tick> = targets.times().collect();
             // The playhead is one of the app's targets for everything else; dragging it, it would snap onto its own
             // position, so it moves only in jumps. One entry goes: a cut at the same time is listed on its own.
