@@ -6,6 +6,7 @@ mod contracts;
 mod cos;
 #[path = "crypt/main.rs"]
 mod crypt;
+mod extract;
 #[path = "filters/main.rs"]
 mod filters;
 mod font_tables;

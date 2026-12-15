@@ -1,0 +1,274 @@
+//! Text: the fonts a page names, and the grouping of glyphs into runs and lines.
+
+use super::{Item, Paint, TextLine, TextRun};
+use hayro_interpret::CacheKey;
+use hayro_interpret::font::Glyph;
+use hayro_interpret::hayro_cmap::BfString;
+use hayro_syntax::object::{Array, Dict, Name, Stream};
+use hayro_syntax::page::Resources;
+use kurbo::{Affine, Point, Rect, Vec2};
+use std::collections::{HashMap, HashSet};
+
+/// The font key given to glyphs of Type 3 fonts, whose font the glyph API doesn't identify.
+const TYPE3_FONT: u128 = u128::MAX;
+/// How deep form XObjects are searched for fonts, and how many are searched per document.
+const MAX_FORM_DEPTH: usize = 16;
+const MAX_FORMS: usize = 4096;
+
+/// Font facts for a run, keyed by the interpreter's font cache key (a hash of the font
+/// dictionary), so a glyph finds the dictionary it was drawn with.
+#[derive(Default)]
+pub(super) struct FontTable {
+    fonts: HashMap<u128, FontInfo>,
+    forms_seen: HashSet<u128>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct FontInfo {
+    name: String,
+    bold: bool,
+    italic: bool,
+}
+
+impl FontTable {
+    /// Record the fonts of a page's resources and of the forms they draw.
+    pub(super) fn scan(&mut self, resources: &Resources<'_>) {
+        self.scan_dicts(&resources.fonts, &resources.x_objects, 0);
+    }
+
+    fn scan_dicts(&mut self, fonts: &Dict<'_>, x_objects: &Dict<'_>, depth: usize) {
+        for name in fonts.keys() {
+            if let Some(font) = fonts.get::<Dict<'_>>(&name) {
+                self.fonts.entry(font.cache_key()).or_insert_with(|| FontInfo::of(&font));
+            }
+        }
+        if depth >= MAX_FORM_DEPTH {
+            return;
+        }
+        for name in x_objects.keys() {
+            let Some(stream) = x_objects.get::<Stream<'_>>(&name) else { continue };
+            let dict = stream.dict();
+            if !dict.get::<Name<'_>>(b"Subtype").is_some_and(|subtype| subtype.as_ref() == b"Form") {
+                continue;
+            }
+            if self.forms_seen.len() >= MAX_FORMS || !self.forms_seen.insert(dict.cache_key()) {
+                continue;
+            }
+            let Some(resources) = dict.get::<Dict<'_>>(b"Resources") else { continue };
+            let fonts = resources.get::<Dict<'_>>(b"Font").unwrap_or_default();
+            let x_objects = resources.get::<Dict<'_>>(b"XObject").unwrap_or_default();
+            self.scan_dicts(&fonts, &x_objects, depth + 1);
+        }
+    }
+
+    /// The facts for `glyph`'s font: from its dictionary when a scanned resource names it, else
+    /// from the font program.
+    fn info(&mut self, glyph: &Glyph<'_>) -> FontInfo {
+        let Glyph::Outline(outline) = glyph else { return FontInfo::default() };
+        self.fonts
+            .entry(outline.font_cache_key())
+            .or_insert_with(|| {
+                let data = outline.font_data();
+                let name = data.as_ref().and_then(|data| data.postscript_name.as_deref()).map(strip_subset).unwrap_or_default();
+                let (bold, italic) = name_style(name);
+                FontInfo {
+                    name: name.to_owned(),
+                    bold: bold || data.as_ref().and_then(|data| data.weight).is_some_and(|weight| weight >= 600),
+                    italic: italic || data.as_ref().is_some_and(|data| data.is_italic),
+                }
+            })
+            .clone()
+    }
+}
+
+impl FontInfo {
+    fn of(font: &Dict<'_>) -> Self {
+        let name = font.get::<Name<'_>>(b"BaseFont").map(|name| String::from_utf8_lossy(name.as_ref()).into_owned()).unwrap_or_default();
+        let name = strip_subset(&name).to_owned();
+        let descriptor = font.get::<Dict<'_>>(b"FontDescriptor").or_else(|| {
+            let descendant = font.get::<Array<'_>>(b"DescendantFonts")?.iter::<Dict<'_>>().next()?;
+            descendant.get::<Dict<'_>>(b"FontDescriptor")
+        });
+        let descriptor = descriptor.unwrap_or_default();
+        let flags = descriptor.get::<i64>(b"Flags").unwrap_or(0);
+        let weight = descriptor.get::<f64>(b"FontWeight").unwrap_or(0.0);
+        let angle = descriptor.get::<f64>(b"ItalicAngle").unwrap_or(0.0);
+        let (bold, italic) = name_style(&name);
+        // Flags bit 19 is ForceBold, bit 7 Italic (ISO 32000-2 Table 121).
+        Self { bold: bold || flags & (1 << 18) != 0 || weight >= 600.0, italic: italic || flags & (1 << 6) != 0 || angle != 0.0, name }
+    }
+}
+
+/// `ABCDEF+Name` names a subset of `Name`.
+fn strip_subset(name: &str) -> &str {
+    match name.split_once('+') {
+        Some((prefix, rest)) if prefix.len() == 6 && prefix.bytes().all(|byte| byte.is_ascii_uppercase()) => rest,
+        _ => name,
+    }
+}
+
+/// Bold and italic hints from a font name's style part (`Arial-BoldItalicMT`, `Arial,Bold`,
+/// `MinionPro-It`).
+fn name_style(name: &str) -> (bool, bool) {
+    let (style, separated) = name.rsplit_once(['-', ',']).map_or((name, false), |(_, style)| (style, true));
+    let style = style.to_ascii_lowercase();
+    let style = style.strip_suffix("mt").unwrap_or(&style);
+    let bold = ["bold", "black", "heavy", "demi"].iter().any(|word| style.contains(word));
+    let italic = style.contains("italic") || style.contains("oblique") || (separated && style.ends_with("it"));
+    (bold, italic)
+}
+
+/// One glyph as text, in page space.
+pub(super) struct TextGlyph {
+    key: u128,
+    pub(super) text: String,
+    pub(super) unmapped: bool,
+    font: FontInfo,
+    origin: Point,
+    /// Unit vector along the baseline.
+    dir: Vec2,
+    size: f64,
+    /// End of the glyph's advance on the baseline.
+    end: Point,
+    bounds: Rect,
+    fill: Paint,
+    invisible: bool,
+}
+
+impl TextGlyph {
+    /// The font key used for grouping glyphs into runs.
+    pub(super) fn font_key(glyph: &Glyph<'_>) -> u128 {
+        match glyph {
+            Glyph::Outline(outline) => outline.font_cache_key(),
+            Glyph::Type3(_) => TYPE3_FONT,
+        }
+    }
+
+    /// `full` maps glyph space (1000 units per em, y up) to page space.
+    pub(super) fn new(glyph: &Glyph<'_>, full: Affine, fill: Paint, invisible: bool, fonts: &mut FontTable) -> Option<Self> {
+        let (unicode, advance) = match glyph {
+            Glyph::Outline(outline) => (outline.as_unicode(), outline.advance_width()),
+            Glyph::Type3(type3) => (type3.as_unicode(), type3.advance_width()),
+        };
+        let (text, unmapped) = match unicode {
+            Some(BfString::Char(c)) => (c.to_string(), false),
+            Some(BfString::String(text)) => (text, false),
+            None => ('\u{FFFD}'.to_string(), true),
+        };
+        let [a, b, c, d, _, _] = full.as_coeffs();
+        let x_len = a.hypot(b);
+        // The em measured across the baseline, so a horizontal scale or a skew doesn't change it.
+        let size = (a * d - b * c).abs() / x_len * 1000.0;
+        let origin = full * Point::ZERO;
+        if !(x_len > 0.0 && size.is_finite() && size > 0.0 && origin.is_finite()) {
+            return None;
+        }
+        let advance = advance.map(f64::from).filter(|advance| advance.is_finite() && *advance >= 0.0).unwrap_or(500.0);
+        let dir = Vec2::new(a / x_len, b / x_len);
+        Some(Self {
+            key: Self::font_key(glyph),
+            text,
+            unmapped,
+            font: fonts.info(glyph),
+            origin,
+            dir,
+            size,
+            end: origin + dir * (advance * x_len),
+            bounds: full.transform_rect_bbox(Rect::new(0.0, -200.0, advance, 800.0)),
+            fill,
+            invisible,
+        })
+    }
+
+    fn run(&self) -> TextRun {
+        TextRun {
+            text: self.text.clone(),
+            font_name: self.font.name.clone(),
+            bold: self.font.bold,
+            italic: self.font.italic,
+            size: self.size,
+            fill: self.fill,
+            invisible: self.invisible,
+        }
+    }
+
+    fn joins(&self, run: &TextRun, run_key: u128) -> bool {
+        run_key == self.key
+            && (run.size - self.size).abs() <= 1e-3 * run.size.max(self.size)
+            && run.fill == self.fill
+            && run.invisible == self.invisible
+    }
+}
+
+/// The line glyphs are being added to.
+struct OpenLine {
+    /// Index of the line in the page's items.
+    index: usize,
+    origin: Point,
+    dir: Vec2,
+    end: Point,
+    size: f64,
+    run_key: u128,
+    ends_with_space: bool,
+}
+
+impl OpenLine {
+    /// Whether `glyph` continues the line: same direction, same baseline, and a gap under an em.
+    fn continues(&self, glyph: &TextGlyph) -> bool {
+        let em = self.size.max(glyph.size);
+        let gap = (glyph.origin - self.end).dot(self.dir);
+        self.dir.dot(glyph.dir) > 0.9994 && self.dir.cross(glyph.origin - self.origin).abs() <= 0.4 * em && (-0.5 * em..=em).contains(&gap)
+    }
+}
+
+/// Groups a page's glyphs into lines, in paint order.
+#[derive(Default)]
+pub(super) struct Lines {
+    open: Option<OpenLine>,
+}
+
+impl Lines {
+    /// Add `glyph` to the open line in `items`, or return the new line it starts. The caller
+    /// pushes a new line and reports its index with [`Lines::opened`].
+    pub(super) fn append(&mut self, glyph: &TextGlyph, items: &mut [Item]) -> Option<TextLine> {
+        if let Some(open) = &mut self.open
+            && open.continues(glyph)
+            && let Some(Item::Text(line)) = items.get_mut(open.index)
+        {
+            let em = open.size.max(glyph.size);
+            let gap = (glyph.origin - open.end).dot(open.dir);
+            if gap > 0.2 * em
+                && !open.ends_with_space
+                && !glyph.text.starts_with(char::is_whitespace)
+                && let Some(run) = line.runs.last_mut()
+            {
+                run.text.push(' ');
+            }
+            match line.runs.last_mut() {
+                Some(run) if glyph.joins(run, open.run_key) => run.text.push_str(&glyph.text),
+                _ => line.runs.push(glyph.run()),
+            }
+            line.bounds = line.bounds.union(glyph.bounds);
+            open.end = glyph.end;
+            open.size = glyph.size;
+            open.run_key = glyph.key;
+            open.ends_with_space = glyph.text.ends_with(char::is_whitespace);
+            return None;
+        }
+        self.open = None;
+        Some(TextLine { runs: vec![glyph.run()], origin: glyph.origin, rotation: glyph.dir.atan2(), bounds: glyph.bounds })
+    }
+
+    /// The line `glyph` started is at `index` in the page's items.
+    pub(super) fn opened(&mut self, index: usize, glyph: &TextGlyph) {
+        self.open = Some(OpenLine {
+            index,
+            origin: glyph.origin,
+            dir: glyph.dir,
+            end: glyph.end,
+            size: glyph.size,
+            run_key: glyph.key,
+            ends_with_space: glyph.text.ends_with(char::is_whitespace),
+        });
+    }
+}

@@ -1,0 +1,401 @@
+//! The interpreter device that collects a page's items.
+
+use super::text::{FontTable, Lines, TextGlyph};
+use super::{Dropped, ImageItem, Item, Limits, Paint, PathItem, Stroke, Used};
+use hayro_interpret::font::Glyph;
+use hayro_interpret::pattern::Pattern;
+use hayro_interpret::{BlendMode, ClipPath, Device, FillRule, GlyphDrawMode, Image, ImageData, LumaData, PathDrawMode, SoftMask, StrokeProps};
+use kurbo::{Affine, BezPath};
+use std::collections::HashSet;
+
+pub(super) struct Collector<'f> {
+    fonts: &'f mut FontTable,
+    limits: Limits,
+    used: Used,
+    items: Vec<Item>,
+    dropped: Dropped,
+    lines: Lines,
+    /// Opacity of the enclosing transparency groups, multiplied; one entry per open group.
+    opacity: Vec<f32>,
+    soft_mask_set: bool,
+    /// The fill just pushed, which a stroke of the same path joins (`B`).
+    last_fill: Option<usize>,
+    /// Glyphs filled by the current text operator, which its stroke pass (`2 Tr`) draws again.
+    filled_glyphs: HashSet<(u128, i64, i64)>,
+    stroking_glyphs: bool,
+    exceeded: bool,
+}
+
+impl<'f> Collector<'f> {
+    pub(super) fn new(fonts: &'f mut FontTable, limits: Limits, used: Used) -> Self {
+        Self {
+            fonts,
+            limits,
+            used,
+            items: Vec::new(),
+            dropped: Dropped::default(),
+            lines: Lines::default(),
+            opacity: Vec::new(),
+            soft_mask_set: false,
+            last_fill: None,
+            filled_glyphs: HashSet::new(),
+            stroking_glyphs: false,
+            exceeded: false,
+        }
+    }
+
+    pub(super) fn exceeded(&self) -> bool {
+        self.exceeded
+    }
+
+    pub(super) fn finish(self) -> (Vec<Item>, Dropped, Used) {
+        (self.items, self.dropped, self.used)
+    }
+
+    fn group_opacity(&self) -> f32 {
+        self.opacity.last().copied().unwrap_or(1.0)
+    }
+
+    fn hidden(&self) -> bool {
+        self.group_opacity() <= 0.0
+    }
+
+    /// Reserve room for one more item, or record that the limit is exceeded.
+    fn take_item(&mut self) -> bool {
+        if self.exceeded || self.used.items >= self.limits.max_items {
+            self.exceeded = true;
+            return false;
+        }
+        self.used.items += 1;
+        true
+    }
+
+    /// The solid colour of `paint` with the group opacity applied, or `None` for a pattern
+    /// paint (counted) or a fully transparent colour.
+    fn solid(&mut self, paint: &hayro_interpret::Paint<'_>) -> Option<Paint> {
+        match paint {
+            hayro_interpret::Paint::Color(color) => {
+                let paint = with_opacity(color.to_rgba().to_rgba8(), self.group_opacity());
+                (paint.rgba[3] > 0).then_some(paint)
+            }
+            hayro_interpret::Paint::Pattern(pattern) => {
+                match pattern.as_ref() {
+                    Pattern::Shading(_) => self.dropped.shadings += 1,
+                    Pattern::Tiling(_) => self.dropped.patterns += 1,
+                }
+                None
+            }
+        }
+    }
+
+    fn push_path(&mut self, path: BezPath, fill: Option<Paint>, stroke: Option<(Paint, Stroke)>, even_odd: bool) -> Option<usize> {
+        let elements = path.elements().len();
+        if self.used.elements.saturating_add(elements) > self.limits.max_path_elements {
+            self.exceeded = true;
+            return None;
+        }
+        if !self.take_item() {
+            return None;
+        }
+        self.used.elements += elements;
+        self.items.push(Item::Path(PathItem { path, fill, stroke, even_odd }));
+        Some(self.items.len() - 1)
+    }
+
+    /// Join a stroke to the fill just pushed when both draw the same path.
+    fn join_stroke(&mut self, path: &BezPath, stroke: &(Paint, Stroke)) -> bool {
+        let Some(index) = self.last_fill.take() else { return false };
+        match self.items.get_mut(index) {
+            Some(Item::Path(item)) if item.stroke.is_none() && item.path == *path => {
+                item.stroke = Some(stroke.clone());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn glyph(&mut self, glyph: &Glyph<'_>, full: Affine, paint: &hayro_interpret::Paint<'_>, invisible: bool) {
+        let fill = match paint {
+            hayro_interpret::Paint::Color(color) => with_opacity(color.to_rgba().to_rgba8(), self.group_opacity()),
+            hayro_interpret::Paint::Pattern(_) => {
+                self.dropped.text_paints += 1;
+                with_opacity([0, 0, 0, 255], self.group_opacity())
+            }
+        };
+        let Some(glyph) = TextGlyph::new(glyph, full, fill, invisible, self.fonts) else { return };
+        if glyph.unmapped {
+            self.dropped.unmapped_glyphs += 1;
+        }
+        if self.used.glyphs >= self.limits.max_glyphs {
+            self.exceeded = true;
+            return;
+        }
+        self.used.glyphs += 1;
+        if let Some(line) = self.lines.append(&glyph, &mut self.items)
+            && self.take_item()
+        {
+            self.items.push(Item::Text(line));
+            self.lines.opened(self.items.len() - 1, &glyph);
+        }
+    }
+
+    fn raster(&mut self, image: &hayro_interpret::RasterImage<'_>, transform: Affine) {
+        let declared = u64::from(image.width()).saturating_mul(u64::from(image.height()));
+        if self.used.pixels.saturating_add(declared) > self.limits.max_image_pixels {
+            self.dropped.images += 1;
+            return;
+        }
+        let mut decoded = None;
+        image.with_rgba(|data, alpha| decoded = rgba_of(&data, alpha.as_ref()).map(|rgba| (rgba, data.scale_factors())), None);
+        let Some(((width, height, rgba), scale)) = decoded else {
+            self.dropped.images += 1;
+            return;
+        };
+        self.push_image(width, height, rgba, transform, scale);
+    }
+
+    fn stencil(&mut self, image: &hayro_interpret::StencilImage<'_, '_>, transform: Affine) {
+        let declared = u64::from(image.width()).saturating_mul(u64::from(image.height()));
+        if self.used.pixels.saturating_add(declared) > self.limits.max_image_pixels {
+            self.dropped.images += 1;
+            return;
+        }
+        let mut decoded = None;
+        let mut pattern = None;
+        image.with_stencil(
+            |mask, paint| match paint {
+                hayro_interpret::Paint::Color(color) => {
+                    decoded = stencil_rgba(&mask, color.to_rgba().to_rgba8()).map(|pixels| (pixels, mask.scale_factors));
+                }
+                hayro_interpret::Paint::Pattern(kind) => pattern = Some(matches!(kind.as_ref(), Pattern::Shading(_))),
+            },
+            None,
+        );
+        if let Some(shading) = pattern {
+            if shading {
+                self.dropped.shadings += 1;
+            } else {
+                self.dropped.patterns += 1;
+            }
+            return;
+        }
+        let Some(((width, height, rgba), scale)) = decoded else {
+            self.dropped.images += 1;
+            return;
+        };
+        self.push_image(width, height, rgba, transform, scale);
+    }
+
+    fn push_image(&mut self, width: u32, height: u32, mut rgba: Vec<u8>, transform: Affine, (sx, sy): (f32, f32)) {
+        let pixels = u64::from(width).saturating_mul(u64::from(height));
+        if self.used.pixels.saturating_add(pixels) > self.limits.max_image_pixels {
+            self.dropped.images += 1;
+            return;
+        }
+        if !self.take_item() {
+            return;
+        }
+        let opacity = self.group_opacity();
+        if opacity < 1.0 {
+            for alpha in rgba.iter_mut().skip(3).step_by(4) {
+                *alpha = scale_alpha(*alpha, opacity);
+            }
+        }
+        self.used.pixels += pixels;
+        let xf = transform * Affine::scale_non_uniform(f64::from(sx), f64::from(sy));
+        self.items.push(Item::Image(ImageItem { width, height, rgba, xf }));
+    }
+
+    /// Something other than a glyph was drawn: the next glyph fill starts a new text operator.
+    fn not_text(&mut self) {
+        self.filled_glyphs.clear();
+        self.stroking_glyphs = false;
+    }
+}
+
+impl<'a> Device<'a> for Collector<'_> {
+    fn set_soft_mask(&mut self, mask: Option<SoftMask<'a>>) {
+        if mask.is_some() && !self.soft_mask_set {
+            self.dropped.soft_masks += 1;
+        }
+        self.soft_mask_set = mask.is_some();
+    }
+
+    fn set_blend_mode(&mut self, _: BlendMode) {}
+
+    fn draw_path(&mut self, path: &BezPath, transform: Affine, paint: &hayro_interpret::Paint<'a>, mode: &PathDrawMode) {
+        self.not_text();
+        if self.hidden() || path.is_empty() {
+            self.last_fill = None;
+            return;
+        }
+        let path = transform * path.clone();
+        match mode {
+            PathDrawMode::Fill(rule) => {
+                self.last_fill = None;
+                if let Some(fill) = self.solid(paint) {
+                    self.last_fill = self.push_path(path, Some(fill), None, matches!(rule, FillRule::EvenOdd));
+                }
+            }
+            PathDrawMode::Stroke(props) => {
+                let Some(colour) = self.solid(paint) else {
+                    self.last_fill = None;
+                    return;
+                };
+                let stroke = (colour, stroke_style(props, transform));
+                if !self.join_stroke(&path, &stroke) {
+                    self.push_path(path, None, Some(stroke), false);
+                }
+            }
+        }
+    }
+
+    fn push_clip_path(&mut self, _: &ClipPath) {
+        self.dropped.clips += 1;
+    }
+
+    fn push_transparency_group(&mut self, opacity: f32, mask: Option<SoftMask<'a>>, _: BlendMode) {
+        if mask.is_some() {
+            self.dropped.soft_masks += 1;
+        }
+        let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
+        self.opacity.push(self.group_opacity() * opacity);
+    }
+
+    fn draw_glyph(
+        &mut self,
+        glyph: &Glyph<'a>,
+        transform: Affine,
+        glyph_transform: Affine,
+        paint: &hayro_interpret::Paint<'a>,
+        mode: &GlyphDrawMode,
+    ) {
+        self.last_fill = None;
+        if self.hidden() {
+            return;
+        }
+        let full = transform * glyph_transform;
+        let origin = full * kurbo::Point::ZERO;
+        let key = (TextGlyph::font_key(glyph), (origin.x * 64.0).round() as i64, (origin.y * 64.0).round() as i64);
+        match mode {
+            // Text that only clips paints nothing itself; the clip is counted where it is pushed.
+            GlyphDrawMode::Clip => {}
+            GlyphDrawMode::Invisible => self.glyph(glyph, full, paint, true),
+            GlyphDrawMode::Fill => {
+                if self.stroking_glyphs {
+                    self.not_text();
+                }
+                self.filled_glyphs.insert(key);
+                self.glyph(glyph, full, paint, false);
+            }
+            GlyphDrawMode::Stroke(_) => {
+                self.stroking_glyphs = true;
+                if !self.filled_glyphs.contains(&key) {
+                    self.glyph(glyph, full, paint, false);
+                }
+            }
+        }
+    }
+
+    fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
+        self.not_text();
+        self.last_fill = None;
+        if self.hidden() {
+            return;
+        }
+        match image {
+            Image::Raster(raster) => self.raster(&raster, transform),
+            Image::Stencil(stencil) => self.stencil(&stencil, transform),
+        }
+    }
+
+    fn pop_clip_path(&mut self) {}
+
+    fn pop_transparency_group(&mut self) {
+        self.opacity.pop();
+    }
+}
+
+fn with_opacity([r, g, b, a]: [u8; 4], opacity: f32) -> Paint {
+    Paint { rgba: [r, g, b, scale_alpha(a, opacity)] }
+}
+
+fn scale_alpha(alpha: u8, opacity: f32) -> u8 {
+    if opacity >= 1.0 { alpha } else { (f32::from(alpha) * opacity.max(0.0)).round().clamp(0.0, 255.0) as u8 }
+}
+
+fn stroke_style(props: &StrokeProps, transform: Affine) -> Stroke {
+    let scale = transform.determinant().abs().sqrt();
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let points = |value: f32| f64::from(value) * scale;
+    Stroke {
+        width: points(props.line_width.max(0.0)),
+        cap: props.line_cap,
+        join: props.line_join,
+        miter_limit: f64::from(props.miter_limit),
+        dashes: props.dash_array.iter().map(|&dash| points(dash)).collect(),
+        dash_offset: points(props.dash_offset),
+    }
+}
+
+/// The image as straight-alpha RGBA8, with its width and height. A mask of another size than the
+/// image is sampled at the nearest pixel.
+fn rgba_of(data: &ImageData, alpha: Option<&LumaData>) -> Option<(u32, u32, Vec<u8>)> {
+    let (width, height) = (data.width(), data.height());
+    let pixels = usize::try_from(width).ok()?.checked_mul(usize::try_from(height).ok()?)?;
+    if pixels == 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(pixels.checked_mul(4)?);
+    match data {
+        ImageData::Rgb(rgb) => {
+            for pixel in rgb.data.as_chunks::<3>().0.iter().take(pixels) {
+                out.extend_from_slice(pixel);
+                out.push(255);
+            }
+        }
+        ImageData::Luma(luma) => {
+            for &value in luma.data.iter().take(pixels) {
+                out.extend_from_slice(&[value, value, value, 255]);
+            }
+        }
+    }
+    if out.len() != pixels * 4 {
+        return None;
+    }
+    if let Some(mask) = alpha {
+        apply_mask(&mut out, width, height, mask);
+    }
+    Some((width, height, out))
+}
+
+fn apply_mask(rgba: &mut [u8], width: u32, height: u32, mask: &LumaData) {
+    if mask.width == 0 || mask.height == 0 {
+        return;
+    }
+    let (w, h) = (u64::from(width), u64::from(height));
+    let (mw, mh) = (u64::from(mask.width), u64::from(mask.height));
+    for (index, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let index = index as u64;
+        let (x, y) = (index % w, index / w);
+        let (mx, my) = (x * mw / w, y * mh / h);
+        let sample = usize::try_from(my * mw + mx).ok().and_then(|at| mask.data.get(at));
+        if let (Some(&sample), Some(alpha)) = (sample, pixel.get_mut(3)) {
+            *alpha = sample;
+        }
+    }
+}
+
+/// A stencil mask as an image of its paint colour, with the mask as coverage.
+fn stencil_rgba(mask: &LumaData, [r, g, b, a]: [u8; 4]) -> Option<(u32, u32, Vec<u8>)> {
+    let pixels = usize::try_from(mask.width).ok()?.checked_mul(usize::try_from(mask.height).ok()?)?;
+    if pixels == 0 || mask.data.len() < pixels {
+        return None;
+    }
+    let mut out = Vec::with_capacity(pixels.checked_mul(4)?);
+    for &coverage in mask.data.iter().take(pixels) {
+        let alpha = (u16::from(coverage) * u16::from(a) + 127) / 255;
+        out.extend_from_slice(&[r, g, b, u8::try_from(alpha).unwrap_or(u8::MAX)]);
+    }
+    Some((mask.width, mask.height, out))
+}
