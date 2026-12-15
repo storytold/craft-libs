@@ -244,6 +244,28 @@ fn outward_shift_keeps_a_circle_square() {
 }
 
 #[trial]
+fn outward_fixed_size_keeps_its_size_at_an_off_pixel_release() {
+    let fixed = BoxRule { fixed: Some((100.0, 50.0)), ..BoxRule::default() };
+    let rect = box_drag_with_snap(Point::ZERO, Point::new(140.25, 130.5), fixed, BoxSnap::Outward).expect("a fixed box");
+    assert_eq!((rect.width(), rect.height()), (100.0, 50.0), "snapping moves a fixed box and does not grow it");
+}
+
+#[trial]
+fn outward_edges_within_float_noise_of_a_pixel_stay_on_it() {
+    let rect = box_drag_with_snap(Point::new(100.000_01, 200.0), Point::new(280.999_98, 410.000_03), BoxRule::default(), BoxSnap::Outward);
+    assert_eq!(rect, Some(Rect::new(100.0, 200.0, 281.0, 410.0)), "noise around a whole pixel does not add a row or column");
+}
+
+#[trial]
+fn outward_square_dragged_up_left_keeps_the_press_edges() {
+    let square = BoxRule { square: true, ..BoxRule::default() };
+    let rect = box_drag_with_snap(Point::new(110.0, 110.5), Point::new(100.4, 90.0), square, BoxSnap::Outward).expect("a square box");
+    assert_eq!(rect.width(), rect.height(), "the box stays square");
+    assert_eq!(rect.x1, 110.0, "the right edge stays on the press");
+    assert_eq!(rect.y1, 111.0, "the bottom edge stays at the press's whole pixel");
+}
+
+#[trial]
 fn outward_shift_does_not_override_fixed_or_proportional_constraints() {
     let fixed = BoxRule { square: true, fixed: Some((20.0, 10.0)), ..BoxRule::default() };
     assert_eq!(

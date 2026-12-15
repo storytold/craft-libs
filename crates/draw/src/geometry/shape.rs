@@ -237,16 +237,25 @@ pub fn box_drag_with_snap(start: Point, end: Point, rule: BoxRule, snap: BoxSnap
     };
     let square_after_snap = rule.square && rule.fixed.and_then(positive).is_none() && rule.ratio.and_then(positive).is_none();
     let (left, top, right, bottom) = (x0.min(x0 + w), y0.min(y0 + h), x0.max(x0 + w), y0.max(y0 + h));
+    // With the press as an edge (not the centre), the box lies left of or above it when the drag runs that way.
+    let (drags_left, drags_up) = (!rule.from_centre && w < 0.0, !rule.from_centre && h < 0.0);
     if snap == BoxSnap::Outward && (w == 0.0 || h == 0.0) {
         return None;
     }
     let (x, y, w, h) = match snap {
         BoxSnap::Nearest => (left.round(), top.round(), w.abs().round(), h.abs().round()),
+        BoxSnap::Outward if rule.fixed.and_then(positive).is_some() => {
+            // A fixed size is kept: only the position snaps.
+            (floor_edge(left), floor_edge(top), w.abs(), h.abs())
+        }
         BoxSnap::Outward => {
-            let (x, y, right, bottom) = (left.floor(), top.floor(), right.ceil(), bottom.ceil());
+            let (x, y, right, bottom) = (floor_edge(left), floor_edge(top), ceil_edge(right), ceil_edge(bottom));
             let (w, h) = (right - x, bottom - y);
             if square_after_snap {
+                // The extra pixel goes on the side away from the press, so the anchored edge stays put.
                 let side = w.max(h);
+                let x = if drags_left { right - side } else { x };
+                let y = if drags_up { bottom - side } else { y };
                 (x, y, side, side)
             } else {
                 (x, y, w, h)
@@ -255,6 +264,26 @@ pub fn box_drag_with_snap(start: Point, end: Point, rule: BoxRule, snap: BoxSnap
         BoxSnap::Fractional => (left, top, right - left, bottom - top),
     };
     (w >= MIN_SIDE && h >= MIN_SIDE).then(|| Rect::new(x, y, x + w, y + h))
+}
+
+/// How far an edge may be from a whole pixel and still count as on it: pointer positions reach the document
+/// through `f32` screen points, which are off by a few millionths of a pixel at fractional display scales.
+const EDGE_TOLERANCE: f64 = 1e-3;
+
+/// `edge` as the whole pixel it is within [`EDGE_TOLERANCE`] of, else itself.
+fn on_pixel(edge: f64) -> f64 {
+    let nearest = edge.round();
+    if (edge - nearest).abs() <= EDGE_TOLERANCE { nearest } else { edge }
+}
+
+/// The whole pixel at or before `edge`; an edge on a pixel (within tolerance) stays there.
+fn floor_edge(edge: f64) -> f64 {
+    on_pixel(edge).floor()
+}
+
+/// The whole pixel at or after `edge`; an edge on a pixel (within tolerance) stays there.
+fn ceil_edge(edge: f64) -> f64 {
+    on_pixel(edge).ceil()
 }
 
 /// `pair` when both parts are finite and above 0 (a gear field that is not empty).
