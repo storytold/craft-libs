@@ -78,8 +78,9 @@ impl LineReader {
         self.patience = Some(patience);
     }
 
-    /// Read the next line. On `Err(Timeout)` the partial line stays here and the next call
-    /// continues it. `Ok(None)` is a clean end of stream with no partial line.
+    /// Read the next line. A receive timeout retains the partial line so the next call can
+    /// continue it. An expired patience limit also retains the line and its age so the caller
+    /// can close the connection. `Ok(None)` is a clean end of stream with no partial line.
     pub fn read(&mut self, reader: &mut impl BufRead) -> Result<Option<Vec<u8>>, LinkError> {
         loop {
             let available = match reader.fill_buf() {
@@ -87,6 +88,11 @@ impl LineReader {
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(err) => return Err(err.into()),
             };
+            // A blocking read may return the rest of a line, or EOF, after its deadline.
+            // Keep the unfinished line so the caller can recognize and close an expired request.
+            if self.patience.zip(self.partial_age()).is_some_and(|(limit, age)| age >= limit) {
+                return Err(LinkError::Timeout);
+            }
             if available.is_empty() {
                 // End of stream. A final line without a newline is still a line.
                 if self.buf.is_empty() {
@@ -108,6 +114,9 @@ impl LineReader {
             if self.started.is_none() {
                 self.started = Some(Instant::now());
             }
+            if self.patience.zip(self.partial_age()).is_some_and(|(limit, age)| age >= limit) {
+                return Err(LinkError::Timeout);
+            }
             if newline.is_some() {
                 let mut line = self.finish();
                 line.pop();
@@ -118,9 +127,6 @@ impl LineReader {
                     return Err(LinkError::TooLarge);
                 }
                 return Ok(Some(line));
-            }
-            if self.patience.zip(self.partial_age()).is_some_and(|(limit, age)| age >= limit) {
-                return Err(LinkError::Timeout);
             }
         }
     }
@@ -498,13 +504,23 @@ mod tests {
         assert!(matches!(result, Some(Err(LinkError::TooLarge))), "{result:?}");
     }
 
-    /// One byte per read, a short pause each, and never a newline: a slow-loris peer whose reads
-    /// never time out.
-    struct Trickle;
+    const TRICKLE_PAUSE: Duration = Duration::from_millis(10);
+
+    /// One byte per read, a pause of at least [`TRICKLE_PAUSE`] each, and never a newline: a
+    /// slow-loris peer whose reads never time out. After `budget` bytes the stream ends, so a
+    /// reader that ignores its patience gets the bytes as a final line instead of waiting for ever.
+    struct Trickle {
+        reads: usize,
+        budget: usize,
+    }
 
     impl Read for Trickle {
         fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-            std::thread::sleep(Duration::from_millis(10));
+            if self.reads == self.budget {
+                return Ok(0);
+            }
+            std::thread::sleep(TRICKLE_PAUSE);
+            self.reads += 1;
             out[0] = b'a';
             Ok(1)
         }
@@ -512,12 +528,62 @@ mod tests {
 
     #[test]
     fn a_trickling_line_is_cut_by_patience() {
-        let mut reader = std::io::BufReader::with_capacity(1, Trickle);
-        let mut lines = LineReader::new(MAX_LINE).with_patience(Duration::from_millis(100));
-        let start = Instant::now();
+        let patience = Duration::from_millis(100);
+        let mut reader = std::io::BufReader::with_capacity(1, Trickle { reads: 0, budget: 200 });
+        let mut lines = LineReader::new(MAX_LINE).with_patience(patience);
+        let got = lines.read(&mut reader);
+        assert!(matches!(got, Err(LinkError::Timeout)), "{got:?}");
+        // The line starts at the first byte, and each later byte arrives at least one pause after
+        // the one before it, so the line is at least `patience` old once this many bytes are in.
+        let most = 1 + usize::try_from(patience.as_millis() / TRICKLE_PAUSE.as_millis()).unwrap();
+        let reads = reader.get_ref().reads;
+        assert!(reads <= most, "patience let {reads} bytes in, at most {most} expected");
+        assert!(lines.partial_age().is_some_and(|age| age >= patience));
+    }
+
+    fn assert_expired_partial_line(suffix: &[u8]) {
+        let mut reader = std::io::BufReader::new(Stuttering::new(vec![b"abc".to_vec()]));
+        let mut lines = LineReader::new(64).with_patience(Duration::from_secs(60));
         assert!(matches!(lines.read(&mut reader), Err(LinkError::Timeout)));
-        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
-        assert!(lines.partial_age().is_some_and(|age| age >= Duration::from_millis(100)));
+        // Age the first chunk without a timing-dependent sleep.
+        lines.started = Some(Instant::now() - Duration::from_secs(120));
+        let mut reader = Cursor::new(suffix);
+        assert!(matches!(lines.read(&mut reader), Err(LinkError::Timeout)), "suffix {suffix:?}");
+        assert!(lines.partial_age().is_some());
+        assert_eq!(lines.buf, b"abc", "the expired partial line must stay available to the caller");
+    }
+
+    #[test]
+    fn an_expired_partial_line_cannot_finish_with_newline() {
+        assert_expired_partial_line(b"d\n");
+    }
+
+    #[test]
+    fn an_expired_partial_line_cannot_finish_with_eof() {
+        assert_expired_partial_line(b"");
+    }
+
+    #[test]
+    fn zero_patience_rejects_even_a_complete_first_chunk() {
+        let mut lines = LineReader::new(64).with_patience(Duration::ZERO);
+        assert!(matches!(lines.read(&mut Cursor::new(b"abc\n")), Err(LinkError::Timeout)));
+        assert!(lines.partial_age().is_some());
+    }
+
+    #[test]
+    fn a_timely_partial_line_finishes_with_newline_or_eof() {
+        for suffix in [b"d\r\n".as_slice(), b"".as_slice()] {
+            let mut reader = std::io::BufReader::new(Stuttering::new(vec![b"abc".to_vec()]));
+            let mut lines = LineReader::new(64).with_patience(Duration::from_secs(3600));
+            // A receive timeout preserves the line and its deadline.
+            assert!(matches!(lines.read(&mut reader), Err(LinkError::Timeout)));
+            assert!(lines.partial_age().is_some());
+            let mut reader = Cursor::new(suffix);
+            let expected = if suffix.is_empty() { b"abc".as_slice() } else { b"abcd".as_slice() };
+            assert_eq!(lines.read(&mut reader).unwrap().unwrap(), expected);
+            assert!(lines.partial_age().is_none());
+            assert!(matches!(lines.read(&mut reader), Ok(None)));
+        }
     }
 
     #[test]

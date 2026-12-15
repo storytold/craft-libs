@@ -3,9 +3,9 @@
 use craft_behavior::Axis;
 use craft_theme::Srgba;
 use craft_ui::choice::SwatchMetrics;
-use craft_ui::primitives::{Checker, ContentPainterCx, PaintShape, StrokeWidth};
+use craft_ui::primitives::{Checker, ContentPainterCx, PaintShape, StrokeWidth, ramp};
 use craft_ui::style::{DataColor, StyleColor, StyleCx};
-use egui::{Color32, CornerRadius, Rect};
+use egui::{Color32, CornerRadius, Mesh, Pos2, Rect, Shape, pos2};
 
 use crate::gradient::{GradientStops, Sampler, StopRow};
 
@@ -54,8 +54,54 @@ impl GradientRamp {
         if colors.iter().any(|(_, c)| c.a < 1.0) {
             cx.checker_with(&Checker::new(), rect, radius);
         }
-        let stops: Vec<(f32, DataColor)> = colors.iter().map(|&(at, c)| (at, DataColor::new(Color32::from(c)))).collect();
-        cx.ramp(rect, radius, &stops, Axis::X);
+        cx.ramp(rect, radius, &ramp_stops(colors), Axis::X);
+    }
+
+    /// Builds a ramp from the top-left corner of `rect` to its bottom-right corner.
+    /// `colors` use the same ordered stops, held ends and premultiplied sRGB as [`Self::paint`].
+    /// Returns `None` for invalid geometry or when there are no usable stops.
+    pub fn diagonal_mesh(rect: Rect, colors: &[(f32, Srgba)]) -> Option<Mesh> {
+        let size = rect.size();
+        if !(rect.is_finite() && size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0) {
+            return None;
+        }
+        let unit = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        let strip = ramp(unit, CornerRadius::ZERO, &ramp_stops(colors), Axis::X).into_iter().find_map(|shape| match shape {
+            Shape::Mesh(mesh) => Some(mesh),
+            _ => None,
+        })?;
+        let (pairs, _) = strip.vertices.as_chunks::<2>();
+        let original: Vec<_> = pairs.iter().map(|[first, _]| (first.pos.x, first.color)).collect();
+        let mut marks = original.clone();
+        // Include the turn at 1/2 and sample the edges for rounded corners. Leave exact stops
+        // and equal-position hard steps in their original order.
+        for sample in 1..EVEN_SAMPLES {
+            let at = sample as f32 / EVEN_SAMPLES as f32;
+            let between = original.windows(2).find_map(|pair| {
+                let [a, b] = pair else { return None };
+                (a.0 < at && b.0 > at).then_some((*a, *b))
+            });
+            if let Some((a, b)) = between {
+                marks.push((at, a.1.lerp_to_gamma(b.1, (at - a.0) / (b.0 - a.0))));
+            }
+        }
+        marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let point = |p: Pos2| pos2(rect.left() + p.x * size.x, rect.top() + p.y * size.y);
+        let mut mesh = Mesh::default();
+        for (at, color) in marks {
+            let twice = 2.0 * at;
+            let (a, b) = if at <= 0.5 { (pos2(twice, 0.0), pos2(0.0, twice)) } else { (pos2(1.0, twice - 1.0), pos2(twice - 1.0, 1.0)) };
+            let base = u32::try_from(mesh.vertices.len()).ok()?;
+            let second = base.checked_add(1)?;
+            mesh.colored_vertex(point(a), color);
+            mesh.colored_vertex(point(b), color);
+            if base >= 2 {
+                mesh.add_triangle(base - 2, base - 1, base);
+                mesh.add_triangle(base - 1, second, base);
+            }
+        }
+        Some(mesh)
     }
 
     /// The corners and the ring of a gradient chip: the colour swatch's corners and `line.control_edge`.
@@ -67,6 +113,25 @@ impl GradientRamp {
     /// from the panel.
     pub fn paint_chip(cx: &ContentPainterCx<'_>, rect: Rect, radius: CornerRadius, colors: &[(f32, Srgba)], edge: StyleColor) {
         Self::paint(cx, rect, radius, colors);
-        cx.with_draw(|draw| draw.stroke(&PaintShape::Rect(rect, radius), StrokeWidth::Thin, edge));
+        paint_chip_edge(cx, rect, radius, edge);
     }
+
+    /// A diagonal gradient chip with the same checkerboard and outline as [`Self::paint_chip`].
+    pub fn paint_diagonal_chip(cx: &ContentPainterCx<'_>, rect: Rect, radius: CornerRadius, colors: &[(f32, Srgba)], edge: StyleColor) {
+        if let Some(mesh) = Self::diagonal_mesh(rect, colors) {
+            if colors.iter().any(|(_, color)| color.a < 1.0) {
+                cx.checker_with(&Checker::new(), rect, radius);
+            }
+            cx.mesh_in(rect, radius, mesh);
+        }
+        paint_chip_edge(cx, rect, radius, edge);
+    }
+}
+
+fn ramp_stops(colors: &[(f32, Srgba)]) -> Vec<(f32, DataColor)> {
+    colors.iter().map(|&(at, color)| (at, DataColor::new(Color32::from(color)))).collect()
+}
+
+fn paint_chip_edge(cx: &ContentPainterCx<'_>, rect: Rect, radius: CornerRadius, edge: StyleColor) {
+    cx.with_draw(|draw| draw.stroke(&PaintShape::Rect(rect, radius), StrokeWidth::Thin, edge));
 }

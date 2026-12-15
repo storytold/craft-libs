@@ -170,6 +170,7 @@ fn foreign_error(say: &Say, e: &ForeignError) -> String {
 fn read_note(say: &Say, n: ReadNote) -> String {
     match n {
         ReadNote::Numpad => say.words().numeric_keypad_key_read_as_main.as_str().to_owned(),
+        ReadNote::Azerty => say.words().character_read_as_french_key.as_str().to_owned(),
         _ => String::new(),
     }
 }
@@ -178,7 +179,9 @@ fn read_note(say: &Say, n: ReadNote) -> String {
 fn binding_text(say: &Say, env: &Env<'_>, b: &Binding, home: Option<&craft_keymap::Scope>) -> String {
     let chord = say.trigger(&b.trigger, env.keymap.platform());
     match &b.scope {
-        Some(s) if Some(s) != home => say.words().chord_scope.fill(&[("chord", chord.as_str()), ("scope", say.scope_name(s).as_str())]),
+        Some(s) if Some(s) != home => {
+            say.words().chord_scope.fill(&[("chord", chord.as_str()), ("scope", say.scope_name(env.keymap.scopes(), s).as_str())])
+        }
         _ => chord,
     }
 }
@@ -318,6 +321,7 @@ fn plan_view(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState, 
         (report.unmatched_without_shortcut, &w.count_without_shortcut),
         (report.unreadable.len(), &w.count_unreadable),
         (report.approximated.len(), &w.count_approximate),
+        (report.suggestions_omitted, &w.count_suggestions_omitted),
         (report.truncated, &w.count_cut),
     ] {
         if n > 0 {

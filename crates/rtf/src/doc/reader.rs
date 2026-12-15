@@ -94,6 +94,10 @@ pub(super) struct Reader {
     pub(super) defs: Vec<CellDef>,
     pub(super) def_cur: CellDef,
     pub(super) row_header: bool,
+    /// `\taprtl` (or `\rtlrow`) in the row definition: its cells run right to left.
+    pub(super) row_rtl: bool,
+    /// The table being read runs right to left (its first row does).
+    pub(super) table_rtl: bool,
     pub(super) created: Option<(u32, u32, u32, u32, u32)>,
     pub(super) rule_pending: bool,
     // Notes and comments (only when the caller wants them).
@@ -142,6 +146,8 @@ impl Reader {
         std::mem::swap(&mut o.defs, &mut self.defs);
         std::mem::swap(&mut o.def_cur, &mut self.def_cur);
         std::mem::swap(&mut o.row_header, &mut self.row_header);
+        std::mem::swap(&mut o.row_rtl, &mut self.row_rtl);
+        std::mem::swap(&mut o.table_rtl, &mut self.table_rtl);
         std::mem::swap(&mut o.rule_pending, &mut self.rule_pending);
         std::mem::swap(&mut o.table_rights, &mut self.table_rights);
         o
@@ -297,10 +303,12 @@ impl Reader {
         use craft_wordmodel::section::{NumFormat, SectionStart};
         let on = p != Some(0);
         let pv = p.unwrap_or(0);
-        // Inside a header or footer the word is read into a scratch copy and dropped.
+        // Shape text also uses the body reader, but its column controls are local to the box.
+        let shape_column_word = matches!(w, "colno" | "colw" | "colsr") && self.in_shape_text();
+        // Section words in a header, footer or note must not change the body's section.
         let mut scratch;
-        let sec = if self.hf.is_some() || self.sub.is_some() {
-            scratch = self.sec.clone();
+        let sec = if self.hf.is_some() || self.sub.is_some() || shape_column_word {
+            scratch = SecFmt::default();
             &mut scratch
         } else {
             &mut self.sec
@@ -324,6 +332,21 @@ impl Reader {
             "sbkodd" => sec.start = SectionStart::OddPage,
             "cols" => sec.cols = Some(pv),
             "colsx" => sec.colsx = Some(pv),
+            "colno" => sec.select_column(p),
+            "colw" => {
+                if let Some(width) = p.filter(|n| (1..=super::state::MAX_COLUMN_TWIPS).contains(n))
+                    && let Some(column) = sec.column_mut()
+                {
+                    column.width = Some(width);
+                }
+            }
+            "colsr" => {
+                if let Some(gap) = p.filter(|n| (0..=super::state::MAX_COLUMN_TWIPS).contains(n))
+                    && let Some(column) = sec.column_mut()
+                {
+                    column.gap = Some(gap);
+                }
+            }
             "linebetcol" => sec.linebetcol = on,
             "pgnrestart" => sec.pgn_restart = true,
             "pgncont" => sec.pgn_restart = false,
@@ -526,6 +549,9 @@ impl Reader {
         }
         if !out.is_empty() && self.table.len() < craft_wordmodel::table::MAX_ROWS {
             rights.truncate(out.len());
+            if self.table.is_empty() {
+                self.table_rtl = self.row_rtl;
+            }
             self.table.push(out);
             self.table_rights.push(rights);
         }
@@ -544,7 +570,8 @@ impl Reader {
             let rights = std::mem::take(&mut self.table_rights);
             let widths = column_grid(&mut rows, &rights);
             // Word draws only the borders the cells name: no grid style, each cell its own.
-            self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra: None, kept: None, wrap: None }));
+            let extra = std::mem::take(&mut self.table_rtl).then(|| Box::new(model::TableExtra { rtl: true, ..Default::default() }));
+            self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra, kept: None, wrap: None }));
         }
     }
 }

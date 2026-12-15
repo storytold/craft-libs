@@ -123,11 +123,60 @@ fn the_size_field_reads_its_value_in_a_272_point_pane() {
     fixture.room(egui::vec2(218.0, 600.0)).density(Size::Comfortable);
     fixture.idle(10);
     let size = fixture.by_label("Font size").expect("the size field is shown");
+    let family = fixture.by_label("Font family").expect("the family field is shown");
+    assert!(size.rect.width() * 2.5 < family.rect.width(), "a common font size should take less than two fifths of the family width");
     let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
     assert!(texts.iter().any(|text| text == "14") && texts.iter().any(|text| text == "pt"), "the size reads 14pt: {texts:?} in {:?}", size.rect);
     assert!(size.rect.width() >= 64.0, "the size field is {} wide: {:?}", size.rect.width(), size.rect);
     let align = fixture.by_label("Alignment").expect("the alignment menu is shown");
     assert!(align.rect.right() <= 218.5, "the alignment menu stays in the panel: {:?}", align.rect);
+}
+
+/// A narrow Edit a PDF tool panel still paints every digit before the unit and preset arrow.
+#[trial]
+fn a_fractional_size_fits_inside_the_narrow_edit_panel() {
+    let character = CharacterValues { size: Some(123.5), ..CharacterValues::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        FormatText::new("Format text", &character, &ParagraphValues::default(), &[]).show(ui);
+    });
+    fixture.room(egui::vec2(187.0, 600.0)).density(craft_theme::Size::Comfortable).idle(10);
+    let field = fixture.by_label("Font size").expect("font size is shown").rect;
+    let value = fixture.texts().iter().find(|run| run.text == "123.5").expect("the full fractional size is painted");
+    let unit = fixture.texts().iter().find(|run| run.text == "pt" && field.contains(run.rect.center())).expect("the unit is in the field");
+    assert!(value.clip.expand(0.5).contains_rect(value.rect) && field.contains_rect(value.rect));
+    assert!(value.rect.right() <= unit.rect.left() && !value.elided);
+    fixture.room(egui::vec2(340.0, 600.0)).settle();
+    let wider = fixture.by_label("Font size").expect("font size is shown in the wider panel").rect;
+    assert!((wider.width() - field.width()).abs() < 1.0, "a wider panel should give its extra room to the family name");
+}
+
+/// Both numeric fields must fit the sidebar, including the trailing button that opens the scale presets.
+#[trial]
+fn horizontal_scale_presets_fit_the_edit_sidebar() {
+    let mut fixture = Fixture::new(|ui| {
+        let character = CharacterValues { horizontal_scale: Some(100.0), char_spacing: Some(0.0), ..Default::default() };
+        FormatText::new("Format text", &character, &ParagraphValues::default(), &[])
+            .scale_presets(&[75.0, 100.0])
+            .char_spacing_presets(&[0.0, 6.0])
+            .show(ui);
+    });
+    for width in [203.0, 236.0, 340.0] {
+        fixture.room(egui::vec2(width, 600.0)).density(craft_theme::Size::Comfortable).idle(5);
+        let scale = fixture.by_label("Horizontal scale").expect("scale is shown").rect;
+        let spacing = fixture.by_label("Character spacing").expect("spacing is shown").rect;
+        assert!(!scale.intersects(spacing) && scale.right() <= width && spacing.right() <= width, "{width}: {scale:?}, {spacing:?}");
+        if width == 203.0 {
+            assert!(spacing.top() >= scale.bottom(), "a narrow sidebar gives each field its own row");
+        }
+        if width == 340.0 {
+            assert!(scale.y_range().contains(spacing.center().y), "wide sidebars keep the two fields together");
+        }
+        fixture.click_at(egui::pos2(scale.right() - scale.height() / 2.0, scale.center().y)).idle(3);
+        assert!(fixture.texts().iter().any(|run| run.text.starts_with("75")), "scale presets should open by pointer at {width}");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+        assert!(texts_after_opening(&mut fixture, "Horizontal scale").iter().any(|text| text == "75"), "Alt+Down should open the same menu");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    }
 }
 
 /// The mixed size reads "Mixed" in the same width.
@@ -150,6 +199,34 @@ fn the_size_field_reads_mixed_in_a_272_point_pane() {
     assert!(size.rect.width() >= 64.0, "the size field is {} wide: {:?}", size.rect.width(), size.rect);
     let align = fixture.by_label("Alignment").expect("the alignment menu is shown");
     assert!(align.rect.right() <= 218.5, "the alignment menu stays in the panel: {:?}", align.rect);
+}
+
+/// A container measured around the panel and then shown at the measured width, as a pop-out shows its body: the panel's
+/// group spans the room, so the font field that fills it is inside the group and not cut at its edge.
+#[trial]
+fn the_font_field_stays_inside_the_panel_in_a_measured_container() {
+    use craft_behavior::Proposal;
+    use craft_ui::contract::Props as _;
+    use craft_ui::layout_components::Stack;
+    use egui::{Rect, Vec2};
+
+    const WIDTH: f32 = 290.0;
+    const EDGE: f32 = 0.5;
+    let character = CharacterValues { family: Some("Helvetica".to_owned()), size: Some(12.0), ..CharacterValues::default() };
+    let paragraph = ParagraphValues::default();
+    let families = vec!["Helvetica".to_owned()];
+    let mut fixture = Fixture::new(move |ui| {
+        let panel = |ui: &mut egui::Ui| {
+            FormatText::new("Format text", &character, &paragraph, &families).show(ui);
+        };
+        let _ = Stack::new().id_salt("measured").measure_in(ui, Proposal::Width(WIDTH), |ui, _| panel(ui));
+        let room = Rect::from_min_size(ui.max_rect().min, Vec2::new(WIDTH, 2000.0));
+        Stack::new().id_salt("measured").fill_width().show_at(ui, room, |ui, _| panel(ui));
+    });
+    fixture.room(Vec2::new(800.0, 2000.0)).settle();
+    let group = fixture.by_label("Format text").expect("the panel's group is shown").rect;
+    let font = fixture.by_label("Font family").expect("the font field is shown").rect;
+    assert!(group.expand(EDGE).contains_rect(font), "the font field {font:?} is inside the panel {group:?}");
 }
 
 /// The paragraph spacing a host gives: its presets in the field's menu and its range, which a typed value is held to.
