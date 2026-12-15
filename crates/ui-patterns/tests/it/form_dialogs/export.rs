@@ -226,16 +226,16 @@ fn pixel_aligned_preview_overlay_receives_the_painted_transform() {
     let view = PreviewView::new(CanvasTransform::new(0.8, Vec2::new(0.137, -0.219)));
     let view_for_ui = view.clone();
     let parent = TSTransform::from_translation(Vec2::new(0.25, -0.125));
-    let parent_for_ui = parent.clone();
+    let pixels_per_point = 1.65;
     let mut fixture = Fixture::new(move |ui| {
-        ui.ctx().set_transform_layer(ui.layer_id(), parent_for_ui.clone());
+        ui.ctx().set_transform_layer(ui.layer_id(), parent);
         let slot = Rc::clone(&received);
         let _ = PreviewPane::new("Preview", texture, &view_for_ui)
             .pixel_aligned_origin(true)
             .overlay(move |_, transform, picture| *slot.borrow_mut() = Some((transform, picture)))
             .show(ui);
     });
-    fixture.room(Vec2::new(420.0, 300.0)).pixels_per_point(2.0).settle();
+    fixture.room(Vec2::new(420.0, 300.0)).pixels_per_point(pixels_per_point).settle();
 
     let well = fixture.by_label("Preview").expect("the preview pane").rect;
     let (painted, picture) = *overlay.borrow().as_ref().expect("the overlay ran");
@@ -248,8 +248,8 @@ fn pixel_aligned_preview_overlay_receives_the_painted_transform() {
     assert_eq!(painted.scale, view.transform.scale, "snapping changes only the painted origin");
     let global_origin = parent * picture.min;
     assert!(
-        (global_origin.x * 2.0 - (global_origin.x * 2.0).round()).abs() < 0.01
-            && (global_origin.y * 2.0 - (global_origin.y * 2.0).round()).abs() < 0.01,
+        (global_origin.x * pixels_per_point - (global_origin.x * pixels_per_point).round()).abs() < 0.01
+            && (global_origin.y * pixels_per_point - (global_origin.y * pixels_per_point).round()).abs() < 0.01,
         "the painted origin is aligned after the parent's fractional translation: {global_origin:?}"
     );
 }
