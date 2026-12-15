@@ -3,9 +3,9 @@ name: Proofing
 on:
   push:
     branches: [main]
-    paths: ["crates/proof/**", "Cargo.toml", "Cargo.lock", "craft-i18n.rev", ".github/workflows/proof.yml"]
+    paths: ["crates/proof/**", "crates/khmer/**", "Cargo.toml", "Cargo.lock", "craft-i18n.rev", ".github/workflows/proof.yml"]
   pull_request:
-    paths: ["crates/proof/**", "Cargo.toml", "Cargo.lock", "craft-i18n.rev", ".github/workflows/proof.yml"]
+    paths: ["crates/proof/**", "crates/khmer/**", "Cargo.toml", "Cargo.lock", "craft-i18n.rev", ".github/workflows/proof.yml"]
   workflow_dispatch:
 
 permissions:
