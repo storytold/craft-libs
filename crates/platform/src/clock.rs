@@ -18,7 +18,7 @@
 //! ```
 //!
 //! [`monotonic_ms`] is the process-wide clock for code that holds no `Clock` (profilers, log
-//! lines); [`unix_ms`] is wall time, only for names that must be unique across runs.
+//! lines); [`unix_ms`] is wall time for timestamps in names.
 
 /// Monotonic seconds since the clock was made, or the manual time a test set.
 ///
@@ -78,8 +78,8 @@ pub fn monotonic_ms() -> f64 {
     START.get_or_init(craft_host::time::Instant::now).elapsed().as_secs_f64() * 1000.0
 }
 
-/// Wall-clock milliseconds since the Unix epoch, 0.0 for a clock set before 1970. Only for names
-/// that must be unique across runs (`library-restored-<ms>`), never for timing or deadlines.
+/// Wall-clock milliseconds since the Unix epoch. Returns zero before 1970 and on
+/// `wasm32-unknown-unknown` without `js`. A timestamp alone cannot guarantee a unique name.
 pub fn unix_ms() -> f64 {
     use craft_host::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)

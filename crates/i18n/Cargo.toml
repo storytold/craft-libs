@@ -59,9 +59,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 # Locale sorting (`collate`), with ICU4X collation data for the suite's locales embedded.
 collate = ["dep:icu_collator", "icu_provider/serde", "icu_provider_blob/alloc"]
 # The page's JavaScript on wasm32-unknown-unknown: the browser's languages (sys-locale) and its
-# `Date` for the local offset (chrono). The binary turns it on (a browser build); without it a wasm32
-# module imports no JavaScript, the system language is English and the local time zone is UTC.
-# Nothing changes on other targets.
+# `Date` for the local offset (chrono). Without this feature these services default to English
+# and UTC there. On WASI, `js` also enables sys-locale's JavaScript provider.
 js = ["chrono/wasmbind", "sys-locale/js"]
 
 [lints]

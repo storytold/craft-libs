@@ -71,7 +71,7 @@ fn expected(members: &[Member]) -> String {
     out += &line("suite", &suite, None);
     out += "\n";
 
-    // The page's JavaScript on wasm32-unknown-unknown, which only the binary turns on.
+    // Browser services can be selected directly or through platform-browser.
     out += &line("js", &forwarded_to_all(members, "js"), None);
     out += "\n";
 

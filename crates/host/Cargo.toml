@@ -25,8 +25,8 @@ web-time = { version = "1.1", optional = true }
 # `Host::install` and `Host::of`: the Host as an egui context plugin. Never craft-ui.
 ui = ["dep:egui"]
 # The page's JavaScript on wasm32-unknown-unknown: `time` reads its clock, and craft-i18n its locale
-# and time zone. The binary turns it on (a browser build); without it a wasm32 module imports no
-# JavaScript and its clock stands still (`time`). Nothing changes on other targets.
+# and time zone. Without it these services require no JavaScript on that target and the clock
+# stands still. On WASI this feature also selects the JavaScript locale provider.
 js = ["dep:web-time", "craft-i18n/js"]
 
 # Native event-loop platform configuration for UI shells.

@@ -89,7 +89,8 @@ impl Sub<Instant> for Instant {
 }
 
 /// A wall-clock time on a clock that stands still at the Unix epoch: [`SystemTime::now`] is
-/// [`UNIX_EPOCH`], and no time is before it.
+/// [`UNIX_EPOCH`], and no time is before it. Addition and subtraction saturate at the ends
+/// of the range where the corresponding `std::time::SystemTime` operators would panic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SystemTime(Duration);
 

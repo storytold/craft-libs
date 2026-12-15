@@ -46,5 +46,6 @@ one installed before. A story swaps in a fake service this way for the time it d
   `craft-settings` implements `SectionStore`, `craft-keymap` implements `Commands`.
 - Feature `ui` adds egui for `install` and `of`. It never depends on `craft-ui`.
 - Feature `js` gives `time` the page's clock and craft-i18n the browser's languages and time zone
-  on `wasm32-unknown-unknown` (craft-i18n's `js`); nothing changes on other targets.
+  on `wasm32-unknown-unknown` (craft-i18n's `js`). On WASI this selects the JavaScript
+  locale provider too. The clock on WASI still comes from the system.
 - A settings section is a serde struct saved as one TOML table under `Section::KEY`.
