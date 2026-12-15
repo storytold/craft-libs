@@ -205,6 +205,69 @@ fn a_spot_named_with_a_hash_prints_on_its_own_plate() {
     assert!(tint(&got, "Black", (50, 50)) > 240, "the spot's artwork is on its plate");
 }
 
+/// The black plate of `pdf`'s one page, with its images' overprint set to `overprint`. The PDF reader sets nonzero
+/// overprint mode for colors set in DeviceCMYK, not for images, so a page whose image has it is built here.
+fn black_plate_with_image_overprint(pdf: &[u8], opts: &PsOptions, overprint: Overprint) -> Vec<u8> {
+    let doc = open_slice(pdf, None).unwrap();
+    let mut prepared = Vec::new();
+    each_page(&doc, opts, &mut |page| {
+        prepared.push(page);
+        Ok(())
+    })
+    .unwrap();
+    let mut page = prepared.remove(0);
+    let mut images = 0;
+    for item in &mut page.items {
+        if let Item::Image(im) = item {
+            im.overprint = overprint;
+            images += 1;
+        }
+    }
+    assert_eq!(images, 1, "the page's image is one of its items");
+    let body = emit::page(&page, opts, Target::Plate(Some(K)), &mut Counts::default()).unwrap();
+    let header = Header { title: String::new(), creator: String::new(), level: opts.level, binary: opts.data_format == PsDataFormat::Binary };
+    header.document(&[(page.geometry, body)], Some("Black"), &[])
+}
+
+/// A DeviceCMYK image whose overprint has nonzero overprint mode leaves the black plate as it was where the image has
+/// no black, as a solid DeviceCMYK color does, at both levels and in both data formats; with overprint mode 0 those
+/// samples knock the plate out.
+#[test]
+fn an_opm_1_cmyk_image_leaves_a_plate_alone_where_it_has_none_of_that_ink() {
+    // The image's left column is magenta with no black; its right column is full black. Black at 50% is under the
+    // whole page.
+    let samples: Vec<u8> = [[0, 255, 0, 0], [0, 0, 0, 255], [0, 255, 0, 0], [0, 0, 0, 255]].concat();
+    let image = ImageItem {
+        space: ImageSpace::Cmyk,
+        size: (2, 2),
+        samples: Arc::from(samples),
+        transform: Affine::new([40.0, 0.0, 0.0, 40.0, 55.0, 55.0]),
+        smask: None,
+        overprint: Overprint { fill: true, ..Overprint::default() },
+        jpeg: None,
+    };
+    let pdf = source(InkSet::new(), vec![fill(Rect::new(0.0, 0.0, 100.0, 100.0), tints(&[(K, 0.5)]), Overprint::default()), Item::Image(image)]);
+    for level in [PsLevel::Level2, PsLevel::Level3] {
+        for format in [PsDataFormat::Ascii, PsDataFormat::Binary] {
+            for nonzero in [true, false] {
+                let overprint = Overprint { fill: true, stroke: true, nonzero };
+                let got = separate(&run(&black_plate_with_image_overprint(&pdf, &opts(level, format, PsColor::Separations), overprint)));
+                let what = format!("{level:?} {format:?}, nonzero overprint mode {nonzero}");
+                for y in [65, 85] {
+                    let (left, right) = (tint(&got, "Black", (65, y)), tint(&got, "Black", (85, y)));
+                    assert!(right > 240, "{what}: the image's full black at y {y}: {right}");
+                    if nonzero {
+                        assert!(left.abs_diff(128) <= 12, "{what}: the black under the image's no-black samples at y {y}: {left}");
+                    } else {
+                        assert!(left < 12, "{what}: the image's no-black samples knock the plate out at y {y}: {left}");
+                    }
+                }
+                assert!(tint(&got, "Black", (20, 20)).abs_diff(128) <= 12, "{what}: the black beside the image");
+            }
+        }
+    }
+}
+
 /// A Level 2 radial gradient paints only the cone its circles sweep; the magenta under it shows
 /// everywhere else.
 #[test]

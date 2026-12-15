@@ -552,7 +552,46 @@ impl Painter<'_> {
             }
             return Ok(());
         };
+        // A DeviceCMYK image whose overprint has nonzero overprint mode leaves the plate as it is where its component
+        // for the plate is 0, as `plate_tint` does for a solid DeviceCMYK color. (The PDF reader sets the mode for
+        // colors set in DeviceCMYK, not for images; a display list built another way can set it for one.)
+        if matches!(im.space, ImageSpace::Cmyk) && im.overprint.fill && im.overprint.nonzero && tints.contains(&0) {
+            return self.plate_image_where_inked(im, &tints);
+        }
         self.write_image(im.transform, "/DeviceGray", im.size, &[1.0, 0.0], data::samples(self.level, &tints))
+    }
+
+    /// `tints` on the plate only where they aren't 0: a clip of one rectangle per run of nonzero samples in a row, in
+    /// sample units, then the image in those units. An image with no sample above 0 leaves the plate as it is.
+    fn plate_image_where_inked(&mut self, im: &ImageItem, tints: &[u8]) -> Result<(), PsError> {
+        let (w, h) = im.size;
+        let width = w as usize;
+        if width == 0 || tints.iter().all(|t| *t == 0) {
+            return Ok(());
+        }
+        let samples = im.transform * Affine::scale_non_uniform(1.0 / f64::from(w), 1.0 / f64::from(h.max(1)));
+        let _ = writeln!(self.s, "q {} cm", psw::matrix(samples));
+        for (row, line) in tints.chunks_exact(width).enumerate() {
+            let mut col = 0;
+            while col < width {
+                if line[col] == 0 {
+                    col += 1;
+                    continue;
+                }
+                let start = col;
+                while col < width && line[col] != 0 {
+                    col += 1;
+                }
+                let next = row + 1;
+                let _ = writeln!(self.s, "{start} {row} m {col} {row} l {col} {next} l {start} {next} l h");
+            }
+        }
+        self.s.push_str("W /DeviceGray setcolorspace\n");
+        let dict = format!("<< /ImageType 1 /Width {w} /Height {h} /BitsPerComponent 8 /Decode [1 0] /ImageMatrix [1 0 0 1 0 0]");
+        self.flush();
+        data::write_image(&mut self.out, self.level, self.binary, &dict, &data::samples(self.level, tints));
+        self.s.push_str("Q\n");
+        Ok(())
     }
 
     fn composite_image(&mut self, im: &ImageItem, pixels: usize) -> Result<(), PsError> {
