@@ -29,7 +29,7 @@ Stories and tests step it with `ManualJobs`, which keeps each job until `run_nex
 `time` is the clock the Craft crates read (`Instant`, `SystemTime`, `UNIX_EPOCH`): std's on native
 targets and WASI; on `wasm32-unknown-unknown` the page's (`web-time`) with feature `js`, which the
 binary turns on (craft-platform's `browser` turns it on too), and otherwise a clock that stands
-still, so a module for a host without JavaScript imports none. There an elapsed time is zero and a
+still and needs no JavaScript. In that case elapsed time is zero and a
 deadline ahead never arrives: code that must make progress counts its work instead of timing it.
 
 `PickRequest::by_reference` asks the browser for files it holds without reading their bytes; the pick answers

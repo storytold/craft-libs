@@ -107,7 +107,7 @@ The app keeps its `tl!` macro, its language setting (`"auto"` → `I18N.system_l
 - **The browser (feature `js`):** on wasm32-unknown-unknown the system language and region are the
   browser's, and `TimeZone::Local` its `Date`'s offset, only with the feature `js`, which the binary
   turns on (a browser build; craft-host's and craft-platform's `js` and craft-platform's `browser`
-  turn it on too). Without it a wasm32 module imports no JavaScript: `system_lang` is English,
+  turn it on too). Without it these services need no JavaScript. `system_lang` is English,
   `Region::system()` is the one an empty tag gives, and `TimeZone::Local` is UTC. Nothing changes
   on other targets.
 - **Sizes and units:** `file_size(lang, bytes, style)` writes `1.5 MB` or `512 bytes`; `FileSize`
