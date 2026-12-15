@@ -3,9 +3,9 @@
 use crate::contract::label;
 use crate::contract::{Container, Resolved, Show, SideLabel};
 use crate::runtime::env::{Env, EnvView, Label, Message};
-use crate::runtime::memory::{MemoryStage, StageAccess, sealed};
+use crate::runtime::memory::{self, MemoryStage, Slot, StageAccess, sealed};
 use crate::runtime::overlay::CloseReason;
-use egui::{Id, Rect, Ui};
+use egui::{Context, Id, Rect, Ui};
 use std::any::Any;
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -84,6 +84,13 @@ impl<'a> BodyCx<'a> {
             return None;
         }
         std::mem::replace(&mut self.memory_base, base)
+    }
+
+    /// Sets a shown slot and calls `on_change` before the next frame if this pass supplies the presented output.
+    /// Call once per slot per pass.
+    #[doc(hidden)]
+    pub fn remember_when_shown<T: Slot + PartialEq>(&mut self, part: impl Hash + Debug, value: T, on_change: impl FnOnce(&Context) + Send + 'static) {
+        memory::remember_when_shown(self, part, value, on_change);
     }
 
     /// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set: the opener

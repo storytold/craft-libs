@@ -7,6 +7,7 @@ use craft_behavior::dock::{
     node_at,
 };
 use emath::{Rect, pos2, vec2};
+use std::sync::Arc;
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
@@ -986,4 +987,97 @@ fn showing_a_panel_with_set_visible_still_leaves_a_collapsed_column_closed() {
     workspace.set_visible(2, true, None, false, allow).unwrap();
     assert!(column_of(workspace.layout(), 2).iconic, "the column stays collapsed");
     assert_eq!(front(workspace.layout(), 2), 2, "the tab is selected");
+}
+
+#[test]
+fn native_actions_record_restores_but_failed_transactions_keep_the_revision() {
+    use craft_behavior::placement::Placement;
+    let mut layout = Layout::new(None, vec![Floating::single(101, vec![1u32], 0, window())]);
+    let before = layout.clone();
+    let revision = layout.floating[0].native_revision();
+    let receipt = before.floating[0].native_source().watch(0);
+    layout.apply(Action::set_native(1, Some(Placement::new([300.0, 400.0], 1.0)))).unwrap();
+    assert!(!receipt.accepted(), "a layout action leaves reports outstanding until installation");
+    let mut live = Arc::new(Workspace::new(before.clone()));
+    Workspace::install(&mut live, Arc::new(Workspace::new(layout.clone())));
+    assert!(receipt.accepted(), "a snapshot observes the replacement when the workspace is installed");
+    layout.apply(Action::set_native(1, None)).unwrap();
+    assert_eq!(layout, before, "a restore preserves layout equality");
+    assert_ne!(layout.floating[0].native_revision(), revision, "actions remain distinguishable after a restore");
+    let snapshot = layout.clone();
+    let receipt = snapshot.floating[0].native_source().watch(0);
+    assert!(layout.apply_all([Action::set_native(1, None), Action::set_native(999, None)], |_| Permissions::ALL).is_err());
+    assert!(!receipt.accepted(), "a rejected layout batch leaves the snapshot untouched");
+    let mut workspace = Workspace::new(layout);
+    let revision = workspace.layout().floating[0].native_revision();
+    assert!(workspace.apply_all([Action::set_native(1, None), Action::set_native(999, None)], false, |_| Permissions::ALL).is_err());
+    assert_eq!(workspace.layout().floating[0].native_revision(), revision, "a failed batch acknowledges no actions");
+    assert!(!receipt.accepted(), "a rejected workspace batch leaves the snapshot untouched");
+    let saved = serde_json::to_string(&workspace).unwrap();
+    let loaded: Workspace<u32> = serde_json::from_str(&saved).unwrap();
+    assert_eq!(loaded, workspace, "the transient revision changes no saved layout");
+}
+
+#[test]
+fn reidentified_float_has_independent_native_report_receipts() {
+    let first = Floating::single(101, vec![1u32], 0, window());
+    let same = first.clone().with_id(first.id);
+    let mut second = first.clone().with_id(102);
+    second.column = Floating::single(102, vec![2], 0, window()).column;
+    let mut third = second.clone();
+    third.id = 103;
+    third.column = Floating::single(103, vec![3], 0, window()).column;
+    let first_receipt = first.native_source().watch(0);
+    let same_receipt = same.native_source().watch(0);
+    let second_receipt = second.native_source().watch(0);
+    let third_receipt = third.native_source().watch(0);
+    let mut live = Arc::new(Workspace::new(Layout::new(None, vec![first, second, third])));
+    let mut candidate = Arc::clone(&live);
+    assert!(Arc::make_mut(&mut candidate).apply(Action::set_native(999, None), false, allow).is_err());
+    Workspace::install(&mut live, candidate);
+    assert!(!first_receipt.accepted() && !second_receipt.accepted(), "a rejected edit supersedes neither window");
+
+    let mut candidate = Arc::clone(&live);
+    Arc::make_mut(&mut candidate).apply(Action::set_native(1, None), false, allow).unwrap();
+    Workspace::install(&mut live, candidate);
+    assert!(first_receipt.accepted() && same_receipt.accepted(), "same-window snapshots observe installation");
+    assert!(!second_receipt.accepted(), "the second window still has its own outstanding report");
+    let mut candidate = Arc::clone(&live);
+    Arc::make_mut(&mut candidate).apply(Action::set_native(2, None), false, allow).unwrap();
+    Workspace::install(&mut live, candidate);
+    assert!(second_receipt.accepted() && !third_receipt.accepted(), "writing an ID directly also separates the receipts");
+
+    let mut layout = live.layout().clone();
+    layout.floating[2].native = Some(craft_behavior::placement::Placement::new([300.0, 400.0], 1.0));
+    Workspace::install(&mut live, Arc::new(Workspace::new(layout)));
+    assert!(third_receipt.accepted(), "installing a direct placement edit acknowledges its window's report");
+}
+
+#[test]
+fn copies_of_a_workspace_in_two_dock_areas_keep_separate_native_report_receipts() {
+    use craft_behavior::placement::Placement;
+    let (first_dock, second_dock) = (11, 22);
+    let shared = Workspace::new(Layout::new(None, vec![Floating::single(101, vec![1u32], 0, window())]));
+    let (first, second) = (Arc::new(shared.clone()), Arc::new(shared));
+    let first_receipt = first.layout().floating[0].native_source().watch(first_dock);
+    let second_receipt = second.layout().floating[0].native_source().watch(second_dock);
+    let snapshot_receipt = Workspace::clone(&first).layout().floating[0].native_source().watch(first_dock);
+
+    let mut candidate = Arc::clone(&first);
+    assert!(Arc::make_mut(&mut candidate).apply(Action::set_native(999, None), false, allow).is_err());
+    first.acknowledge_native_changes(&candidate, Some(first_dock));
+    assert!(!first_receipt.accepted() && !second_receipt.accepted(), "an unchanged placement supersedes no report");
+
+    let mut candidate = Arc::clone(&first);
+    Arc::make_mut(&mut candidate).apply(Action::set_native(1, Some(Placement::new([300.0, 400.0], 1.0))), false, allow).unwrap();
+    first.acknowledge_native_changes(&candidate, Some(first_dock));
+    assert!(first_receipt.accepted(), "the installing area's report is acknowledged");
+    assert!(snapshot_receipt.accepted(), "a snapshot of the same area shares its receipt");
+    assert!(!second_receipt.accepted(), "the other area's report on its own copy stays outstanding");
+
+    let mut candidate = Arc::clone(&second);
+    Arc::make_mut(&mut candidate).apply(Action::set_native(1, Some(Placement::new([300.0, 400.0], 1.0))), false, allow).unwrap();
+    let mut live = Arc::clone(&second);
+    Workspace::install(&mut live, candidate);
+    assert!(second_receipt.accepted(), "an installation without an area acknowledges every area's report");
 }

@@ -1271,6 +1271,39 @@ fn a_drag_released_with_no_taker_ends_at_its_release_point() {
     assert!((at - open).length() < 0.5, "the end is where the button went up: {at:?}");
 }
 
+#[trial]
+fn a_finished_drag_releases_its_payload_after_the_reporting_frame() {
+    struct ReentrantPayload(egui::Context);
+
+    impl Drop for ReentrantPayload {
+        fn drop(&mut self) {
+            let _ = drag::started(&self.0);
+        }
+    }
+
+    let mut frames = Frames::new();
+    let payload = Arc::new(ReentrantPayload(frames.ctx.clone()));
+    let weak = Arc::downgrade(&payload);
+    let payload = Cell::new(Some(payload));
+    let mut show = |ui: &mut Ui| {
+        let tile = ui.interact(CHIP, ui.scope_id().with("tile"), egui::Sense::drag());
+        if tile.drag_started()
+            && let Some(payload) = payload.take()
+        {
+            let env = Env::of(ui);
+            drag::start(ui.ctx(), tile.id, &env.view(), payload, Vec::new(), DragPreview::None);
+        }
+    };
+    let open = Pos2::new(120.0, 200.0);
+    drag_chip_to(&mut frames, open, &mut show);
+    assert!(payload.take().is_none(), "the drag holds the only strong reference");
+    frames.frame(vec![release(open)], &mut show);
+    frames.idle(1, &mut show);
+    assert!(weak.upgrade().is_some(), "the drag result keeps its payload through the reporting frame");
+    frames.idle(1, &mut show);
+    assert!(weak.upgrade().is_none(), "the board releases the completed drag payload without another drag");
+}
+
 /// A drag let go with the pointer outside the window ends where the pointer last was in it, never at the origin.
 #[trial]
 fn a_drag_released_outside_the_window_ends_at_the_last_pointer_place() {

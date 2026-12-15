@@ -62,8 +62,8 @@ short name (`"12x24"`).
 ## Limits
 
 Input is not trusted. A job is refused, and nothing encoded, past 64 operations
-(`MAX_OPERATIONS`), 2,000,000 points (`MAX_POINTS`), 10 passes (`MAX_PASSES`) or a 2 mm overcut
-(`MAX_OVERCUT_MM`), with an acceleration outside 1 to 10 (`MAX_ACCELERATION`), or when a
+(`MAX_OPERATIONS`), 2,000,000 points (`MAX_POINTS`) or 10 passes (`MAX_PASSES`), with an overcut
+outside 0 to 2 mm (`MAX_OVERCUT_MM`), with an acceleration outside 1 to 10 (`MAX_ACCELERATION`), or when a
 coordinate, offset or setting is not finite. The HP-GL encoder also refuses a blade offset outside
 0 to 2 mm when it sends one (`hpgl::MAX_BLADE_OFFSET_MM`), a feed or band length outside 0 to
 10,000 mm (`hpgl::MAX_FEED_MM`), more than 256 bands (`hpgl::MAX_BANDS`), and more than 2,000,000
