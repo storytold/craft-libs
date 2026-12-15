@@ -220,14 +220,31 @@ impl FontProvider for Installed {
     }
 }
 
-/// An [`OutlinePen`](skrifa::outline::OutlinePen) that counts the drawable segments of a glyph,
-/// ignoring zero-length collapsed lines and curves whose control points and endpoint all coincide
-/// with the current point.
+/// An [`OutlinePen`](skrifa::outline::OutlinePen) that counts drawable segments and tracks the
+/// bounding box of non-collapsed segments, ignoring zero-length collapsed lines and curves whose
+/// control points and endpoint all coincide with the current point.
 #[derive(Default)]
 struct ContourCount {
     segments: usize,
     start: Option<(f32, f32)>,
     current: Option<(f32, f32)>,
+    bounds: Option<(f32, f32, f32, f32)>,
+}
+
+impl ContourCount {
+    fn include(&mut self, x: f32, y: f32) {
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        self.bounds = Some(match self.bounds {
+            Some((min_x, min_y, max_x, max_y)) => (min_x.min(x), min_y.min(y), max_x.max(x), max_y.max(y)),
+            None => (x, y, x, y),
+        });
+    }
+
+    fn has_drawable_bounds(&self) -> bool {
+        self.segments > 0 && self.bounds.is_some_and(|(min_x, min_y, max_x, max_y)| max_x > min_x && max_y > min_y)
+    }
 }
 
 impl skrifa::outline::OutlinePen for ContourCount {
@@ -238,6 +255,10 @@ impl skrifa::outline::OutlinePen for ContourCount {
 
     fn line_to(&mut self, x: f32, y: f32) {
         if self.current != Some((x, y)) {
+            if let Some((cx, cy)) = self.current {
+                self.include(cx, cy);
+            }
+            self.include(x, y);
             self.segments = self.segments.saturating_add(1);
         }
         self.current = Some((x, y));
@@ -245,6 +266,11 @@ impl skrifa::outline::OutlinePen for ContourCount {
 
     fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
         if self.current != Some((cx0, cy0)) || self.current != Some((x, y)) {
+            if let Some((cx, cy)) = self.current {
+                self.include(cx, cy);
+            }
+            self.include(cx0, cy0);
+            self.include(x, y);
             self.segments = self.segments.saturating_add(1);
         }
         self.current = Some((x, y));
@@ -252,6 +278,12 @@ impl skrifa::outline::OutlinePen for ContourCount {
 
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
         if self.current != Some((cx0, cy0)) || self.current != Some((cx1, cy1)) || self.current != Some((x, y)) {
+            if let Some((cx, cy)) = self.current {
+                self.include(cx, cy);
+            }
+            self.include(cx0, cy0);
+            self.include(cx1, cy1);
+            self.include(x, y);
             self.segments = self.segments.saturating_add(1);
         }
         self.current = Some((x, y));
@@ -277,12 +309,12 @@ fn weight_location(font: &skrifa::FontRef<'_>, weight: u16) -> Option<skrifa::in
     (value != axis.default_value()).then(|| font.axes().location([(wght, value)]))
 }
 
-/// Whether `font` draws at least one outline segment for `glyph_id` at `location`.
+/// Whether `font` draws a non-degenerate outline (nonzero width and height) for `glyph_id` at `location`.
 fn has_outline_contour(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId, location: skrifa::instance::LocationRef<'_>) -> bool {
     let Some(outline) = font.outline_glyphs().get(glyph_id) else { return false };
     let mut pen = ContourCount::default();
     let settings = skrifa::outline::DrawSettings::unhinted(skrifa::instance::Size::unscaled(), location);
-    outline.draw(settings, &mut pen).is_ok() && pen.segments > 0
+    outline.draw(settings, &mut pen).is_ok() && pen.has_drawable_bounds()
 }
 
 #[cfg(feature = "color_fonts")]

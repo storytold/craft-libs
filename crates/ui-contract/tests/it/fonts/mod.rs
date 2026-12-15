@@ -324,20 +324,42 @@ pub(super) fn synthetic_collapsed_ttf(family: &str, c: char) -> Vec<u8> {
     synthetic_ttf_with(family, &[(c, false)], false, &[(b"glyf", glyf), (b"loca", loca)])
 }
 
-/// Builds a 2-glyph variable font for `c` with a `wght` axis (`100.0` default .. `400.0` max),
-/// where glyph 1 is a 2-point contour whose horizontal delta is `base_dx` at `wght = 100` and
-/// changes by `peak_dx` at `wght = 400`.
-pub(super) fn synthetic_variable_wght_ttf(family: &str, c: char, base_dx: i16, peak_dx: i8) -> Vec<u8> {
+/// Builds a font for `c` whose `glyf` glyph has a single 2-point contour from `(50, 50)` to
+/// `(50 + dx, 50 + dy)`, producing a degenerate 1D outline with zero width or height when one
+/// delta is zero.
+pub(super) fn synthetic_flat_ttf(family: &str, c: char, dx: i16, dy: i16) -> Vec<u8> {
     let mut glyf = Vec::new();
-    let x_min = 5i16.min(5 + base_dx);
-    let x_max = 5i16.max(5 + base_dx);
-    for x in [1i16, x_min, 5, x_max, 5, 1, 0] {
+    let (x_min, x_max) = (50i16.min(50 + dx), 50i16.max(50 + dx));
+    let (y_min, y_max) = (50i16.min(50 + dy), 50i16.max(50 + dy));
+    for x in [1i16, x_min, y_min, x_max, y_max, 1, 0] {
         glyf.extend(x.to_be_bytes());
     }
     glyf.extend([0x01u8, 0x01]);
-    for x in [5i16, base_dx, 5, 0] {
+    for x in [50i16, dx, 50, dy] {
         glyf.extend(x.to_be_bytes());
     }
+    let mut loca = Vec::new();
+    for off in [0u32, 0, glyf.len() as u32] {
+        loca.extend(off.to_be_bytes());
+    }
+    synthetic_ttf_with(family, &[(c, false)], false, &[(b"glyf", glyf), (b"loca", loca)])
+}
+
+/// Builds a 2-glyph variable font for `c` with a `wght` axis (`100.0` default .. `400.0` max),
+/// where glyph 1 is a 4-point square contour starting at `(50, 50)` with side `base_extent` at
+/// `wght = 100` and changing by `peak_delta` in both width and height at `wght = 400`.
+pub(super) fn synthetic_variable_wght_ttf(family: &str, c: char, base_extent: i16, peak_delta: i16) -> Vec<u8> {
+    let mut glyf = Vec::new();
+    let min = 50i16.min(50 + base_extent);
+    let max = 50i16.max(50 + base_extent);
+    for x in [1i16, min, min, max, max, 3, 0] {
+        glyf.extend(x.to_be_bytes());
+    }
+    glyf.extend([0x01u8; 4]);
+    for x in [50i16, 0, base_extent, 0, 50, base_extent, 0, -base_extent] {
+        glyf.extend(x.to_be_bytes());
+    }
+    glyf.extend([0, 0]);
     let mut loca = Vec::new();
     for off in [0u32, 0, glyf.len() as u32] {
         loca.extend(off.to_be_bytes());
@@ -354,7 +376,13 @@ pub(super) fn synthetic_variable_wght_ttf(family: &str, c: char, base_dx: i16, p
     fvar.extend(0u16.to_be_bytes());
     fvar.extend(256u16.to_be_bytes());
 
-    let serialized_deltas = [0u8, 0x05, 0, peak_dx.to_be_bytes()[0], 0, 0, 0, 0, 0x85];
+    let mut serialized_deltas = vec![0u8];
+    for deltas in [[0, 0, peak_delta, peak_delta, 0, 0, 0, 0], [0, peak_delta, peak_delta, 0, 0, 0, 0, 0]] {
+        serialized_deltas.push(0x47);
+        for d in deltas {
+            serialized_deltas.extend(d.to_be_bytes());
+        }
+    }
     let mut glyph1_var = Vec::new();
     glyph1_var.extend(1u16.to_be_bytes());
     glyph1_var.extend(10u16.to_be_bytes());

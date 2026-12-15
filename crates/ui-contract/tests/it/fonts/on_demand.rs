@@ -91,6 +91,17 @@ fn draws(frames: &Frames, c: char) -> bool {
     frames.ctx.fonts_mut(|f| f.has_glyph(&FontId::proportional(14.0), c))
 }
 
+fn renders(frames: &Frames, c: char) -> bool {
+    frames.ctx.fonts_mut(|f| {
+        let galley = f.layout_job(egui::text::LayoutJob::simple_singleline(c.to_string(), FontId::proportional(14.0), egui::Color32::WHITE));
+        galley
+            .rows
+            .iter()
+            .flat_map(|placed| &placed.row.glyphs)
+            .any(|glyph| glyph.chr == c && glyph.uv_rect.size.x > 0.0 && glyph.uv_rect.size.y > 0.0)
+    })
+}
+
 /// (path, face index) of the faces the loader registered.
 fn registered(frames: &Frames) -> Vec<(PathBuf, u32)> {
     craft_ui::fonts::on_demand_registered(&frames.ctx).into_iter().map(|(_, path, index)| (path, index)).collect()
@@ -444,15 +455,22 @@ fn candidates_with_empty_outlines_are_skipped_for_the_next_usable_font() {
 #[trial]
 fn candidates_with_collapsed_outlines_are_skipped_for_the_next_usable_font() {
     let collapsed = super::synthetic_collapsed_ttf("CollapsedArabic", 'ع');
+    let flat_horiz = super::synthetic_flat_ttf("FlatHorizArabic", 'ع', 500, 0);
+    let flat_vert = super::synthetic_flat_ttf("FlatVertArabic", 'ع', 0, 500);
     assert_eq!(SystemCandidates.covers(&collapsed, 'ع'), None, "collapsed zero-length contour must not cover");
+    assert_eq!(SystemCandidates.covers(&flat_horiz, 'ع'), None, "zero-height contour must not cover");
+    assert_eq!(SystemCandidates.covers(&flat_vert, 'ع'), None, "zero-width contour must not cover");
     let collapsed_path = write("collapsed-arabic.ttf", &collapsed);
+    let flat_horiz_path = write("flat-horiz-arabic.ttf", &flat_horiz);
+    let flat_vert_path = write("flat-vert-arabic.ttf", &flat_vert);
     let arabic_path = write("usable-after-collapsed.ttf", ARABIC);
-    let files = Files::new(vec![("Arab", vec![collapsed_path, arabic_path.clone()])]);
+    let files = Files::new(vec![("Arab", vec![collapsed_path, flat_horiz_path, flat_vert_path, arabic_path.clone()])]);
     let mut frames = Frames::new();
     install(&frames, &files);
 
     show(&mut frames, "ع");
     assert!(draws(&frames, 'ع'));
+    assert!(renders(&frames, 'ع'));
     assert_eq!(registered(&frames), [(arabic_path, 0)]);
 }
 
@@ -603,8 +621,8 @@ fn on_demand_coverage_matches_active_renderer_for_bitmap_color_and_outline_glyph
 
 #[trial]
 fn variable_on_demand_candidates_and_regional_faces_are_checked_at_registration_weight() {
-    let collapsing = super::synthetic_variable_wght_ttf("VarCollapse", 'ع', 100, -100);
-    let expanding = super::synthetic_variable_wght_ttf("VarExpand", 'ع', 0, 100);
+    let collapsing = super::synthetic_variable_wght_ttf("VarCollapse", 'ع', 500, -500);
+    let expanding = super::synthetic_variable_wght_ttf("VarExpand", 'ع', 0, 500);
     assert_eq!(SystemCandidates.covers(&collapsing, 'ع'), None, "outline collapsed at registration weight must not cover");
     assert_eq!(SystemCandidates.covers(&expanding, 'ع'), Some(0), "outline drawable at registration weight must cover");
 
@@ -616,10 +634,11 @@ fn variable_on_demand_candidates_and_regional_faces_are_checked_at_registration_
 
     show(&mut frames, "ع");
     assert!(draws(&frames, 'ع'));
+    assert!(renders(&frames, 'ع'));
     assert_eq!(registered(&frames), [(expand_path, 0)]);
 
     // Regional lookup skips a regional face that collapses at weight 400.
-    let collapse_jp = super::synthetic_variable_wght_ttf("Noto Sans CJK JP", '日', 100, -100);
+    let collapse_jp = super::synthetic_variable_wght_ttf("Noto Sans CJK JP", '日', 500, -500);
     let usable_sc = super::synthetic_ttf("Noto Sans CJK SC", &[('日', true)], false);
     let ttc_collapse = write("var-regional-collapse.ttc", &collection(&[&collapse_jp, &usable_sc]));
     let files = Files::new(vec![("Hani", vec![ttc_collapse.clone()])]);
@@ -635,7 +654,7 @@ fn variable_on_demand_candidates_and_regional_faces_are_checked_at_registration_
     assert_eq!(registered(&frames), [(ttc_collapse, 1)], "collapsing regional face at weight 400 falls back to the covering face");
 
     // Regional lookup selects a regional face that becomes drawable at weight 400.
-    let expand_jp = super::synthetic_variable_wght_ttf("Noto Sans CJK JP", '日', 0, 100);
+    let expand_jp = super::synthetic_variable_wght_ttf("Noto Sans CJK JP", '日', 0, 500);
     let ttc_expand = write("var-regional-expand.ttc", &collection(&[&usable_sc, &expand_jp]));
     let files = Files::new(vec![("Hani", vec![ttc_expand.clone()])]);
     let mut frames = Frames::new();
@@ -647,6 +666,8 @@ fn variable_on_demand_candidates_and_regional_faces_are_checked_at_registration_
         .install(&frames.ctx);
 
     show(&mut frames, "日");
+    assert!(draws(&frames, '日'));
+    assert!(renders(&frames, '日'));
     assert_eq!(registered(&frames), [(ttc_expand, 1)], "regional face drawable at weight 400 is selected");
 }
 

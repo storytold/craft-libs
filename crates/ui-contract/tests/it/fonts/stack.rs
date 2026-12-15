@@ -484,8 +484,8 @@ fn face_list_rejects_unusable_colr_and_unsupported_svg_glyphs() {
 
 #[trial]
 fn face_list_checks_variable_outlines_at_effective_variation_location() {
-    let expanding = super::synthetic_variable_wght_ttf("VarExpand", 'ع', 0, 100);
-    let collapsing = super::synthetic_variable_wght_ttf("VarCollapse", 'ع', 100, -100);
+    let expanding = super::synthetic_variable_wght_ttf("VarExpand", 'ع', 0, 500);
+    let collapsing = super::synthetic_variable_wght_ttf("VarCollapse", 'ع', 500, -500);
 
     let mut expand_weighted = FontData::from_owned(expanding.clone());
     assert!(set_weight(&mut expand_weighted, 400));
