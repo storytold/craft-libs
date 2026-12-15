@@ -17,7 +17,7 @@ use crate::contract::{
 };
 use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
-use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
+use crate::runtime::env::{EnvView, Label, LayerSize, LengthUnits, UnitKind, Units};
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
@@ -25,7 +25,7 @@ use craft_behavior::{
     Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
     PressPhase, Preview, Sense, ValueDrag, decimals_for_step,
 };
-use craft_theme::{Flags, Rgba, Stateful, States};
+use craft_theme::{ControlSize, Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
@@ -95,6 +95,18 @@ pub enum PopupSliderEscape {
     /// The open slider is one edit: each change is a proposal, Escape closes it and puts back the value from before it
     /// opened, and Enter, a press outside and the focus leaving close it and keep the value.
     Restore,
+}
+
+/// Where a number field's popup slider opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PopupSliderPlace {
+    /// Below the field, aligned to it, at the same position for every value.
+    #[default]
+    FieldAligned,
+    /// An unframed strip below the chevron, with the thumb under it at the value shown when the slider opened. The strip
+    /// stays there while the value changes.
+    UnderThumb,
 }
 
 /// How a number field sets its value and unit. An app sets it once at its root (`RootEnv::values`); the default is
@@ -203,6 +215,8 @@ pub struct NumberStyle {
     handle: Stateful<StyleColor>,
     /// The width of one number cell at the control's size (`size.length.number`), padding included.
     cell: f32,
+    /// The popup slider track length between the centres of the end thumbs.
+    popup_slider_travel: f32,
 }
 
 /// What Enter does in a focused number field. An app sets it once at its root (`RootEnv::values`); the default goes
@@ -295,6 +309,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// value at once, as far as the slider would, and the release closes the slider.
     #[prop]
     popup_slider: Option<RangeInclusive<f64>>,
+    /// Where the popup slider opens: aligned to the field (the default) or as a strip with its opening thumb under
+    /// the chevron ([`PopupSliderPlace::UnderThumb`]).
+    #[prop]
+    popup_slider_place: PopupSliderPlace,
     /// Whether the popup slider snaps to the configured step; defaults to true.
     #[prop]
     snap_popup_slider: bool,
@@ -500,6 +518,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             preview_presets: false,
             preset_click: PresetClick::Caret,
             popup_slider: None,
+            popup_slider_place: PopupSliderPlace::FieldAligned,
             snap_popup_slider: true,
             popup_slider_tooltip: None,
             popup_slider_escape: PopupSliderEscape::KeepLast,
@@ -1172,6 +1191,19 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             ),
             handle: Stateful::new(handle).off(States::new(handle, handle, handle, cx.color(cx.tokens.color.text.disabled))),
             cell: cx.control().number,
+            popup_slider_travel: {
+                // Match the default Slider thumb, including the dot used over a picture.
+                let thumb_width = if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture {
+                    cx.tokens.size.handle.md
+                } else {
+                    let mut popup_cx = *cx;
+                    if cx.env::<LayerSize>() == LayerSize::Root {
+                        popup_cx.size = ControlSize::Md;
+                    }
+                    crate::value_drag::track::knob_size(&popup_cx, craft_behavior::Axis::X).x
+                };
+                (cx.tokens.size.length.track - thumb_width).max(0.0)
+            },
             field,
         }
     }

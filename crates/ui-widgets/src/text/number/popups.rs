@@ -1,19 +1,29 @@
 //! The presets list and the popup slider of a number field.
 
 use super::value::{NumberPick, NumberValue};
-use super::{NumberField, PopupSliderEscape, round_to};
-use crate::contract::overlay::Dismiss;
+use super::{NumberField, PopupSliderEscape, PopupSliderPlace, SLIDER, round_to};
+use crate::contract::overlay::{Anchor, Dismiss, Place};
 use crate::contract::{
-    Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Show as _, ShowCollection as _, WordSetCx as _,
+    Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Remember as _, Show as _, ShowCollection as _,
+    WordSetCx as _,
 };
 use crate::list::{List, ListRow};
 use crate::pickers::hover_preview;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
-use crate::value_drag::Slider;
+use crate::value_drag::{Slider, SliderScale};
+use craft_behavior::overlay::{Align, MinWidth, Side};
 use craft_behavior::{CancelReason, DisplayOrder, EditEvent, GesturePhase, ItemSource, Selection};
+use egui::vec2;
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
+
+/// Keep the track still while a drag changes the number. Reopening anchors it to the new value.
+#[derive(Clone, Copy, Default)]
+struct SliderOpening {
+    value: f64,
+    place: PopupSliderPlace,
+}
 
 impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     pub(super) fn show_presets(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>, rows: &[Entry<NumberPick>]) {
@@ -109,7 +119,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             .filter(|_| restores)
             .map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))))
             .filter(|grid| step.is_none_or(|step| !stops_on_grid(step, range, *grid)));
-        let edit = ui.show(popup, overlay, |ui, _| {
+        let placement_changed = cx.memory::<SliderOpening>().place != self.popup_slider_place;
+        if slider_opening_needs_refresh(popup.is_open(cx), popup.changed(cx), placement_changed) {
+            cx.memory::<SliderOpening>().value = start;
+        }
+        cx.memory::<SliderOpening>().place = self.popup_slider_place;
+        let slider = |ui: &mut egui::Ui, _: &mut crate::contract::BodyCx<'_>| {
             let mut slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
             if let Some(tooltip) = &tooltip {
                 slider = slider.thumb_tooltip(tooltip.clone());
@@ -122,7 +137,26 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 Some(step) => slider.step(step).show(ui),
                 None => slider.show(ui),
             }
-        });
+        };
+        let edit = if self.popup_slider_place == PopupSliderPlace::UnderThumb
+            && let Anchor::Rect(arrow) = ui.anchor_part(SLIDER)
+        {
+            let position = slider_opening_position(range, cx.memory::<SliderOpening>().value);
+            let direction = if ui.is_rtl() { -1.0 } else { 1.0 };
+            let owner_scale = cx
+                .core
+                .ctx
+                .layer_transform_to_global(cx.response.layer_id)
+                .map(|transform| transform.scaling)
+                .filter(|scale| scale.is_finite() && *scale > 0.0)
+                .unwrap_or(1.0);
+            // Convert the slider's screen-point travel to the arrow's layer before placement clamps the strip.
+            let shift = (0.5 - position) * cx.style.popup_slider_travel * direction / owner_scale;
+            let place = Place::anchored(Anchor::Rect(arrow.translate(vec2(shift, 0.0))), Side::Below, Align::Center);
+            ui.show(popup, overlay.place(place).min_width(MinWidth::None).body_scroll(false), slider)
+        } else {
+            ui.show(popup, overlay, slider)
+        };
         if !restores {
             let to_field = |value: f64| V::of_number(rule.settle(value * scale) / scale);
             if let Some(edit) = edit {
@@ -247,3 +281,15 @@ impl DisplayOrder<usize> for Presets<'_> {
 }
 
 impl ItemSource<usize> for Presets<'_> {}
+
+fn slider_opening_position(range: &RangeInclusive<f64>, opening: f64) -> f32 {
+    if !opening.is_finite() {
+        return 0.5;
+    }
+    let position = SliderScale::Linear.position(range, opening) as f32;
+    if position.is_finite() { position } else { 0.5 }
+}
+
+fn slider_opening_needs_refresh(is_open: bool, popup_changed: bool, placement_changed: bool) -> bool {
+    is_open && (popup_changed || placement_changed)
+}

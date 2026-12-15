@@ -717,6 +717,203 @@ fn with_slider(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui
     NumberField::new("Opacity", data.bind("value", Some(50.0))).range(0.0..=100.0).popup_slider(0.0..=100.0).show(ui).into()
 }
 
+/// The accessible popup-button state and mounted slider nodes at one point in a trial.
+fn popup_slider_access_snapshot(fixture: &craft_ui::testing::Fixture, button: &craft_ui::testing::Target) -> String {
+    use craft_ui::contract::Role;
+
+    let tree = fixture.tree();
+    format!(
+        "opener node={} name={:?} role={:?} bounds={:?} expanded={:?} has_popup={:?}; sliders={:?}",
+        button.node.raw(),
+        tree.name_of(button.node),
+        tree.role_of(button.node),
+        tree.bounds_of(button.node),
+        tree.expanded_of(button.node),
+        tree.has_popup_of(button.node),
+        fixture.by_role(Role::SLIDER),
+    )
+}
+
+/// Traces one finite midpoint's UnderThumb open across pointer and pointer-free AccessKit input.
+#[trial]
+fn popup_slider_initial_open_access_diagnostic() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::text::PopupSliderPlace;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let mut under_thumb = Fixture::new(|ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(200.0);
+            NumberField::new("Opacity", Bind::given(Some(50.0)))
+                .range(0.0..=100.0)
+                .popup_slider(0.0..=100.0)
+                .popup_slider_place(PopupSliderPlace::UnderThumb)
+                .show(ui);
+        });
+    });
+    under_thumb.room(Vec2::new(480.0, 180.0)).settle();
+    let button = *under_thumb.by_role(Role::BUTTON).first().expect("the UnderThumb slider button");
+    let mut pointer_trace = vec![popup_slider_access_snapshot(&under_thumb, &button)];
+    under_thumb.press(&button);
+    pointer_trace.push(format!("after primary down: {}", popup_slider_access_snapshot(&under_thumb, &button)));
+    under_thumb.release(&button);
+    pointer_trace.push(format!("after primary up: {}", popup_slider_access_snapshot(&under_thumb, &button)));
+    under_thumb.frame(Vec::new());
+    under_thumb.settle();
+    pointer_trace.push(format!("after settle: {}", popup_slider_access_snapshot(&under_thumb, &button)));
+    let pointer_open = !under_thumb.by_role(Role::SLIDER).is_empty();
+
+    under_thumb.access(AccessActionKind::Collapse, &button).settle();
+    let after_collapse = popup_slider_access_snapshot(&under_thumb, &button);
+    under_thumb.access(AccessActionKind::Expand, &button).settle();
+    let after_expand = popup_slider_access_snapshot(&under_thumb, &button);
+    let access_open = !under_thumb.by_role(Role::SLIDER).is_empty();
+
+    let place = Rc::new(Cell::new(PopupSliderPlace::FieldAligned));
+    let shown_place = Rc::clone(&place);
+    let mut control = Fixture::new(move |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(200.0);
+            NumberField::new("Opacity", Bind::given(Some(75.0)))
+                .range(0.0..=100.0)
+                .popup_slider(0.0..=100.0)
+                .popup_slider_place(shown_place.get())
+                .show(ui);
+        });
+    });
+    control.room(Vec2::new(480.0, 180.0)).settle();
+    let control_button = *control.by_role(Role::BUTTON).first().expect("the FieldAligned control slider button");
+    control.click(&control_button).settle();
+    let control_aligned = popup_slider_access_snapshot(&control, &control_button);
+    let control_open = !control.by_role(Role::SLIDER).is_empty();
+    place.set(PopupSliderPlace::UnderThumb);
+    control.settle();
+    let control_under_thumb = popup_slider_access_snapshot(&control, &control_button);
+    let control_stays_open = !control.by_role(Role::SLIDER).is_empty();
+    assert!(
+        pointer_open && access_open && control_open && control_stays_open,
+        "UnderThumb pointer open (open={pointer_open}): {pointer_trace:?}; Collapse: {after_collapse}; Expand without pointer press (open={access_open}): {after_expand}; FieldAligned→UnderThumb control (open={control_open} then {control_stays_open}): {control_aligned}; {control_under_thumb}"
+    );
+}
+
+/// A root-sized popup opened from a small status-bar field keeps its thumb under the value's track position.
+#[trial]
+fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::env::LayerSize;
+    use craft_ui::testing::Fixture;
+
+    let popup_offset = |in_status_bar| {
+        let mut fixture = Fixture::new(move |ui| {
+            let field = |ui: &mut Ui| {
+                NumberField::new("Opacity", Bind::given(Some(75.0)))
+                    .range(0.0..=100.0)
+                    .popup_slider(0.0..=100.0)
+                    .popup_slider_place(craft_ui::text::PopupSliderPlace::UnderThumb)
+                    .show(ui);
+            };
+            if in_status_bar {
+                craft_ui::bars::Bar::new("Status", craft_ui::bars::BarKind::Status)
+                    .trailing(|ui, _| field(ui))
+                    .show(ui, |ui, _| craft_ui::display::Text::new("Ready").show(ui));
+            } else {
+                ui.horizontal(|ui| field(ui));
+            }
+        });
+        fixture.root_value(LayerSize::Root).room(Vec2::new(480.0, 400.0)).settle();
+        let arrow = fixture.by_role(Role::BUTTON).last().expect("the number field's slider button").center();
+        let button = *fixture.by_role(Role::BUTTON).last().expect("the number field's slider button");
+        fixture.click(&button).settle();
+        let slider = fixture
+            .by_role(Role::SLIDER)
+            .first()
+            .unwrap_or_else(|| panic!("the popup slider; {}", popup_slider_access_snapshot(&fixture, &button)))
+            .rect;
+        arrow.x - slider.center().x
+    };
+    let plain_offset = popup_offset(false);
+    let status_bar_offset = popup_offset(true);
+    assert!(plain_offset > 1.0, "the 75% thumb opens left of the button: {plain_offset}");
+    assert!(
+        (status_bar_offset - plain_offset).abs() < 1.0,
+        "a LayerSize::Root popup uses the same thumb travel in a status bar ({status_bar_offset}) and plain field ({plain_offset})"
+    );
+}
+
+/// A non-finite opening value places an under-thumb popup at the same finite midpoint as a value of 50.
+#[trial]
+fn a_non_finite_popup_slider_opening_uses_the_finite_midpoint() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+
+    let popup_center = |value| {
+        let mut fixture = Fixture::new(move |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(200.0);
+                NumberField::new("Opacity", Bind::given(Some(value)))
+                    .range(0.0..=100.0)
+                    .popup_slider(0.0..=100.0)
+                    .popup_slider_place(craft_ui::text::PopupSliderPlace::UnderThumb)
+                    .show(ui);
+            });
+        });
+        fixture.room(Vec2::new(480.0, 180.0)).settle();
+        let button = *fixture.by_role(Role::BUTTON).first().expect("the number field's slider button");
+        fixture.click(&button).settle();
+        fixture
+            .by_role(Role::SLIDER)
+            .first()
+            .unwrap_or_else(|| panic!("the open popup slider; {}", popup_slider_access_snapshot(&fixture, &button)))
+            .rect
+            .center()
+            .x
+    };
+    let finite_midpoint = popup_center(50.0);
+    let non_finite = popup_center(f64::NAN);
+    let infinite = popup_center(f64::INFINITY);
+    let finite_upper = popup_center(75.0);
+    assert!((non_finite - finite_midpoint).abs() < 1.0, "non-finite opening uses midpoint placement: {non_finite} vs {finite_midpoint}");
+    assert!((infinite - finite_midpoint).abs() < 1.0, "infinite opening uses midpoint placement: {infinite} vs {finite_midpoint}");
+    assert!((finite_upper - finite_midpoint).abs() > 1.0, "the finite 75% control is not clamped to midpoint: {finite_upper} vs {finite_midpoint}");
+}
+
+/// Switching an open popup to UnderThumb recomputes its anchor from the current placement.
+#[trial]
+fn changing_popup_slider_placement_while_open_repositions_the_track() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::PopupSliderPlace;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let place = Rc::new(Cell::new(PopupSliderPlace::FieldAligned));
+    let shown_place = Rc::clone(&place);
+    let mut fixture = Fixture::new(move |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(200.0);
+            NumberField::new("Opacity", Bind::given(Some(75.0)))
+                .range(0.0..=100.0)
+                .popup_slider(0.0..=100.0)
+                .popup_slider_place(shown_place.get())
+                .show(ui);
+        });
+    });
+    fixture.room(Vec2::new(480.0, 180.0)).settle();
+    let button = *fixture.by_role(Role::BUTTON).first().expect("the number field's slider button");
+    let button_center = button.center();
+    fixture.click(&button).settle();
+    let field_aligned = fixture.by_role(Role::SLIDER).first().expect("the open popup slider").rect;
+
+    place.set(PopupSliderPlace::UnderThumb);
+    fixture.settle();
+    let under_thumb = fixture.by_role(Role::SLIDER).first().expect("the still-open popup slider").rect;
+    assert!(under_thumb.center().x < button_center.x - 1.0, "the 75% track shifts left under the current value: {under_thumb:?}");
+    assert!(field_aligned.center().x > under_thumb.center().x + 1.0, "placement change moves the open track: {field_aligned:?} to {under_thumb:?}");
+}
+
 /// Pressing the popup slider's chevron and dragging moves the value at once, and the release closes the slider.
 #[trial]
 fn a_drag_from_the_slider_chevron_moves_the_value_and_its_release_closes_the_slider() {
