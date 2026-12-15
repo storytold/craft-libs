@@ -391,6 +391,10 @@ an RGBA8 image without copying it; other images are converted with the same chec
 PNG `cICP` and `cLLI` values are retained as image color metadata. `encode_png_pq` writes linear-light
 Rec. 2020 RGB as 16-bit BT.2100 PQ, with measured content-light levels and the required chunks.
 
+`reduce::decode_reduced` decodes PNG, TIFF and JPEG straight to a smaller size a band of rows at
+a time, within the same `Limits`, so a picture refused whole by `max_alloc` can still be brought
+down to one that fits. It returns `Ok(None)` for a picture it has no route for.
+
 ## Tests
 
 `cargo test -p craft-image-codecs` covers:
