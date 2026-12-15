@@ -7,12 +7,15 @@ use craft_ui::primitives::ToolIcon;
 use egui::Vec2;
 
 use super::{AnchorDelete, BezierHit, BezierTool, PathSelection, PathTool, Report};
+use crate::ui::pen::anchor_tool::cursor_of;
 use crate::ui::pen::tool::ICON_BOX;
 
 /// Resolving the edit tool must not discard Delete Anchor's cursor under the command modifier. The source hint
-/// affects only that temporary Direct mode; in particular, it never turns a Direct press into anchor deletion.
-pub(super) fn cursor_tool(tool: BezierTool, source: Option<PathTool>, mods: Mods) -> BezierTool {
-    if tool == BezierTool::Direct && source == Some(PathTool::DeleteAnchor) && mods.cmd { BezierTool::DeleteAnchor } else { tool }
+/// affects only that temporary Direct or DirectConvert mode; in particular, it never turns a press into anchor
+/// deletion. `hit` is the part under the pointer: DirectConvert keeps Convert Point's cursor over an anchor or a handle.
+pub(super) fn cursor_tool(tool: BezierTool, source: Option<PathTool>, hit: Option<&BezierHit>, mods: Mods) -> BezierTool {
+    let converts = tool == BezierTool::DirectConvert && matches!(hit, Some(BezierHit::Anchor { .. } | BezierHit::Handle { .. }));
+    if tool.direct() && !converts && source == Some(PathTool::DeleteAnchor) && mods.cmd { BezierTool::DeleteAnchor } else { tool }
 }
 
 impl BezierTool {
@@ -31,8 +34,8 @@ impl BezierTool {
     /// Whether the tool takes a press on `hit`; `interior` is whether an anchor is neither end of an open subpath and
     /// `straight` whether a segment has both handles retracted.
     ///
-    /// - Direct: every part. Convert: anchors and handles, and a straight segment (a drag bends it, or moves a fully
-    ///   selected path); never a curved one.
+    /// - Direct and DirectConvert: every part. Convert: anchors and handles, and a straight segment (a drag bends it, or
+    ///   moves a fully selected path); never a curved one.
     /// - Add Anchor: every part: a segment adds an anchor, an anchor or a shown handle is selected and dragged as
     ///   under Direct. Delete Anchor: an anchor, or a segment (a drag bends it). Delete Anchor never takes a handle.
     /// - Auto Add/Delete: a segment, or an anchor that is not the first or last of an open subpath (those are the
@@ -45,7 +48,9 @@ impl BezierTool {
         // crates/ui-egui/src/tools/direct_select.rs:368-376 `curvature_target`.
         match hit {
             BezierHit::Fill { .. } => false,
-            BezierHit::Handle { .. } => matches!(self, BezierTool::Direct | BezierTool::Convert | BezierTool::AddAnchor),
+            BezierHit::Handle { .. } => {
+                matches!(self, BezierTool::Direct | BezierTool::Convert | BezierTool::DirectConvert | BezierTool::AddAnchor)
+            }
             BezierHit::Anchor { .. } => match self {
                 BezierTool::Anchors => false,
                 BezierTool::AutoAddDelete => interior,
@@ -64,16 +69,36 @@ impl BezierTool {
         matches!(self, BezierTool::AddAnchor | BezierTool::DeleteAnchor | BezierTool::AutoAddDelete)
     }
 
-    /// Whether the tool has the arrow and ⌘A keys: Direct, Convert and Curvature. Add and Delete have Delete
-    /// only, Auto Add/Delete none.
+    /// Whether the tool has the arrow and ⌘A keys: Direct, DirectConvert, Convert and Curvature. Add and Delete have
+    /// Delete only, Auto Add/Delete none.
     pub(super) fn keyed(self) -> bool {
-        matches!(self, BezierTool::Direct | BezierTool::Convert | BezierTool::Curvature)
+        matches!(self, BezierTool::Direct | BezierTool::DirectConvert | BezierTool::Convert | BezierTool::Curvature)
     }
 
     /// Whether Delete and Backspace report [`AnchorDelete`](super::AnchorDelete) for the selection. Under Anchors and
     /// Auto Add/Delete the key goes on to the pen draft.
     pub(super) fn deletes(self) -> bool {
-        matches!(self, BezierTool::Direct | BezierTool::Convert | BezierTool::Curvature | BezierTool::AddAnchor | BezierTool::DeleteAnchor)
+        matches!(
+            self,
+            BezierTool::Direct
+                | BezierTool::DirectConvert
+                | BezierTool::Convert
+                | BezierTool::Curvature
+                | BezierTool::AddAnchor
+                | BezierTool::DeleteAnchor
+        )
+    }
+
+    /// Whether the pointer off the anchors and handles is Direct Selection's: Direct and DirectConvert. Only they have
+    /// the marquee below the paths, and their anchor drags snap to guides only.
+    pub(super) fn direct(self) -> bool {
+        matches!(self, BezierTool::Direct | BezierTool::DirectConvert)
+    }
+
+    /// Whether a handle drag always moves that handle alone, as Convert Point's does: Convert and DirectConvert. Under
+    /// the other tools only ⌥ does.
+    pub(super) fn converts_handles(self) -> bool {
+        matches!(self, BezierTool::Convert | BezierTool::DirectConvert)
     }
 
     /// Whether a click with ⌥ on an anchor picks its whole subpath: Delete Anchor with ⌥, where the swapped Add
@@ -144,6 +169,7 @@ pub(super) fn hover_mark(tool: BezierTool, hit: BezierHit, mods: Mods, selection
 
 /// The cursor over the hit. Delete Anchor shows a minus over a shown anchor, a plus over a segment under Alt,
 /// and Direct Selection's arrow under the command modifier. Add Anchor keeps its part cursors. Precise stays a crosshair.
+/// DirectConvert shows Convert Point's cursor over an anchor or a handle, which a press converts.
 pub(super) fn hover_cursor(tool: BezierTool, hit: BezierHit, mods: Mods, precise: bool, selection: &PathSelection) -> Option<Cursor> {
     if tool == BezierTool::DeleteAnchor {
         let cursor = match hit {
@@ -161,6 +187,9 @@ pub(super) fn hover_cursor(tool: BezierTool, hit: BezierHit, mods: Mods, precise
     // pc: crates/ui-egui/src/canvas/tool_cursor.rs, crates/ui-egui/src/tools/anchor_tools.rs (#12729, #12709).
     let cursor = match hit {
         BezierHit::Fill { .. } => PaintedCursor::arrow(false),
+        BezierHit::Anchor { .. } | BezierHit::Handle { .. } if tool == BezierTool::DirectConvert => {
+            cursor_of(PathTool::ConvertPoint, Mods::NONE, precise, true)
+        }
         _ if tool.acting(mods) != BezierTool::AddAnchor || mods.cmd => return None,
         _ if precise => PaintedCursor::Crosshair,
         _ if tool.takes_subpath(mods) => PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add),

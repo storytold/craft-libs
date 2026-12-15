@@ -13,7 +13,7 @@ use super::{FieldStyle, text_part};
 use crate::buttons::IconButton;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, MeasureCx, Numeric, OverlayUi, Overlays as _, PaintUi,
-    PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, Validity, WordSetCx as _,
+    PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, Tooltip, Validity, WordSetCx as _,
 };
 use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
@@ -23,7 +23,7 @@ use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, 
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
 use craft_behavior::{
     Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
-    PressPhase, Sense, ValueDrag, decimals_for_step,
+    PressPhase, Preview, Sense, ValueDrag, decimals_for_step,
 };
 use craft_theme::{ControlSize, Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
@@ -255,6 +255,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The change per point of scrub, in shown units. An omitted, non-positive or non-finite rate uses the field step.
     #[prop(quantity = "step")]
     scrub_step: Option<f64>,
+    /// The decimal precision of a scrub, in the shown unit, when the field needs different precision
+    /// for its displayed text. The default uses the display and step precision.
+    #[prop]
+    scrub_decimals: Option<usize>,
     /// Where an arrow press, a Page key and a wheel notch go from the current value, for values on a ladder (the zoom
     /// ladder); the step is ignored for them. The range still holds the result.
     #[prop(func = "Fn(f64, i32, f64) -> f64")]
@@ -295,6 +299,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The rows of the list a chevron after the field opens; Alt+Down opens it too.
     #[prop]
     presets: Option<&'a [Entry<NumberPick>]>,
+    /// Report a reversible preview of the preset under the pointer. Hover leaves the bound value alone.
+    #[prop]
+    preview_presets: bool,
     /// What a click on the text of a field with presets does: place the caret (the default), or open the list.
     #[prop]
     preset_click: PresetClick,
@@ -309,6 +316,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Whether the popup slider snaps to the configured step; defaults to true.
     #[prop]
     snap_popup_slider: bool,
+    /// The tooltip of the popup slider's thumb; none by default.
+    #[prop(into)]
+    popup_slider_tooltip: Option<Tooltip>,
     /// What Escape does in the open popup slider: keep the last value (the default, each change its own edit) or put
     /// back the value from before it opened ([`PopupSliderEscape::Restore`]).
     #[prop]
@@ -370,6 +380,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Relative text input still starts from that stored value, before display clamping.
     #[prop]
     clamp_display: bool,
+    /// The decimals shown with truncation. The field's edit precision and step stay as configured.
+    #[prop]
+    truncate_display: Option<usize>,
     /// An empty field means automatic: it shows the "Auto" word as its placeholder.
     #[prop]
     automatic: bool,
@@ -427,6 +440,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// as a drag on the slider would.
     track: f32,
     picked: Option<NumberPick>,
+    preset_preview: Preview<NumberPick>,
     /// An arrow, the wheel or an AccessKit step or set proposed this pass's value, not the text: a draft the field
     /// still holds open is no keystroke of this pass, so it reports no live range alert.
     stepped: bool,
@@ -484,6 +498,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             range: None,
             step: None,
             scrub_step: None,
+            scrub_decimals: None,
             stepper: None,
             scalar_access_step: 0.0,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
@@ -495,10 +510,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             field_look: super::FieldLook::default(),
             handle_ink: TextInk::Muted,
             presets: None,
+            preview_presets: false,
             preset_click: PresetClick::Caret,
             popup_slider: None,
             popup_slider_place: PopupSliderPlace::FieldAligned,
             snap_popup_slider: true,
+            popup_slider_tooltip: None,
             popup_slider_escape: PopupSliderEscape::KeepLast,
             snap_typed: false,
             commit_typed: false,
@@ -515,6 +532,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             refuse_typed_decimal: false,
             numeric_only: false,
             clamp_display: false,
+            truncate_display: None,
             fixed_decimals: None,
             explicit_plus: false,
             leading_plus_absolute: false,
@@ -532,6 +550,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             scrub: false,
             track: 0.0,
             picked: None,
+            preset_preview: Preview::Unchanged,
             stepped: false,
             leading: Vec::new(),
             trailing: Vec::new(),
@@ -815,6 +834,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// reads every length spelling).
     fn number_codec(&self, units: &Units) -> NumberCodec {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
+        let codec = if let Some(places) = self.truncate_display { codec.truncate_display(places) } else { codec };
         let codec = if self.numeric_only { codec.numeric_only() } else { codec };
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
@@ -1345,7 +1365,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // moves by a share of it. A field that commits fewer decimals (`commit_decimals`, `whole_only`) scrubs to those,
         // so a host that keeps only them writes back the scrub's own value and the drag runs on: a half-point move on
         // a whole-number field gives 12, not an 11.5 that the host's 12 would read as an outside change.
-        let decimals = self.decimals().max(decimals_for_step(rule.step));
+        let decimals = self.scrub_decimals.unwrap_or_else(|| self.decimals().max(decimals_for_step(rule.step)));
         let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
         let scale = self.scale;
         let shown_rule = rule.clone();
@@ -1428,15 +1448,17 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
         }
         self.step_moves(cx, fine_shows);
-        if let Some(wheel) = cx.take_wheel() {
+        // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
+        // Elsewhere part notches add up across the gesture's shares, and point scroll counts in notches.
+        let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
+        let wheel = if wheel_rule == WheelRule::Scaled && !refused { cx.take_value_wheel() } else { cx.take_wheel() };
+        if let Some(wheel) = wheel {
             let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
             let origin = if self.round_trip_f32 { from } else { 0.0 };
             let steps = ValueSteps::new(from - origin, rule.low - origin, rule.high - origin, rule.step, rule.step * LARGE_STEPS)
                 .fine(rule.step / LARGE_STEPS);
             // A notch that changes the value proposes it; the runtime's zero-scroll end share changes none and ends
             // the run.
-            // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
-            let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
             let rtl = cx.env.direction().is_rtl();
             // A stepper runs once per notch, each notch by the modifiers' scale as an arrow key's step is (Alt's tenth
             // only where the decimals show it), so a share of several notches or a Shift notch on a ladder goes as far
@@ -1512,6 +1534,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         crate::menu::text_menu(ui, cx, &self.options);
         if let Some(rows) = self.presets {
             self.show_presets(ui, cx, rows);
+        } else {
+            self.end_preset_preview(cx);
         }
         if let Some(range) = self.popup_slider.clone() {
             self.show_slider(ui, cx, &range);
@@ -1581,6 +1605,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         NumberOutput {
             edit,
             preset: self.picked,
+            preset_preview: self.preset_preview,
             typed_unit: committed.and_then(|note| note.unit).and_then(UnitKind::from_tag),
             out_of_range,
             live_out_of_range,

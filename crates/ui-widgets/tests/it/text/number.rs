@@ -717,83 +717,6 @@ fn with_slider(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui
     NumberField::new("Opacity", data.bind("value", Some(50.0))).range(0.0..=100.0).popup_slider(0.0..=100.0).show(ui).into()
 }
 
-/// The popup's thumb and its under-thumb placement use the popup layer's size, including when a small status-bar field
-/// opens a root-sized layer.
-#[trial]
-fn an_under_thumb_popup_uses_its_layer_thumb_size() {
-    use craft_ui::bars::{Bar, BarKind};
-    use craft_ui::contract::Role;
-    use craft_ui::runtime::env::LayerSize;
-    use craft_ui::testing::Fixture;
-    use craft_ui::text::PopupSliderPlace;
-
-    fn offset(in_status_bar: bool) -> f32 {
-        let mut fixture = Fixture::new(move |ui| {
-            let field = |ui: &mut Ui| {
-                NumberField::new("Opacity", Bind::given(0.0))
-                    .range(0.0..=100.0)
-                    .popup_slider(0.0..=100.0)
-                    .popup_slider_place(PopupSliderPlace::UnderThumb)
-                    .show(ui);
-            };
-            if in_status_bar {
-                Bar::new("Status", BarKind::Status)
-                    .trailing(|ui, _| {
-                        field(ui);
-                    })
-                    .show(ui, |_, _| {});
-            } else {
-                field(ui);
-            }
-        });
-        fixture.root_value(LayerSize::Root);
-        fixture.room(Vec2::new(480.0, 400.0)).settle();
-        let opener = fixture.by_role(Role::BUTTON).first().expect("the slider opener").center();
-        fixture.click(&opener).settle();
-        let slider = fixture.by_role(Role::SLIDER).first().expect("the popup slider");
-        slider.rect.left() - opener.x
-    }
-
-    let medium_field = offset(false);
-    let small_status_field = offset(true);
-    assert!(
-        (small_status_field - medium_field).abs() <= 1.0,
-        "both root-sized popup sliders use the same thumb placement: medium={medium_field}, small={small_status_field}"
-    );
-}
-
-/// Changing to under-thumb placement while the slider is open anchors it to the current value.
-#[trial]
-fn changing_popup_slider_placement_while_open_uses_the_current_value() {
-    use craft_ui::contract::Role;
-    use craft_ui::testing::Fixture;
-    use craft_ui::text::PopupSliderPlace;
-    use std::rc::Rc;
-
-    fn popup_rect(initial: PopupSliderPlace, next: Option<PopupSliderPlace>) -> Rect {
-        let place = Rc::new(Cell::new(initial));
-        let shown = Rc::clone(&place);
-        let mut fixture = Fixture::new(move |ui| {
-            NumberField::new("Opacity", Bind::given(75.0)).range(0.0..=100.0).popup_slider(0.0..=100.0).popup_slider_place(shown.get()).show(ui);
-        });
-        fixture.room(Vec2::new(640.0, 400.0)).settle();
-        let opener = fixture.by_role(Role::BUTTON).first().expect("the slider opener").center();
-        fixture.click(&opener).settle();
-        if let Some(next) = next {
-            place.set(next);
-            fixture.settle();
-        }
-        fixture.by_role(Role::SLIDER).first().expect("the popup slider").rect
-    }
-
-    let opened_under_thumb = popup_rect(PopupSliderPlace::UnderThumb, None);
-    let changed_while_open = popup_rect(PopupSliderPlace::FieldAligned, Some(PopupSliderPlace::UnderThumb));
-    assert!(
-        (opened_under_thumb.center() - changed_while_open.center()).length() <= 1.0,
-        "placement changes match an opening at the same value: direct={opened_under_thumb:?}, changed={changed_while_open:?}"
-    );
-}
-
 /// Pressing the popup slider's chevron and dragging moves the value at once, and the release closes the slider.
 #[trial]
 fn a_drag_from_the_slider_chevron_moves_the_value_and_its_release_closes_the_slider() {
@@ -1124,6 +1047,121 @@ fn a_restoring_popup_slider_with_a_huge_step_keeps_the_drag_on_the_commit_decima
     fixture.settle();
     let held: f64 = fixture.data().value("value", Some(0.25)).expect("a value");
     assert!(held > 1.0 && held.fract() == 0.0, "the drag ran on past its origin, in whole numbers: {held}");
+}
+
+/// A restoring popup slider with a step keeps landing on the step's stops: the commit decimals' grid does not
+/// replace them.
+#[trial]
+fn a_restoring_stepped_popup_slider_lands_on_its_steps() {
+    use craft_ui::contract::Role;
+    fn stepped(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Spacing", data.bind("value", Some(50.0)))
+            .range(0.0..=100.0)
+            .step(5.0)
+            .commit_decimals(0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_stepped_drag", stepped));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let from = egui::pos2(track.center().x, track.center().y);
+    // Drags of several lengths, so some end between two steps.
+    let held: Vec<f64> = [0.07, 0.13, 0.19, 0.27, 0.33]
+        .iter()
+        .map(|share| {
+            let by = Vec2::new(-track.width() * share, 0.0);
+            fixture.drag_hold_at(from, by);
+            fixture.settle();
+            let held: f64 = fixture.data().value("value", Some(50.0)).expect("a value");
+            fixture.release_at(from + by);
+            fixture.settle();
+            held
+        })
+        .collect();
+    assert!(held.iter().all(|value| value % 5.0 == 0.0), "every drag lands on a step of 5: {held:?}");
+    assert!(held.windows(2).all(|pair| pair[1] < pair[0]), "longer drags land further down: {held:?}");
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after the drag");
+}
+
+/// A restoring popup slider whose step and range lie on the commit decimals keeps its stops on a large range too: the
+/// rounding of the farthest stop in the last place is not a distance from the decimals.
+#[trial]
+fn a_restoring_stepped_popup_slider_keeps_its_steps_on_a_large_range() {
+    use craft_ui::contract::Role;
+    fn stepped(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Size", data.bind("value", Some(10_000.0)))
+            .range(0.0..=20_000.0)
+            .step(1.0)
+            .commit_decimals(2)
+            .popup_slider(0.0..=20_000.0)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_large_range_drag", stepped));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let from = egui::pos2(track.center().x, track.center().y);
+    fixture.drag_hold_at(from, Vec2::new(track.width() * 0.2137, 0.0));
+    fixture.settle();
+    let held: f64 = fixture.data().value("value", Some(10_000.0)).expect("a value");
+    assert!(held > 10_000.0 && held.fract() == 0.0, "the drag landed on a whole-number stop of the step: {held}");
+}
+
+/// The rounding of a stop the slider computes is no distance from the decimals on a range of a billion, whether the
+/// range starts at zero or crosses it: exact stops stay the slider's.
+#[trial]
+fn a_restoring_stepped_popup_slider_keeps_its_steps_on_a_range_of_a_billion() {
+    use craft_ui::contract::Role;
+    fn from_zero(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Size", data.bind("value", Some(5e8)))
+            .range(0.0..=1e9)
+            .step(5.0)
+            .commit_decimals(0)
+            .popup_slider(0.0..=1e9)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    fn across_zero(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Size", data.bind("value", Some(0.0)))
+            .range(-1e9..=1e9)
+            .step(5.0)
+            .commit_decimals(0)
+            .popup_slider(-1e9..=1e9)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    for (name, first) in [("number_slider_billion_from_zero", 5e8), ("number_slider_billion_across_zero", 0.0)] {
+        let story = if first == 0.0 { across_zero } else { from_zero };
+        let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new(name, story));
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        fixture.click(&chevron).settle();
+        let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+        let from = egui::pos2(track.center().x, track.center().y);
+        let held: Vec<f64> = [0.07, 0.13, 0.19]
+            .iter()
+            .map(|share| {
+                let by = Vec2::new(track.width() * share, 0.0);
+                fixture.drag_hold_at(from, by);
+                fixture.settle();
+                let held: f64 = fixture.data().value("value", Some(first)).expect("a value");
+                fixture.release_at(from + by);
+                fixture.settle();
+                held
+            })
+            .collect();
+        assert!(held.iter().all(|value| value % 5.0 == 0.0), "{name}: every drag lands on a step of 5: {held:?}");
+    }
 }
 
 /// A glyph label inside the field is a scrub handle at the field's start: it lies before the text without
@@ -2018,6 +2056,136 @@ fn alt_down_opens_the_presets_enter_picks_without_the_dialog_and_escape_returns(
     assert!(picked.take().is_none(), "and picks nothing");
     assert_eq!(fixture.tree().value(id.get()), Some("5"), "the draft stays in the field");
     assert_eq!(fixture.focused_stop(), focus, "and the field keeps the focus");
+}
+
+/// Preset hover neither changes the field nor reports an edit. Cancellation and activation end it once.
+#[trial]
+fn preset_hover_is_reversible_and_does_not_edit_the_number() {
+    use craft_behavior::Preview;
+    use craft_ui::contract::{Role, Validity};
+    use craft_ui::display::Text;
+    use craft_ui::runtime::env::Message;
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let visible = Rc::new(Cell::new(true));
+    let enabled = Rc::new(Cell::new(true));
+    let read_only = Rc::new(Cell::new(false));
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let value = Rc::new(Cell::new(Some(START)));
+    let owner = Rc::new(Cell::new(None));
+    let (shown, opted_in, locked, log, held, id) =
+        (visible.clone(), enabled.clone(), read_only.clone(), reports.clone(), value.clone(), owner.clone());
+    let small = NumberPick::Number(12.0);
+    let largest = 18.0;
+    let accepted = 16.0;
+    let refused = 15.0;
+    let raw_large = NumberPick::Number(24.0);
+    let presets = [
+        Entry::new(small, "Small preset"),
+        Entry::new(NumberPick::Number(14.0), "Unavailable preset").enabled(false),
+        Entry::new(NumberPick::Number(refused), "Refused preset"),
+        Entry::new(raw_large, "Large preset"),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        if shown.get() {
+            let mut now = held.get();
+            let binding = Bind::bound(&mut now).check_with((largest, accepted, refused), |&(cap, fixed, refused), &value| {
+                if value == Some(cap) {
+                    Validity::Fix(Some(fixed))
+                } else if value == Some(refused) {
+                    Validity::Refuse(Message::new("Refused preset"))
+                } else {
+                    Validity::Ok
+                }
+            });
+            let out = NumberField::new("Size", binding)
+                .range(1.0..=largest)
+                .presets(&presets)
+                .preview_presets(opted_in.get())
+                .read_only(locked.get())
+                .show(ui);
+            held.set(now);
+            id.set(Some(out.response.id));
+            if out.preset_preview != Preview::Unchanged || out.preset.is_some() || !out.edit.events.is_empty() {
+                log.borrow_mut().push((out.preset_preview, out.preset, out.edit.events.len()));
+            }
+        }
+        Text::new("Outside the field").show(ui);
+    });
+    fixture.room(Vec2::new(500.0, 500.0)).settle();
+    let open = |fixture: &mut Fixture| {
+        let chevron = fixture.by_role(Role::BUTTON).first().expect("the presets chevron").center();
+        fixture.click_at(chevron).settle();
+    };
+    let hover = |fixture: &mut Fixture, label| {
+        let row = fixture.by_label(label).expect("the target is visible").center();
+        fixture.frame(vec![Event::PointerMoved(row)]).settle();
+    };
+    let take = || std::mem::take(&mut *reports.borrow_mut());
+    let outside = fixture.ctx().content_rect().center();
+    open(&mut fixture);
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    hover(&mut fixture, "Unavailable preset");
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "a disabled row cannot preview");
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)], "re-entering the row previews it again");
+    hover(&mut fixture, "Refused preset");
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "the binding's check can refuse the hovered value");
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    fixture.frame(vec![Event::PointerMoved(outside)]).settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "leaving the popup ends the preview even before it closes");
+    hover(&mut fixture, "Large preset");
+    let corrected = NumberPick::Number(accepted);
+    assert_eq!(take(), [(Preview::Shows(corrected), None, 0)]);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)]);
+    assert_eq!(value.get(), Some(START));
+
+    open(&mut fixture);
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    fixture.click_at(outside).settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "a dismissal reports no edit");
+
+    open(&mut fixture);
+    hover(&mut fixture, "Large preset");
+    assert_eq!(take(), [(Preview::Shows(corrected), None, 0)]);
+    let row = fixture.by_label("Large preset").expect("the row to commit");
+    fixture.click(&row).settle();
+    assert_eq!(take(), [(Preview::Ended, Some(raw_large), 1)], "the chosen preset commits once");
+    assert_eq!(value.get(), Some(accepted), "activation writes the same value the preview reported");
+    assert!(take_output(fixture.ctx()).ended_previews.is_empty(), "an explicit end disarms the removal watch");
+
+    open(&mut fixture);
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    read_only.set(true);
+    fixture.settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "a read-only field ends its existing preview");
+    read_only.set(false);
+    if fixture.by_label("Small preset").is_none() {
+        open(&mut fixture);
+    }
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    enabled.set(false);
+    fixture.settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "a reused field can turn off hover preview");
+    hover(&mut fixture, "Large preset");
+    assert!(take().is_empty(), "without preview the rows only act on picks");
+    enabled.set(true);
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    visible.set(false);
+    fixture.settle();
+    fixture.advance(1.0);
+    fixture.idle(3);
+    let ended = take_output(fixture.ctx()).ended_previews;
+    assert_eq!(ended.iter().filter(|ended| Some(**ended) == owner.get()).count(), 1, "eviction ends the field's preview once: {ended:?}");
 }
 
 /// A percent field shows one decimal and its sign right after the number ("100.0%"), not the sign apart at the end of

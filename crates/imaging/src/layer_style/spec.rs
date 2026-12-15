@@ -98,6 +98,11 @@ pub struct EffectSpec {
     pub fields: Vec<EffectField>,
     /// The values a new instance starts from.
     pub defaults: StyleParams,
+    /// The most instances the dialog adds to a layer: at this count every `+` of the kind is
+    /// greyed and [`LayerStyleDraft::try_add_instance`](super::LayerStyleDraft::try_add_instance)
+    /// adds none. `None` sets no limit. A style that already holds more keeps them all; only adding
+    /// stops.
+    pub max_instances: Option<usize>,
 }
 
 impl EffectSpec {
@@ -143,10 +148,11 @@ impl EffectSpec {
     ///   Center); blend; opacity 0..100 %; overprint Overprint; color. Defaults: 1, inside,
     ///   Normal, 100, false, #000000.
     /// - Color Overlay: blend; color; opacity 0..100 %. Defaults: Normal, #ff0000, 100.
-    /// - Gradient Overlay: blend; opacity; stops Gradient (Gradient); reverse Reverse; style
+    /// - Gradient Overlay (every row under one group heading, photocraft#16710): heading gradient
+    ///   Gradient; blend; opacity; stops Gradient (Gradient); reverse Reverse; style
     ///   Style (linear Linear, radial Radial, angle Angle, reflected Reflected, diamond Diamond);
     ///   angle; scale Scale 10..150 %; method Method (GradientMethod). Defaults: Normal, 100,
-    ///   black to white, false, linear, 90, 100, custom, and `offset` (0, 0), a point with no
+    ///   black to white, false, linear, 90, 100, smooth, and `offset` (0, 0), a point with no
     ///   field that the drag on the image moves.
     /// - Pattern Overlay: blend; opacity; pattern Pattern; angle; scale Scale 1..1000 %; link Link
     ///   with Layer. Defaults: Normal, 100, "", 0, 100, true.
@@ -163,6 +169,9 @@ impl EffectSpec {
     /// - Satin: blend; color; opacity; angle; distance Distance 0..250 px; size 0..250 px;
     ///   contour; invert Invert. Defaults: Multiply, #000000, 50, 19, 11, 14, Linear, antiAlias
     ///   true, invert true.
+    ///
+    /// Drop Shadow has `max_instances` 10, as Photoshop's dialog adds no eleventh; the other
+    /// kinds have none.
     ///
     /// The defaults name blend modes by Photoshop's English names (`"Multiply"`, `"Screen"`,
     /// `"Normal"`), as PhotoCraft's engine stores them; a host whose `BlendChoice` keys differ
@@ -325,6 +334,7 @@ impl EffectSpec {
             EffectKind::GradientOverlay => (
                 "Gradient Overlay",
                 vec![
+                    field("gradient", "Gradient", FieldKind::Heading),
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("opacity", "Opacity", percent()),
                     field("stops", "Gradient", FieldKind::Gradient),
@@ -347,7 +357,7 @@ impl EffectSpec {
                     ("style", text("linear")),
                     ("angle", num(90.0)),
                     ("scale", num(100.0)),
-                    ("method", text("custom")),
+                    ("method", text("smooth")),
                 ],
             ),
             EffectKind::PatternOverlay => (
@@ -452,7 +462,9 @@ impl EffectSpec {
             ),
         };
         let defaults = StyleParams(defaults.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
-        EffectSpec { kind, label: Cow::Borrowed(label), fields, defaults }
+        // Photoshop's dialog adds at most ten Drop Shadows (photocraft#14891).
+        let max_instances = (kind == EffectKind::DropShadow).then_some(10);
+        EffectSpec { kind, label: Cow::Borrowed(label), fields, defaults, max_instances }
     }
 
     /// The field with `key`.
