@@ -615,6 +615,7 @@ pub(crate) struct RowOptions {
     range_step: Option<f64>,
     pub(crate) popup_slider: bool,
     pub(crate) popup_slider_under_thumb: bool,
+    pub(crate) popup_slider_close_on_enter: bool,
     /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
     pub(crate) step_from_typed: bool,
     pub(crate) dialog_step_keys: bool,
@@ -1709,6 +1710,14 @@ impl Param {
         let options = self.options.get_or_insert_default();
         options.popup_slider = true;
         options.popup_slider_under_thumb = true;
+        self
+    }
+
+    /// Makes Enter close this row's open slider popup and return to its number field.
+    /// Use with [`Self::popup_slider`]. Enter still reaches the form while the popup is closed.
+    #[must_use]
+    pub fn popup_slider_close_on_enter(mut self) -> Self {
+        self.options.get_or_insert_default().popup_slider_close_on_enter = true;
         self
     }
 

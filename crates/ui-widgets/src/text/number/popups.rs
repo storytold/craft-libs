@@ -1,7 +1,7 @@
 //! The presets list and the popup slider of a number field.
 
 use super::value::{NumberPick, NumberValue};
-use super::{NumberField, PopupSliderEscape, PopupSliderPlace, SLIDER, round_to};
+use super::{NumberField, PopupSliderEscape, PopupSliderPlace, RestoreSliderFocus, SLIDER, round_to};
 use crate::contract::overlay::{Anchor, Dismiss, Place};
 use crate::contract::{
     Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Pad, Props as _, Remember as _, Show as _, ShowCollection as _,
@@ -20,6 +20,10 @@ use std::ops::RangeInclusive;
 /// Keep the track still while a drag changes the number. Reopening anchors it to the new value.
 #[derive(Clone, Copy, Default)]
 struct SliderOpening(f64);
+
+/// Whether an opted-in keep-last slider has an adopted gesture still running in its number field.
+#[derive(Clone, Default)]
+struct AdoptedSliderGesture(bool);
 
 impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     pub(super) fn show_presets(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>, rows: &[Entry<NumberPick>]) {
@@ -81,7 +85,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let places = self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only);
         let restores = self.popup_slider_escape == PopupSliderEscape::Restore;
         // With `PopupSliderEscape::Restore`, Enter closes the slider as a press outside does, keeping the value.
-        let overlay = if restores { Overlay::popover().dismiss(Dismiss::new().focus_left(true).enter(true)) } else { Overlay::popover() };
+        let mut overlay = if restores { Overlay::popover().dismiss(Dismiss::new().focus_left(true).enter(true)) } else { Overlay::popover() };
+        if self.popup_slider_close_on_enter {
+            overlay.dismiss = overlay.dismiss.enter(true);
+        }
         // A restoring slider's pointer lands on the commit decimals the field rounds its value to, so the value the field
         // gives back is the one the drag proposed and the drag runs on; off that grid the slider would take the rounded
         // value for the host changing it under the drag and end the drag after its first step. A step whose stops all
@@ -106,7 +113,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 None => slider.show(ui),
             }
         };
-        let edit = if self.popup_slider_place == PopupSliderPlace::UnderThumb
+        let mut edit = if self.popup_slider_place == PopupSliderPlace::UnderThumb
             && let Anchor::Rect(arrow) = ui.anchor_part(SLIDER)
         {
             if popup.is_open(cx) && popup.changed(cx) {
@@ -132,8 +139,37 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         } else {
             ui.show(popup, overlay, slider)
         };
+        let closes_on_enter = self.popup_slider_close_on_enter && ui.closing(popup) == Some(CloseReason::Enter);
+        if closes_on_enter {
+            // The field has already updated this pass. Return focus and select its text on the next pass.
+            cx.memory::<RestoreSliderFocus>().0 = true;
+            crate::runtime::frame::request_repaint(&cx.core.ctx);
+        }
         if !restores {
             let to_field = |value: f64| V::of_number(rule.settle(value * scale) / scale);
+            if self.popup_slider_close_on_enter {
+                let running = match edit.as_ref().and_then(|edit| edit.events.last()) {
+                    Some(EditEvent::Begin { .. } | EditEvent::Update { .. }) => true,
+                    Some(_) => false,
+                    None => cx.memory::<AdoptedSliderGesture>().0,
+                };
+                if closes_on_enter {
+                    match edit.as_mut().map(|edit| &mut edit.events) {
+                        Some(events) if !events.is_empty() => {
+                            // Adopt a closing pass's newest proposal as the terminal event. The slider may already
+                            // have emitted a Commit, Cancel or Set of its own, which should pass through unchanged.
+                            if let Some(EditEvent::Update { id, value, .. }) = events.last() {
+                                events.push(EditEvent::commit(*id, start.into(), *value));
+                            }
+                        }
+                        // The child won't see the eventual pointer release. Its last proposal was adopted earlier.
+                        _ if running && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) => cx.commit(),
+                        _ => {}
+                    }
+                }
+                let continues = running && !closes_on_enter && popup.is_open(cx);
+                cx.memory::<AdoptedSliderGesture>().0 = continues;
+            }
             if let Some(edit) = edit {
                 cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = to_field(*value));
             }

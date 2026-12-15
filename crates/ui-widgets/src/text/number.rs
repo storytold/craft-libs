@@ -19,6 +19,7 @@ use crate::contract::{
 use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
+use crate::runtime::focus::FocusRequest;
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
@@ -37,6 +38,9 @@ mod rule;
 mod value;
 
 pub use rule::NumberStepper;
+#[derive(Clone, Default)]
+struct RestoreSliderFocus(bool);
+
 pub(crate) use rule::{MOST_WHEEL_NOTCHES, walk_notches};
 use rule::{Rule, Ruled, in_f32_range, key_scale, round_to, truncate_toward};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
@@ -348,6 +352,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// the chevron ([`PopupSliderPlace::UnderThumb`]).
     #[prop]
     popup_slider_place: PopupSliderPlace,
+    /// Enter closes the open slider, keeps its value and selects the number in the field.
+    #[prop]
+    popup_slider_close_on_enter: bool,
     /// Whether the popup slider snaps to the configured step; defaults to true.
     #[prop]
     snap_popup_slider: bool,
@@ -582,6 +589,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             preset_click: PresetClick::Caret,
             popup_slider: None,
             popup_slider_place: PopupSliderPlace::FieldAligned,
+            popup_slider_close_on_enter: false,
             snap_popup_slider: true,
             popup_slider_escape: PopupSliderEscape::KeepLast,
             popup_slider_tooltip: None,
@@ -1597,6 +1605,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             && cx.text(&text_part::<V>()).and_then(|outcome| outcome.draft.as_deref()) != Some(text.as_str())
         {
             cx.memory::<SteppedDraft>().0 = None;
+        }
+        if self.popup_slider_close_on_enter && std::mem::take(&mut cx.memory::<RestoreSliderFocus>().0) {
+            cx.request_focus(FocusRequest::Take);
+            cx.select_all_text();
         }
         // A drag from the slider's chevron is one gesture with the slider it opened: its release closes the slider.
         if cx.part_if_declared(SLIDER).is_some_and(|part| matches!(part.press.phase, PressPhase::Release { click: false, .. })) {
