@@ -1096,6 +1096,11 @@ pub struct ClipLane<'a> {
     /// Whether each clip carries a menu arrow in its name band; none by default.
     #[prop]
     clip_menu: ClipMenu,
+    /// The points of vertical drag that move a clip's gain handle over its whole 0 to 1 range, from the gain at the
+    /// grab: a host whose gain moves a fixed amount per point of drag sets its range over that amount. Without it the
+    /// handle follows the pointer over the clip's height.
+    #[prop(optional)]
+    gain_reach: Option<f32>,
     /// A tool is set: with none (`tool(None)`) the lane only shows its clips.
     editing: bool,
     /// The tool [`tool`](Self::tool) set: the lane's tool while none of [`modifier_tools`](Self::modifier_tool)'s
@@ -1196,6 +1201,7 @@ impl<'a> ClipLane<'a> {
             output_off: false,
             line_tool: ValueTool::Edit,
             clip_menu: ClipMenu::None,
+            gain_reach: None,
             editing: true,
             base_tool: TimelineTool::Selection,
             modifier_tools: Vec::new(),
@@ -1300,6 +1306,7 @@ impl<'a> ClipLane<'a> {
             glyph: look.lines.glyph(),
             arrow: self.menu_live(look).then_some(look.menu_arrow),
             pad: look.pad,
+            gain_reach: self.gain_reach,
         }
     }
 
@@ -2622,6 +2629,8 @@ struct Lane<'a> {
     arrow: Option<f32>,
     /// The room between the clip's end and its menu arrow.
     pad: f32,
+    /// [`ClipLane::gain_reach`].
+    gain_reach: Option<f32>,
 }
 
 /// The least body height that has its name band at its top and a picture of its own below it.
@@ -2683,7 +2692,8 @@ impl Lane<'_> {
     /// The edit of a drag of `drag`'s handle on `clip` with the pointer at `pos`, and the target a fade's end snapped
     /// to. `bend` is Alt held in this pass.
     ///
-    /// - Gain: the square's top, grabbed where it was pressed, over the area's height less the square, 0 to 1.
+    /// - Gain: the square's top, grabbed where it was pressed, over the area's height less the square, 0 to 1; with a
+    ///   [`ClipLane::gain_reach`], the gain at the grab moved by the vertical travel since the press over the reach.
     /// - A fade with `bend`: the vertical travel since the press over the snap reach, −1 to 1; the length is left.
     /// - A fade: the end the square marks (a fade-in square's start edge, a fade-out square's end edge) at the pointer,
     ///   snapped to a frame and then to the snap targets within reach, the clip's own ends left out; the length is
@@ -2692,6 +2702,10 @@ impl Lane<'_> {
     fn handle_edit(&self, clip: &ClipInfo<'_>, drag: &HandleDrag, pos: Pos2, bend: bool) -> (ClipHandleEdit, Option<Tick>) {
         let corner = pos - drag.grab;
         let Some(edge) = drag.handle.edge() else {
+            if let (Some(reach), ClipHandleEdit::Gain(from)) = (self.gain_reach.filter(|reach| *reach > 0.0), &drag.rest) {
+                let from = if from.is_nan() { 0.0 } else { *from };
+                return (ClipHandleEdit::Gain((from + (pos.y - drag.origin.y) / reach).clamp(0.0, 1.0)), None);
+            }
             let area = self.handle_area(clip);
             let span = area.height() - self.glyph;
             let gain = if span > 0.0 { ((corner.y - area.top()) / span).clamp(0.0, 1.0) } else { 0.0 };

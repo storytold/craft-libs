@@ -40,6 +40,17 @@ struct Seen {
 /// `clips` on a lane keyed under `timeline` that works with `tool`, with a snap target at `snap`, and the name band's
 /// menu arrow when `menu`.
 fn lane(clips: Vec<ClipInfo<'static>>, snap: Option<Tick>, menu: bool, tool: TimelineTool) -> (Fixture, Rc<RefCell<Seen>>) {
+    reaching_lane(clips, snap, menu, tool, None)
+}
+
+/// [`lane`] with the lane's gain reach set to `gain_reach`.
+fn reaching_lane(
+    clips: Vec<ClipInfo<'static>>,
+    snap: Option<Tick>,
+    menu: bool,
+    tool: TimelineTool,
+    gain_reach: Option<f32>,
+) -> (Fixture, Rc<RefCell<Seen>>) {
     let seen = Rc::new(RefCell::new(Seen::default()));
     let captured = seen.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -53,7 +64,7 @@ fn lane(clips: Vec<ClipInfo<'static>>, snap: Option<Tick>, menu: bool, tool: Tim
         // The menu arrow lives in a name band, which a lane that fills the plain view, the room's whole height, has.
         let timeline = if menu { timeline.plain() } else { timeline.strip() };
         let shown = timeline.show(ui, |ui, _| {
-            let lane = ClipLane::new(&clips).panel_key(Some("timeline")).snap(Some(&targets)).tool(tool);
+            let lane = ClipLane::new(&clips).panel_key(Some("timeline")).snap(Some(&targets)).tool(tool).gain_reach(gain_reach);
             let lane = if menu { lane.clip_menu(ClipMenu::NameBand).sizing(Sizing::Fill) } else { lane };
             lane.show(ui)
         });
@@ -158,6 +169,30 @@ fn the_draw_tool_drags_a_clips_handles_as_the_selection_tool_does() {
         events.iter().any(|(_, event)| matches!(event, EditEvent::Commit { after: ClipHandleEdit::FadeLength { edge: ClipEdge::In, .. }, .. })),
         "a drag of the fade-in under Draw commits its length: {events:?}"
     );
+}
+
+/// With a gain reach the gain handle moves from the gain at the grab by the drag's travel over the reach, so a drag
+/// moves it in proportion to its travel and, with a reach taller than the clip, less than the pointer-following handle
+/// does.
+#[trial]
+fn a_gain_reach_moves_the_gain_by_the_travel_from_the_grab() {
+    let at_half = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
+    let moved = |reach: Option<f32>, travel: f32| -> f32 {
+        let (mut fixture, seen) = reaching_lane(vec![at_half.clone()], None, false, TimelineTool::Selection, reach);
+        let gain = keyed(&fixture, "timeline.clip.1.gain").expect("the gain handle is shown");
+        // Pressed off the square's centre: the drag still starts from the gain at the grab.
+        fixture.drag_at(gain.center() + vec2(0.0, 2.0), vec2(0.0, travel));
+        let events = std::mem::take(&mut seen.borrow_mut().handles);
+        let committed = events.iter().find_map(|(_, event)| match event {
+            EditEvent::Commit { after: ClipHandleEdit::Gain(gain), .. } => Some(*gain),
+            _ => None,
+        });
+        committed.unwrap_or_else(|| panic!("a drag of the gain commits a gain: {events:?}")) - 0.5
+    };
+    let (following, short, long) = (moved(None, 8.0), moved(Some(400.0), 8.0), moved(Some(400.0), 16.0));
+    assert!(short > 0.0, "a drag down lowers the handle from the gain at the grab: {short}");
+    assert!(short < following, "a reach taller than the clip moves the gain less than the pointer does: {short} against {following}");
+    assert!((long - 2.0 * short).abs() < 1e-4, "twice the travel moves the gain twice as far: {short} then {long}");
 }
 
 /// Under `ClipMenu::NameBand` a click, Enter or Space on a clip's menu arrow asks for that clip's menu at the arrow's
