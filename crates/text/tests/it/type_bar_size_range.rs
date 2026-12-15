@@ -4,14 +4,15 @@
 //! range, and the report names its ends at the same decimals in the unit the field shows. In-range sizes set with no
 //! report, and the Character panel's size field keeps its own 0.1 pt minimum and its own display untouched.
 //!
-//! Typed values stay integers: the field's number reader follows the env's regional separators, and this file does
-//! not pin that behaviour (it belongs to the number field's own tests).
+//! Ordinary typed values stay integers with the env's regional separators. The strict recovery trial pins en-US so
+//! its comma input is consistently the alternate decimal mark on every runner.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::EditEvent;
 use craft_behavior::codec::{Codec, NumberCodec};
+use craft_host::{AppInfo, Host as TestHost};
 use craft_text::ui::DocUnit;
 use craft_text::ui::character::{CharacterChange, CharacterControls, CharacterValues, ParagraphValues};
 use craft_text::ui::type_bar::{TypeBar, TypeBarChange};
@@ -19,6 +20,7 @@ use craft_ui::runtime::env::{Env, UnitKind};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::RangeAlert;
 use egui::{Key, Modifiers, vec2};
+use std::sync::Arc;
 
 fn families() -> Vec<String> {
     vec!["Inter".into()]
@@ -153,6 +155,9 @@ fn strict_size_entry_keeps_its_leading_number_and_reports_its_display_range() {
             seen_alerts.borrow_mut().push(alert);
         }
     });
+    let i18n = craft_i18n::I18n::from_owned([("en-US".into(), String::new(), String::new())], &["en-US"]).0;
+    i18n.set_format(craft_i18n::Format::from_tag("en-US"));
+    fixture.host(Arc::new(TestHost::builder(AppInfo { id: "type-bar-test", name: "Type bar test", version: "0" }).i18n(Arc::new(i18n)).build()));
     fixture.room(vec2(1200.0, 200.0)).settle();
 
     type_into(&mut fixture, "Set font size", "12,5");

@@ -44,6 +44,7 @@ serde_json = { workspace = true, optional = true }
 [dev-dependencies]
 unicode-segmentation = "1.13"
 craft-ui = { workspace = true, features = ["suite"] }
+craft-i18n = { workspace = true }
 
 [features]
 suite = ["screen-testing", "craft-ui/suite"]

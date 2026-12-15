@@ -37,6 +37,9 @@ fn strict_decimal_input_keeps_the_leading_number_and_reports_the_commit() {
         }
         NumberField::new("Other", Bind::bound(&mut Some(1.0))).show(ui);
     });
+    let i18n = craft_i18n::I18n::from_owned([("en-US".into(), String::new(), String::new())], &["en-US"]).0;
+    i18n.set_format(craft_i18n::Format::from_tag("en-US"));
+    fixture.host(Arc::new(Host::builder(AppInfo { id: "number-field-test", name: "Number field test", version: "0" }).i18n(Arc::new(i18n)).build()));
     fixture.settle();
 
     let field = fixture.by_label("Width").expect("the number field");

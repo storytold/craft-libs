@@ -2,14 +2,16 @@
 
 use craft_behavior::kurbo::Size;
 use craft_draw::ui::crop::{CropBar, CropBarField, CropDocKey, CropDocument, CropLength, CropRatio, CropSettings, RATIO_MAX, RATIO_MIN};
+use craft_host::{AppInfo, Host as TestHost};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::RangeAlert;
-use egui::{Key, Modifiers};
+use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 struct Host {
     settings: CropSettings,
@@ -39,6 +41,10 @@ fn strict_size_fields_report_the_committing_field_and_its_own_unit_range() {
             }
         });
     });
+    let i18n = craft_i18n::I18n::from_owned([("en-US".into(), String::new(), String::new())], &["en-US"]).0;
+    i18n.set_format(craft_i18n::Format::from_tag("en-US"));
+    fixture.host(Arc::new(TestHost::builder(AppInfo { id: "crop-bar-test", name: "Crop bar test", version: "0" }).i18n(Arc::new(i18n)).build()));
+    fixture.room(Vec2::new(1200.0, 300.0));
     fixture.settle();
 
     type_into(&mut fixture, "Width", "12,5");
@@ -54,14 +60,14 @@ fn strict_size_fields_report_the_committing_field_and_its_own_unit_range() {
     };
 
     host.borrow_mut().recovered = None;
-    let height_target = fixture.by_label("Height").expect("the height field");
-    let height = fixture.visible(&height_target).expect("the height field is visible");
-    let height_rect = height.rect;
+    let height = fixture.by_label("Height").expect("the height field");
+    assert!(height.rect.min.x >= 0.0 && height.rect.max.x <= 1200.0, "the Height control is on screen: {:?}", height.rect);
     let height_name = fixture.tree().name_of(height.node).map(str::to_owned);
     let height_role = fixture.tree().role_of(height.node);
     let height_before = fixture.tree().value_of(height.node).map(str::to_owned);
     fixture.click(&height).settle();
     let height_focus_after_click = fixture.tree().focused_key();
+    assert_eq!(height_focus_after_click, Some(height.node), "clicking the on-screen Height SpinButton gives it focus before typing");
     fixture.key(Key::A, Modifiers::COMMAND);
     fixture.type_text("2,5");
     let height_draft = fixture.tree().value_of(height.node).map(str::to_owned);
@@ -73,8 +79,9 @@ fn strict_size_fields_report_the_committing_field_and_its_own_unit_range() {
     };
     let event = height_event.unwrap_or_else(|| {
         panic!(
-            "Height commit did not reach the host: target={:?}, visible_rect={height_rect:?}, name={height_name:?}, role={height_role:?}, before={height_before:?}, draft={height_draft:?}, focus_after_click={height_focus_after_click:?}, focus_after_text={height_focus_after_text:?}, focus_node={:?}, width_setting={width_setting:?}, height_setting={height_setting:?}, recovered=None",
+            "Height commit did not reach the host: target={:?}, rect={:?}, name={height_name:?}, role={height_role:?}, before={height_before:?}, draft={height_draft:?}, focus_after_click={height_focus_after_click:?}, focus_after_text={height_focus_after_text:?}, focus_node={:?}, width_setting={width_setting:?}, height_setting={height_setting:?}, recovered=None",
             height.node,
+            height.rect,
             fixture.tree().focused_key(),
         )
     });
@@ -156,6 +163,9 @@ fn strict_ratio_input_commits_its_leading_number_and_signals_the_host() {
             }
         });
     });
+    let i18n = craft_i18n::I18n::from_owned([("en-US".into(), String::new(), String::new())], &["en-US"]).0;
+    i18n.set_format(craft_i18n::Format::from_tag("en-US"));
+    fixture.host(Arc::new(TestHost::builder(AppInfo { id: "crop-ratio-test", name: "Crop ratio test", version: "0" }).i18n(Arc::new(i18n)).build()));
     fixture.settle();
 
     type_into(&mut fixture, "Width", "12,5");
