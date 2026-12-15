@@ -301,8 +301,12 @@ fn text_style(v: &View, size: Option<f64>) -> Obj {
             }
         }
     }
-    if let Some(axes) = v.get("fontVariations") {
-        s.insert("fontVariations".into(), Value::Object(font_variations(axes)));
+    // Axis values belong to a font: those below the layer that sets it (a linked text style or an
+    // override row can set another one) are for the font it replaced.
+    let font_at = v.layers.iter().rposition(|l| l.get("fontName").is_some()).unwrap_or(0);
+    if let Some((at, axes)) = v.layers.iter().enumerate().rev().find_map(|(i, l)| l.get("fontVariations").map(|a| (i, a))) {
+        let axes = if at >= font_at { font_variations(axes) } else { Obj::new() };
+        s.insert("fontVariations".into(), Value::Object(axes));
     }
     copy_len(&mut s, v, "fontSize", "fontSize");
     copy_len(&mut s, v, "paragraphSpacing", "paragraphSpacing");

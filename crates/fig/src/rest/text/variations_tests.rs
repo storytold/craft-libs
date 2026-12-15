@@ -40,6 +40,32 @@ fn an_empty_list_says_no_axis_values_and_no_list_says_nothing() {
     assert_eq!(text_style(&View::of(&none), None).get("fontVariations"), None);
 }
 
+fn bold() -> Kv<'static> {
+    o(vec![("fontName", o(vec![("family", s("Inter")), ("style", s("Bold")), ("postscript", s("Inter-Bold"))]))])
+}
+
+#[test]
+fn a_linked_styles_font_drops_the_texts_axis_values() {
+    let text = inter(Some(vec![axis(WGHT, "Weight", 330.0)]));
+    let style = bold();
+    let st = text_style(&View::of(&text).styled(Some(&style), "styleIdForText", "inheritTextStyleID"), None);
+    assert_eq!(st.get("fontStyle"), Some(&json!("Bold")));
+    assert_eq!(st.get("fontVariations"), Some(&json!({})));
+}
+
+#[test]
+fn an_override_rows_font_drops_the_axis_values_below_it() {
+    let text = inter(Some(vec![axis(WGHT, "Weight", 330.0)]));
+    let row = bold();
+    let st = text_style(&View::of(&text).with([(&row, 1.0)]), None);
+    assert_eq!(st.get("fontStyle"), Some(&json!("Bold")));
+    assert_eq!(st.get("fontVariations"), Some(&json!({})));
+    // Axis values set above the font are for it.
+    let above = o(vec![("fontVariations", arr(vec![axis(WGHT, "Weight", 650.0)]))]);
+    let st = text_style(&View::of(&text).with([(&row, 1.0), (&above, 1.0)]), None);
+    assert_eq!(st.get("fontVariations"), Some(&json!({"wght": 650.0})));
+}
+
 #[test]
 fn unreadable_tags_and_values_are_left_out() {
     let n = inter(Some(vec![
