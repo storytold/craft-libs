@@ -2,6 +2,7 @@
 
 use crate::primitives::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 use crate::runtime::env::Env;
+use crate::runtime::text_budget::utf16_insert;
 use craft_behavior::CursorPriority;
 use craft_theme::TypeRole;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
@@ -39,6 +40,7 @@ pub(crate) struct Edit<'a> {
     pub ink: Color32,
     pub filter: EventFilter,
     pub char_limit: Option<usize>,
+    pub max_utf16_units: Option<usize>,
     /// The bytes of `text` that are IME preedit, underlined.
     pub preedit: Option<Range<usize>>,
     pub rtl: bool,
@@ -113,6 +115,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         ink,
         filter,
         char_limit,
+        max_utf16_units,
         preedit,
         rtl,
         centred,
@@ -289,7 +292,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         let shown = if read_only {
             build!(&mut read)
         } else {
-            let mut tracked = TrackedText { text, edits: &mut edits };
+            let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units };
             build!(&mut tracked)
         };
         // egui gives a widget of a disabled `Ui` no focus stop and drops its focus, and so does one that is not
@@ -507,6 +510,7 @@ fn show_idle(ui: &mut Ui, run: &IdleRun, layout: impl FnOnce(&Ui) -> std::sync::
 struct TrackedText<'a> {
     text: &'a mut String,
     edits: &'a mut Vec<(usize, usize, usize)>,
+    max_utf16_units: Option<usize>,
 }
 
 impl egui::TextBuffer for TrackedText<'_> {
@@ -523,6 +527,7 @@ impl egui::TextBuffer for TrackedText<'_> {
     }
 
     fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
+        let text = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units);
         let inserted = egui::TextBuffer::insert_text(self.text, text, at);
         if inserted != 0 {
             self.edits.push((at.0, 0, inserted));
