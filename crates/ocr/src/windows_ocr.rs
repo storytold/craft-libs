@@ -21,6 +21,57 @@ impl WindowsOcr {
         Self
     }
 
+    /// Target `(width, height)` within `max_dim` and the `(scale_x, scale_y)` factors that map
+    /// recognized coordinates back to `(src_w, src_h)`.
+    fn fit_dimensions(src_w: u32, src_h: u32, max_dim: u32) -> Result<(u32, u32, f32, f32), OcrError> {
+        if max_dim == 0 {
+            return Err(OcrError::Recognize("Windows OCR reported MaxImageDimension == 0".into()));
+        }
+        if src_w <= max_dim && src_h <= max_dim {
+            return Ok((src_w, src_h, 1.0, 1.0));
+        }
+        let scale = (f64::from(max_dim) / f64::from(src_w)).min(f64::from(max_dim) / f64::from(src_h));
+        let dst_w = ((f64::from(src_w) * scale).floor() as u32).clamp(1, max_dim);
+        let dst_h = ((f64::from(src_h) * scale).floor() as u32).clamp(1, max_dim);
+        Ok((dst_w, dst_h, src_w as f32 / dst_w as f32, src_h as f32 / dst_h as f32))
+    }
+
+    /// Convert `image` to BGRA8, downsampling via box-averaging into `(dst_w, dst_h)` when scaled
+    /// so oversized images never allocate a full-size BGRA buffer.
+    fn to_bgra(image: &OcrImage, dst_w: u32, dst_h: u32) -> Vec<u8> {
+        let (src_w, src_h) = (image.width(), image.height());
+        let src = image.rgba();
+        let mut bgra = Vec::with_capacity((dst_w as usize) * (dst_h as usize) * 4);
+        if dst_w == src_w && dst_h == src_h {
+            for px in src.as_chunks::<4>().0 {
+                bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+            }
+            return bgra;
+        }
+        for dy in 0..dst_h {
+            let y0 = ((u64::from(dy) * u64::from(src_h)) / u64::from(dst_h)) as u32;
+            let y1 = (((u64::from(dy + 1) * u64::from(src_h)) / u64::from(dst_h)) as u32).max(y0 + 1).min(src_h);
+            for dx in 0..dst_w {
+                let x0 = ((u64::from(dx) * u64::from(src_w)) / u64::from(dst_w)) as u32;
+                let x1 = (((u64::from(dx + 1) * u64::from(src_w)) / u64::from(dst_w)) as u32).max(x0 + 1).min(src_w);
+                let (mut r, mut g, mut b, mut a, mut count) = (0u32, 0u32, 0u32, 0u32, 0u32);
+                for sy in y0..y1 {
+                    let row = (sy as usize) * (src_w as usize) * 4;
+                    for sx in x0..x1 {
+                        let off = row + (sx as usize) * 4;
+                        r += u32::from(src[off]);
+                        g += u32::from(src[off + 1]);
+                        b += u32::from(src[off + 2]);
+                        a += u32::from(src[off + 3]);
+                        count += 1;
+                    }
+                }
+                bgra.extend_from_slice(&[(b / count) as u8, (g / count) as u8, (r / count) as u8, (a / count) as u8]);
+            }
+        }
+        bgra
+    }
+
     /// Normalize a BCP-47 tag (e.g. `"de-DE"`, `"ar-SA"`, `"nb-NO"`, `"zh-Hans-CN"`, `"zh-Hant-TW"`)
     /// to the crate's language code, preserving Chinese script distinctions (`"zh"` vs `"zh-hant"`)
     /// and mapping Norwegian Bokmål/Nynorsk (`"nb"`/`"nn"`) to `"no"`.
@@ -81,6 +132,47 @@ impl WindowsOcr {
         Language::CreateLanguage(&HSTRING::from(requested))
             .map_err(|e| OcrError::Recognize(format!("no Windows OCR language pack for '{requested}': {e}")))
     }
+    /// Recognize text while enforcing `max_dim` (WinRT's `OcrEngine::MaxImageDimension`) before
+    /// allocating any BGRA buffer.
+    fn recognize_with_limit(&self, image: &OcrImage, options: &RecognizeOptions, max_dim: u32) -> Result<Vec<Line>, OcrError> {
+        let (dst_w, dst_h, scale_x, scale_y) = Self::fit_dimensions(image.width(), image.height(), max_dim)?;
+        let width = i32::try_from(dst_w).map_err(|_| OcrError::ImageTooLarge)?;
+        let height = i32::try_from(dst_h).map_err(|_| OcrError::ImageTooLarge)?;
+
+        let lang = Self::resolve_language(&options.language)?;
+        let engine = OcrEngine::TryCreateFromLanguage(&lang).map_err(|e| OcrError::Recognize(format!("creating Windows OCR engine failed: {e}")))?;
+
+        let bgra = Self::to_bgra(image, dst_w, dst_h);
+        let buffer =
+            CryptographicBuffer::CreateFromByteArray(&bgra).map_err(|e| OcrError::Recognize(format!("creating WinRT pixel buffer failed: {e}")))?;
+        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Bgra8, width, height)
+            .map_err(|e| OcrError::Recognize(format!("creating SoftwareBitmap failed: {e}")))?;
+
+        let result = engine.RecognizeAsync(&bitmap).and_then(|op| op.join()).map_err(|e| OcrError::Recognize(format!("Windows OCR failed: {e}")))?;
+
+        let win_lines = result.Lines().map_err(|e| OcrError::Recognize(format!("reading Windows OCR lines failed: {e}")))?;
+        let mut lines = Vec::new();
+        for win_line in &win_lines {
+            let win_words = win_line.Words().map_err(|e| OcrError::Recognize(format!("reading Windows OCR words failed: {e}")))?;
+            let mut words = Vec::new();
+            for win_word in &win_words {
+                let text = win_word.Text().map_err(|e| OcrError::Recognize(format!("reading Windows OCR word text failed: {e}")))?.to_string();
+                let rect = win_word.BoundingRect().map_err(|e| OcrError::Recognize(format!("reading Windows OCR word bounds failed: {e}")))?;
+                if text.is_empty() {
+                    continue;
+                }
+                let x0 = rect.X * scale_x;
+                let y0 = rect.Y * scale_y;
+                let x1 = (rect.X + rect.Width) * scale_x;
+                let y1 = (rect.Y + rect.Height) * scale_y;
+                words.push(Word::new(text, [x0, y0, x1, y1], self.id()));
+            }
+            if !words.is_empty() {
+                lines.push(Line { words });
+            }
+        }
+        Ok(lines)
+    }
 }
 
 impl Recognizer for WindowsOcr {
@@ -112,40 +204,9 @@ impl Recognizer for WindowsOcr {
     }
 
     fn recognize(&self, image: &OcrImage, options: &RecognizeOptions) -> Result<Vec<Line>, OcrError> {
-        let lang = Self::resolve_language(&options.language)?;
-        let engine = OcrEngine::TryCreateFromLanguage(&lang).map_err(|e| OcrError::Recognize(format!("creating Windows OCR engine failed: {e}")))?;
-
-        let mut bgra = Vec::with_capacity(image.rgba().len());
-        for px in image.rgba().as_chunks::<4>().0 {
-            bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
-        }
-        let buffer =
-            CryptographicBuffer::CreateFromByteArray(&bgra).map_err(|e| OcrError::Recognize(format!("creating WinRT pixel buffer failed: {e}")))?;
-        let width = i32::try_from(image.width()).map_err(|_| OcrError::ImageTooLarge)?;
-        let height = i32::try_from(image.height()).map_err(|_| OcrError::ImageTooLarge)?;
-        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Bgra8, width, height)
-            .map_err(|e| OcrError::Recognize(format!("creating SoftwareBitmap failed: {e}")))?;
-
-        let result = engine.RecognizeAsync(&bitmap).and_then(|op| op.join()).map_err(|e| OcrError::Recognize(format!("Windows OCR failed: {e}")))?;
-
-        let win_lines = result.Lines().map_err(|e| OcrError::Recognize(format!("reading Windows OCR lines failed: {e}")))?;
-        let mut lines = Vec::new();
-        for win_line in &win_lines {
-            let win_words = win_line.Words().map_err(|e| OcrError::Recognize(format!("reading Windows OCR words failed: {e}")))?;
-            let mut words = Vec::new();
-            for win_word in &win_words {
-                let text = win_word.Text().map_err(|e| OcrError::Recognize(format!("reading Windows OCR word text failed: {e}")))?.to_string();
-                let rect = win_word.BoundingRect().map_err(|e| OcrError::Recognize(format!("reading Windows OCR word bounds failed: {e}")))?;
-                if text.is_empty() {
-                    continue;
-                }
-                words.push(Word::new(text, [rect.X, rect.Y, rect.X + rect.Width, rect.Y + rect.Height], self.id()));
-            }
-            if !words.is_empty() {
-                lines.push(Line { words });
-            }
-        }
-        Ok(lines)
+        let max_dim =
+            OcrEngine::MaxImageDimension().map_err(|e| OcrError::Recognize(format!("querying Windows OCR MaxImageDimension failed: {e}")))?;
+        self.recognize_with_limit(image, options, max_dim)
     }
 }
 
@@ -211,6 +272,85 @@ mod tests {
         let img = OcrImage::new(w, h, rgba).unwrap();
         let lines = engine.recognize(&img, &RecognizeOptions::default()).unwrap();
         let text: Vec<String> = lines.iter().map(Line::text).collect();
+        eprintln!("windows_ocr_lists_languages_and_reads_english: langs={langs:?}, text={text:?}");
         assert!(!text.is_empty(), "Windows OCR returned no text; langs={langs:?}");
+    }
+
+    #[test]
+    fn fit_dimensions_respects_max_dimension_boundary() {
+        assert_eq!(WindowsOcr::fit_dimensions(2600, 1200, 2600).unwrap(), (2600, 1200, 1.0, 1.0));
+        let (dw, dh, sx, sy) = WindowsOcr::fit_dimensions(2601, 1300, 2600).unwrap();
+        assert!(dw <= 2600 && dh <= 2600, "scaled ({dw}x{dh}) must fit max_dim");
+        assert!((dw as f32 * sx - 2601.0).abs() < 1e-3);
+        assert!((dh as f32 * sy - 1300.0).abs() < 1e-3);
+        assert!(WindowsOcr::fit_dimensions(100, 100, 0).is_err());
+    }
+
+    #[test]
+    fn windows_ocr_handles_image_at_and_above_max_dimension() {
+        let engine = WindowsOcr::new();
+        let langs = engine.languages();
+        if !langs.iter().any(|(c, _)| c == "en") {
+            eprintln!("skipped: English Windows OCR language pack not installed (langs={langs:?})");
+            return;
+        }
+        let max_dim = OcrEngine::MaxImageDimension().unwrap();
+        assert!(max_dim > 0, "expected positive Windows OCR MaxImageDimension");
+
+        let render_text = |w: u32, h: u32, origin_x: u32, origin_y: u32, dot: u32, phrase: &str| -> OcrImage {
+            let mut rgba = vec![255u8; (w * h * 4) as usize];
+            let glyphs: &[(char, [&str; 7])] = &[
+                ('H', ["X...X", "X...X", "X...X", "XXXXX", "X...X", "X...X", "X...X"]),
+                ('E', ["XXXXX", "X....", "X....", "XXXX.", "X....", "X....", "XXXXX"]),
+                ('L', ["X....", "X....", "X....", "X....", "X....", "X....", "XXXXX"]),
+                ('O', [".XXX.", "X...X", "X...X", "X...X", "X...X", "X...X", ".XXX."]),
+                ('W', ["X...X", "X...X", "X...X", "X.X.X", "X.X.X", "XX.XX", "X...X"]),
+                ('R', ["XXXX.", "X...X", "X...X", "XXXX.", "X.X..", "X..X.", "X...X"]),
+                ('D', ["XXXX.", "X...X", "X...X", "X...X", "X...X", "X...X", "XXXX."]),
+            ];
+            for (i, c) in phrase.chars().enumerate() {
+                let Some((_, rows)) = glyphs.iter().find(|g| g.0 == c) else { continue };
+                for (ry, row) in rows.iter().enumerate() {
+                    for (rx, b) in row.bytes().enumerate() {
+                        if b != b'X' {
+                            continue;
+                        }
+                        for dy in 0..dot {
+                            for dx in 0..dot {
+                                let x = origin_x + (i as u32 * 6 + rx as u32) * dot + dx;
+                                let y = origin_y + ry as u32 * dot + dy;
+                                let o = ((y * w + x) * 4) as usize;
+                                rgba[o..o + 3].copy_from_slice(&[0, 0, 0]);
+                            }
+                        }
+                    }
+                }
+            }
+            OcrImage::new(w, h, rgba).unwrap()
+        };
+
+        // Exact boundary: width == limit (unscaled)
+        let limit = 500u32.min(max_dim);
+        let at_limit = render_text(limit, 160, 20, 40, 4, "HELLO WORLD");
+        let at_lines = engine.recognize_with_limit(&at_limit, &RecognizeOptions::default(), limit).unwrap();
+        assert!(!at_lines.is_empty(), "expected OCR text at limit={limit}");
+
+        // Above boundary: width == limit * 2, text placed past `limit` to verify coordinate rescaling
+        let over_w = limit * 2;
+        let origin_x = limit + 20;
+        let over_limit = render_text(over_w, 240, origin_x, 60, 7, "HELLO WORLD");
+        let over_lines = engine.recognize_with_limit(&over_limit, &RecognizeOptions::default(), limit).unwrap();
+        assert!(!over_lines.is_empty(), "expected OCR text above limit={limit} (w={over_w})");
+        let first_word = &over_lines[0].words[0];
+        assert!(
+            first_word.rect[0] >= (origin_x as f32) * 0.85 && first_word.rect[2] <= over_w as f32,
+            "expected rescaled word box near x={origin_x}..{over_w}, got {:?}",
+            first_word.rect
+        );
+        eprintln!(
+            "windows_ocr_handles_image_at_and_above_max_dimension: engine_max_dim={max_dim}, limit={limit}, over_w={over_w}, text={:?} rect={:?}",
+            over_lines.iter().map(Line::text).collect::<Vec<_>>(),
+            first_word.rect
+        );
     }
 }
