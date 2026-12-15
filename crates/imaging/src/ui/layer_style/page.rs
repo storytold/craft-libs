@@ -203,18 +203,12 @@ fn text_of(value: Option<&StyleValue>) -> Option<&str> {
 
 /// A `Select` over `entries` inside a field named `label`; its edit.
 fn pick(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>]) -> Option<EditResponse<String>> {
-    pick_with(ui, salt, label, current, entries, false)
+    pick_with(ui, salt, label, current, entries)
 }
 
 /// [`pick`], with the row under the pointer in the open list proposed as the value when `preview` is on.
-fn pick_with(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>], preview: bool) -> Option<EditResponse<String>> {
-    Field::new(label.clone())
-        .id_salt(salt)
-        .show(ui, |ui, _| {
-            let select = Select::new(label.clone(), Bind::given(current.to_owned()), entries);
-            if preview { select.preview() } else { select }.show(ui)
-        })
-        .inner
+fn pick_with(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>]) -> Option<EditResponse<String>> {
+    Field::new(label.clone()).id_salt(salt).show(ui, |ui, _| Select::new(label.clone(), Bind::given(current.to_owned()), entries).show(ui)).inner
 }
 
 fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &StyleParams, out: &mut PageOutput) {
@@ -285,11 +279,23 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
         }
         FieldKind::Blend => {
             let current = text_of(shown.get(key)).unwrap_or("Normal");
-            let entries = with_current(ui, key, input.blend_modes, current);
             // The wheel over the dropdown steps the mode without a click first, as Photoshop's does.
-            let picked = with_env(ui, |scope| scope.wheel = Some(WheelScope::Free), |ui| pick_with(ui, key, &label, current, &entries, true));
+            let picked = with_env(
+                ui,
+                |scope| scope.wheel = Some(WheelScope::Free),
+                |ui| {
+                    Field::new(label.clone())
+                        .id_salt(key)
+                        .show(ui, |ui, cx| {
+                            let entries = with_current(ui, cx, input.blend_modes, current);
+                            let response = Select::new(label.clone(), Bind::given(current.to_owned()), &entries).preview().show(ui);
+                            settle_unlisted(cx, &response);
+                            response
+                        })
+                        .inner
+                },
+            );
             if let Some(response) = picked {
-                settle_unlisted(ui, key, &response);
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
         }

@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use craft_behavior::EditEvents;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Remember, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout, SliderFieldOutput};
 use craft_ui::layout_components::Stack;
 use craft_ui::pickers::Select;
@@ -122,15 +122,15 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
     Stack::new().show(ui, |ui, _| {
         Section::fixed(words.general_blending.clone()).strength(HeaderStrength::Caption).show(ui, |ui, _| {
             FieldGroup::new(words.general_blending.clone()).show(ui, |ui, _| {
-                Field::new(words.blend_mode.clone()).show(ui, |ui, _| {
-                    let shown = with_current(ui, "blend", input.blend_modes, &b.blend);
+                Field::new(words.blend_mode.clone()).show(ui, |ui, cx| {
+                    let shown = with_current(ui, cx, input.blend_modes, &b.blend);
                     // The wheel over the dropdown steps the mode without a click first, as Photoshop's does.
                     let edit = with_env(
                         ui,
                         |scope| scope.wheel = Some(WheelScope::Free),
                         |ui| Select::new(words.blend_mode.clone(), Bind::given(b.blend.clone()), &shown).preview().show(ui),
                     );
-                    settle_unlisted(ui, "blend", &edit);
+                    settle_unlisted(cx, &edit);
                     push(style_edit(&edit, style, |v: &String| StyleOp::Blending(BlendingOp::Blend(v.clone()))));
                 });
                 Field::new(words.opacity.clone()).show(ui, |ui, _| {
@@ -207,31 +207,27 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
 }
 
 /// The blend modes with the layer's own mode added at the end when the list lacks it (a mode an imported document
-/// brings), so the select still shows it. The mode is kept in the ui's memory under `salt` while the select's own
-/// preview holds the draft on another mode, so a hovered or keyed row does not drop the layer's own mode from the open
-/// list. The kept mode is forgotten as soon as the draft's mode is not the one the select last proposed (a Styles
-/// preset, Reset to Default), when a pick commits ([`settle_unlisted`]), and when the page was not shown in the frame
-/// before (the dialog closed and another opened).
-pub(super) fn with_current(ui: &Ui, salt: &str, modes: &[Entry<String>], current: &str) -> Vec<Entry<String>> {
+/// brings), so the select still shows it. The mode is kept in `cx`'s memory while the select's own preview holds the
+/// draft on another mode, so a hovered or keyed row does not drop the layer's own mode from the open list. The kept
+/// mode is forgotten as soon as the draft's mode is not the one the select last proposed (a Styles preset, Reset to
+/// Default), when a pick commits ([`settle_unlisted`]), and when the page was not shown in the frame before (the
+/// dialog closed and another opened).
+pub(super) fn with_current(ui: &Ui, cx: &mut impl Remember, modes: &[Entry<String>], current: &str) -> Vec<Entry<String>> {
     let listed = |mode: &str| modes.iter().any(|entry| entry.value().is_some_and(|value| value == mode));
-    let id = unlisted_id(ui, salt);
     let now = ui.ctx().cumulative_frame_nr();
-    let held = ui.data(|data| data.get_temp::<Unlisted>(id)).filter(|held| now.saturating_sub(held.frame) <= 1);
+    let slot = cx.memory::<Unlisted>();
+    let held = std::mem::take(slot);
+    let held = if now.saturating_sub(held.frame) <= 1 { held } else { Unlisted::default() };
     let kept = if listed(current) {
-        let kept = held.filter(|held| held.previewing.as_deref() == Some(current));
-        ui.data_mut(|data| match &kept {
-            Some(kept) => {
-                data.insert_temp(id, Unlisted { frame: now, ..kept.clone() });
-            }
-            None => {
-                data.remove_temp::<Unlisted>(id);
-            }
-        });
-        kept.map(|kept| kept.mode)
+        let kept = Some(held).filter(|held| held.mode.is_some() && held.previewing.as_deref() == Some(current));
+        if let Some(kept) = &kept {
+            *slot = Unlisted { frame: now, ..kept.clone() };
+        }
+        kept.and_then(|kept| kept.mode)
     } else {
         // The draft's mode is the layer's own: a proposal the draft has not shown yet stays.
-        let previewing = held.filter(|held| held.mode == current).and_then(|held| held.previewing);
-        ui.data_mut(|data| data.insert_temp(id, Unlisted { mode: current.to_owned(), previewing, frame: now }));
+        let previewing = if held.mode.as_deref() == Some(current) { held.previewing } else { None };
+        *slot = Unlisted { mode: Some(current.to_owned()), previewing, frame: now };
         Some(current.to_owned())
     };
     let mut entries = modes.to_vec();
@@ -241,33 +237,28 @@ pub(super) fn with_current(ui: &Ui, salt: &str, modes: &[Entry<String>], current
     entries
 }
 
-/// Forgets the unlisted mode [`with_current`] kept under `salt` when `edit` committed a value (the list is closed), and
+/// Forgets the unlisted mode [`with_current`] kept in `cx` when `edit` committed a value (the list is closed), and
 /// notes the mode the select proposed otherwise, which is the one preview that keeps the unlisted mode listed.
-pub(super) fn settle_unlisted(ui: &Ui, salt: &str, edit: &EditResponse<String>) {
-    let id = unlisted_id(ui, salt);
+pub(super) fn settle_unlisted(cx: &mut impl Remember, edit: &EditResponse<String>) {
+    let slot = cx.memory::<Unlisted>();
     if edit.events.committed().is_some() {
-        ui.data_mut(|data| data.remove_temp::<Unlisted>(id));
-    } else if let Some(proposed) = edit.events.value() {
-        let held = ui.data(|data| data.get_temp::<Unlisted>(id));
-        if let Some(held) = held {
-            ui.data_mut(|data| data.insert_temp(id, Unlisted { previewing: Some(proposed.clone()), ..held }));
-        }
+        *slot = Unlisted::default();
+    } else if let Some(proposed) = edit.events.value()
+        && slot.mode.is_some()
+    {
+        slot.previewing = Some(proposed.clone());
     }
 }
 
 /// The layer's own mode that the blend list lacks, kept while a preview of another mode holds the draft.
 #[derive(Clone, Default)]
 struct Unlisted {
-    /// The layer's own mode.
-    mode: String,
+    /// The layer's own mode; none when nothing is kept.
+    mode: Option<String>,
     /// The mode the select last proposed, which the draft shows while the preview runs.
     previewing: Option<String>,
     /// The frame the page last showed the select.
     frame: u64,
-}
-
-fn unlisted_id(ui: &Ui, salt: &str) -> egui::Id {
-    ui.scope_id().with(("unlisted blend mode", salt))
 }
 
 /// A 0..=100 % slider and field, whole percent.
