@@ -220,7 +220,10 @@ fn progressive_frame_coefficients(sof: &[u8]) -> Option<u64> {
 
 /// A JPEG's Photoshop image resource blocks (`8BIM` ...) from its APP13 segments, joined, without
 /// the identifier: what [`crate::Metadata::photoshop_resources`] holds after a decode, read from
-/// the marker segments alone. None for a file with none, or one that isn't a JPEG.
+/// the marker segments alone. None for a file with none, or one that isn't a JPEG. The same
+/// bounds as the decoder's apply: APP13 segments are joined only while the blocks read so far are
+/// under 16 MiB, and only segments that carry the identifier are read, so a block Photoshop
+/// continues in segments without it comes back cut short (its parse then fails at that block).
 pub fn jpeg_photoshop_resources(b: &[u8]) -> Option<Vec<u8>> {
     if !b.starts_with(&[0xFF, 0xD8]) {
         return None;
