@@ -374,3 +374,20 @@ fn a_key_in_the_same_pass_as_an_edit_acts_on_the_edited_text() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// A host's automation picks a page as the list does: the page shows with its page-list row selected, the typed
+/// text stays and the list closes, and no value changes.
+#[trial]
+fn a_host_pick_shows_the_page_and_closes_the_list_as_a_pick_does() {
+    let (mut fixture, state, model) = window(PreferencesLayout::Classic);
+    search(&mut fixture, "grid");
+    assert!(listing(&fixture));
+    state.borrow_mut().pick_page("guides");
+    fixture.settle();
+    assert_eq!(state.borrow().selected, "guides", "the pick shows the page");
+    assert_eq!(state.borrow().search, "grid", "the typed text stays");
+    assert!(!listing(&fixture), "the pick closes the list");
+    assert_eq!(model.borrow().edits, 0, "the pick changes no value");
+    let page = fixture.by_label("Guides, Grid & Slices").expect("the page-list row");
+    assert_eq!(fixture.tree().selected_of(page.node), Some(true), "the page's page-list row is selected");
+}

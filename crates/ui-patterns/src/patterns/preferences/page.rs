@@ -441,6 +441,12 @@ impl SuggestionMemory {
         }
     }
 
+    /// Closes the list for `search`, as a pick from it does: it opens again once the text changes.
+    pub(super) fn close_at(&mut self, search: &str) {
+        self.follow(search);
+        self.closed = true;
+    }
+
     /// A stamp of the query, so the list's own keyboard lead resets with the highlight.
     fn stamp(&self) -> u64 {
         let mut stamp = DefaultHasher::new();

@@ -88,6 +88,15 @@ pub struct PreferencesState {
     pub(super) suggestions: SuggestionMemory,
 }
 
+impl PreferencesState {
+    /// Shows the page `page` as a pick from the suggestion list under the search field does: the typed search
+    /// stays, and the list closes until the text changes. A host's automation picks a page through it.
+    pub fn pick_page(&mut self, page: &str) {
+        page.clone_into(&mut self.selected);
+        self.suggestions.close_at(&self.search);
+    }
+}
+
 /// The preferences window: a search field over a page list and the shown page, with OK, Cancel and Apply under them.
 ///
 /// The body is a [`PreferencesPage`] over the window's state. The host keeps the model ([`PreferencesModel`] and
