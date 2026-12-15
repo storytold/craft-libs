@@ -227,10 +227,10 @@ fn assert_keyboard_size_began(changes: &[PlacementChange], fitted: Rect) {
     assert!(near(began.rect, fitted), "Size begins at the displayed fitted geometry: {:?} vs {fitted:?}", began.rect);
 }
 
-fn assert_keyboard_size_focus_and_press(focus_press: &[(bool, bool)]) {
-    let (focused, pressed) = *focus_press.last().expect("the command pass reports focus and pointer state");
-    assert!(focused, "Size command keeps focus within its Pane; observations={focus_press:?}");
-    assert!(!pressed, "the command pass has no primary press; observations={focus_press:?}");
+fn assert_keyboard_size_focus_and_press(state: (bool, bool), when: &str) {
+    let (focused, pressed) = state;
+    assert!(focused, "{when}: focus remains within the Pane: {state:?}");
+    assert!(!pressed, "{when}: no primary press remains: {state:?}");
 }
 
 fn assert_keyboard_size_committed(changes: &[PlacementChange], displayed: Rect, remembered: Rect) {
@@ -519,11 +519,14 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     assert!(fitted.width() < remembered.width() - SLACK, "the saved width is fitted: {remembered:?} -> {fitted:?}");
     assert!((fitted.height() - remembered.height()).abs() < SLACK, "the saved height remains available: {remembered:?} -> {fitted:?}");
     log.borrow_mut().clear();
-    pointer::click(&mut frames, probe_center(fitted), &mut show);
     focus_press.borrow_mut().clear();
+    pointer::click(&mut frames, probe_center(fitted), &mut show);
+    let settled = *focus_press.borrow().last().expect("the settled click reports focus and pointer state");
+    assert_keyboard_size_focus_and_press(settled, "after the settled probe click");
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
     frames.idle(1, &mut show);
-    assert_keyboard_size_focus_and_press(&focus_press.borrow());
+    let dispatched = *focus_press.borrow().last().expect("the command-consumption pass reports focus and pointer state");
+    assert_keyboard_size_focus_and_press(dispatched, "after Menu command consumption");
     assert_keyboard_size_began(&log.borrow(), fitted);
     frames.window(Vec2::new(1200.0, 900.0));
     frames.idle(3, &mut show);
