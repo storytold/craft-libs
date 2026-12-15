@@ -373,3 +373,27 @@ fn a_capped_picker_scrolls_its_own_rows_in_a_scrolling_body() {
     assert!(fixture.by_label("Search icons").is_some() && shows(&fixture, "Shape 0"), "the search field and the first row show");
     assert!(!shows(&fixture, "Shape 239"), "the cells past the cap are scrolled out of the grid");
 }
+
+/// With a query typed, the first match is active, so Enter in the search field picks it without a move into the cells
+/// (journey 17: "pluck", then Enter).
+#[trial]
+fn enter_after_a_query_picks_the_first_match() {
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let picked = Rc::new(Cell::new(None));
+    let held = picked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let groups = groups();
+        let mut value = held.get();
+        IconPicker::new("Tool", Bind::bound(&mut value), &groups).show(ui);
+        held.set(value);
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let search = fixture.by_label("Search icons").expect("the search field");
+    // "r" matches Marquee, Brush and Eraser; Marquee is listed first.
+    fixture.click(&search).type_text("r").settle();
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(picked.get(), Some(2), "Enter picks the first match listed");
+}
