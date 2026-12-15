@@ -4892,3 +4892,40 @@ fn two_ups_in_one_pass_over_an_emptied_field_step_twice() {
     let (once, twice) = (emptied_then(1), emptied_then(2));
     assert!(twice > once, "the second Up of the pass steps on from the first's value: once {once}, twice {twice}");
 }
+
+/// A field over 0.1 to 1296 under a decimal-comma host, strict and cancelling a rejected Enter or not, with `text`
+/// typed over 30 and committed with Enter: the value kept and the invalid-entry reports of every pass.
+fn rejected_entered(text: &str, cancels: bool) -> (Option<f64>, Vec<craft_ui::text::RangeAlert>) {
+    let mut frames = Frames::new();
+    frames.host(region_host("de"));
+    let value = RefCell::new(Some(30.0));
+    let reports = RefCell::new(Vec::new());
+    let at = Cell::new(Pos2::ZERO);
+    let mut show = |ui: &mut Ui| {
+        let mut guard = value.borrow_mut();
+        let field = NumberField::new("Size", Bind::bound(&mut *guard)).id_salt("size").range(0.1..=1296.0).strict_decimal();
+        let out = if cancels { field.cancel_rejected_submit() } else { field }.show(ui);
+        at.set(out.response.rect.center());
+        reports.borrow_mut().extend(out.invalid_entry);
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
+    frames.frame(vec![Event::Text(text.into())], &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    (value.into_inner(), reports.into_inner())
+}
+
+/// A strict field that cancels a rejected Enter reports text that is no number as an invalid entry once, over its
+/// range, and keeps its value; without the cancel it reports nothing, as before (PhotoCraft #17865).
+#[trial]
+fn a_strict_field_that_cancels_a_rejected_enter_reports_text_that_is_no_number() {
+    let (value, reports) = rejected_entered("abc", true);
+    assert_eq!(value, Some(30.0), "the value stays");
+    assert_eq!(reports.len(), 1, "one report, in the pass Enter was refused: {reports:?}");
+    assert!(reports[0].range.contains(&30.0) && reports[0].kept == 30.0, "the report names the range and the value kept: {:?}", reports[0]);
+    let (_, reports) = rejected_entered("abc", false);
+    assert!(reports.is_empty(), "a field that keeps the rejected draft reports nothing: {reports:?}");
+}

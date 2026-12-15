@@ -1821,13 +1821,20 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let rejected = text.is_some_and(|outcome| outcome.rejected);
         let committed = text.and_then(|outcome| outcome.committed);
         let kept = self.shown_number(cx.value());
-        // An entry with a wrong decimal mark has one report, the invalid entry, whatever the range did to its number.
-        let invalid_entry = committed.filter(|note| note.wrong_decimal).map(|note| self.range_alert(note.held.or(kept).unwrap_or_default(), kept));
         let out_of_range = committed
             .filter(|note| !note.wrong_decimal)
             .and_then(|note| note.held)
             .map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
         let edit = cx.edit_response();
+        // An entry with a wrong decimal mark has one report, the invalid entry, whatever the range did to its number.
+        // A strict field whose Enter over text that is no number lets it go (`cancel_rejected_submit`) reports that
+        // entry too, with the number it went back to (not a number while it holds none: blank or mixed); focus that
+        // leaves such text lets it go silently, as before.
+        let refused = self.strict_decimal && self.options.cancel_rejected_submit && edit.rejected && !edit.text_lost_focus;
+        let invalid_entry = committed
+            .filter(|note| note.wrong_decimal)
+            .map(|note| self.range_alert(note.held.or(kept).unwrap_or_default(), kept))
+            .or_else(|| refused.then(|| self.range_alert(kept.unwrap_or(f64::NAN), kept)));
         let proposed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
         let live_out_of_range = (committed.is_none() && proposed && !self.stepped).then(|| self.live_alert(&cx)).flatten();
         let emptied = (text.is_some() && self.picked.is_none())
