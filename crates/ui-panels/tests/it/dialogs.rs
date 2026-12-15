@@ -110,6 +110,207 @@ fn a_parent_with_an_open_child_refuses_confirm() {
     assert_eq!(host.take::<Probe<1>>(), Some(DialogResult::Ok(1)));
 }
 
+/// Two dialogs of different types open under one id: closing one leaves the other open, on the stack and answering
+/// by the id, whether the first was cancelled, confirmed, finished in a pass or replaced by another of its type.
+#[trial]
+fn closing_one_of_two_dialogs_that_share_an_id_leaves_the_other_open() {
+    let mut frames = Frames::new();
+    for way in 0..4 {
+        let mut host = DialogHost::new();
+        let id = host.open(Probe::<1>::new("shared"));
+        assert_eq!(host.open(Probe::<2>::new("shared")), id);
+        run(&mut host, &mut frames);
+        match way {
+            0 => assert!(host.cancel_by_id(&frames.ctx, id)),
+            1 => assert!(host.confirm_by_id(&frames.ctx, id)),
+            2 => {
+                host.get_mut::<Probe<1>>().unwrap().finish = Some(DialogResult::Cancel);
+                run(&mut host, &mut frames);
+            }
+            _ => {
+                host.open(Probe::<1>::new("shared"));
+                assert!(host.cancel::<Probe<1>>(&frames.ctx));
+            }
+        }
+        assert!(!host.is_open::<Probe<1>>(), "way {way}");
+        assert!(host.is_open::<Probe<2>>() && host.stack().contains(id), "the other dialog stays open (way {way})");
+        assert_eq!(host.take::<Probe<2>>(), None, "way {way}");
+        assert!(host.cancel_by_id(&frames.ctx, id), "the other dialog still answers by the id (way {way})");
+        assert!(host.is_empty() && host.stack().is_empty(), "way {way}");
+        assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel), "way {way}");
+    }
+}
+
+/// Two dialogs of different types share an id and each reports its own parent. Canceling the parent closes its child
+/// and leaves the other dialog open in either opening order, including when the child replaces a dialog of its type.
+#[trial]
+fn a_child_that_shares_an_id_with_another_dialog_closes_on_parent_cancel() {
+    let mut frames = Frames::new();
+    for way in 0..3 {
+        let mut host = DialogHost::new();
+        let parent = host.open(Probe::<3>::new("parent"));
+        let id = dialog_id("shared");
+        match way {
+            0 => {
+                host.open(Probe::<1>::new("shared"));
+                host.open_child(Probe::<2>::new("shared"), parent);
+            }
+            1 => {
+                host.open_child(Probe::<2>::new("shared"), parent);
+                host.open(Probe::<1>::new("shared"));
+            }
+            _ => {
+                host.open(Probe::<2>::new("shared"));
+                host.open(Probe::<1>::new("shared"));
+                host.open_child(Probe::<2>::new("shared"), parent);
+                assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel), "the replaced dialog's Cancel");
+            }
+        }
+        run(&mut host, &mut frames);
+        let parents: Vec<_> = host.open_dialogs().iter().filter(|open| open.id == id).map(|open| open.parent).collect();
+        assert_eq!(parents.len(), 2, "way {way}");
+        assert!(parents.contains(&None) && parents.contains(&Some(parent)), "each dialog reports its own parent (way {way})");
+
+        assert!(host.cancel::<Probe<3>>(&frames.ctx));
+        assert!(!host.is_open::<Probe<2>>(), "the child closes with its parent (way {way})");
+        assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel), "way {way}");
+        assert!(host.is_open::<Probe<1>>() && host.stack().contains(id), "the other dialog of the id stays open (way {way})");
+        assert!(!host.stack().has_child(parent), "way {way}");
+        assert!(host.cancel_by_id(&frames.ctx, id), "way {way}");
+        assert!(host.is_empty() && host.stack().is_empty(), "way {way}");
+    }
+}
+
+/// The stack lists the first dialog of the shared id followed by the parent and reports no child for the parent.
+/// The parent's OK closes the hidden child and leaves the first dialog open.
+#[trial]
+fn a_child_hidden_by_a_dialog_of_its_id_closes_on_its_parents_ok() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("shared"));
+    let parent = host.open(Probe::<3>::new("parent"));
+    host.open_child(Probe::<2>::new("shared"), parent);
+    run(&mut host, &mut frames);
+    assert_eq!(host.stack().ids().collect::<Vec<_>>(), [id, parent]);
+    assert!(!host.stack().has_child(parent));
+    assert!(host.confirm_by_id(&frames.ctx, parent));
+    assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel));
+    assert!(host.is_open::<Probe<1>>() && !host.is_open::<Probe<2>>());
+}
+
+/// When the first dialog of the shared id closes, the child shows on top of its parent. The stack and the list of
+/// open dialogs both report the child's parent.
+#[trial]
+fn a_child_shows_over_its_parent_when_the_first_dialog_of_its_id_closes() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    host.open(Probe::<1>::new("shared"));
+    let parent = host.open(Probe::<3>::new("parent"));
+    let id = host.open_child(Probe::<2>::new("shared"), parent);
+    run(&mut host, &mut frames);
+    assert!(host.cancel::<Probe<1>>(&frames.ctx));
+    assert_eq!(host.stack().ids().collect::<Vec<_>>(), [parent, id]);
+    assert_eq!(host.stack().parent(id), Some(parent));
+    assert_eq!(host.open_dialogs().iter().find(|open| open.id == id).and_then(|open| open.parent), Some(parent));
+    run(&mut host, &mut frames);
+    assert!(host.get::<Probe<2>>().unwrap().top, "the child shows on top");
+}
+
+/// The stack reports no child when a dialog opens a child of its own id. The parent's OK closes both dialogs.
+#[trial]
+fn a_parents_ok_closes_its_child_with_the_same_id() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("shared"));
+    host.open_child(Probe::<2>::new("shared"), id);
+    run(&mut host, &mut frames);
+    assert!(!host.stack().has_child(id));
+    assert!(host.confirm::<Probe<1>>(&frames.ctx));
+    assert!(host.is_empty() && host.stack().is_empty());
+    assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel));
+}
+
+/// Children that open before their parent keep their opening order on the stack. Canceling the parent closes both
+/// children.
+#[trial]
+fn children_that_open_before_their_parent_keep_their_order_and_close_with_it() {
+    let frames = Frames::new();
+    let mut host = DialogHost::new();
+    let child = host.open_child(Probe::<2>::new("child"), dialog_id("parent"));
+    let sibling = host.open_child(Probe::<1>::new("sibling"), dialog_id("parent"));
+    let parent = host.open(Probe::<3>::new("parent"));
+    assert_eq!(host.stack().ids().collect::<Vec<_>>(), [child, sibling, parent]);
+    assert_eq!(host.stack().parent(child), Some(parent));
+    assert_eq!(host.stack().parent(sibling), Some(parent));
+    assert!(host.cancel::<Probe<3>>(&frames.ctx));
+    assert!(host.is_empty() && host.stack().is_empty());
+    assert_eq!(host.take::<Probe<2>>(), Some(DialogResult::Cancel));
+    assert_eq!(host.take::<Probe<1>>(), Some(DialogResult::Cancel));
+}
+
+/// A modal dialog titled `title` under the id `key`. It closes on Escape. Once `finish` is set, it closes with Cancel
+/// in the next second pass of a frame.
+struct Modal<const N: usize> {
+    key: &'static str,
+    title: &'static str,
+    finish: bool,
+}
+
+impl<const N: usize> Modal<N> {
+    fn new(key: &'static str, title: &'static str) -> Self {
+        Self { key, title, finish: false }
+    }
+}
+
+impl<const N: usize> StackDialog for Modal<N> {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id(self.key)
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let shown = Dialog::new(self.title).buttons([FooterButton::new("Cancel", DialogRole::Cancel)]).show(ui, |_, _| {});
+        if self.finish && ui.ctx().current_pass_index() > 0 {
+            self.finish = false;
+            return Some(DialogResult::Cancel);
+        }
+        shown.output.closed.map(|_| DialogResult::Cancel)
+    }
+}
+
+/// A parent that finishes in a frame's last pass takes the first dialog of a shared id with it, and the next dialog of
+/// that id moves above a modal opened before it. The dialogs of that pass stack in the stack's new order, so an Escape
+/// in the next frame reaches the dialog on top of the stack.
+#[trial]
+fn a_dialog_moved_up_the_stack_in_a_pass_takes_the_next_escape() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let rerun = Rc::new(Cell::new(false));
+    let (shown, again) = (Rc::clone(&host), Rc::clone(&rerun));
+    let mut fixture = Fixture::new(move |ui| {
+        shown.borrow_mut().run(ui);
+        if again.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the parent finishes in the second pass");
+        }
+    });
+    let parent = host.borrow_mut().open(Modal::<1>::new("parent", "Parent"));
+    let id = host.borrow_mut().open_child(Modal::<2>::new("shared", "Child"), parent);
+    let modal = host.borrow_mut().open(Modal::<3>::new("modal", "Between"));
+    host.borrow_mut().open(Modal::<4>::new("shared", "Moved up"));
+    fixture.idle(6);
+    assert!(host.borrow().stack().is_top(modal));
+    host.borrow_mut().get_mut::<Modal<1>>().expect("the parent is open").finish = true;
+    rerun.set(true);
+    fixture.frame(Vec::new());
+    rerun.set(false);
+    assert_eq!(fixture.passes(), 2, "the parent finishes in the frame's last pass");
+    assert!(!host.borrow().is_open::<Modal<1>>() && !host.borrow().is_open::<Modal<2>>(), "the parent and its child close");
+    assert_eq!(host.borrow().stack().ids().collect::<Vec<_>>(), [modal, id]);
+    fixture.key(egui::Key::Escape, Modifiers::NONE);
+    assert!(host.borrow().is_open::<Modal<3>>(), "the modal under the moved dialog stays open");
+    assert_eq!(host.borrow_mut().take::<Modal<4>>(), Some(DialogResult::Cancel), "the dialog on top of the stack takes the Escape");
+}
+
 /// A dialog holding requests for its app, which never finishes by itself.
 struct Emitter {
     actions: Vec<serde_json::Value>,
@@ -310,6 +511,49 @@ fn a_dialog_that_closed_itself_shows_when_opened_again() {
     }
 }
 
+/// The host shows the first open dialog of an id. Another dialog of that id that closes, by a cancel or by a replacing
+/// open of its type, leaves the shown dialog's layers alone: the shown dialog stays on screen and keeps the focus.
+#[trial]
+fn closing_a_dialog_that_shares_the_shown_ones_id_keeps_its_focus() {
+    let (host, mut fixture) = unsaved_question(Os::Mac, CloseScope::Revert);
+    let id = host.borrow().open_dialogs()[0].id;
+    let revert = fixture.by_label("Revert").expect("Revert shows");
+    for _ in 0..6 {
+        if fixture.tree().focused_key() == revert.node {
+            break;
+        }
+        fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert_eq!(fixture.tree().focused_key(), revert.node, "Tab reaches Revert");
+    for replace in [false, true] {
+        host.borrow_mut().open(Shadow(id));
+        fixture.idle(4);
+        if replace {
+            host.borrow_mut().open(Shadow(id));
+        }
+        let ctx = fixture.ctx().clone();
+        assert!(host.borrow_mut().cancel::<Shadow>(&ctx));
+        fixture.idle(4);
+        assert!(host.borrow().is_open::<HostedUnsavedChangesDialog>(), "the shown dialog stays open (replace: {replace})");
+        assert_eq!(fixture.tree().focused_key(), revert.node, "Revert keeps the focus (replace: {replace})");
+    }
+}
+
+/// A dialog that shows nothing, under the id it is given.
+struct Shadow(DialogId);
+
+impl StackDialog for Shadow {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        self.0
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        None
+    }
+}
+
 /// Automation answers the recovery prompt through its `choice` field: Discard is reachable, Recover is refused while
 /// the document is blocked, and a value that is no answer is refused.
 #[trial]
@@ -336,6 +580,20 @@ fn automation_answers_a_recovery_prompt_with_discard() {
         matches!(host.take::<RecoveryDialog>(), Some(DialogResult::Ok(RecoveryChoice { answer: RecoveryAnswer::Recover, apply_to_all: false, .. }))),
         "Recover is the default choice"
     );
+}
+
+/// A prompt given an automation key is listed under it while open and keeps its answer under it, so automation finds
+/// the question and the app tells which command asked it.
+#[trial]
+fn a_keyed_prompt_is_listed_and_answered_under_its_key() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(StandardPrompt::new(PromptKind::TrashVectorMask).automation_key("trashVectorMask"));
+    let listed = host.open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.key);
+    assert_eq!(listed.as_deref(), Some("trashVectorMask"), "the open prompt is listed under its key");
+    assert!(host.confirm_by_id(&ctx, id));
+    let (_, key) = host.take_keyed::<StandardPrompt>().expect("the prompt answered");
+    assert_eq!(key.as_deref(), Some("trashVectorMask"), "the answer is kept under the prompt's key");
 }
 
 /// A job window that answered Cancel shows again when the app draws it for the next job.
@@ -535,6 +793,29 @@ fn a_startup_modal_waits_for_the_open_dialogs_and_opens_in_stage_order() {
     assert!(host.borrow().is_open::<Probe<4>>(), "the update opens after the warning");
 }
 
+/// A modeless dialog does not hold back the startup queue: a queued modal opens beside it, and one queued behind a
+/// modal opens when that modal closes while the modeless dialog stays open.
+#[trial]
+fn a_startup_modal_opens_beside_a_modeless_dialog() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    host.borrow_mut().open(Tool { modeless: true });
+    host.borrow_mut().enqueue(StartupStage::Warning, Probe::<3>::new("warning"));
+    fixture.idle(3);
+    {
+        let host = host.borrow();
+        assert!(host.is_open::<Tool>() && host.is_open::<Probe<3>>(), "the warning opens beside the modeless dialog");
+    }
+
+    host.borrow_mut().enqueue(StartupStage::Update, Probe::<4>::new("update"));
+    fixture.idle(3);
+    assert!(!host.borrow().is_open::<Probe<4>>(), "the update waits while the warning is open");
+    host.borrow_mut().get_mut::<Probe<3>>().expect("open").finish = Some(DialogResult::Ok(3));
+    fixture.idle(3);
+    let host = host.borrow();
+    assert!(host.is_open::<Tool>() && host.is_open::<Probe<4>>(), "the update opens once the warning closes");
+}
+
 /// The platform's chords answer Don't Save on the unsaved-changes question and the app sees no press: Cmd+D on
 /// macOS, Ctrl+D or Alt with the button's letter ("Don't Save" takes D) on Windows and Linux. macOS has no Alt chord.
 #[trial]
@@ -689,6 +970,37 @@ fn the_revert_question_asks_cancel_then_revert_and_enter_answers_nothing() {
     assert!(seen.contains(&craft_theme::Variant::DANGER), "Revert is in the danger look: {seen:?}");
     assert!(!seen.contains(&craft_theme::Variant::PRIMARY), "no button is the accented default: {seen:?}");
     let revert = fixture.by_label("Revert").expect("Revert shows");
+    fixture.click(&revert).idle(4);
+    assert_eq!(unsaved_answer(&host), Some(CloseAnswer::DontSave), "Revert answers Don't Save");
+}
+
+/// Under `RevertAnswerLook::Accent` the revert question shows Revert as its accented answer, in no danger look, and
+/// focuses no button first; its keys stay those of the danger look: Enter answers nothing, Escape answers Cancel, and a
+/// click on Revert answers Don't Save.
+#[trial]
+fn an_accent_revert_question_accents_revert_focuses_nothing_and_keeps_its_keys() {
+    use craft_ui::dialog::RevertAnswerLook;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    fixture.root_value(RevertAnswerLook::Accent);
+    host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Revert, "poster.psd")));
+    fixture.idle(6);
+    let seen: Vec<craft_theme::Variant> =
+        fixture.styles_of(std::any::type_name::<craft_ui::buttons::Button<'static>>()).iter().map(|style| style.variant).collect();
+    assert!(seen.contains(&craft_theme::Variant::PRIMARY), "Revert is the accented answer: {seen:?}");
+    assert!(!seen.contains(&craft_theme::Variant::DANGER), "no button is in the danger look: {seen:?}");
+    let (cancel, revert) = (fixture.by_label("Cancel").expect("Cancel shows"), fixture.by_label("Revert").expect("Revert shows"));
+    let focused = fixture.tree().focused_key();
+    assert!(focused != cancel.node && focused != revert.node, "no button has the focus first");
+    fixture.key(egui::Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(unsaved_answer(&host), None, "Enter answers nothing");
+    assert!(host.borrow().is_open::<HostedUnsavedChangesDialog>(), "Enter leaves the question open");
+    fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(unsaved_answer(&host), Some(CloseAnswer::Cancel), "Escape answers Cancel");
+
+    host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Revert, "poster.psd")));
+    fixture.idle(6);
+    let revert = fixture.by_label("Revert").expect("Revert shows again");
     fixture.click(&revert).idle(4);
     assert_eq!(unsaved_answer(&host), Some(CloseAnswer::DontSave), "Revert answers Don't Save");
 }
@@ -1054,23 +1366,325 @@ fn an_app_can_take_the_close_x_off_every_dialog() {
     assert!(fixture.by_label("OK").is_some(), "the dialog still has its buttons");
 }
 
-/// A dialog's close x is a framed square: a standard-size outlined icon button, as wide as it is tall and centered on
-/// the title.
+/// The look of a dialog's close x: a standard-size icon button, bare by default and outlined under
+/// `DialogCloseLook::Framed`, a square either way.
 #[trial]
-fn a_dialogs_close_x_is_a_framed_square_centered_on_the_title() {
+fn a_dialogs_close_x_is_bare_unless_the_app_frames_it() {
+    use craft_theme::{ControlSize, Variant};
+    for (look, framed) in [(None, false), (Some(craft_ui::dialog::DialogCloseLook::Framed), true)] {
+        let mut fixture = Fixture::new(|ui| {
+            let _ = Dialog::new("Plain").buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |_, _| {});
+        });
+        if let Some(look) = look {
+            fixture.root_value(look);
+        }
+        fixture.idle(4);
+        let close = fixture.by_label("Close").expect("the close x").rect;
+        assert!((close.width() - close.height()).abs() < 0.5, "the close x is square: {close:?}");
+        let styles = fixture.styles_of(std::any::type_name::<craft_ui::buttons::IconButton<'static>>());
+        let close_style = styles.iter().find(|style| style.size == ControlSize::Md).expect("the close x is a standard-size icon button");
+        assert_eq!(close_style.variant == Variant::SECONDARY, framed, "{look:?}: the close x is outlined only when the app frames it");
+    }
+}
+
+/// A dialog's close x stands in the corner: no farther from the dialog's top edge than from its end edge, on the middle
+/// of the title's capitals, in a dialog, a prompt, a dialog under the title band and a framed close x, whose outline
+/// shows whole inside the clip it is painted under.
+#[trial]
+fn a_dialogs_close_x_stands_in_the_corner_on_the_title_capitals() {
+    use craft_ui::dialog::{DialogCloseLook, DialogHeaderLook, Prompt};
+    // The title in capitals only, so its ink spans exactly its capitals.
+    const TITLE: &str = "GRID";
+    for case in ["dialog", "prompt", "band", "framed"] {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            if case == "prompt" {
+                let _ = Prompt::new(TITLE, "Snap to grid?")
+                    .answers([FooterButton::new("OK", DialogRole::Accept)])
+                    .opened(Bind::bound(&mut open))
+                    .show(ui);
+            } else {
+                Dialog::new(TITLE).opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+                    Text::new("Snap to grid").show(ui);
+                });
+            }
+        });
+        match case {
+            "band" => fixture.root_value(DialogHeaderLook::Band),
+            "framed" => fixture.root_value(DialogCloseLook::Framed),
+            _ => &mut fixture,
+        };
+        fixture.settle().record_paint();
+        fixture.frame(Vec::new());
+        let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+        let close = fixture.by_label("Close").expect("the close x").rect;
+        // The x's glyph is centered in its square part, so the part's gaps to the edges are the glyph's less one inset.
+        let (top_gap, end_gap) = (close.top() - dialog.top(), dialog.right() - close.right());
+        assert!(top_gap >= 0.0 && end_gap >= 0.0, "{case}: the x lies inside the dialog: {top_gap} {end_gap}");
+        assert!(top_gap <= end_gap + 0.01, "{case}: the x stands no farther from the top edge than from the end edge: {top_gap} {end_gap}");
+        let mut painted = Vec::new();
+        for clipped in fixture.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
+            flatten(clipped.clip_rect, clipped.shape, &mut painted);
+        }
+        let capitals = painted
+            .iter()
+            .find_map(|(_, shape)| match shape {
+                egui::Shape::Text(text) if text.galley.text() == TITLE => Some(text.galley.mesh_bounds.translate(text.pos.to_vec2())),
+                _ => None,
+            })
+            .expect("the title is painted");
+        assert!((close.center().y - capitals.center().y).abs() < 0.5, "{case}: the x stands on the capitals' middle: {close:?} {capitals:?}");
+        if case == "framed" {
+            let (clip, outline) = painted
+                .iter()
+                .find_map(|(clip, shape)| match shape {
+                    egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && close.expand(1.0).contains_rect(rect.rect) => {
+                        Some((*clip, rect.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .expect("the framed x's outline is painted");
+            assert!(clip.contains_rect(outline), "the framed x's outline shows whole: {outline:?} under the clip {clip:?}");
+        }
+    }
+}
+
+/// Under `DialogHeaderLook::Band` the title band reaches down to the header's rule, across the room the header keeps
+/// under its row, so no unfilled strip shows between the band and the rule.
+#[trial]
+fn a_dialogs_title_band_reaches_its_rule() {
+    use craft_ui::dialog::DialogHeaderLook;
     let mut fixture = Fixture::new(|ui| {
-        let _ = Dialog::new("Plain").buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |_, _| {});
+        let mut open = true;
+        Dialog::new("Grid").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+            Text::new("Snap to grid").show(ui);
+        });
     });
-    fixture.idle(4);
-    let close = fixture.by_label("Close").expect("the close x").rect;
-    let title = fixture.texts().iter().find(|run| run.text == "Plain").expect("the title text").rect;
-    assert!((close.width() - close.height()).abs() < 0.5, "the close x is square: {close:?}");
-    assert!((close.center().y - title.center().y).abs() < 1.5, "the close x is centered on the title: {close:?} {title:?}");
-    let styles = fixture.styles_of(std::any::type_name::<craft_ui::buttons::IconButton<'static>>());
-    assert!(
-        styles.iter().any(|style| style.variant == craft_theme::Variant::SECONDARY && style.size == craft_theme::ControlSize::Md),
-        "the close x is an outlined standard-size icon button"
-    );
+    fixture.root_value(DialogHeaderLook::Band);
+    fixture.settle().record_paint();
+    fixture.frame(Vec::new());
+    let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    let title = fixture.by_role(craft_ui::contract::Role::HEADING).first().map(|d| d.rect).expect("the title is shown");
+    let body = fixture.by_label("Snap to grid").expect("the body text").rect;
+    let mut painted = Vec::new();
+    for clipped in fixture.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
+        flatten(clipped.clip_rect, clipped.shape, &mut painted);
+    }
+    let between = |rect: Rect| rect.bottom() > title.bottom() - 0.5 && rect.bottom() < body.top();
+    let band = painted
+        .iter()
+        .find_map(|(_, shape)| match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 && rect.rect.width() >= dialog.width() / 2.0 && between(rect.rect) => Some(rect.rect),
+            _ => None,
+        })
+        .expect("the title band is painted");
+    let rule = painted
+        .iter()
+        .map(|(_, shape)| shape.visual_bounding_rect())
+        .filter(|rect| rect.is_positive() && rect.height() <= 2.5 && rect.width() >= title.width() / 2.0 && rect.top() >= title.bottom() - 0.5)
+        .filter(|rect| rect.bottom() < body.top())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the header's rule is painted");
+    assert!(band.bottom() >= rule.top() - 0.5, "the band reaches the rule: band {band:?}, rule {rule:?}");
+    assert!(band.bottom() <= rule.bottom() + 0.5, "the band ends at the rule: band {band:?}, rule {rule:?}");
+}
+
+#[trial]
+fn a_message_padded_dialog_band_ends_at_its_rule() {
+    use craft_ui::contract::Pad;
+    use craft_ui::dialog::{DialogFrame, DialogHeaderLook};
+    let mut sizes = craft_theme::AppSizes::default();
+    sizes.all.insert("space.pad.message_x".to_owned(), craft_theme::SizeValue::Number(28.0));
+    sizes.all.insert("space.pad.message_y".to_owned(), craft_theme::SizeValue::Number(24.0));
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    root.sizes = Arc::new(sizes);
+    let mut fixture = Fixture::new(|ui| {
+        DialogFrame::new("Grid").pad(Pad::Message).show(ui, |ui, _| {
+            Text::new("Snap to grid").show(ui);
+        });
+    });
+    fixture.root(root).root_value(DialogHeaderLook::Band);
+    fixture.settle().record_paint();
+    fixture.frame(Vec::new());
+    let title = fixture.by_role(Role::HEADING).first().map(|node| node.rect).expect("the title is shown");
+    let body = fixture.by_label("Snap to grid").expect("the body text").rect;
+    let mut painted = Vec::new();
+    for clipped in fixture.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
+        flatten(clipped.clip_rect, clipped.shape, &mut painted);
+    }
+    let band = painted
+        .iter()
+        .find_map(|(_, shape)| match shape {
+            egui::Shape::Rect(rect)
+                if rect.fill.a() > 0 && rect.rect.top() < title.top() && rect.rect.bottom() > title.bottom() && rect.rect.bottom() < body.top() =>
+            {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .expect("the title band is painted");
+    let rule = painted
+        .iter()
+        .map(|(_, shape)| shape.visual_bounding_rect())
+        .filter(|rect| rect.is_positive() && rect.height() <= 2.5 && rect.width() >= title.width() / 2.0 && rect.top() >= title.bottom() - 0.5)
+        .filter(|rect| rect.bottom() < body.top())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the header rule is painted");
+    assert!(band.bottom() >= rule.top() - 0.5 && band.bottom() <= rule.bottom() + 0.5, "the band {band:?} ends at the rule {rule:?}");
+}
+
+/// The rows of the dialog [`short_screen`] shows.
+const SHORT_ROWS: [&str; 6] = ["Row 1", "Row 2", "Row 3", "Row 4", "Row 5", "Row 6"];
+
+/// What the dialog [`short_screen`] shows paints.
+struct ShortScreen {
+    /// The texts painted whole inside their clip and the window.
+    seen: Vec<String>,
+    /// The gap from the dialog's top edge to its title.
+    gap: f32,
+    /// The band behind the title, when one is painted.
+    band: Option<Rect>,
+    /// The header's rule.
+    rule: Option<Rect>,
+    /// The body's view: the clip its content shows under.
+    view: Option<Rect>,
+    /// The OK button.
+    ok: Option<Rect>,
+}
+
+/// [`SHORT_ROWS`] as the items of a list.
+struct ShortRows;
+
+impl craft_behavior::DisplayOrder<usize> for ShortRows {
+    fn len(&self) -> usize {
+        SHORT_ROWS.len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+}
+
+impl craft_behavior::ItemSource<usize> for ShortRows {}
+
+/// What a dialog titled "Grid" with [`SHORT_ROWS`] in its body and an OK button paints in a window `height` points
+/// high, under the app's header `look`: the rows as lines of text in the dialog's own scroll, or with `list` as a list
+/// that scrolls itself as the dialog's collection body.
+fn short_screen(height: f32, list: bool, look: Option<craft_ui::dialog::DialogHeaderLook>) -> ShortScreen {
+    use craft_ui::contract::ShowCollection as _;
+    let clip = Rc::new(Cell::new(Rect::NOTHING));
+    let seen_clip = Rc::clone(&clip);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        let dialog = Dialog::new("Grid").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]);
+        let dialog = if list { dialog.collection_body() } else { dialog };
+        dialog.show(ui, |ui, _| {
+            seen_clip.set(ui.clip_rect());
+            if list {
+                craft_ui::list::List::new("Rows").show_items(ui, &ShortRows, &mut |key, _| craft_ui::list::ListRow::new(SHORT_ROWS[*key]));
+                return;
+            }
+            for row in SHORT_ROWS {
+                Text::new(row).show(ui);
+            }
+        });
+    });
+    fixture.window(vec2(640.0, height));
+    if let Some(look) = look {
+        fixture.root_value(look);
+    }
+    fixture.settle().record_paint();
+    fixture.frame(Vec::new());
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(640.0, height));
+    let dialog = dialog_rect(&fixture).expect("the dialog is shown");
+    let title = fixture.by_role(Role::HEADING).first().map(|node| node.rect).expect("the title is shown");
+    let mut painted = Vec::new();
+    for clipped in fixture.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
+        flatten(clipped.clip_rect, clipped.shape, &mut painted);
+    }
+    let seen = painted
+        .iter()
+        .filter_map(|(clip, shape)| match shape {
+            egui::Shape::Text(text) => {
+                let rect = text.visual_bounding_rect();
+                clip.intersect(window).expand(0.5).contains_rect(rect).then(|| text.galley.text().to_owned())
+            }
+            _ => None,
+        })
+        .collect();
+    let band = painted.iter().find_map(|(_, shape)| match shape {
+        egui::Shape::Rect(rect)
+            if rect.fill.a() > 0 && rect.rect.top() < title.top() && rect.rect.bottom() > title.bottom() && rect.rect.width() < dialog.width() =>
+        {
+            Some(rect.rect)
+        }
+        _ => None,
+    });
+    let rule = painted
+        .iter()
+        .map(|(_, shape)| shape.visual_bounding_rect())
+        .filter(|rect| rect.is_positive() && rect.height() <= 2.5 && rect.width() >= title.width() / 2.0 && rect.top() >= title.bottom() - 0.5)
+        .min_by(|a, b| a.top().total_cmp(&b.top()));
+    let (view, ok) = (clip.get(), fixture.by_label("OK").map(|node| node.rect));
+    ShortScreen { seen, gap: title.top() - dialog.top(), band, rule, view: view.is_positive().then_some(view), ok }
+}
+
+/// A dialog keeps its title row the whole padding off its top edge where the screen has room, and gives up half of it
+/// on a screen too short for that room, a row of its body and its buttons: the buttons come into view on a shorter
+/// screen, and a row of the body with them. The body's view then stops as far above the buttons as with the whole
+/// room, and a band behind the title still ends at the rule. The same holds for a list that scrolls itself.
+#[trial]
+fn a_dialog_on_a_short_screen_gives_up_title_room_for_its_buttons_and_a_row() {
+    let shows = |shown: &ShortScreen, text: &str| shown.seen.iter().any(|seen| seen == text);
+    let to_ok = |shown: &ShortScreen| {
+        let (view, ok) = (shown.view.expect("the body's view"), shown.ok.expect("the OK button"));
+        ok.top() - view.bottom()
+    };
+    for list in [false, true] {
+        let kind = if list { "list" } else { "text" };
+        let tall = short_screen(600.0, list, None);
+        for text in SHORT_ROWS.iter().chain(&["OK", "Grid"]) {
+            assert!(shows(&tall, text), "{kind}: {text} shows on a tall screen: {:?}", tall.seen);
+        }
+        let (mut first_ok, mut first_row) = (None, None);
+        for height in (40..=300).step_by(2).map(|height| height as f32) {
+            let shown = short_screen(height, list, None);
+            if first_ok.is_none() && shows(&shown, "OK") {
+                first_ok = Some((height, shown.gap));
+            }
+            if shows(&shown, SHORT_ROWS[0]) {
+                assert!(shows(&shown, "OK"), "{kind}: at {height} the buttons show with the first row: {:?}", shown.seen);
+                first_row = Some((height, shown));
+                break;
+            }
+        }
+        let (ok_height, ok_gap) = first_ok.expect("the buttons come into view on some screen");
+        let (row_height, row) = first_row.expect("a row comes into view on some screen");
+        assert!(ok_gap < tall.gap - 0.5, "{kind}: at {ok_height} the title gives up room for the buttons: {ok_gap} against {}", tall.gap);
+        assert!(row.gap < tall.gap - 0.5, "{kind}: at {row_height} the title gives up room for a row: {} against {}", row.gap, tall.gap);
+        // A little taller, the title keeps its whole room while the body still scrolls.
+        let whole = (row_height as usize..=600)
+            .step_by(2)
+            .map(|height| short_screen(height as f32, list, None))
+            .find(|shown| shown.gap >= tall.gap - 0.5)
+            .expect("the title keeps its whole room on some screen");
+        assert!(!shows(&whole, SHORT_ROWS[SHORT_ROWS.len() - 1]), "{kind}: the body still scrolls with the whole room: {:?}", whole.seen);
+        let (short, full) = (to_ok(&row), to_ok(&whole));
+        assert!((short - full).abs() < 0.5, "{kind}: the body's view stops as far above the buttons: {short} against {full}");
+        if !list {
+            let band = short_screen(row_height, list, Some(craft_ui::dialog::DialogHeaderLook::Band));
+            let (band, rule) = (band.band.expect("the title band is painted"), band.rule.expect("the header's rule is painted"));
+            assert!(band.bottom() >= rule.top() - 0.5 && band.bottom() <= rule.bottom() + 0.5, "the band {band:?} ends at the rule {rule:?}");
+        }
+    }
+}
+
+/// Every shape `shape` holds, each with the clip it is painted under.
+fn flatten(clip: Rect, shape: egui::Shape, out: &mut Vec<(Rect, egui::Shape)>) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flatten(clip, shape, out)),
+        shape => out.push((clip, shape)),
+    }
 }
 
 /// The title of the hosted modal the nudge and popup trials open.
@@ -1357,6 +1971,45 @@ fn typing_in_a_freshly_opened_dialog_replaces_its_first_field() {
     assert_eq!(typed_into, [Some("7".to_owned()), Some("7".to_owned())]);
 }
 
+/// A dialog that opens on a field that selects the name selects only the name, so typing keeps a file name's extension.
+#[trial]
+fn a_dialog_opening_on_a_name_field_selects_the_name_without_its_extension() {
+    let name = Rc::new(RefCell::new("Area.js".to_owned()));
+    let held = name.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        Dialog::new("Rename")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                let mut text = held.borrow().clone();
+                TextField::new("Name", Bind::bound(&mut text)).select_name_on_focus().show(ui);
+                *held.borrow_mut() = text;
+            });
+    });
+    fixture.settle();
+    assert!(fixture.focused().is_some(), "the name field has the focus");
+    fixture.type_text("Region");
+    fixture.idle(2);
+    assert_eq!(*name.borrow(), "Region.js", "typing replaced the name and kept the extension");
+}
+
+/// A dialog that opens on a single-line field whose text is longer than the field shows the text's start, as a field
+/// nobody has touched does, while the whole text stays selected so typing replaces it.
+#[trial]
+fn a_dialog_that_opens_on_a_long_name_shows_its_start() {
+    let long = "A very long source clip name from the camera card 0001 final take of the second act, scene 14".to_owned();
+    let name = Rc::new(RefCell::new(long.clone()));
+    let mut fixture = first_field_dialog(name.clone(), Rc::new(Cell::new(Some(1.0))), false);
+    fixture.settle();
+    let run = fixture.texts().iter().find(|text| text.text == long).cloned().expect("the name is painted");
+    assert!(run.rect.width() > run.clip.width(), "the name is longer than its field: {run:?}");
+    assert!(run.rect.left() >= run.clip.left() - 0.5, "the name's start shows, not its end: {run:?}");
+    fixture.type_text("7");
+    fixture.idle(2);
+    assert_eq!(*name.borrow(), "7", "the whole name was selected");
+}
+
 /// A dialog around an icon picker takes its size from the picker, so the category picked does not resize or move it.
 #[trial]
 fn a_dialog_around_the_icon_picker_keeps_its_size_across_categories() {
@@ -1534,6 +2187,76 @@ fn a_dialog_takes_its_padding_and_footer_button_height_from_the_dialog_sizes() {
     );
 }
 
+/// A resizable dialog whose body is a pick list (`LeastWidth::ListDialog`) opens at least `size.dialog.list` wide over a
+/// narrow body, so it keeps one width as a search narrows its rows, where a dialog without the role follows its content;
+/// an app that sets no list width keeps its list dialogs as wide as its others. Guards against a list dialog's least
+/// width lost in a resizable modal layer, which the size it opens at bypassed.
+#[trial]
+fn a_list_dialog_opens_at_the_apps_list_width_over_a_narrow_body() {
+    let shown = |list: Option<f32>, role: Option<craft_ui::contract::LeastWidth>| {
+        let mut sizes = craft_theme::AppSizes::default();
+        if let Some(list) = list {
+            sizes.all.insert("size.dialog.list".to_owned(), craft_theme::SizeValue::Number(list));
+        }
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = Arc::new(sizes);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let mut dialog =
+                Dialog::new("Presets").opened(Bind::bound(&mut open)).resizable(true).buttons([FooterButton::new("OK", DialogRole::Accept)]);
+            if let Some(role) = role {
+                dialog = dialog.least_width(role);
+            }
+            dialog.show(ui, |ui, _| {
+                Text::new("Short").show(ui);
+            });
+        });
+        fixture.root(root).room(vec2(1400.0, 900.0)).settle();
+        dialog_rect(&fixture).expect("the dialog shows").width()
+    };
+    let list = Some(craft_ui::contract::LeastWidth::ListDialog);
+    let plain = shown(Some(700.0), None);
+    let wide = shown(Some(700.0), list);
+    assert!(wide >= 700.0, "the list dialog opens at least the app's list width: {wide}");
+    assert!(wide > plain + 100.0, "a dialog without the role keeps to its content: {plain} against {wide}");
+    let unset = shown(None, list);
+    assert!((unset - shown(None, None)).abs() < 0.5, "with no list width set, a list dialog is as wide as any other: {unset}");
+}
+
+/// A content-sized dialog whose body is a table (`LeastWidth::TableDialog`) opens at least `size.dialog.table` wide over
+/// a narrower body, where a dialog without the role follows its content; an app that sets no table width keeps its
+/// table dialogs as wide as its others (the token follows `size.dialog.least`).
+#[trial]
+fn a_table_dialog_opens_at_the_apps_table_width_and_follows_the_least_width_unset() {
+    let shown = |table: Option<f32>, role: Option<craft_ui::contract::LeastWidth>| {
+        let mut sizes = craft_theme::AppSizes::default();
+        if let Some(table) = table {
+            sizes.all.insert("size.dialog.table".to_owned(), craft_theme::SizeValue::Number(table));
+        }
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = Arc::new(sizes);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let mut dialog = Dialog::new("Relink").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]);
+            if let Some(role) = role {
+                dialog = dialog.least_width(role);
+            }
+            dialog.show(ui, |ui, _| {
+                Text::new("Short").show(ui);
+            });
+        });
+        fixture.root(root).room(vec2(1400.0, 900.0)).settle();
+        dialog_rect(&fixture).expect("the dialog shows").width()
+    };
+    let table = Some(craft_ui::contract::LeastWidth::TableDialog);
+    let plain = shown(Some(700.0), None);
+    let wide = shown(Some(700.0), table);
+    assert!(wide >= 700.0, "the table dialog opens at least the app's table width: {wide}");
+    assert!(wide > plain + 100.0, "a dialog without the role keeps to its content: {plain} against {wide}");
+    let unset = shown(None, table);
+    assert!((unset - shown(None, None)).abs() < 0.5, "with no table width set, a table dialog is as wide as any other: {unset}");
+}
+
 /// A dialog dragged by its title stays where it was dropped when it closes and opens again and when the window
 /// shrinks: it does not snap back to the middle of the window.
 #[trial]
@@ -1691,4 +2414,411 @@ fn a_dialog_that_finishes_after_its_pass_ran_hands_the_next_keys_to_its_opener()
     assert_eq!(modal_seen.borrow().first(), Some(&false), "the frame after the close sees no modal layer");
     fixture.idle(2);
     assert_eq!(*below.borrow(), "x", "the typing of the frame after the close reached the opener's field");
+}
+
+/// The room between a prompt's message and its paragraph under the root value `look`, and the row gap.
+fn prompt_paragraph_gap(look: craft_ui::dialog::PromptLook) -> (f32, f32) {
+    let row = Rc::new(Cell::new(0.0));
+    let seen = Rc::clone(&row);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(craft_ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.row);
+        Prompt::new("Replace the file?", "A file with this name exists.")
+            .paragraph("Replacing it overwrites its contents.")
+            .answers([FooterButton::new("Replace", DialogRole::Accept)])
+            .show(ui);
+    });
+    fixture.root_value(look).room(vec2(1200.0, 800.0)).idle(6);
+    let rect = |text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect).unwrap_or_else(|| panic!("{text} shows"));
+    (rect("Replacing it overwrites its contents.").top() - rect("A file with this name exists.").bottom(), row.get())
+}
+
+/// A prompt's message and paragraphs stand a row apart under the default dialog look, and further apart in a message
+/// box (`PromptLook::Message`, FilmCraft's).
+#[trial]
+fn a_prompts_paragraphs_stand_a_row_apart_unless_the_prompt_is_a_message_box() {
+    use craft_ui::dialog::PromptLook;
+    let (dialog, row) = prompt_paragraph_gap(PromptLook::Dialog);
+    let (message, _) = prompt_paragraph_gap(PromptLook::Message);
+    assert!((dialog - row).abs() < 0.5, "the dialog look's paragraph stands a row ({row}) below the message: {dialog}");
+    assert!(message > dialog + 0.5, "a message box sets its paragraph further off: {message} against {dialog}");
+}
+
+/// A dialog given a least width in points (`LeastWidth::Points`) is that wide inside its padding, whatever its content.
+#[trial]
+fn a_dialog_takes_a_least_width_in_points() {
+    use craft_ui::contract::LeastWidth;
+    let width = |least: Option<LeastWidth>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let dialog = Dialog::new("Rename").opened(Bind::bound(&mut open));
+            let dialog = match least {
+                Some(least) => dialog.least_width(least),
+                None => dialog,
+            };
+            dialog.show(ui, |ui, _| {
+                Text::new("Name").show(ui);
+            });
+        });
+        fixture.settle();
+        fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect.width()).expect("the dialog is shown")
+    };
+    let wide = width(Some(LeastWidth::Points(600)));
+    assert!((600.0..640.0).contains(&wide), "600 points inside the padding: {wide}");
+    assert!(width(None) < 600.0, "the default least is narrower: {}", width(None));
+}
+
+/// The dialog's rect, its title's and its first body text's, with the app's `DialogHeaderLook` when `look` names one.
+fn header_rects(look: Option<craft_ui::dialog::DialogHeaderLook>) -> (Rect, Rect, Rect) {
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Paste Attributes").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+            Text::new("Video Attributes").show(ui);
+        });
+    });
+    if let Some(look) = look {
+        fixture.root_value(look);
+    }
+    fixture.settle();
+    let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    let title = fixture.by_role(craft_ui::contract::Role::HEADING).first().map(|d| d.rect).expect("the title is shown");
+    let body = fixture.by_label("Video Attributes").expect("the body text").rect;
+    (dialog, title, body)
+}
+
+/// FilmCraft's title bar (`DialogHeaderLook::Band`): the title row as high as the ruled one's, and the body nearer the
+/// dialog's top than under the default ruled title row.
+#[trial]
+fn a_band_header_is_tighter_than_the_ruled_one() {
+    let (dialog, title, body) = header_rects(None);
+    let (band_dialog, band_title, band_body) = header_rects(Some(craft_ui::dialog::DialogHeaderLook::Band));
+    let ruled_gap = body.top() - dialog.top();
+    let band_gap = band_body.top() - band_dialog.top();
+    assert!((band_title.height() - title.height()).abs() < 0.5, "the title rows are as high: {band_title:?} against {title:?}");
+    assert!(band_gap < ruled_gap, "the body stands nearer the top: {band_gap} against {ruled_gap}");
+    assert!(band_title.center().y < band_body.top(), "the title stands over the body: {band_title:?} {band_body:?}");
+}
+
+/// PhotoCraft's flat title strip (`DialogHeaderLook::Flat`): the title nearer the dialog's top than under the ruled
+/// row, on the close square's centre line, and the close square in the top end corner, while the body stays put.
+#[trial]
+fn a_flat_header_sets_the_close_square_in_the_corner() {
+    let (dialog, title, body) = header_rects(None);
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Paste Attributes").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+            Text::new("Video Attributes").show(ui);
+        });
+    });
+    fixture.root_value(craft_ui::dialog::DialogHeaderLook::Flat);
+    fixture.settle();
+    let flat_dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    let flat_title = fixture.by_role(craft_ui::contract::Role::HEADING).first().map(|d| d.rect).expect("the title is shown");
+    let flat_body = fixture.by_label("Video Attributes").expect("the body text").rect;
+    let close = fixture.by_label("Close").expect("the close square").rect;
+    assert!(flat_title.top() - flat_dialog.top() < title.top() - dialog.top(), "the title stands nearer the top: {flat_title:?} against {title:?}");
+    assert!((close.center().y - flat_title.center().y).abs() < 1.0, "the title is on the close square's centre line: {flat_title:?} {close:?}");
+    assert!(
+        close.top() - flat_dialog.top() < 1.5 && flat_dialog.right() - close.right() < 1.5,
+        "the close square is in the corner: {close:?} in {flat_dialog:?}"
+    );
+    assert!((close.width() - close.height()).abs() < 0.5, "the close square is square: {close:?}");
+    assert!(flat_body.top() - flat_dialog.top() <= body.top() - dialog.top() + 0.5, "the body stays put: {flat_body:?} against {body:?}");
+}
+
+/// The rects of a Save / Don't Save / Cancel dialog's buttons on Linux and the dialog's, with the app's
+/// `DialogFooterLook` when `look` names one, and the variants its buttons show.
+fn start_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, [Rect; 3], Vec<craft_theme::Variant>) {
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Save Project")
+            .opened(Bind::bound(&mut open))
+            .buttons([
+                FooterButton::new("Save", DialogRole::Accept),
+                FooterButton::new("Don't Save", DialogRole::Alternate),
+                FooterButton::new("Cancel", DialogRole::Cancel),
+            ])
+            .show(ui, |ui, _| {
+                Text::new("Save changes to the project before closing?").show(ui);
+            });
+    });
+    if let Some(look) = look {
+        fixture.root_value(look);
+    }
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} button")).rect;
+    let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    let variants = fixture.styles_of(std::any::type_name::<craft_ui::buttons::Button<'static>>()).iter().map(|style| style.variant).collect();
+    (dialog, [rect("Cancel"), rect("Don't Save"), rect("Save")], variants)
+}
+
+/// By default a dialog's buttons stand at the end edge in the platform's order, the accepting one accented.
+#[trial]
+fn a_dialog_footer_stands_at_the_end_edge_by_default() {
+    let (dialog, [cancel, dont, save], variants) = start_footer(None);
+    assert!(dont.left() < cancel.left() && cancel.left() < save.left(), "Don't Save, Cancel, Save on Linux: {dont:?} {cancel:?} {save:?}");
+    assert!(dialog.right() - save.right() < 20.0, "Save at the end edge: {save:?} in {dialog:?}");
+    assert!(variants.contains(&craft_theme::Variant::PRIMARY), "Save is accented: {variants:?}");
+}
+
+/// FilmCraft's footer (`DialogFooterLook::Start`): Cancel, Don't Save, Save from the start edge, Save in the look of the
+/// others.
+#[trial]
+fn a_start_footer_stands_cancel_first_at_the_start_edge() {
+    let (dialog, [cancel, dont, save], variants) = start_footer(Some(craft_ui::sections::DialogFooterLook::Start));
+    assert!(cancel.left() < dont.left() && dont.left() < save.left(), "Cancel, Don't Save, Save: {cancel:?} {dont:?} {save:?}");
+    assert!(cancel.left() - dialog.left() < 20.0, "Cancel at the start edge: {cancel:?} in {dialog:?}");
+    assert!(dialog.right() - save.right() > 40.0, "the row leaves the end edge: {save:?} in {dialog:?}");
+    assert!(!variants.contains(&craft_theme::Variant::PRIMARY), "no accented button: {variants:?}");
+}
+
+/// FilmCraft's end-edge footer (`DialogFooterLook::End`): Cancel, Don't Save, Save in the start order, at the end edge,
+/// Save accented.
+#[trial]
+fn an_end_footer_stands_the_start_order_at_the_end_edge() {
+    let (dialog, [cancel, dont, save], variants) = start_footer(Some(craft_ui::sections::DialogFooterLook::End));
+    assert!(cancel.left() < dont.left() && dont.left() < save.left(), "Cancel, Don't Save, Save: {cancel:?} {dont:?} {save:?}");
+    assert!(dialog.right() - save.right() < 20.0, "Save at the end edge: {save:?} in {dialog:?}");
+    assert!(variants.contains(&craft_theme::Variant::PRIMARY), "Save is accented: {variants:?}");
+}
+
+/// A footer that orders by start places stands its buttons by them under `DialogFooterLook::End` too: OK, then Cancel.
+#[trial]
+fn an_end_footer_keeps_the_start_places() {
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Export Frame")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("Cancel", DialogRole::Cancel).start_place(1), FooterButton::new("OK", DialogRole::Accept).start_place(0)])
+            .show(ui, |ui, _| {
+                Text::new("A body wide enough to leave room before the buttons at the end edge.").show(ui);
+            });
+    });
+    fixture.root_value(craft_ui::sections::DialogFooterLook::End);
+    fixture.os(Os::Windows);
+    fixture.settle();
+    assert_eq!(left_to_right(&fixture, &["Cancel", "OK"]), ["OK", "Cancel"], "OK, then Cancel, on every OS");
+}
+
+/// `DialogHost::key_env` shows the dialogs of one key with their own app values: an end-edge footer in an app whose
+/// root stands its footers at the start.
+#[trial]
+fn a_hosts_key_env_reaches_the_dialogs_of_that_key() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    fixture.root_value(craft_ui::sections::DialogFooterLook::Start);
+    fixture.os(Os::Linux);
+    host.borrow_mut().key_env("unsaved", |values| {
+        values.set(craft_ui::sections::DialogFooterLook::End);
+    });
+    host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").automation_key("unsaved")));
+    fixture.idle(6);
+    let variants: Vec<craft_theme::Variant> =
+        fixture.styles_of(std::any::type_name::<craft_ui::buttons::Button<'static>>()).iter().map(|style| style.variant).collect();
+    assert!(variants.contains(&craft_theme::Variant::PRIMARY), "the keyed dialog's Save is accented: {variants:?}");
+}
+
+/// An accepted opening that reads its environment during hidden confirmation, returning no answer until ready.
+struct ConfirmEnv<const N: usize> {
+    look: Option<&'static str>,
+    ready: Arc<AtomicBool>,
+}
+
+impl<const N: usize> StackDialog for ConfirmEnv<N> {
+    type Result = craft_ui::sections::DialogFooterLook;
+
+    fn id(&self) -> DialogId {
+        dialog_id("confirm-env")
+    }
+
+    fn look_key(&self) -> Option<&str> {
+        self.look
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        panic!("the earlier opening hides this dialog");
+    }
+
+    fn held_state(&self) -> Option<craft_ui::dialog::HeldOk> {
+        Some(craft_ui::dialog::HeldOk::Accepted)
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
+    }
+
+    fn confirm_in(&mut self, ui: &Ui) -> Option<Self::Result> {
+        self.ready.load(Ordering::Relaxed).then(|| craft_ui::runtime::env::Env::of(ui).get::<Self::Result>())
+    }
+}
+
+/// Hidden confirmation uses the look key, even when the dialog has no command key. Missing keys inherit the caller.
+#[trial]
+fn hidden_confirmation_inherits_its_key_env() {
+    use craft_ui::sections::DialogFooterLook;
+
+    for (look, expected) in [(Some("keyed"), DialogFooterLook::End), (Some("other"), DialogFooterLook::Start), (None, DialogFooterLook::Start)] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = running(&host);
+        fixture.root_value(DialogFooterLook::Start);
+        host.borrow_mut().key_env("keyed", |values| {
+            values.set(DialogFooterLook::End);
+        });
+        host.borrow_mut().open(Probe::<1>::new("confirm-env"));
+        host.borrow_mut().open(ConfirmEnv::<1> { look, ready: Arc::new(AtomicBool::new(true)) });
+        fixture.idle(1);
+        assert_eq!(host.borrow_mut().take::<ConfirmEnv<1>>(), Some(DialogResult::Ok(expected)), "look key: {look:?}");
+        assert!(host.borrow().is_open::<Probe<1>>(), "the earlier opening stays open");
+    }
+}
+
+/// A confirmation without an answer keeps its opening, allows other openings to finish, and retries in its own env.
+#[trial]
+fn hidden_confirmation_keeps_its_key_env_when_retried() {
+    use craft_ui::sections::DialogFooterLook;
+
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    fixture.root_value(DialogFooterLook::Start);
+    host.borrow_mut().key_env("keyed", |values| {
+        values.set(DialogFooterLook::End);
+    });
+    host.borrow_mut().open(Probe::<1>::new("confirm-env"));
+    let ready = Arc::new(AtomicBool::new(false));
+    host.borrow_mut().open(ConfirmEnv::<1> { look: Some("keyed"), ready: ready.clone() });
+    host.borrow_mut().open(ConfirmEnv::<2> { look: None, ready: Arc::new(AtomicBool::new(true)) });
+    fixture.idle(1);
+    assert_eq!(
+        host.borrow_mut().take::<ConfirmEnv<2>>(),
+        Some(DialogResult::Ok(DialogFooterLook::Start)),
+        "the keyed values do not reach another opening"
+    );
+    assert!(host.borrow().is_open::<ConfirmEnv<1>>(), "the unanswered opening stays open");
+    assert_eq!(host.borrow_mut().take::<ConfirmEnv<1>>(), None, "no answer was stored for the unfinished opening");
+    ready.store(true, Ordering::Relaxed);
+    fixture.idle(1);
+    assert_eq!(host.borrow_mut().take::<ConfirmEnv<1>>(), Some(DialogResult::Ok(DialogFooterLook::End)), "the retry uses the same keyed values");
+    assert!(!host.borrow().is_open::<ConfirmEnv<1>>());
+}
+
+/// The Data Recovery question answers no command: the control channel lists it with no key, as before apps could set
+/// its look apart. `key_env("recovery")` still reaches it through its look key, and without that call it keeps the
+/// root's look.
+#[trial]
+fn the_recovery_question_lists_no_key_and_takes_its_key_env() {
+    let accented = |keyed: bool| {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = running(&host);
+        fixture.root_value(craft_ui::sections::DialogFooterLook::Start);
+        fixture.os(Os::Linux);
+        if keyed {
+            host.borrow_mut().key_env("recovery", |values| {
+                values.set(craft_ui::sections::DialogFooterLook::End);
+            });
+        }
+        host.borrow_mut().open(RecoveryDialog::new(RecoveredDocument::new("poster", "poster.psd", Duration::from_secs(60))));
+        fixture.idle(6);
+        let listed: Vec<Option<String>> = host.borrow().open_dialogs().into_iter().map(|dialog| dialog.key).collect();
+        assert_eq!(listed, [None], "the question is listed with no key");
+        let styles = fixture.styles_of(std::any::type_name::<craft_ui::buttons::Button<'static>>());
+        styles.iter().any(|style| style.variant == craft_theme::Variant::PRIMARY)
+    };
+    assert!(!accented(false), "without its key env the question keeps the root's footer");
+    assert!(accented(true), "key_env(\"recovery\") reaches the question");
+}
+
+/// Under FilmCraft's footer (`DialogFooterLook::Start`) the unsaved question reads Cancel, Don't Save, Save from the
+/// start edge on every platform, as its old form dialog did, whatever places its buttons fix.
+#[trial]
+fn a_start_footer_asks_cancel_dont_save_save() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = running(&host);
+        fixture.root_value(craft_ui::sections::DialogFooterLook::Start);
+        fixture.os(os);
+        host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd")));
+        fixture.idle(6);
+        let order = left_to_right(&fixture, &["Save", "Don't Save", "Cancel"]);
+        assert_eq!(order, ["Cancel", "Don't Save", "Save"], "{os:?}: Cancel, Don't Save, Save");
+    }
+}
+
+/// The rects of a dialog's footer content ("Import…") and its Cancel and OK, and the dialog's, with the app's
+/// `DialogFooterLook` when `look` names one.
+fn leading_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, Rect, Rect, Rect) {
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Preset Manager")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)])
+            .footer(|ui, _| {
+                craft_ui::buttons::Button::new("Import…").show(ui);
+            })
+            .show(ui, |ui, _| {
+                Text::new("A list of presets wide enough to leave room between the footer's two groups.").show(ui);
+            });
+    });
+    if let Some(look) = look {
+        fixture.root_value(look);
+    }
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} button")).rect;
+    let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    (dialog, rect("Import…"), rect("Cancel"), rect("OK"))
+}
+
+/// A dialog's footer content stands at the start edge and its buttons at the end edge, under either footer look.
+#[trial]
+fn a_dialogs_footer_content_holds_the_start_edge_apart_from_its_buttons() {
+    for look in [None, Some(craft_ui::sections::DialogFooterLook::Start)] {
+        let (dialog, import, cancel, ok) = leading_footer(look);
+        assert!(import.left() - dialog.left() < 20.0, "{look:?}: the content at the start edge: {import:?} in {dialog:?}");
+        assert!(dialog.right() - ok.right() < 20.0, "{look:?}: the buttons at the end edge: {ok:?} in {dialog:?}");
+        assert!(cancel.left() - import.right() > 40.0, "{look:?}: room between the groups: {import:?} {cancel:?}");
+        assert!(dialog.width() < 700.0, "{look:?}: the dialog keeps the width its body asks for: {dialog:?}");
+    }
+}
+
+/// A prompt's `box_width` keeps its content at least that wide in either prompt look.
+#[trial]
+fn a_prompts_box_width_holds_its_width() {
+    for message in [false, true] {
+        let width = |box_width: Option<f32>| {
+            let mut fixture = Fixture::new(move |ui| {
+                let prompt = Prompt::new("Clip Mismatch", "This clip does not match.").answers([FooterButton::new("OK", DialogRole::Accept)]);
+                let prompt = match box_width {
+                    Some(points) => prompt.box_width(craft_ui::contract::LeastWidth::Points(points as u16)),
+                    None => prompt,
+                };
+                let _ = prompt.show(ui);
+            });
+            if message {
+                fixture.root_value(craft_ui::dialog::PromptLook::Message);
+            }
+            fixture.room(vec2(1200.0, 800.0)).settle();
+            fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect.width()).expect("the prompt shows")
+        };
+        let (own, held) = (width(None), width(Some(600.0)));
+        assert!(held >= 600.0 && held > own, "message look {message}: {own} then {held}");
+    }
+}
+
+/// `DialogButtonSize` gives a dialog's footer buttons its least width and its height.
+#[trial]
+fn a_dialog_button_size_sizes_the_footer_buttons() {
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Preferences")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)])
+            .show(ui, |ui, _| {
+                Text::new("General").show(ui);
+            });
+    });
+    fixture.root_value(craft_ui::buttons::DialogButtonSize::new(82.0, 30.0));
+    fixture.settle();
+    let ok = fixture.by_label("OK").expect("the OK button").rect;
+    assert!(ok.width() >= 82.0, "OK is at least 82 across: {ok:?}");
+    assert!((ok.height() - 30.0).abs() < 0.5, "OK is 30 high: {ok:?}");
 }

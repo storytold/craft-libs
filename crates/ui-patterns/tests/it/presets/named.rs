@@ -1,9 +1,16 @@
-//! `NamedPresetRow`: F2 on the picker renames a user preset and nothing else; New… opens the name prompt.
+//! `NamedPresetRow`: F2 on the picker renames a user preset and nothing else; New… opens the name prompt; the Icons
+//! style's Delete deletes only a user preset and its Save opens the prompt under the row.
 
-use craft_ui::contract::{Bind, Role};
+use craft_theme::Variant;
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, Role, ShowContainer as _};
+use craft_ui::dialog::Dialog;
 use craft_ui::patterns::presets::{
-    NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState,
+    BuiltInMark, NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PresetExport, PresetFileRequest, PresetFiles, PresetFns, PresetPicker,
+    PresetRow, PresetSource, PresetState,
 };
+use craft_ui::runtime::env::with_env;
+use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
 use std::cell::RefCell;
@@ -26,7 +33,17 @@ fn rig(style: NamedPresetStyle, current: u32) -> Rig {
     let mut state = PresetState::<u32>::new();
     let mut fixture = Fixture::new(move |ui| {
         let picker = PresetPicker::new("Contour", Bind::bound(&mut value), &rows, Bind::bound(&mut state));
-        let out = NamedPresetRow::new("Contour preset", picker).style(style).suggest_name("Contour 3").built_in(|key| *key == LINEAR).show(ui);
+        let files = PresetFiles::new("contours", "Contours", &["json"])
+            .replace(true)
+            .reveal_folder(true)
+            .export(|_: Option<&u32>| Some(PresetExport::new("Contour.json", Vec::new())));
+        let out = NamedPresetRow::new("Contour preset", picker)
+            .style(style)
+            .suggest_name("Contour 3")
+            .built_in(|key| *key == LINEAR)
+            .files(&files)
+            .automation_key("contour")
+            .show(ui);
         seen.borrow_mut().extend(out.events);
     });
     fixture.settle();
@@ -57,6 +74,110 @@ fn f2_on_the_picker_renames_a_user_preset_and_enter_reports_the_name() {
     );
 }
 
+/// Every style keys Save and Delete the same way, and the prompt's field and OK appear under the row's key once open.
+/// The file entries shown on the row are keyed apart from Save (New…), each once.
+#[trial]
+fn a_keyed_row_names_save_delete_and_the_prompt_parts_in_every_style() {
+    for style in [NamedPresetStyle::Buttons, NamedPresetStyle::Menu, NamedPresetStyle::Icons] {
+        let mut rig = rig(style, MINE);
+        assert!(rig.fixture.tree().find_key("contour.name").is_empty(), "{style:?}: no prompt before it opens");
+        if style == NamedPresetStyle::Icons {
+            for key in ["contour.save", "contour.delete"] {
+                assert_eq!(rig.fixture.tree().find_key(key).len(), 1, "{style:?}: {key}");
+            }
+        }
+        if style != NamedPresetStyle::Menu {
+            for key in ["contour.save", "contour.import", "contour.replace", "contour.export", "contour.folder"] {
+                assert_eq!(rig.fixture.tree().find_key(key).len(), 1, "{style:?}: {key} once");
+            }
+        }
+        rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
+        rig.fixture.key(Key::F2, Modifiers::NONE).settle();
+        for key in ["contour.name", "contour.ok"] {
+            assert_eq!(rig.fixture.tree().find_key(key).len(), 1, "{style:?}: {key} once the prompt is open");
+        }
+    }
+}
+
+/// The prompt under an Icons row is a row of the panel: its commit stands plain beside the field. The prompt with
+/// Cancel ends in the primary commit, as a dialog's footer does.
+#[trial]
+fn only_the_prompt_with_cancel_ends_in_a_primary_commit() {
+    let primary = |style: NamedPresetStyle| {
+        let mut rig = rig(style, MINE);
+        rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
+        rig.fixture.key(Key::F2, Modifiers::NONE).settle();
+        assert!(rig.prompt().is_some(), "{style:?}: F2 opened the prompt");
+        rig.fixture.styles_of(std::any::type_name::<Button<'static>>()).iter().any(|style| style.variant == Variant::PRIMARY)
+    };
+    assert!(primary(NamedPresetStyle::Buttons), "the prompt with Cancel commits with a primary button");
+    assert!(!primary(NamedPresetStyle::Icons), "the prompt under an Icons row commits with a plain button");
+}
+
+/// A row inside a modal dialog (a settings page) keeps its file entries: the modal gate leaves Load… enabled there,
+/// and a click on it asks the host to open a file.
+#[trial]
+fn the_file_entries_of_a_row_inside_a_modal_dialog_stay_enabled() {
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(MINE, "Mine", 0)]));
+    let mut value = Some(MINE);
+    let mut state = PresetState::<u32>::new();
+    let events: Rc<RefCell<Vec<NamedPresetEvent<u32>>>> = Rc::default();
+    let seen = events.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        let _ = Dialog::new("Settings").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+            let picker = PresetPicker::new("Contour", Bind::bound(&mut value), &rows, Bind::bound(&mut state));
+            let files = PresetFiles::new("contours", "Contours", &["json"]);
+            let out = NamedPresetRow::new("Contour preset", picker).files(&files).automation_key("contour").show(ui);
+            seen.borrow_mut().extend(out.events);
+        });
+    });
+    fixture.room(egui::Vec2::new(900.0, 700.0)).settle();
+    let import = fixture
+        .tree()
+        .find_key("contour.import")
+        .into_iter()
+        .next()
+        .and_then(|node| fixture.target(node))
+        .expect("the row's Load… inside the dialog");
+    assert!(!fixture.tree().is_disabled_key(import.node), "Load… is enabled inside a modal dialog");
+    fixture.click(&import).settle();
+    let events = events.borrow();
+    assert!(
+        events.iter().any(|event| matches!(event, NamedPresetEvent::File(PresetFileRequest::Open { replace: false, .. }))),
+        "Load… inside the dialog asks to open a file: {events:?}"
+    );
+}
+
+/// An untagged scope names a built-in pick as a user preset's name is named, and still keeps it from being deleted;
+/// the default scope tags it.
+#[trial]
+fn an_untagged_scope_names_a_built_in_pick_alone_and_keeps_it() {
+    for mark in [BuiltInMark::Tagged, BuiltInMark::Untagged] {
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(LINEAR, "Linear", 0), PresetRow::item(MINE, "Mine", 0)]));
+        let mut value = Some(LINEAR);
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(mark);
+                },
+                |ui| {
+                    let picker = PresetPicker::new("Contour", Bind::bound(&mut value), &rows, Bind::bound(&mut state));
+                    let _ = NamedPresetRow::new("Contour preset", picker).style(NamedPresetStyle::Icons).built_in(|key| *key == LINEAR).show(ui);
+                },
+            );
+        });
+        fixture.settle();
+        let tagged = fixture.texts().iter().any(|painted| painted.text.contains("Linear") && painted.text.contains("built-in"));
+        assert_eq!(tagged, mark == BuiltInMark::Tagged, "{mark:?}: the built-in pick's name");
+        assert!(fixture.texts().iter().any(|painted| painted.text.contains("Linear")), "{mark:?}: the pick is named");
+        let delete = fixture.by_label("Delete").expect("the Icons style shows Delete");
+        assert!(fixture.tree().is_disabled_key(delete.node), "{mark:?}: a built-in preset is not deleted");
+    }
+}
+
 #[trial]
 fn f2_on_a_built_in_preset_opens_nothing() {
     let mut rig = rig(NamedPresetStyle::Menu, LINEAR);
@@ -71,4 +192,75 @@ fn the_new_button_opens_the_prompt_with_the_suggestion() {
     let new = rig.fixture.by_label("New…").expect("the Buttons style shows New…");
     rig.fixture.click(&new).settle();
     assert_eq!(rig.prompt().as_deref(), Some("Contour 3"), "New… opened the prompt with the suggested name");
+}
+
+#[trial]
+fn an_icons_row_deletes_a_user_preset_and_keeps_a_built_in() {
+    // A built-in preset, and a value that names no row, leave Delete disabled: a click reports nothing.
+    for current in [LINEAR, 99] {
+        let mut rig = rig(NamedPresetStyle::Icons, current);
+        let delete = rig.fixture.by_label("Delete").expect("the Icons style shows Delete");
+        assert!(rig.fixture.tree().is_disabled_key(delete.node), "Delete is disabled on preset {current}");
+        rig.fixture.click(&delete).settle();
+        let events = rig.events.borrow();
+        assert!(!events.iter().any(|event| matches!(event, NamedPresetEvent::Delete(_))), "a disabled Delete deletes nothing: {events:?}");
+    }
+
+    let mut rig = rig(NamedPresetStyle::Icons, MINE);
+    let delete = rig.fixture.by_label("Delete").expect("the Icons style shows Delete");
+    assert!(!rig.fixture.tree().is_disabled_key(delete.node), "Delete is enabled on a user preset");
+    rig.fixture.click(&delete).settle();
+    {
+        let events = rig.events.borrow();
+        assert!(events.iter().any(|event| matches!(event, NamedPresetEvent::Delete(MINE))), "Delete reported the user preset: {events:?}");
+    }
+
+    assert_eq!(rig.prompt(), None, "the row opens without the prompt");
+    let save = rig.fixture.by_label("Save as New Preset…").expect("the Icons style shows Save");
+    rig.fixture.click(&save).settle();
+    assert_eq!(rig.prompt().as_deref(), Some("Contour 3"), "Save opened the prompt with the suggested name");
+    let field = rig.fixture.by_role(Role::TEXT_INPUT).into_iter().next().expect("the prompt's field");
+    assert!(field.rect.top() >= save.rect.bottom(), "the prompt sits under the row: {:?} below {:?}", field.rect, save.rect);
+}
+
+/// The Icons style's prompt line holds the name field and its Save on one line: the field takes the room Save leaves,
+/// not the whole line with Save set under it.
+#[trial]
+fn the_icons_prompt_keeps_its_field_and_save_on_one_line() {
+    let mut rig = rig(NamedPresetStyle::Icons, MINE);
+    let open = rig.fixture.by_label("Save as New Preset…").expect("the Icons style shows Save");
+    rig.fixture.click(&open).settle();
+    let field = rig.fixture.by_role(Role::TEXT_INPUT).into_iter().next().expect("the prompt's field");
+    let commit = rig.fixture.by_label("Save").expect("the prompt's Save");
+    assert!(
+        commit.rect.top() < field.rect.bottom() && field.rect.top() < commit.rect.bottom(),
+        "Save shares the field's line: {:?} beside {:?}",
+        commit.rect,
+        field.rect
+    );
+    assert!(field.rect.right() <= commit.rect.left(), "the field ends before Save: {:?} then {:?}", field.rect, commit.rect);
+}
+
+/// The keyed icons of an Icons row from the start edge, with the app's icon order `order`.
+fn icon_order(order: craft_ui::patterns::presets::NamedPresetIconOrder) -> Vec<&'static str> {
+    let mut rig = rig(NamedPresetStyle::Icons, MINE);
+    rig.fixture.root_value(order).room(egui::Vec2::new(1200.0, 300.0)).settle();
+    let mut keyed: Vec<(f32, &'static str)> = ["save", "delete", "import", "replace", "export", "folder"]
+        .into_iter()
+        .filter_map(|part| {
+            let node = rig.fixture.tree().find_key(&format!("contour.{part}")).into_iter().next()?;
+            Some((rig.fixture.target(node)?.rect.left(), part))
+        })
+        .collect();
+    keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    keyed.into_iter().map(|(_, part)| part).collect()
+}
+
+/// An Icons row stands Delete after Save by default, and at the end under `NamedPresetIconOrder::DeleteLast`
+/// (FilmCraft's Label Color Presets), after the file entries.
+#[trial]
+fn an_icons_row_can_stand_delete_last() {
+    use craft_ui::patterns::presets::NamedPresetIconOrder;
+    assert_eq!(icon_order(NamedPresetIconOrder::Standard), ["save", "delete", "import", "replace", "export", "folder"]);
+    assert_eq!(icon_order(NamedPresetIconOrder::DeleteLast), ["save", "import", "replace", "export", "folder", "delete"]);
 }

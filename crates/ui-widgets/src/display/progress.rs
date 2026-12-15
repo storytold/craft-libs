@@ -5,7 +5,7 @@ use crate::primitives::{PaintShape, StrokeWidth};
 use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, TrackLook};
 use craft_behavior::{Flow, Metrics, Sense};
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Stateful, Variant};
+use craft_theme::{Rgba, Stateful, Variant, ensure_contrast, non_text_contrast_min};
 use egui::{CornerRadius, Rect, Response, Vec2};
 
 #[cfg(feature = "suite")]
@@ -94,13 +94,27 @@ fn dashes(width: f32, thickness: f32) -> Vec<(f32, f32)> {
 }
 
 /// The track of a bar: a sunken, edged groove two value-track grooves thick.
-fn bar_track(cx: &StyleCx<'_>) -> TrackLook {
+pub fn bar_track(cx: &StyleCx<'_>) -> TrackLook {
     let colors = &cx.tokens.color;
     let mut track = cx.track();
     let sunken = cx.color(colors.surface.sunken);
     track.unfilled = Stateful::new(sunken);
     track.thickness = cx.tokens.size.groove * THICKNESS_IN_GROOVES;
     track
+}
+
+/// The variant fill when it conveys a reading against [`bar_track`].
+/// Other roles use the same solid as a background for text and icons.
+/// Keep their palette and the variant's disabled treatment intact.
+pub fn bar_fill(cx: &StyleCx<'_>) -> Stateful<StyleColor> {
+    let well = cx.tokens.color.surface.sunken;
+    let minimum = non_text_contrast_min(cx.contrast());
+    let mut fill = cx.variant_look().fill;
+    let states = &mut fill.off;
+    for ink in [&mut states.rest, &mut states.hover, &mut states.pressed] {
+        *ink = cx.color(ensure_contrast(Rgba::from(ink.egui()), well, minimum));
+    }
+    fill
 }
 
 impl Component for Progress {
@@ -116,7 +130,7 @@ impl Component for Progress {
         ProgressStyle {
             metrics: Metrics::new(),
             track: bar_track(cx),
-            fill: cx.variant_look().fill,
+            fill: bar_fill(cx),
             radius: crate::style::UiTokens::corner(cx.tokens.shape.radius.pill),
             length: cx.tokens.size.length.track,
         }

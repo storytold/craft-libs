@@ -34,6 +34,14 @@ impl FmtDelta {
         self.underline == Some(true)
     }
 
+    fn font_size(&self, inherited: Option<f32>) -> Option<f32> {
+        let size = self.size.or(inherited);
+        match self.size_pct {
+            Some(percent) => Some((size.unwrap_or(12.0) * percent / 100.0).clamp(1.0, 1638.0)),
+            None => size,
+        }
+    }
+
     fn apply(&self, f: &mut Fmt) {
         macro_rules! set {
             ($($k:ident),*) => { $( if let Some(v) = self.$k.clone() { f.$k = v; } )* };
@@ -65,12 +73,7 @@ impl FmtDelta {
         if self.background.is_some() {
             f.background = self.background;
         }
-        if self.size.is_some() {
-            f.size = self.size;
-        }
-        if let Some(p) = self.size_pct {
-            f.size = Some((f.size.unwrap_or(12.0) * p / 100.0).clamp(1.0, 1638.0));
-        }
+        f.size = self.font_size(f.size);
         if let Some(fam) = &self.font {
             f.font = Some(fam.clone());
         }
@@ -107,6 +110,8 @@ fn underline_kind(a: &Attrs) -> Underline {
     let words = get(a, "style:text-underline-mode").is_some_and(|m| m.trim() == "skip-white-space");
     match style {
         "dotted" => Underline::Dotted,
+        // A dash at a bold width is the heavy dash (`w:u w:val="dashedHeavy"`).
+        "dash" | "long-dash" if bold => Underline::DashHeavy,
         "dash" | "long-dash" => Underline::Dash,
         "dot-dash" => Underline::DotDash,
         "dot-dot-dash" => Underline::DotDotDash,
@@ -249,6 +254,8 @@ struct StyleInfo {
     display: Option<String>,
     auto: bool,
     fmt: FmtDelta,
+    /// A common paragraph or text style's signed point offset from its parent.
+    relative_size: Option<f32>,
     align: Option<Align>,
     page_break: bool,
     /// `fo:break-before="column"`: its paragraphs start a column.
@@ -280,6 +287,9 @@ struct StyleInfo {
     table_rel_width: Option<f32>,
     /// A table style's own space above and below (`fo:margin-top`, `fo:margin-bottom`), points.
     table_space: [Option<f32>; 2],
+    /// A table style's direction (§20.404.7 `style:writing-mode` of `style:table-properties`):
+    /// its columns run right to left (`rl-tb`) or left to right (`lr-tb`).
+    table_rtl: Option<bool>,
     /// A table-row style's `style:table-row-properties`: its height (`style:row-height`, exact)
     /// or least height (`style:min-row-height`), points.
     row_height: Option<(f32, bool)>,
@@ -480,6 +490,13 @@ pub(super) enum Parent {
     Named(String),
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many custom paragraph styles [`Styles::named_style`] has built on this thread (tests:
+    /// each style is built once, however many paragraphs name it).
+    pub(super) static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A custom paragraph style as a document style: its name, parent and own formatting.
 #[derive(Clone, Debug)]
 pub(super) struct NamedStyle {
@@ -613,11 +630,23 @@ pub(super) fn parse_border(v: &str) -> Option<Border> {
     any.then_some(b)
 }
 
-/// The properties element a table column's or row's `style:default-style` (of `family`) holds.
+/// The properties element a table's, table column's or row's `style:default-style` (of
+/// `family`) holds.
 fn table_default_props(family: Option<&str>) -> Option<&'static str> {
     match family {
+        Some("table") => Some("table-properties"),
         Some("table-column") => Some("table-column-properties"),
         Some("table-row") => Some("table-row-properties"),
+        _ => None,
+    }
+}
+
+/// The direction `style:table-properties` gives a table (§20.404.7 `style:writing-mode`): right
+/// to left (`rl-tb`) or left to right (`lr-tb`).
+fn table_rtl_of(a: &Attrs) -> Option<bool> {
+    match get(a, "style:writing-mode").map(str::trim) {
+        Some("rl-tb" | "rl") => Some(true),
+        Some("lr-tb" | "lr") => Some(false),
         _ => None,
     }
 }
@@ -681,6 +710,7 @@ fn style_child(name: &str, q: &str, a: &Attrs, s: &mut StyleInfo) -> bool {
                     *slot = Some(v.clamp(0.0, MAX_LEN));
                 }
             }
+            s.table_rtl = table_rtl_of(a).or(s.table_rtl);
         }
         "table-row-properties" => {
             s.table_background = table_background_of(a).or(s.table_background);
@@ -730,12 +760,13 @@ fn style_child(name: &str, q: &str, a: &Attrs, s: &mut StyleInfo) -> bool {
     true
 }
 
-/// The text direction a `style:writing-mode` names: top to bottom turned down, bottom to top
-/// turned up, the rest across.
+/// The text direction a `style:writing-mode` names: top to bottom turned down (its lines
+/// stacking from left to right for `tb-lr`), bottom to top turned up, the rest across.
 pub(super) fn writing_direction(m: &str) -> craft_wordmodel::props::TextDirection {
     use craft_wordmodel::props::TextDirection;
     match m.trim() {
-        "tb-rl" | "tb-lr" | "tb" => TextDirection::Down,
+        "tb-rl" | "tb" => TextDirection::Down,
+        "tb-lr" => TextDirection::DownLeftToRight,
         "bt-lr" => TextDirection::Up,
         _ => TextDirection::Horizontal,
     }
@@ -859,11 +890,11 @@ fn text_properties(a: &Attrs, style: &mut StyleInfo, faces: &HashMap<String, Str
         let weight = weight.trim();
         weight.eq_ignore_ascii_case("bold") || weight.parse::<u32>().is_ok_and(|n| n >= 600)
     };
-    // Latin attributes take precedence; Asian and complex-script attributes are fallbacks, to turn
-    // it on: one of those saying normal says nothing of Latin text.
+    // Latin weight takes precedence. Keep the Asian bold fallback until Asian weight has its own
+    // model property. Complex-script weight already has one and is read by script_properties.
     if let Some(weight) = get(a, "fo:font-weight") {
         fmt.bold = Some(is_bold(weight));
-    } else if get(a, "style:font-weight-asian").or_else(|| get(a, "style:font-weight-complex")).is_some_and(is_bold) {
+    } else if get(a, "style:font-weight-asian").is_some_and(is_bold) {
         fmt.bold = Some(true);
     }
     let is_italic = |value: &str| value.trim().eq_ignore_ascii_case("italic") || value.trim().eq_ignore_ascii_case("oblique");
@@ -911,6 +942,8 @@ fn text_properties(a: &Attrs, style: &mut StyleInfo, faces: &HashMap<String, Str
         fmt.size_pct = Some(pct.min(10_000.0));
     } else if let Some(size) = get(a, "fo:font-size").and_then(length).filter(|size| (1.0..=1638.0).contains(size)) {
         fmt.size = Some(size);
+    } else if !style.declared_auto && matches!(style.family.as_deref(), Some("paragraph" | "text")) {
+        style.relative_size = get(a, "style:font-size-rel").and_then(length).filter(|size| size.is_finite());
     }
     if let Some(family) = family_of(a, faces) {
         let family = family.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']).to_string();
@@ -1126,6 +1159,8 @@ pub(super) struct Styles {
     default_column_share: Option<f32>,
     /// `style:default-style` for table rows: `fo:keep-together`, for a row whose style doesn't say.
     default_row_keep: Option<bool>,
+    /// `style:default-style` for tables: their direction, for a table whose style doesn't say.
+    default_table_rtl: Option<bool>,
     /// The named dashes and gradients graphic styles use.
     pub(super) defs: super::strokes::Defs,
     /// Date and time styles (`number:date-style`, `number:time-style`) as Word pictures.
@@ -1133,10 +1168,12 @@ pub(super) struct Styles {
 }
 
 impl Styles {
-    /// A table column's or row's `style:default-style` properties (`props` names which): what a
-    /// column or row whose own style doesn't say falls back on.
+    /// A table's, table column's or row's `style:default-style` properties (`props` names
+    /// which): what a table, column or row whose own style doesn't say falls back on.
     fn read_table_default(&mut self, props: &str, a: &Attrs) {
-        if props == "table-row-properties" {
+        if props == "table-properties" {
+            self.default_table_rtl = table_rtl_of(a);
+        } else if props == "table-row-properties" {
             self.default_row_keep = get(a, "fo:keep-together").map(|k| k.trim() == "always");
         } else {
             self.default_column_share = column_share_of(a);
@@ -1353,6 +1390,45 @@ impl Styles {
         out
     }
 
+    /// Resolve parent-relative sizes before building the document's style definitions. Its
+    /// model stores point sizes, so a relative text style uses its style parent even when
+    /// applied over a paragraph with a different size.
+    pub(super) fn resolve_relative_sizes(&mut self) {
+        let sizes: Vec<_> = self
+            .map
+            .iter()
+            .filter(|(_, style)| style.relative_size.is_some())
+            .filter_map(|(name, style)| self.relative_size(name, style).map(|size| (name.clone(), size)))
+            .collect();
+        for (name, size) in sizes {
+            if let Some(style) = self.map.get_mut(&name) {
+                style.fmt.size = Some(size);
+            }
+        }
+    }
+
+    fn relative_size(&self, name: &str, style: &StyleInfo) -> Option<f32> {
+        let chain = self.chain(name);
+        let paragraph_default = self.default_size.filter(|_| style.family.as_deref() == Some("paragraph"));
+        if (chain.len() < 2 && paragraph_default.is_none())
+            || chain.last()?.1.parent.is_some()
+            || chain.iter().any(|(_, parent)| parent.declared_auto || parent.family != style.family)
+        {
+            return None;
+        }
+        let mut size = paragraph_default;
+        for (_, level) in chain.into_iter().rev() {
+            size = level.fmt.font_size(size);
+            // A parentless named paragraph can use its explicit paragraph default.
+            if (level.parent.is_some() || paragraph_default.is_some())
+                && let Some(delta) = level.relative_size
+            {
+                size = size.map(|points| (points + delta).clamp(1.0, 1638.0));
+            }
+        }
+        size
+    }
+
     /// Text formatting of a text style (whole chain).
     /// Whether `odt` names a custom character style: a common text style other than those
     /// LibreOffice gives links, note marks and list labels.
@@ -1504,6 +1580,12 @@ impl Styles {
         [0, 1].map(|i| chain.iter().find_map(|(_, s)| s.table_space.get(i).copied().flatten()))
     }
 
+    /// Whether a table's columns run right to left, from the nearest style in its style's chain
+    /// stating a direction, else the tables' `style:default-style` (§16.4).
+    pub(super) fn table_rtl(&self, name: Option<&str>) -> bool {
+        name.and_then(|n| self.chain(n).iter().find_map(|(_, s)| s.table_rtl)).or(self.default_table_rtl).unwrap_or(false)
+    }
+
     /// A table-row style's height (points) and whether it is exact, whole chain.
     pub(super) fn row_height(&self, name: &str) -> Option<(f32, bool)> {
         self.chain(name).iter().find_map(|(_, s)| s.row_height)
@@ -1631,6 +1713,8 @@ impl Styles {
             return None;
         }
         let s = self.map.get(odt)?;
+        #[cfg(test)]
+        BUILT.with(|n| n.set(n.get().saturating_add(1)));
         let lower = |n: &str| n.to_ascii_lowercase().replace("_20_", " ");
         let parent = match s.parent.as_deref() {
             None | Some("Standard") => Parent::Normal,

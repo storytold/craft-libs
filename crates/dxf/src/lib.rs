@@ -4,13 +4,16 @@
 //! flat list of [`Tag`]s, splits them into sections and entities, and writes tags back. [`model`]
 //! reads the tags as a drawing (header variables, tables, blocks, entities, objects); mapping
 //! that onto an application's own document is left to the caller. [`drawing`] writes an ASCII
-//! file around a pre-built `ENTITIES` section (VectorCraft's writer). Written from Autodesk's
-//! published DXF Reference; depends on no other Craft crate. Moved from CADCraft's `cadcraft-dxf`.
+//! file around a pre-built `ENTITIES` section (VectorCraft's writer). [`acis`] reads a REGION's
+//! solid-modeler data as its outline (moved from `vectorcraft-cad`: `crates/cad/src/import/acis.rs`,
+//! and `region_data` and `hex_bytes` in `reader.rs`). Written from Autodesk's published DXF
+//! Reference; depends on no other Craft crate. The rest moved from CADCraft's `cadcraft-dxf`, apart from `drawing`.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
 use std::io::Write as _;
 
+pub mod acis;
 pub mod drawing;
 pub mod lin_pat;
 pub mod model;

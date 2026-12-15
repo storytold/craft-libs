@@ -292,7 +292,7 @@ impl Embed {
         let mut selected = selected;
         if let Ok(faces) = &mut selected {
             // A face that can't be cut is a broken manifest line: an error even when not required.
-            if let Err(e) = self.cut(faces, out.parent().unwrap_or(Path::new(""))) {
+            if let Err(e) = self.cut(faces, &out, !required) {
                 write(&out, EMPTY_TABLE)?;
                 return Err(e);
             }
@@ -434,9 +434,9 @@ impl Embed {
         Ok(faces)
     }
 
-    /// Replace each interface face with its cut, written to `out_dir`.
+    /// Replace each interface face with its cut, written beside the generated table.
     #[cfg(feature = "subset")]
-    fn cut(&self, faces: &mut [Face], out_dir: &Path) -> Result<(), Error> {
+    fn cut(&self, faces: &mut [Face], table: &Path, use_cache: bool) -> Result<(), Error> {
         let Some(catalogs) = &self.catalogs else { return Ok(()) };
         // `select` leaves the faces to cut out when there are no catalogs.
         if !faces.iter().any(|face| face.cut) {
@@ -450,31 +450,27 @@ impl Embed {
         for (start, end) in UI_RANGES {
             chars.extend((start..=end).map(u32::from));
         }
-        let dir = out_dir.join("craft-fonts-ui");
+        // Two tables can use different catalogs in the same OUT_DIR.
+        let dir = table.parent().unwrap_or(Path::new("")).join("craft-fonts-ui").join(table.file_name().unwrap_or(std::ffi::OsStr::new("fonts")));
         std::fs::create_dir_all(&dir).map_err(|source| Error::Write { path: dir.clone(), source })?;
-        for face in faces.iter_mut().filter(|face| face.cut) {
+        for (number, face) in faces.iter_mut().filter(|face| face.cut).enumerate() {
             let source = read_bounded(&face.path, MAX_FILE_BYTES).map_err(|source| Error::Read { path: face.path.clone(), source })?;
-            let bytes = craft_font_subset::cut_face(&source, face.index, &chars)
-                .map_err(|e| Error::Subset { path: face.path.clone(), reason: e.to_string() })?;
-            let name: String =
-                format!("{}-{}", face.entry.family, face.entry.style).chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-            // A cut keeps its source's outline format, so it keeps its extension.
+            // The face number distinguishes entries whose family and style names collide.
             let extension = face.path.extension().and_then(|e| e.to_str()).unwrap_or("ttf");
-            let out = dir.join(format!("{name}.{extension}"));
-            // Rewriting identical bytes would make Cargo rebuild the crate that embeds them.
-            if std::fs::read(&out).ok().as_deref() != Some(&bytes[..]) {
-                std::fs::write(&out, &bytes).map_err(|source| Error::Write { path: out.clone(), source })?;
-            }
+            let out = dir.join(format!("{number}.{extension}"));
+            let key = use_cache.then(|| subset_key(&source, face.index, &chars));
+            face.sha256 = write_cut(&out, key.as_deref(), || {
+                craft_font_subset::cut_face(&source, face.index, &chars).map_err(|e| Error::Subset { path: face.path.clone(), reason: e.to_string() })
+            })?;
             face.path = out;
             face.index = 0;
-            face.sha256 = crate::sha256::hex(&bytes);
         }
         Ok(())
     }
 
     /// Without the subsetter there are no catalogs, so [`Embed::select`] left out every face to cut.
     #[cfg(not(feature = "subset"))]
-    fn cut(&self, _faces: &mut [Face], _out_dir: &Path) -> Result<(), Error> {
+    fn cut(&self, _faces: &mut [Face], _table: &Path, _use_cache: bool) -> Result<(), Error> {
         Ok(())
     }
 
@@ -582,6 +578,50 @@ impl Embed {
             .collect();
         if missing.is_empty() { Ok(faces) } else { Err(Error::MissingScripts { manifest, scripts: missing }) }
     }
+}
+
+/// A key over the subsetter version, the actual font bytes, the face, and the final character set.
+#[cfg(feature = "subset")]
+fn subset_key(font: &[u8], index: u32, chars: &BTreeSet<u32>) -> String {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"craft-fonts-ui-cut-v2\0");
+    hash.update(&craft_font_subset::CUT_FACE_VERSION.to_be_bytes());
+    hash.update(blake3::hash(font).as_bytes());
+    hash.update(&index.to_be_bytes());
+    for cp in chars {
+        hash.update(&cp.to_be_bytes());
+    }
+    hash.finalize().to_hex().to_string()
+}
+
+/// Return the generated font's content hash, reusing a matching cut in optional builds.
+#[cfg(feature = "subset")]
+pub(super) fn write_cut(out: &Path, key: Option<&str>, cut: impl FnOnce() -> Result<Vec<u8>, Error>) -> Result<String, Error> {
+    let stamp = out.with_added_extension("subset.sha256");
+    let previous = read_bounded(out, MAX_FILE_BYTES).ok();
+    if let Some(key) = key
+        && let Some(previous) = &previous
+        && let Ok(record) = read_text_bounded(&stamp, MAX_MANIFEST_BYTES)
+        && let Some((cached_key, cached_digest)) = record.trim_end().split_once('\t')
+        && cached_key == key
+    {
+        let digest = crate::sha256::hex(previous);
+        if digest == cached_digest {
+            return Ok(digest);
+        }
+    }
+
+    let bytes = cut()?;
+    let digest = crate::sha256::hex(&bytes);
+    // Rewriting identical bytes would make Cargo rebuild the crate that embeds them.
+    if previous.as_deref() != Some(bytes.as_slice()) {
+        std::fs::write(out, &bytes).map_err(|source| Error::Write { path: out.to_path_buf(), source })?;
+    }
+    if let Some(key) = key {
+        // A missing or incomplete record costs one more cut on the next build.
+        let _ = std::fs::write(stamp, format!("{key}\t{digest}\n"));
+    }
+    Ok(digest)
 }
 
 /// Each generated table has a cache file with this additional extension.

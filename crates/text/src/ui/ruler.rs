@@ -216,6 +216,9 @@ pub fn dropped_off(y: f32, strip: Rect) -> bool {
 /// How far (screen points) past the strip a dragged stop must be to come off.
 const DROP_OFF: f32 = 18.0;
 
+/// How much larger than the handle tokens the markers are drawn.
+pub const MARKER_SCALE: f32 = 1.5;
+
 /// A table column border on the ruler: the table's left edge is
 /// border 0, then the right edge of each cell of the caret's row.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -311,6 +314,10 @@ pub struct TextRulerOutput {
     pub gap: Option<GapDrag>,
     /// The kind the tab selector was clicked to: the next kind, the previous one for a secondary click.
     pub kind: Option<TabAlign>,
+    /// The screen rects the indent markers, stops, table column markers and draggable gap edges take presses in (a
+    /// marker's grown press area, not its drawn shape), so a control drawn over the ruler (a margin edge) can leave them
+    /// to the ruler.
+    pub items: Vec<Rect>,
 }
 
 impl Outcome for TextRulerOutput {
@@ -389,6 +396,8 @@ pub struct TextRulerStyle {
     grip_gap: f32,
     /// How far a grip line reaches above and below the marker's middle.
     grip_reach: f32,
+    /// The least side of a marker's press area, centred on the marker.
+    grab: f32,
     /// The least length of the ruler, which spans the width it is given.
     length: f32,
 }
@@ -403,7 +412,9 @@ pub struct TextRulerStyle {
 ///   in the strip with the ticks centred on it and the numbers in place of the whole-unit ticks.
 /// - Indent markers (Word's): the first-line triangle down at the top, the hanging triangle up and the left box under
 ///   it at the bottom, and, with [`ParagraphModel::Document`], the right triangle at the right. Dragging the box moves
-///   first-line and left together; Alt drags freely (no snap).
+///   first-line and left together; Alt drags freely (no snap). They stay in the column, or within the host's
+///   [`indent_reach`](Self::indent_reach) round it: past the column an indent is negative, and the box stops where a
+///   hanging first line it carries reaches the reach.
 /// - A click on the empty column sets a stop of the selector's kind at the snapped position (1/16 in, or the unit's
 ///   minor tick); dragging a stop moves it; dragging it off the ruler ([`dropped_off`]) clears it on release, the stop
 ///   drawn faded meanwhile. Each gesture is one edit of the whole values; Escape restores the start.
@@ -448,6 +459,13 @@ pub struct TextRuler<'a> {
     /// The screen x range the ruler covers (the page's); the ruler is cut to it. Unset, the whole strip.
     #[prop]
     extent: Option<egui::Rangef>,
+    /// How far the indent markers reach, points from the column's start edge: the first-line, hanging and left markers
+    /// down to its start, the right marker up to its end. A page's ruler gives the page's span, so the markers drag into
+    /// the margins as negative indents, up to the page's edges. The left box stops where a hanging first line, which it
+    /// carries, reaches the start. The column is always in reach; unset, the markers stay in it. The stops stay in the
+    /// column either way.
+    #[prop]
+    indent_reach: Option<egui::Rangef>,
     /// The unit the markers' values and the ticks show.
     #[prop]
     unit: DocUnit,
@@ -502,6 +520,7 @@ impl<'a> TextRuler<'a> {
             gaps_draggable: true,
             origin: None,
             extent: None,
+            indent_reach: None,
             unit: DocUnit::points(),
             numbers: RulerNumbers::Column,
             kind: None,
@@ -513,6 +532,14 @@ impl<'a> TextRuler<'a> {
             report: Report::default(),
         }
         .label(label)
+    }
+
+    /// The span the indent markers reach, points from the column's start edge, lowest first: the column and the
+    /// [`indent_reach`](Self::indent_reach) round it ([`RulerItem::bounds`] gives each marker its side of it); `None`
+    /// without a reach, when the markers keep to the column.
+    fn indent_span(&self) -> Option<(f32, f32)> {
+        let reach = self.indent_reach.filter(|reach| reach.min.is_finite() && reach.max.is_finite());
+        reach.map(|reach| (reach.min.min(reach.max).min(0.0), reach.max.max(reach.min).max(self.width)))
     }
 
     /// The part of the host's corner inside `rect`, if any.
@@ -541,6 +568,7 @@ impl<'a> TextRuler<'a> {
             g: Geometry { strip, scale, right_to_left, width: self.width, origin, extent },
             shapes: Shapes { width: style.marker_width, column: style.column_width, tip: style.marker_height, stem: style.stem, foot: style.foot },
             corner,
+            selector: corner.filter(|_| self.kind.is_some()).and_then(|corner| selector_box(corner, style)),
         }
     }
 
@@ -565,11 +593,26 @@ impl<'a> TextRuler<'a> {
     }
 }
 
+/// `rect` grown about its centre to at least `side` square: a marker's press area.
+fn grown(rect: Rect, side: f32) -> Rect {
+    Rect::from_center_size(rect.center(), rect.size().max(Vec2::splat(side)))
+}
+
+/// The tab selector's box, centred in `corner`: the selector's side, kept a gap inside the corner. `None` when the
+/// corner is no more than that gap across, so the selector is neither drawn nor pressed nor announced.
+fn selector_box(corner: Rect, style: &TextRulerStyle) -> Option<Rect> {
+    let side = style.selector_side.min(corner.width() - style.pad).min(corner.height() - style.pad);
+    (side > 0.0).then(|| Rect::from_center_size(corner.center(), Vec2::splat(side)))
+}
+
 /// The host's corner, the strip with its column and the marker sizes.
 pub(super) struct Layout {
     g: Geometry,
     shapes: Shapes,
     corner: Option<Rect>,
+    /// The tab selector's box in the corner; `None` without a kind or when the corner leaves it no room. The one test
+    /// of whether the selector shows: it is painted, takes the pointer over the whole corner and is announced only then.
+    selector: Option<Rect>,
 }
 
 impl Component for TextRuler<'_> {
@@ -601,18 +644,21 @@ impl Component for TextRuler<'_> {
                 let (hover, pressed) = (cx.color(over(colors.state.hover, column)), cx.color(over(colors.state.pressed, column)));
                 Stateful::new(rest).off(States::new(rest, hover, pressed, rest))
             },
-            selector_side: tokens.size.icon.sm,
+            selector_side: tokens.size.icon.md,
             selector_radius: UiTokens::corner(tokens.shape.radius.sm),
-            thickness: tokens.typography.get(TypeRole::Caption).line_height,
+            thickness: tokens.typography.get(TypeRole::Body).line_height,
             pad: tokens.space.gap.tight,
-            marker_width: tokens.size.handle.md,
-            column_width: tokens.size.handle.md,
+            // The markers are drawn larger than the handles; a triangle's height stays one handle so that the first-line,
+            // hanging and left-indent markers still stack in the strip.
+            marker_width: tokens.size.handle.md * MARKER_SCALE,
+            column_width: tokens.size.handle.md * MARKER_SCALE,
             marker_height: tokens.size.handle.sm,
-            stem: tokens.size.handle.sm,
-            foot: tokens.size.handle.sm,
+            stem: tokens.size.handle.sm * MARKER_SCALE,
+            foot: tokens.size.handle.sm * MARKER_SCALE,
             dot: tokens.stroke.thin,
             grip_gap: tokens.space.gap.tight,
-            grip_reach: tokens.size.handle.sm,
+            grip_reach: tokens.size.handle.sm * MARKER_SCALE,
+            grab: tokens.size.hit.grab,
             length: tokens.size.length.track,
         }
     }
@@ -641,11 +687,12 @@ impl Component for TextRuler<'_> {
         cx.part(STRIP, layout.g.strip).sense(Sense::CLICK | Sense::DRAG).pointer_only("the Tabs dialog sets a stop by number");
         for item in RulerItem::all(&values, self.model) {
             let part = cx
-                .part(item.part(), layout.shapes.rect(&layout.g, item, &values))
+                .part(item.part(), grown(layout.shapes.rect(&layout.g, item, &values), cx.style.grab))
                 .sense(Sense::DRAG | Sense::CLICK)
                 .priority(handle)
                 .cursor(craft_behavior::CursorIcon::ResizeHorizontal)
                 .focusable()
+                .deletes()
                 .nudges()
                 .focus_shape(FocusShape::Rect)
                 .value_part();
@@ -655,11 +702,12 @@ impl Component for TextRuler<'_> {
         }
         for (index, position) in self.columns.iter().enumerate() {
             let marker = layout.shapes.column_marker(layout.g.strip, layout.g.x(*position));
-            cx.part(COLUMN.at(index as u64), marker)
+            cx.part(COLUMN.at(index as u64), grown(marker, cx.style.grab))
                 .sense(Sense::DRAG)
                 .priority(handle)
                 .cursor(craft_behavior::CursorIcon::ResizeHorizontal)
                 .focusable()
+                .deletes()
                 .nudges()
                 .focus_shape(FocusShape::Rect)
                 .value_part();
@@ -674,7 +722,7 @@ impl Component for TextRuler<'_> {
             }
         }
         cx.roving(Roving::new(NavShape::Flat).page(Some(1)).home_end(false));
-        if let (Some(_), Some(corner)) = (self.kind, layout.corner) {
+        if let (Some(_), Some(corner)) = (layout.selector, layout.corner) {
             cx.part(SELECTOR, corner)
                 .sense(Sense::CLICK | Sense::CONTEXT_CLICK)
                 .priority(handle)
@@ -693,6 +741,7 @@ impl Component for TextRuler<'_> {
         let text = run::ruler_text(self.unit, &numbers);
         let step = f64::from(run::snap_step(&text, self.unit));
         let range = 0.0..=f64::from(self.width);
+        let span = self.indent_span();
         for item in RulerItem::all(&values, self.model) {
             let at = f64::from(item.position(&values, self.width));
             let shown = text.format_value(&numbers, at, 0.0);
@@ -703,7 +752,8 @@ impl Component for TextRuler<'_> {
             } else {
                 kind.to_owned()
             });
-            node.numeric = Some(Numeric::new(at, range.clone()).step(step).text(shown));
+            let (least, most) = item.bounds(&values, self.width, span);
+            node.numeric = Some(Numeric::new(at, f64::from(least)..=f64::from(most)).step(step).text(shown));
         }
         for (index, position) in self.columns.iter().enumerate() {
             let at = f64::from(*position);
@@ -711,7 +761,7 @@ impl Component for TextRuler<'_> {
             node.name = Name::Text(words.table_column.as_str().to_owned());
             node.numeric = Some(Numeric::new(at, range.clone()).step(step).text(text.format_value(&numbers, at, 0.0)));
         }
-        if let Some(kind) = self.kind.filter(|_| self.corner_in(cx.rect).is_some()) {
+        if let Some(kind) = self.kind.filter(|_| self.layout(cx.rect, cx.style, cx.flow.is_rtl()).selector.is_some()) {
             let name = Self::tab_name(&words, kind);
             let node = access.node(SELECTOR, Role::BUTTON);
             node.name = Name::Text(words.tab_selector.fill(&[("kind", name)]));
@@ -724,7 +774,16 @@ impl Component for TextRuler<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TextRulerOutput {
+        let layout = self.layout(cx.rect, cx.style, cx.flow.is_rtl());
+        let values = cx.value().cloned().unwrap_or_default();
+        let grab = cx.style.grab;
+        let mut items: Vec<Rect> =
+            RulerItem::all(&values, self.model).into_iter().map(|item| grown(layout.shapes.rect(&layout.g, item, &values), grab)).collect();
+        items.extend(self.columns.iter().map(|position| grown(layout.shapes.column_marker(layout.g.strip, layout.g.x(*position)), grab)));
+        for gap in self.gaps.iter().filter(|_| self.gaps_draggable) {
+            items.extend([GapEdge::End, GapEdge::Start].map(|edge| layout.shapes.gap_edge(&layout.g, *gap, edge)));
+        }
         let Report { picked, open_tabs_dialog, column, gap, kind } = self.report;
-        TextRulerOutput { edit: cx.edit_response(), picked, open_tabs_dialog, column, gap, kind }
+        TextRulerOutput { edit: cx.edit_response(), picked, open_tabs_dialog, column, gap, kind, items }
     }
 }

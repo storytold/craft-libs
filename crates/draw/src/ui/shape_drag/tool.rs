@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 
+use crate::ui::pen::PathOptionsSettings;
 use craft_behavior::geometry::{SnapKind, SnapKinds, axis_or_diagonal};
 use craft_behavior::{CancelReason, Cursor, CursorIcon, EditEvent, GestureId, Mixed};
 use craft_keymap::{Key, Mods};
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::{line_run, path_runs};
-use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
+use craft_ui::style::DataColor;
 use kurbo::{Point, Vec2};
 
 use super::words::ShapeDragWords;
@@ -33,6 +35,8 @@ const OUTLINE_TOLERANCE: f32 = 0.25;
 /// - ⇧ makes a square or circle from the drag's shorter side (a Line: onto the axis within 30° of it, keeping the
 ///   offset along it, else onto the diagonal at the shorter offset); ⌥ draws from the centre.
 ///   Both may go down or up mid-drag; the shape follows the modifiers held now.
+/// - The modifiers held at the press stay with the gesture: [`press_mods`](Self::press_mods) reads them back after the
+///   commit, for an app that decides what a committed drag adds to from the press.
 /// - The options' [`BoxConstraints`](super::BoxConstraints) (the Rectangle tool's gear) keep a box drag square, at a
 ///   fixed size at the release, or at a ratio, and From Center draws from the press as the centre; with Square or
 ///   From Center on, ⇧ or ⌥ turns it off.
@@ -58,10 +62,13 @@ pub struct ShapeDragTool {
     /// What the press and the pointer snap to.
     snap: SnapKinds,
     preview: bool,
+    path_options: Option<PathOptionsSettings>,
     events: Vec<ShapeDragEvent>,
     drag: Option<Drag>,
     /// The id the next gesture takes.
     next: GestureId,
+    /// The modifiers held at the press of the current or most recent gesture.
+    press_mods: Mods,
 }
 
 impl Default for ShapeDragTool {
@@ -71,9 +78,11 @@ impl Default for ShapeDragTool {
             rules: ShapeDragRules::default(),
             snap: SnapKinds::ALL,
             preview: true,
+            path_options: None,
             events: Vec::new(),
             drag: None,
             next: GestureId::default(),
+            press_mods: Mods::default(),
         }
     }
 }
@@ -140,6 +149,13 @@ impl ShapeDragTool {
         self
     }
 
+    /// Optional line styling for the live outline only. None preserves the themed default;
+    /// this never changes geometry, drag rules or emitted events. Hosts may update it during a drag.
+    pub fn path_options(&mut self, options: Option<PathOptionsSettings>) -> &mut Self {
+        self.path_options = options;
+        self
+    }
+
     /// The kind this pass draws (the options bar shows its fields).
     pub fn kind(&self) -> ShapeKind {
         self.options.kind
@@ -148,6 +164,15 @@ impl ShapeDragTool {
     /// The shape of the last `Update` while a drag has begun; `None` otherwise.
     pub fn shape(&self) -> Option<&ShapeGeometry> {
         self.drag.as_ref().filter(|drag| drag.began).and_then(|drag| drag.shape.as_ref())
+    }
+
+    /// The modifiers held when the button went down for the current gesture, or for the most recent
+    /// one that ended: read it in `drain` beside the events of that gesture. The drag's shape follows
+    /// the modifiers held during the drag, so this answers a different question: what the press itself
+    /// asked for. None held before the first press.
+    #[must_use]
+    pub fn press_mods(&self) -> Mods {
+        self.press_mods
     }
 
     /// The events since the last call, in order.
@@ -166,7 +191,7 @@ impl ShapeDragTool {
     /// `corner_radius` > 0, Rounded Rectangle always with them, Triangle filling the box (⇧: the equilateral
     /// triangle in the square's circle) with its corners rounded by `corner_radius`, Polygon and
     /// Star with the options' sides and ratio, Custom a `Custom` box keeping proportions with ⇧),
-    /// [`line_drag`] for a Line (weight at least 1, ⇧ snapping the end by [`line_shift`]), and
+    /// [`line_drag`] for a Line (weight at least 0, ⇧ snapping the end by [`line_shift`]), and
     /// [`RadialFrame::drag`] in the radial frame.
     fn shape_of(&self, drag: &Drag, mods: Mods) -> Option<ShapeGeometry> {
         // pc: crates/ui-egui/src/tools/vector_ui/shapes.rs:50-82 `shape_geometry`.
@@ -177,7 +202,7 @@ impl ShapeDragTool {
             // The drag's own length decides whether a line is drawn, before ⇧ shortens a diagonal.
             line_drag(drag.start, drag.at)?;
             let to = if mods.shift { line_shift(drag.start, drag.at) } else { drag.at };
-            return Some(ShapeGeometry::Line { from: drag.start, to, weight: o.line_weight.max(1.0) });
+            return Some(ShapeGeometry::Line { from: drag.start, to, weight: o.line_weight.max(0.0) });
         }
         if self.radial(o.kind) {
             let frame = RadialFrame::drag(drag.start, drag.at, mods.shift)?;
@@ -201,6 +226,7 @@ impl ShapeDragTool {
             from_centre: mods.alt != c.from_center,
             fixed: (c.constraint == BoxConstraint::FixedSize).then(|| pair(c.fixed)).flatten(),
             ratio: (c.constraint == BoxConstraint::Proportional).then(|| pair(c.ratio)).flatten(),
+            keep_fractions: !o.whole_pixels,
         };
         let rect = box_drag(drag.start, drag.at, rule)?;
         Some(match o.kind {
@@ -287,6 +313,8 @@ impl CanvasTool for ShapeDragTool {
         // pc: crates/ui-egui/src/canvas/gesture.rs:84 (a shape drag that stays inside
         // `shape_dialog::is_click` opens the dialog).
         let Some(space) = cx.space() else { return ToolAction::Ignored };
+        // The press's modifiers stay with the tool: the shape follows the ones held during the drag.
+        self.press_mods = pointer.mods;
         let options = self.options;
         let origin = cx.snap_to(space.view.to_doc(pointer.pos), self.snap);
         // pc: crates/ui-egui/src/dialogs/shape_dialog.rs `is_tool_click` (#13340).
@@ -365,20 +393,41 @@ impl CanvasTool for ShapeDragTool {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         // pc: crates/ui-egui/src/tools/vector_ui/shapes.rs:148-166 `draw_shape_preview` (the path over
-        // a halo, :164 `contrast_path`).
+        // a halo, :164 `contrast_path`), in the ghost ink of a draft not yet committed.
         if !self.preview {
             return;
         }
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
         let Some(shape) = self.drag.as_ref().filter(|d| d.began).and_then(|d| d.shape.as_ref()) else { return };
         let overlay = &style.tokens.color.overlay;
-        let (halo, line) = (style.color(overlay.halo), style.color(overlay.line));
+        let (halo, line) = (style.color(overlay.halo), style.color(overlay.ghost));
         let tolerance = space.view.doc_len(OUTLINE_TOLERANCE);
         let runs: Vec<_> = path_runs(&space.view, &shape.to_path(tolerance)).into_iter().map(|(points, closed)| line_run(points, closed)).collect();
-        for (width, color) in [(StrokeWidth::Thick, halo), (StrokeWidth::Medium, line)] {
-            for (points, closed) in &runs {
-                let shape = if *closed { PaintShape::Polygon(points.clone()) } else { PaintShape::Path(points.clone()) };
-                draw.stroke(&shape, width, color);
+        let options = self.path_options;
+        // Preferences can be hand-edited: keep nonfinite or unbounded widths out of tessellation.
+        let width = options
+            .and_then(|o| o.thickness)
+            .filter(|w| w.is_finite())
+            .map(|w| w.clamp(*PathOptionsSettings::THICKNESS_RANGE.start(), *PathOptionsSettings::THICKNESS_RANGE.end()));
+        let color = options.and_then(|o| o.color).map(|[r, g, b]| DataColor::new(egui::Color32::from_rgb(r, g, b)));
+        for (points, closed) in &runs {
+            let shape = if *closed { PaintShape::Polygon(points.clone()) } else { PaintShape::Path(points.clone()) };
+            // Keep the theme's halo clearance around a wider user-selected preview line.
+            if let Some(width) = width {
+                let halo_width = width + (draw.width(StrokeWidth::Thick) - draw.width(StrokeWidth::Medium)).max(0.0);
+                draw.stroke(&shape, DataWidth::points(halo_width), halo);
+            } else {
+                draw.stroke(&shape, StrokeWidth::Thick, halo);
+            }
+        }
+        for (points, closed) in &runs {
+            let shape = if *closed { PaintShape::Polygon(points.clone()) } else { PaintShape::Path(points.clone()) };
+            if let Some(width) = width {
+                draw.stroke(&shape, DataWidth::points(width), color.unwrap_or_else(|| DataColor::new(line.egui())));
+            } else if let Some(color) = color {
+                draw.stroke(&shape, StrokeWidth::Medium, color);
+            } else {
+                draw.stroke(&shape, StrokeWidth::Medium, line);
             }
         }
     }

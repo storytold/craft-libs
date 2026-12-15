@@ -3,15 +3,18 @@
 use egui::{Response, Ui};
 
 use craft_behavior::kurbo::{Point, Rect, Size};
-use craft_behavior::{CanvasView, ZoomScheme};
+use craft_behavior::{CanvasView, IconId, ZoomScheme};
+use craft_theme::ControlSize;
+use craft_ui::buttons::{Button, IconButton};
 use craft_ui::canvas::{NavigationOptions, RasterSource, ViewCommands};
-use craft_ui::contract::{Bind, Pattern, ShowContainer as _};
-use craft_ui::dialog::{FullWindowCanvas, FullWindowStatus, FullWindowView, FullWindowZoomBar};
-use craft_ui::layout_components::Stack;
+use craft_ui::contract::{Bind, Pattern, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::dialog::{DialogWords, FullWindowCanvas, FullWindowStatus, FullWindowView};
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::Checker;
-use craft_ui::runtime::commands::CommandSet as _;
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _};
+use craft_ui::runtime::env::{Env, UnitKind};
 use craft_ui::runtime::pending::Pending;
+use craft_ui::text::NumberField;
 
 use crate::ui::wide_angle::PreviewDone;
 
@@ -31,7 +34,8 @@ struct Framed {
 /// result in its own view, under it.
 ///
 /// - The view opens framed on the sampling window ([`frame`](Self::frame)) and keeps its own zoom and pan:
-///   drag pans, the wheel zooms by `NavigationOptions`, the zoom bar steps.
+///   drag pans, the wheel zooms by `NavigationOptions`, the zoom bar steps. Its editable percentage and popup slider
+///   clamp to 10–3200 % without an alert; fitting and the canvas wheel retain the canvas's own zoom range.
 /// - While the job is loading the zoom bar shows its progress; a failure shows its message
 ///   ("nothing to sample from: the sampling area has no pixels outside the fill area") above the view.
 /// - The pane is an instance of the view commands of its own: the zoom chords act on it while it holds the key
@@ -89,12 +93,53 @@ impl<'a> FillPreviewPane<'a> {
             .command_scope(ViewCommands::SCOPE)
             .show(ui, |ui, _| {
                 let state = FullWindowStatus::of(status);
-                FullWindowZoomBar::new(Bind::bound(&mut *view)).progress(state.progress()).show(ui);
+                zoom_bar(ui, view);
                 state.show(ui);
                 FullWindowCanvas::new(Bind::bound(&mut *view), source).checkerboard(checkerboard).navigation(navigation).show(ui).response
             })
             .output
     }
+}
+
+/// Fill's explicit zoom controls have their own bounds. The canvas wheel and fitting keep the canvas scheme.
+fn zoom_bar(ui: &mut Ui, view: &mut FullWindowView) {
+    const RANGE: std::ops::RangeInclusive<f64> = 10.0..=3200.0;
+    let words = Env::of(ui).words::<DialogWords>();
+    Row::new().show(ui, |ui, cx| {
+        while let Some((command, _)) = cx.take_command::<ViewCommands>() {
+            // A sampling-window reframe can exceed the explicit controls' ceiling after this command was queued.
+            // Zoom In must not lower that fitted zoom when the queued command is consumed.
+            if matches!(command, ViewCommands::ZoomIn) && view.zoom_percent() >= *RANGE.end() {
+                continue;
+            }
+            // A queued Zoom Out must not raise a view fitted or wheeled below the explicit minimum.
+            if matches!(command, ViewCommands::ZoomOut) && view.zoom_percent() <= *RANGE.start() {
+                continue;
+            }
+            view.apply(command);
+            if matches!(command, ViewCommands::ZoomOut | ViewCommands::ZoomIn) {
+                view.set_device_zoom(view.zoom_percent().clamp(*RANGE.start(), *RANGE.end()) / 100.0);
+            }
+        }
+        for (command, dir, icon) in [(ViewCommands::ZoomOut, -1, "minus"), (ViewCommands::ZoomIn, 1, "plus")] {
+            let within = if dir < 0 { view.zoom_percent() > *RANGE.start() } else { view.zoom_percent() < *RANGE.end() };
+            cx.publish(command, CommandState::new().enabled(within && view.can_step(dir)));
+            IconButton::command(IconId::new(icon), command).size(ControlSize::Sm).show(ui);
+        }
+        let field = NumberField::new(words.full_window_zoom.clone(), Bind::given(Some(view.zoom_percent())))
+            .range(RANGE)
+            .popup_slider(RANGE)
+            .unit_kind(UnitKind::Percent)
+            .snap_typed(true)
+            .size(ControlSize::Sm)
+            .show(ui);
+        if let Some(percent) = field.edit.events.value().copied().flatten() {
+            view.set_device_zoom(percent.clamp(*RANGE.start(), *RANGE.end()) / 100.0);
+        }
+        if clicked(&Button::new(words.full_window_fit_in_view.clone()).size(ControlSize::Sm).show(ui)) {
+            view.apply(ViewCommands::FitOnScreen);
+        }
+    });
 }
 
 /// Frames `view` on `frame` when the window moved since the last framing and the user has not moved the view
