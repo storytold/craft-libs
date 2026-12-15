@@ -321,6 +321,21 @@ fn adding_keys_a_click_anywhere_in_a_tracks_lane_adds_a_key_there() {
     }
 }
 
+/// Draw is a pencil on a clip's line too: a click on the line adds one key where it clicked, as the Pen's does
+/// (LoopCraft's pencil, "click to add a point").
+#[trial]
+fn the_draw_tool_adds_a_key_where_it_clicks_on_a_clips_line() {
+    let (mut fixture, _, seen) = panel();
+    let place = Place::of(&fixture);
+    seen.borrow_mut().tool = TimelineTool::Draw;
+    fixture.settle();
+    fixture.click_at(place.at(4.0) + vec2(3.0, 0.0));
+    match sets(&seen.borrow()).as_slice() {
+        [ValueLineEdit::AddKey { at, .. }] => assert!(*at > seconds(3.0) && *at < seconds(5.0), "the key is where the click was: {at:?}"),
+        other => panic!("a Draw click on the line adds one key: {other:?}"),
+    }
+}
+
 /// A drag on the line moves its level between the keys around the press; a key drag moves the key in time and value
 /// but stops a frame short of its neighbour; Escape ends a key drag with the edit it began from. A press on a key
 /// beats the line, and a press on the clip's edge beats the line at the same point. A primary and a secondary click on

@@ -155,10 +155,16 @@ impl TimelineTool {
         matches!(self, TimelineTool::Selection | TimelineTool::Ripple | TimelineTool::Rolling | TimelineTool::RateStretch | TimelineTool::Draw)
     }
 
-    /// The tool works the value lines: the Selection tool and Draw, which acts as it on a clip, drag them; the Pen adds
-    /// keys.
+    /// The tool works the value lines: the Selection tool and Draw, which acts as it on a clip, drag them; the Pen and
+    /// Draw add keys.
     fn works_lines(self) -> bool {
         matches!(self, TimelineTool::Selection | TimelineTool::Draw | TimelineTool::Pen)
+    }
+
+    /// A click of the tool on a value line adds a key there (the line's `adding`): the Pen's, and Draw's, the pencil
+    /// that adds a point where it clicks on a clip's line.
+    fn adds_keys(self) -> bool {
+        matches!(self, TimelineTool::Pen | TimelineTool::Draw)
     }
 
     /// The tool drags the clips' gain and fade handles: the Selection tool and Draw, which acts as it on a clip, so a
@@ -1458,7 +1464,7 @@ impl<'a> ClipLane<'a> {
         }
         if self.tool.works_lines() {
             for (owner, info, band) in self.value_lines(&geometry) {
-                ValueLine::new(owner, info, band).tool(self.line_tool).parts(axis, &look.lines, self.tool == TimelineTool::Pen, cx);
+                ValueLine::new(owner, info, band).tool(self.line_tool).parts(axis, &look.lines, self.tool.adds_keys(), cx);
             }
         }
         if !self.transitions.is_empty() {
@@ -1747,7 +1753,7 @@ impl<'a> ClipLane<'a> {
             return;
         }
         for (owner, info, band) in self.value_lines(geometry) {
-            let line = ValueLine::new(owner, info, band).tool(self.line_tool).update(axis, &look.lines, self.tool == TimelineTool::Pen, cx);
+            let line = ValueLine::new(owner, info, band).tool(self.line_tool).update(axis, &look.lines, self.tool.adds_keys(), cx);
             if events.line.is_none() {
                 events.line = line.edit.map(|edit| (owner, edit));
             }
