@@ -1135,6 +1135,15 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         return PressRoute::Chord;
     }
     let chord = Chord { mods: press.mods, key: press.key };
+    // A stop that keeps the arrows keeps only those pressed with the modifiers it declares (`nudge_mods`): any other
+    // arrow is the shortcuts', ahead of the stop, its roving group and the scroll owner (Cmd+Right past a timeline's
+    // time area to the app's nudge), whatever the table makes of it (Alt+Up and Alt+Down past a piano roll that keeps
+    // no Alt to the app's commands, not Open and Close). The arrow key, not its move, decides: on macOS Cmd+Left and
+    // Cmd+Right are line moves (Start, End), which no stop keeps as arrows, yet a divider must still leave them to the
+    // shortcuts. A stop that acts on its moves (`KeyUse::moves`) speaks for its arrows as one that keeps them does.
+    if undeclared_arrow(&stop.keys, press.key, press.mods) {
+        return PressRoute::Free;
+    }
     match keys::intent(os, press.key, press.mods, stop.role) {
         Some(Intent::Move(mv, mods)) => {
             // Up, Down, Page, Home and End leave a row's children: the collection takes the move. A component stop keeps
@@ -1142,16 +1151,9 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
             let caret = caret_move(mv, stop.keys.owner);
             let leaves_row = !caret && is_vertical(mv) && focus::is_row_child(ctx, stop);
             let kept = caret || (stop.part.is_none() && stop.keys.keep.keeps_arrow(mv));
-            // A stop that keeps the arrows keeps only those pressed with the modifiers it declares (`nudge_mods`): any
-            // other arrow is the shortcuts', ahead of the stop, its roving group and the scroll owner (Cmd+Right past
-            // a timeline's time area to the app's nudge).
-            // The arrow key, not its move, decides: on macOS Cmd+Left and Cmd+Right are line moves (Start, End), which
-            // no stop keeps as arrows, yet a divider must still leave them to the shortcuts.
-            // A stop that acts on its moves (`KeyUse::moves`) speaks for its arrows as one that keeps them does.
-            let undeclared = undeclared_arrow(&stop.keys, press.key, press.mods);
             // A stop that does not act on its moves leaves a move key a scoped command around it binds to that
             // command, ahead of its roving group and the scroll owner; the document canvas leaves a bound page key.
-            if undeclared || (!leaves_row && !kept && !stop.role.moves && commands::binds_scoped(ctx, &chord)) || page_key_runs(ctx, rec, press) {
+            if (!leaves_row && !kept && !stop.role.moves && commands::binds_scoped(ctx, &chord)) || page_key_runs(ctx, rec, press) {
                 PressRoute::Free
             } else {
                 PressRoute::Move(mv, mods)

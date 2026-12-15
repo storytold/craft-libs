@@ -129,6 +129,10 @@ pub enum TrialGrid {
     TransposeUp,
     #[command(label = "Pick at cursor", default = "Enter")]
     PickAtCursor,
+    #[command(label = "Move notes up an octave", default = "Alt+Up")]
+    OctaveUp,
+    #[command(label = "Move notes down an octave", default = "Alt+Down")]
+    OctaveDown,
 }
 
 /// The roll of [`Roll::new`] in its time view, its reports kept in `held`.
@@ -511,6 +515,28 @@ fn a_roll_that_leaves_its_editing_keys_to_the_host_runs_its_commands_and_keeps_t
     roll.fixture.key(Key::ArrowRight, Modifiers::ALT);
     roll.fixture.key(Key::ArrowRight, Modifiers::ALT | Modifiers::SHIFT);
     assert_eq!(roll.host.borrow().commands, [TrialGrid::MoveRight], "the rebound command follows its new chord only");
+}
+
+/// Regression (L-208): the key table turned Alt+Up and Alt+Down into Open and Close on the focused roll, so the host's
+/// commands bound to them never ran, while Alt+Right did. A roll that keeps no Alt with its arrows leaves all four to
+/// the host, with the cursor shown or hidden.
+#[trial]
+fn alt_up_and_alt_down_run_the_hosts_commands_on_a_roll_that_leaves_its_editing_keys_to_it() {
+    let note = PianoNote::new(1, beats(1), beats(1), 60);
+    let mut roll = Roll::new(Setup { notes: vec![note], cursor: true, top: 62.0, edit_keys: EditKeys::Commands, ..Setup::default() });
+    let rect = roll.note(0);
+    roll.fixture.click_at(pos2(rect.right() + rect.width() * 4.5, rect.center().y));
+    roll.fixture.idle(60);
+    for shown in [false, true] {
+        if shown {
+            // A plain arrow shows the cursor.
+            roll.fixture.key(Key::ArrowRight, Modifiers::NONE);
+        }
+        roll.host.borrow_mut().commands.clear();
+        roll.fixture.key(Key::ArrowUp, Modifiers::ALT);
+        roll.fixture.key(Key::ArrowDown, Modifiers::ALT);
+        assert_eq!(roll.host.borrow().commands, [TrialGrid::OctaveUp, TrialGrid::OctaveDown], "Alt+Up and Alt+Down run the host's commands");
+    }
 }
 
 /// The cursor's Shift and Ctrl arrows are the host's while the cursor is hidden: after a pointer press Shift+Up runs
