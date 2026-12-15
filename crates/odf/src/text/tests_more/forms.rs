@@ -147,6 +147,116 @@ fn content_controls_are_saved_as_form_controls() {
 }
 
 #[test]
+fn kept_forms_use_the_office_namespace_inherited_from_the_document() {
+    let ns = format!(r#"xmlns:o="{}""#, crate::office::URI);
+    let forms = FORMS
+        .replace("office:forms", "o:forms")
+        .replace(r#"<form:form form:name="Form">"#, r#"<form:form form:name="Form" o:target-frame="kept">"#)
+        .replace("</form:properties></form:text>", r#"</form:properties><o:event-listeners wcx:example="inert"/></form:text>"#);
+    for (root_ns, text_ns) in [(&*ns, ""), ("", &*ns)] {
+        let xml = format!(
+            r#"<office:document-content {NS_T} {NS_F} xmlns:wcx="urn:example:forms" {root_ns}><office:body><office:text {text_ns}>{forms}<text:p><draw:control draw:control="control1"/></text:p></office:text></office:body></office:document-content>"#
+        );
+        let original = package(&xml, None);
+        let expected = controls(&parse(&original).unwrap());
+        assert_eq!(expected.len(), 1);
+        let expected_ns = format!("<o:forms {ns}");
+        let mut saved = original;
+        for _ in 0..2 {
+            saved = export(&import(&saved).unwrap()).unwrap();
+            let content = entry(&saved, "content.xml");
+            for tag in [
+                expected_ns.as_str(),
+                r#"o:target-frame="kept""#,
+                r#"<o:event-listeners wcx:example="inert"/>"#,
+                r#"form:current-value="Ada Lovelace""#,
+            ] {
+                assert!(content.contains(tag), "{tag} in {content}");
+            }
+            assert_eq!(controls(&parse(&saved).unwrap()), expected);
+        }
+    }
+}
+
+#[test]
+fn rebuilt_textarea_properties_use_office_namespace_under_inherited_shadow() {
+    let office = crate::office::URI;
+    let xml = format!(
+        r#"<office:document-content {NS_T} {NS_F}><office:body><o:text xmlns:o="{office}" xmlns:office="urn:example:foreign">
+<o:forms><form:form form:name="Form" office:marker="retained"><form:textarea form:name="Notes" form:id="notes" form:current-value="Line one"/></form:form></o:forms>
+<text:p><draw:control draw:control="notes"/></text:p></o:text></office:body></office:document-content>"#
+    );
+    let original = package(&xml, None);
+    let expected = controls(&parse(&original).unwrap());
+    assert_eq!(expected.len(), 1);
+    assert_eq!(expected[0].0, ControlKind::Text { multi_line: true });
+    assert_eq!(expected[0].3, "Line one");
+
+    let namespaces = [("office", office), ("form", "urn:oasis:names:tc:opendocument:xmlns:form:1.0"), ("foreign", "urn:example:foreign")];
+    let canonical = craft_xml::Canonical::new(&namespaces);
+    let mut saved = original;
+    for _ in 0..2 {
+        saved = export(&import(&saved).unwrap()).unwrap();
+        let content = entry(&saved, "content.xml");
+        let tree = craft_xml::Options::canonical(&canonical).strict().parse(content.as_bytes()).unwrap();
+        let text = tree.child("office:body").unwrap().child("office:text").unwrap();
+        let form = text.child("office:forms").unwrap().child("form:form").unwrap();
+        assert_eq!(form.attr("foreign:marker"), Some("retained"));
+        let area = form.child("form:textarea").unwrap();
+        let property = area.child("form:properties").unwrap().child("form:property").unwrap();
+        assert_eq!(property.attr("form:property-name"), Some("MultiLine"));
+        assert_eq!(property.attr("office:value-type"), Some("boolean"));
+        assert_eq!(property.attr("office:boolean-value"), Some("true"));
+        assert_eq!(property.attr("foreign:boolean-value"), None);
+        assert_eq!(controls(&parse(&saved).unwrap()), expected);
+    }
+}
+
+#[test]
+fn rebuilt_forms_keep_complete_local_namespace_declarations() {
+    let uri = crate::office::URI;
+    let many: String = (0..130).map(|i| format!(r#" fixture:a{i}="kept""#)).collect();
+    let forms = FORMS
+        .replacen("<office:forms ", &format!(r#"<o:forms{many} xmlns:o="{uri}" "#), 1)
+        .replace("</office:forms>", "</o:forms>")
+        .replace(
+            r#"<form:text form:name="FullName""#,
+            &format!(r#"<form:text xmlns:ctl="{uri}" xmlns:local="urn:fixture:control" form:name="FullName""#),
+        )
+        .replace(
+            "</form:properties></form:text>",
+            r#"</form:properties><ctl:event-listeners local:marker="kept" fixture:marker="outer"/></form:text>"#,
+        );
+    let xml = format!(
+        r#"<office:document-content {NS_T} {NS_F}><office:body><office:text xmlns:fixture="urn:fixture:outer">{forms}<text:p><draw:control draw:control="control1"/></text:p></office:text></office:body></office:document-content>"#
+    );
+    let mut saved = package(&xml, None);
+    let expected = controls(&parse(&saved).unwrap());
+    assert_eq!(expected.len(), 1);
+    let namespaces = [
+        ("office", uri),
+        ("form", "urn:oasis:names:tc:opendocument:xmlns:form:1.0"),
+        ("local", "urn:fixture:control"),
+        ("fixture", "urn:fixture:outer"),
+    ];
+    let canonical = craft_xml::Canonical::new(&namespaces);
+    for _ in 0..2 {
+        saved = export(&import(&saved).unwrap()).unwrap();
+        let content = entry(&saved, "content.xml");
+        let tag = content.split_once("<o:forms").unwrap().1.split_once('>').unwrap().0;
+        assert_eq!(tag.matches("xmlns:o=").count(), 1, "{tag}");
+        let tree = craft_xml::Options::canonical(&canonical).strict().parse(content.as_bytes()).unwrap();
+        let forms = tree.child("office:body").unwrap().child("office:text").unwrap().child("office:forms").unwrap();
+        assert_eq!(forms.attr("fixture:a129"), Some("kept"));
+        let text = forms.child("form:form").unwrap().child("form:text").unwrap();
+        let listeners = text.child("office:event-listeners").unwrap();
+        assert_eq!(listeners.attr("local:marker"), Some("kept"));
+        assert_eq!(listeners.attr("fixture:marker"), Some("outer"));
+        assert_eq!(controls(&parse(&saved).unwrap()), expected);
+    }
+}
+
+#[test]
 fn hostile_forms_are_bounded() {
     let many: String = (0..20_000).map(|i| format!(r#"<form:text xml:id="c{i}" form:id="c{i}" form:current-value="v"/>"#)).collect();
     let items: String = (0..5000).map(|i| format!(r#"<form:option form:label="o{i}"/>"#)).collect();

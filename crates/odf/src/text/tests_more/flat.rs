@@ -79,6 +79,74 @@ fn a_flat_document_opens() {
 }
 
 #[test]
+fn a_flat_document_reads_an_alternate_office_prefix_with_styles_and_objects() {
+    let canonical = flat();
+    let alternate =
+        canonical.replace("xmlns:office=", "xmlns:odf=").replace("<office:", "<odf:").replace("</office:", "</odf:").replace(" office:", " odf:");
+    let doc = import_flat(alternate.as_bytes()).unwrap();
+    assert_eq!(summary(&doc), summary(&import_flat(canonical.as_bytes()).unwrap()));
+    let saved = export_flat(&doc).unwrap();
+    assert_eq!(summary(&import_flat(&saved).unwrap()), summary(&doc));
+}
+
+#[test]
+fn packaged_office_body_uses_its_namespace_binding() {
+    use crate::text::tests::{NS_T, package};
+
+    let canonical = format!(
+        "<office:document-content {NS_T}><office:body><office:text><text:p>First</text:p><text:p>Second</text:p></office:text></office:body></office:document-content>"
+    );
+    let alternate = canonical.replace("xmlns:office=", "xmlns:odf=").replace("<office:", "<odf:").replace("</office:", "</odf:");
+    let shadowed =
+        alternate.replace("<odf:body>", "<odf:body><office:text xmlns:office='urn:example:unrelated'><text:p>Foreign</text:p></office:text>");
+    for xml in [&canonical, &alternate, &shadowed] {
+        let doc = crate::text::import(&package(xml, None)).unwrap();
+        assert_eq!(summary(&doc).2, ["First", "Second"]);
+    }
+    let wrong = canonical.replace(crate::office::URI, "urn:example:unrelated");
+    let doc = crate::text::import(&package(&wrong, None)).unwrap();
+    assert!(summary(&doc).2.iter().all(String::is_empty));
+}
+
+#[test]
+fn word_processing_flat_images_read_generated_scoped_xlink() {
+    let original = flat();
+    let expected = summary(&import_flat(original.as_bytes()).unwrap());
+    let collision = original.replace("<draw:image>", r#"<draw:image xmlns:xlink="urn:fixture:other" xlink:href="foreign">"#);
+    assert_eq!(summary(&import_flat(collision.as_bytes()).unwrap()), expected);
+}
+
+#[test]
+fn saving_an_edited_flat_document_keeps_the_retained_picture_and_its_bytes() {
+    use base64::Engine as _;
+
+    let png = base64::engine::general_purpose::STANDARD.decode(PNG_B64).unwrap();
+    for (image, prefix) in [("<draw:image>", "xlink"), (r#"<draw:image xmlns:xlink="urn:fixture:other">"#, "odflink")] {
+        let xml = flat().replace("<draw:image>", image);
+        let path = "Pictures/flat1.png";
+        let mut doc = import_flat(xml.as_bytes()).unwrap();
+        assert_eq!(summary(&doc).6, [png.len()], "{prefix}: modeled image");
+        let kept = doc.kept.of("odt").unwrap().files.get(path).map(|bytes| bytes.as_slice());
+        assert_eq!(kept, Some(png.as_slice()), "{prefix}: retained package resource");
+        doc.insert_text(&craft_wordmodel::Pos::body(0, 0), "Edited ", &Default::default()).unwrap();
+
+        let saved = crate::text::export(&doc).unwrap();
+        let content = crate::text::tests::content_of(&saved);
+        let retained = content.split_once("<draw:image").unwrap().1.split_once('>').unwrap().0;
+        assert!(retained.contains(&format!(r#"{prefix}:href="{path}""#)), "{retained}");
+        if prefix == "odflink" {
+            assert!(!retained.contains("xlink:href"), "{retained}");
+        }
+
+        let mut package = crate::Package::open(&saved, &crate::Limits::DEFAULT).unwrap();
+        assert_eq!(package.read(path).unwrap().as_deref(), Some(png.as_slice()), "{prefix}: saved package resource");
+        let reopened = crate::text::import(&saved).unwrap();
+        assert_eq!(summary(&reopened).6, [png.len()]);
+        assert!(summary(&reopened).2[0].starts_with("Edited Some "));
+    }
+}
+
+#[test]
 fn a_flat_document_round_trips() {
     let d = import_flat(flat().as_bytes()).unwrap();
     let bytes = export_flat(&d).unwrap();

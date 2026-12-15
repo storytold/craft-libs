@@ -36,7 +36,7 @@ pub(super) enum Ev {
 }
 
 /// No limit but the input's own size (each part is at most a package entry).
-const LIMITS: craft_xml::Limits = craft_xml::Limits {
+pub(super) const LIMITS: craft_xml::Limits = craft_xml::Limits {
     max_input: usize::MAX,
     max_depth: usize::MAX,
     max_nodes: usize::MAX,
@@ -44,6 +44,8 @@ const LIMITS: craft_xml::Limits = craft_xml::Limits {
     max_attrs: usize::MAX,
     max_attrs_total: usize::MAX,
 };
+
+pub(super) const MAX_MODEL_ATTRS: usize = 128;
 
 /// Stream XML events (empty elements become start + end). Malformed XML ends the stream.
 pub(super) fn events(xml: &[u8], mut f: impl FnMut(Ev)) {
@@ -53,20 +55,41 @@ pub(super) fn events(xml: &[u8], mut f: impl FnMut(Ev)) {
 /// [`events`], each with the byte range of `xml` its markup takes (an empty element's start
 /// and end both take the whole element).
 pub(super) fn events_at(xml: &[u8], mut f: impl FnMut(Ev, (usize, usize))) {
-    // Names and attributes as written, and at most 128 attributes kept per element.
-    let opts = craft_xml::Options::default().with_limits(LIMITS);
-    let mut events = opts.events(xml);
+    events_at_scoped(xml, None, |ev, at, _| f(ev, at));
+}
+
+type Bindings = std::collections::BTreeMap<String, String>;
+
+/// Resolve Office names while retaining the source span and namespace declarations.
+pub(super) fn events_at_scoped(
+    xml: &[u8],
+    inherited: Option<&Bindings>,
+    mut f: impl FnMut(Ev, (usize, usize), &crate::office::OfficeEvents<'_, '_>),
+) {
+    let mut events = crate::office::OfficeEvents::new(xml, LIMITS, inherited);
     // Malformed XML ends the stream.
-    while let Ok(Some(ev)) = events.next() {
+    while let Ok(Some(ev)) = events.read() {
         let span = events.span();
         let at = (span.start, span.end);
         match ev {
             craft_xml::Event::Start { name, mut attrs } => {
-                attrs.truncate(128);
-                f(Ev::Start(name, attrs), at)
+                attrs.truncate(MAX_MODEL_ATTRS);
+                for (key, _) in &mut attrs {
+                    let href = events.xlink_attribute(key) == Some("href");
+                    if key == "xlink:href" {
+                        if !href {
+                            *key = "?:href".to_string();
+                        }
+                    } else if href {
+                        *key = "xlink:href".to_string();
+                    } else {
+                        *key = events.interpreted(std::mem::take(key), true);
+                    }
+                }
+                f(Ev::Start(events.interpreted(name, false), attrs), at, &events)
             }
-            craft_xml::Event::End { name } => f(Ev::End(name), at),
-            craft_xml::Event::Text(t) | craft_xml::Event::CData(t) => f(Ev::Text(t), at),
+            craft_xml::Event::End { name } => f(Ev::End(events.interpreted(name, false)), at, &events),
+            craft_xml::Event::Text(t) | craft_xml::Event::CData(t) => f(Ev::Text(t), at, &events),
             _ => {}
         }
     }

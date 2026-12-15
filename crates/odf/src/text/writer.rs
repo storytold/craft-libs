@@ -48,20 +48,25 @@ pub(super) fn odf_num_format(f: craft_wordmodel::section::NumFormat) -> &'static
 }
 
 pub(super) fn x(s: &str) -> String {
-    let mut o = String::with_capacity(s.len());
+    let mut out = String::with_capacity(s.len());
+    let _ = write_x(&mut out, s);
+    out
+}
+
+pub(super) fn write_x(out: &mut impl std::fmt::Write, s: &str) -> std::fmt::Result {
     for c in s.chars() {
         match c {
-            '&' => o.push_str("&amp;"),
-            '<' => o.push_str("&lt;"),
-            '>' => o.push_str("&gt;"),
-            '"' => o.push_str("&quot;"),
-            '\'' => o.push_str("&apos;"),
+            '&' => out.write_str("&amp;")?,
+            '<' => out.write_str("&lt;")?,
+            '>' => out.write_str("&gt;")?,
+            '"' => out.write_str("&quot;")?,
+            '\'' => out.write_str("&apos;")?,
             '\u{FFFE}' | '\u{FFFF}' => {}
             c if c.is_control() && !matches!(c, '\t' | '\n') => {}
-            _ => o.push(c),
+            _ => out.write_char(c)?,
         }
     }
-    o
+    Ok(())
 }
 
 pub(super) const NS: &str = concat!(

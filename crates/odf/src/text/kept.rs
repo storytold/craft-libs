@@ -8,9 +8,10 @@
 //! in; WordCraft's own automatic styles take another prefix, so names can't meet.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
-use super::xml::{Ev, events_at, get};
+use super::xml::{Ev, events_at, events_at_scoped, get};
 
 /// Most definitions kept from one part (hostile input).
 const MAX_DEFS: usize = 100_000;
@@ -23,12 +24,18 @@ const MAX_DEFS: usize = 100_000;
 /// `office:scripts` as `top:office:scripts` and the declarations opening the text
 /// (`text:variable-decls`…) as `decls:<element>`.
 pub(super) fn defs(xml: &[u8], content: bool) -> Vec<(String, Arc<str>)> {
+    defs_with_forms_limit(xml, content, craft_wordmodel::kept::MAX_KEPT_BYTES)
+}
+
+fn defs_with_forms_limit(xml: &[u8], content: bool, forms_limit: usize) -> Vec<(String, Arc<str>)> {
     let mut out = Vec::new();
     let mut path: Vec<String> = Vec::new();
     let mut open: Option<(String, usize, usize)> = None;
+    let mut seen_forms = false;
+    let mut form_decls = String::new();
     let mut before_1_3 = false;
     let mut prefixes = std::collections::BTreeSet::new();
-    events_at(xml, |ev, at| match ev {
+    events_at_scoped(xml, None, |ev, at, bindings| match ev {
         Ev::Start(q, a) => {
             path.push(q.clone());
             let depth = path.len();
@@ -87,7 +94,14 @@ pub(super) fn defs(xml: &[u8], content: bool) -> Vec<(String, Arc<str>)> {
                 (3, "office:font-face-decls") => child_key("font", &q, &a),
                 (3, "office:master-styles") => child_key("master", &q, &a),
                 (4, "office:text") if content && q.starts_with("text:") && q.ends_with("-decls") => Some(format!("decls:{q}")),
-                (4, "office:text") if content && q == "office:forms" => Some("forms".to_string()),
+                (4, "office:text") if content && q == "office:forms" && !seen_forms => {
+                    // The retained document has one forms slot. Claim it before copying scope.
+                    seen_forms = true;
+                    let Some(remaining) = forms_limit.checked_sub(at.1 - at.0) else { return };
+                    let Some(decls) = inherited_form_declarations(bindings, remaining) else { return };
+                    form_decls = decls;
+                    Some("forms".to_string())
+                }
                 // A tracked change (§5.5.2), by its id: a paragraph written as read names it.
                 (5, "text:tracked-changes") if content && q == "text:changed-region" => {
                     get(&a, "text:id").or_else(|| get(&a, "xml:id")).filter(|i| !i.is_empty() && i.len() <= 256).map(|i| format!("change:{i}"))
@@ -106,15 +120,28 @@ pub(super) fn defs(xml: &[u8], content: bool) -> Vec<(String, Arc<str>)> {
                 if let Some((key, ..)) = open.take()
                     && let Some(s) = xml.get(from..at.1).and_then(|b| std::str::from_utf8(b).ok())
                 {
-                    let mut s = if before_1_3 { to_1_3(s) } else { s.to_string() };
-                    // ODF 1.3 names a changed region by `xml:id` (§5.5.2); an older file's by
-                    // `text:id` alone.
-                    if let Some(id) = key.strip_prefix("change:")
-                        && s.split('>').next().is_some_and(|h| !h.contains("xml:id="))
-                    {
-                        s.insert_str("<text:changed-region".len(), &format!(" xml:id=\"{}\"", super::writer::x(id)));
+                    let retained = if key == "forms" {
+                        let declarations = std::mem::take(&mut form_decls);
+                        retain_forms(s, &declarations, before_1_3, forms_limit)
+                    } else {
+                        let mut normalized = String::with_capacity(s.len());
+                        if before_1_3 {
+                            let _ = write_1_3(&mut normalized, s);
+                        } else {
+                            normalized.push_str(s);
+                        }
+                        // ODF 1.3 names a changed region by xml:id (§5.5.2); an older file
+                        // may only have text:id.
+                        if let Some(id) = key.strip_prefix("change:")
+                            && normalized.split('>').next().is_some_and(|h| !h.contains("xml:id="))
+                        {
+                            normalized.insert_str("<text:changed-region".len(), &format!(" xml:id=\"{}\"", super::writer::x(id)));
+                        }
+                        Some(normalized)
+                    };
+                    if let Some(s) = retained {
+                        out.push((key, Arc::from(s)));
                     }
-                    out.push((key, Arc::from(s)));
                 }
             }
             path.pop();
@@ -124,19 +151,69 @@ pub(super) fn defs(xml: &[u8], content: bool) -> Vec<(String, Arc<str>)> {
     out
 }
 
+struct LimitedMarkup {
+    xml: String,
+    limit: usize,
+}
+
+impl std::fmt::Write for LimitedMarkup {
+    fn write_str(&mut self, part: &str) -> std::fmt::Result {
+        if part.len() > self.limit - self.xml.len() {
+            return Err(std::fmt::Error);
+        }
+        self.xml.push_str(part);
+        Ok(())
+    }
+}
+
+fn retain_forms(raw: &str, declarations: &str, legacy: bool, limit: usize) -> Option<String> {
+    let limit = limit.checked_sub(declarations.len())?;
+    if raw.len() > limit {
+        return None;
+    }
+    let mut out = LimitedMarkup { xml: String::with_capacity(raw.len()), limit };
+    if legacy {
+        write_1_3(&mut out, raw).ok()?;
+    } else {
+        out.write_str(raw).ok()?;
+    }
+    let end = 1 + lexical_name(&out.xml).len();
+    out.xml.insert_str(end, declarations);
+    Some(out.xml)
+}
+
+/// Namespace declarations needed after moving the retained form tree out of its original scope.
+fn inherited_form_declarations(reader: &crate::office::OfficeEvents<'_, '_>, limit: usize) -> Option<String> {
+    let mut declarations = LimitedMarkup { xml: String::new(), limit };
+    let local: BTreeSet<_> = reader.local_prefixes().collect();
+    let writer_namespaces = super::writer::NS.split_ascii_whitespace().filter_map(|s| s.strip_prefix("xmlns:")?.strip_suffix('"')?.split_once("=\""));
+    for (prefix, uri) in reader.bindings() {
+        if local.contains(prefix.as_str()) || writer_namespaces.clone().any(|(p, u)| p == prefix.as_str() && u == uri.as_str()) {
+            continue;
+        }
+        declarations.write_str(" xmlns").ok()?;
+        if !prefix.is_empty() {
+            write!(declarations, ":{prefix}").ok()?;
+        }
+        declarations.write_str("=\"").ok()?;
+        super::writer::write_x(&mut declarations, uri).ok()?;
+        declarations.write_char('"').ok()?;
+    }
+    Some(declarations.xml)
+}
+
 /// Markup kept from a file older than ODF 1.3, written as ODF 1.3: a gradient's, transparency
 /// gradient's or hatch's angle without a unit is given its unit, as the file meant it — tenths
 /// of a degree (`300` → `30deg`). That reading deviates from the standard out of necessity
 /// (§18.3.1 says degrees): see `strokes::legacy_angles`.
-fn to_1_3(xml: &str) -> String {
+fn write_1_3(out: &mut impl std::fmt::Write, xml: &str) -> std::fmt::Result {
     if !(xml.contains("<draw:gradient") || xml.contains("<draw:opacity") || xml.contains("<draw:hatch")) {
-        return xml.to_string();
+        return out.write_str(xml);
     }
-    let mut out = String::with_capacity(xml.len() + 16);
     let mut rest = xml;
     while let Some(i) = rest.find(['<']) {
         let (head, tail) = rest.split_at(i);
-        out.push_str(head);
+        out.write_str(head)?;
         let end = tail.find('>').map_or(tail.len(), |e| e + 1);
         let (tag, after) = tail.split_at(end);
         if tag.starts_with("<draw:gradient") || tag.starts_with("<draw:opacity") || tag.starts_with("<draw:hatch") {
@@ -149,14 +226,13 @@ fn to_1_3(xml: &str) -> String {
                     t.replace_range(a..a + len, &format!("{}deg", v / 10.0));
                 }
             }
-            out.push_str(&t);
+            out.write_str(&t)?;
         } else {
-            out.push_str(tag);
+            out.write_str(tag)?;
         }
         rest = after;
     }
-    out.push_str(rest);
-    out
+    out.write_str(rest)
 }
 
 /// The key a definition (element `q` with attributes `a`, a child of group `g`) is kept under:
@@ -591,10 +667,15 @@ pub(super) fn links_to(xml: &str, missing: &BTreeSet<String>) -> bool {
     paths.iter().any(|p| missing.contains(p))
 }
 
+/// A cheap prefilter for kept markup. The event reader resolves XLink namespace aliases.
+pub(super) fn may_link(xml: &str) -> bool {
+    xml.contains(":href")
+}
+
 /// The package files `xml` links to (`xlink:href` to a path inside the package), added to
 /// `paths` (at most [`MAX_FILES`]).
 pub(super) fn hrefs(xml: &str, paths: &mut BTreeSet<String>) {
-    if !xml.contains("xlink:href") {
+    if !may_link(xml) {
         return;
     }
     super::xml::events(xml.as_bytes(), |ev| {
@@ -671,13 +752,17 @@ fn is_control(q: &str) -> bool {
     q.starts_with("form:") && !matches!(q, "form:properties" | "form:form" | "form:connection-resource")
 }
 
+fn lexical_name(start: &str) -> &str {
+    start.strip_prefix('<').and_then(|s| s.split(|c: char| c.is_whitespace() || matches!(c, '/' | '>')).next()).unwrap_or("")
+}
+
 /// The children `depth` deep in `xml` (the root is 1): each one's element, `form:name` and
 /// markup.
-fn children_at(xml: &str, at_depth: usize) -> Vec<(String, Option<String>, &str)> {
+fn children_at<'a>(xml: &'a str, at_depth: usize, inherited: &BTreeMap<String, String>) -> Vec<(String, Option<String>, &'a str)> {
     let mut out = Vec::new();
     let mut depth = 0usize;
     let mut open: Option<(String, Option<String>, usize)> = None;
-    events_at(xml.as_bytes(), |ev, at| match ev {
+    events_at_scoped(xml.as_bytes(), Some(inherited), |ev, at, _| match ev {
         Ev::Start(q, a) => {
             depth += 1;
             if depth == at_depth && open.is_none() {
@@ -701,26 +786,24 @@ fn children_at(xml: &str, at_depth: usize) -> Vec<(String, Option<String>, &str)
 /// Control `ours` (as WordCraft writes it) with what the file's control `theirs` had that
 /// WordCraft doesn't model and so can't have changed: its other attributes (not its ids) and its
 /// properties and event listeners.
-fn with_unmodelled(ours: &str, theirs: &str) -> String {
-    let attrs_of = |xml: &str| {
-        let mut out: Vec<(String, String)> = Vec::new();
-        let mut first = true;
-        super::xml::events(xml.as_bytes(), |ev| {
-            if let Ev::Start(_, a) = ev
-                && std::mem::take(&mut first)
-            {
-                out = a;
-            }
-        });
-        out
+fn with_unmodelled(ours: &str, theirs: &str, inherited: &BTreeMap<String, String>) -> String {
+    let keep_attrs = |xml: &str| {
+        let mut reader = craft_xml::Options::default().with_limits(super::xml::LIMITS).events(xml.as_bytes());
+        match reader.next() {
+            Ok(Some(craft_xml::Event::Start { attrs, .. })) => attrs,
+            _ => Vec::new(),
+        }
     };
-    let have: BTreeSet<String> = attrs_of(ours).into_iter().map(|(k, _)| k).collect();
-    let extra: String = attrs_of(theirs)
-        .into_iter()
-        .filter(|(k, _)| !have.contains(k) && !matches!(k.as_str(), "form:id" | "xml:id" | "form:name") && !k.starts_with("xmlns"))
-        .map(|(k, v)| format!(" {k}=\"{}\"", super::writer::x(&v)))
+    let have: BTreeSet<String> = keep_attrs(ours).into_iter().map(|(key, _)| key).collect();
+    let original = keep_attrs(theirs);
+    let extra: String = original
+        .iter()
+        .enumerate()
+        .filter(|(index, (key, _))| *index < super::xml::MAX_MODEL_ATTRS || crate::office::declaration(key).is_some())
+        .filter(|(_, (k, _))| !have.contains(k) && !matches!(k.as_str(), "form:id" | "xml:id" | "form:name"))
+        .map(|(_, (k, v))| format!(" {k}=\"{}\"", super::writer::x(v)))
         .collect();
-    let kids: String = children_at(theirs, 2)
+    let kids: String = children_at(theirs, 2, inherited)
         .into_iter()
         .filter(|(q, ..)| matches!(q.as_str(), "form:properties" | "office:event-listeners"))
         .filter(|(q, ..)| !ours.contains(&format!("<{q}")))
@@ -811,12 +894,17 @@ pub(super) fn merge_forms(orig: Option<&str>, ours: String, radio_forms: &std::c
     // Empty containers may acquire a newly inserted control. Give their closing positions
     // actual end tags before applying offset edits, rather than inserting before `<form:form/>`.
     let mut empty = Vec::new();
-    events_at(orig.as_bytes(), |ev, at| {
+    let mut inherited = BTreeMap::new();
+    events_at_scoped(orig.as_bytes(), None, |ev, at, bindings| {
+        if matches!(&ev, Ev::Start(q, _) if q == "office:forms") && at.0 == 0 {
+            inherited.clone_from(bindings.bindings());
+        }
         if let Ev::Start(q, _) = ev
             && matches!(q.as_str(), "office:forms" | "form:form")
             && let Some(raw) = orig.get(at.0..at.1).and_then(|s| s.strip_suffix("/>"))
         {
-            empty.push((at.0, at.1, format!("{raw}></{q}>")));
+            let name = lexical_name(raw);
+            empty.push((at.0, at.1, format!("{raw}></{name}>")));
         }
     });
     let mut expanded = orig.to_string();
@@ -841,7 +929,7 @@ pub(super) fn merge_forms(orig: Option<&str>, ours: String, radio_forms: &std::c
             .or_else(|| orig_controls.iter().enumerate().find(|(k, other)| eligible(*k, other)));
         let (form, xml) = if let Some((k, other)) = found {
             used[k] = true;
-            (scope.unwrap_or(other.form), with_unmodelled(control.xml, other.xml))
+            (scope.unwrap_or(other.form), with_unmodelled(control.xml, other.xml, &inherited))
         } else {
             (scope.unwrap_or(first_form), control.xml.to_string())
         };
@@ -1032,6 +1120,21 @@ mod tests {
         assert_eq!(fonts.keys().cloned().collect::<Vec<_>>(), ["Liberation Serif"]);
         // A paragraph starting a page isn't written as kept.
         assert!(needed(&d, names(r#"<text:p text:style-name="P2"/>"#), false).is_none());
+    }
+
+    #[test]
+    fn retained_forms_budget_counts_raw_markup_and_escaped_inherited_declarations() {
+        let office = crate::office::URI;
+        let form = "urn:oasis:names:tc:opendocument:xmlns:form:1.0";
+        let raw = r#"<o:forms><form:form form:name="Report" extra:marker="retained"/></o:forms>"#;
+        let xml = format!(
+            r#"<office:document-content xmlns:office="{office}" xmlns:form="{form}"><office:body><o:text xmlns:o="{office}" xmlns:extra="urn:example:forms?a=b&amp;c=d">{raw}</o:text></office:body></office:document-content>"#
+        );
+        let expected = raw.replacen("<o:forms", &format!(r#"<o:forms xmlns:extra="urn:example:forms?a=b&amp;c=d" xmlns:o="{office}""#), 1);
+        let forms = |limit| defs_with_forms_limit(xml.as_bytes(), true, limit).into_iter().find_map(|(key, xml)| (key == "forms").then_some(xml));
+        assert_eq!(forms(expected.len()).as_deref(), Some(expected.as_str()));
+        assert!(forms(expected.len() - 1).is_none());
+        assert!(forms(raw.len()).is_none());
     }
 
     #[test]

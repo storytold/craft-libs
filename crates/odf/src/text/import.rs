@@ -718,9 +718,9 @@ fn apply_groups(blocks: &mut [FBlock], depth: usize, verdicts: &[Option<Option<(
 fn kept_markup(blocks: &[FBlock], depth: usize, out: &mut Vec<(String, std::sync::Arc<str>)>) {
     for b in blocks {
         match b {
-            FBlock::Para(p) => out.extend(p.kept.iter().filter(|x| x.contains("xlink:href")).map(|x| (String::new(), x.clone()))),
+            FBlock::Para(p) => out.extend(p.kept.iter().filter(|x| super::kept::may_link(x)).map(|x| (String::new(), x.clone()))),
             FBlock::Table(t) => match &t.kept {
-                Some(x) => out.extend(x.contains("xlink:href").then(|| (String::new(), x.clone()))),
+                Some(x) => out.extend(super::kept::may_link(x).then(|| (String::new(), x.clone()))),
                 None if depth < craft_flow::MAX_DEPTH => {
                     for c in t.rows.iter().flatten() {
                         kept_markup(&c.blocks, depth + 1, out);
@@ -943,7 +943,9 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
     body.raw = &content;
     body.markup = &content;
     body.spaces_left = spaces_left;
-    super::xml::events_at(&content, |ev, at| body.feed_at(ev, at));
+    super::xml::events_at_scoped(&content, None, |ev, at, events| {
+        body.feed_at(ev, at, events.namespace("") == Some(crate::office::URI));
+    });
     let mut blocks = body.take_blocks();
     // The file's own definitions: what kept paragraphs refer to, and the style definitions
     // written as read while they stay unchanged.

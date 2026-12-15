@@ -46,6 +46,7 @@ pub mod crypt;
 pub mod flat;
 mod manifest;
 pub mod number;
+mod office;
 mod package;
 pub mod style;
 #[cfg(feature = "text")]
@@ -61,13 +62,13 @@ pub use package::{Limits, Package, PackageWriter};
 /// with them name everything as [`style`] and [`number`] expect (`style:style`, `fo:color`,
 /// `loext:…`), whatever prefixes the file declared.
 pub const NAMESPACES: &[(&str, &str)] = &[
-    ("office", "urn:oasis:names:tc:opendocument:xmlns:office:1.0"),
+    ("office", office::URI),
     ("style", "urn:oasis:names:tc:opendocument:xmlns:style:1.0"),
     ("text", "urn:oasis:names:tc:opendocument:xmlns:text:1.0"),
     ("table", "urn:oasis:names:tc:opendocument:xmlns:table:1.0"),
     ("draw", "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"),
     ("fo", "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"),
-    ("xlink", "http://www.w3.org/1999/xlink"),
+    ("xlink", office::XLINK_URI),
     ("dc", "http://purl.org/dc/elements/1.1/"),
     ("meta", "urn:oasis:names:tc:opendocument:xmlns:meta:1.0"),
     ("number", "urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0"),

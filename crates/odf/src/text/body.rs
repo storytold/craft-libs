@@ -411,8 +411,16 @@ impl<'a> Body<'a> {
             {
                 self.end_para();
                 let done = self.container().len();
-                self.kept_list =
-                    Some(KeptOpen { from: at.0, depth: self.depth + 1, clean: true, done, comments: KeptComments::default(), prefix: String::new() });
+                self.kept_list = Some(KeptOpen {
+                    from: at.0,
+                    start_end: at.1,
+                    depth: self.depth + 1,
+                    clean: true,
+                    done,
+                    comments: KeptComments::default(),
+                    prefix: String::new(),
+                    office_default: false,
+                });
                 Some(ev)
             }
             Ev::End(q) if q == "text:list" && self.kept_list.as_ref().is_some_and(|k| k.depth == self.depth) => {
@@ -482,7 +490,7 @@ impl<'a> Body<'a> {
     /// [`Body::feed`], `at` the event's markup in [`Body::raw`]: a body paragraph that comes out
     /// whole and refers to nothing outside itself keeps its markup (`Para::kept`), so a save
     /// that doesn't change it writes it as it was (see `craft_wordmodel::kept`).
-    pub(super) fn feed_at(&mut self, ev: Ev, at: (usize, usize)) {
+    pub(super) fn feed_at(&mut self, ev: Ev, at: (usize, usize), office_default: bool) {
         self.tag_end = at.1;
         self.hide_read();
         self.hidden_section(&ev);
@@ -504,11 +512,13 @@ impl<'a> Body<'a> {
                     self.end_para();
                     self.kept_index = Some(KeptOpen {
                         from: at.0,
+                        start_end: at.1,
                         depth: self.depth + 1,
                         clean: true,
                         done: self.container().len(),
                         comments: KeptComments::default(),
                         prefix: String::new(),
+                        office_default: false,
                     });
                 }
                 None => {}
@@ -599,11 +609,13 @@ impl<'a> Body<'a> {
                     self.end_para();
                     self.kept_table = Some(KeptOpen {
                         from: at.0,
+                        start_end: at.1,
                         depth: self.depth + 1,
                         clean: true,
                         done: self.container().len(),
                         comments: KeptComments::default(),
                         prefix: String::new(),
+                        office_default: false,
                     });
                 }
                 None => {}
@@ -649,8 +661,16 @@ impl<'a> Body<'a> {
                     // each one's was kept.
                     let clean = self.loose.is_empty() || (self.loose_whole && self.loose_raw.len() == self.loose.len());
                     let prefix = if self.loose.is_empty() { String::new() } else { self.loose_raw.concat() };
-                    self.kept_open =
-                        Some(KeptOpen { from: at.0, depth: self.depth + 1, clean, done: self.paras_done, comments: KeptComments::default(), prefix });
+                    self.kept_open = Some(KeptOpen {
+                        from: at.0,
+                        start_end: at.1,
+                        depth: self.depth + 1,
+                        clean,
+                        done: self.paras_done,
+                        comments: KeptComments::default(),
+                        prefix,
+                        office_default: office_default && super::xml::get(a, "xmlns").is_none(),
+                    });
                 }
                 None => {}
             },
@@ -671,8 +691,18 @@ impl<'a> Body<'a> {
                     && let Some(p) = &mut self.para
                     && let Some(xml) = self.raw.get(k.from..at.1).and_then(|b| std::str::from_utf8(b).ok())
                 {
+                    let group = k.comments.group();
+                    let xml = if k.office_default && group.is_some() {
+                        let at = k.start_end.saturating_sub(k.from).saturating_sub(1);
+                        match xml.get(..at).zip(xml.get(at..)) {
+                            Some((head, tail)) => format!("{head} xmlns=\"{}\"{tail}", crate::office::URI),
+                            None => xml.to_string(),
+                        }
+                    } else {
+                        xml.to_string()
+                    };
                     p.kept = Some(std::sync::Arc::from(format!("{}{xml}", k.prefix)));
-                    p.group = k.comments.group();
+                    p.group = group;
                 }
             }
             _ => {}
@@ -1994,6 +2024,8 @@ fn element_xml(q: &str, a: &Attrs, empty: bool) -> String {
 /// before it.
 struct KeptOpen {
     from: usize,
+    /// End of its start tag in source XML, for a scope-local namespace repair.
+    start_end: usize,
     depth: usize,
     clean: bool,
     done: usize,
@@ -2001,6 +2033,8 @@ struct KeptOpen {
     comments: KeptComments,
     /// The markup of drawings read before it that join it, kept before its own.
     prefix: String,
+    /// This paragraph inherits the Office default namespace and does not override it itself.
+    office_default: bool,
 }
 
 /// The comments (§14.1 `office:annotation`), tracked changes (§5.5.7), index and reference
