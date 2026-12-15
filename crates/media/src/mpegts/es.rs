@@ -100,6 +100,9 @@ pub(crate) struct Splitter {
     /// before that byte).
     chunks: VecDeque<(u64, u64, u32)>,
     pes: VecDeque<PesMark>,
+    /// ES offset at which the most recently started PES packet began (0 before the first):
+    /// how much of the open unit the latest PES contributed is `es_pos` minus this.
+    last_pes_es: u64,
     /// Unconsumed bytes (start codes / frame headers spanning chunks), starting at `buf_start`.
     buf: Vec<u8>,
     buf_start: u64,
@@ -549,6 +552,7 @@ impl Splitter {
             es_pos: 0,
             chunks: VecDeque::new(),
             pes: VecDeque::new(),
+            last_pes_es: 0,
             buf: Vec::new(),
             buf_start: 0,
             open: None,
@@ -570,6 +574,7 @@ impl Splitter {
 
     /// A PES packet starts (its payload follows in the next chunks).
     pub fn pes_start(&mut self, pts: Option<i64>, dts: Option<i64>) {
+        self.last_pes_es = self.es_pos;
         self.pes.push_back(PesMark { es_start: self.es_pos, pts, dts, used: false });
         while self.pes.len() > 64 {
             self.pes.pop_front();
@@ -1132,12 +1137,19 @@ impl Splitter {
     /// so it is dropped rather than closed short. Framed audio already drops a
     /// truncated last frame in [`Splitter::finish`] by its frame length, and Opus
     /// drops a unit whose payload overruns; an Opus unit that runs to the PES end
-    /// has no known end and goes too.
+    /// has no known end and goes too. A last PES packet that contributed no ES
+    /// bytes at all (a header-only unit start) cuts nothing short, though: the
+    /// open unit is then the preceding PES packet's, complete as received, and
+    /// it is closed as in [`Splitter::finish`] — including in NAL and MPEG-4
+    /// modes, where a PES packet without timestamps does not replace it.
     pub fn finish_truncated(&mut self) {
         self.finish_inner(true);
     }
 
     fn finish_inner(&mut self, drop_open: bool) {
+        // Only an incomplete PES packet that actually fed ES bytes can have cut the
+        // open unit short; a header-only last PES packet leaves the preceding unit whole.
+        let drop_open = drop_open && self.es_pos > self.last_pes_es;
         if self.mode == Mode::Opus {
             if drop_open
                 && self.next_frame.is_none()

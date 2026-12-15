@@ -527,6 +527,43 @@ fn truncated_m2ts_recovers_every_complete_unit() {
     }
 }
 
+/// A bounded final PES packet cut after its header but before any ES bytes (a header-only
+/// PUSI packet, its declared length far beyond what arrived) must not take the preceding
+/// PES packet's complete frame with it: the truncated tail contributed nothing to the open
+/// unit, so that unit is closed whole instead of dropped.
+#[test]
+fn header_only_final_pes_preserves_the_preceding_frame() {
+    // A PES header whose declared packet length (214 bytes in all) never arrives.
+    fn header_only(stream_id: u8, pts: Option<i64>) -> Vec<u8> {
+        let mut h = pes(stream_id, pts, None, &[], true);
+        h[4] = 0; // packet_len = 208, so the declared PES packet is 214 bytes in all
+        h[5] = 208;
+        h
+    }
+    // MPEG-2 video: the complete frame lives in the preceding, whole PES packet.
+    let frame = mpeg2_frame(1, 0, false, 300);
+    let mut mux = TsMux::new(false);
+    mux.psi(&[(0x02, 0x1011)]);
+    mux.pes(0x1011, &pes(0xE0, Some(90_000), None, &frame, true));
+    mux.pes(0x1011, &header_only(0xE0, Some(93_600)));
+    let data = mux.out;
+    let f = open(&data).unwrap();
+    assert_eq!(f.streams[0].units.len(), 1, "header-only final PES dropped the preceding frame");
+    assert_eq!(f.read_unit(&data, 0, 0).unwrap(), frame);
+
+    // H.264 with a timestamp-free header-only final PES: no new unit was started, so the
+    // preceding access unit is still the open one and survives whole too.
+    let au = h264_idr(200);
+    let mut mux = TsMux::new(false);
+    mux.psi(&[(0x1B, 0x1011)]);
+    mux.pes(0x1011, &pes(0xE0, Some(90_000), None, &au, true));
+    mux.pes(0x1011, &header_only(0xE0, None));
+    let data = mux.out;
+    let f = open(&data).unwrap();
+    assert_eq!(f.streams[0].units.len(), 1, "timestamp-free header-only final PES dropped the preceding access unit");
+    assert_eq!(f.read_unit(&data, 0, 0).unwrap(), au);
+}
+
 /// One flipped sync byte mid-stream: the demuxer warns, resynchronizes at the next packet
 /// grid point and yields every later PES packet's units byte-identical; nothing readable —
 /// before or after the damage — carries wrong bytes, and the units of PES packets wholly

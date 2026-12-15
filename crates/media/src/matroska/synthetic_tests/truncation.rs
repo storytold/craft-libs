@@ -155,7 +155,10 @@ fn truncated_unknown_size_file_recovers_every_complete_block() {
 }
 
 /// A finalized file (known sizes, Cues, Duration, lacing) cut anywhere: after the first cut
-/// that opens, every later cut opens too and yields a prefix of the full file's frames.
+/// that opens, every later cut opens too and yields a prefix of the full file's frames —
+/// exactly the frames of the SimpleBlocks lying wholly before the cut (a laced block's
+/// frames count together, only once the block is complete), in the index and both demux
+/// modes, so under-recovery cannot hide behind a merely non-decreasing count.
 #[test]
 fn truncated_muxed_file_recovers_a_prefix_of_its_frames() {
     let mut v = TrackSpec::new(TrackKind::Video, "V_VP9");
@@ -184,6 +187,41 @@ fn truncated_muxed_file_recovers_a_prefix_of_its_frames() {
     let full_packets: Vec<Packet> = Demuxer::from_slice(&bytes).unwrap().map(|p| p.unwrap()).collect();
     assert!(!full_packets.is_empty());
 
+    // Complete-block checkpoints derived from the full file's samples: the frames of one
+    // (possibly laced) SimpleBlock lie back to back, so a new block starts wherever a
+    // sample does not begin where its predecessor ended. A block's frames count only once
+    // the cut reaches the block's end — the end of its last frame — so each checkpoint is
+    // (block end, cumulative frame count through that block) for its track.
+    let checkpoints: Vec<Vec<(u64, usize)>> = full
+        .tracks
+        .iter()
+        .map(|t| {
+            let mut ends: Vec<(u64, usize)> = Vec::new();
+            let (mut total, mut in_block, mut block_end, mut prev_end) = (0usize, 0usize, 0u64, None::<u64>);
+            for s in &t.samples {
+                let end = s.offset + u64::from(s.size);
+                if prev_end.is_some_and(|pe| pe != s.offset) {
+                    total += in_block;
+                    ends.push((block_end, total));
+                    in_block = 0;
+                }
+                in_block += 1;
+                block_end = end;
+                prev_end = Some(end);
+            }
+            if in_block > 0 {
+                total += in_block;
+                ends.push((block_end, total));
+            }
+            ends
+        })
+        .collect();
+    let expected_at = |cut: usize| -> Vec<usize> {
+        checkpoints.iter().map(|ends| ends.iter().take_while(|&&(end, _)| end <= cut as u64).last().map_or(0, |&(_, n)| n)).collect()
+    };
+    assert_eq!(expected_at(bytes.len()), full.tracks.iter().map(|t| t.samples.len()).collect::<Vec<_>>());
+    assert_eq!(full_packets.len(), full.tracks.iter().map(|t| t.samples.len()).sum::<usize>());
+
     let mut opened = false;
     let (mut prev_samples, mut prev_packets, mut prev_stream) = (0usize, 0usize, 0usize);
     for cut in 0..=bytes.len() {
@@ -197,6 +235,7 @@ fn truncated_muxed_file_recovers_a_prefix_of_its_frames() {
                 assert!(n >= prev_samples, "sample count went backwards at cut {cut}");
                 prev_samples = n;
                 for (ti, t) in file.tracks.iter().enumerate() {
+                    assert_eq!(t.samples.len(), expected_at(cut)[ti], "indexed samples at cut {cut} track {ti}");
                     for si in 0..t.samples.len() {
                         let s = &t.samples[si];
                         assert!(s.offset as usize + s.size as usize <= cut, "cut {cut} sample reaches past the cut");
@@ -214,6 +253,7 @@ fn truncated_muxed_file_recovers_a_prefix_of_its_frames() {
             };
             let Ok(mut demuxer) = opened else { continue };
             let got = packets_of(&mut demuxer);
+            assert_eq!(got.len(), expected_at(cut).iter().sum::<usize>(), "packets at cut {cut} (indexed={indexed})");
             assert!(got.len() >= *prev, "packet count went backwards at cut {cut}");
             *prev = got.len();
             for (i, p) in got.iter().enumerate() {
