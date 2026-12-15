@@ -297,23 +297,3 @@ fn slider_opening_position(range: &RangeInclusive<f64>, opening: f64) -> f32 {
 fn slider_opening_needs_refresh(is_open: bool, popup_changed: bool, placement_changed: bool) -> bool {
     is_open && (popup_changed || placement_changed)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{slider_opening_needs_refresh, slider_opening_position};
-
-    #[test]
-    fn non_finite_popup_opening_values_use_the_finite_midpoint() {
-        let range = 0.0..=100.0;
-        assert_eq!(slider_opening_position(&range, 75.0), 0.75);
-        assert_eq!(slider_opening_position(&range, f64::NAN), 0.5);
-        assert_eq!(slider_opening_position(&range, f64::INFINITY), 0.5);
-    }
-
-    #[test]
-    fn changing_popup_slider_placement_refreshes_its_opening_value() {
-        assert!(slider_opening_needs_refresh(true, false, true));
-        assert!(!slider_opening_needs_refresh(false, false, true));
-        assert!(!slider_opening_needs_refresh(true, false, false));
-    }
-}

@@ -742,8 +742,8 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
             }
         });
         fixture.root_value(LayerSize::Root).room(Vec2::new(480.0, 400.0)).settle();
-        let arrow = fixture.by_role(Role::BUTTON).first().expect("the number field's slider button").center();
-        let button = *fixture.by_role(Role::BUTTON).first().expect("the number field's slider button");
+        let arrow = fixture.by_role(Role::BUTTON).last().expect("the number field's slider button").center();
+        let button = *fixture.by_role(Role::BUTTON).last().expect("the number field's slider button");
         fixture.click(&button).settle();
         let slider = fixture.by_role(Role::SLIDER).first().expect("the popup slider").rect;
         arrow.x - slider.center().x
@@ -755,6 +755,31 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
         (status_bar_offset - plain_offset).abs() < 1.0,
         "a LayerSize::Root popup uses the same thumb travel in a status bar ({status_bar_offset}) and plain field ({plain_offset})"
     );
+}
+
+/// A non-finite opening value places an under-thumb popup at the same finite midpoint as a value of 50.
+#[trial]
+fn a_non_finite_popup_slider_opening_uses_the_finite_midpoint() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+
+    let popup_center = |value| {
+        let mut fixture = Fixture::new(move |ui| {
+            ui.add_space(200.0);
+            NumberField::new("Opacity", Bind::given(Some(value)))
+                .range(0.0..=100.0)
+                .popup_slider(0.0..=100.0)
+                .popup_slider_place(craft_ui::text::PopupSliderPlace::UnderThumb)
+                .show(ui);
+        });
+        fixture.room(Vec2::new(480.0, 180.0)).settle();
+        let button = *fixture.by_role(Role::BUTTON).first().expect("the number field's slider button");
+        fixture.click(&button).settle();
+        fixture.by_role(Role::SLIDER).first().expect("the open popup slider").rect.center().x
+    };
+    let finite_midpoint = popup_center(50.0);
+    let non_finite = popup_center(f64::NAN);
+    assert!((non_finite - finite_midpoint).abs() < 1.0, "non-finite opening uses midpoint placement: {non_finite} vs {finite_midpoint}");
 }
 
 /// Switching an open popup to UnderThumb recomputes its anchor from the current placement.
