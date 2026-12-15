@@ -24,6 +24,8 @@ const SWATCHES: usize = 5;
 /// A toolbar: its content lays out in a grid, and its column never collapses or holds another group.
 const TOOLS: usize = 6;
 const NAVIGATOR: usize = 7;
+/// A plugin editor: its floating window is its content's size and does not resize.
+const EDITOR: usize = 8;
 const SIDE: f32 = 220.0;
 const WINDOW: Rect = Rect { min: Pos2::new(320.0, 80.0), max: Pos2::new(520.0, 220.0) };
 /// Where the collapsed floating window keeps its expanded size.
@@ -46,6 +48,7 @@ fn name(panel: usize) -> &'static str {
         SWATCHES => "Swatches",
         TOOLS => "Tools",
         NAVIGATOR => "Navigator",
+        EDITOR => "Editor",
         _ => "Canvas",
     }
 }
@@ -60,6 +63,7 @@ impl PanelSpecs<usize> for DemoSpecs {
         match *panel {
             CANVAS => spec.canvas(),
             TOOLS => spec.grid(DockGrid::new(40.0, 32.0, 4)),
+            EDITOR => spec.float_fits_content(),
             _ => spec,
         }
     }
@@ -76,6 +80,10 @@ impl PanelSpecs<usize> for DemoSpecs {
 impl DockPanels<usize> for Demo {
     fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
         Text::new(name(*panel)).show(ui);
+        if *panel == EDITOR {
+            Text::new("Cutoff, resonance and drive, laid out once").show(ui);
+            Text::new("Mix").show(ui);
+        }
     }
 
     fn rail_footer(&mut self, _: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
@@ -157,6 +165,18 @@ fn a_menu_button_on_every_group(ui: &mut Ui, data: &mut StoryData) -> StoryOutpu
 #[story(DockArea<'static, usize>, covers = [Default], drive = Drive::Never)]
 fn a_minimized_floating_window(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     dock(ui, data, &mut Demo { canvas_view: false, host_rows: false }, true)
+}
+
+/// A plugin editor's floating window (`PanelSpec::float_fits_content`): as wide and as tall as its content, whatever
+/// size its rect has, inside the area, and its edges do not resize it.
+#[story(DockArea<'static, usize>, covers = [Default], drive = Drive::Never)]
+fn a_floating_window_sized_to_its_content(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (workspace, workspace_at) = data.value_at("fitted workspace", {
+        let editor = Floating::single(1, vec![EDITOR], 0, Rect::from_min_size(Pos2::new(120.0, 80.0), egui::Vec2::new(120.0, 60.0)));
+        Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![CANVAS], 0)), vec![editor])))
+    });
+    let mut demo = Demo { canvas_view: false, host_rows: false };
+    DockArea::new("Fitted dock", workspace_at.bind(&mut *workspace), &*SPECS, &mut demo, DockConfig::default()).show(ui).into()
 }
 
 #[story(DockArea<'static, usize>, covers = [Default], drive = Drive::Never, title = "Rail with fixed controls")]

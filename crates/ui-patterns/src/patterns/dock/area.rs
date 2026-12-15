@@ -953,6 +953,20 @@ struct Look {
     flyout: bool,
 }
 
+/// How a group runs: shown or measured as [`GroupAt`] says, or measured at the size its content wants
+/// (`Proposal::Ideal`), which gives its width; the host's `group_view` takes no such measure.
+#[derive(Clone, Copy)]
+enum GroupRun {
+    At(GroupAt),
+    Ideal,
+}
+
+impl From<GroupAt> for GroupRun {
+    fn from(at: GroupAt) -> Self {
+        GroupRun::At(at)
+    }
+}
+
 /// What a group's header shows besides its panels' bodies: the tab titles, the panel menu's rows and whether the host
 /// gave any, and the panel commands' states.
 struct GroupParts {
@@ -1937,8 +1951,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     }
 
     /// One group, by the host's `group_view` when it takes the group, else as a `DockGroup` over the host's panels:
-    /// shown in a rect, or measured at a width the way it would show, returning its height.
-    fn group(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, members: &[P], active: usize, look: Look, at: GroupAt) -> Option<f32> {
+    /// shown in a rect, or measured at a width the way it would show, returning its height, or at its content's size
+    /// ([`GroupRun::Ideal`]), returning its width.
+    fn group(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, members: &[P], active: usize, look: Look, at: impl Into<GroupRun>) -> Option<f32> {
+        let at = at.into();
         let scene = self.scene;
         let anchor = members.first()?;
         // The layout's front tab, which the host's pick and the user's click are changes of.
@@ -1953,8 +1969,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // A measure runs in child `Ui`s with the scopes the show below runs in (the group's child `Ui`, and inside it
         // the host view's room), so the group measures under the ids it shows with: a memoized view inside it then
         // takes its shown run's measure instead of running in every measure.
-        let mut measuring = matches!(at, GroupAt::Measure(_)).then(|| ui.new_child(UiBuilder::new()));
+        let mut measuring = matches!(at, GroupRun::At(GroupAt::Measure(_)) | GroupRun::Ideal).then(|| ui.new_child(UiBuilder::new()));
         if let Some(scope) = measuring.as_mut()
+            && let GroupRun::At(at) = at
             && let Some(height) = {
                 let mut room = scope.new_child(UiBuilder::new());
                 scene.hosted_measure(&members[active], &mut room, |ui| self.panels.borrow_mut().group_view(members, active, ui, at, body))
@@ -2069,13 +2086,25 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             group
         };
         let rect = match at {
-            GroupAt::Measure(width) => {
+            GroupRun::At(GroupAt::Measure(width)) => {
                 let scope = measuring.as_ref().unwrap_or(&*ui);
                 let measured =
                     make(active, look.minimized).measure_in(scope, Proposal::Width(width), |ui, body| panel_body(scene, panels, shown, ui, body));
                 return Some(measured.y);
             }
-            GroupAt::Show(rect) => rect,
+            GroupRun::Ideal => {
+                // Measured as wide as its content in a room with no bound, as a least width from content is, so
+                // neither the room nor the group's fill sizing caps the width.
+                let scope = measuring.as_mut().unwrap_or(ui);
+                let open = Rect::from_min_size(scope.max_rect().min, Vec2::splat(SizeLimits::BOUND));
+                let measured = in_room(scope, open, |ui| {
+                    make(active, look.minimized)
+                        .sizing(Sizing::Content)
+                        .measure_in(ui, Proposal::Ideal, |ui, body| panel_body(scene, panels, shown, ui, body))
+                });
+                return Some(measured.x);
+            }
+            GroupRun::At(GroupAt::Show(rect)) => rect,
         };
         // A measuring run of the container around the group draws it too; the group reports what it drew from the
         // pass's real run only, once.
@@ -2718,7 +2747,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
 
     /// How the floating `window` of panels with `specs` shows ([`native::opening`]; `group` is its group's id and
     /// whether it continues a move), with its column's width and, for a column with steps ([`stepped`]), its content's
-    /// height at that width. Such a column shows at its steps' width and its content's height under `chrome`, the
+    /// height at that width; a column whose panels fit their content ([`Self::content_fit`]) takes its content's width
+    /// and height. Such a column shows at its steps' width and its content's height under `chrome`, the
     /// chrome of an OS window (`DockSizes::window_chrome`), and opens at that size. One that opens taller than its
     /// monitor's work area wraps to the fewest steps whose content fits it ([`Self::wrap_to_room`]) and is placed at
     /// their size in the same pass, which may be the last before the window's place is recorded. A window whose saved
@@ -2736,7 +2766,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let ctx = ui.ctx().clone();
         let spec_of = |panel: &P| scene.spec(panel).clone();
         let width = scene.sizes.expanded_width(&window.column, &spec_of);
-        let content = self.stepped_height(ui, body, &window.column, width, true);
+        let (width, content) = match self.stepped_height(ui, body, &window.column, width, true) {
+            Some(content) => (width, Some(content)),
+            None => self.content_fit(ui, body, &window.column, chrome).map_or((width, None), |fit| (fit.x, Some(fit.y))),
+        };
         let shown = content.map(|content| Vec2::new(width, content + chrome));
         let opening = native::opening(&ctx, scene.config, window, specs, group, shown);
         let wrapped = window
@@ -2768,6 +2801,26 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
         }
         (opening, width, content)
+    }
+
+    /// The size under the window's `chrome` of the floating `column` whose every panel fits its content
+    /// ([`PanelSpec::float_fits_content`]): as wide as its widest group's content wants, and its groups' heights at
+    /// that width, and at least its panels' least widths ([`PanelSpec::limits`]), at most the float area's size.
+    /// `None` for any other column, a collapsed one, and one whose every group is minimized.
+    fn content_fit(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, column: &Column<P>, chrome: f32) -> Option<Vec2> {
+        let scene = self.scene;
+        let fits = column.panels().all(|panel| scene.spec(panel).float_fits_content);
+        if !fits || column.iconic || column.groups.iter().all(|group| group.minimized) {
+            return None;
+        }
+        let mut width = column.panels().map(|panel| scene.spec(panel).limits.min.x).fold(0.0_f32, f32::max);
+        for group in &column.groups {
+            let look = Look { id: None, minimized: group.minimized, section: None, in_window: true, flyout: false };
+            width = width.max(self.group(ui, body, &group.panels, group.active, look, GroupRun::Ideal)?);
+        }
+        let room = scene.bounds.size() - Vec2::new(0.0, chrome);
+        let width = width.min(room.x);
+        Some(Vec2::new(width, self.measure_groups(ui, body, column, width, true).min(room.y.max(0.0))))
     }
 
     /// Wraps the stepped `column`, whose first panel is `first`, to the fewest steps above its own whose content fits
@@ -3257,7 +3310,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .limits(limits)
                 .sized(Sizing::Fill)
                 .column(shape)
-                .resizable(specs.iter().all(|spec| spec.allow_float_resize))
+                .resizable(specs.iter().all(|spec| spec.allow_float_resize) && !specs.iter().all(|spec| spec.float_fits_content))
                 .actions(actions)
                 .grip(scene.config.floating_grip)
                 .rounded_body(scene.config.floating_rounded_body)

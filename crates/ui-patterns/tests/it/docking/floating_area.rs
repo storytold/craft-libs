@@ -26,6 +26,11 @@ const SHORT: usize = 4;
 const FILL: usize = 5;
 /// A panel whose floating window cannot be resized by its edges.
 const FIXED: usize = 6;
+/// Panels whose floating window is their content's size: a line wider than `WINDOW_AT`, and a short one.
+const WIDE: usize = 7;
+const NARROW: usize = 8;
+const WIDE_LINE: &str = "A row of controls laid out once, wider than its rect";
+const NARROW_LINE: &str = "One";
 /// Inside the fixture's room, so the area's bounds clamp neither the window nor the moves and resizes made of it.
 const WINDOW_AT: Rect = Rect { min: Pos2::new(130.0, 90.0), max: Pos2::new(330.0, 210.0) };
 const SLACK: f32 = 1.5;
@@ -40,7 +45,11 @@ struct FloatingSpecs;
 impl PanelSpecs<usize> for FloatingSpecs {
     fn spec(&self, panel: &usize) -> PanelSpec {
         let spec = Numbered.spec(panel);
-        if *panel == FIXED { spec.allow_float_resize(false) } else { spec }
+        match *panel {
+            FIXED => spec.allow_float_resize(false),
+            WIDE | NARROW => spec.float_fits_content(),
+            _ => spec,
+        }
     }
 }
 
@@ -57,6 +66,12 @@ impl DockPanels<usize> for Panels {
                 Stack::new().fill().show(ui, |ui, _| {
                     Text::new("Fills").show(ui);
                 });
+            }
+            WIDE => {
+                Text::new(WIDE_LINE).show(ui);
+            }
+            NARROW => {
+                Text::new(NARROW_LINE).show(ui);
             }
             _ => {}
         }
@@ -178,6 +193,37 @@ fn a_fixed_floating_window_ignores_edge_drags_and_still_moves_by_its_title() {
     let rect = bed.workspace.borrow().layout().floating.first().expect("the window stays floating").rect;
     assert_ne!(rect.min, WINDOW_AT.min, "title drag moves the fixed window");
     assert_eq!(rect.size(), WINDOW_AT.size(), "title drag keeps the fixed window's size");
+}
+
+/// A window whose panel fits its content (`PanelSpec::float_fits_content`) takes its body's size in both dimensions
+/// whatever its rect says, stays inside the float area, and its edges do not resize it (q241: a plugin editor).
+#[trial]
+fn a_window_that_fits_its_content_takes_its_size_inside_the_area_and_does_not_resize() {
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let tall = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(300.0, 260.0));
+    let window_of = |bed: &Bed, line: &str| {
+        let text = bed.fixture.by_label(line).expect("the window's content shows").rect;
+        let layers = layer_rects(bed.fixture.ctx()).into_iter().filter(|rect| rect.contains_rect(text));
+        (layers.min_by(|a, b| a.area().total_cmp(&b.area())).expect("a layer holds the content"), text)
+    };
+
+    let mut short = bed(Layout::new(None, vec![Floating::single(100, vec![NARROW], 0, tall)]));
+    let (narrow, _) = window_of(&short, NARROW_LINE);
+    assert!(narrow.width() < tall.width() && narrow.height() < tall.height(), "a short body shrinks the window: {narrow:?} in {tall:?}");
+    assert!((narrow.min - tall.min).length() <= SLACK, "the window keeps its place: {narrow:?}");
+    let side = Pos2::new(narrow.right() - 1.0, narrow.center().y);
+    let by = Vec2::new(60.0, 30.0);
+    press_and_move(&mut short.fixture, side, by);
+    short.fixture.frame(vec![release(side + by)]).settle();
+    let (dragged, _) = window_of(&short, NARROW_LINE);
+    assert!((dragged.size() - narrow.size()).length() <= SLACK, "an edge drag does not resize it: {narrow:?}, then {dragged:?}");
+
+    // At `WINDOW_AT`, the wide window would cross the area's right edge.
+    let long = bed(Layout::new(None, vec![Floating::single(100, vec![WIDE], 0, WINDOW_AT)]));
+    let (wide, text) = window_of(&long, WIDE_LINE);
+    assert!(text.width() > WINDOW_AT.width() + SLACK, "the line does not wrap to the window's rect: {text:?}");
+    assert!(wide.width() > WINDOW_AT.width() + SLACK, "a wide body widens the window past its rect: {wide:?}, {WINDOW_AT:?}");
+    assert!(room.expand(SLACK).contains_rect(wide), "the window stays inside the area: {wide:?}");
 }
 
 #[trial]

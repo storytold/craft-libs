@@ -267,6 +267,12 @@ pub struct PanelSpec {
     /// The size the panel floats at: its width and the most height it takes. `None`: the size of the group it floats
     /// out of, else `FloatSpace`'s default size.
     pub float_size: Option<Vec2>,
+    /// The panel's floating window is as wide and as tall as its body measures (`Proposal::Ideal`), its title row
+    /// above, at most the float area's size, and its edges do not resize it: a window of controls laid out once (a
+    /// plugin editor), at least as wide as the panel's [`limits`](Self::limits) ask. It applies while every panel of
+    /// the window has it. The body is measured in each pass that shows the window, so the window follows its content,
+    /// at the place it keeps.
+    pub float_fits_content: bool,
     /// Whether the panel's floating window may be an OS window of its own. A panel that disallows it keeps its
     /// window in the main window.
     pub allow_native: bool,
@@ -327,6 +333,7 @@ impl PanelSpec {
             flyout_height: FlyoutHeight::Docked,
             flyout_growth: None,
             float_size: None,
+            float_fits_content: false,
             allow_native: true,
             allow_float_resize: true,
             window_kind: WindowKind::Tool,
@@ -459,6 +466,13 @@ impl PanelSpec {
     #[must_use]
     pub fn float_size(mut self, size: Vec2) -> Self {
         self.float_size = Some(size);
+        self
+    }
+
+    /// Sets the field `float_fits_content`: the panel's floating window is its body's size and does not resize.
+    #[must_use]
+    pub fn float_fits_content(mut self) -> Self {
+        self.float_fits_content = true;
         self
     }
 
