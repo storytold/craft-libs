@@ -2,13 +2,16 @@
 //! so the mapping is tested on every platform.
 
 use std::borrow::Cow;
+use std::path::PathBuf;
 
-use super::{Content, Picture, wrap_cf_html};
+use super::{Content, Part, wrap_cf_html};
 use crate::clipboard::dib::{CF_DIB, CF_DIBV5, dibv5, opaque_bmp, png as encode_png};
 use crate::clipboard::types::{HTML, MATHML, RTF, SVG, TEXT};
 
 /// `CF_UNICODETEXT`'s format number.
 pub(super) const CF_UNICODETEXT: u32 = 13;
+/// `CF_HDROP`'s format number: a file list.
+pub(super) const CF_HDROP: u32 = 15;
 /// RTF's registered format.
 pub(super) const RTF_FORMAT: &str = "Rich Text Format";
 /// HTML's registered format (CF_HTML).
@@ -33,38 +36,56 @@ fn utf16(text: &[u8]) -> Vec<u8> {
     String::from_utf8_lossy(text).encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect()
 }
 
-/// The formats one part of a write goes under, in the order they are set, each with its bytes. A PDF has no
-/// standard Windows format, and copied files are written by arboard (`CF_HDROP`), so both give none. A bitmap's
-/// `PNG` is the caller's, else its pixels encoded; its pixels also go as `CF_DIBV5` and, over white, as `CF_DIB`,
-/// for apps that read a bitmap's alpha as black.
-pub(super) fn formats<'a>(content: &'a Content<'_>) -> Vec<(Format<'a>, Cow<'a, [u8]>)> {
-    match content {
+/// A file list as `CF_HDROP` holds it: a `DROPFILES` header (the offset of the names, a drop point, the point's
+/// client-area flag, and the flag for UTF-16 names), then every path in UTF-16 with backslashes, each ended by a NUL,
+/// and one more NUL.
+fn drop_files(paths: &[PathBuf]) -> Vec<u8> {
+    let mut names: Vec<u16> = Vec::new();
+    for path in paths {
+        names.extend(path.to_string_lossy().replace('/', "\\").encode_utf16());
+        names.push(0);
+    }
+    names.push(0);
+    let header = [super::DROPFILES_SIZE as u32, 0, 0, 0, 1].into_iter().flat_map(u32::to_le_bytes);
+    header.chain(names.into_iter().flat_map(u16::to_le_bytes)).collect()
+}
+
+/// The formats one part of a write goes under, in the order they are set, each with its bytes and the index of the
+/// flavour they come from. A PDF has no standard Windows format, so it gives none. A bitmap's `PNG` is the caller's
+/// when it is the bitmap's PNG ([`given_png`](super::Picture::given_png)), else its pixels encoded; its pixels also
+/// go as `CF_DIBV5` and, over white, as `CF_DIB`, for apps that read a bitmap's alpha as black. Empty bytes give no
+/// format: the clipboard can't hold an empty block.
+pub(super) fn formats<'a>(part: &'a Part<'_>) -> Vec<(usize, Format<'a>, Cow<'a, [u8]>)> {
+    let index = part.index;
+    let formats = match &part.content {
         Content::Bytes { mime, data } => match *mime {
-            TEXT => vec![(Format::Standard(CF_UNICODETEXT), Cow::Owned(utf16(data)))],
-            HTML => vec![(Format::Registered(HTML_FORMAT), Cow::Owned(wrap_cf_html(&String::from_utf8_lossy(data))))],
+            TEXT => vec![(index, Format::Standard(CF_UNICODETEXT), Cow::Owned(utf16(data)))],
+            HTML => vec![(index, Format::Registered(HTML_FORMAT), Cow::Owned(wrap_cf_html(&String::from_utf8_lossy(data))))],
             // NUL-terminated, as is usual.
-            RTF => vec![(Format::Registered(RTF_FORMAT), Cow::Owned(data.iter().copied().chain(std::iter::once(0)).collect()))],
+            RTF => vec![(index, Format::Registered(RTF_FORMAT), Cow::Owned(data.iter().copied().chain(std::iter::once(0)).collect()))],
             MATHML => {
                 let bytes = utf16(data);
-                MATHML_FORMATS.into_iter().map(|name| (Format::Registered(name), Cow::Owned(bytes.clone()))).collect()
+                MATHML_FORMATS.into_iter().map(|name| (index, Format::Registered(name), Cow::Owned(bytes.clone()))).collect()
             }
-            SVG => vec![(Format::Registered(SVG_FORMAT), Cow::Borrowed(*data))],
+            SVG => vec![(index, Format::Registered(SVG_FORMAT), Cow::Borrowed(*data))],
             _ => Vec::new(),
         },
-        Content::Picture(Picture { pixels, png: given }) => {
-            let png = given.map(Cow::Borrowed).or_else(|| pixels.as_ref().and_then(encode_png).map(Cow::Owned));
-            let dibv5 = pixels.as_ref().and_then(dibv5);
-            // The BMP file without its 14-byte file header is the DIB.
-            let opaque = pixels.as_ref().and_then(opaque_bmp).and_then(|bmp| bmp.get(14..).map(<[u8]>::to_vec));
-            [
-                png.map(|png| (Format::Registered(PNG_FORMAT), png)),
-                dibv5.map(|dib| (Format::Standard(CF_DIBV5), Cow::Owned(dib))),
-                opaque.map(|dib| (Format::Standard(CF_DIB), Cow::Owned(dib))),
-            ]
-            .into_iter()
-            .flatten()
-            .collect()
+        Content::Picture(picture) => {
+            let png = match picture.given_png() {
+                Some((index, png)) => Some((index, Cow::Borrowed(png))),
+                None => picture.pixels.as_ref().and_then(|(index, pixels)| Some((*index, Cow::Owned(encode_png(pixels)?)))),
+            };
+            let dibs = picture.pixels.iter().flat_map(|(index, pixels)| {
+                // The BMP file without its 14-byte file header is the DIB.
+                let opaque = opaque_bmp(pixels).and_then(|bmp| bmp.get(14..).map(<[u8]>::to_vec));
+                [
+                    dibv5(pixels).map(|dib| (*index, Format::Standard(CF_DIBV5), Cow::Owned(dib))),
+                    opaque.map(|dib| (*index, Format::Standard(CF_DIB), Cow::Owned(dib))),
+                ]
+            });
+            png.map(|(index, png)| (index, Format::Registered(PNG_FORMAT), png)).into_iter().chain(dibs.flatten()).collect()
         }
-        Content::Files(_) => Vec::new(),
-    }
+        Content::Files(paths) => vec![(index, Format::Standard(CF_HDROP), Cow::Owned(drop_files(paths)))],
+    };
+    formats.into_iter().filter(|(_, _, bytes)| !bytes.is_empty()).collect()
 }

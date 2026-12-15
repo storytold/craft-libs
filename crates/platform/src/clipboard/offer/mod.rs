@@ -5,14 +5,13 @@
 //! every part to its own names and bytes in one place.
 //!
 //! - macOS: one pasteboard item with every type set on it: text, HTML, RTF, MathML, SVG, PDF, the PNG the caller
-//!   gave and a TIFF of the pixels. Copied files go through arboard, which writes one item per file as the system's
-//!   file managers do, and the other types are set on the first of those items. The pasteboard's change count after
-//!   the write tells whether the copy is still ours.
+//!   gave and a TIFF of the pixels. Copied files go as one file URL item each, as the system's file managers write
+//!   them, after that item or before it when the caller gave the files first. The pasteboard's change count after the
+//!   write tells whether the copy is still ours.
 //! - Windows: one opening of the clipboard, emptied and given every format: `CF_UNICODETEXT`, CF_HTML
 //!   (`HTML Format`), `Rich Text Format`, MathML, SVG (`image/svg+xml`), `PNG`, the pixels as `CF_DIBV5` and over
-//!   white as `CF_DIB`, and the owner marker last. A PDF has no standard Windows format and is left out. Copied files
-//!   go through arboard (`CF_HDROP`), and the other formats are added beside them in a second opening, unless another
-//!   app wrote to the clipboard in between.
+//!   white as `CF_DIB`, the file list as `CF_HDROP`, and the owner marker last. A PDF has no standard Windows format
+//!   and is left out.
 //! - Wayland (`data-control`, else `wl_data_device`): one offer of every part, the file list (`text/uri-list` and
 //!   GNOME Files' list) among them, and the owner marker.
 //! - X11: a native offer that serves every part, with the file list's paths prepared once; the native reader
@@ -123,11 +122,20 @@ enum Content<'a> {
     Files(Vec<PathBuf>),
 }
 
-/// The bitmap a write offers: its pixels, for the formats made from pixels, and the caller's PNG as it is. At least
-/// one of the two is there.
+/// The bitmap a write offers: its pixels, for the formats made from pixels, and the caller's PNG as it is, each with
+/// the index of the flavour it comes from. At least one of the two is there.
 struct Picture<'a> {
-    pixels: Option<ClipboardImage>,
-    png: Option<&'a [u8]>,
+    pixels: Option<(usize, ClipboardImage)>,
+    png: Option<(usize, &'a [u8])>,
+}
+
+impl<'a> Picture<'a> {
+    /// The caller's PNG and its index when it is the bitmap's PNG: when it comes no later than the pixels (pixels
+    /// decoded from it have its index). Otherwise a platform with one PNG type makes it from the pixels.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    fn given_png(&self) -> Option<(usize, &'a [u8])> {
+        self.png.filter(|&(index, _)| self.pixels.as_ref().is_none_or(|&(pixels, _)| index <= pixels))
+    }
 }
 
 /// One part of a write, with the index in the caller's flavours of the first flavour it comes from.
@@ -138,7 +146,8 @@ struct Part<'a> {
 
 /// What a write puts on the clipboard: a part for the first flavour of each type the platforms carry, in the caller's
 /// order (the first is the one the caller prefers). The bitmap is one part, made of the first PNG and the first
-/// pixels (an [`RGBA8`] flavour, or a PNG the app's decoder reads), at the place of the first of the two. Only
+/// pixels (an [`RGBA8`] flavour, or a PNG the app's decoder reads), at the place of the first of the two; each
+/// platform format made from it counts as written from the flavour of its own source. Only
 /// `file:` URIs become files; a list that names none is left out, as is a flavour of any other type.
 ///
 /// Each platform maps every part to its own names and bytes in one place: `pasteboard::items` (macOS),
@@ -166,8 +175,7 @@ impl<'a> Plan<'a> {
             pixels.is_whole().then_some((index, pixels))
         });
         if let Some(index) = png.map(|(index, _)| index).into_iter().chain(pixels.as_ref().map(|&(index, _)| index)).min() {
-            let picture = Picture { pixels: pixels.map(|(_, pixels)| pixels), png: png.map(|(_, png)| png) };
-            parts.push(Part { index, content: Content::Picture(picture) });
+            parts.push(Part { index, content: Content::Picture(Picture { pixels, png }) });
         }
         let files = flavors.iter().enumerate().find_map(|(index, flavor)| {
             let paths = (flavor.mime == URI_LIST).then(|| parse_uri_list(&flavor.data, usize::MAX))?;
@@ -179,7 +187,7 @@ impl<'a> Plan<'a> {
     }
 
     /// The copied files and the index of their flavour.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     fn files(&self) -> Option<(usize, &[PathBuf])> {
         self.parts.iter().find_map(|part| match &part.content {
             Content::Files(paths) => Some((part.index, paths.as_slice())),
@@ -194,30 +202,32 @@ impl<'a> Plan<'a> {
     }
 
     /// What a write whose first flavour written is the one at `index` reports: the [`image_signature`] of the
-    /// pixels when that flavour is the bitmap's.
+    /// bitmap's pixels when they come from that flavour.
     fn written(&self, index: usize) -> WrittenOffer {
-        let image_signature = self.parts.iter().find(|part| part.index == index).and_then(|part| match &part.content {
-            Content::Picture(Picture { pixels: Some(pixels), .. }) => Some(image_signature(pixels.width, pixels.height, &pixels.rgba)),
+        let image_signature = self.parts.iter().find_map(|part| match &part.content {
+            Content::Picture(Picture { pixels: Some((at, pixels)), .. }) if *at == index => {
+                Some(image_signature(pixels.width, pixels.height, &pixels.rgba))
+            }
             _ => None,
         });
         WrittenOffer { index, image_signature }
     }
 }
 
-/// Whether a write has anything to set, decided before the clipboard is emptied: `NoFormat` when it has no file list
-/// and none of its parts has a type on this platform (`settable` counts the types), so a write that can't succeed
-/// leaves the user's clipboard alone.
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
-fn check_settable(has_files: bool, settable: usize) -> Result<(), ClipboardError> {
-    if has_files || settable > 0 { Ok(()) } else { Err(ClipboardError::NoFormat) }
+/// Whether a write has anything to set, decided before the clipboard is emptied: `NoFormat` when none of its parts
+/// has a type on this platform (`settable` counts the types), so a write that can't succeed leaves the user's
+/// clipboard alone.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn check_settable(settable: usize) -> Result<(), ClipboardError> {
+    if settable > 0 { Ok(()) } else { Err(ClipboardError::NoFormat) }
 }
 
-/// The index of the first of the caller's flavours a write put on the clipboard on macOS or Windows: the file list's
-/// (`files`, written by arboard) or the smallest index among the `sets` that succeeded. When none did, the last set's
-/// error, or `NoFormat` when there was no set to try.
+/// The index of the first of the caller's flavours a write put on the clipboard on macOS or Windows: the smallest
+/// index among the `sets` that succeeded. When none did, the last set's error, or `NoFormat` when there was no set
+/// to try.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
-fn first_written(files: Option<usize>, sets: &[(usize, Result<(), String>)]) -> Result<usize, ClipboardError> {
-    let written = sets.iter().filter(|(_, set)| set.is_ok()).map(|&(index, _)| index).chain(files).min();
+fn first_written(sets: &[(usize, Result<(), String>)]) -> Result<usize, ClipboardError> {
+    let written = sets.iter().filter(|(_, set)| set.is_ok()).map(|&(index, _)| index).min();
     match written {
         Some(index) => Ok(index),
         None => Err(sets
@@ -236,8 +246,8 @@ pub(super) struct WrittenOffer {
 }
 
 /// Writes every part of the write this platform has a format for, as one offer. On Linux and the BSDs,
-/// [`try_wayland_write`] already wrote it when Wayland is active; this is X11's native offer, which needs `handle`
-/// only to clear the clipboard and uses no `owner`. Elsewhere `handle` is required.
+/// [`try_wayland_write`] already wrote it when Wayland is active; this is X11's native offer, which uses no `owner`.
+/// `handle` is needed only to clear the clipboard.
 pub(super) fn write(
     handle: Option<&mut arboard::Clipboard>,
     offer: &mut Offer,
@@ -254,13 +264,14 @@ pub(super) fn write(
     if plan.parts.is_empty() {
         return Err(ClipboardError::NoFormat);
     }
+    let _ = handle;
     #[cfg(all(unix, not(target_os = "macos")))]
     let index = {
-        let _ = (handle, owner);
+        let _ = owner;
         platform::write_x11(&mut offer.state, &plan)?
     };
     #[cfg(not(all(unix, not(target_os = "macos"))))]
-    let index = platform::write(handle.ok_or(ClipboardError::Unavailable)?, &mut offer.state, &plan, owner)?;
+    let index = platform::write(&mut offer.state, &plan, owner)?;
     Ok(plan.written(index))
 }
 

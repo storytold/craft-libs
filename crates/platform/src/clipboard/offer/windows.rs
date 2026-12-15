@@ -1,8 +1,7 @@
 //! The offer on Windows.
 //!
-//! A write opens the clipboard once, empties it and sets every format of every part ([`win_formats::formats`]), then
-//! the owner marker. Copied files are written by arboard (`CF_HDROP`), which empties the clipboard itself; the other
-//! formats are then added beside them in a second opening.
+//! A write opens the clipboard once, empties it and sets every format of every part ([`win_formats::formats`]), the
+//! file list as `CF_HDROP` among them, then the owner marker.
 //!
 //! A read checks the size the clipboard gives for a block before copying it: an enhanced metafile's
 //! records, EPS, text and the file list. Text and the file list are read here rather than through
@@ -17,7 +16,6 @@ use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
 use super::win_formats::{self, Format, HTML_FORMAT, MATHML_FORMATS, PNG_FORMAT, RTF_FORMAT, SVG_FORMAT};
 use super::{MAX_FILE_LIST_BYTES, Plan, drop_files_within, read_enhmetafile_with, read_padded, read_stable, utf16_prefix, utf16_text};
-use crate::clipboard::backend::system_error;
 use crate::clipboard::dib::{Copied, Decoded, png_image, read_dibs, read_result};
 use crate::clipboard::types::{ClipboardError, ClipboardImage, EMF, EPS, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST};
 
@@ -67,49 +65,24 @@ fn add(name: &str, bytes: &[u8]) -> bool {
     set(Format::Registered(name), bytes).inspect_err(|error| log::warn!("clipboard: {error}")).is_ok()
 }
 
-pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
+pub(super) fn write(state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
     // Every format's bytes are made before the clipboard is opened, so it is held open only for the writes, and a
     // write with nothing to set leaves the clipboard as it was.
-    let parts: Vec<_> = plan.parts.iter().map(|part| (part.index, win_formats::formats(&part.content))).collect();
-    let files = plan.files();
-    super::check_settable(files.is_some(), parts.iter().map(|(_, formats)| formats.len()).sum())?;
+    let formats: Vec<_> = plan.parts.iter().flat_map(win_formats::formats).collect();
+    super::check_settable(formats.len())?;
+    let _open = open()?;
+    raw::empty().map_err(|error| ClipboardError::Other(error.to_string()))?;
     // Until the marker is on the clipboard, `owns` can't tell and the caller compares content.
     state.unmarked = true;
-    let _open = match files {
-        Some((index, paths)) => {
-            handle.set().file_list(paths).map_err(system_error)?;
-            let written = raw::seq_num();
-            let open = match open() {
-                Ok(open) => open,
-                Err(error) => {
-                    log::warn!("clipboard: couldn't open it to add formats beside the file list: {error}");
-                    return Ok(index);
-                }
-            };
-            // Another app wrote after arboard's file list: its contents get none of ours.
-            if raw::seq_num() != written {
-                log::warn!("clipboard: changed by another app before the formats beside the file list were added");
-                return Ok(index);
-            }
-            open
-        }
-        None => {
-            let open = open()?;
-            raw::empty().map_err(|error| ClipboardError::Other(error.to_string()))?;
-            open
-        }
-    };
     let mut sets = Vec::new();
-    for (index, formats) in &parts {
-        for (format, bytes) in formats {
-            let result = set(*format, bytes);
-            if let Err(error) = &result {
-                log::warn!("clipboard: {error}");
-            }
-            sets.push((*index, result));
+    for (index, format, bytes) in &formats {
+        let result = set(*format, bytes);
+        if let Err(error) = &result {
+            log::warn!("clipboard: {error}");
         }
+        sets.push((*index, result));
     }
-    let first = super::first_written(files.map(|(index, _)| index), &sets)?;
+    let first = super::first_written(&sets)?;
     state.unmarked = !add(OWNER_FORMAT, owner);
     Ok(first)
 }

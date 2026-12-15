@@ -422,9 +422,9 @@ impl ClipboardBackend for SystemClipboard {
                 Err(error) => return Err(error),
             }
         }
-        // An X11 write with flavours is the native offer's; only clearing the clipboard needs arboard there, so a
-        // failure to open it doesn't fail a write that can be made without it.
-        if cfg!(not(all(unix, not(target_os = "macos")))) || flavors.is_empty() {
+        // A write with flavours is the platform's own offer; only clearing the clipboard needs arboard, so a failure
+        // to open it doesn't fail a write that can be made without it.
+        if flavors.is_empty() {
             self.open()?;
         }
         let Self { handle, offer, decode, owner, written_image } = self;

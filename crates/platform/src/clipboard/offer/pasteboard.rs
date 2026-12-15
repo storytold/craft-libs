@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use super::{Content, Picture};
+use super::{Content, Part, Picture};
 use crate::clipboard::types::{ClipboardImage, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST};
 
 /// RTF's pasteboard type (`NSPasteboardTypeRTF`, whose extern static needs `unsafe` to read,
@@ -63,23 +63,25 @@ pub(super) enum Item<'a> {
     Data(Cow<'a, [u8]>),
 }
 
-/// The pasteboard types one part of a write goes under, in the order they are set, each with its data. A bitmap
-/// goes as the caller's PNG and as a TIFF of its pixels; copied files are written by arboard, so they give none.
-pub(super) fn items<'a>(content: &'a Content<'_>) -> Vec<(&'a str, Item<'a>)> {
-    match content {
+/// The pasteboard types one part of a write goes under, in the order they are set, each with its data and the index
+/// of the flavour it comes from. A bitmap goes as the caller's PNG and as a TIFF of its pixels; copied files go as
+/// file URL items of their own, so they give none.
+pub(super) fn items<'a>(part: &'a Part<'_>) -> Vec<(usize, &'a str, Item<'a>)> {
+    let index = part.index;
+    match &part.content {
         Content::Bytes { mime, data } => {
             let string = || Item::String(String::from_utf8_lossy(data));
             match *mime {
-                TEXT => vec![(TEXT_TYPE, string())],
-                HTML => vec![(HTML_TYPE, string())],
-                MATHML => MATHML_TYPES.into_iter().map(|name| (name, string())).collect(),
-                RTF => vec![(RTF_TYPE, Item::Data(Cow::Borrowed(*data)))],
-                mime => pasteboard_type(mime).map(|name| (name, Item::Data(Cow::Borrowed(*data)))).into_iter().collect(),
+                TEXT => vec![(index, TEXT_TYPE, string())],
+                HTML => vec![(index, HTML_TYPE, string())],
+                MATHML => MATHML_TYPES.into_iter().map(|name| (index, name, string())).collect(),
+                RTF => vec![(index, RTF_TYPE, Item::Data(Cow::Borrowed(*data)))],
+                mime => pasteboard_type(mime).map(|name| (index, name, Item::Data(Cow::Borrowed(*data)))).into_iter().collect(),
             }
         }
         Content::Picture(Picture { pixels, png }) => [
-            png.map(|png| (PNG_TYPE, Item::Data(Cow::Borrowed(png)))),
-            pixels.as_ref().and_then(tiff).map(|tiff| (TIFF_TYPE, Item::Data(Cow::Owned(tiff)))),
+            png.map(|(index, png)| (index, PNG_TYPE, Item::Data(Cow::Borrowed(png)))),
+            pixels.as_ref().and_then(|(index, pixels)| Some((*index, TIFF_TYPE, Item::Data(Cow::Owned(tiff(pixels)?))))),
         ]
         .into_iter()
         .flatten()

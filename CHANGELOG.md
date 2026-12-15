@@ -28,10 +28,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `SystemClipboard::write` puts every flavour it has a format for on the clipboard as one offer, in the caller's
   order, so a copy of text and a bitmap keeps both. macOS gets one pasteboard item with text, HTML, RTF, MathML, SVG,
   PDF, the PNG and a TIFF of the pixels; Windows one opening of the clipboard with `CF_UNICODETEXT`, CF_HTML, RTF,
-  MathML, SVG, `PNG`, `CF_DIBV5`, the opaque `CF_DIB` and the owner marker; Wayland and X11 one offer of every part,
-  the text under every plain-text name on Wayland and its UTF-8 names on X11. Copied files still go through arboard on macOS and Windows, with the other
-  formats beside them; on Wayland `data-control` they go in the same offer as the rest, with GNOME Files' list and the
-  owner marker.
+  MathML, SVG, `PNG`, `CF_DIBV5`, the opaque `CF_DIB`, `CF_HDROP` and the owner marker; Wayland and X11 one offer of
+  every part, the text under every plain-text name on Wayland and its UTF-8 names on X11. Copied files go in the same
+  offer as the rest: as file URL items beside the macOS item, as `CF_HDROP` on Windows, and on Wayland with GNOME
+  Files' list and the owner marker.
 - The index a write reports is the first of the caller's flavours written, and a PNG with no decoder to read it is
   offered as its bytes.
 

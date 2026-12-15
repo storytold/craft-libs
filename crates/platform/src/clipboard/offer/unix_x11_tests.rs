@@ -1668,16 +1668,31 @@ fn native_write_limits() -> crate::clipboard::Clipboard {
     app
 }
 
-// The fingerprint of an X11 bitmap copy is of the PNG bytes the offer serves when the caller gave a PNG, and of the
-// pixels only when the PNG is encoded from them.
+// The fingerprint of an X11 bitmap copy is of the PNG bytes the offer serves when the caller gave a PNG first, and of
+// the pixels when the PNG is encoded from them because the pixels come first.
 #[test]
 fn a_given_png_is_fingerprinted_by_its_bytes() {
     use super::super::{Content, Part, Picture, Plan};
     let pixels = crate::clipboard::types::ClipboardImage { width: 1, height: 1, rgba: vec![1, 2, 3, 4] };
     let png = b"not decoded".as_slice();
-    let plan = |png| Plan { parts: vec![Part { index: 0, content: Content::Picture(Picture { pixels: Some(pixels.clone()), png }) }] };
-    let given = super::X11Content::written(&plan(Some(png)), 0, None).unwrap();
+    let plan = |png| Plan { parts: vec![Part { index: 0, content: Content::Picture(Picture { pixels: Some((0, pixels.clone())), png }) }] };
+    let given = super::X11Content::written(&plan(Some((0, png))), 0, None).unwrap();
     assert!(matches!(&given, super::X11Content::Bytes { target, .. } if target == "image/png"));
     assert!(given.accepts(png));
     assert!(matches!(super::X11Content::written(&plan(None), 0, None), Some(super::X11Content::Image { .. })));
+    assert!(matches!(super::X11Content::written(&plan(Some((1, png))), 0, None), Some(super::X11Content::Image { .. })));
+}
+
+// A copy of text and HTML is told by both, so another app's copy of the same text with other HTML isn't ours.
+#[test]
+fn an_x11_copy_with_html_is_told_by_its_html_too() {
+    use super::super::Plan;
+    use crate::clipboard::types::{Flavor, HTML};
+    let flavors = [Flavor::text("x"), Flavor::new(HTML, b"<b>x</b>".to_vec())];
+    let marks = super::X11Content::fingerprints(&Plan::new(&flavors, None), 0, None).unwrap();
+    assert!(matches!(&marks[..], [super::X11Content::Bytes { target: text, .. }, super::X11Content::Bytes { target: html, .. }]
+        if text == "UTF8_STRING" && html == HTML));
+    assert!(marks[1].accepts(b"<b>x</b>") && !marks[1].accepts(b"<i>x</i>"));
+    let flavors = [Flavor::new(HTML, b"<b>x</b>".to_vec()), Flavor::text("x")];
+    assert_eq!(super::X11Content::fingerprints(&Plan::new(&flavors, None), 0, None).unwrap().len(), 1);
 }

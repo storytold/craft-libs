@@ -120,25 +120,43 @@ fn every_flavour_is_kept_in_the_callers_order() {
     assert_eq!(plan.written(0).image_signature, Some(super::image_signature(image.width, image.height, &image.rgba)));
     assert!(matches!(&plan.parts[2].content, Content::Bytes { data, .. } if *data == svg.data.as_slice()));
 
-    // The PNG and the pixels are one part, at the first of them; a PNG no decoder reads is still offered as it is.
-    let flavors = [Flavor::new(PNG, b"given".to_vec()), Flavor::text("x"), Flavor::rgba8(&pixels())];
-    let plan = Plan::new(&flavors, None);
-    assert_eq!(parts(&plan), [(0, "picture"), (1, TEXT)]);
-    assert!(matches!(&plan.parts[0].content, Content::Picture(picture) if picture.png == Some(&b"given"[..]) && picture.pixels.is_some()));
-    let flavors = [Flavor::new(PNG, b"given".to_vec())];
-    let plan = Plan::new(&flavors, None);
-    assert!(matches!(&plan.parts[..], [part] if matches!(&part.content, Content::Picture(picture) if picture.pixels.is_none())));
-    assert_eq!(plan.written(0).image_signature, None);
-
     let flavors = [Flavor::new("application/x-app-fragment", b"{}".to_vec()), Flavor::new(EMF, b"emf".to_vec()), Flavor::text("x")];
     assert_eq!(parts(&Plan::new(&flavors, None)), [(2, TEXT)]);
     let flavors = [Flavor::new("application/x-app-fragment", b"{}".to_vec())];
     assert!(Plan::new(&flavors, None).parts.is_empty());
 }
 
+// The PNG and the pixels are one part, at the first of them, each keeping its own flavour's index; a PNG no decoder
+// reads is still offered as it is. The pixels' signature is reported only when they are the flavour written first.
+#[test]
+fn a_bitmap_keeps_the_index_of_each_of_its_sources() {
+    use crate::clipboard::types::{PNG, TEXT};
+
+    let flavors = [Flavor::new(PNG, b"given".to_vec()), Flavor::text("x"), Flavor::rgba8(&pixels())];
+    let plan = Plan::new(&flavors, None);
+    assert_eq!(parts(&plan), [(0, "picture"), (1, TEXT)]);
+    assert!(matches!(&plan.parts[0].content, Content::Picture(picture)
+        if picture.png == Some((0, &b"given"[..])) && matches!(picture.pixels, Some((2, _))) && picture.given_png() == Some((0, &b"given"[..]))));
+    assert_eq!(plan.written(0).image_signature, None, "the given PNG is not the pixels' image");
+    assert!(plan.written(2).image_signature.is_some());
+    // Pixels given before the PNG are the bitmap's PNG where a platform has one PNG type.
+    let flavors = [Flavor::rgba8(&pixels()), Flavor::new(PNG, b"given".to_vec())];
+    let plan = Plan::new(&flavors, None);
+    assert!(matches!(&plan.parts[0].content, Content::Picture(picture) if picture.given_png().is_none()));
+    // A PNG the decoder reads is the pixels' flavour too.
+    let flavors = [Flavor::new(PNG, png())];
+    let plan = Plan::new(&flavors, Some(&(Box::new(decode) as super::Decode)));
+    assert!(matches!(&plan.parts[0].content, Content::Picture(picture) if picture.given_png().is_some() && matches!(picture.pixels, Some((0, _)))));
+    assert!(plan.written(0).image_signature.is_some());
+    let flavors = [Flavor::new(PNG, b"given".to_vec())];
+    let plan = Plan::new(&flavors, None);
+    assert!(matches!(&plan.parts[..], [part] if matches!(&part.content, Content::Picture(picture) if picture.pixels.is_none())));
+    assert_eq!(plan.written(0).image_signature, None);
+}
+
 // On macOS every part goes on the one pasteboard item in the caller's order: text and markup as strings, the rest as
 // data, MathML under both of its types, and a bitmap as the caller's PNG and as a TIFF of its pixels that reads back
-// as them. Copied files are arboard's to write.
+// as them, each type with its own flavour's index. Copied files go as file URL items of their own.
 #[test]
 fn the_pasteboard_gets_every_part_under_its_types() {
     use super::pasteboard::{Item, items, tiff};
@@ -156,20 +174,20 @@ fn the_pasteboard_gets_every_part_under_its_types() {
         Flavor::files(&[std::env::temp_dir().join("a.txt")]),
     ];
     let plan = Plan::new(&flavors, None);
-    let types: Vec<(&str, bool)> =
-        plan.parts.iter().flat_map(|part| items(&part.content)).map(|(name, item)| (name, matches!(item, Item::String(_)))).collect();
+    let types: Vec<(usize, &str, bool)> =
+        plan.parts.iter().flat_map(items).map(|(index, name, item)| (index, name, matches!(item, Item::String(_)))).collect();
     assert_eq!(
         types,
         [
-            ("public.utf8-plain-text", true),
-            ("public.html", true),
-            ("public.rtf", false),
-            ("public.mathml.presentation", true),
-            ("public.mathml", true),
-            ("public.svg-image", false),
-            ("com.adobe.pdf", false),
-            ("public.png", false),
-            ("public.tiff", false),
+            (0, "public.utf8-plain-text", true),
+            (1, "public.html", true),
+            (2, "public.rtf", false),
+            (3, "public.mathml.presentation", true),
+            (3, "public.mathml", true),
+            (4, "public.svg-image", false),
+            (5, "com.adobe.pdf", false),
+            (6, "public.png", false),
+            (7, "public.tiff", false),
         ]
     );
 
@@ -184,11 +202,11 @@ fn the_pasteboard_gets_every_part_under_its_types() {
 }
 
 // On Windows every part goes in the caller's order under its formats: text as UTF-16 with its NUL, HTML with its
-// CF_HTML header, and a bitmap as PNG (encoded when the caller gave pixels only), as CF_DIBV5 that reads back as its
-// pixels, and over white as CF_DIB. A PDF has no Windows format, and copied files are arboard's to write.
+// CF_HTML header, a bitmap as PNG (encoded when the pixels come first), as CF_DIBV5 that reads back as its pixels,
+// and over white as CF_DIB, and copied files as CF_HDROP. A PDF has no Windows format, and empty bytes give none.
 #[test]
 fn windows_gets_every_part_under_its_formats() {
-    use super::win_formats::{CF_UNICODETEXT, Format, formats};
+    use super::win_formats::{CF_HDROP, CF_UNICODETEXT, Format, formats};
     use crate::clipboard::dib::{CF_DIB, CF_DIBV5, Decoded, dib_image};
     use crate::clipboard::types::{HTML, MATHML, PDF, RTF, SVG};
 
@@ -203,8 +221,7 @@ fn windows_gets_every_part_under_its_formats() {
         Flavor::files(&[std::env::temp_dir().join("a.txt")]),
     ];
     let plan = Plan::new(&flavors, None);
-    let written: Vec<(Format<'_>, Vec<u8>)> =
-        plan.parts.iter().flat_map(|part| formats(&part.content)).map(|(format, bytes)| (format, bytes.into_owned())).collect();
+    let written: Vec<(Format<'_>, Vec<u8>)> = plan.parts.iter().flat_map(formats).map(|(_, format, bytes)| (format, bytes.into_owned())).collect();
     let names: Vec<Format<'_>> = written.iter().map(|(format, _)| *format).collect();
     assert_eq!(
         names,
@@ -218,6 +235,7 @@ fn windows_gets_every_part_under_its_formats() {
             Format::Registered("MathML"),
             Format::Registered("MathML Presentation"),
             Format::Registered("image/svg+xml"),
+            Format::Standard(CF_HDROP),
         ]
     );
     let bytes = |format: Format<'_>| written.iter().find(|(held, _)| *held == format).map(|(_, bytes)| bytes.as_slice()).expect("format");
@@ -226,6 +244,29 @@ fn windows_gets_every_part_under_its_formats() {
     assert!(matches!(dib_image(bytes(Format::Standard(CF_DIB)), 1 << 20), Decoded::Image(image) if image.rgba.chunks(4).all(|px| px[3] == 255)));
     assert_eq!(bytes(Format::Standard(CF_UNICODETEXT)), [b'x', 0, 0, 0]);
     assert_eq!(bytes(Format::Registered("Rich Text Format")).last(), Some(&0));
+    let path = if cfg!(windows) { "C:\\art\\a.svg" } else { "/art/a.svg" };
+    let files = [Flavor::files(&[std::path::PathBuf::from(path)])];
+    let drop = formats(&Plan::new(&files, None).parts[0]).remove(0).2.into_owned();
+    assert_eq!(drop, drop_files(&[path.replace('/', "\\").as_str()], true));
+    assert_eq!(super::drop_files_within(&drop, 1), Some(true));
+
+    // A bitmap's formats count as written from their own flavours: a given PNG that comes first from its own, the
+    // DIBs from the pixels'. The PNG from pixels given first is theirs.
+    fn indexed<'a>(plan: &'a Plan<'_>) -> Vec<(usize, Format<'a>)> {
+        plan.parts.iter().flat_map(formats).map(|(index, format, _)| (index, format)).collect()
+    }
+    let given = Flavor::new(crate::clipboard::types::PNG, png());
+    let flavors = [given.clone(), Flavor::text("x"), Flavor::rgba8(&pixels())];
+    assert_eq!(
+        indexed(&Plan::new(&flavors, None)),
+        [(0, Format::Registered("PNG")), (2, Format::Standard(CF_DIBV5)), (2, Format::Standard(CF_DIB)), (1, Format::Standard(CF_UNICODETEXT))]
+    );
+    let flavors = [Flavor::rgba8(&pixels()), given];
+    assert_eq!(indexed(&Plan::new(&flavors, None))[0], (0, Format::Registered("PNG")));
+
+    // Empty bytes give no format, so an empty PNG or SVG doesn't count as written; empty text still has its NUL.
+    let flavors = [Flavor::new(crate::clipboard::types::PNG, Vec::new()), Flavor::new(SVG, Vec::new()), Flavor::text("")];
+    assert_eq!(indexed(&Plan::new(&flavors, None)), [(2, Format::Standard(CF_UNICODETEXT))]);
 }
 
 // A clipboard block read back can be longer than what was written: the PNG ends at its IEND chunk
@@ -413,8 +454,8 @@ fn a_read_finds_the_offered_spelling_of_a_type() {
 }
 
 // A Wayland copy of a bitmap given as pixels only still offers its SVG and PDF: the pixels go on
-// offer as a whole PNG, beside the SVG, the PDF and the owner marker. A PNG the caller gave is
-// offered as given.
+// offer as a whole PNG, beside the SVG, the PDF and the owner marker. A PNG the caller gave before
+// the pixels is offered as given.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_wayland_bitmap_from_pixels_keeps_its_svg_and_pdf() {
@@ -434,9 +475,14 @@ fn a_wayland_bitmap_from_pixels_keeps_its_svg_and_pdf() {
     assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
     assert_eq!(super::png_end(png), Some(png.len()), "the PNG is whole, through IEND");
 
-    let flavors = [Flavor::rgba8(&image), Flavor::new(PNG, b"given".to_vec()), svg, pdf];
-    let (_, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
-    assert_eq!(offer[0], (PNG, b"given".to_vec()));
+    // The one PNG type serves the first of the caller's PNG and pixels.
+    let flavors = [Flavor::rgba8(&image), Flavor::new(PNG, b"given".to_vec()), svg.clone(), pdf.clone()];
+    let (first, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
+    assert_eq!((first, offer[0].0), (0, PNG));
+    assert_eq!(offer[0].1, png.clone());
+    let flavors = [Flavor::new(PNG, b"given".to_vec()), Flavor::rgba8(&image), svg, pdf];
+    let (first, offer) = wayland_offer(&Plan::new(&flavors, None), b"owner").expect("offer").expect("a Wayland offer");
+    assert_eq!((first, &offer[0]), (0, &(PNG, b"given".to_vec())));
 }
 
 // A Wayland and an X11 copy offer every part in the caller's order, each with its own bytes: the text under every
@@ -993,22 +1039,19 @@ fn encoded_and_rtf_reads_list_the_offer_once() {
     assert_eq!(read_targets, vec!["Image/PNG"]);
 }
 
-// A write reports the smallest index among the flavours it set, the file list's counting, and fails only when none was
-// set; a write with nothing to set is refused before the clipboard is emptied.
+// A write reports the smallest index among the flavours it set and fails only when none was set; a write with
+// nothing to set is refused before the clipboard is emptied.
 #[test]
 fn a_write_reports_its_first_flavour_written() {
     use super::{check_settable, first_written};
     use crate::clipboard::types::ClipboardError;
 
     let fail = |index| (index, Err("refused".to_owned()));
-    assert!(matches!(first_written(None, &[fail(0), (2, Ok(())), (3, Ok(())), fail(1)]), Ok(2)));
-    assert!(matches!(first_written(Some(1), &[fail(0), (2, Ok(()))]), Ok(1)));
-    assert!(matches!(first_written(Some(4), &[(2, Ok(()))]), Ok(2)));
-    assert!(matches!(first_written(Some(3), &[fail(5)]), Ok(3)));
-    assert!(matches!(first_written(None, &[fail(0), fail(1)]), Err(ClipboardError::Other(error)) if error == "refused"));
-    assert!(matches!(first_written(None, &[]), Err(ClipboardError::NoFormat)));
+    assert!(matches!(first_written(&[fail(0), (2, Ok(())), (3, Ok(())), fail(1)]), Ok(2)));
+    assert!(matches!(first_written(&[fail(0), (2, Ok(())), (1, Ok(()))]), Ok(1)));
+    assert!(matches!(first_written(&[fail(0), fail(1)]), Err(ClipboardError::Other(error)) if error == "refused"));
+    assert!(matches!(first_written(&[]), Err(ClipboardError::NoFormat)));
 
-    assert!(matches!(check_settable(false, 0), Err(ClipboardError::NoFormat)));
-    assert!(check_settable(false, 1).is_ok());
-    assert!(check_settable(true, 0).is_ok());
+    assert!(matches!(check_settable(0), Err(ClipboardError::NoFormat)));
+    assert!(check_settable(1).is_ok());
 }

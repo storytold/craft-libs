@@ -20,7 +20,7 @@ use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use wl_clipboard_rs::copy::{self, MimeSource, Options, Source};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_types_ordered};
 
-use super::{Content, Picture, Plan};
+use super::{Content, Plan};
 use crate::clipboard::convert::{FILE_LIST_BYTES, uri_list};
 use crate::clipboard::facade::hash_bytes;
 use crate::clipboard::reopen::{Asker, Reopen};
@@ -64,8 +64,8 @@ enum Mark {
     Nothing,
     /// A write that carries no marker and recorded no selection owner, so ownership can't be told.
     Unmarked,
-    /// The content fingerprint of an X11 write.
-    Content(X11Content),
+    /// The content fingerprints of an X11 write, all of which a copy still ours matches.
+    Content(Vec<X11Content>),
 }
 
 enum X11Content {
@@ -76,20 +76,33 @@ enum X11Content {
 
 impl X11Content {
     /// The fingerprint of the part at `index` that an X11 write served: its bytes under the first target it went
-    /// under, a bitmap's PNG bytes (its pixels when the PNG was encoded from them), or the file list's prepared paths.
+    /// under, the bitmap's PNG bytes (its pixels when the PNG was encoded from them), or the file list's prepared
+    /// paths.
     fn written(plan: &Plan<'_>, index: usize, published_files: Option<Vec<PathBuf>>) -> Option<Self> {
         let bytes = |target: &str, data: &[u8]| Self::Bytes { target: target.to_owned(), hash: hash_bytes(data), limit: data.len() as u64 };
         match &plan.parts.iter().find(|part| part.index == index)?.content {
             // Text by the X11 name every X11 owner of text offers it under.
             Content::Bytes { mime, data } => Some(bytes(if *mime == TEXT { "UTF8_STRING" } else { unix_name(mime)? }, data)),
             // The offer serves the caller's PNG as it is, so those bytes are what a read-back is compared with.
-            Content::Picture(Picture { png: Some(png), .. }) => Some(bytes(PNG, png)),
-            Content::Picture(Picture { pixels: Some(pixels), png: None }) => {
-                Some(Self::Image { hash: hash_bytes(&pixels.rgba), width: pixels.width, height: pixels.height, limit: pixels.rgba.len() as u64 })
-            }
-            Content::Picture(Picture { pixels: None, png: None }) => None,
+            Content::Picture(picture) => match (picture.given_png(), &picture.pixels) {
+                (Some((_, png)), _) => Some(bytes(PNG, png)),
+                (None, Some((_, pixels))) => {
+                    Some(Self::Image { hash: hash_bytes(&pixels.rgba), width: pixels.width, height: pixels.height, limit: pixels.rgba.len() as u64 })
+                }
+                (None, None) => None,
+            },
             Content::Files(_) => Some(Self::Files(published_files?)),
         }
+    }
+
+    /// The fingerprints of an X11 write whose first part served is the one at `index` ([`written`](Self::written)),
+    /// and of its HTML when it has HTML after that, so another app's copy of the same plain text with other rich text
+    /// isn't taken for ours.
+    fn fingerprints(plan: &Plan<'_>, index: usize, published_files: Option<Vec<PathBuf>>) -> Option<Vec<Self>> {
+        let html = plan.parts.iter().find(|part| matches!(part.content, Content::Bytes { mime, .. } if mime == HTML)).map(|part| part.index);
+        std::iter::once(Self::written(plan, index, published_files))
+            .chain(html.filter(|&html| html != index).map(|html| Self::written(plan, html, None)))
+            .collect()
     }
 
     fn matches(&self, cache: &mut Reopen<x11::Reader>) -> bool {
@@ -508,15 +521,17 @@ fn unix_name(mime: &str) -> Option<&str> {
     }
 }
 
-/// The MIME types (X11 targets) and bytes of one part of a write on Wayland and X11. A bitmap given as pixels only is
-/// encoded as PNG here, and a failed encoding is the write's error. `files` is the file list's types and bytes, which
-/// each protocol prepares its own way.
+/// The MIME types (X11 targets) and bytes of one part of a write on Wayland and X11. A bitmap's PNG is the caller's
+/// when it is the bitmap's PNG ([`given_png`](super::Picture::given_png)), else its pixels encoded here, and a failed
+/// encoding is the write's error. `files` is the file list's types and bytes, which each protocol prepares its own way.
 fn offer_part<'a>(content: &Content<'a>, files: &mut Option<UnixOffer<'static>>) -> Result<UnixOffer<'a>, ClipboardError> {
     Ok(match content {
         Content::Bytes { mime, data } => unix_name(mime).map(|name| (name, data.to_vec())).into_iter().collect(),
-        Content::Picture(Picture { png: Some(png), .. }) => vec![(PNG, png.to_vec())],
-        Content::Picture(Picture { pixels: Some(pixels), png: None }) => vec![(PNG, encode_png(pixels)?)],
-        Content::Picture(Picture { pixels: None, png: None }) => Vec::new(),
+        Content::Picture(picture) => match (picture.given_png(), &picture.pixels) {
+            (Some((_, png)), _) => vec![(PNG, png.to_vec())],
+            (None, Some((_, pixels))) => vec![(PNG, encode_png(pixels)?)],
+            (None, None) => Vec::new(),
+        },
         Content::Files(_) => files.take().unwrap_or_default(),
     })
 }
@@ -641,7 +656,7 @@ pub(super) fn x11_offer<'a>(plan: &Plan<'a>) -> Result<(usize, UnixOffer<'a>, Op
 pub(super) fn write_x11(state: &mut State, plan: &Plan<'_>) -> Result<usize, ClipboardError> {
     let (first, offer, published_files) = x11_offer(plan)?;
     x11_write::NativeOffer::publish(offer).ok_or(ClipboardError::Unavailable)?;
-    state.mark = X11Content::written(plan, first, published_files).map_or(Mark::Unmarked, Mark::Content);
+    state.mark = X11Content::fingerprints(plan, first, published_files).map_or(Mark::Unmarked, Mark::Content);
     if state.comparison.failed() {
         state.comparison = Reopen::new(&X11_COMPARE_LOGGED).named("the X11 connection for clipboard comparison");
     }
@@ -944,7 +959,7 @@ pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
     match &state.mark {
         Mark::Nothing => Some(false),
         Mark::Unmarked => None,
-        Mark::Content(content) => Some(content.matches(&mut state.comparison)),
+        Mark::Content(contents) => Some(contents.iter().all(|content| content.matches(&mut state.comparison))),
     }
 }
 
