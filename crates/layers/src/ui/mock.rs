@@ -62,6 +62,9 @@ pub struct FakeLayers {
     pub layers_on_top: bool,
     /// The layer that takes no drop inside it, as a locked one does.
     pub refuses: Option<u32>,
+    /// The document takes no new layer (PhotoCraft's Indexed Color, Bitmap and Multichannel): the
+    /// footer greys New Layer.
+    pub no_new_layer: bool,
 }
 
 impl FakeLayers {
@@ -533,6 +536,7 @@ impl LayerTree for FakeLayers {
             link_enabled: self.selection.layers.len() > 1,
             mask_label: active.then(|| String::from("Add Layer Mask")),
             delete_enabled: active,
+            new_layer_enabled: !self.no_new_layer,
             adjustment_menu: vec![command("Brightness/Contrast", "brightnessContrast"), command("Levels", "levels"), command("Curves", "curves")],
             style_menu: vec![command("Drop Shadow", "dropShadow"), Entry::separator(), command("Stroke", "stroke")],
             ..LayersFooterState::new("Delete Layer")
