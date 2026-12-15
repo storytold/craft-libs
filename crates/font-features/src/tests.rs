@@ -96,3 +96,75 @@ fn bare_tags_cannot_start_with_a_digit_or_be_reserved_keywords() {
         assert_eq!(read(&write(&features).unwrap()).unwrap(), features);
     }
 }
+
+#[test]
+fn reading_size_blocks_requires_support_for_parameters() {
+    for statements in ["pos A V -20;", "", "parameters 12.0 0;"] {
+        let source = format!("feature size {{ {statements} }} size;");
+        let error = read(&source).unwrap_err();
+        assert_eq!(error.location, Some(Location { line: 1, column: 9 }));
+        assert!(error.message.contains("size"), "{error}");
+    }
+}
+
+#[test]
+fn writing_size_blocks_requires_support_for_parameters() {
+    let mut ordinary = read("feature kern { pos A V -20; } kern;").unwrap();
+    assert_eq!(meanings(read(&write(&ordinary).unwrap()).unwrap()), meanings(ordinary.clone()));
+    ordinary[0].tag = Tag::new("size").unwrap();
+    for keep_rule in [true, false] {
+        if !keep_rule {
+            ordinary[0].statements.clear();
+        }
+        let error = write(&ordinary).unwrap_err();
+        assert_eq!(error.location, None);
+        assert!(error.message.contains("size"), "{error}");
+    }
+}
+
+#[test]
+fn reading_aalt_blocks_restricts_rules_to_single_substitutions_and_alternates() {
+    for statements in ["sub f i by fi;", "rsub A B' C by D;", "pos A V -20;"] {
+        let source = format!("feature aalt {{ {statements} }} aalt;");
+        let error = read(&source).unwrap_err();
+        assert_eq!(error.location, Some(Location { line: 1, column: 16 }));
+        assert!(error.message.contains("aalt"), "{error}");
+    }
+}
+
+#[test]
+fn writing_aalt_blocks_restricts_rules_to_single_substitutions_and_alternates() {
+    for statements in ["sub f i by fi;", "rsub A B' C by D;", "pos A V -20;"] {
+        let source = format!("feature calt {{ {statements} }} calt;");
+        let mut blocks = read(&source).unwrap();
+        blocks[0].tag = Tag::new("aalt").unwrap();
+        let error = write(&blocks).unwrap_err();
+        let location = blocks[0].statements.first().and_then(|statement| statement.location);
+        assert_eq!(error.location, location);
+        assert!(error.message.contains("aalt"), "{error}");
+    }
+}
+
+#[test]
+fn explicit_aalt_substitutions_survive_writing_and_reading() {
+    let blocks = read("feature aalt { sub A by A.alt; sub B from [B.alt B.alt2]; } aalt;").unwrap();
+    assert_eq!(meanings(read(&write(&blocks).unwrap()).unwrap()), meanings(blocks));
+}
+
+#[test]
+fn reading_empty_aalt_preserves_other_feature_blocks() {
+    let blocks = read("feature aalt {} aalt; feature kern { pos A V -20; } kern;").unwrap();
+    let [aalt, kern] = blocks.as_slice() else { panic!("expected both feature blocks") };
+    assert_eq!(aalt.tag, Tag::new("aalt").unwrap());
+    assert!(aalt.statements.is_empty());
+    assert_eq!(kern.tag, Tag::new("kern").unwrap());
+    assert!(matches!(kern.statements.as_slice(), [statement] if matches!(statement.rule, Rule::Pair { .. })));
+}
+
+#[test]
+fn writing_empty_aalt_after_removing_the_last_rule_round_trips() {
+    let mut blocks = read("feature aalt { sub A from [A.alt]; } aalt;").unwrap();
+    blocks[0].statements.clear();
+    let encoded = write(&blocks).unwrap();
+    assert_eq!(read(&encoded).unwrap(), blocks);
+}

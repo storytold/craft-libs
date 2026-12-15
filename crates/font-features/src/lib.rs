@@ -4,16 +4,17 @@
 //!
 //! This codec covers feature blocks with named single and ligature substitutions, inline
 //! alternates, reverse substitutions with one neighboring glyph per side, and compact
-//! pair adjustments. Other constructs produce a diagnostic. It never reads included files.
+//! pair adjustments. It supports direct single and alternate substitutions in `aalt`
+//! and preserves empty `aalt` blocks. It rejects `size` blocks, feature references,
+//! and include directives.
 //!
-//! Syntax follows the [OpenType Feature File Specification][spec].
-//! [spec]: https://adobe-type-tools.github.io/afdko/OpenTypeFeatureFileSpecification.html
+//! Syntax follows the [OpenType Feature File Specification](https://adobe-type-tools.github.io/afdko/OpenTypeFeatureFileSpecification.html).
 
 use std::fmt::{self, Write as _};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
-/// The location of a statement in UTF-8 source, with one-based line and character column.
+/// A position in UTF-8 source, with one-based line and character column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Location {
@@ -80,7 +81,7 @@ pub struct Statement {
     pub location: Option<Location>,
 }
 
-/// An ordered feature block. Consecutive blocks with the same tag are retained.
+/// An ordered feature block. Blocks with the same tag are retained.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Feature {
     pub tag: Tag,
@@ -130,8 +131,10 @@ pub fn read(source: &str) -> Result<Vec<Feature>, Error> {
 pub fn write(features: &[Feature]) -> Result<String, Error> {
     let mut text = String::new();
     for Feature { tag, statements } in features {
+        check_block_tag(*tag, None)?;
         emit(&mut text, format_args!("feature {tag} {{\n"))?;
         for statement in statements {
+            check_block_rule(*tag, &statement.rule, statement.location)?;
             match &statement.rule {
                 Rule::Substitute { input, output } => {
                     if input.is_empty() {
@@ -161,6 +164,24 @@ pub fn write(features: &[Feature]) -> Result<String, Error> {
         emit(&mut text, format_args!("}} {tag};\n"))?;
     }
     Ok(text)
+}
+
+fn check_block_tag(tag: Tag, location: Option<Location>) -> Result<(), Error> {
+    if tag == Tag(*b"size") {
+        return Err(Error { location, message: "The size feature requires optical size parameters and is unsupported." });
+    }
+    Ok(())
+}
+
+fn check_block_rule(tag: Tag, rule: &Rule, location: Option<Location>) -> Result<(), Error> {
+    if tag == Tag(*b"aalt") {
+        match rule {
+            Rule::Substitute { input, .. } if input.len() == 1 => (),
+            Rule::Alternates { .. } => (),
+            _ => return Err(Error { location, message: "The aalt feature only supports single substitutions and alternates." }),
+        }
+    }
+    Ok(())
 }
 
 fn check_size(bytes: usize) -> Result<(), Error> {
@@ -322,6 +343,7 @@ impl<'a> Reader<'a> {
     fn feature(&mut self) -> Result<Feature, Error> {
         let token = self.token("Expected an OpenType feature tag.")?;
         let tag = Tag::new(token.text).ok_or_else(|| at(token.location, "Expected a four-character bare OpenType feature tag."))?;
+        check_block_tag(tag, Some(token.location))?;
         self.expect("{", "Expected an opening brace after the feature tag.")?;
         let mut statements = Vec::new();
         loop {
@@ -336,6 +358,7 @@ impl<'a> Reader<'a> {
                 _ => return Err(at(token.location, "Unsupported feature statement.")),
             };
             self.expect(";", "Expected a semicolon after the rule. Only explicit editable glyph rules are supported.")?;
+            check_block_rule(tag, &rule, Some(token.location))?;
             statements.push(Statement { rule, location: Some(token.location) });
         }
         self.expect(token.text, "The closing feature tag does not match the opening tag.")?;
