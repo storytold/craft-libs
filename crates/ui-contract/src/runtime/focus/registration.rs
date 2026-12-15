@@ -34,6 +34,8 @@ pub struct Stop {
     pub group: Option<Id>,
     /// The roving group of the innermost body the stop sits in, whether or not the stop joined it.
     pub body: Option<Id>,
+    /// The row the stop sits in, in a group whose rows its members name (`Group::grid_rows`).
+    pub grid_row: Option<Id>,
     /// The arena root the stop is shown in (a canvas whose body holds it), whether or not it joined the arena: a text
     /// stop keeps its own egui widget. A removed stop hands focus back to it.
     pub arena: Option<Id>,
@@ -57,6 +59,7 @@ impl Stop {
             name: None,
             group: None,
             body: None,
+            grid_row: None,
             arena: None,
             host: false,
         }
@@ -116,6 +119,12 @@ impl Stop {
         self
     }
 
+    /// Sits in the row `row` of a group whose rows its members name, if any.
+    pub fn in_grid_row(mut self, row: Option<Id>) -> Self {
+        self.grid_row = row;
+        self
+    }
+
     /// Sits in the arena of the root `arena` (a canvas body), if any, whether or not it joined it.
     pub fn in_arena(mut self, arena: Option<Id>) -> Self {
         self.arena = arena;
@@ -161,12 +170,22 @@ pub struct Group {
     /// The group this one is a member of: a move this group does not take passes to it, entering at its selected or
     /// first member.
     pub parent: Option<Id>,
+    /// The members name their rows (`Stop::grid_row`), which may have different lengths: each row is a Tab entry of its
+    /// own, Left and Right stay in it, and Up and Down go to the same place in the row beside.
+    pub grid_rows: bool,
 }
 
 impl Group {
     /// A group of `roving` rules.
     pub fn new(id: Id, roving: Roving) -> Group {
-        Group { id, roving, selected: None, lead: None, row: false, owner: None, rtl: false, parent: None }
+        Group { id, roving, selected: None, lead: None, row: false, owner: None, rtl: false, parent: None, grid_rows: false }
+    }
+
+    /// Takes the rows its members name (`Stop::grid_row`).
+    #[must_use]
+    pub fn grid_rows(mut self) -> Self {
+        self.grid_rows = true;
+        self
     }
 
     /// Makes this group a member of the roving group `parent`.

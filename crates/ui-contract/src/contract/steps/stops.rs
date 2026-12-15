@@ -30,6 +30,8 @@ pub(crate) struct StopsIn<'a> {
     /// The roving group of the body this component is shown in, when it joined it in this pass (`Cx::join_roving`): its
     /// own stop and its focusable parts join it.
     pub group: Option<Id>,
+    /// The row of the row controls' grid the component is shown in (`Env::roving_row`).
+    pub grid_row: Option<Id>,
     /// The roving group of the innermost body this component is shown in, whether or not it joined it.
     pub body: Option<Id>,
     /// The arena root this component is shown in, whether or not it joined the arena.
@@ -67,6 +69,12 @@ pub(crate) fn body_group(id: Id) -> Id {
     sub(id, "body_roving")
 }
 
+/// The grid of the row controls beside the roving group a container is shown in (`ContainerProps::roving_boundary`),
+/// `None` outside every roving body. A boundary inside a boundary is in the same grid.
+pub(crate) fn controls_group(env: &crate::runtime::env::Env) -> Option<Id> {
+    env.roving.map(|group| if env.roving_row.is_some() { group } else { sub(group, "controls") })
+}
+
 /// Registers the stops, and returns those of the header parts at the end edge, which the body step registers after
 /// the header's children.
 pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
@@ -95,6 +103,7 @@ pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
     }
     let own = || {
         let stop = Stop::new(input.id, input.keys).root(input.holder).role(input.role).in_body(input.body).in_arena(input.arena);
+        let stop = stop.in_grid_row(input.grid_row);
         let stop = if input.default_stop { stop.default_stop() } else { stop };
         let stop = if input.press_only { stop.press_only() } else { stop };
         if input.text { stop.text() } else { stop }
@@ -129,7 +138,9 @@ pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
             let stop = if extras.default_stop { stop.default_stop() } else { stop };
             // A part group that joined the body's roving group has its parts registered there, unless it nests in it.
             let joined = group.map(|_| parts_group(ctx, input.id, input.group.filter(|_| !nested)));
-            let stop = if let Some(group) = row_parts.or(joined).or(input.row) { stop.in_group(group) } else { stop };
+            // Every stop among a row's controls is a member, the parts of a component with no part group too.
+            let adopted = input.group.filter(|_| input.grid_row.is_some());
+            let stop = if let Some(group) = row_parts.or(joined).or(adopted).or(input.row) { stop.in_group(group) } else { stop };
             if extras.after_header {
                 after_header.push(stop);
             } else {

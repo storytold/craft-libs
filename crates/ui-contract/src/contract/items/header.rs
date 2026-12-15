@@ -970,7 +970,7 @@ impl Header {
             return;
         }
         let ctx = ui.ctx().clone();
-        let group = crate::contract::steps::parts_group(&ctx, id, env.roving.filter(|_| cx.core.roving_member));
+        let group = crate::contract::steps::parts_group(&ctx, id, env.joined_roving(cx.core.roving_member));
         for cell in &self.cells {
             let spec = &self.specs[cell.spec];
             let hosted = self.hosted.contains(&spec.key);

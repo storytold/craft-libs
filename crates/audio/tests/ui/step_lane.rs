@@ -8,10 +8,14 @@ use craft_audio::ui::step_lane::{StepCells, StepEdit, StepFace, StepLane, StepVa
 use craft_behavior::nav::NavShape;
 use craft_behavior::{EditEvent, GesturePhase, Metrics, PartKey, PartRef, Roving, Sense};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, Props as _, Role, Show as _, ShowContainer as _};
+use craft_ui::choice::{Switch, SwitchLook};
+use craft_ui::contract::{Bind, Common, Component, Container, ContainerProps, Cx, Props as _, Role, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Row;
 use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::text::{NumberFace, NumberField};
+use craft_ui::value_drag::AngleDial;
 use egui::{Id, Key, Modifiers, Pos2, Rect, Response, pos2, vec2};
 
 /// A step of a lane: `STEP.at(n)`.
@@ -328,6 +332,68 @@ fn steps_join_the_hosts_grid_so_up_and_down_cross_lanes_and_a_lone_lane_keeps_it
         alone.key(key, Modifiers::NONE);
         assert!(on_step(alone.focused_stop(), lone.get()).is_some(), "{key:?} keeps the focus on the lane's steps: {:?}", alone.focused_stop());
     }
+}
+
+/// Production LoopCraft's rack (`focus.rs`, the_rack_and_the_mixer_are_grids): a row is two Tab stops, its controls and
+/// then its steps, and the controls are a grid of their own (`ContainerProps::roving_boundary`). Guards the row a step
+/// is in (controls that join the steps' grid shift every later row), the order of the interleaved entries, and the
+/// arrows of a knob and a number readout among the controls.
+#[trial]
+fn a_rows_controls_are_one_tab_stop_before_its_steps_and_a_grid_of_their_own() {
+    let volumes = Rc::new([Cell::new(0.5), Cell::new(0.5), Cell::new(0.5)]);
+    let held = volumes.clone();
+    let mut rack = Fixture::new(move |ui| {
+        let steps = [false; STEPS];
+        let grid = Roving::new(NavShape::bounded_grid(STEPS)).row_stops(true).vertical_members(true).keeps_lead_moves();
+        Rack { common: Common::new(), props: ContainerProps::new().roving(grid) }.label("Rack").show(ui, |ui, _| {
+            for (row, volume) in held.iter().enumerate() {
+                Row::new().label(format!("Row {row}")).show(ui, |ui, _| {
+                    Row::new().roving_boundary().show(ui, |ui, _| {
+                        let key = |what: &str| format!("rack.{row}.{what}");
+                        let _ = Switch::new(Bind::given(true)).look(SwitchLook::Lamp).label("Audible").automation_key(key("mute")).show(ui);
+                        let mut turned = volume.get();
+                        let _ = AngleDial::new(Bind::bound(&mut turned))
+                            .label("Volume")
+                            .range(0.0..=1.0)
+                            .step(0.01)
+                            .automation_key(key("volume"))
+                            .show(ui);
+                        volume.set(turned);
+                        let route = NumberField::new("Target", Bind::given(Some(2.0))).range(0.0..=9.0).face(NumberFace::Readout);
+                        let _ = route.automation_key(key("insert")).show(ui);
+                        let _ = Button::new("Open").automation_key(key("name")).show(ui);
+                    });
+                    let _ = StepLane::new("", StepCells::Toggles(&steps)).automation_key(format!("rack.{row}")).show(ui);
+                });
+            }
+        });
+    });
+    rack.room(vec2(640.0, 240.0)).settle();
+    let on = |rack: &Fixture, key: &str| rack.tree().find_key(key).contains(&rack.tree().focused_key());
+    let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+    let mut go = |key: Key, modifiers: Modifiers, to: &str| {
+        rack.key(key, modifiers);
+        assert!(on(&rack, to), "{key:?} with {modifiers:?} goes to {to}, not {:?}", rack.focused_stop());
+    };
+
+    go(Key::Tab, none, "rack.0.mute");
+    go(Key::Tab, none, "rack.0.step0");
+    go(Key::ArrowRight, none, "rack.0.step1");
+    go(Key::ArrowDown, none, "rack.1.step1");
+    go(Key::Tab, none, "rack.2.mute");
+    go(Key::Tab, shift, "rack.1.step1");
+    go(Key::Tab, shift, "rack.1.mute");
+    // Along the controls, over the knob and the readout, and no further than the last of them.
+    go(Key::ArrowRight, none, "rack.1.volume");
+    let before = volumes[1].get();
+    go(Key::ArrowUp, none, "rack.1.volume");
+    assert!(volumes[1].get() > before, "Up turns the knob");
+    go(Key::ArrowRight, none, "rack.1.insert");
+    go(Key::ArrowUp, none, "rack.0.insert");
+    go(Key::ArrowRight, none, "rack.0.name");
+    go(Key::ArrowRight, none, "rack.0.name");
+    go(Key::Tab, none, "rack.0.step1");
+    go(Key::Tab, shift, "rack.0.name");
 }
 
 /// Production LoopCraft's rack row (#108, e2d7051): inside a group that names the channel, an unlabelled lane's steps

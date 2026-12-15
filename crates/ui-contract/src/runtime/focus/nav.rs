@@ -9,8 +9,19 @@ use craft_behavior::{Arrows, MoveMods, NavMove, NavOutline, NavStep, ScopeKind};
 use egui::{Context, Id};
 use std::collections::HashSet;
 
+/// A row of a roving group whose rows are Tab entries of their own: the row's place in a grid of equal rows
+/// (`Roving::row_stops`), or the row its members name (`Group::grid_rows`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RowKey {
+    Nth(usize),
+    Of(Id),
+}
+
+/// The rows of one group, each with the stops of its members.
+type Rows = Vec<(RowKey, Vec<StopKey>)>;
+
 /// One Tab stop: a component or part, a roving group entered at its arrival member, or one row of a roving group whose
-/// rows are Tab entries of their own (`Roving::row_stops`), entered at its arrival member and holding the stops of
+/// rows are Tab entries of their own (`RowKey`), entered at its arrival member and holding the stops of
 /// that row's members.
 enum Entry {
     Stop(StopRec),
@@ -98,8 +109,8 @@ struct Lists<'a> {
     stops: &'a [StopRec],
     groups: &'a FastMap<Id, super::Group>,
     row_sets: &'a [super::RowGroups],
-    /// The member each row of a group with `Roving::row_stops` last held the focus at (`State::row_focus`).
-    rows: &'a FastMap<(Id, usize), StopKey>,
+    /// The member each row of a group whose rows are Tab entries last held the focus at (`State::row_focus`).
+    rows: &'a FastMap<(Id, RowKey), StopKey>,
 }
 
 impl Lists<'_> {
@@ -154,7 +165,7 @@ impl Lists<'_> {
     }
 
     /// The arrival member of a roving group: its selected member, else the first, entering a nested group at its own
-    /// arrival. A group whose rows are Tab entries of their own (`Roving::row_stops`) has its first row's arrival in
+    /// arrival. A group whose rows are Tab entries of their own (`RowKey`) has its first row's arrival in
     /// place of its first member.
     fn arrival(&self, group: &super::Group) -> Option<StopRec> {
         let mut group = *group;
@@ -165,7 +176,7 @@ impl Lists<'_> {
                 return Some(rec.clone());
             }
             let slots = self.slots(group.id);
-            let first = match group.roving.row_of(0) {
+            let first = match slots.first().and_then(|slot| self.row_at(&group, 0, slot)) {
                 Some(row) => self.row_member(&group, &slots, row)?,
                 None => slots.into_iter().next()?,
             };
@@ -185,17 +196,32 @@ impl Lists<'_> {
         }
     }
 
-    /// The row of `group` that `rec` sits in, when each row of the group is its own Tab entry (`Roving::row_of`).
-    fn row_of(&self, rec: &StopRec, group: &super::Group) -> Option<usize> {
-        group.roving.row_of(0)?;
+    /// The row of `group` that its member `slot`, the one at `index`, is in, when each row is a Tab entry of its own.
+    fn row_at(&self, group: &super::Group, index: usize, slot: &Slot) -> Option<RowKey> {
+        if !group.grid_rows {
+            return group.roving.row_of(index).map(RowKey::Nth);
+        }
+        let row = match slot {
+            Slot::Stop(rec) => rec.stop.grid_row,
+            Slot::Group(id) => self.stops.iter().find(|rec| rec.stop.group == Some(*id)).and_then(|rec| rec.stop.grid_row),
+        };
+        row.map(RowKey::Of)
+    }
+
+    /// The row of `group` that `rec` sits in, when each row of the group is its own Tab entry.
+    fn row_of(&self, rec: &StopRec, group: &super::Group) -> Option<RowKey> {
+        if !has_rows(group) {
+            return None;
+        }
         let slots = self.slots(group.id);
-        group.roving.row_of(self.slot_index(&slots, rec, group.id)?)
+        let at = self.slot_index(&slots, rec, group.id)?;
+        self.row_at(group, at, slots.get(at)?)
     }
 
     /// Where Tab enters `row` of `group`, whose members are `slots`: the stop the row last held the focus at, which
     /// may sit in a nested group of the row, else the row's first member. `None` for a row with no member.
-    fn row_member(&self, group: &super::Group, slots: &[Slot], row: usize) -> Option<Slot> {
-        let in_row = |index: usize| group.roving.row_of(index) == Some(row);
+    fn row_member(&self, group: &super::Group, slots: &[Slot], row: RowKey) -> Option<Slot> {
+        let in_row = |index: usize| slots.get(index).is_some_and(|slot| self.row_at(group, index, slot) == Some(row));
         let noted = self
             .rows
             .get(&(group.id, row))
@@ -206,44 +232,51 @@ impl Lists<'_> {
         slots.iter().enumerate().find(|(index, _)| in_row(*index)).map(|(_, slot)| slot.clone())
     }
 
-    /// The Tab entries of `group`, whose rows are Tab entries of their own: one per row, in row order, each entered at
-    /// its arrival member (`row_member`) and holding the stops of its members.
-    fn row_entries(&self, group: &super::Group) -> Vec<Entry> {
+    /// The rows of `group`, whose rows are Tab entries of their own, in the order of their first stops.
+    fn rows_of(&self, group: &super::Group) -> Rows {
         let slots = self.slots(group.id);
-        let mut rows: Vec<(usize, Vec<StopKey>)> = Vec::new();
+        let mut rows = Rows::new();
         for rec in self.stops {
-            let Some(row) = self.slot_index(&slots, rec, group.id).and_then(|index| group.roving.row_of(index)) else { continue };
+            let row = self.slot_index(&slots, rec, group.id).and_then(|index| self.row_at(group, index, slots.get(index)?));
+            let Some(row) = row else { continue };
             match rows.iter_mut().find(|(known, _)| *known == row) {
                 Some((_, members)) => members.push(rec.stop.key()),
                 None => rows.push((row, vec![rec.stop.key()])),
             }
         }
-        rows.sort_by_key(|(row, _)| *row);
-        rows.into_iter()
-            .filter_map(|(row, members)| {
-                let arrival = match self.row_member(group, &slots, row)? {
-                    Slot::Stop(rec) => rec,
-                    Slot::Group(id) => self.arrival(&self.group(id)?)?,
-                };
-                Some(Entry::Row(arrival, members))
-            })
-            .collect()
+        rows
+    }
+
+    /// Takes the row that holds the stop `key` out of `left`, the rows of `group` not entered yet. `left` starts as all
+    /// of them.
+    fn take_row(&self, left: &mut FastMap<Id, Rows>, group: &super::Group, key: StopKey) -> Option<(RowKey, Vec<StopKey>)> {
+        let rows = left.entry(group.id).or_insert_with(|| self.rows_of(group));
+        let at = rows.iter().position(|(_, members)| members.contains(&key))?;
+        Some(rows.remove(at))
+    }
+
+    /// The Tab entry of `row` of `group`, whose members' stops are `members`, at its arrival member (`row_member`).
+    fn row_entry(&self, group: &super::Group, (row, members): (RowKey, Vec<StopKey>)) -> Option<Entry> {
+        let arrival = match self.row_member(group, &self.slots(group.id), row)? {
+            Slot::Stop(rec) => rec,
+            Slot::Group(id) => self.arrival(&self.group(id)?)?,
+        };
+        Some(Entry::Row(arrival, members))
     }
 
     /// The Tab entries among the stops `keep` takes: a roving group once, at its arrival member, or once per row where
-    /// its rows are Tab entries of their own (`Roving::row_stops`), a nested group within its outermost group's entry;
-    /// a collection's row groups none; another stop when Tab moves over all controls or it holds text, unless only a
+    /// its rows are Tab entries of their own, each where its first member stands, so what is shown between two rows
+    /// keeps its place between them; a nested group within its outermost group's entry; a collection's row groups none; another stop when Tab moves over all controls or it holds text, unless only a
     /// press reaches it.
     fn entries(&self, keep: impl Fn(&StopRec) -> bool, all_controls: bool) -> Vec<Entry> {
         let mut seen = HashSet::new();
+        let mut left = FastMap::default();
         let mut out = Vec::new();
         for rec in self.stops.iter().filter(|rec| keep(rec)) {
             match rec.stop.group.and_then(|group| self.group(self.outermost(group))) {
                 Some(group) if group.row => {}
-                Some(group) if group.roving.row_of(0).is_some() => {
-                    if seen.insert(group.id) {
-                        out.extend(self.row_entries(&group));
-                    }
+                Some(group) if has_rows(&group) => {
+                    out.extend(self.take_row(&mut left, &group, rec.stop.key()).and_then(|row| self.row_entry(&group, row)));
                 }
                 Some(group) => {
                     if let Some(arrival) = seen.insert(group.id).then(|| self.arrival(&group)).flatten() {
@@ -379,7 +412,7 @@ impl State {
     }
 
     /// Notes `rec` as the member its row last held the focus at, where its outermost roving group makes each row a Tab
-    /// entry of its own (`Roving::row_stops`): every focus move (Tab, an arrow, a press, a request) comes through
+    /// entry of its own: every focus move (Tab, an arrow, a press, a request) comes through
     /// `enter_stop_from`, so Tab comes back to the row there. Last pass's registrations place the stop, else the running
     /// pass's (a stop a request awaited).
     fn note_row(&mut self, rec: &StopRec) {
@@ -474,15 +507,20 @@ impl State {
     }
 
     /// The stops of the running pass that keyboard focus reaches, among those `keep` takes, in Tab order: every member
-    /// of a roving group, in member order, where Tab enters the group; no row of a collection (Tab stops on the
-    /// collection); every other stop, whatever the platform's Tab setting.
+    /// of a roving group, in member order, where Tab enters the group, or of one of its rows where Tab enters the row;
+    /// no row of a collection (Tab stops on the collection); every other stop, whatever the platform's Tab setting.
     pub(super) fn tab_order(&self, keep: impl Fn(&StopRec) -> bool) -> Vec<StopKey> {
         let lists = self.this();
         let mut seen = HashSet::new();
+        let mut left = FastMap::default();
         let mut out = Vec::new();
         for rec in self.stops.iter().filter(|rec| keep(rec)) {
             match rec.stop.group.and_then(|group| lists.group(lists.outermost(group))) {
                 Some(group) if group.row => {}
+                Some(group) if has_rows(&group) => {
+                    let members = lists.take_row(&mut left, &group, rec.stop.key()).map(|(_, members)| members);
+                    out.extend(members.into_iter().flatten().filter(|key| self.stops.iter().any(|member| member.stop.key() == *key && keep(member))));
+                }
                 Some(group) => {
                     if seen.insert(group.id) {
                         let members = self
@@ -727,6 +765,15 @@ impl State {
         };
         if group.row && mv == NavMove::Back && at == Some(0) {
             return Some(self.row_owner(&group).map(|rec| self.focus_stop(rec)).unwrap_or_default());
+        }
+        if group.grid_rows {
+            let lists = self.last();
+            let rows: Vec<Option<RowKey>> = members.iter().enumerate().map(|(index, slot)| lists.row_at(&group, index, slot)).collect();
+            let arrival = at.and_then(|at| row_step(&rows, at, mv)).and_then(|to| match members.get(to)? {
+                Slot::Stop(rec) => Some(rec.clone()),
+                Slot::Group(id) => self.group(*id).and_then(|nested| self.arrival(&nested)),
+            });
+            return Some(arrival.map(|rec| self.focus_stop(rec)).unwrap_or_default());
         }
         // A member's place: a stop's own bounds, a nested group's the union of its stops'.
         let rects = members
@@ -985,6 +1032,38 @@ impl State {
             at = scope.parent;
         }
         back
+    }
+}
+
+/// Whether the rows of `group` are Tab entries of their own.
+fn has_rows(group: &super::Group) -> bool {
+    group.grid_rows || group.roving.row_of(0).is_some()
+}
+
+/// The member a move from the one at `at` goes to in a grid whose member at each index is in the row `rows` gives:
+/// Left, Right, Home and End stay in the row, Up and Down go to the same place in the row beside, or to the last
+/// member of a shorter one. `None` where there is none.
+fn row_step(rows: &[Option<RowKey>], at: usize, mv: NavMove) -> Option<usize> {
+    let mut lines: Vec<(Option<RowKey>, Vec<usize>)> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        match lines.iter_mut().find(|(known, _)| known == row) {
+            Some((_, members)) => members.push(index),
+            None => lines.push((*row, vec![index])),
+        }
+    }
+    let nth = lines.iter().position(|(_, members)| members.contains(&at))?;
+    let (_, line) = lines.get(nth)?;
+    let column = line.iter().position(|index| *index == at)?;
+    let beside = |to: usize| lines.get(to).and_then(|(_, members)| members.get(column).or(members.last()).copied());
+    match mv {
+        NavMove::Back => line.get(column.checked_sub(1)?).copied(),
+        NavMove::Forward => line.get(column + 1).copied(),
+        NavMove::Start => line.first().copied(),
+        NavMove::End => line.last().copied(),
+        NavMove::Up => beside(nth.checked_sub(1)?),
+        NavMove::Down => beside(nth + 1),
+        // The grid takes no Page keys (`Roving::page`).
+        _ => None,
     }
 }
 

@@ -1177,6 +1177,12 @@ pub struct ContainerProps {
     pub label: Option<SideLabel>,
     /// The body's members are one roving stop.
     pub roving: Option<Roving>,
+    /// Inside a body with `roving`, the controls of this container are no members of that group: they are one row of a
+    /// second grid beside it, which every such container of the body adds a row to. Each row is one Tab stop, entered
+    /// where the focus last was in it; Left and Right move along it, Up and Down to the same place in the row beside,
+    /// except on a value control, which steps its value with them. Every focusable component in the container is a
+    /// member, one that joins no roving group by itself too. Outside such a body it does nothing.
+    pub roving_boundary: bool,
     /// Placement, size and open state saved across runs.
     pub save: Option<SaveKey>,
     /// One outer gesture over the body's fields (`runtime::frame::OuterEdit`), from open to close. The dialog shells
@@ -1292,6 +1298,7 @@ impl ContainerProps {
             live: None,
             label: None,
             roving: None,
+            roving_boundary: false,
             save: None,
             outer_edit: false,
             collection_body: false,
@@ -1573,6 +1580,13 @@ impl ContainerProps {
     /// Makes the body's members one roving stop.
     pub const fn roving(mut self, roving: Roving) -> Self {
         self.roving = Some(roving);
+        self
+    }
+
+    /// Makes the container's controls a row of a grid of their own beside the roving group around it
+    /// (`ContainerProps::roving_boundary`).
+    pub const fn roving_boundary(mut self) -> Self {
+        self.roving_boundary = true;
         self
     }
 

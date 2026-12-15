@@ -228,10 +228,10 @@ pub(crate) struct State {
     pub(super) body_end: FastMap<Id, usize>,
     pub(crate) groups: FastMap<Id, Group>,
     pub(crate) last_groups: FastMap<Id, Group>,
-    /// The member each row of a roving group with `Roving::row_stops` last held the focus at, by (group, row): Tab
+    /// The member each row of a roving group whose rows are Tab entries last held the focus at, by (group, row): Tab
     /// enters the row there, as `Group::selected` names the arrival of a whole group. Dropped for a group no pass
     /// registers (`rotate`).
-    pub(super) row_focus: FastMap<(Id, usize), StopKey>,
+    pub(super) row_focus: FastMap<(Id, nav::RowKey), StopKey>,
     pub(crate) row_sets: Vec<RowGroups>,
     pub(crate) last_row_sets: Vec<RowGroups>,
     pub(crate) focused: FastMap<Id, StopKey>,
@@ -867,6 +867,10 @@ pub(crate) fn register_group(ctx: &Context, group: Group) {
 fn member_keys(stop: &mut Stop, group: &Group) {
     if group.roving.vertical_members && stop.group == Some(group.id) && stop.keys.keep == KeepKeys::BlockArrows {
         stop.keys.keep = KeepKeys::VerticalArrows;
+    }
+    // A number readout has no caret, so among a row's controls it leaves the arrows along the line to the grid.
+    if group.grid_rows && stop.group == Some(group.id) && !stop.text && stop.keys.keep == KeepKeys::InlineArrows {
+        stop.keys.keep = KeepKeys::None;
     }
 }
 
