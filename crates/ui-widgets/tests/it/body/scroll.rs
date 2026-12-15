@@ -901,6 +901,40 @@ fn a_revealed_child_glides_to_the_view_start() {
     assert!(between > 1, "the glide showed offsets between the start and the child: {between} frames");
 }
 
+/// A reveal glide comes to rest over children whose heights are off the pixel grid. Its aim is the child's place,
+/// which moves by a fraction of a point as the offset moves, so the offset never equals the aim exactly: the glide
+/// ends within a pixel of it. Guards that no frame is asked for once the child is at the view's start, in short and
+/// long lists and after the body has been at rest for a while.
+#[trial]
+fn a_reveal_glide_over_children_of_fractional_height_comes_to_rest() {
+    // Frames the glide may take: ten seconds at 60 Hz.
+    const GLIDE_FRAMES: usize = 600;
+    for (children, height) in [(20, 100.3), (60, 100.3), (60, 100.25), (60, 101.7), (60, HUNDRED), (600, 100.4)] {
+        let column = LazyColumn::new(children);
+        let mut show = |ui: &mut Ui| column.show(ui, |_| height, |_| height);
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        frames.advance(30.0);
+        let target = children - 6;
+        column.reveal.set(Some(target));
+        frames.frame(vec![], &mut show);
+        column.reveal.set(None);
+        let rested = (0..GLIDE_FRAMES).find(|_| {
+            frames.frame(vec![], &mut show);
+            !frames.ctx.has_requested_repaint()
+        });
+        assert!(rested.is_some(), "{children} children of {height} points: the glide still asks for a frame after {GLIDE_FRAMES} frames");
+        let view = column.view.get();
+        let (top, rect) = column.top().expect("a child in view");
+        assert!(
+            top == target && (rect.min.y - view.min.y).abs() <= 1.0,
+            "{children} children of {height} points: child {top} at {} rests at the view's start {}",
+            rect.min.y,
+            view.min.y
+        );
+    }
+}
+
 /// A wheel turned while a reveal glide still runs ends the glide: once the input stops, the content stays where the
 /// wheel left it and the glide does not resume toward its child. Guards that the cleared glide is stored, not only
 /// dropped for the frame of the move.

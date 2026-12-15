@@ -2696,6 +2696,14 @@ fn run_grid<R>(
         found(&ctx, true, sub(id, "stacked"), room, Vec2::new(f32::from(u8::from(stacked)), 0.0));
     };
     if !short {
+        // The first rows were placed before a later row widened a column, so the cells of this sweep reach less far
+        // than the columns they are placed in: the grid takes its columns' widths, or its last column is cut.
+        let width = measured.columns.iter().sum::<f32>() + gap.x * measured.columns.len().saturating_sub(1) as f32;
+        let mut rect = rect;
+        match rtl {
+            true => rect.min.x = rect.min.x.min(rect.max.x - width),
+            false => rect.max.x = rect.max.x.max(rect.min.x + width),
+        }
         ui.advance_cursor_after_rect(rect);
         record(&measured, &[], false, ui.available_rect_before_wrap().size());
         return inner;

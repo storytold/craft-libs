@@ -307,11 +307,12 @@ fn advance_tween<T: Interpolate>(policy: &MotionPolicy, tween: &mut Tween<T>, ta
         return;
     }
     if tween.target() != target {
-        // A follow steps from its last evaluation toward wherever its target is now; restarting its clock
-        // would hold it still for a frame each time the target moves.
+        // A running follow steps from its last evaluation toward wherever its target is now; restarting its clock
+        // would hold it still for a frame each time the target moves. One at rest starts now: the time it rested is
+        // no part of its way.
         match spec.curve {
-            Curve::Tween => tween.retarget(target, now),
-            Curve::Follow => tween.to = target,
+            Curve::Follow if !tween.is_settled() => tween.to = target,
+            Curve::Tween | Curve::Follow => tween.retarget(target, now),
         }
     }
     tween.step(now, spec.motion(policy), spec.curve);
