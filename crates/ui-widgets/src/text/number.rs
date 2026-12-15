@@ -1576,6 +1576,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             .then(|| edit.events.iter().find_map(emptied_from))
             .flatten()
             .map(|before| self.range_alert(before, Some(before)));
+        let wrong_decimal_separator =
+            committed.and_then(|note| note.wrong_decimal_separator).map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
         NumberOutput {
             edit,
             preset: self.picked,
@@ -1585,9 +1587,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             live_out_of_range,
             emptied,
             cut: committed.is_some_and(|note| note.cut),
-            wrong_decimal_separator: committed
-                .and_then(|note| note.wrong_decimal_separator)
-                .map(|typed| self.range_alert(typed, self.shown_number(cx.value()))),
+            wrong_decimal_separator,
             rejected,
             link: cx.link_activated(),
         }
