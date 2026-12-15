@@ -12,7 +12,9 @@
 //!   every line when the program runs an hour or longer, ready to paste into a description.
 //!
 //! Markers may start anywhere (a first marker after zero simply leaves the head unexported);
-//! input order does not matter, but two markers at the same time are an error.
+//! input order does not matter, but two markers at the same time are an error. Marker names are
+//! single-line labels: a name containing a line break is rejected, so every range produces
+//! exactly one timestamp line.
 
 use std::fmt;
 
@@ -136,6 +138,9 @@ impl ChapterBatchPlanner {
             if m.name.trim().is_empty() {
                 return invalid("a marker name is empty".to_string());
             }
+            if m.name.contains(['\n', '\r']) {
+                return invalid(format!("marker name {:?} contains a line break", m.name));
+            }
             if m.start_ticks >= total_ticks {
                 return invalid(format!("marker {:?} starts at or past the end of the program", m.name));
             }
@@ -251,6 +256,8 @@ mod tests {
         assert!(planner.plan(&[marker("", 0)], 1000, 1000).is_err(), "empty name");
         assert!(planner.plan(&[marker("  ", 0)], 1000, 1000).is_err(), "blank name");
         assert!(planner.plan(&[marker("A", 0), marker("B", 0)], 1000, 1000).is_err(), "duplicate start");
+        assert!(planner.plan(&[marker("Intro\n00:30 Injected", 0)], 5000, 1000).is_err(), "name with a line break would forge a timestamp line");
+        assert!(planner.plan(&[marker("Intro\rNext", 0)], 5000, 1000).is_err(), "name with a carriage return");
         assert!(planner.plan(&[marker("A", 5)], 5000, 1000).is_err(), "marker at the very end");
         assert!(planner.plan(&[marker("A", 6)], 5000, 1000).is_err(), "marker past the end");
     }
