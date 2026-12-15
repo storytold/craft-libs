@@ -1027,6 +1027,21 @@ fn rtf_import_bookmark_end_in_a_merged_in_cell_moves_to_the_cell_it_joins() {
         assert_eq!(t.widths, u.widths, "{tail}");
         assert_eq!(texts(&with), texts(&without), "{tail}");
         assert_eq!(flow_ends(&t.rows[0][0].blocks), ["X"], "{tail}");
+        // The document's retained cell holds the range: the start before "a", the end after it.
+        let table = |d: &Document| {
+            d.body.iter().find_map(|b| if let craft_wordmodel::Block::Table(t) = &**b { Some(t.clone()) } else { None }).expect("no table")
+        };
+        let (dt, du) =
+            (table(&import(format!("{head}{tail}").as_bytes()).unwrap()), table(&import(format!(r"{head}\cell\row}}").as_bytes()).unwrap()));
+        assert_eq!(dt.rows[0].cells.len(), du.rows[0].cells.len(), "{tail}");
+        assert_eq!(dt.grid, du.grid, "{tail}");
+        let edges: Vec<_> = dt.rows[0].cells[0]
+            .blocks
+            .iter()
+            .filter_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p) } else { None })
+            .flat_map(|p| bookmark_edges(p).into_iter().map(|(o, k, n)| (o, k, n.to_string())).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(edges, [(0, '+', "X".to_string()), (1, '-', "X".to_string())], "{tail}");
     }
 }
 
