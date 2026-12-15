@@ -226,6 +226,7 @@ struct Setup {
     in_out: (Option<Tick>, Option<Tick>),
     /// The marks are drawn but not dragged.
     in_out_fixed: bool,
+    in_out_body_movable: Option<bool>,
     work_area: Option<TimeRange>,
     playhead: Tick,
     /// A time the scrub snaps to, with Snap on.
@@ -247,12 +248,15 @@ struct Ruler {
     fixture: Fixture,
     playhead: Rc<RefCell<Tick>>,
     seen: Rc<RefCell<Seen>>,
+    in_out_body_movable: Rc<Cell<Option<bool>>>,
 }
 
 fn ruler_with(setup: Setup) -> Ruler {
     let playhead = Rc::new(RefCell::new(setup.playhead));
     let seen = Rc::new(RefCell::new(Seen::default()));
     let (bound, report) = (playhead.clone(), seen.clone());
+    let in_out_body_movable = Rc::new(Cell::new(setup.in_out_body_movable));
+    let body_movable = in_out_body_movable.clone();
     let mut view = TimeView::new(Tick::ZERO, setup.zoom.unwrap_or(POINTS_PER_SECOND));
     let mut fixture = Fixture::new(move |ui| {
         let mut playhead = bound.borrow_mut();
@@ -270,6 +274,10 @@ fn ruler_with(setup: Setup) -> Ruler {
                 .playhead_key("source.playhead")
                 .range_keys("source.range.in", "source.range.out")
                 .range_body_key("source.range.body");
+            let ruler = match body_movable.get() {
+                Some(movable) => ruler.in_out_body_movable(movable),
+                None => ruler,
+            };
             let ruler = if setup.snap.is_some() { ruler.snap(&targets) } else { ruler };
             let ruler = match setup.work_area {
                 Some(area) => ruler.work_area(area),
@@ -284,7 +292,7 @@ fn ruler_with(setup: Setup) -> Ruler {
     });
     fixture.room(vec2(600.0, 120.0));
     fixture.settle();
-    Ruler { fixture, playhead, seen }
+    Ruler { fixture, playhead, seen, in_out_body_movable }
 }
 
 #[trial]
@@ -534,6 +542,64 @@ fn monitor_in_out_ends_drag_only_where_set_and_the_playhead_head_wins() {
         ruler.fixture.drag_at(ruler.at(under, 2.0), vec2(by, 0.0));
         assert!(ruler.seen.borrow().in_out.is_empty(), "the head took the press over the end at {under:?}");
         assert!((ruler.playhead() > under) == (by > 0.0) && ruler.playhead() != under, "the head scrubbed from {under:?} to {:?}", ruler.playhead());
+    }
+}
+
+#[trial]
+fn a_nonmovable_monitor_range_body_scrubs_and_keeps_both_ends_editable() {
+    let (mark_in, mark_out) = (secs(4.0), secs(12.0));
+    let frame = FrameRate::FPS_30.frame_duration();
+    let setup = Setup { look: RulerLook::Monitor, in_out: (Some(mark_in), Some(mark_out)), ..Setup::default() };
+    let mut default = ruler_with(setup);
+    let body_at = secs(8.0);
+    let body = default.at(body_at, 2.0);
+    default.fixture.frame(vec![pointer::moved(body)]);
+    assert_eq!(default.fixture.cursor_icon(), egui::CursorIcon::Grab);
+    assert_eq!(default.fixture.tree().find_key("source.range.body").len(), 1);
+
+    let mut ruler = ruler_with(Setup { in_out_body_movable: Some(false), ..setup });
+    let body = ruler.at(body_at, 2.0);
+    ruler.fixture.frame(vec![pointer::moved(body)]);
+    assert_ne!(ruler.fixture.cursor_icon(), egui::CursorIcon::Grab);
+    assert!(ruler.fixture.tree().find_key("source.range.body").is_empty());
+    ruler.fixture.click_at(body);
+    assert!(ruler.playhead() > mark_in && ruler.playhead() < mark_out, "clicking the body sought inside the marks");
+    ruler.fixture.advance(1.0);
+    let drag_at = secs(9.0);
+    let from = ruler.at(drag_at, 2.0);
+    ruler.fixture.drag_at(from, vec2(40.0, 0.0));
+    assert!(ruler.playhead() > drag_at, "dragging the body scrubbed past its press");
+    assert!(ruler.seen.borrow().in_out.is_empty(), "the body emitted no range gesture");
+
+    for (key, time, grab) in [("source.range.in", mark_in, RangeGrab::Start), ("source.range.out", mark_out + frame, RangeGrab::End)] {
+        assert_eq!(ruler.fixture.tree().find_key(key).len(), 1, "{key}");
+        ruler.forget();
+        let end = ruler.at(time, 2.0);
+        ruler.fixture.drag_at(end, vec2(40.0, 0.0));
+        let commits = ruler.in_out_commits();
+        let drag = commits.last().expect("the endpoint committed its drag");
+        assert_eq!(drag.grab, grab);
+    }
+}
+
+#[trial]
+fn turning_off_monitor_range_body_move_cancels_a_held_drag() {
+    for release_immediately in [false, true] {
+        let mut ruler = ruler_with(Setup { look: RulerLook::Monitor, in_out: (Some(secs(4.0)), Some(secs(12.0))), ..Setup::default() });
+        let from = ruler.at(secs(8.0), 2.0);
+        let delta = vec2(40.0, 0.0);
+        ruler.fixture.drag_hold_at(from, delta);
+        assert!(ruler.seen.borrow().in_out.iter().any(|event| matches!(event, DragEvent::Begin(drag) if drag.grab == RangeGrab::Move)));
+        ruler.forget();
+
+        ruler.in_out_body_movable.set(Some(false));
+        if !release_immediately {
+            ruler.fixture.frame(Vec::new());
+            assert!(matches!(ruler.seen.borrow().in_out.as_slice(), [DragEvent::Cancel]));
+        }
+        ruler.fixture.release_at(from + delta);
+        assert!(matches!(ruler.seen.borrow().in_out.as_slice(), [DragEvent::Cancel]), "the body cancelled exactly once without a commit");
+        assert_eq!(ruler.playhead(), Tick::ZERO, "the cancelled drag did not turn into a scrub");
     }
 }
 

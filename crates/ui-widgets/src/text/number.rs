@@ -13,7 +13,7 @@ use super::{FieldStyle, text_part};
 use crate::buttons::IconButton;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, MeasureCx, Numeric, OverlayUi, Overlays as _, PaintUi,
-    PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, Validity, WordSetCx as _,
+    PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, Tooltip, Validity, WordSetCx as _,
 };
 use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
@@ -23,12 +23,13 @@ use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, 
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
 use craft_behavior::{
     Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
-    PressPhase, Sense, ValueDrag, decimals_for_step,
+    PressPhase, Preview, Sense, ValueDrag, decimals_for_step,
 };
 use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 mod popups;
 mod rule;
@@ -36,7 +37,7 @@ mod value;
 
 pub use rule::NumberStepper;
 pub(crate) use rule::{MOST_WHEEL_NOTCHES, walk_notches};
-use rule::{Rule, Ruled, in_f32_range, key_scale, round_to};
+use rule::{Rule, Ruled, in_f32_range, key_scale, round_to, truncate_toward};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
 /// The step of an arrow press, the wheel and a scrub when the field sets none.
@@ -241,6 +242,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The change per point of scrub, in shown units. An omitted, non-positive or non-finite rate uses the field step.
     #[prop(quantity = "step")]
     scrub_step: Option<f64>,
+    /// The decimal precision of a scrub, in the shown unit, when the field needs different precision
+    /// for its displayed text. The default uses the display and step precision.
+    #[prop]
+    scrub_decimals: Option<usize>,
     /// Where an arrow press, a Page key and a wheel notch go from the current value, for values on a ladder (the zoom
     /// ladder); the step is ignored for them. The range still holds the result.
     #[prop(func = "Fn(f64, i32, f64) -> f64")]
@@ -281,6 +286,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The rows of the list a chevron after the field opens; Alt+Down opens it too.
     #[prop]
     presets: Option<&'a [Entry<NumberPick>]>,
+    /// Report a reversible preview of the preset under the pointer. Hover leaves the bound value alone.
+    #[prop]
+    preview_presets: bool,
     /// What a click on the text of a field with presets does: place the caret (the default), or open the list.
     #[prop]
     preset_click: PresetClick,
@@ -291,6 +299,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Whether the popup slider snaps to the configured step; defaults to true.
     #[prop]
     snap_popup_slider: bool,
+    /// The tooltip of the popup slider's thumb; none by default.
+    #[prop(into)]
+    popup_slider_tooltip: Option<Tooltip>,
     /// What Escape does in the open popup slider: keep the last value (the default, each change its own edit) or put
     /// back the value from before it opened ([`PopupSliderEscape::Restore`]).
     #[prop]
@@ -309,6 +320,12 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and -2.5 is -2. The range alert still reports the number as typed.
     #[prop(flag)]
     truncate_typed: bool,
+    /// A scrubbed value is cut toward the value the scrub started from, to the scrub's decimals, instead of rounded, so a
+    /// fine (Alt) scrub that moved half a step leaves the value where it was rather than moving it a step, whichever
+    /// way it was dragged and whatever the sign of the values. Applies to the field, label and popup-slider scrubs;
+    /// the default rounds.
+    #[prop(flag)]
+    truncate_scrubbed: bool,
     /// An arrow key, a Page key, a step button or an assistive step adds or takes away the step from the value as it
     /// is, keeping its decimals (2.5 up by 1 is 3.5), instead of first going to the next multiple of the step. The
     /// range still holds: a step past an end stops there. A custom stepper takes precedence over this flag. The sum is
@@ -352,8 +369,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Relative text input still starts from that stored value, before display clamping.
     #[prop]
     clamp_display: bool,
-    /// An empty field means automatic: it shows the "Auto" word as its placeholder. A `derived` field shows it at rest in
-    /// parentheses, "(Auto)", with no unit after it (an automatic leading with no one font size to work it out from).
+    /// The decimals shown with truncation. The field's edit precision and step stay as configured.
+    #[prop]
+    truncate_display: Option<usize>,
+    /// An empty field means automatic: it shows the "Auto" word as its placeholder.
     #[prop]
     automatic: bool,
     /// A mixed field shows the word "Mixed" as its placeholder, not the dash (a size field over a selection of
@@ -365,11 +384,17 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// accessible value; the field draws no separate unit then, as the unit is in the text. Focus starts an edit from
     /// the plain number, without parentheses or unit. A committed edit reports the value as usual: it is the host's
     /// job to turn this off, as the value is no longer derived. Steppers, presets and the popup slider work as usual.
-    /// A named value shows at rest as its name in parentheses with no unit ("(Auto)"), and so does a blank one when the
-    /// field is also `automatic`, with the automatic word; any other blank and a mixed value show as they would without
-    /// this.
+    /// A blank, mixed or named value is shown as it would be without this, unless a [`derived_word`](Self::derived_word)
+    /// is set.
     #[prop]
     derived: bool,
+    /// With [`derived`](Self::derived), the word a derived value reads at rest in place of its number, in parentheses
+    /// and with no unit ("(Auto)" for an automatic leading); that text is its accessible value. Focus still starts an
+    /// edit from the plain number, and the field is sized for the word as it shows. A name or a blank reads the word too
+    /// ("(Auto)" for an automatic leading over several font sizes), and an edit starts from the plain name or the blank;
+    /// a mixed value still reads as mixed. Without `derived` it changes nothing.
+    #[prop(into)]
+    derived_word: Option<Label>,
     /// The field writes exactly this many decimals, zeros included ("1.00"), when it has no codec of its own.
     #[prop]
     fixed_decimals: Option<usize>,
@@ -412,6 +437,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// as a drag on the slider would.
     track: f32,
     picked: Option<NumberPick>,
+    preset_preview: Preview<NumberPick>,
     /// An arrow, the wheel or an AccessKit step or set proposed this pass's value, not the text: a draft the field
     /// still holds open is no keystroke of this pass, so it reports no live range alert.
     stepped: bool,
@@ -469,6 +495,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             range: None,
             step: None,
             scrub_step: None,
+            scrub_decimals: None,
             stepper: None,
             scalar_access_step: 0.0,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
@@ -480,25 +507,30 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             field_look: super::FieldLook::default(),
             handle_ink: TextInk::Muted,
             presets: None,
+            preview_presets: false,
             preset_click: PresetClick::Caret,
             popup_slider: None,
             snap_popup_slider: true,
+            popup_slider_tooltip: None,
             popup_slider_escape: PopupSliderEscape::KeepLast,
             snap_typed: false,
             commit_typed: false,
             round_trip_f32: false,
             truncate_typed: false,
+            truncate_scrubbed: false,
             step_keeps_decimals: false,
             whole_steps: false,
             step_from_typed: false,
             automatic: false,
             mixed_word: false,
             derived: false,
+            derived_word: None,
             commit_decimals: None,
             whole_only: false,
             refuse_typed_decimal: false,
             numeric_only: false,
             clamp_display: false,
+            truncate_display: None,
             fixed_decimals: None,
             explicit_plus: false,
             leading_plus_absolute: false,
@@ -516,6 +548,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             scrub: false,
             track: 0.0,
             picked: None,
+            preset_preview: Preview::Unchanged,
             stepped: false,
             leading: Vec::new(),
             trailing: Vec::new(),
@@ -668,10 +701,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// The unit drawn apart inside the field after the number: [`Self::unit_label`], except where the number's run holds
-    /// it (the inline look), for a derived value, whose unit is in its parenthesised text, and for a derived word
-    /// ("(Auto)"), which has no number for a unit to follow.
+    /// it (the inline look) and for a derived value, whose unit is in its parenthesised text.
     fn shown_unit(&self, units: &Units, value: Option<&V>) -> Option<Label> {
-        if self.look != NumberLook::Centred || self.derives(value) || self.derived_word(value) { None } else { self.unit_label(units) }
+        if self.look != NumberLook::Centred || self.derives(value) { None } else { self.unit_label(units) }
     }
 
     fn floor_value_text(&self, value: Option<&V>, env: &EnvView<'_>) -> Option<String> {
@@ -688,21 +720,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// Whether `value` is shown as a derived value: the field is `derived` and the value is a number it shows, not a
-    /// blank, a mixed value or a name.
+    /// blank, a mixed value or a name. With a [`derived_word`](Self::derived_word) a name or a blank is one too (it
+    /// reads the word); a mixed value never is.
     fn derives(&self, value: Option<&V>) -> bool {
-        self.derived && !self.shows_blank(value) && value.is_some_and(|value| value.named().is_none() && value.number().is_some())
-    }
-
-    /// Whether the field shows a word in parentheses at rest: it is `derived` and `value` is a name, or a blank of an
-    /// `automatic` field, which reads the automatic word. Not a mixed value or a number.
-    fn derived_word(&self, value: Option<&V>) -> bool {
-        self.derived && value.is_some_and(|value| value.named().is_some() || (self.automatic && value.number().is_none()))
-    }
-
-    /// The text a [derived word](Self::derived_word) shows at rest: the name the field writes, `formatted`, or the
-    /// automatic word for a blank, in parentheses. `None` when `value` is no derived word.
-    fn derived_word_text(&self, value: &V, formatted: &str, automatic: &Label) -> Option<String> {
-        self.derived_word(Some(value)).then(|| format!("({})", if value.named().is_some() { formatted } else { automatic.as_str() }))
+        self.derived
+            && !self.shows_blank(value)
+            && value.is_some_and(|value| self.derived_word.is_some() || (value.named().is_none() && value.number().is_some()))
     }
 
     /// `number`, as the field writes it, as a derived value: in parentheses with its unit. The inline look's number
@@ -711,6 +734,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         match self.unit_label(units).filter(|_| self.look == NumberLook::Centred) {
             Some(unit) => format!("({number} {})", unit.as_str()),
             None => format!("({number})"),
+        }
+    }
+
+    /// A derived value as it reads at rest: the [`derived_word`](Self::derived_word) in parentheses when there is one,
+    /// else `number` as [`derived_text`](Self::derived_text) writes it.
+    fn derived_reading(&self, number: &str, env: &EnvView<'_>) -> String {
+        match &self.derived_word {
+            Some(word) => format!("({})", env.resolve(word).as_str()),
+            None => self.derived_text(number, &env.units()),
         }
     }
 
@@ -812,6 +844,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// reads every length spelling).
     fn number_codec(&self, units: &Units) -> NumberCodec {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
+        let codec = if let Some(places) = self.truncate_display { codec.truncate_display(places) } else { codec };
         let codec = if self.numeric_only { codec.numeric_only() } else { codec };
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
@@ -1187,10 +1220,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             // value is sized as it shows at rest, in parentheses with its unit.
             let derived = self.derives(shown);
             let role = self.value_role();
-            let units = cx.env.units();
+            let env = &cx.env;
             codec
                 .samples(shown.unwrap_or(&blank), if content { self.fit } else { NumberFit::Range })
-                .map(|sample| if derived { self.derived_text(sample.as_str(), &units) } else { sample })
+                .map(|sample| if derived { self.derived_reading(sample.as_str(), env) } else { sample })
                 .map(|sample| {
                     let span = Span::new(sample.as_str());
                     let span = if self.options.tabular { span.tabular() } else { span };
@@ -1204,14 +1237,6 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let floor = if content && self.fit == NumberFit::Value { shown.cloned() } else { floor };
         if let Some(floor) = floor
             && let Some(word) = self.floor_value_text(Some(&floor), &cx.env)
-        {
-            let span = Span::new(word.as_str());
-            let span = if self.options.tabular { span.tabular() } else { span };
-            text = text.max(cx.field_text(&TextRun::spans(vec![span]).role(self.value_role())));
-        }
-        // A derived word ("(Auto)") is a value the field shows at rest too.
-        if let Some(value) = shown
-            && let Some(word) = self.derived_word_text(value, &codec.format(value), &cx.words::<TextWords>().automatic)
         {
             let span = Span::new(word.as_str());
             let span = if self.options.tabular { span.tabular() } else { span };
@@ -1247,8 +1272,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.value_width = cx.value().map_or(0.0, |value| {
             let text = self.floor_value_text(Some(value), &cx.env).unwrap_or_else(|| {
                 let text = self.ruled(&cx.env, false, names).format(value);
-                let word = self.derived_word_text(value, &text, &cx.words::<TextWords>().automatic);
-                if self.derives(Some(value)) { self.derived_text(&text, &cx.env.units()) } else { word.unwrap_or(text) }
+                if self.derives(Some(value)) { self.derived_reading(&text, &cx.env) } else { text }
             });
             // Measured in the role and face the text part paints it in.
             let span = Span::new(text.as_str());
@@ -1277,13 +1301,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
         let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
         let ruled = self.ruled(&cx.env, shown.is_none(), names);
-        // A derived value shows in parentheses until the field is edited; the text part keeps the plain number (or name,
-        // or blank) for the edit to start from.
-        let automatic = cx.words::<TextWords>().automatic.clone();
+        // A derived value shows in parentheses until the field is edited; the text part keeps the plain number for the
+        // edit to start from.
         self.options.resting = self
             .floor_value_text(shown, &cx.env)
-            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units())))
-            .or_else(|| shown.and_then(|value| self.derived_word_text(value, &ruled.format(value), &automatic)));
+            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_reading(&ruled.format(value), &cx.env)));
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {
@@ -1291,7 +1313,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             } else if self.shows_blank(shown) {
                 options.placeholder = Some(BLANK.into());
             } else if self.automatic {
-                options.placeholder = Some(automatic);
+                options.placeholder = Some(cx.words::<TextWords>().automatic.clone());
             }
         }
         cx.text(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &options);
@@ -1337,28 +1359,36 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
         // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
         // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
-        // moves by a share of it. A field that commits fewer decimals (`commit_decimals`, `whole_only`) scrubs to those,
+        // moves by a share of it. With `truncate_scrubbed` the fraction past those decimals is dropped instead. A field
+        // that commits fewer decimals (`commit_decimals`, `whole_only`) scrubs to those,
         // so a host that keeps only them writes back the scrub's own value and the drag runs on: a half-point move on
         // a whole-number field gives 12, not an 11.5 that the host's 12 would read as an outside change.
-        let decimals = self.decimals().max(decimals_for_step(rule.step));
+        let decimals = self.scrub_decimals.unwrap_or_else(|| self.decimals().max(decimals_for_step(rule.step)));
         let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
         let scale = self.scale;
         let shown_rule = rule.clone();
         let clamp_display = self.clamp_display;
         let exact = self.round_trip_f32;
+        let truncate = self.truncate_scrubbed;
         let range = self.range.clone();
         let fallback = if exact { in_f32_range(0.0, range.as_ref())? } else { 0.0 };
+        // The cut goes toward where the scrub started, so a fine drag away from the start in either direction, from a
+        // positive or a negative value, drops the fraction of a step instead of moving a whole one.
+        let write = move |start: f64, number: f64| {
+            V::of_number(if exact {
+                in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
+            } else {
+                rule.settle(if truncate { truncate_toward(start, number, decimals) } else { round_to(number, decimals) }) / scale
+            })
+        };
+        let write = Arc::new(write);
+        let plain = Arc::clone(&write);
         let mut scrub = Scrub::new(
             drag,
             move |value: &V| shown_rule.displayed(value.number().unwrap_or(0.0) * scale, clamp_display),
-            move |number| {
-                V::of_number(if exact {
-                    in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
-                } else {
-                    rule.settle(round_to(number, decimals)) / scale
-                })
-            },
+            move |number| plain(number, number),
         )
+        .write_from_start(move |start, number| write(start, number))
         .on_field();
         if self.scrub {
             scrub = scrub.by_label();
@@ -1509,6 +1539,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         crate::menu::text_menu(ui, cx, &self.options);
         if let Some(rows) = self.presets {
             self.show_presets(ui, cx, rows);
+        } else {
+            self.end_preset_preview(cx);
         }
         if let Some(range) = self.popup_slider.clone() {
             self.show_slider(ui, cx, &range);
@@ -1578,6 +1610,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         NumberOutput {
             edit,
             preset: self.picked,
+            preset_preview: self.preset_preview,
             typed_unit: committed.and_then(|note| note.unit).and_then(UnitKind::from_tag),
             out_of_range,
             live_out_of_range,

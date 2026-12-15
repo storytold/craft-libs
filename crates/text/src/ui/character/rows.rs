@@ -14,7 +14,7 @@ use craft_ui::primitives::{Glyph, IconSpec};
 use craft_ui::runtime::env::{Label, UnitKind, Units};
 use craft_ui::runtime::memory;
 use craft_ui::style::UiTokens;
-use craft_ui::text::{NamedOr, NumberField, NumberPick, NumberValue, RangeAlert};
+use craft_ui::text::{NamedOr, NumberField, NumberOutput, NumberPick, NumberValue, RangeAlert};
 use egui::{Color32, Id, IdSalt, Painter, Rect, Shape, Stroke, Ui, vec2};
 
 #[cfg(feature = "font-picker")]
@@ -103,17 +103,18 @@ impl Lengths<'_> {
         spec: LengthRow<'_>,
         decimals: Option<usize>,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
-        self.row_keyed_alert(ui, spec, None, decimals, false)
+        self.row_keyed_alert(ui, spec, None, decimals, None)
     }
 
     /// As [`row`](Self::row), the field carrying the document `key` a host focuses it by.
     pub(crate) fn row_keyed(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
-        self.row_shown(ui, spec, key, false)
+        self.row_shown(ui, spec, key, None)
     }
 
-    /// As [`row_keyed`](Self::row_keyed); with `auto` the field holds no number and reads "(Auto)" in place of the
-    /// value (an automatic leading over several font sizes). A number typed or stepped still reports as usual.
-    fn row_shown(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>, auto: bool) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
+    /// As [`row_keyed`](Self::row_keyed); with an `auto` word the field holds no number and reads that word in
+    /// parentheses, "(Auto)", in place of the value (an automatic leading over several font sizes). A number typed or
+    /// stepped still reports as usual.
+    fn row_shown(&self, ui: &mut Ui, spec: LengthRow<'_>, key: Option<DocKey>, auto: Option<Label>) -> (EditEvents<Option<f64>>, Option<NumberPick>) {
         let (events, picked, _) = self.row_keyed_alert(ui, spec, key, None, auto);
         (events, picked)
     }
@@ -126,18 +127,42 @@ impl Lengths<'_> {
         spec: LengthRow<'_>,
         key: Option<DocKey>,
         decimals: Option<usize>,
-        auto: bool,
+        auto: Option<Label>,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, Option<RangeAlert>) {
+        let Some(out) = self.row_output(ui, spec, key, decimals, false, auto) else { return Default::default() };
+        let alert = out.out_of_range.map(|mut alert| {
+            if let Some(decimals) = decimals {
+                alert.decimals = decimals..=decimals;
+            }
+            alert
+        });
+        (out.edit.events, out.preset, alert)
+    }
+
+    /// Shows a length field whose host also needs its preview and identity, besides the edit; with an `auto` word it
+    /// reads as [`row_shown`](Self::row_shown).
+    pub(super) fn row_output(
+        &self,
+        ui: &mut Ui,
+        spec: LengthRow<'_>,
+        key: Option<DocKey>,
+        decimals: Option<usize>,
+        preview: bool,
+        auto: Option<Label>,
+    ) -> Option<NumberOutput> {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
-        let points = if auto { Mixed::Same(None) } else { value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value)))) };
+        let points = if auto.is_some() { Mixed::Same(None) } else { value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value)))) };
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
             let field = length_field(self.unit, label.clone(), points, range.clone())
                 .presets(presets)
+                .preview_presets(preview)
                 .scrub_by_label()
                 .mixed_word(true)
-                .automatic(auto)
-                .derived(auto)
                 .sizing(Sizing::FillWidth);
+            let field = match auto.clone() {
+                Some(word) => field.derived(true).derived_word(word),
+                None => field,
+            };
             let field = self.targeted(field);
             let field = match key {
                 Some(key) => field.doc_key(key),
@@ -147,16 +172,9 @@ impl Lengths<'_> {
                 Some(decimals) => field.max_decimals(decimals),
                 None => field,
             };
-            let out = disabled_for(field, &label, disabled.as_ref()).show(ui);
-            let alert = out.out_of_range.map(|mut alert| {
-                if let Some(decimals) = decimals {
-                    alert.decimals = decimals..=decimals;
-                }
-                alert
-            });
-            (out.edit.events, out.preset, alert)
+            disabled_for(field, &label, disabled.as_ref()).show(ui)
         });
-        field.inner.unwrap_or_default()
+        field.inner
     }
 
     /// [`Lengths::row_with_alert`] without the out-of-range report and at the unit's own display decimals: the row
@@ -408,7 +426,7 @@ pub(crate) fn leading_row_keyed(
         Some(Leading::Auto) => size.map(|size| size * AUTO_LEADING),
         None => None,
     };
-    let auto_over_mixed_size = leading == Some(Leading::Auto) && size.is_none();
+    let auto_over_mixed_size = (leading == Some(Leading::Auto) && size.is_none()).then(|| words.auto.clone());
     let row = LengthRow { label: words.leading.clone(), side, value, range: LEADING_RANGE, presets, disabled: None };
     let (event, picked) = lengths.row_shown(ui, row, key, auto_over_mixed_size);
     let mut edits = leading_events(ui, event, leading, |value| value.map(|points| Leading::Fixed(points as f32)));

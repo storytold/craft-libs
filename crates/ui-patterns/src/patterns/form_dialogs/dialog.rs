@@ -1009,8 +1009,11 @@ impl<'a> ParamDialog<'a> {
                     .map(|param| (param.key.clone(), footer_toggle(param, values.bool(&param.key).unwrap_or(false), param.enabled(values))))
                     .collect(),
             };
-            // OK and Enter wait while a row's text does not parse.
-            rows.as_ref().is_none_or(|rows| !rows.unparsed) && scope.is_none_or(|scope| crate::contract::drafts_parse(ui.ctx(), scope))
+            // OK and Enter wait while a row's text does not parse, and in the pass a typed value past a row's range was
+            // clamped: the Enter or click that left the field shows the range alert over the open dialog, as the
+            // reference does, rather than also answering OK with the clamped value (and losing the alert with the dialog).
+            rows.as_ref().is_none_or(|rows| !rows.unparsed && rows.out_of_range.is_none())
+                && scope.is_none_or(|scope| crate::contract::drafts_parse(ui.ctx(), scope))
         });
 
         // dialog/frame.rs forwards FooterBar's per-pass pick; a second pass has no pick to report again.
