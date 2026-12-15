@@ -1481,14 +1481,27 @@ fn a_marks_highlight_survives_what_paints_no_background() {
     }
 }
 
-/// A run with a highlight and character shading exports both: the mark, and the shading it
-/// paints over (storytold/wordcraft#8694).
+/// A run with a highlight and character shading exports both: the shading on a span outside the
+/// mark, so the highlight shows over it, and the colour inside the mark, so the mark's default
+/// text colour does not override it. Both come back on import (storytold/wordcraft#8694).
 #[test]
 fn a_highlight_exports_as_a_mark_over_its_shading() {
-    let flow = parse(r#"<p><span style="background-color:#ff0000"><mark>marked</mark></span></p>"#);
+    let flow = parse(r#"<p><span style="background-color:#ff0000"><mark><span style="color:#0000ff">marked</span></mark></span></p>"#);
     let html = export_flow(&flow, "en").to_ascii_lowercase();
-    assert!(html.contains("<mark>"), "the highlight is a mark: {html}");
-    assert!(html.contains("background-color:#ff0000"), "the shading under it is kept: {html}");
+    let shading = html.find("background-color:#ff0000").expect("the shading under it is kept");
+    let mark = html.find("<mark>").expect("the highlight is a mark");
+    let colour = html.find("color:#0000ff").expect("the colour is kept");
+    assert!(shading < mark, "the shading is outside the mark: {html}");
+    assert!(mark < colour, "the colour is inside the mark: {html}");
+
+    let doc = import(&html);
+    let craft_wordmodel::Block::Para(p) = &*doc.body[0] else { panic!("expected paragraph") };
+    assert!(!p.runs.is_empty(), "expected a run");
+    for r in &p.runs {
+        assert_eq!(r.props.highlight, Some(craft_wordmodel::props::Highlight::Yellow), "the highlight comes back");
+        assert_eq!(r.props.shading, Some(craft_wordmodel::Rgb(255, 0, 0)), "and so does the shading");
+        assert_eq!(r.props.color, Some(craft_wordmodel::TextColor::Rgb(craft_wordmodel::Rgb(0, 0, 255))), "and the colour");
+    }
 }
 
 /// A highlight goes out as the `<mark>` that means one, so it comes back as a highlight

@@ -140,29 +140,34 @@ fn fmt_tags(f: &Fmt) -> (String, Vec<&'static str>) {
     if f.code {
         tag("<code>", "</code>");
     }
-    // A highlight goes out as the `<mark>` that means one, outside the styled span: HTML has no
-    // highlight of its own, and `<mark>` is what a highlight comes back as. A browser's default
-    // `<mark>` style sets the text colour too, so inside the span it would override the run's
-    // `color`; outside, the span's colour wins. Another colour needs its own background, since
+    // A highlight goes out as the `<mark>` that means one: HTML has no highlight of its own, and
+    // `<mark>` is what a highlight comes back as. Another colour needs its own background, since
     // `<mark>` paints yellow, and `Highlight::None` is no highlight.
-    match f.highlight {
-        Some(craft_wordmodel::props::Highlight::Yellow) => {
-            open.push_str("<mark>");
-            close.push("</mark>");
-        }
-        Some(h) => {
-            if let Some(c) = h.rgb() {
-                open.push_str(&format!(r#"<mark style="background-color:#{}">"#, c.hex()));
-                close.push("</mark>");
-            }
-        }
-        None => {}
+    let mark = match f.highlight {
+        Some(craft_wordmodel::props::Highlight::Yellow) => Some("<mark>".to_string()),
+        Some(h) => h.rgb().map(|c| format!(r#"<mark style="background-color:#{}">"#, c.hex())),
+        None => None,
+    };
+    // Character shading paints under a highlight, so with both it goes on a span outside the
+    // `<mark>`: an inner background would paint over the highlight, and import would take it for
+    // the mark's own colour. The rest of the run's style goes inside the `<mark>`, since a
+    // browser's default `<mark>` style sets the text colour, which would override a `color`
+    // inherited from outside.
+    if let (Some(_), Some(c)) = (&mark, f.background) {
+        open.push_str(&format!("<span style=\"background-color:#{}\">", c.hex()));
+        close.push("</span>");
+    }
+    if let Some(m) = &mark {
+        open.push_str(m);
+        close.push("</mark>");
     }
     let mut css = Vec::new();
     if let Some(c) = f.color {
         css.push(format!("color:#{}", c.hex()));
     }
-    if let Some(c) = f.background {
+    if mark.is_none()
+        && let Some(c) = f.background
+    {
         css.push(format!("background-color:#{}", c.hex()));
     }
     if let Some(s) = f.size {
