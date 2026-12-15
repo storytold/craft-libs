@@ -1693,9 +1693,13 @@ fn curvature_alt_hover_previews_the_click_edit_and_keeps_plain_append_preview() 
 
     let mut append_hover = curvature_drawing();
     append_hover.fixture.tool_mut().path_options(options_with(true));
+    let before_append = append_hover.draft();
     let append_to = append_hover.at(300.0, 280.0);
     append_hover.move_to(append_to, Modifiers::NONE);
-    let preview = band(&mut append_hover);
+    let shapes = painted(&mut append_hover);
+    let dashes = dashes_of(&shapes);
+    let view = (append_hover.view)(append_hover.fixture.canvas().rect);
+    let preview: Vec<_> = dashes.iter().flatten().map(|point| view.to_doc(*point)).collect();
 
     let mut append_click = curvature_drawing();
     append_click.fixture.tool_mut().path_options(options_with(true));
@@ -1703,10 +1707,22 @@ fn curvature_alt_hover_previews_the_click_edit_and_keeps_plain_append_preview() 
     let appended = append_click.draft();
     assert_eq!(appended.knots.len(), CURVE.len() + 1, "plain empty-canvas click still appends");
     let [a, b] = &appended.knots[CURVE.len() - 1..] else { unreachable!("the append adds one final segment") };
-    let segment = CubicBez::new(a.anchor, a.out_ctrl, b.in_ctrl, b.anchor);
     assert_band_follows_draft(&preview, &appended, "plain empty-canvas hover previews the reflowed draft");
-    let appended_preview: Vec<_> = preview.iter().copied().filter(|point| segment.nearest(*point, 1e-6).distance_sq.sqrt() < 0.6).collect();
-    assert_band_is(&appended_preview, segment, "plain empty-canvas hover previews the appended segment");
+    assert!(!dashes.is_empty(), "the reflowed preview is visible");
+    let origin = append_hover.at(appended.knots[0].anchor.x, appended.knots[0].anchor.y);
+    assert!(dashes[0][0].distance(origin) < 0.8, "the continuous preview begins at its first changed anchor");
+
+    let appended_curve = cubic(&append_hover, a, b);
+    let append_gap = gap_along(&appended_curve, &dashes);
+    assert!(append_gap < 6.0, "the dashes cover a distinct part of the appended arc and reach its endpoint: {append_gap:.2}");
+
+    let mut old_only = Vec::new();
+    for pair in before_append.knots.windows(2) {
+        let old_curve = cubic(&append_hover, &pair[0], &pair[1]);
+        old_only.extend(old_curve.windows(2).map(|pair| [pair[0], pair[1]]));
+    }
+    let old_only_gap = gap_along(&appended_curve, &old_only);
+    assert!(old_only_gap > 20.0, "dashes restricted to the pre-click draft miss the appended arc by {old_only_gap:.2}");
 }
 
 /// Every dashed point is on the exact reflowed draft that the corresponding click produced.
