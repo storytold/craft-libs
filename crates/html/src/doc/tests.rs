@@ -2766,3 +2766,28 @@ fn inherit_restores_inherited_small_caps_after_normal() {
         ps[1].runs[0].props
     );
 }
+
+/// `letter-spacing` CSS-wide keywords: `inherit`/`unset` restore the parent's spacing and
+/// `initial` selects normal spacing, each superseding an earlier (including relative) value.
+#[test]
+fn letter_spacing_css_wide_resets_restore_parent_or_normal() {
+    let f = parse(
+        "<p><span style='letter-spacing:2pt'>Parent \
+           <span style='letter-spacing:5pt;letter-spacing:inherit'>inherit</span> \
+           <span style='letter-spacing:initial'>initial</span> \
+           <span style='letter-spacing:.1em;letter-spacing:unset;font-size:30pt'>unset</span> \
+         </span></p>",
+    );
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    let paragraph = &ps[0];
+    let spacing_of = |word: &str| {
+        paragraph
+            .run_ranges()
+            .find(|(range, _)| paragraph.text[range.clone()].split_whitespace().any(|w| w == word))
+            .and_then(|(_, props)| props.spacing)
+    };
+    assert_eq!(spacing_of("inherit"), Some(2.0), "inherit restores the parent's 2pt: {:?}", paragraph.runs);
+    assert_eq!(spacing_of("initial"), Some(0.0), "initial selects normal spacing: {:?}", paragraph.runs);
+    assert_eq!(spacing_of("unset"), Some(2.0), "unset restores the 2pt parent and drops the 0.1em value: {:?}", paragraph.runs);
+}

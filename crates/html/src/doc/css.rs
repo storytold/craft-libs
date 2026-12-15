@@ -779,6 +779,7 @@ pub(super) fn apply_style(
     // baseline shift composes with the shift the element inherited.
     let inherited_position = f.extra.as_ref().and_then(|x| x.position);
     let inherited_small_caps = f.extra.as_ref().and_then(|x| x.small_caps);
+    let inherited_spacing = f.extra.as_ref().and_then(|x| x.spacing);
     let mut spacing_rel: Option<String> = None;
     let mut own_shift: Option<f32> = None;
     let mut own_shift_rel: Option<String> = None;
@@ -823,16 +824,27 @@ pub(super) fn apply_style(
                 }
             }
             "letter-spacing" => {
-                // `normal` is zero additional spacing ([CSS Text 3]); it also supersedes an
-                // earlier relative declaration.
-                if lv.trim() == "normal" {
-                    f.extra.get_or_insert_with(Default::default).spacing = Some(0.0);
-                    spacing_rel = None;
-                } else if is_relative_len(&lv) {
-                    spacing_rel = Some(lv.clone());
-                } else if let Some(p) = css_length_pt(v).filter(|p| p.is_finite()) {
-                    f.extra.get_or_insert_with(Default::default).spacing = Some(p.clamp(-1584.0, 1584.0));
-                    spacing_rel = None;
+                // `normal` is zero additional spacing ([CSS Text 3]) and `initial` selects it;
+                // `letter-spacing` inherits, so `inherit`/`unset` restore the parent's value.
+                // Each reset supersedes an earlier relative declaration.
+                match lv.trim() {
+                    "normal" | "initial" => {
+                        f.extra.get_or_insert_with(Default::default).spacing = Some(0.0);
+                        spacing_rel = None;
+                    }
+                    "inherit" | "unset" => {
+                        if f.extra.is_some() || inherited_spacing.is_some() {
+                            f.extra.get_or_insert_with(Default::default).spacing = inherited_spacing;
+                        }
+                        spacing_rel = None;
+                    }
+                    value if is_relative_len(value) => spacing_rel = Some(value.to_string()),
+                    _ => {
+                        if let Some(p) = css_length_pt(v).filter(|p| p.is_finite()) {
+                            f.extra.get_or_insert_with(Default::default).spacing = Some(p.clamp(-1584.0, 1584.0));
+                            spacing_rel = None;
+                        }
+                    }
                 }
             }
             "font-variant" => apply_font_variant(&lv, f, inherited_small_caps),
