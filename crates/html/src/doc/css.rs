@@ -49,11 +49,17 @@ fn css_len_pt_with_base(v: &str, em_pt: f32) -> Option<f32> {
     }
 }
 
-/// A CSS length in points, without the font-size keywords [`css_len_pt`] also accepts:
-/// `letter-spacing` and `vertical-align` allow a length but not a font-size keyword.
+/// A CSS length in points, without the font-size keywords [`css_len_pt`] also accepts and with
+/// the unitless-zero rule: `letter-spacing` and `vertical-align` allow a length or percentage but
+/// not a font-size keyword, and CSS permits a unitless length only for zero ([CSS Values 3]).
 fn css_length_pt(v: &str) -> Option<f32> {
     let v = v.trim().to_ascii_lowercase();
-    if font_size_keyword_pt(&v).is_some() { None } else { css_len_pt(&v) }
+    if font_size_keyword_pt(&v).is_some() {
+        return None;
+    }
+    let p = css_len_pt(&v)?;
+    let has_unit = ["pt", "px", "rem", "em", "%", "in", "cm", "mm"].iter().any(|unit| v.ends_with(unit));
+    (has_unit || p == 0.0).then_some(p)
 }
 
 pub(super) fn strip_important(v: &str) -> &str {
@@ -680,49 +686,38 @@ fn is_caps_keyword(t: &str) -> bool {
     matches!(t, "small-caps" | "all-small-caps" | "petite-caps" | "all-petite-caps" | "unicase" | "titling-caps")
 }
 
-/// The other `font-variant` sub-properties' keywords ([CSS Fonts 4] §6).
-fn is_other_variant_keyword(t: &str) -> bool {
-    matches!(
-        t,
-        "common-ligatures"
-            | "no-common-ligatures"
-            | "discretionary-ligatures"
-            | "no-discretionary-ligatures"
-            | "historical-ligatures"
-            | "no-historical-ligatures"
-            | "contextual"
-            | "no-contextual"
-            | "lining-nums"
-            | "oldstyle-nums"
-            | "proportional-nums"
-            | "tabular-nums"
-            | "diagonal-fractions"
-            | "stacked-fractions"
-            | "ordinal"
-            | "slashed-zero"
-            | "jis78"
-            | "jis83"
-            | "jis90"
-            | "jis04"
-            | "simplified"
-            | "traditional"
-            | "full-width"
-            | "proportional-width"
-            | "ruby"
-            | "historical-forms"
-            | "sub"
-            | "super"
-            | "text"
-            | "emoji"
-            | "unicode"
-    )
+/// The `font-variant` component a keyword belongs to ([CSS Fonts 4] §6.1): alternatives in one
+/// component are mutually exclusive and the shorthand accepts each component at most once.
+fn variant_keyword_component(t: &str) -> Option<&'static str> {
+    Some(match t {
+        "common-ligatures" | "no-common-ligatures" => "common-ligatures",
+        "discretionary-ligatures" | "no-discretionary-ligatures" => "discretionary-ligatures",
+        "historical-ligatures" | "no-historical-ligatures" => "historical-ligatures",
+        "contextual" | "no-contextual" => "contextual",
+        "lining-nums" | "oldstyle-nums" => "numeric-figure",
+        "proportional-nums" | "tabular-nums" => "numeric-spacing",
+        "diagonal-fractions" | "stacked-fractions" => "numeric-fraction",
+        "ordinal" => "ordinal",
+        "slashed-zero" => "slashed-zero",
+        "jis78" | "jis83" | "jis90" | "jis04" | "simplified" | "traditional" => "east-asian-variant",
+        "full-width" | "proportional-width" => "east-asian-width",
+        "ruby" => "ruby",
+        "historical-forms" => "historical-forms",
+        "sub" | "super" => "position",
+        "text" | "emoji" | "unicode" => "emoji",
+        _ => return None,
+    })
 }
 
-/// A functional alternate such as `stylistic(1)`, `styleset(a, b)` or `character-variant(x)`.
-fn is_variant_function(t: &str) -> bool {
-    const NAMES: [&str; 6] = ["stylistic(", "styleset(", "character-variant(", "swash(", "ornaments(", "annotation("];
-    NAMES.iter().any(|prefix| {
-        t.strip_prefix(prefix).and_then(|args| args.strip_suffix(')')).is_some_and(|args| !args.is_empty() && !args.contains(['(', ')']))
+/// A functional alternate such as `stylistic(1)`, `styleset(a, b)` or `character-variant(x)` and
+/// the shorthand component it fills (each function type appears at most once).
+fn variant_function_component(t: &str) -> Option<&'static str> {
+    const FUNCTIONS: [&str; 6] = ["stylistic(", "styleset(", "character-variant(", "swash(", "ornaments(", "annotation("];
+    FUNCTIONS.iter().find_map(|prefix| {
+        t.strip_prefix(prefix)
+            .and_then(|args| args.strip_suffix(')'))
+            .is_some_and(|args| !args.is_empty() && !args.contains(['(', ')']))
+            .then_some(*prefix)
     })
 }
 
@@ -741,26 +736,31 @@ fn font_variant_small_caps(v: &str) -> Option<SmallCaps> {
         return None;
     }
 
-    let mut caps_seen = false;
+    let mut components = std::collections::HashSet::new();
     let mut small_caps = false;
     for token in &tokens {
-        if is_caps_keyword(token) {
-            if caps_seen {
-                return None;
-            }
-            caps_seen = true;
+        let component = if is_caps_keyword(token) {
             small_caps = token == "small-caps";
-        } else if !is_other_variant_keyword(token) && !is_variant_function(token) {
+            "caps"
+        } else {
+            variant_keyword_component(token).or_else(|| variant_function_component(token))?
+        };
+        if !components.insert(component) {
             return None;
         }
     }
     Some(SmallCaps::Set(small_caps))
 }
 
-fn apply_font_variant(v: &str, f: &mut Fmt) {
+fn apply_font_variant(v: &str, f: &mut Fmt, inherited: Option<bool>) {
     match font_variant_small_caps(v) {
         Some(SmallCaps::Set(caps)) => f.extra.get_or_insert_with(Default::default).small_caps = Some(caps),
-        Some(SmallCaps::Keep) | None => {}
+        Some(SmallCaps::Keep) => {
+            if let Some(extra) = f.extra.as_mut() {
+                extra.small_caps = inherited;
+            }
+        }
+        None => {}
     }
 }
 
@@ -778,6 +778,7 @@ pub(super) fn apply_style(
     // final font size, so their winning declaration is converted after the loop; a numeric
     // baseline shift composes with the shift the element inherited.
     let inherited_position = f.extra.as_ref().and_then(|x| x.position);
+    let inherited_small_caps = f.extra.as_ref().and_then(|x| x.small_caps);
     let mut spacing_rel: Option<String> = None;
     let mut own_shift: Option<f32> = None;
     let mut own_shift_rel: Option<String> = None;
@@ -834,7 +835,7 @@ pub(super) fn apply_style(
                     spacing_rel = None;
                 }
             }
-            "font-variant" => apply_font_variant(&lv, f),
+            "font-variant" => apply_font_variant(&lv, f, inherited_small_caps),
             "font-family" => apply_font_family(v, f),
             "vertical-align" => {
                 f.sup = lv == "super";

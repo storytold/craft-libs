@@ -2706,3 +2706,63 @@ fn css_comments_inside_font_variant_are_consumed() {
     assert_eq!(props(0).small_caps, Some(true), "comment between tokens: {:?}", props(0));
     assert_eq!(props(1).small_caps, Some(true), "comment separating adjacent tokens: {:?}", props(1));
 }
+
+/// A unitless length is valid only for zero: bare nonzero numbers are ignored, so they cannot
+/// replace an earlier valid `letter-spacing` or `vertical-align`, while `0` still applies.
+#[test]
+fn nonzero_unitless_lengths_are_rejected_for_tracking_and_baseline_shift() {
+    let f = parse(
+        "<p><span style='letter-spacing:2pt;letter-spacing:4;vertical-align:5pt;vertical-align:4'>Bare</span></p>\
+         <p><span style='letter-spacing:2pt;letter-spacing:-4;vertical-align:5pt;vertical-align:+4'>Signed bare</span></p>\
+         <p><span style='letter-spacing:2pt;letter-spacing:0;vertical-align:5pt;vertical-align:0'>Zero</span></p>",
+    );
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    let props = |p: usize| ps[p].runs[0].props.clone();
+    assert_eq!(props(0).spacing, Some(2.0), "letter-spacing:4 is invalid and leaves 2pt: {:?}", props(0));
+    assert_eq!(props(0).position, Some(5.0), "vertical-align:4 is invalid and leaves 5pt: {:?}", props(0));
+    assert_eq!(props(1).spacing, Some(2.0), "letter-spacing:-4 is invalid and leaves 2pt: {:?}", props(1));
+    assert_eq!(props(1).position, Some(5.0), "vertical-align:+4 is invalid and leaves 5pt: {:?}", props(1));
+    assert_eq!(props(2).spacing, Some(0.0), "unitless zero is a valid length: {:?}", props(2));
+    assert_eq!(props(2).position, Some(0.0), "unitless zero is a valid length: {:?}", props(2));
+}
+
+/// A `font-variant` value whose keywords conflict within one component is invalid and ignored, so
+/// it cannot clear small caps set earlier or drop a valid combination.
+#[test]
+fn conflicting_font_variant_values_do_not_clear_small_caps() {
+    let f = parse(
+        "<p><span style='font-variant:small-caps;font-variant:lining-nums oldstyle-nums'>Numeric</span></p>\
+         <p><span style='font-variant:small-caps;font-variant:common-ligatures no-common-ligatures'>Ligatures</span></p>\
+         <p><span style='font-variant:small-caps lining-nums tabular-nums'>Valid</span></p>",
+    );
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    let props = |p: usize| ps[p].runs[0].props.clone();
+    assert_eq!(props(0).small_caps, Some(true), "conflicting numeric alternatives are invalid: {:?}", props(0));
+    assert_eq!(props(1).small_caps, Some(true), "conflicting ligature alternatives are invalid: {:?}", props(1));
+    assert_eq!(props(2).small_caps, Some(true), "alternatives in different components combine: {:?}", props(2));
+}
+
+/// `inherit`/`unset` restore the value the element inherited even after an earlier `normal` on
+/// the same element, instead of preserving `normal`.
+#[test]
+fn inherit_restores_inherited_small_caps_after_normal() {
+    let f = parse(
+        "<p><span style='font-variant:small-caps'>Parent \
+         <span style='font-variant:normal;font-variant:inherit'>inherit</span> \
+         <span style='font-variant:normal;font-variant:unset'>unset</span></span></p>\
+         <p><span style='font-variant:small-caps;font-variant:inherit'>Reset</span></p>",
+    );
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    let caps: Vec<_> = ps[0].runs.iter().map(|r| r.props.small_caps).collect();
+    assert!(!caps.is_empty(), "expected runs");
+    assert!(caps.iter().all(|c| *c == Some(true)), "normal followed by inherit/unset restores the parent's small caps: {caps:?}");
+    assert_ne!(
+        ps[1].runs[0].props.small_caps,
+        Some(true),
+        "inherit restores the parent's value, not the earlier declaration: {:?}",
+        ps[1].runs[0].props
+    );
+}
