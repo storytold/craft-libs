@@ -176,12 +176,18 @@ impl<'a> NavigateBar<'a> {
                     // The needle points to the image's top: up at 0 degrees, clockwise for positive angles. A press
                     // sets the angle to the pointer's direction and a drag follows it in whole degrees, also outside
                     // the dial; Shift does not snap here (it does on the canvas), as in the reference application.
-                    let dial = crate::value_drag::AngleDial::new(Bind::given(current.rotation))
-                        .range(current.rotation.min(-180.0)..=current.rotation.max(180.0))
-                        .orientation(crate::value_drag::AngleOrientation::Clockwise)
-                        .shift_snap(false)
-                        .label(words.navigate_rotation_dial.clone())
-                        .show(ui);
+                    // The small dial fits the bar's height: a standard one is taller than the options bar, which clips it.
+                    let small = |overrides: &mut crate::runtime::env::Overrides| {
+                        overrides.values.set(crate::value_drag::DialSize::Small);
+                    };
+                    let dial = crate::runtime::env::with_env(ui, small, |ui| {
+                        crate::value_drag::AngleDial::new(Bind::given(current.rotation))
+                            .range(current.rotation.min(-180.0)..=current.rotation.max(180.0))
+                            .orientation(crate::value_drag::AngleOrientation::Clockwise)
+                            .shift_snap(false)
+                            .label(words.navigate_rotation_dial.clone())
+                            .show(ui)
+                    });
                     events.extend(write(&mut view, cx, dial.events.map(|angle| at(Some(angle)))));
                 }
                 Button::command(ViewCommands::ResetRotation).label(words.navigate_reset_view.clone()).show(ui);
