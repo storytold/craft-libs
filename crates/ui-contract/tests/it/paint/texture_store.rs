@@ -194,7 +194,8 @@ fn a_packed_store_shares_pages_and_a_full_store_never_restarts_a_page_drawn_this
 
     let budget = TextureBudget::new(usize::MAX, usize::MAX);
     let packed = TextureStore::<u32>::in_context(&ctx, "packed", TextureStoreOptions::thumbnails().packed(TILE as u32).budget(budget));
-    let first: Vec<_> = (0..16).map(|key| packed.put(&ctx, key, Revision::new(1), square(TILE, shade(40 + key as u8)))).collect();
+    // Sixteen pages of four TILE pictures each fill the store (see PAGE_COUNT in store.rs).
+    let first: Vec<_> = (0..64).map(|key| packed.put(&ctx, key, Revision::new(1), square(TILE, shade(40 + key as u8)))).collect();
     let pages = distinct(first.iter().map(|texture| texture.id));
     assert!(pages.len() < first.len(), "pictures share pages: {} pages for {} pictures", pages.len(), first.len());
     let (a, b) = (first[0], first[1]);
@@ -205,21 +206,21 @@ fn a_packed_store_shares_pages_and_a_full_store_never_restarts_a_page_drawn_this
     assert_eq!(a.size_vec2(), egui::vec2(TILE as f32, TILE as f32), "a packed texture's size is the picture's own");
 
     // Every page is full and drawn from in this frame: the next picture takes a texture of its own.
-    let own = packed.put(&ctx, 16, Revision::new(1), square(TILE, shade(200)));
+    let own = packed.put(&ctx, 64, Revision::new(1), square(TILE, shade(200)));
     assert!(!pages.contains(&own.id), "no page started over while its pictures are on screen");
     assert_eq!(own.uv(), unit);
-    assert!((0..16).all(|key| ready(&packed.state(&ctx, &key, Revision::new(1)))), "every picture drawn this pass stays");
+    assert!((0..64).all(|key| ready(&packed.state(&ctx, &key, Revision::new(1)))), "every picture drawn this pass stays");
 
     // A later frame draws from every page but the first one's: only that page starts over, in place.
     frames.idle(QUIET_FRAMES, |_| {});
     let page_of = |key: u32| first[key as usize].id;
-    let kept: Vec<u32> = (0..16).filter(|key| page_of(*key) != a.id).collect();
+    let kept: Vec<u32> = (0..64).filter(|key| page_of(*key) != a.id).collect();
     for key in &kept {
         assert!(ready(&packed.state(&ctx, key, Revision::new(1))));
     }
-    let restarted = packed.put(&ctx, 17, Revision::new(1), square(TILE, shade(220)));
+    let restarted = packed.put(&ctx, 65, Revision::new(1), square(TILE, shade(220)));
     assert_eq!(restarted.id, a.id, "the page drawn from longest ago starts over and keeps its texture");
-    assert!((0..16).filter(|key| page_of(*key) == a.id).all(|key| packed.state(&ctx, &key, Revision::new(1)) == TextureState::Missing));
+    assert!((0..64).filter(|key| page_of(*key) == a.id).all(|key| packed.state(&ctx, &key, Revision::new(1)) == TextureState::Missing));
     assert!(kept.iter().all(|key| ready(&packed.state(&ctx, key, Revision::new(1)))), "pages drawn from this pass stay");
     assert_eq!(distinct(kept.iter().map(|key| page_of(*key)).chain([restarted.id])).len(), pages.len(), "no page was added");
 }

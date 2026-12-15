@@ -286,8 +286,12 @@ enum Picture {
 
 /// The side of a packed store's square pages in texels, at most the device limit.
 const PAGE_SIDE: u32 = 2048;
-/// At most this many pages: enough for a frame's pictures at a high display scale, still a handful of textures.
-const PAGE_COUNT: usize = 4;
+/// At most this many pages, allocated lazily as pictures arrive. The icon store packs a whole
+/// app's icon set (hundreds of small pictures): with only a handful of pages the set never fits,
+/// pages restart in turn, and a restarted page blanks the icons of rows painted from records
+/// against it — scrolled lists lost their icons until repainted. Sixteen pages hold the set
+/// with headroom, and a store that never packs that much never allocates them.
+const PAGE_COUNT: usize = 16;
 /// Transparent texels between pictures, so linear filtering never bleeds one into the next.
 const PAGE_GAP: u32 = 2;
 

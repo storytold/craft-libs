@@ -1248,12 +1248,33 @@ impl CanvasTool for AnnotateTool {
             }
             Some(Drag::Stroke(points)) => outline(screen(points), false, drawn(self.ink_kind())),
             Some(Drag::Erase { path, .. }) if self.draw_options.erase == EraseMode::Path => {
-                // The swath the eraser rubs, as wide on screen as its reach at any zoom: a flat grey band.
-                draw.stroke(
-                    &PaintShape::Path(screen(path)),
-                    DataWidth::points(2.0 * self.draw_options.eraser_radius),
-                    DataColor::new(Color32::from_rgba_unmultiplied(0x80, 0x80, 0x80, 0xA0)),
-                );
+                // The swath the eraser rubs, as wide on screen as its reach at any zoom: a flat grey band,
+                // painted segment by segment, never as one wide stroke over the whole path. Tessellating a
+                // wide stroke through the path's own reversals throws long spikes across the page (a large
+                // eraser scrubbed back and forth covered the window in a grey fan), where a two-point stroke
+                // is a plain band. A disc at each end and at each turn fills what the segment caps leave open.
+                let radius = self.draw_options.eraser_radius;
+                let color = DataColor::new(Color32::from_rgba_unmultiplied(0x80, 0x80, 0x80, 0xA0));
+                let points = screen(path);
+                for pair in points.windows(2) {
+                    if pair[0] != pair[1] {
+                        draw.stroke(&PaintShape::Path(vec![pair[0], pair[1]]), DataWidth::points(2.0 * radius), color);
+                    }
+                }
+                let disc = |draw: &Draw<'_>, at: Pos2| draw.data_fill(&PaintShape::Circle(at, radius), color);
+                if let (Some(&first), Some(&last)) = (points.first(), points.last()) {
+                    disc(draw, first);
+                    disc(draw, last);
+                }
+                for turn in points.windows(3) {
+                    let (a, b, c) = (turn[0], turn[1], turn[2]);
+                    let incoming = b - a;
+                    let outgoing = c - b;
+                    let straight = incoming.x * outgoing.y - incoming.y * outgoing.x == 0.0 && incoming.dot(outgoing) > 0.0;
+                    if !straight {
+                        disc(draw, b);
+                    }
+                }
             }
             Some(Drag::Erase { path, .. }) => cx.marching_ants(&screen(path), false),
             Some(Drag::Edit { .. }) | None => {}

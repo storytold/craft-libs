@@ -720,7 +720,9 @@ fn place_and_erase_drags_paint_their_preview_while_held() {
     let after_shapes = callout_rig.fixture().frame_shapes();
     assert!(colored_paths(&after_shapes, stroke_color).is_empty(), "Callout preview clears after release");
 
-    // Path eraser: swath stroke width matches 2 * eraser_radius while held, gone on release.
+    // Path eraser: swath stroke width matches 2 * eraser_radius while held, gone on release. The swath is
+    // painted segment by segment (two points a stroke), never as one wide stroke over the whole path:
+    // tessellating that threw spikes across the page when a scrubbed path reversed itself.
     for radius in [6.0_f32, 36.0_f32] {
         let options = DrawOptions { erase: EraseMode::Path, eraser_radius: radius, ..DrawOptions::default() };
         let mut eraser_rig = rig(AnnotateTool::new(AnnotationTool::Eraser, 0).draw_options(options));
@@ -735,9 +737,12 @@ fn place_and_erase_drags_paint_their_preview_while_held() {
         };
         hold_drag(&mut eraser_rig, Point::new(60.0, 100.0), Point::new(220.0, 100.0), Modifiers::NONE);
         let held_shapes = eraser_rig.fixture().frame_shapes();
-        assert_eq!(swath_widths(&held_shapes).len(), 1, "radius {radius}: swath painted at twice the radius while held");
-        let cap_circles = held_shapes.iter().filter(|shape| matches!(shape, Shape::Circle(c) if (c.radius - radius).abs() < 0.1)).count();
-        assert_eq!(cap_circles, 0, "radius {radius}: the swath is a flat stroke, with no dots at its ends");
+        assert!(!swath_widths(&held_shapes).is_empty(), "radius {radius}: swath painted at twice the radius while held");
+        let long_swaths = held_shapes.iter().filter(|shape| match shape {
+            Shape::Path(path) => path.points.len() > 2 && (path.stroke.width - 2.0 * radius).abs() < 0.1,
+            _ => false,
+        });
+        assert_eq!(long_swaths.count(), 0, "radius {radius}: no wide stroke spans more than one segment of the path");
         let grey = held_shapes.iter().any(|shape| match shape {
             Shape::Path(path) if (path.stroke.width - 2.0 * radius).abs() < 0.1 => match path.stroke.color {
                 ColorMode::Solid(c) => c.r().abs_diff(c.b()) < 8 && c.r().abs_diff(c.g()) < 8,

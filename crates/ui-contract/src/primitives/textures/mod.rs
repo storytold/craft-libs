@@ -127,7 +127,10 @@ pub struct TextureCache;
 
 impl TextureCache {
     /// The number of textures above which the cache drops those no frame asked for lately.
-    pub const CAPACITY: usize = 256;
+    /// A whole app's icon set (hundreds of small textures, one key per icon/size/stroke) must
+    /// fit without dropping: at 256 the set never fits, entries churn frame to frame, and
+    /// rows replayed from records against dropped textures lose their icons until repainted.
+    pub const CAPACITY: usize = 4096;
 
     /// The texture for `key`: loads `image()` on the first request and returns the same texture afterwards. A key
     /// names everything the image depends on (icon, pixel size, stroke, mirroring), so a changed input is a
@@ -193,12 +196,14 @@ impl TextureCache {
     }
 
     /// Packed icon atlas store: small icons share 512×512 (1 MiB) pages instead of allocating
-    /// hundreds of standalone GPU textures.
+    /// hundreds of standalone GPU textures. The budget holds a whole app's icon set at once
+    /// (thousands of entries, every page the store may keep): evicting or restarting pages
+    /// under painted rows blanks their icons until they happen to repaint.
     fn packed_store(ctx: &Context) -> TextureStore<u64> {
         TextureStore::in_context(
             ctx,
             "craft_ui/atlas",
-            TextureStoreOptions::thumbnails().budget(TextureBudget::new(8 * 1024 * 1024, 512)).packed(256),
+            TextureStoreOptions::thumbnails().budget(TextureBudget::new(32 * 1024 * 1024, 4096)).packed(256),
         )
     }
 
