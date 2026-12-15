@@ -714,6 +714,22 @@ pub fn flow_paras_with(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Par
     flow_paras_in(doc, p, opts, TableCtx::default(), &mut DrawingLinks::default())
 }
 
+/// [`flow_paras_with`] with the table-style context of one cell.
+pub fn flow_paras_in_table_cell(doc: &Document, p: &Paragraph, opts: FlowOpts, table: &Table, row: usize, cell: usize) -> Vec<Para> {
+    let style = table.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
+    let table_para = style.as_ref().map(|s| s.para.clone());
+    let ncols = table
+        .rows
+        .iter()
+        .map(|r| r.first_grid() + r.cells.iter().map(|c| c.span()).sum::<usize>() + r.grid_after())
+        .max()
+        .unwrap_or(0)
+        .max(table.grid.len());
+    let cell_chr = opts.spacing.then(|| cell_table_chr(table, style.as_ref(), (row, cell), ncols)).flatten();
+    let ctx = TableCtx { para: table_para.as_ref(), chr: cell_chr.as_ref() };
+    flow_paras_in(doc, p, opts, ctx, &mut DrawingLinks::default())
+}
+
 /// Build the continuation paragraph started by a page break inside `p`.
 fn continuation_para(p: &Paragraph, out: &Para, doc: &Document, table: TableCtx<'_>, opts: FlowOpts) -> Para {
     let extra = out.extra.as_ref().and_then(|x| {

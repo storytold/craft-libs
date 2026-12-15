@@ -159,7 +159,7 @@ impl Marker<'_> {
     }
 
     /// The flow of a story (a note's or comment's text); tables are flattened to their paragraphs.
-    fn story(&mut self, bl: &Blocks, note: u32, depth: usize, out: &mut Vec<FBlock>) {
+    fn story(&mut self, bl: &Blocks, note: u32, depth: usize, cell: Option<(&craft_wordmodel::Table, usize, usize)>, out: &mut Vec<FBlock>) {
         for b in bl.iter().take(MAX_NOTE_BLOCKS) {
             match &**b {
                 Block::Para(p) => {
@@ -167,18 +167,23 @@ impl Marker<'_> {
                     // The plain flow carries no paragraph extras; widow control off is the one the
                     // writer needs, as for the body (tracked deletions stay out of notes).
                     let widow_off = !self.doc.styles.resolve_para(&q.props).widow_control;
-                    out.extend(model::flow_paras_with(self.doc, &q, model::FlowOpts { spacing: true, ..Default::default() }).into_iter().map(
-                        |mut fp| {
-                            if widow_off && fp.extra.is_none() {
-                                fp.extra = Some(Box::new(craft_wordmodel::props::ParaProps { widow_control: Some(false), ..Default::default() }));
-                            }
-                            FBlock::Para(fp)
-                        },
-                    ));
+                    let opts = model::FlowOpts { spacing: true, ..Default::default() };
+                    let paragraphs = cell.map_or_else(
+                        || model::flow_paras_with(self.doc, &q, opts),
+                        |(table, row, cell)| model::flow_paras_in_table_cell(self.doc, &q, opts, table, row, cell),
+                    );
+                    out.extend(paragraphs.into_iter().map(|mut fp| {
+                        if widow_off && fp.extra.is_none() {
+                            fp.extra = Some(Box::new(craft_wordmodel::props::ParaProps { widow_control: Some(false), ..Default::default() }));
+                        }
+                        FBlock::Para(fp)
+                    }));
                 }
                 Block::Table(t) if depth < 4 => {
-                    for c in t.rows.iter().flat_map(|r| r.cells.iter()) {
-                        self.story(&c.blocks, note, depth + 1, out);
+                    for (ri, r) in t.rows.iter().enumerate() {
+                        for (ci, c) in r.cells.iter().enumerate() {
+                            self.story(&c.blocks, note, depth + 1, Some((t, ri, ci)), out);
+                        }
                     }
                 }
                 Block::Table(_) => {}
@@ -219,7 +224,7 @@ impl Marker<'_> {
                 InlineObject::NoteRef { .. } if note.is_some() => Some(String::new()),
                 InlineObject::NoteRef { id, kind, .. } => self.doc.parts.get(&id).map(|part| {
                     let mut blocks = Vec::new();
-                    self.story(&part.blocks, id, 0, &mut blocks);
+                    self.story(&part.blocks, id, 0, None, &mut blocks);
                     self.token(Mark::Note { endnote: kind == craft_wordmodel::para::NoteKind::Endnote, blocks })
                 }),
                 InlineObject::CommentStart { id } if note.is_none() => Some(self.token(Mark::RangeStart(id))),
@@ -246,7 +251,7 @@ impl Marker<'_> {
         let c = self.doc.comments.get(&id)?;
         let part = self.doc.parts.get(&c.part)?;
         let mut blocks = Vec::new();
-        self.story(&part.blocks, IN_STORY, 0, &mut blocks);
+        self.story(&part.blocks, IN_STORY, 0, None, &mut blocks);
         Some(Annotation { author: c.author.clone(), initials: c.initials.clone(), date: c.date.clone(), blocks })
     }
 }
