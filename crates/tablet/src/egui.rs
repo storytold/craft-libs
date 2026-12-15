@@ -34,10 +34,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-use crate::Sample;
+use crate::{Reading, Sample};
 
 /// Where samples go besides the frame's input: `None` when another pointer is in use or the pen left.
 pub type Sink = Arc<dyn Fn(Option<Sample>) + Send + Sync>;
+
+/// Receives numeric input and its producer evidence atomically, including pen departure.
+pub type ReadingSink = Arc<dyn Fn(Option<Reading>) + Send + Sync>;
 
 /// How [`Tablet::start`] reads the pen.
 #[non_exhaustive]
@@ -55,11 +58,13 @@ pub struct Options {
     /// platforms, on the UI thread. It hears nothing under Windows Ink without WinTab: that reader reports no
     /// sample (winit gives the pen's pressure as a touch force), so [`Tablet::sample`] stays `None` there as well.
     pub sink: Option<Sink>,
+    /// Optional provenance-aware counterpart to [`Options::sink`]. Legacy producers remain unknown.
+    pub reading_sink: Option<ReadingSink>,
 }
 
 impl Options {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), frame_force: true, wintab: false, sink: None }
+        Self { name: name.into(), frame_force: true, wintab: false, sink: None, reading_sink: None }
     }
 
     #[must_use]
@@ -74,6 +79,13 @@ impl Options {
         self
     }
 
+    /// Receive the sample and its rotation evidence from the same producer update.
+    #[must_use]
+    pub fn reading_sink(mut self, sink: impl Fn(Option<Reading>) + Send + Sync + 'static) -> Self {
+        self.reading_sink = Some(Arc::new(sink));
+        self
+    }
+
     #[must_use]
     pub fn sink(mut self, sink: impl Fn(Option<Sample>) + Send + Sync + 'static) -> Self {
         self.sink = Some(Arc::new(sink));
@@ -85,6 +97,7 @@ impl Options {
 #[derive(Default)]
 struct Pen {
     now: Option<Sample>,
+    rotation_available: Option<bool>,
     /// The last pressure above 0 since a frame last took one, so a tap between two frames is not lost.
     contact: Option<f32>,
 }
@@ -93,28 +106,43 @@ struct Pen {
 struct Feed {
     pen: Mutex<Pen>,
     sink: Option<Sink>,
+    reading_sink: Option<ReadingSink>,
 }
 
 impl Feed {
+    #[cfg(any(all(target_os = "linux", feature = "wayland"), test))]
     fn set(&self, sample: Option<Sample>) {
-        {
-            let mut pen = self.pen.lock().unwrap_or_else(PoisonError::into_inner);
-            Self::store(&mut pen, sample);
-        }
-        self.hear(sample);
+        self.set_reading(sample.map(Reading::from));
     }
 
-    fn store(pen: &mut Pen, sample: Option<Sample>) {
-        pen.now = sample;
-        if let Some(p) = sample.map(|s| s.pressure).filter(|p| p.is_finite() && *p > 0.0) {
+    fn set_reading(&self, reading: Option<Reading>) {
+        {
+            let mut pen = self.pen.lock().unwrap_or_else(PoisonError::into_inner);
+            Self::store_reading(&mut pen, reading);
+        }
+        self.hear_reading(reading);
+    }
+
+    fn store_reading(pen: &mut Pen, reading: Option<Reading>) {
+        pen.now = reading.map(|reading| reading.sample);
+        pen.rotation_available = reading.and_then(|reading| reading.rotation_available);
+        if let Some(p) = pen.now.map(|s| s.pressure).filter(|p| p.is_finite() && *p > 0.0) {
             pen.contact = Some(p);
         }
     }
 
-    fn hear(&self, sample: Option<Sample>) {
+    fn hear_reading(&self, reading: Option<Reading>) {
         if let Some(sink) = &self.sink {
-            sink(sample);
+            sink(reading.map(|reading| reading.sample));
         }
+        if let Some(sink) = &self.reading_sink {
+            sink(reading);
+        }
+    }
+
+    fn reading(&self) -> Option<Reading> {
+        let pen = self.pen.lock().unwrap_or_else(PoisonError::into_inner);
+        pen.now.map(|sample| Reading::new(sample, pen.rotation_available))
     }
 
     /// The frame's pen pressure: the pen's while it touches, else that of a contact since the last frame, once.
@@ -135,14 +163,14 @@ impl Feed {
         // One lock section for the read and the write, so a newer sample stored meanwhile is not replaced.
         let lifted = {
             let mut pen = self.pen.lock().unwrap_or_else(PoisonError::into_inner);
-            let lifted = pen.now.filter(|s| s.pressure != 0.0).map(|s| Sample { pressure: 0.0, ..s });
+            let lifted = pen.now.filter(|s| s.pressure != 0.0).map(|s| Reading::new(Sample { pressure: 0.0, ..s }, pen.rotation_available));
             if lifted.is_some() {
-                Self::store(&mut pen, lifted);
+                Self::store_reading(&mut pen, lifted);
             }
             lifted
         };
         if lifted.is_some() {
-            self.hear(lifted);
+            self.hear_reading(lifted);
         }
     }
 
@@ -209,7 +237,7 @@ impl Tablet {
     where
         W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
     {
-        let feed = Arc::new(Feed { pen: Mutex::default(), sink: options.sink.clone() });
+        let feed = Arc::new(Feed { pen: Mutex::default(), sink: options.sink.clone(), reading_sink: options.reading_sink.clone() });
         let mut tablet = Self {
             feed,
             ctx: ctx.clone(),
@@ -242,7 +270,7 @@ impl Tablet {
                 // The closure holds the feed weakly, so it stops hearing the pen once the `Tablet` is dropped.
                 let feed = Arc::downgrade(&self.feed);
                 let ctx = ctx.clone();
-                let started = crate::spawn_pen(
+                let started = crate::spawn_readings(
                     &format!("{}-tablet-x11", options.name),
                     move |sample| {
                         // The reader hears every pointer on the desktop: a mouse again after a mouse changes nothing.
@@ -250,7 +278,7 @@ impl Tablet {
                         if sample.is_none() && feed.now().is_none() {
                             return;
                         }
-                        feed.set(sample);
+                        feed.set_reading(sample);
                         // The reader hears the pen over every window on the desktop. The main window needs a frame only
                         // while the pointer is over it (winit wakes it for the pen's motion there; this is for a
                         // pressure change). Whichever viewport's pass is running on the UI thread, the main window's
@@ -280,8 +308,8 @@ impl Tablet {
     {
         let feed = self.feed.clone();
         let ctx = ctx.clone();
-        self._monitor = crate::macos::Monitor::install(move |sample| {
-            feed.set(sample);
+        self._monitor = crate::macos::Monitor::install_readings(move |sample| {
+            feed.set_reading(sample);
             ctx.request_repaint();
         })
         .map_err(|e| log::warn!("tablet: {e}"))
@@ -299,9 +327,9 @@ impl Tablet {
         let feed = self.feed.clone();
         let wake = ctx.clone();
         let skip = wintab_on.clone();
-        let installed = crate::windows_ink::Monitor::install_with(move |sample| {
+        let installed = crate::windows_ink::Monitor::install_readings(move |sample| {
             if !skip.get() {
-                feed.set(sample);
+                feed.set_reading(sample);
                 wake.request_repaint();
             }
         });
@@ -366,7 +394,7 @@ impl Tablet {
         #[cfg(all(windows, feature = "wintab"))]
         if self.wintab {
             let feed = self.feed.clone();
-            crate::wintab::poll(raw.focused, &|sample| feed.set(sample));
+            crate::wintab::poll_readings(raw.focused, &|reading| feed.set_reading(reading));
             if let Some(retry) = crate::wintab::retry_in() {
                 ctx.request_repaint_after(retry);
             }
@@ -385,6 +413,11 @@ impl Tablet {
         if lifts(raw) {
             self.feed.lift();
         }
+    }
+
+    /// The pen's current sample and matching producer evidence, read under one lock.
+    pub fn reading(&self) -> Option<Reading> {
+        self.feed.reading()
     }
 
     /// The pen's last sample: `None` for a mouse, or once the pen left. For the frame's pressure, read [`pen_force`].
@@ -445,6 +478,8 @@ mod wayland {
     use std::sync::{Arc, Mutex, PoisonError};
 
     use super::Feed;
+    use crate::Reading;
+    #[cfg(test)]
     use crate::Sample;
     use crate::wayland::pointer::{Action, Button};
 
@@ -504,12 +539,12 @@ mod wayland {
             }
             // Read before the drain: the reader queues its last actions before it stops, so they are in this drain.
             let closed = self.closed.load(std::sync::atomic::Ordering::Acquire);
-            let actions = one_tool(self.reader.drain(), &mut self.active);
+            let actions = one_tool_readings(self.reader.drain_readings(), &mut self.active);
             let start = raw.events.len();
             let modifiers = ctx.input(|i| i.modifiers);
             // The scale egui gives this frame (as its `begin_pass` computes it), not the last pass's.
             let ppp = ctx.zoom_factor() * raw.viewport().native_pixels_per_point.unwrap_or(1.0);
-            add_actions(actions, raw, &mut self.last, ppp, modifiers, feed);
+            add_readings(actions, raw, &mut self.last, ppp, modifiers, feed);
             track_held(&mut self.held, &raw.events[start..]);
             // The reader stopped: it sends no more releases, so end what its pen left pressed, after its last actions.
             if closed {
@@ -522,14 +557,25 @@ mod wayland {
 
     /// One pen at a time, as the window has one pointer: the tool that acts first holds it until it leaves, and other
     /// tools' actions meanwhile are dropped, so another tool's leave cannot take the position a held press releases at.
+    #[cfg(test)]
     pub(super) fn one_tool(actions: Vec<(u32, Action)>, active: &mut Option<u32>) -> Vec<Action> {
+        one_tool_readings(actions.into_iter().map(|(id, action)| (id, action.into())).collect(), active)
+            .into_iter()
+            .map(|reading| reading.action)
+            .collect()
+    }
+
+    fn one_tool_readings(
+        actions: Vec<(u32, crate::wayland::pointer::ReadingAction)>,
+        active: &mut Option<u32>,
+    ) -> Vec<crate::wayland::pointer::ReadingAction> {
         actions
             .into_iter()
             .filter_map(|(tool, action)| {
                 if active.is_some_and(|a| a != tool) {
                     return None;
                 }
-                *active = (action != Action::Leave).then_some(tool);
+                *active = (action.action != Action::Leave).then_some(tool);
                 Some(action)
             })
             .collect()
@@ -609,8 +655,20 @@ mod wayland {
 
     /// Adds the pen's actions to one frame's input. `before` is the modifiers of the last pass; the input's own events
     /// say what they are now.
+    #[cfg(test)]
     pub(super) fn add_actions(
         actions: Vec<Action>,
+        raw: &mut egui::RawInput,
+        last: &mut Option<egui::Pos2>,
+        ppp: f32,
+        before: egui::Modifiers,
+        feed: &Feed,
+    ) {
+        add_readings(actions.into_iter().map(Into::into).collect(), raw, last, ppp, before, feed);
+    }
+
+    fn add_readings(
+        actions: Vec<crate::wayland::pointer::ReadingAction>,
         raw: &mut egui::RawInput,
         last: &mut Option<egui::Pos2>,
         ppp: f32,
@@ -634,7 +692,7 @@ mod wayland {
             .unwrap_or(before);
         let native = raw.viewport().native_pixels_per_point.unwrap_or(1.0);
         for action in actions {
-            if let Some(event) = event(action, last, native, ppp, modifiers, &|sample| feed.set(sample)) {
+            if let Some(event) = event_reading(action, last, native, ppp, modifiers, &|reading| feed.set_reading(reading)) {
                 raw.events.push(event);
             }
         }
@@ -642,6 +700,7 @@ mod wayland {
 
     /// One action as egui input, in points (surface-local logical pixels × the display scale ÷ egui's points scale).
     /// `last` is the pen's last position, where its presses happen; each move's sample goes to `sink` before the move.
+    #[cfg(test)]
     pub(super) fn event(
         action: Action,
         last: &mut Option<egui::Pos2>,
@@ -650,14 +709,25 @@ mod wayland {
         modifiers: egui::Modifiers,
         sink: &dyn Fn(Option<Sample>),
     ) -> Option<egui::Event> {
+        event_reading(action.into(), last, native_ppp, ppp, modifiers, &|reading| sink(reading.map(|reading| reading.sample)))
+    }
+
+    fn event_reading(
+        reading: crate::wayland::pointer::ReadingAction,
+        last: &mut Option<egui::Pos2>,
+        native_ppp: f32,
+        ppp: f32,
+        modifiers: egui::Modifiers,
+        sink: &dyn Fn(Option<Reading>),
+    ) -> Option<egui::Event> {
         let scale = if native_ppp.is_finite() && ppp.is_finite() && native_ppp > 0.0 && ppp > 0.0 { native_ppp / ppp } else { 1.0 };
-        match action {
+        match reading.action {
             Action::Move { x, y, sample } => {
                 let pos = egui::pos2(x as f32 * scale, y as f32 * scale);
                 if !pos.x.is_finite() || !pos.y.is_finite() {
                     return None;
                 }
-                sink(Some(sample));
+                sink(Some(Reading::new(sample, reading.rotation_available)));
                 *last = Some(pos);
                 Some(egui::Event::PointerMoved(pos))
             }
@@ -816,7 +886,11 @@ mod tests {
     fn a_lift_reaches_the_sink_and_a_press_after_a_release_is_none() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
-        let feed = Feed { pen: Mutex::default(), sink: Options::new("test").sink(move |s| log.lock().unwrap().push(s.map(|s| s.pressure))).sink };
+        let feed = Feed {
+            pen: Mutex::default(),
+            sink: Options::new("test").sink(move |s| log.lock().unwrap().push(s.map(|s| s.pressure))).sink,
+            reading_sink: None,
+        };
         feed.set(pen(0.7));
         feed.lift();
         assert_eq!(seen.lock().unwrap().last(), Some(&Some(0.0)), "the sink no longer holds the contact's pressure");
@@ -892,7 +966,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
         let options = Options::new("test").sink(move |s| log.lock().unwrap().push(s.map(|s| s.pressure)));
-        let feed = Feed { pen: Mutex::default(), sink: options.sink };
+        let feed = Feed { pen: Mutex::default(), sink: options.sink, reading_sink: None };
         feed.set(pen(0.2));
         feed.set(None);
         assert_eq!(*seen.lock().unwrap(), vec![Some(0.2), None]);
@@ -1020,5 +1094,48 @@ mod tests {
     fn a_tablet_without_a_window_has_no_wayland_reader() {
         let tablet = Tablet::start(&egui::Context::default(), None::<Arc<NoWindow>>, Options::new("test"));
         assert!(!tablet.wayland_reader_started());
+    }
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::*;
+
+    #[test]
+    fn feed_keeps_axis_evidence_with_the_sample_through_lift_and_mouse() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let values = heard.clone();
+        let feed = Feed { reading_sink: Some(Arc::new(move |value| values.lock().unwrap().push(value))), ..Default::default() };
+        let reading = Reading::new(Sample { pressure: 0.5, rotation: 0.0, ..Default::default() }, Some(true));
+        feed.set_reading(Some(reading));
+        assert_eq!(feed.reading(), Some(reading));
+        feed.lift();
+        let lifted = Reading::new(Sample { pressure: 0.0, ..reading.sample }, Some(true));
+        assert_eq!(feed.reading(), Some(lifted));
+        assert_eq!(feed.take_force(), Some(0.5));
+        feed.mouse();
+        assert_eq!(feed.reading(), None);
+        assert_eq!(feed.take_force(), None);
+        assert_eq!(*heard.lock().unwrap(), vec![Some(reading), Some(lifted), None]);
+        feed.set(Some(reading.sample));
+        assert_eq!(feed.reading(), Some(Reading::from(reading.sample)));
+    }
+
+    #[test]
+    fn feed_never_pairs_one_updates_angle_with_anothers_evidence() {
+        let feed = Arc::new(Feed::default());
+        let writer = feed.clone();
+        let task = std::thread::spawn(move || {
+            for i in 0..10000 {
+                let known = i % 2 == 0;
+                writer.set_reading(Some(Reading::new(Sample { rotation: if known { 0.0 } else { 90.0 }, ..Default::default() }, Some(known))));
+            }
+        });
+        for _ in 0..10000 {
+            if let Some(reading) = feed.reading() {
+                assert_eq!(reading.rotation_available, Some(reading.sample.rotation == 0.0));
+            }
+        }
+        task.join().unwrap();
     }
 }
