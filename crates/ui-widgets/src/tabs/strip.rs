@@ -1402,31 +1402,3 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         self.accepts.as_ref().is_none_or(|test| test.passes(drag, over, insert))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn replacing_tab_heights_keeps_the_tallest_current_tab() {
-        let fitting = Fitting {
-            first: None,
-            selected: 0,
-            mode: FitMode::Whole,
-            align: TabAlign::Start,
-            kept: Vec::new(),
-            ends: Vec::new(),
-            gap: 0.0,
-            ghosts: Vec::new(),
-            departed: 0,
-        };
-        let mut layout = StripLayout::new(2, Vec2::new(500.0, 28.0), 0.0, 0.0, fitting, Arc::default(), false);
-        layout.measured(&|_| None);
-        assert_eq!(layout.height, 28.0, "unmeasured tabs keep the fallback height");
-        layout.measured(&|at| Some([40.0, 30.0][at]));
-        layout.set_height(0, 24.0);
-        assert_eq!(layout.height, 30.0, "the other tab is still taller");
-        layout.set_height(1, 22.0);
-        assert_eq!(layout.height, 24.0, "the old maximum no longer holds the strip open");
-    }
-}

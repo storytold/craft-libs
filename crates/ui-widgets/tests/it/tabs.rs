@@ -2602,3 +2602,28 @@ fn compact_panel_tabs_follow_changed_font_definitions() {
     fixture.settle();
     assert_eq!(fixture.by_label("Layers").expect("the restored panel tab").rect.height(), before);
 }
+
+/// A strip keeps the tallest remaining tab when individual tabs leave the large form.
+#[trial]
+fn replacing_tab_heights_keeps_the_tallest_current_tab() {
+    let large = Rc::new(Cell::new(0b011_u8));
+    let current = large.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TabStrip::new("Panels").kind(TabKind::Panel).shown(0).show_items(ui, &source, &mut |key, _| {
+            let tab = Tab::new(["Layers", "Channels", "Paths"][*key]);
+            if current.get() & (1 << *key) != 0 { tab.large() } else { tab }
+        });
+    });
+    fixture.density(craft_theme::Size::Compact).root_value(craft_ui::tabs::PanelTabSizing::FitLabel);
+    fixture.room(egui::vec2(700.0, 180.0)).settle();
+    let height = |fixture: &Fixture| tab_rect(fixture.tree(), "Layers").height();
+    let tall = height(&fixture);
+    large.set(0b010);
+    fixture.idle(1);
+    assert_eq!(height(&fixture), tall, "the other large tab still sets the strip height");
+    large.set(0);
+    fixture.idle(1);
+    assert!(height(&fixture) < tall, "the strip shrinks after the last large tab changes");
+}
