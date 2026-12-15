@@ -12,9 +12,19 @@ use crate::runtime::env::Env;
 use crate::runtime::layout_memory;
 use crate::runtime::memory::sub;
 use crate::style::{UiTokens, scroll_bar_thickness};
+use craft_behavior::OwnerClass;
 use craft_behavior::layout_memory::measure_tolerance;
+use craft_behavior::overlay::Side;
 use egui::{Context, Id, Rect, Ui, Vec2};
 use std::sync::Arc;
+
+/// A submenu measured at its natural size can need a shorter, vertical slot when the host places it.
+pub(super) fn submenu_in_vertical_slot(props: &ContainerProps, ctx: &Context, id: Id) -> bool {
+    overlay_of(props).is_some_and(|overlay| {
+        overlay.keys == OwnerClass::Menu && matches!(overlay.place, crate::contract::overlay::Place::Anchored { side: Side::Start | Side::End, .. })
+    }) && crate::runtime::overlay::drawing_parent(ctx) == Some(id)
+        && matches!(crate::runtime::overlay::placed_side(ctx, id), Some(Side::Above | Side::Below))
+}
 
 /// The inputs a body's measuring run measures under, the content version of the memoized view it runs in among them
 /// (`EnvFacts::view`). A later pass offering the same takes the body's kept transcript (`layout_memory::kept_serves`);
@@ -476,8 +486,9 @@ impl<'b> BodyHooks<'b> {
     }
 
     /// The room a content-sized body runs in: what the mount offers, less the padding.
-    pub(super) fn room_size(&self, rect: Rect, inner: Rect) -> Vec2 {
-        self.room - (inner.min - rect.min) * 2.0
+    pub(super) fn room_size(&self, props: &ContainerProps, ctx: &Context, id: Id, rect: Rect, inner: Rect) -> Vec2 {
+        let room = if submenu_in_vertical_slot(props, ctx, id) { self.room.min(rect.size()) } else { self.room };
+        room - (inner.min - rect.min) * 2.0
     }
 
     /// The room the mount offers: a layer's room, unless the host gives it a rect of its own size, else the rect the

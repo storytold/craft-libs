@@ -712,6 +712,59 @@ fn a_plain_whole_only_field_still_takes_a_typed_decimal() {
     assert!(alert.is_some_and(|alert| alert.whole && alert.typed == 12.5 && alert.kept == 13.0), "and is reported");
 }
 
+/// A field over 1 to 100 set up by `field`, with `text` typed over 50 and committed with Tab: the value kept and the
+/// range alert the commit reported.
+fn typed_alert(
+    text: &str,
+    field: impl for<'a> Fn(NumberField<'a, Option<f64>>) -> NumberField<'a, Option<f64>>,
+) -> (Option<f64>, Option<craft_ui::text::RangeAlert>) {
+    let mut frames = Frames::new();
+    frames.host(region_host("en"));
+    let value = RefCell::new(Some(50.0));
+    let alert = RefCell::new(None);
+    let at = Cell::new(Pos2::ZERO);
+    let mut show = |ui: &mut Ui| {
+        let mut guard = value.borrow_mut();
+        let out = field(NumberField::new("Opacity", Bind::bound(&mut *guard)).id_salt("opacity").range(1.0..=100.0)).show(ui);
+        at.set(out.response.rect.center());
+        if out.out_of_range.is_some() {
+            *alert.borrow_mut() = out.out_of_range.clone();
+        }
+        // Where Tab takes the focus, so the field commits.
+        NumberField::new("Other", Bind::bound(&mut Some(1.0))).id_salt("other").show(ui);
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
+    frames.frame(vec![Event::Text(text.into())], &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    (value.into_inner(), alert.into_inner())
+}
+
+/// The range alert asks for a whole number only when the field keeps whole numbers: a field that keeps hundredths
+/// and shows none (`display_max_decimals(0)`) takes 12.25 as typed and reports 150.25 as past the range, not as a
+/// fraction, and so does a field that keeps none of its own (`max_decimals(0)`) but shows two.
+#[trial]
+fn the_range_alert_asks_for_a_whole_number_only_where_the_field_keeps_whole_numbers() {
+    fn shows_none(field: NumberField<'_, Option<f64>>) -> NumberField<'_, Option<f64>> {
+        field.step(0.01).display_max_decimals(0)
+    }
+    fn shows_two(field: NumberField<'_, Option<f64>>) -> NumberField<'_, Option<f64>> {
+        field.max_decimals(0).display_max_decimals(2)
+    }
+    type Setup = for<'a> fn(NumberField<'a, Option<f64>>) -> NumberField<'a, Option<f64>>;
+    for (name, field) in [("shows none", shows_none as Setup), ("shows two", shows_two as Setup)] {
+        assert_eq!(typed_alert("12.25", field), (Some(12.25), None), "a field that {name} keeps a typed fraction");
+        let (value, alert) = typed_alert("150.25", field);
+        assert_eq!(value, Some(100.0), "a field that {name} holds a typed value to its range");
+        assert!(alert.is_some_and(|alert| !alert.whole && alert.kept == 100.0), "a field that {name} asks for no whole number");
+    }
+    let (_, alert) = typed_alert("150.25", |field| field.max_decimals(0));
+    assert!(alert.is_some_and(|alert| alert.whole), "a field that keeps and shows no decimals still asks for a whole number");
+}
+
 /// A field over 0 to 100 with a popup slider.
 fn with_slider(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
     NumberField::new("Opacity", data.bind("value", Some(50.0))).range(0.0..=100.0).popup_slider(0.0..=100.0).show(ui).into()
@@ -1580,6 +1633,99 @@ fn a_draft_that_is_no_number_owes_no_range_alert() {
     }
 }
 
+/// Text that is no number reports `invalid` from the keystroke that makes it so, before any Enter, and in the passes
+/// after it while the text stays, with the value still the last number applied; a number typed again clears it, an
+/// Enter over the text reports both `rejected` and `invalid`, and leaving the field clears it.
+#[trial]
+fn a_draft_that_is_no_number_reports_invalid_before_enter() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let value = Rc::new(Cell::new(Some(50.0)));
+    let (invalid, rejected) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (held, seen_invalid, seen_rejected) = (value.clone(), invalid.clone(), rejected.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let out = NumberField::new("Amount", Bind::bound(&mut now)).id_salt("amount").range(0.0..=100.0).show(ui);
+        held.set(now);
+        seen_invalid.set(out.invalid);
+        seen_rejected.set(out.rejected);
+        NumberField::new("Other", Bind::bound(&mut Some(1.0))).id_salt("other").show(ui);
+    });
+    fixture.settle();
+    assert!(!invalid.get(), "a field not in edit reports no invalid text");
+    let amount = fixture.by_label("Amount").expect("the field");
+    let other = fixture.by_label("Other").expect("the other field");
+    fixture.click(&amount).settle();
+    let type_over = |fixture: &mut Fixture, typed: &str| {
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed);
+    };
+
+    type_over(&mut fixture, "12");
+    assert_eq!(value.get(), Some(12.0), "a typed number applies as it is typed");
+    assert!(!invalid.get(), "a typed number is no invalid text");
+
+    type_over(&mut fixture, "abc");
+    assert!(invalid.get(), "the keystroke that leaves no number reports it, before any Enter");
+    assert_eq!(value.get(), Some(12.0), "the value stays the last number applied");
+    assert!(!rejected.get(), "typing alone refuses nothing");
+    fixture.settle();
+    assert!(invalid.get(), "the passes after it report it while the text stays");
+
+    type_over(&mut fixture, "7");
+    assert!(!invalid.get(), "a number typed again clears it");
+    assert_eq!(value.get(), Some(7.0));
+
+    type_over(&mut fixture, "abc");
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+    assert!(rejected.get(), "Enter over the text refuses it");
+    assert!(invalid.get(), "the refused text stays and is still no number");
+    fixture.settle();
+    assert!(!rejected.get(), "the refusal is reported only in the Enter pass");
+    assert!(invalid.get(), "the refused draft is still invalid after Enter");
+
+    fixture.click(&other).settle();
+    assert!(!invalid.get(), "leaving the field drops the text and clears it");
+}
+
+/// A `*2` draft reports `invalid` and Enter rejects it when the run starts blank, even after a number is typed.
+/// The same draft is valid when the run starts with a number.
+#[trial]
+fn a_relative_draft_uses_the_blank_run_start_to_report_invalid() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let begin_edit = |start: Option<f64>| {
+        let value = Rc::new(Cell::new(start));
+        let (invalid, rejected) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (held, seen_invalid, seen_rejected) = (value.clone(), invalid.clone(), rejected.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let out = NumberField::new("Amount", Bind::bound(&mut now)).id_salt("amount").range(0.0..=100.0).show(ui);
+            held.set(now);
+            seen_invalid.set(out.invalid);
+            seen_rejected.set(out.rejected);
+        });
+        fixture.settle();
+        let amount = fixture.by_label("Amount").expect("the field");
+        fixture.click(&amount).settle();
+        (fixture, value, invalid, rejected)
+    };
+
+    let (mut fixture, value, invalid, rejected) = begin_edit(None);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("12");
+    assert_eq!(value.get(), Some(12.0), "a typed number applies as it is typed");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("*2");
+    assert!(invalid.get(), "the relative draft has no starting operand");
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+    assert!(rejected.get(), "Enter rejects the relative draft");
+
+    let (mut fixture, _, invalid, _) = begin_edit(Some(5.0));
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("*2");
+    assert!(!invalid.get(), "the relative draft has a starting operand");
+}
+
 /// The name of an edit event's step.
 fn step_name<V>(event: &craft_behavior::EditEvent<V>) -> &'static str {
     use craft_behavior::EditEvent;
@@ -2056,6 +2202,136 @@ fn alt_down_opens_the_presets_enter_picks_without_the_dialog_and_escape_returns(
     assert!(picked.take().is_none(), "and picks nothing");
     assert_eq!(fixture.tree().value(id.get()), Some("5"), "the draft stays in the field");
     assert_eq!(fixture.focused_stop(), focus, "and the field keeps the focus");
+}
+
+/// Preset hover neither changes the field nor reports an edit. Cancellation and activation end it once.
+#[trial]
+fn preset_hover_is_reversible_and_does_not_edit_the_number() {
+    use craft_behavior::Preview;
+    use craft_ui::contract::{Role, Validity};
+    use craft_ui::display::Text;
+    use craft_ui::runtime::env::Message;
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let visible = Rc::new(Cell::new(true));
+    let enabled = Rc::new(Cell::new(true));
+    let read_only = Rc::new(Cell::new(false));
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let value = Rc::new(Cell::new(Some(START)));
+    let owner = Rc::new(Cell::new(None));
+    let (shown, opted_in, locked, log, held, id) =
+        (visible.clone(), enabled.clone(), read_only.clone(), reports.clone(), value.clone(), owner.clone());
+    let small = NumberPick::Number(12.0);
+    let largest = 18.0;
+    let accepted = 16.0;
+    let refused = 15.0;
+    let raw_large = NumberPick::Number(24.0);
+    let presets = [
+        Entry::new(small, "Small preset"),
+        Entry::new(NumberPick::Number(14.0), "Unavailable preset").enabled(false),
+        Entry::new(NumberPick::Number(refused), "Refused preset"),
+        Entry::new(raw_large, "Large preset"),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        if shown.get() {
+            let mut now = held.get();
+            let binding = Bind::bound(&mut now).check_with((largest, accepted, refused), |&(cap, fixed, refused), &value| {
+                if value == Some(cap) {
+                    Validity::Fix(Some(fixed))
+                } else if value == Some(refused) {
+                    Validity::Refuse(Message::new("Refused preset"))
+                } else {
+                    Validity::Ok
+                }
+            });
+            let out = NumberField::new("Size", binding)
+                .range(1.0..=largest)
+                .presets(&presets)
+                .preview_presets(opted_in.get())
+                .read_only(locked.get())
+                .show(ui);
+            held.set(now);
+            id.set(Some(out.response.id));
+            if out.preset_preview != Preview::Unchanged || out.preset.is_some() || !out.edit.events.is_empty() {
+                log.borrow_mut().push((out.preset_preview, out.preset, out.edit.events.len()));
+            }
+        }
+        Text::new("Outside the field").show(ui);
+    });
+    fixture.room(Vec2::new(500.0, 500.0)).settle();
+    let open = |fixture: &mut Fixture| {
+        let chevron = fixture.by_role(Role::BUTTON).first().expect("the presets chevron").center();
+        fixture.click_at(chevron).settle();
+    };
+    let hover = |fixture: &mut Fixture, label| {
+        let row = fixture.by_label(label).expect("the target is visible").center();
+        fixture.frame(vec![Event::PointerMoved(row)]).settle();
+    };
+    let take = || std::mem::take(&mut *reports.borrow_mut());
+    let outside = fixture.ctx().content_rect().center();
+    open(&mut fixture);
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    hover(&mut fixture, "Unavailable preset");
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "a disabled row cannot preview");
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)], "re-entering the row previews it again");
+    hover(&mut fixture, "Refused preset");
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "the binding's check can refuse the hovered value");
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    fixture.frame(vec![Event::PointerMoved(outside)]).settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "leaving the popup ends the preview even before it closes");
+    hover(&mut fixture, "Large preset");
+    let corrected = NumberPick::Number(accepted);
+    assert_eq!(take(), [(Preview::Shows(corrected), None, 0)]);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)]);
+    assert_eq!(value.get(), Some(START));
+
+    open(&mut fixture);
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    fixture.click_at(outside).settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "a dismissal reports no edit");
+
+    open(&mut fixture);
+    hover(&mut fixture, "Large preset");
+    assert_eq!(take(), [(Preview::Shows(corrected), None, 0)]);
+    let row = fixture.by_label("Large preset").expect("the row to commit");
+    fixture.click(&row).settle();
+    assert_eq!(take(), [(Preview::Ended, Some(raw_large), 1)], "the chosen preset commits once");
+    assert_eq!(value.get(), Some(accepted), "activation writes the same value the preview reported");
+    assert!(take_output(fixture.ctx()).ended_previews.is_empty(), "an explicit end disarms the removal watch");
+
+    open(&mut fixture);
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    read_only.set(true);
+    fixture.settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "a read-only field ends its existing preview");
+    read_only.set(false);
+    if fixture.by_label("Small preset").is_none() {
+        open(&mut fixture);
+    }
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    enabled.set(false);
+    fixture.settle();
+    assert_eq!(take(), [(Preview::Ended, None, 0)], "a reused field can turn off hover preview");
+    hover(&mut fixture, "Large preset");
+    assert!(take().is_empty(), "without preview the rows only act on picks");
+    enabled.set(true);
+    hover(&mut fixture, "Small preset");
+    assert_eq!(take(), [(Preview::Shows(small), None, 0)]);
+    visible.set(false);
+    fixture.settle();
+    fixture.advance(1.0);
+    fixture.idle(3);
+    let ended = take_output(fixture.ctx()).ended_previews;
+    assert_eq!(ended.iter().filter(|ended| Some(**ended) == owner.get()).count(), 1, "eviction ends the field's preview once: {ended:?}");
 }
 
 /// A percent field shows one decimal and its sign right after the number ("100.0%"), not the sign apart at the end of

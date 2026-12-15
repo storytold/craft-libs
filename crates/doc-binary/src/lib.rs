@@ -61,11 +61,14 @@ use table::ParaOut;
 const MAX_STREAM: u64 = 1 << 30;
 /// Most header/footer parts we create (matches the docx reader's cap).
 const MAX_PARTS: usize = 50_000;
-/// Hard ceiling on characters materialised across every story walk of one document (body,
-/// headers, notes, text boxes), whatever the file's size. The working budget is tied to the
-/// WordDocument stream (see [`read`]); this caps even a maximal stream.
+/// Default for [`Limits::max_chars`]: the most characters materialised across every story walk
+/// of one document (body, headers, notes, text boxes) by [`read`]. The working budget is also
+/// tied to the WordDocument stream (see [`Limits`]); this caps even a maximal stream. A caller
+/// of [`read_with_limits`] may set a higher value.
 const MAX_TOTAL_CHARS: u64 = 64 << 20;
-/// Most paragraph and cell marks across every story walk of one document. The character
+/// Default for [`Limits::max_paragraphs`]: the most paragraph and cell marks across every story
+/// walk of one document that [`read`] allows (a caller of [`read_with_limits`] may set a higher
+/// value, and then the figures below grow with it). The character
 /// budget does not see them: a mark is one byte of the file but about 1 KB of document, so a
 /// file of nothing but marks would grow memory about a thousand times faster than its size.
 /// The cap bounds a flood to about 2 GB while reading (about 4 GB at the very cap, when the
@@ -75,9 +78,10 @@ const MAX_TOTAL_CHARS: u64 = 64 << 20;
 const MAX_PARAGRAPHS: usize = 2_000_000;
 /// Bytes of repeated work per document beyond the text itself: piece Prm grpprls (Prcs, up
 /// to 64 KB each) interpreted (#3692), hyperlink targets (#3708), picture alt text (#3709)
-/// and floating objects (#3710) copied into every run or anchor. Past it Prms are skipped,
-/// copied strings left empty and floating objects dropped, each kind logged once a document
-/// ([`Work::log`]).
+/// and floating objects (#3710) copied into every run or anchor, and bookmarks copied into
+/// every walk of their story (#1818; a header is walked once per section). Past it Prms are
+/// skipped, copied strings left empty and floating objects and bookmarks dropped, each kind
+/// logged once a document ([`Work::log`]).
 const MAX_WORK: u64 = 64 << 20;
 
 /// What the [`MAX_WORK`] budget pays for, and leaves out once it is spent.
@@ -91,10 +95,13 @@ enum Cost {
     AltText,
     /// A floating object copied into its anchor: past it the object is left out.
     FloatingObject,
+    /// A bookmark's start and end copied into a story walk: past it the bookmark is left out
+    /// and its text kept.
+    Bookmark,
 }
 
 impl Cost {
-    const ALL: [Cost; 4] = [Cost::Formatting, Cost::LinkTarget, Cost::AltText, Cost::FloatingObject];
+    const ALL: [Cost; 5] = [Cost::Formatting, Cost::LinkTarget, Cost::AltText, Cost::FloatingObject, Cost::Bookmark];
 
     /// What is left out, for the log.
     fn left_out(self) -> &'static str {
@@ -103,6 +110,7 @@ impl Cost {
             Cost::LinkTarget => "some hyperlinks' text is kept without its link",
             Cost::AltText => "some pictures are left without their alt text",
             Cost::FloatingObject => "some floating shapes and pictures are left out",
+            Cost::Bookmark => "some bookmarks are left out",
         }
     }
 }
@@ -111,12 +119,12 @@ impl Cost {
 /// the document has been read, [`Work::log`]).
 struct Work {
     left: std::cell::Cell<u64>,
-    dropped: std::cell::Cell<[bool; 4]>,
+    dropped: std::cell::Cell<[bool; Cost::ALL.len()]>,
 }
 
 impl Work {
     fn new(budget: u64) -> Self {
-        Work { left: std::cell::Cell::new(budget), dropped: std::cell::Cell::new([false; 4]) }
+        Work { left: std::cell::Cell::new(budget), dropped: std::cell::Cell::new([false; Cost::ALL.len()]) }
     }
 
     /// Spends `cost` bytes on `what`: false (and `what` noted as left out) when they aren't left.
@@ -208,6 +216,28 @@ fn open_container(bytes: &[u8]) -> Result<craft_cfb::CompoundFile<'_>, DocbinErr
         .map_err(|e| DocbinError::Container(e.to_string()))
 }
 
+/// Caps on what one `.doc` read may materialise.
+///
+/// The character budget is also capped at twice the `WordDocument` stream size so an aliased
+/// piece or story table cannot multiply a small stream past that limit either. Exceeding either
+/// limit fails the read with [`DocbinError::Limit`] instead of returning truncated text.
+///
+/// [`Limits::default`] gives the ceilings [`read`] uses. [`read_with_limits`] takes any values,
+/// so a caller may raise the caps above those defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Most characters materialised across every story walk (body, headers, notes, text boxes).
+    pub max_chars: u64,
+    /// Most paragraph and cell marks across every story walk.
+    pub max_paragraphs: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { max_chars: MAX_TOTAL_CHARS, max_paragraphs: MAX_PARAGRAPHS }
+    }
+}
+
 /// Read a `.doc` (Word 97-2003 binary) file into a [`Document`]. A password-protected file
 /// gives [`DocbinError::PasswordRequired`]; see [`read_with_password`].
 pub fn read(bytes: &[u8]) -> Result<Document, DocbinError> {
@@ -218,19 +248,19 @@ pub fn read(bytes: &[u8]) -> Result<Document, DocbinError> {
 /// verifier ([`DocbinError::WrongPassword`] when it does not match) and then decrypted. The
 /// password is ignored for an unprotected file.
 pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<Document, DocbinError> {
-    read_limited(bytes, password, MAX_PARAGRAPHS)
+    read_with_limits(bytes, password, Limits::default())
 }
 
-/// [`read_with_password`] with the paragraph cap as a parameter, so tests need not build a
-/// file of [`MAX_PARAGRAPHS`] marks.
-fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> Result<Document, DocbinError> {
+/// [`read_with_password`] with caller-chosen [`Limits`]. The caps are not clamped to the
+/// defaults, so a caller may raise them above what [`read`] allows.
+pub fn read_with_limits(bytes: &[u8], password: Option<&str>, limits: Limits) -> Result<Document, DocbinError> {
     let comp = open_container(bytes)?;
     let mut word = stream(&comp, "WordDocument")?.ok_or_else(|| DocbinError::NotWord("no WordDocument stream".into()))?;
     if word.len() as u64 > MAX_STREAM {
         return Err(DocbinError::Limit(format!("WordDocument stream is {} bytes", word.len())));
     }
     if word6::is_word6(&word) {
-        return read_word6(&comp, &word, max_paragraphs);
+        return read_word6(&comp, &word, limits);
     }
     let enc = fib::peek_encryption(&word);
     // The FIB names the Table stream (0Table or 1Table); fall back to whichever exists,
@@ -306,10 +336,13 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
     // legitimate document's total text (body plus every header, footnote and text box, each read
     // once) cannot exceed its stream. A hostile piece or story table that aliases the same bytes
     // many times can, so the walk is held to twice the stream's size — generous for real files,
-    // tight against aliasing — and never past the absolute ceiling.
-    let budget = std::cell::Cell::new((word.len() as u64).saturating_mul(2).min(MAX_TOTAL_CHARS));
+    // tight against aliasing — and never past `limits.max_chars`.
+    let chars = CharBudget::new(word.len(), limits.max_chars);
     let work = Work::new(MAX_WORK);
-    let paragraphs = ParaBudget { left: std::cell::Cell::new(max_paragraphs), exceeded: std::cell::Cell::new(false) };
+    let paragraphs = ParaBudget::new(limits.max_paragraphs);
+    // Bookmark CPs are in the whole document's CP space, so every story walk gets them and
+    // emits those in its own range: a header's bookmarks lie in the header subdocument.
+    let marks = notes::parse_bookmarks(&table, &fib);
 
     let ctx = WalkCtx {
         word: &word,
@@ -321,10 +354,10 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
         raw_styles: &raw_styles,
         sheet: &sheet,
         notes: &[],
-        marks: &[],
+        marks: &marks,
         drawn: &[],
         sect_ends: &[],
-        budget: &budget,
+        chars: &chars,
         paragraphs: &paragraphs,
         work: &work,
         revs: &revs,
@@ -346,7 +379,7 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
             if doc.parts.len() >= MAX_PARTS || tb_stories.contains_key(&spid) {
                 continue;
             }
-            let blocks = story_blocks(&ctx, a, b, &mut pics, max_paragraphs)?;
+            let blocks = story_blocks(&ctx, a, b, &mut pics)?;
             tb_stories.insert(spid, doc.add_part(PartKind::TextBox, blocks));
         }
     }
@@ -371,7 +404,7 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
                 0 | 1 | 4 => PartKind::Header,
                 _ => PartKind::Footer,
             };
-            let blocks = header_story_blocks(&ctx, a, b, &mut pics, max_paragraphs)?;
+            let blocks = header_story_blocks(&ctx, a, b, &mut pics)?;
             if !blocks.is_empty() {
                 let id = doc.add_part(kind, blocks);
                 hf_ids.push((si, k, id));
@@ -384,7 +417,7 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
     let mut note_links: Vec<(u32, NoteKind, u32)> = Vec::new();
     for (cp, ab) in notes::parse_notes(&table, &fib, fib::pair::PLCF_FND_REF, fib::pair::PLCF_FND_TXT) {
         let Some((a, b)) = story(ftn_base, fib.ccp.ftn, ab) else { continue };
-        let blocks = story_blocks(&ctx, a, b, &mut pics, max_paragraphs)?;
+        let blocks = story_blocks(&ctx, a, b, &mut pics)?;
         if !blocks.is_empty() && doc.parts.len() < MAX_PARTS {
             let id = doc.add_part(PartKind::Footnote, blocks);
             note_links.push((cp, NoteKind::Footnote, id));
@@ -392,7 +425,7 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
     }
     for (cp, ab) in notes::parse_notes(&table, &fib, fib::pair::PLCF_END_REF, fib::pair::PLCF_END_TXT) {
         let Some((a, b)) = story(edn_base, fib.ccp.edn, ab) else { continue };
-        let blocks = story_blocks(&ctx, a, b, &mut pics, max_paragraphs)?;
+        let blocks = story_blocks(&ctx, a, b, &mut pics)?;
         if !blocks.is_empty() && doc.parts.len() < MAX_PARTS {
             let id = doc.add_part(PartKind::Endnote, blocks);
             note_links.push((cp, NoteKind::Endnote, id));
@@ -400,14 +433,14 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
     }
     // Sorted so the main walk finds each reference by binary search.
     note_links.sort_by_key(|(cp, _, _)| *cp);
-    let marks = notes::parse_bookmarks(&table, &fib);
     let mut sect_ends: Vec<u32> = sects.iter().map(|s| s.end_cp).collect();
     sect_ends.sort_unstable();
-    let ctx = WalkCtx { notes: &note_links, marks: &marks, sect_ends: &sect_ends, ..ctx };
+    let ctx = WalkCtx { notes: &note_links, sect_ends: &sect_ends, ..ctx };
 
     // Sections: each section's properties attach to the paragraph that ends it (its story of
     // header/footer parts included); the section reaching the end of the text is the final one.
     let mut paras = walk(&ctx, 0, fib.ccp.text, &mut pics);
+    ctx.check_budgets()?;
     // The first paragraph ending at each CP, found once rather than by a scan per section.
     let mut ending: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
     for (i, p) in paras.iter().enumerate() {
@@ -435,9 +468,6 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
         doc.last_section = l;
     }
 
-    if paragraphs.exceeded.get() {
-        return Err(paragraph_limit(max_paragraphs));
-    }
     doc.media.extend(pics.media);
     doc.revisions = revs.take();
     doc.body = table::assemble(paras);
@@ -450,7 +480,7 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
 /// formatting and table rows translated to Word 97 sprms, through the same walk as a Word 97 file.
 /// Its paragraph styles are read too; character styles and the other stories are not yet, and a
 /// section mark reads as a page break.
-fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], max_paragraphs: usize) -> Result<Document, DocbinError> {
+fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], limits: Limits) -> Result<Document, DocbinError> {
     let fib = word6::Fib6::parse(word)?;
     let content = word6::content(word, &fib)?;
     let mut doc = Document::new();
@@ -463,10 +493,10 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], max_paragraphs: u
     // The paragraph styles, built as for Word 97 files from their translated formatting.
     doc.styles = Arc::new(fmt::stylesheet(&content.styles, &content.fonts, stsh::StandardFonts::default()));
     let sheet: StyleSheet = StyleSheet::clone(&doc.styles);
-    // As for Word 97 files: the text read can't exceed twice the stream, nor the absolute ceiling.
-    let budget = std::cell::Cell::new((word.len() as u64).saturating_mul(2).min(MAX_TOTAL_CHARS));
+    // As for Word 97 files: the text read can't exceed twice the stream, nor `limits.max_chars`.
+    let chars = CharBudget::new(word.len(), limits.max_chars);
     let work = Work::new(MAX_WORK);
-    let paragraphs = ParaBudget { left: std::cell::Cell::new(max_paragraphs), exceeded: std::cell::Cell::new(false) };
+    let paragraphs = ParaBudget::new(limits.max_paragraphs);
     let mut pics = media::Pictures::for_input(word.len());
     let revs = rmark::Revisions::none();
     let ctx = WalkCtx {
@@ -482,38 +512,24 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], max_paragraphs: u
         marks: &[],
         drawn: &[],
         sect_ends: &[],
-        budget: &budget,
+        chars: &chars,
         paragraphs: &paragraphs,
         work: &work,
         revs: &revs,
     };
     let paras = walk(&ctx, 0, fib.ccp_text, &mut pics);
-    if paragraphs.exceeded.get() {
-        return Err(paragraph_limit(max_paragraphs));
-    }
+    ctx.check_budgets()?;
     doc.body = table::assemble(paras);
     doc.ensure_nonempty();
     work.log();
     Ok(doc)
 }
 
-fn paragraph_limit(max_paragraphs: usize) -> DocbinError {
-    DocbinError::Limit(format!("the document has more than {max_paragraphs} paragraphs and table cells"))
-}
-
-/// Walks one story into blocks. A walk that spent the shared paragraph budget is refused before
-/// its partial list is assembled, so a flood does not build blocks it will throw away.
-fn story_blocks(
-    ctx: &WalkCtx<'_>,
-    a: u32,
-    b: u32,
-    pics: &mut media::Pictures,
-    max_paragraphs: usize,
-) -> Result<craft_wordmodel::Blocks, DocbinError> {
+/// Walks one story into blocks. A walk that spent a shared budget is refused before its partial
+/// list is assembled, so a flood does not build blocks it will throw away.
+fn story_blocks(ctx: &WalkCtx<'_>, a: u32, b: u32, pics: &mut media::Pictures) -> Result<craft_wordmodel::Blocks, DocbinError> {
     let paras = walk(ctx, a, b, pics);
-    if ctx.paragraphs.exceeded.get() {
-        return Err(paragraph_limit(max_paragraphs));
-    }
+    ctx.check_budgets()?;
     Ok(table::assemble(paras))
 }
 
@@ -526,22 +542,32 @@ fn story_blocks(
 /// Only an empty last paragraph after an ordinary one is dropped: a story that is nothing but a
 /// mark stays a part (an empty header, not one linked to the previous section), and a mark right
 /// after a table row stays the paragraph that closes the table.
-fn header_story_blocks(
-    ctx: &WalkCtx<'_>,
-    a: u32,
-    b: u32,
-    pics: &mut media::Pictures,
-    max_paragraphs: usize,
-) -> Result<craft_wordmodel::Blocks, DocbinError> {
+fn header_story_blocks(ctx: &WalkCtx<'_>, a: u32, b: u32, pics: &mut media::Pictures) -> Result<craft_wordmodel::Blocks, DocbinError> {
     let mut paras = walk(ctx, a, b, pics);
-    if ctx.paragraphs.exceeded.get() {
-        return Err(paragraph_limit(max_paragraphs));
-    }
+    ctx.check_budgets()?;
     let outside_table = |p: &table::ParaOut| p.row.as_ref().is_none_or(|r| !r.in_table && !r.ttp && !r.cell_mark);
+    // Bookmark boundaries at the guard's CP sit in the guard paragraph as U+FFFC objects. They
+    // do not make it content: they move to the previous paragraph, so the bookmark keeps its
+    // range, and the guard goes.
+    let is_mark = |o: &InlineObject| matches!(o, InlineObject::BookmarkStart { .. } | InlineObject::BookmarkEnd { .. });
     if let [.., prev, last] = paras.as_slice() {
-        let guard = outside_table(last) && last.para.text.is_empty() && last.para.objects.is_empty() && last.para.section.is_none();
-        if guard && outside_table(prev) {
-            paras.pop();
+        let only_marks = last.para.objects.iter().all(is_mark)
+            && last.para.text.chars().count() == last.para.objects.len()
+            && last.para.text.chars().all(|c| c == '\u{FFFC}');
+        let guard = outside_table(last) && only_marks && last.para.section.is_none();
+        if guard
+            && outside_table(prev)
+            && let Some(last) = paras.pop()
+            && let Some(prev) = paras.last_mut()
+        {
+            for run in last.para.runs {
+                match prev.para.runs.last_mut() {
+                    Some(r) if r.props == run.props => r.len += run.len,
+                    _ => prev.para.runs.push(run),
+                }
+            }
+            prev.para.text.push_str(&last.para.text);
+            prev.para.objects.extend(last.para.objects);
         }
     }
     Ok(table::assemble(paras))
@@ -569,7 +595,7 @@ struct WalkCtx<'a> {
     sheet: &'a StyleSheet,
     /// (reference CP in the main document, kind, part id) for notes.
     notes: &'a [(u32, NoteKind, u32)],
-    /// Bookmark boundaries (main-document CPs), sorted for a sequential walk.
+    /// Bookmark boundaries (CPs in the whole document, every story), sorted for a sequential walk.
     marks: &'a [(u32, notes::Mark)],
     /// Floating shapes and pictures by anchor CP (absolute), sorted.
     drawn: &'a [(u32, InlineObject)],
@@ -579,8 +605,8 @@ struct WalkCtx<'a> {
     /// Characters still allowed across every story walk of this document. Story ranges (headers,
     /// footnotes, text boxes) are hostile and can each span a whole subdocument, so thousands of
     /// them could otherwise materialise the same text thousands of times; this bounds the total.
-    budget: &'a std::cell::Cell<u64>,
-    /// Paragraph and cell marks still allowed across every story walk ([`MAX_PARAGRAPHS`]).
+    chars: &'a CharBudget,
+    /// Paragraph and cell marks still allowed across every story walk ([`Limits::max_paragraphs`]).
     paragraphs: &'a ParaBudget,
     /// Repeated-work bytes left ([`MAX_WORK`]), and what they left out.
     work: &'a Work,
@@ -588,14 +614,71 @@ struct WalkCtx<'a> {
     revs: &'a rmark::Revisions,
 }
 
+impl WalkCtx<'_> {
+    fn check_budgets(&self) -> Result<(), DocbinError> {
+        if self.paragraphs.exceeded.get() {
+            return Err(self.paragraphs.limit_error());
+        }
+        if self.chars.exceeded.get() {
+            return Err(self.chars.limit_error());
+        }
+        Ok(())
+    }
+}
+
+/// Characters still allowed across every story walk of this document, and whether a walk ran into
+/// the end of them (the read then fails with [`DocbinError::Limit`]).
+struct CharBudget {
+    left: std::cell::Cell<u64>,
+    exceeded: std::cell::Cell<bool>,
+    cap: u64,
+    aliased: bool,
+}
+
+impl CharBudget {
+    fn new(word_len: usize, max_chars: u64) -> Self {
+        let stream_cap = (word_len as u64).saturating_mul(2);
+        let aliased = stream_cap <= max_chars;
+        let cap = stream_cap.min(max_chars);
+        Self { left: std::cell::Cell::new(cap), exceeded: std::cell::Cell::new(false), cap, aliased }
+    }
+
+    /// Spends one character; false (and the overrun noted) when none are left.
+    fn spend(&self) -> bool {
+        match self.left.get().checked_sub(1) {
+            Some(left) => {
+                self.left.set(left);
+                true
+            }
+            None => {
+                self.exceeded.set(true);
+                false
+            }
+        }
+    }
+
+    fn limit_error(&self) -> DocbinError {
+        if self.aliased {
+            DocbinError::Limit(format!("the document's text repeats more than {} characters", self.cap))
+        } else {
+            DocbinError::Limit(format!("the document has more than {} characters", self.cap))
+        }
+    }
+}
+
 /// The paragraph and cell marks still allowed in this document, and whether a walk ran into
 /// the end of them (the read then fails).
 struct ParaBudget {
     left: std::cell::Cell<usize>,
     exceeded: std::cell::Cell<bool>,
+    cap: usize,
 }
 
 impl ParaBudget {
+    fn new(max_paragraphs: usize) -> Self {
+        Self { left: std::cell::Cell::new(max_paragraphs), exceeded: std::cell::Cell::new(false), cap: max_paragraphs }
+    }
+
     /// Spends one mark; false (and the overrun noted) when none are left.
     fn spend(&self) -> bool {
         match self.left.get().checked_sub(1) {
@@ -608,6 +691,10 @@ impl ParaBudget {
                 false
             }
         }
+    }
+
+    fn limit_error(&self) -> DocbinError {
+        DocbinError::Limit(format!("the document has more than {} paragraphs and table cells", self.cap))
     }
 }
 
@@ -658,6 +745,80 @@ impl ParaBuild {
     }
 }
 
+/// One story walk's bookmark boundaries: only those in its own range, since the CPs are in the
+/// whole document's CP space and those before the range belong to earlier stories.
+struct MarkWalk<'a> {
+    marks: std::iter::Peekable<std::slice::Iter<'a, (u32, notes::Mark)>>,
+    /// Bookmarks this walk started and has not ended, by name. A story's last CP is the next
+    /// one's first, so an end found there closes a bookmark of the story before and is left out;
+    /// what is still open when the walk stops is closed at its end ([`MarkWalk::close_open`]).
+    open: std::collections::BTreeMap<&'a str, usize>,
+    /// Pays for each bookmark copied ([`Cost::Bookmark`]).
+    work: &'a Work,
+}
+
+impl<'a> MarkWalk<'a> {
+    fn new(marks: &'a [(u32, notes::Mark)], cp_start: u32, work: &'a Work) -> Self {
+        let first = marks.partition_point(|(mcp, _)| *mcp < cp_start);
+        MarkWalk { marks: marks[first..].iter().peekable(), open: std::collections::BTreeMap::new(), work }
+    }
+
+    /// Emit the boundaries up to `cp` as inline objects. `<=` so a boundary inside a skipped
+    /// stretch is still emitted (late) rather than blocking every later one.
+    ///
+    /// A start is charged for itself and its end together, so a start emitted always has its
+    /// end paid for; a start the budget refuses is not opened, and its end is then left out too.
+    fn emit_through(&mut self, cp: u32, pb: &mut ParaBuild) {
+        while let Some((_, m)) = self.marks.next_if(|(mcp, _)| *mcp <= cp) {
+            let obj = match m {
+                notes::Mark::Start(name) => {
+                    let pair = 2 * (std::mem::size_of::<InlineObject>() + name.len()) as u64;
+                    if !self.work.charge(pair, Cost::Bookmark) {
+                        continue;
+                    }
+                    *self.open.entry(name.as_str()).or_default() += 1;
+                    InlineObject::BookmarkStart { name: name.clone() }
+                }
+                notes::Mark::End(name) => match self.open.get_mut(name.as_str()) {
+                    Some(n) if *n > 0 => {
+                        *n -= 1;
+                        InlineObject::BookmarkEnd { name: name.clone() }
+                    }
+                    _ => continue,
+                },
+            };
+            pb.push('\u{FFFC}', CharProps::default());
+            pb.objects.push(obj);
+        }
+    }
+
+    /// Ends every bookmark this walk started and did not end, at the end of the walk's text:
+    /// in `pb` when it holds text, else in the last paragraph that is not an empty row-end
+    /// mark. A walk can stop before an end: at the story's last CP (an end there is the next
+    /// story's first), or early when the character budget is spent. The ends were paid for
+    /// with their starts.
+    ///
+    /// An empty row-end (TTP) mark only terminates its row; text in it would make
+    /// [`table::assemble`] read it as one more cell, so the ends go into the cell before it.
+    fn close_open(self, pb: &mut ParaBuild, out: &mut [ParaOut]) {
+        let ends = self.open.into_iter().flat_map(|(name, n)| std::iter::repeat_n(name, n));
+        let row_end = |p: &ParaOut| p.para.text.is_empty() && p.row.as_ref().is_some_and(|r| r.ttp);
+        let last = out.iter_mut().rev().find(|p| !row_end(p)).filter(|_| pb.text.is_empty());
+        let (text, runs, objects) = match last {
+            Some(p) => (&mut p.para.text, &mut p.para.runs, &mut p.para.objects),
+            None => (&mut pb.text, &mut pb.runs, &mut pb.objects),
+        };
+        for name in ends {
+            match runs.last_mut() {
+                Some(r) if r.props == CharProps::default() => r.len += '\u{FFFC}'.len_utf8(),
+                _ => runs.push(Run { len: '\u{FFFC}'.len_utf8(), props: CharProps::default() }),
+            }
+            text.push('\u{FFFC}');
+            objects.push(InlineObject::BookmarkEnd { name: name.to_string() });
+        }
+    }
+}
+
 /// Walk a CP range, splitting paragraphs at 0x0D/0x07 marks, applying the direct character
 /// formatting of each CP and the paragraph formatting of each mark. Works for the main
 /// document and for any subdocument range (headers, footers, notes…). Field characters,
@@ -672,26 +833,13 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
     let mut out = Vec::new();
     let mut pb = ParaBuild::default();
     let mut cp = cp_start;
-    let mut marks = ctx.marks.iter().peekable();
+    let mut marks = MarkWalk::new(ctx.marks, cp_start, ctx.work);
     // Field assembly state: instruction characters are swallowed, the result is kept until
     // the end character, then emitted as one object (hyperlinks keep their result text).
     let mut field: Option<FieldBuild> = None;
     let mut fmt = FmtState::default();
     while cp < cp_end {
-        // Bookmark boundaries at this CP (main-document walks only; subdocument walks get
-        // an empty table and `cp` never matches the main-document CPs).
-        // `<=` so a boundary inside a skipped stretch is still emitted (late) rather than
-        // blocking every later one.
-        while marks.peek().is_some_and(|&(mcp, _)| *mcp <= cp) {
-            if let Some((_, m)) = marks.next() {
-                let obj = match m {
-                    notes::Mark::Start(name) => InlineObject::BookmarkStart { name: name.clone() },
-                    notes::Mark::End(name) => InlineObject::BookmarkEnd { name: name.clone() },
-                };
-                pb.push('\u{FFFC}', CharProps::default());
-                pb.objects.push(obj);
-            }
-        }
+        marks.emit_through(cp, &mut pb);
         let (c, units) = match ctx.pieces.char_at(ctx.word, cp) {
             Ok(found) => found,
             Err(next) => {
@@ -700,11 +848,10 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
             }
         };
         // Every real character counts against the document-wide budget; once it is spent, stop
-        // (a hostile file with thousands of story ranges over the same text can't multiply on).
-        if ctx.budget.get() == 0 {
+        // and fail the read rather than returning truncated text.
+        if !ctx.chars.spend() {
             break;
         }
-        ctx.budget.set(ctx.budget.get() - 1);
         // A section mark (0x0C) at a section's end is that section's last paragraph mark.
         let section_mark = c == '\u{C}' && ctx.sect_ends.binary_search(&cp.saturating_add(1)).is_ok();
         match c {
@@ -849,6 +996,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
         }
         cp = cp.saturating_add(units);
     }
+    marks.close_open(&mut pb, &mut out);
     if !pb.text.is_empty() {
         let done = pb;
         out.push(ParaOut {

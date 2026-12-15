@@ -47,6 +47,7 @@ pub(crate) use lift::{LiftOpen, LiftedButtons, begin_liftable, finish_lifted_inp
 #[doc(hidden)]
 pub use native::route_root;
 pub use native::{WindowAction, act, double_click_action};
+pub use placement::StandardRestart;
 use placement::record_placement;
 pub(crate) use shell::base_shell;
 #[doc(hidden)]
@@ -90,6 +91,7 @@ pub(crate) struct Shared {
     app_id: String,
     system: Option<Arc<dyn WindowSystem>>,
     store: Option<Arc<Mutex<Store>>>,
+    standard_restart: placement::RootStandardRestart,
     /// The system pointer read in `set_input`.
     system_pointer: Option<Pos2>,
     /// The same reading in physical desktop pixels, when the platform has them.
@@ -263,19 +265,27 @@ pub(crate) struct Record {
     moved_pointer: Option<Pos2>,
     /// The `movable` flag last set on the OS window.
     movable_applied: Option<bool>,
-    /// Where a window `show_viewport` opened is as far as its caller knows: its outer top-left corner and inner size,
-    /// as its own pass last saw them, or as [`act`] last commanded. A caller that records the window's place records
-    /// this one, so a caller that follows the window places it here and sends it nothing.
+    /// The window's normal inner size and corner, from reports and geometry commands. Without an outer rect,
+    /// the report's inner origin is a fallback for geometry tracking.
     known: Option<Rect>,
     /// Whether the window's own pass last saw it minimized, maximized or full screen. Its own pass reads the window
-    /// now; the facts the root's input lists for it can be passes older (wordcraft#8838), so a known place taken from a
-    /// maximized window is never read as a normal window that moved.
+    /// before the root's listing may reflect that state.
     known_held: bool,
-    /// The place the window's own pass last saw. Where the platform tells no window position (Wayland) its corner is
-    /// the origin and its size is the pass's content rect's.
+    /// The latest position and size commands in this root frame. Child reports do not erase them.
+    queued_place: (Option<Pos2>, Option<Vec2>),
+    /// An explicit outer corner, retained until a later outer report moves it.
+    commanded_outer: Option<Pos2>,
+    /// The last normal place the window's own pass reported. On Wayland its corner is the origin and its size
+    /// comes from the pass's content rect.
     seen: Option<Rect>,
+    /// Whether that normal report supplied the outer rect.
+    seen_outer: bool,
+    /// Whether the window's own pass has reported geometry, including when it opened in a held state.
+    has_reported_place: bool,
     /// The smallest inner size its caller asks for, as the window's builder carries it.
     min_size: Option<Vec2>,
+    /// The largest inner size its caller asks for, as the window's builder carries it.
+    max_size: Option<Vec2>,
     /// For a popup window ([`show_popup`]) or a lifted layer's ([`lift_layer`]): the window its layer was opened from,
     /// while the layer shows.
     opener: Option<ViewportId>,
@@ -326,6 +336,12 @@ struct Geometry {
 }
 
 impl Record {
+    /// The known geometry with the latest commands queued in this root frame.
+    fn queued_geometry(&self) -> Option<Rect> {
+        let (pos, size) = self.queued_place;
+        self.known.map(|known| Rect::from_min_size(pos.unwrap_or(known.min), size.unwrap_or(known.size())))
+    }
+
     /// A window that shows no pixels is out of desktop hit testing and the tool-window keyboard cycle.
     fn is_hidden(&self) -> bool {
         self.hidden || self.opacity_yields_to_popup
@@ -766,6 +782,17 @@ pub(crate) fn is_document(ctx: &Context, viewport: ViewportId) -> bool {
 /// a modal in another viewport blocks it (the modal's window then comes forward with the window the user clicked).
 pub(crate) fn begin(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
+    let frame = pass::root_frame_nr(ctx);
+    // Every pass shares the root frame's output. Carry the last queued size into the next frame.
+    // Explicit moves already update the known corner, where a subsequent outer report can supersede them.
+    if viewport == ViewportId::ROOT && PerViewport::<Record>::with(ctx, viewport, |record| record.facts_frame != Some(frame)) {
+        PerViewport::<Record>::each(ctx, |record| {
+            if let (Some(known), Some(size)) = (record.known, record.queued_place.1) {
+                record.known = Some(Rect::from_min_size(known.min, size));
+            }
+            record.queued_place = (None, None);
+        });
+    }
     root::flush(ctx);
     // A viewport's first pass has no previous facts and is not a focus gain.
     let had_focus_before = PerViewport::<Record>::with(ctx, viewport, |record| record.facts.map(|facts| facts.focused));
@@ -774,7 +801,6 @@ pub(crate) fn begin(ctx: &Context) {
         facts.zoom = shared(ctx, |shared| shared.input_zoom);
     }
     refresh(ctx, viewport, facts);
-    let frame = pass::root_frame_nr(ctx);
     PerViewport::<Record>::with(ctx, viewport, |record| record.facts_frame = Some(frame));
     viewport::take_pending_focus_return(ctx, viewport, &facts);
     let title = PerViewport::<Record>::with(ctx, viewport, |record| {
@@ -1094,10 +1120,18 @@ pub(crate) fn end(ctx: &Context) {
     follow_overlays(ctx);
     follow_layout(ctx, viewports::current(ctx).focused);
     // The root window's placement is the app's `main` entry; a windowless root has no window to place.
-    if !root::windowless(ctx) && shared(ctx, |shared| shared.store.is_some()) {
-        record_placement(ctx, ViewportId::ROOT, craft_window::restore::MAIN, &viewports::current(ctx));
+    if !root::windowless(ctx) {
+        placement::observe_root_standard(ctx);
+        if shared(ctx, |shared| shared.store.is_some()) {
+            record_placement(ctx, ViewportId::ROOT, craft_window::restore::MAIN, &viewports::current(ctx));
+        }
     }
     flush_store(ctx);
+}
+
+/// Makes the saved Standard position available to the application's final persistence callback.
+pub(crate) fn on_exit(ctx: &Context) {
+    shared(ctx, |shared| shared.standard_restart.graceful = true);
 }
 
 /// A root close the focused field's typed text has to reach the app before.
