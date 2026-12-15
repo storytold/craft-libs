@@ -1746,11 +1746,12 @@ impl Styles {
         self.default_widows.or_else(|| self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.widow_control))
     }
 
-    /// Whether the document numbers every paragraph's lines, as its default style, else
-    /// Standard, says (`text:number-lines`); `None` when neither says. Standard is left out of
-    /// each paragraph's own look, so its exclusion is the document's.
+    /// Whether the document numbers every paragraph's lines, as Standard, else its default
+    /// style, says (`text:number-lines`); `None` when neither says. Standard is left out of each
+    /// paragraph's own look, so its value is the document's, and the styles under it keep it;
+    /// a style with no parent takes the default style's instead ([`Self::named_style`]).
     pub(super) fn stated_number_lines(&self) -> Option<bool> {
-        self.default_number_lines.or_else(|| self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.number_lines))
+        self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.number_lines).or(self.default_number_lines)
     }
 
     pub(super) fn named_style(&self, odt: &str) -> Option<NamedStyle> {
@@ -1812,6 +1813,18 @@ impl Styles {
         let mut number_lines = s.number_lines;
         if s.parent.is_none() && number_lines.is_none() && self.stated_number_lines() != self.default_number_lines {
             number_lines = Some(self.default_number_lines.unwrap_or(true));
+        }
+        // A parent shown as a kind but not the style the kind's look comes from (a second
+        // Heading 1): the style keeps that parent's numbering where the kind's differs.
+        if number_lines.is_none()
+            && let Parent::Kind(k) = &parent
+            && let Some(p) = s.parent.as_deref()
+            && let Some((_, chosen)) = self.kind_choices().iter().find(|(c, n)| c == k && n.as_str() != p)
+        {
+            let theirs = self.chain_number_lines(p);
+            if theirs != self.chain_number_lines(chosen) {
+                number_lines = Some(theirs.or(self.stated_number_lines()).unwrap_or(true));
+            }
         }
         let look = ParaLook {
             align: s.align,

@@ -118,3 +118,61 @@ fn two_styles_shown_as_one_heading_keep_their_own_numbering() {
     assert_eq!(excluded(&d), [false, true], "Alt keeps its exclusion though Heading 1's look is Heading_20_1's");
     assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [false, true], "and survives a save");
 }
+
+#[test]
+fn the_default_style_and_standard_disagreeing_keep_each_its_own_styles() {
+    let named = r#"<style:default-style style:family="paragraph"><style:paragraph-properties text:number-lines="true"/></style:default-style><style:style style:name="Standard" style:family="paragraph" style:class="text"><style:paragraph-properties text:number-lines="false"/></style:style><style:style style:name="Free" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/></style:style><style:style style:name="Under" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:text-align="center"/></style:style>"#;
+    let body = r#"<text:p>Plain</text:p><text:p text:style-name="Free">Free</text:p><text:p text:style-name="Under">Under</text:p>"#;
+    let d = open("", named, body);
+    assert_eq!(
+        excluded(&d),
+        [true, false, true],
+        "Standard's exclusion for it and its styles, the default style's numbering for a style with no parent"
+    );
+    assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [true, false, true], "and survives a save");
+}
+
+#[test]
+fn a_heading_style_based_on_none_stays_numbered_when_normal_excludes() {
+    let mut d = Document::new();
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    if let Some(st) = styles.get_mut("Normal") {
+        st.para.suppress_line_numbers = Some(true);
+    }
+    if let Some(st) = styles.get_mut("Heading1") {
+        st.based_on = None;
+        st.para.suppress_line_numbers = None;
+    }
+    let mut heading = Paragraph::with_text("Heading", Default::default());
+    heading.props = ParaProps { style: Some("Heading1".into()), ..Default::default() };
+    d.body = vec![para_block(Paragraph::with_text("Plain", Default::default())), para_block(heading)];
+    d.last_section.line_numbers = Some(LineNumbering { count_by: 1, ..LineNumbering::default() });
+    assert_eq!(excluded(&d), [true, false], "Normal's exclusion is not the heading's");
+    let bytes = export_model(&d).unwrap();
+    assert!(styles_of(&bytes).contains(r#"style:display-name="Heading 1" style:family="paragraph""#));
+    assert_eq!(excluded(&import(&bytes).unwrap()), [true, false], "and stays so after a save");
+}
+
+#[test]
+fn a_heading_based_on_normal_keeps_its_exclusion() {
+    let mut d = Document::new();
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    if let Some(st) = styles.get_mut("Normal") {
+        st.para.suppress_line_numbers = Some(true);
+    }
+    let mut heading = Paragraph::with_text("Heading", Default::default());
+    heading.props = ParaProps { style: Some("Heading1".into()), ..Default::default() };
+    d.body = vec![para_block(Paragraph::with_text("Plain", Default::default())), para_block(heading)];
+    d.last_section.line_numbers = Some(LineNumbering { count_by: 1, ..LineNumbering::default() });
+    assert_eq!(excluded(&d), [true, true]);
+    assert_eq!(excluded(&import(&export_model(&d).unwrap()).unwrap()), [true, true]);
+}
+
+#[test]
+fn a_style_under_a_second_heading_keeps_that_headings_numbering() {
+    let named = r#"<style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph"><style:paragraph-properties text:number-lines="false"/></style:style><style:style style:name="Alt" style:display-name="Heading 1" style:family="paragraph"><style:paragraph-properties text:number-lines="true"/></style:style><style:style style:name="Child" style:family="paragraph" style:parent-style-name="Alt"><style:paragraph-properties fo:text-align="center"/></style:style><style:style style:name="Firm" style:family="paragraph" style:parent-style-name="Alt"><style:paragraph-properties text:number-lines="false"/></style:style>"#;
+    let body = r#"<text:p text:style-name="Heading_20_1">Skipped</text:p><text:p text:style-name="Child">Numbered</text:p><text:p text:style-name="Firm">Own</text:p>"#;
+    let d = open("", named, body);
+    assert_eq!(excluded(&d), [true, false, true], "Child inherits Alt's numbering, Firm keeps its own exclusion");
+    assert_eq!(excluded(&import(&export(&d).unwrap()).unwrap()), [true, false, true], "and survives a save");
+}

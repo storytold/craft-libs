@@ -63,7 +63,14 @@ fn kind_styles(doc: &Document, on_outline: &std::collections::BTreeSet<String>) 
         if let Some(c) = pp.contextual_spacing {
             para.push_str(&format!(" style:contextual-spacing=\"{c}\""));
         }
-        if let Some(s) = pp.suppress_line_numbers {
+        // Written on Standard, the style follows Normal's exclusion (the default style's): it
+        // says its value where it is not Normal's, as a style based on none can be.
+        let suppress = pp.suppress_line_numbers.or_else(|| {
+            let mine =
+                doc.styles.resolve_para(&craft_wordmodel::props::ParaProps { style: Some(id.clone()), ..Default::default() }).suppress_line_numbers;
+            (doc.styles.get(&id).is_some() && mine != doc.styles.resolve_para(&Default::default()).suppress_line_numbers).then_some(mine)
+        });
+        if let Some(s) = suppress {
             para.push_str(&format!(" text:number-lines=\"{}\"", !s));
         }
         let outline = outline.map(|n| outline_attrs(doc, n, &pp, on_outline.contains(&id))).unwrap_or_default();
