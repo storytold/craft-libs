@@ -50,6 +50,8 @@ pub(crate) struct JpegMeta {
     pub dpi: Option<(f32, f32)>,
     /// The APP13 Photoshop image resource blocks (`8BIM` ...), segments joined, without the header.
     pub photoshop: Option<Vec<u8>>,
+    /// Whether an APP13 Photoshop segment was left out because `photoshop` had reached 16 MiB.
+    pub photoshop_cut: bool,
     /// Whether an Adobe APP14 marker identifies the four-component samples as inverted CMYK.
     pub adobe_marker: bool,
     pub adobe_transform: Option<u8>,
@@ -220,15 +222,20 @@ fn progressive_frame_coefficients(sof: &[u8]) -> Option<u64> {
 
 /// A JPEG's Photoshop image resource blocks (`8BIM` ...) from its APP13 segments, joined, without
 /// the identifier: what [`crate::Metadata::photoshop_resources`] holds after a decode, read from
-/// the marker segments alone. None for a file with none, or one that isn't a JPEG. The same
-/// bounds as the decoder's apply: APP13 segments are joined only while the blocks read so far are
-/// under 16 MiB, and only segments that carry the identifier are read, so a block Photoshop
-/// continues in segments without it comes back cut short (its parse then fails at that block).
-pub fn jpeg_photoshop_resources(b: &[u8]) -> Option<Vec<u8>> {
+/// the marker segments alone. `Ok(None)` for a file with none, or one that isn't a JPEG. APP13
+/// segments are joined only while the blocks read so far are under 16 MiB; a file with more
+/// returns [`CodecError::LimitExceeded`] rather than a list cut short. Only segments that carry
+/// the identifier are read, so a block Photoshop continues in segments without it comes back cut
+/// short (its parse then fails at that block).
+pub fn jpeg_photoshop_resources(b: &[u8]) -> Result<Option<Vec<u8>>, CodecError> {
     if !b.starts_with(&[0xFF, 0xD8]) {
-        return None;
+        return Ok(None);
     }
-    scan_metadata(b).photoshop
+    let m = scan_metadata(b);
+    if m.photoshop_cut {
+        return Err(CodecError::LimitExceeded("JPEG Photoshop image resources over 16 MiB".into()));
+    }
+    Ok(m.photoshop)
 }
 
 /// Walk the marker segments up to SOS and collect metadata.
@@ -284,8 +291,12 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
             0xE1 if seg.starts_with(XMP_HEADER) && m.xmp.is_none() => {
                 m.xmp = std::str::from_utf8(&seg[XMP_HEADER.len()..]).ok().map(|s| s.trim_end_matches('\0').to_owned());
             }
-            0xED if seg.starts_with(PHOTOSHOP_HEADER) && photoshop.len() < 1 << 24 => {
-                photoshop.extend_from_slice(&seg[PHOTOSHOP_HEADER.len()..]);
+            0xED if seg.starts_with(PHOTOSHOP_HEADER) => {
+                if photoshop.len() < 1 << 24 {
+                    photoshop.extend_from_slice(&seg[PHOTOSHOP_HEADER.len()..]);
+                } else {
+                    m.photoshop_cut = true;
+                }
             }
             0xE2 if seg.len() >= 14 && seg.starts_with(ICC_HEADER) => {
                 icc_parts.push((seg[12], seg[13], &seg[14..]));
