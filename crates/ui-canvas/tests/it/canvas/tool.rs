@@ -7,9 +7,9 @@ use craft_behavior::{Axis, CancelReason, CanvasView, Cursor, CursorIcon, Gesture
 use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{
-    Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, Momentary, MomentaryCommands, MomentaryKeys,
-    MomentaryTool, NavigationOptions, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath, ToolPointer,
-    ToolRegion, canvas_space, tool_pass,
+    Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, MiddlePress, Momentary, MomentaryCommands,
+    MomentaryKeys, MomentaryTool, NavigationOptions, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath,
+    ToolPointer, ToolRegion, canvas_space, tool_pass,
 };
 use craft_ui::canvas_controls::Measure;
 use craft_ui::contract::tooltip::DELAY;
@@ -747,6 +747,8 @@ struct Probe {
     secondary: bool,
     /// The secondary press it takes only moves the view, as a 3D view's right-drag orbit (`CanvasTool::secondary_navigates`).
     orbits: bool,
+    /// As a stand-in it takes over a plain drag of the selected tool when its key goes down mid-drag (`CanvasTool::takes_over`).
+    takes_over: bool,
     every_move: bool,
     snaps: bool,
     /// Adds an equal gap's measure every pass.
@@ -774,6 +776,7 @@ impl Probe {
             lends: false,
             secondary: false,
             orbits: false,
+            takes_over: false,
             every_move: false,
             snaps: false,
             gaps: false,
@@ -861,6 +864,10 @@ impl CanvasTool for Probe {
 
     fn secondary_navigates(&self, _: Mods) -> bool {
         self.orbits
+    }
+
+    fn takes_over(&self, _: PointerButton, _: Mods) -> bool {
+        self.takes_over
     }
 
     fn lends(&self, _: &ToolContext<'_>) -> bool {
@@ -1069,6 +1076,48 @@ fn a_held_command_or_alt_runs_its_stand_in_for_one_gesture() {
     let at = rig.centre();
     rig.fixture.hold(Modifiers::COMMAND).frame(vec![pointer::moved(at)]).frame_held(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);
     assert!(!rig.calls().iter().any(|call| call == "command press"), "Cmd over the selected Hand is Zoom In: {:?}", rig.calls());
+}
+
+/// A plain drag of the selected tool goes on to its release while the stand-in's key goes down mid-drag, unless the
+/// canvas's stand-in takes over (TextureCraft's Ctrl+Alt camera pan during a stroke): then the selected tool's gesture
+/// ends there as a release, the stand-in's begins with a press at the pointer, and it keeps the gesture to the
+/// button's release though its keys come up first. A drag pressed with a modifier held is never handed over.
+#[trial]
+fn a_stand_in_that_takes_over_takes_a_plain_drag_when_its_key_goes_down() {
+    for takes_over in [false, true] {
+        let log = Log::default();
+        let mut rig = Rig::new(Probe::new("main", &log), &log, None);
+        rig.alt.borrow_mut().takes_over = takes_over;
+        let at = rig.centre();
+        rig.fixture.frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]);
+        rig.fixture.hold(Modifiers::CTRL | Modifiers::ALT).frame(vec![pointer::moved(at + BY * 2.0)]);
+        rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::moved(at + BY * 3.0)]).frame(vec![pointer::release(at + BY * 3.0)]);
+        let calls: Vec<String> = rig.calls().into_iter().filter(|call| !call.ends_with("hover")).collect();
+        if !takes_over {
+            assert!(calls.iter().all(|call| call.starts_with("main")), "without the opt-in the drag stays the selected tool's: {calls:?}");
+            assert_eq!(calls.last().map(String::as_str), Some("main release"), "{calls:?}");
+            continue;
+        }
+        let handed = calls.iter().position(|call| call == "alt press").expect("the stand-in took the drag over");
+        assert_eq!(calls[..handed].last().map(String::as_str), Some("main release"), "the selected tool's gesture ends first: {calls:?}");
+        assert!(calls[..handed].iter().all(|call| call.starts_with("main")), "{calls:?}");
+        assert!(calls[handed..].iter().all(|call| call.starts_with("alt")), "the selected tool sees nothing after the hand-off: {calls:?}");
+        assert!(calls[handed..].iter().any(|call| call == "alt drag"), "the stand-in drags on with its keys up: {calls:?}");
+        assert_eq!(calls.last().map(String::as_str), Some("alt release"), "{calls:?}");
+    }
+
+    // A drag pressed with Shift held stays the selected tool's.
+    let log = Log::default();
+    let mut rig = Rig::new(Probe::new("main", &log), &log, None);
+    rig.alt.borrow_mut().takes_over = true;
+    let at = rig.centre();
+    rig.fixture.hold(Modifiers::SHIFT).frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]);
+    rig.fixture
+        .hold(Modifiers::SHIFT | Modifiers::CTRL | Modifiers::ALT)
+        .frame(vec![pointer::moved(at + BY * 2.0)])
+        .frame(vec![pointer::release(at + BY * 2.0)]);
+    rig.fixture.hold(Modifiers::NONE);
+    assert!(!rig.calls().iter().any(|call| call.starts_with("alt") && !call.ends_with("hover")), "{:?}", rig.calls());
 }
 
 /// A selected tool that takes a Command press but lends the pointer where it would leave the press to the stand-in
@@ -3864,11 +3913,13 @@ impl CanvasTool for Orbit {
 type OrbitRig = (Fixture, Rc<RefCell<Orbit>>, Rc<Cell<CanvasView>>, Rc<Cell<bool>>);
 
 /// A canvas running an [`Orbit`], given a view over a document when `with_view`, whose wheel zooms (the Zoom scheme)
-/// with Invert Wheel Zoom set to `inverted`: the fixture, the tool, the view and whether the next frame runs twice.
-fn orbit_rig(with_view: bool, inverted: bool) -> OrbitRig {
+/// with Invert Wheel Zoom set to `inverted` and the middle button `middle`'s: the fixture, the tool, the view and
+/// whether the next frame runs twice.
+fn orbit_rig(with_view: bool, inverted: bool, middle: MiddlePress) -> OrbitRig {
     let mut options = NavigationOptions::default();
     options.wheel = craft_ui::canvas::WheelScheme::Zoom;
     options.invert_wheel_zoom = inverted;
+    options.middle_press = middle;
     let tool = Rc::new(RefCell::new(Orbit::default()));
     let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(600.0, 450.0), 1.0)));
     let rerun = Rc::new(Cell::new(false));
@@ -3908,7 +3959,7 @@ fn a_canvas_without_a_view_gives_its_tool_the_wheel_and_the_middle_button() {
     let mut travel = Vec::new();
     let mut raw_travel = Vec::new();
     for inverted in [false, true] {
-        let (mut fixture, tool, _, rerun) = orbit_rig(false, inverted);
+        let (mut fixture, tool, _, rerun) = orbit_rig(false, inverted, MiddlePress::Canvas);
         let at = fixture.by_role(Role::CANVAS)[0].center();
         fixture.frame(vec![pointer::moved(at)]);
         // The notch arrives in the first pass of a frame of two; the second has no wheel of its own.
@@ -3932,7 +3983,7 @@ fn a_canvas_without_a_view_gives_its_tool_the_wheel_and_the_middle_button() {
     assert!(travel[0] * travel[1] < 0.0, "Invert Wheel Zoom turns the tool's share the other way: {travel:?}");
 
     // With a view the wheel zooms the view and the middle button pans it; neither reaches the tool.
-    let (mut fixture, tool, view, _) = orbit_rig(true, false);
+    let (mut fixture, tool, view, _) = orbit_rig(true, false, MiddlePress::Canvas);
     let before = view.get();
     let at = before.rect.center();
     fixture.frame(vec![pointer::moved(at)]);
@@ -3943,6 +3994,27 @@ fn a_canvas_without_a_view_gives_its_tool_the_wheel_and_the_middle_button() {
     assert!(view.get().center != zoomed.center, "the middle drag pans the view");
     let tool = tool.borrow();
     assert!(tool.wheels.is_empty() && tool.presses.is_empty(), "the tool got neither: {:?} {:?}", tool.wheels, tool.presses);
+}
+
+/// A canvas with a view whose navigation leaves the middle button to its tool (`MiddlePress::Tool`: TextureCraft's 2D
+/// view on macOS, where a middle drag zooms): the press, its moves and its release reach the tool and the view does not
+/// pan; the wheel is still the view's.
+#[trial]
+fn a_canvas_that_leaves_the_middle_button_to_its_tool_does_not_pan_on_it() {
+    let (mut fixture, tool, view, _) = orbit_rig(true, false, MiddlePress::Tool);
+    let before = view.get();
+    let at = before.rect.center();
+    middle_drag(&mut fixture, at, BY);
+    {
+        let tool = tool.borrow();
+        assert_eq!(tool.presses, [PointerButton::Middle], "the middle press is the tool's");
+        assert!(tool.drags >= 1, "its moves reach the tool");
+        assert_eq!(tool.releases, 1, "and its release");
+    }
+    assert_eq!(view.get().center, before.center, "the middle drag did not pan the view");
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    assert!(view.get().zoom != before.zoom, "the wheel still zooms the view");
+    assert!(tool.borrow().wheels.is_empty(), "and never reaches the tool");
 }
 
 /// A tool that claims the modified wheel, as a brush resizes with Shift or Ctrl + wheel, and counts the shares it gets.

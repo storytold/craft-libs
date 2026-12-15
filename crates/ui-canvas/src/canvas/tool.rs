@@ -978,10 +978,21 @@ pub trait CanvasTool {
     /// Whether a press of `button` with `mods` held starts a gesture with this tool. A gesture keeps its button
     /// until that button comes up. A brush takes the primary button, and the secondary while Alt is held (the
     /// resize chord). On a canvas with a view the middle button never reaches `takes`: the canvas turns every middle
-    /// press into a pan or an autoscroll before the host asks. On a canvas without a view a middle press is a tool
+    /// press into a pan or an autoscroll before the host asks, unless its navigation leaves the middle button to the
+    /// tool ([`MiddlePress::Tool`](super::MiddlePress::Tool)). On a canvas without a view a middle press is a tool
     /// press and reaches `takes` like any other. Default: the primary button.
     fn takes(&self, button: PointerButton, _mods: Mods) -> bool {
         button == PointerButton::Primary
+    }
+
+    /// As a stand-in ([`ToolHost::stand_in`](super::ToolHost::stand_in)): whether it takes over a running drag of the
+    /// selected tool, pressed with no modifier and held with `button`, once its key goes down mid-drag with `mods`
+    /// held (a 3D view's Ctrl+Alt camera pan during a brush stroke). The host ends the selected tool's gesture where the
+    /// pointer is, as its release does, and starts the stand-in's there with a press of `button`; the stand-in keeps
+    /// the gesture until the button comes up, whatever keys are let go meanwhile. A canvas opts in through the stand-in
+    /// it hands the host. Default: `false`.
+    fn takes_over(&self, _button: PointerButton, _mods: Mods) -> bool {
+        false
     }
 
     /// Whether a secondary press with `mods` held that this tool takes only moves the view (the momentary Hand's pan, a
@@ -1105,6 +1116,10 @@ impl<T: CanvasTool + ?Sized> CanvasTool for &mut T {
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
         (**self).takes(button, mods)
+    }
+
+    fn takes_over(&self, button: PointerButton, mods: Mods) -> bool {
+        (**self).takes_over(button, mods)
     }
 
     fn secondary_navigates(&self, mods: Mods) -> bool {

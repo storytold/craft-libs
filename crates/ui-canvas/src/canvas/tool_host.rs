@@ -10,7 +10,8 @@
 //!    `release`, and a press that moved past slop before it came up as `press`, `drag` and `release`: the tool decides
 //!    a drag from whether `drag` was called.
 //! 2. `takes(button, mods)` decides whether a button starts a gesture. On a canvas with a view a middle-button pan
-//!    belongs to the canvas; on a canvas without one the middle press is a tool press, and the canvas's wheel share
+//!    belongs to the canvas (unless its navigation leaves the middle button to the tool, `MiddlePress::Tool`); on a
+//!    canvas without one the middle press is a tool press, and the canvas's wheel share
 //!    reaches [`CanvasTool::wheel`] before the pointer events.
 //! 3. Escape during a drag arrives as a cancelled press ([`PressCancel`](craft_behavior::PressCancel)) and calls `cancel` once.
 //! 4. Keys the canvas holds as intents (arrows, Enter, Escape) go to `key` while the canvas has focus; a text part
@@ -55,7 +56,8 @@
 //! is held and no gesture runs, hover, cursor, paint and keys are the stand-in's, unless the selected tool takes the
 //! press; one that takes it only in places lends them elsewhere ([`CanvasTool::lends`]). [`ToolHost::cancel`], on a host built
 //! with the same stand-ins and momentary set, ends a gesture with the tool that holds it, so the app never decides
-//! which tool that is.
+//! which tool that is. A stand-in that takes over ([`CanvasTool::takes_over`]) takes a plain drag of the selected tool
+//! when its key goes down mid-drag: the selected tool's gesture ends there as a release does and the stand-in's begins.
 //!
 //! Automation: [`ToolHost::inject`] hands each input to the window host's injected input of the canvas's viewport,
 //! which delivers it one step per pass in the order injected. A press, move or release is the pointer's own event,
@@ -402,6 +404,8 @@ struct Active {
     dragged: bool,
     /// The stand-in the gesture runs with, latched at the press until the gesture ends; `None` is the selected tool.
     stand_in: Option<StandInKey>,
+    /// The modifiers held at the press: only a plain drag of the selected tool is handed to a stand-in that takes over.
+    mods: Mods,
     /// The app supplied a temporary selected tool at the press (for example a held tool letter).
     temporary_tool: bool,
     /// The tool handed the gesture's content to a drag session ([`ToolContext::start_drag`]): the host starts one per
@@ -1550,7 +1554,15 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 if let Some(request) = pending {
                     self.open_session(request);
                 }
-                self.state.gesture = Some(Active { id, last: pointer, dragged: false, stand_in: who, temporary_tool: self.temporary_tool, started });
+                self.state.gesture = Some(Active {
+                    id,
+                    last: pointer,
+                    dragged: false,
+                    stand_in: who,
+                    mods: pointer.mods,
+                    temporary_tool: self.temporary_tool,
+                    started,
+                });
                 if pointer.button == PointerButton::Secondary && who.is_none() && self.pick_as(None).secondary_navigates(pointer.mods) {
                     self.state.secondary = Some(SecondaryPress { mods: pointer.mods, momentary: self.momentary });
                 }
@@ -1567,6 +1579,55 @@ impl<'a, 't: 'a> Run<'a, 't> {
                     self.state.secondary = Some(SecondaryPress { mods: pointer.mods, momentary: self.momentary });
                 }
             }
+        }
+    }
+
+    /// Hands a plain drag of the selected tool to the stand-in whose key the pass holds (`pointer` carries the pass's
+    /// modifiers) and which takes it over
+    /// ([`CanvasTool::takes_over`]): the selected tool's gesture ends at `pointer` as its release does, and the
+    /// stand-in's begins there with a press of the same button, latched until the button comes up. A stand-in that
+    /// does not claim that press leaves the rest of the press spent.
+    fn hand_off(&mut self, pointer: ToolPointer) {
+        let Some(active) = self.state.gesture else { return };
+        if active.stand_in.is_some() || !active.mods.is_none() || !self.stand_ins {
+            return;
+        }
+        let Some(key) = [StandInKey::Command, StandInKey::Alt].into_iter().find(|key| {
+            let stand = match key {
+                StandInKey::Command => self.command.as_deref(),
+                StandInKey::Alt => self.alt.as_deref(),
+            };
+            held_at(*key, pointer.mods) && stand.is_some_and(|tool| tool.takes_over(pointer.button, pointer.mods))
+        }) else {
+            return;
+        };
+        self.end(pointer);
+        let id = next_gesture_id(self.ctx);
+        self.ending = Some(id);
+        self.pending_drag = None;
+        self.answered = true;
+        self.mark_gesture_lines();
+        let action = self.call_as(Some(key), Some(pointer), |tool, cx| tool.press(&pointer, cx));
+        self.close_gesture_lines();
+        self.ending = None;
+        let pending = self.pending_drag.take();
+        if action == ToolAction::Claimed {
+            let started = pending.is_some();
+            if let Some(request) = pending {
+                self.open_session(request);
+            }
+            self.state.gesture = Some(Active {
+                id,
+                last: pointer,
+                dragged: false,
+                stand_in: Some(key),
+                mods: pointer.mods,
+                temporary_tool: self.temporary_tool,
+                started,
+            });
+            self.report(GesturePhase::Begin);
+        } else {
+            self.state.spent = true;
         }
     }
 
@@ -1798,6 +1859,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 if self.state.gesture.is_none() && !self.state.spent {
                     self.begin(press_pointer(start, start.origin, start.time, press, self.kind));
                 }
+                self.hand_off(press_pointer(start, pos, self.time, press, self.kind).mods(self.mods));
                 self.drag_moves(start, pos, press);
             }
             PressPhase::Release { start, pos, click, .. } => {

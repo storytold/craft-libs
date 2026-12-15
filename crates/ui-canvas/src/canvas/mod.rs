@@ -78,8 +78,8 @@ mod zoom_motion;
 
 pub use momentary::{Momentary, MomentaryCommands, MomentaryKeys, MomentaryShift, MomentaryTool};
 pub use navigate::{
-    Autoscroll, BirdsEyeView, FlickPan, MiddleAutoscrollFeel, MiddleButton, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey, TurnAxis,
-    WheelAction, WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
+    Autoscroll, BirdsEyeView, FlickPan, MiddleAutoscrollFeel, MiddleButton, MiddlePress, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey,
+    TurnAxis, WheelAction, WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
 };
 pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
 pub use tools::{CoveredEdges, HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
@@ -940,7 +940,7 @@ impl<'a> Canvas<'a> {
                 // the keys ends it once the button is up.
                 let canvas_left = feel == MiddleAutoscrollFeel::Reader && !run.held() && !cx.is_focused();
                 let unfocused = left || !ctx.input(|i| i.focused) || canvas_left;
-                let off = self.navigation.middle_button != MiddleButton::AutoScroll;
+                let off = !self.middle_autoscrolls(false);
                 if keyed || ended || down || input.press.is_some() || unfocused || input.pos.is_none() || off {
                     // Escape only stops the scroll; any other key also does its own job.
                     if keyed {
@@ -959,7 +959,7 @@ impl<'a> Canvas<'a> {
                         _ => {}
                     }
                 }
-            } else if !self.middle_pans(on_region)
+            } else if self.middle_autoscrolls(on_region)
                 && let PressPhase::Down { start, .. } = phase
                 && start.button == PointerButton::Middle
             {
@@ -1129,19 +1129,28 @@ impl<'a> Canvas<'a> {
 
     /// Whether a middle drag of a press on the background, or on a tool region when `on_region`, pans the view of a
     /// canvas with a view: under [`MiddleButton::AutoScroll`] a press away from the tool regions belongs to the
-    /// autoscroll instead. Only `settle` asks, which runs for a canvas with a view only, so a canvas without one
-    /// never pans and never starts an autoscroll.
+    /// autoscroll instead, and under [`MiddlePress::Tool`] every middle press is the tool's. Only `settle` asks, which
+    /// runs for a canvas with a view only, so a canvas without one never pans and never starts an autoscroll.
     fn middle_pans(&self, on_region: bool) -> bool {
-        on_region || self.navigation.middle_button != MiddleButton::AutoScroll
+        self.navigation.middle_press == MiddlePress::Canvas && (on_region || self.navigation.middle_button != MiddleButton::AutoScroll)
+    }
+
+    /// Whether a middle press on the background, or on a tool region when `on_region`, starts the autoscroll: under
+    /// [`MiddleButton::AutoScroll`], away from the tool regions, while the middle button is the canvas's.
+    fn middle_autoscrolls(&self, on_region: bool) -> bool {
+        self.navigation.middle_press == MiddlePress::Canvas && !on_region && self.navigation.middle_button == MiddleButton::AutoScroll
     }
 
     /// The press on the background part, or on the tool region that holds it, as the canvas reports it, and the pan of a
     /// middle-button drag: on a canvas with a view a middle press pans the view ([`middle_pans`](Self::middle_pans)),
     /// or belongs to the autoscroll, and is never a tool press. On a canvas without a view there is nothing to pan:
-    /// a middle press is a tool press. Under Invert Middle the drag pans the other way, as the autoscroll does.
+    /// a middle press is a tool press, and so it is under [`MiddlePress::Tool`]. Under Invert Middle the drag pans the
+    /// other way, as the autoscroll does.
     fn background_press(&self, cx: &Cx<'_, Self>) -> (PressState, Option<Vec2>) {
         let (press, on_region) = self.pressed(cx);
-        let middle = self.view.is_some() && press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
+        let middle = self.view.is_some()
+            && self.navigation.middle_press == MiddlePress::Canvas
+            && press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
         let pans = self.middle_pans(on_region);
         let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
         match press.phase {

@@ -1,8 +1,9 @@
 //! Stories of the canvas family.
 
 use super::{
-    BACKGROUND, Canvas, CanvasSpace, CanvasTool, ContextSource, CropOverlay, MiddleButton, NavigationOptions, NoTool, RasterDisplay, ScrollBounds,
-    ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, ViewFit, ViewTarget, WheelScheme, canvas_space, tool_pass, with_canvas_space,
+    BACKGROUND, Canvas, CanvasSpace, CanvasTool, ContextSource, CropOverlay, MiddleButton, MiddlePress, NavigationOptions, NoTool, RasterDisplay,
+    ScrollBounds, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, ViewFit, ViewTarget, WheelScheme, canvas_space, tool_pass,
+    with_canvas_space,
 };
 use crate::buttons::Button;
 use crate::canvas::testing::canvas_story::{StoryDocument, StoryPicture, StoryShape, accent, paint_shapes, show_document};
@@ -410,6 +411,84 @@ fn middle_autoscroll(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .view(view_at.bind(&mut *view))
         .show_at(ui, room, |ui, body| show_document(ui, body.rect, &StoryDocument::STANDARD));
     shown.output.into()
+}
+
+/// Middle-drags from the canvas's centre to the right.
+fn middle_drag_centre(fixture: &mut Fixture) {
+    let Some(at) = canvas_centre(fixture) else { return };
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::middle(at, true)]);
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(at + vec2(20.0 * step as f32, 0.0))]);
+    }
+    fixture.frame(vec![pointer::middle(at + vec2(80.0, 0.0), false)]);
+}
+
+/// The story's tool for a canvas that leaves the middle button to its tool: a middle drag zooms the view about its
+/// centre, in by a drag to the right and out by one to the left.
+#[derive(Clone, Copy, Debug, Default)]
+struct MiddleZoom {
+    last: Option<Pos2>,
+}
+
+impl CanvasTool for MiddleZoom {
+    fn press(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        self.last = Some(pointer.pos);
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let (Some(last), Some(space)) = (self.last.replace(pointer.pos), cx.space()) else { return };
+        let mut view = space.target();
+        view.zoom *= (f64::from(pointer.pos.x - last.x) * 0.01).exp();
+        cx.set_view(view);
+    }
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
+        self.last = None;
+    }
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {
+        self.last = None;
+    }
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn takes(&self, button: craft_behavior::PointerButton, _: craft_keymap::Mods) -> bool {
+        button == craft_behavior::PointerButton::Middle
+    }
+
+    fn view_only(&self) -> bool {
+        true
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the view's zoom commands")
+    }
+}
+
+/// A canvas whose navigation leaves the middle button to its tool (`MiddlePress::Tool`): the middle drag is the tool's
+/// (here a zoom, as TextureCraft's 2D view zooms on a macOS middle drag) and does not pan; the wheel is still the view's.
+#[story(Canvas, covers = [], drive = Drive::Custom(middle_drag_centre))]
+fn middle_button_to_the_tool(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let room = stage(ui);
+    let navigation = NavigationOptions { middle_press: MiddlePress::Tool, ..NavigationOptions::default() };
+    let mut tool = MiddleZoom { last: data.value::<Option<Point>>("last", None).map(|at| pos2(at.x as f32, at.y as f32)) };
+    let mut moved = None;
+    let (view, view_at) = data.value_at("view", scrolled_view(room, ui.pixels_per_point()));
+    let shown = Canvas::new("Document").navigation(navigation).view(view_at.bind(&mut *view)).show_at(ui, room, |ui, body| {
+        show_document(ui, body.rect, &StoryDocument::STANDARD);
+        if let Some(pass) = tool_pass(&body.env) {
+            moved = ToolHost::new().run(ui, &pass, &mut tool).view;
+        }
+    });
+    let output: StoryOutput = shown.output.into();
+    *data.value::<Option<Point>>("last", None) = tool.last.map(|at| Point::new(f64::from(at.x), f64::from(at.y)));
+    // The tool's zoom is the view the host hands back; the app keeps it, as it keeps the canvas's own.
+    if let Some(moved) = moved {
+        *data.value("view", moved) = moved;
+    }
+    output
 }
 
 /// A canvas with an editor part: a press on it gives the part key focus and the input method, the body reads the typed

@@ -20,7 +20,7 @@ pub(crate) use autoscroll::{MiddleAutoscroll, paint_mark};
 pub use bar::{NavigateBar, NavigateBarOutput};
 pub use birds_eye::BirdsEyeView;
 pub use keys::PageKey;
-pub use options::{MiddleAutoscrollFeel, MiddleButton, NavigationOptions, WheelScheme};
+pub use options::{MiddleAutoscrollFeel, MiddleButton, MiddlePress, NavigationOptions, WheelScheme};
 pub use turn::{TurnAxis, wheel_turn};
 pub use wheel::{WheelAction, WheelInput, WheelNavigation};
 
