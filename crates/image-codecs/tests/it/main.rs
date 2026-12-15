@@ -21,12 +21,15 @@ mod exr_cryptomatte;
 #[cfg(feature = "exr")]
 mod exr_multipart;
 #[cfg(feature = "exr")]
+mod exr_probe;
+#[cfg(feature = "exr")]
 mod exr_stream;
 mod fidelity;
 mod gif_frames;
 mod heif;
 mod jp2_feature;
 mod jpeg_inks;
+mod jpeg_photoshop;
 #[cfg(feature = "jpegls")]
 mod jpegls_oracle;
 mod limits;

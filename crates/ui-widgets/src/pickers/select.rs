@@ -6,6 +6,7 @@
 
 use super::dress::{RowDress, SelectPicture};
 use super::face::{SelectFace, toggle_on_key};
+use super::hover_preview;
 use super::rows::EntryRows;
 use super::search;
 use super::words::PickerWords;
@@ -28,7 +29,8 @@ use crate::style::{ComponentStyle, Ink, StyleCx, SurfaceKind, SurfaceLook, TextL
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps};
 use craft_behavior::overlay::MinWidth;
 use craft_behavior::{
-    CancelReason, GesturePhase, HitLevel, HitPriority, IconId, Metrics, NavMove, PartKey, Selection, Sense, TypeAhead, Value, WheelPhase, wheel_step,
+    CancelReason, GesturePhase, HitLevel, HitPriority, IconId, Metrics, NavMove, PartKey, Preview, Selection, Sense, TypeAhead, Value, WheelPhase,
+    wheel_step,
 };
 use craft_theme::{Flags, Stateful, States};
 use egui::{Rect, Ui, Vec2};
@@ -199,6 +201,9 @@ pub struct Select<'a, T: Value + 'static> {
     /// if supplied, receives the bound value. This adds no option to the list.
     #[prop(into)]
     unlisted_label: Option<Label>,
+    /// Shown, muted, and read as the accessible value while the value is mixed; the pickers' "Mixed" without it.
+    #[prop(into)]
+    mixed_label: Option<Label>,
     /// Adds the host's content to each entry's row.
     #[prop(func = "Fn(&T, ListRow<'a>) -> ListRow<'a>")]
     decorate: Option<RowDress<'a, T>>,
@@ -215,6 +220,22 @@ pub struct Select<'a, T: Value + 'static> {
     /// closing the list without a pick restores the value.
     #[prop(flag)]
     preview: bool,
+    /// Reports changes to the enabled option under the pointer separately from edits. The preview ends on pointer
+    /// leave, dismissal or activation. On activation, process the preview end before the returned edit. If a select
+    /// disappears while showing a preview, `FrameOutput::ended_previews` names its response id.
+    ///
+    /// Use the returned select to keep the preview output attached. Discarding it triggers `unused_must_use`.
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// use craft_behavior::Preview;
+    /// use craft_ui_widgets::{contract::Bind, pickers::Select};
+    ///
+    /// let mut preview = Preview::Unchanged;
+    /// Select::new("Style", Bind::given(1u8), &[]).hover_preview(&mut preview);
+    /// ```
+    #[prop(must_use)]
+    hover_preview: Option<&'a mut Preview<T>>,
     /// A button in the popup header opens a menu of these rows (a list's own options: sort, view).
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>)")]
     header_menu: Option<HeaderMenu<'a>>,
@@ -260,11 +281,13 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             list_width: None,
             placeholder: None,
             unlisted_label: None,
+            mixed_label: None,
             decorate: None,
             picture: None,
             picture_only: false,
             picture_aspect: ThumbAspect::SQUARE,
             preview: false,
+            hover_preview: None,
             header_menu: None,
             list_actions: None,
             number_cell: false,
@@ -285,6 +308,11 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             Some(label) => (Some(label), false),
             None => (self.placeholder.as_ref(), true),
         }
+    }
+
+    /// The unresolved word a mixed value shows: the [`mixed_label`](Select::mixed_label), else the pickers' word.
+    fn mixed_word(&self, words: &PickerWords) -> Label {
+        self.mixed_label.clone().unwrap_or_else(|| words.mixed.clone())
     }
 
     /// The unresolved face text and whether it stands in for a pick.
@@ -445,7 +473,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     /// cell's width with [`number_cell`](Select::number_cell). The widest face is kept across passes while the faces'
     /// texts and pictures stay the same (`MeasureCx::kept`).
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let mixed = cx.words::<PickerWords>().mixed.clone();
+        let mixed = self.mixed_word(&cx.words::<PickerWords>());
         let fit = self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0);
         let face = |(text, picture): (Label, bool)| cx.face(self.sized_face(text, picture, fit));
         let size = if self.look.fits_pick() {
@@ -532,20 +560,25 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     }
 
     /// The picked entry's place among the entries that can be picked, shown as its label, so AccessKit steps and sets it.
-    /// A value that names no entry reads as its unlisted label or placeholder, as shown on the face. Without a tooltip the
-    /// shown value is also the description, after `Common.description` when given.
+    /// A value that names no entry reads as its unlisted label or placeholder, and a mixed value as its mixed word, as
+    /// shown on the face. Without a tooltip the shown value of a set value is also the description, after
+    /// `Common.description` when given.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let stops = step_stops(self.entries);
         let range = 0.0..=stops.len().saturating_sub(1) as f64;
         let held = self.position(cx.value());
-        let unlisted = self.unlisted_face().0.filter(|_| held.is_none() && cx.value().is_some());
+        let unheld = match cx.value() {
+            Some(_) => self.unlisted_face().0.cloned().filter(|_| held.is_none()),
+            None => Some(self.mixed_word(&cx.words::<PickerWords>())),
+        };
         let numeric = match held.and_then(|held| stops.iter().position(|&stop| stop == held)) {
             Some(at) => Numeric::new(at as f64, range).text(cx.env.resolve(self.entries[stops[at]].label()).as_str()),
-            None => match unlisted {
+            None => match &unheld {
                 Some(text) => Numeric::empty(range).text(cx.env.resolve(text).as_str()),
                 None => Numeric::empty(range),
             },
         };
+        let unlisted = unheld.as_ref().filter(|_| cx.value().is_some());
         // A select with a tooltip keeps it as its description, as every control does; one without describes its value.
         if cx.resolved.tooltip.is_none()
             && let Some(text) = held.map(|at| cx.env.resolve(self.entries[at].label())).or_else(|| unlisted.map(|label| cx.env.resolve(label)))
@@ -579,6 +612,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let mut header_menu = self.header_menu.as_mut();
         let mut list_actions = self.list_actions.as_mut();
         let mut acted = false;
+        let reports_hover = self.hover_preview.is_some() && cx.resolved.enabled && !cx.resolved.read_only;
+        let mut hovered = None;
         let list = cx.id.with("options");
         let overlay = Overlay::dropdown().list(list);
         // The list as tall as its options within the screen, not the dropdown's share of the window.
@@ -645,6 +680,9 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                         _ => row,
                     }
                 });
+            if reports_hover {
+                hovered = shown.shown.iter().find(|row| row.hovered).map(|row| row.key);
+            }
             // Where the lead ends the pass, as a row of the unnarrowed list: an entry.
             let lead = lead_position(ui.ctx(), shown.response.id).filter(|_| query.trim().is_empty());
             if let Some(actions) = list_actions.as_mut() {
@@ -681,6 +719,18 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 _ => {}
             }
         }
+        let hover = hovered
+            .filter(|_| picked.is_none() && !acted && ui.closing(popup).is_none() && popup.is_open(cx))
+            .and_then(|at| entries.get(at))
+            .filter(|entry| entry.is_item() && entry.is_enabled())
+            .and_then(Entry::value)
+            .cloned()
+            .and_then(|value| hover_preview::accepted(&mut self.value, value));
+        if let Some(output) = self.hover_preview.as_deref_mut() {
+            *output = hover_preview::follow(cx, hover);
+        } else {
+            hover_preview::remove::<_, T>(cx);
+        }
         if let Some(value) = picked.and_then(|at| entries.get(at)).and_then(Entry::value) {
             cx.propose(value.clone());
             cx.commit();
@@ -700,7 +750,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let held = self.position(cx.value());
-        let mixed = cx.words::<PickerWords>().mixed.clone();
+        let mixed = self.mixed_word(&cx.words::<PickerWords>());
         let (text, muted) = self.shown(cx.value(), &mixed);
         let text = text.map_or(Label::Empty, |text| cx.env.resolve(text));
         let mut face = self.marked(SelectFace::new(text).fit(self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0)).role(self.look.role()));

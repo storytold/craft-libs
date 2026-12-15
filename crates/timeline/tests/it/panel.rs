@@ -117,10 +117,14 @@ struct Sequence {
     through_edits: Vec<ClipId>,
     /// Mark In and Mark Out.
     in_out: (Option<Tick>, Option<Tick>),
+    /// `clips` and `transitions` return only what the asked range holds, as a host's do.
+    cull: bool,
     /// A second header line under each track's name.
     detail: Option<&'static str>,
     /// Whether snapping is on.
     snap: bool,
+    /// Whether the playhead snaps too.
+    snap_playhead: bool,
 }
 
 impl TimelineModel for Sequence {
@@ -148,8 +152,9 @@ impl TimelineModel for Sequence {
         self.in_out
     }
 
-    fn transitions(&self, track: TrackId, _: TimeRange) -> Vec<craft_timeline::ui::TransitionInfo> {
-        if track == V1 { self.transitions.clone() } else { Vec::new() }
+    fn transitions(&self, track: TrackId, visible: TimeRange) -> Vec<craft_timeline::ui::TransitionInfo> {
+        let shown = |info: &&craft_timeline::ui::TransitionInfo| track == V1 && (!self.cull || info.span.overlaps(&visible));
+        self.transitions.iter().filter(shown).cloned().collect()
     }
 
     fn through_edits(&self, track: TrackId, _: TimeRange) -> Vec<ClipId> {
@@ -183,10 +188,10 @@ impl TimelineModel for Sequence {
             .collect()
     }
 
-    fn clips(&self, track: TrackId, _: TimeRange) -> Vec<ClipInfo<'_>> {
+    fn clips(&self, track: TrackId, visible: TimeRange) -> Vec<ClipInfo<'_>> {
         self.clips
             .iter()
-            .filter(|(_, on, _)| *on == track)
+            .filter(|(_, on, range)| *on == track && (!self.cull || range.overlaps(&visible)))
             .map(|&(id, track, range)| {
                 let source = self.media.iter().find(|(clip, _)| *clip == id).map(|(_, media)| *media);
                 ClipInfo { id, track, range, name: "Clip", label: None, enabled: !self.disabled.contains(&id), source, ..Default::default() }
@@ -235,11 +240,12 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     }
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
     let (switch_parts, places) = (sequence.switch_parts.clone(), sequence.places.clone());
-    let (lead, span_drops, snap) = (sequence.lead, sequence.span_drops, sequence.snap);
+    let (lead, span_drops, snap, snap_playhead) = (sequence.lead, sequence.span_drops, sequence.snap, sequence.snap_playhead);
     // Keyed as a host keys it, so each track row carries its track key.
     let mut timeline = Timeline::new("Timeline", &mut *sequence)
         .automation_key("timeline")
         .snap(snap)
+        .snap_playhead(snap_playhead)
         .tool(tool)
         .no_modifier_trims(no_modifier_trims)
         .switch_parts(switch_parts);
@@ -347,8 +353,10 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         transitions: Vec::new(),
         through_edits: Vec::new(),
         in_out: (None, None),
+        cull: false,
         detail: None,
         snap: false,
+        snap_playhead: true,
     }));
     let shown = sequence.clone();
     let mut fixture = Fixture::new(move |ui| show(&shown, ui));
@@ -829,6 +837,40 @@ fn a_scrub_near_out_lands_where_the_band_ends_with_snapping_on_or_with_shift() {
     let end = RATE.tick_of(MARK_OUT_FRAME + 1);
     assert_eq!(snapping, Some(end), "with snapping on, the scrub lands where the band ends, the bound after the Out frame");
     assert_eq!(shift, snapping, "with snapping off, Shift lands the scrub where snapping does");
+}
+
+/// The playhead stops at a clip's end on any track while it snaps: with snapping on and its own setting on, and with Shift
+/// held whatever either says. Otherwise it goes where the pointer does.
+#[trial]
+fn a_scrub_stops_at_a_clips_end_by_its_setting_or_with_shift() {
+    let end = RATE.snap_nearest(secs(7.0));
+    let mut panel = panel();
+    panel.set(|sequence| sequence.clips = vec![(ClipId(1), V2, TimeRange::from_bounds(Tick::ZERO, end))]);
+    let cases = [
+        (true, true, Modifiers::NONE, true),
+        (true, false, Modifiers::NONE, false),
+        (true, false, Modifiers::SHIFT, true),
+        (false, true, Modifiers::NONE, false),
+        (false, false, Modifiers::SHIFT, true),
+    ];
+    for (snap, snap_playhead, held, stops) in cases {
+        panel.set(|sequence| (sequence.snap, sequence.snap_playhead, sequence.playhead) = (snap, snap_playhead, Tick::ZERO));
+        let to = Pos2::new(panel.at(V2, end.seconds()).x + EDGE_INSET, panel.ruler().rect.center().y);
+        panel.fixture.hold(held);
+        panel.fixture.drag_at(to + Vec2::new(SCRUB_TRAVEL, 0.0), Vec2::new(-SCRUB_TRAVEL, 0.0));
+        panel.fixture.hold(Modifiers::NONE);
+        let at = panel.sequence.borrow().playhead;
+        assert_eq!(at == end, stops, "snapping {snap}, the playhead's {snap_playhead}, {held:?}: {at:?} against {end:?}");
+        // the pointer is let go past the clip's end: a playhead that did not stop there followed it, and did not stay behind
+        assert!(stops || at > end, "snapping {snap}, the playhead's {snap_playhead}, {held:?}: {at:?} follows the pointer past {end:?}");
+        // ...and is under the pointer, to the frame
+        let frame = panel.at(V2, (end + RATE.tick_of(1)).seconds()).x - panel.at(V2, end.seconds()).x;
+        let off = (panel.at(V2, at.seconds()).x - to.x).abs();
+        assert!(
+            stops || off <= frame,
+            "snapping {snap}, the playhead's {snap_playhead}, {held:?}: {off} points from the pointer, a frame is {frame}"
+        );
+    }
 }
 
 /// Inside a clip, this near one of its edges: within every edge and roll zone the tokens give.
@@ -2450,6 +2492,112 @@ fn a_locked_clip_is_picked_only_where_the_app_lets_locked_clips_be_picked() {
         panel.fixture.drag_hold_at(body, Vec2::new(DRAG_TRAVEL, 0.0));
         panel.fixture.release_at(body + Vec2::new(DRAG_TRAVEL, 0.0));
         assert_eq!(panel.committed_move(), None, "pickable {pickable}: the locked clip does not move");
+    }
+}
+
+/// A wheel turn every frame is a new zoom every frame: the view keeps zooming under it, and does not wait for the wheel
+/// to stop.
+#[trial]
+fn a_zoom_follows_a_wheel_that_keeps_turning() {
+    let mut panel = panel();
+    let shown = |panel: &Panel| panel.sequence.borrow().axis.expect("the panel ran its body").view.points_per_second;
+    let rest = shown(&panel);
+    for _ in 0..20 {
+        panel.sequence.borrow_mut().view.points_per_second *= 1.05;
+        panel.fixture.advance(1.0 / 60.0).frame(Vec::new());
+    }
+    let asked = panel.sequence.borrow().view.points_per_second;
+    assert!(shown(&panel) > (rest * asked).sqrt(), "more than half way after a third of a second: {rest} to {asked}, now {}", shown(&panel));
+    panel.fixture.advance(2.0).settle();
+    assert!((shown(&panel) - asked).abs() / asked < 1e-3, "it arrives: {asked}, now {}", shown(&panel));
+}
+
+/// A zoom the app sets after the timeline rested eases from the zoom at rest: the time at rest is no part of the ease.
+#[trial]
+fn a_zoom_set_after_a_rest_eases() {
+    let mut panel = panel();
+    let shown = |panel: &Panel| panel.sequence.borrow().axis.expect("the panel ran its body").view.points_per_second;
+    let rest = shown(&panel);
+    panel.sequence.borrow_mut().view.points_per_second *= 2.0;
+    panel.fixture.advance(1.0).frame(Vec::new());
+    assert!((shown(&panel) - rest).abs() / rest < 1e-3, "the ease starts at the zoom at rest: {rest}, now {}", shown(&panel));
+    panel.fixture.advance(1.0 / 60.0).frame(Vec::new());
+    let easing = shown(&panel);
+    assert!(easing > rest * 1.01 && easing < rest * 1.99, "it eases: {rest} to {}, now {easing}", rest * 2.0);
+    panel.fixture.advance(2.0).settle();
+    assert!((shown(&panel) - rest * 2.0).abs() / rest < 1e-3, "it arrives, now {}", shown(&panel));
+}
+
+/// While a zoom in eases, the panel still shows the clips on both sides that will be out of view at its end.
+#[trial]
+fn a_zoom_in_keeps_the_clips_in_view_while_it_eases() {
+    let mut panel = panel();
+    let faces: Faces = Rc::default();
+    let ends = [(ClipId(1), 5.0, 7.2), (ClipId(4), 26.5, 29.0)];
+    panel.set(|sequence| {
+        sequence.cull = true;
+        sequence.faces = Some(faces.clone());
+        sequence.clips = ends.iter().map(|&(clip, from, to)| (clip, V1, span(from, to))).collect();
+    });
+    let middle = panel.at(V1, 15.0);
+    panel.fixture.frame(vec![moved(middle)]);
+    let turn = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::Y * 100.0,
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::ALT,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    panel.fixture.hold(Modifiers::ALT).frame(vec![turn]).hold(Modifiers::NONE);
+    let mut eased = [0, 0];
+    for _ in 0..30 {
+        faces.borrow_mut().clear();
+        panel.fixture.advance(1.0 / 60.0).frame(Vec::new());
+        let (axis, row) = (panel.sequence.borrow().axis.expect("the panel ran its body"), panel.shown_row(V1));
+        for (count, (clip, from, to)) in eased.iter_mut().zip(ends) {
+            let (from, to) = (axis.x_of(secs(from), row.lane_left), axis.x_of(secs(to), row.lane_left));
+            if to > row.lane_left + SLACK && from < row.rect.right() - SLACK {
+                *count += 1;
+                assert!(faces.borrow().iter().any(|(shown, _)| *shown == clip), "{clip:?} is in view, {from} to {to}, and not shown");
+            }
+        }
+    }
+    assert!(eased.iter().all(|frames| (1..30).contains(frames)), "premise: both clips left the view as the zoom eased: {eased:?}");
+}
+
+/// A drag of a transition ends the gesture it began, also when a zoom under it takes the transition out of view
+/// and the host no longer lists it.
+#[trial]
+fn a_transition_drag_ends_when_the_zoom_takes_the_transition_out_of_view() {
+    for escape in [false, true] {
+        let mut panel = panel();
+        let dissolve = craft_timeline::ui::TransitionInfo::new(1, span(32.0, 35.0), secs(33.5)).name("Dissolve");
+        panel.set(|sequence| {
+            sequence.cull = true;
+            sequence.transitions = vec![dissolve];
+        });
+        let body = keyed_target(&panel.fixture, "timeline.transition.1").rect;
+        let from = body.left_center() + Vec2::new(body.width() * 0.3, 0.0);
+        panel.fixture.drag_hold_at(from, Vec2::new(-DRAG_TRAVEL, 0.0));
+        panel.sequence.borrow_mut().view.points_per_second *= 1.5;
+        panel.fixture.frame(Vec::new()).advance(2.0).settle();
+        let view = panel.sequence.borrow().view;
+        let asked = TimeRange::from_bounds(view.start, view.time_at(panel.shown_row(V1).rect.width(), 0.0));
+        assert!(!asked.overlaps(&span(32.0, 35.0)), "premise: the host lists the transition no longer: {asked:?}");
+        if escape {
+            panel.escape();
+        }
+        panel.fixture.release_at(from - Vec2::new(DRAG_TRAVEL, 0.0));
+        panel.fixture.settle();
+        let events: Vec<_> =
+            panel.edits().into_iter().filter_map(|edit| if let TimelineEdit::Transition(event) = edit { Some(event) } else { None }).collect();
+        let begun: Vec<_> = events.iter().filter(|event| matches!(event, EditEvent::Begin { .. })).map(EditEvent::id).collect();
+        assert_eq!(begun.len(), 1, "premise: the drag began one gesture: {events:?}");
+        let ends: Vec<_> = events.iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).collect();
+        assert!(
+            matches!(ends[..], [end] if end.id() == begun[0] && matches!(end, EditEvent::Cancel { .. }) == escape),
+            "escape {escape}: the gesture ends once, as the press does: {events:?}"
+        );
     }
 }
 

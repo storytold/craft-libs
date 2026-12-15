@@ -1528,6 +1528,73 @@ fn a_typed_value_past_a_rows_range_is_clamped_and_the_host_takes_one_range_alert
     assert!(!alert(), "and raises no alert");
 }
 
+// Enter on a value typed past a row's range clamps it and raises the range alert in the same pass. The dialog does not
+// also answer OK with the clamped value: it stays open with the alert, as the reference's Batch does with Starting
+// Serial # 12345 (photocraft#13893). A second Enter answers OK with the closest value.
+#[trial]
+fn enter_on_a_value_past_a_rows_range_alerts_and_keeps_the_dialog_open() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "light", DialogFields::new(), light));
+    fixture.idle(6);
+    let field = fixture.by_label("Size").expect("the size field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("0");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(host.borrow_mut().take_keyed::<HostedParamDialog>().is_none(), "the Enter that clamps answers nothing");
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().int("size")).flatten(), Some(1), "the dialog stays open with 0 clamped to 1");
+    assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(true), "the open dialog holds the range alert");
+
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let answered = host.borrow_mut().take_keyed::<HostedParamDialog>();
+    assert!(
+        matches!(answered, Some((DialogResult::Ok(ref result), _)) if result.fields.int("size") == Some(1)),
+        "a second Enter answers OK with the closest value"
+    );
+}
+
+/// An empty value past 2^53, which an f64 would round.
+const BIG: i64 = 9_007_199_254_740_993;
+
+/// Batch's Starting Serial # (photocraft#13893): an int row whose emptied text is 0, beside one without an empty value,
+/// one whose empty value lies past its range, and one whose empty value an f64 cannot hold.
+fn serial(fields: &mut DialogFields) -> ParamDialog<'_> {
+    let params = vec![
+        Param::new("serial", "Serial", ParamKind::int(Some(0), Some(9999), 1)).empty_value(0),
+        Param::new("count", "Count", ParamKind::int(Some(0), Some(9999), 5)),
+        Param::new("start", "Start", ParamKind::int(Some(10), Some(9999), 20)).empty_value(0),
+        Param::new("big", "Big", ParamKind::int(None, None, 1)).empty_value(BIG),
+    ];
+    ParamDialog::new("serial", "Batch", params).values(Bind::bound(fields))
+}
+
+// An int row with an empty value takes it when its text is emptied and the field is left, with no range alert; a row
+// without one keeps its value.
+#[trial]
+fn an_emptied_int_row_takes_its_empty_value() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "serial", DialogFields::new(), serial));
+    fixture.idle(6);
+    let empty = |fixture: &mut Fixture, label: &str| {
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE);
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+    };
+    let int = |key: &str| on_dialog(&host, |dialog| dialog.fields().int(key)).flatten();
+    assert_eq!((int("serial"), int("count")), (Some(1), Some(5)), "the rows open with their defaults");
+    empty(&mut fixture, "Serial");
+    assert_eq!(int("serial"), Some(0), "an emptied Serial is its empty value, 0");
+    empty(&mut fixture, "Count");
+    assert_eq!(int("count"), Some(5), "an emptied row without an empty value keeps its value");
+    empty(&mut fixture, "Start");
+    assert_eq!(int("start"), Some(10), "an empty value below the row's range is held to its minimum");
+    empty(&mut fixture, "Big");
+    assert_eq!(int("big"), Some(BIG), "an empty value is kept whole, not rounded through an f64");
+    assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(false), "emptying raises no range alert");
+}
+
 /// Runs a one-row dialog for `row`; the values of its answer are filed in the returned cell.
 fn single_row(row: Param) -> (Fixture, Rc<RefCell<Option<DialogFields>>>) {
     let answered = Rc::new(RefCell::new(None::<DialogFields>));
@@ -2278,4 +2345,98 @@ fn a_param_dialogs_own_values_reach_its_rows() {
     assert!(name > format + 1.0, "by default the shorter caption stands against its control: {name} {format}");
     let (name, format) = caption_lefts(true);
     assert!((name - format).abs() <= 0.5, "under the dialog's Start the captions start together: {name} {format}");
+}
+
+/// A dialog of degree rows over -180 to 180: Rotation and Popup keep three decimals (Popup in a popup slider), Turn
+/// keeps two, Snapped keeps two with a set step of a quarter, Coarse keeps two with a set step of a tenth and Fine
+/// keeps twelve.
+fn angle_rows(fields: Rc<RefCell<DialogFields>>) -> Fixture {
+    use craft_ui::value_drag::SliderScale;
+    let row = |key: &'static str, name: &'static str, value: f64, places: u32| {
+        Param::new(key, name, ParamKind::range(-180.0, 180.0, value, SliderScale::Linear)).decimals(places).unit(UnitKind::Degrees)
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = vec![
+            row("rotation", "Rotation", 35.264, 3),
+            row("turn", "Turn", 45.0, 2),
+            row("popup", "Popup", 35.264, 3).popup_slider(),
+            row("snapped", "Snapped", 10.0, 2).step(0.25),
+            row("coarse", "Coarse", 10.04, 2).step(0.1),
+            row("fine", "Fine", 0.000000000001, 12),
+        ];
+        let mut held = fields.borrow_mut();
+        ParamDialog::new("angles", "Angles", rows).values(Bind::bound(&mut *held)).show(ui);
+    });
+    fixture.room(Vec2::new(1440.0, 900.0));
+    fixture.settle();
+    fixture
+}
+
+/// The text of the number field named `label`; a range row's slider carries the same name.
+fn spin_text(fixture: &Fixture, label: &str) -> String {
+    let field = fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some(label))
+        .unwrap_or_else(|| panic!("the {label} field"));
+    fixture.tree().value_of(field.node).unwrap_or_default().to_owned()
+}
+
+/// Types `text` into the number field named `label` and moves on with Tab.
+fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
+    let field = fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some(label))
+        .unwrap_or_else(|| panic!("the {label} field"));
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+}
+
+/// A range row shows the decimals it keeps where its unit shows fewer (vectorcraft#12264): 35.264 degrees shows all
+/// three, in a slider row and in a popup slider row, and a whole 45 shows no decimals. A typed angle keeps the row's
+/// decimals, and a row with a set step still snaps a typed angle to it and shows the step's decimals.
+#[trial]
+fn a_range_row_shows_the_decimals_it_keeps_where_its_unit_shows_fewer() {
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = angle_rows(fields.clone());
+    let number = |key: &str| fields.borrow().number(key);
+
+    let rotation = spin_text(&fixture, "Rotation");
+    assert!(rotation.starts_with("35.264"), "Rotation shows its three decimals: {rotation:?}");
+    let popup = spin_text(&fixture, "Popup");
+    assert!(popup.starts_with("35.264"), "the popup slider row shows its three decimals: {popup:?}");
+    let turn = spin_text(&fixture, "Turn");
+    assert!(turn.starts_with("45") && !turn.contains(['.', ',']), "a whole angle shows no decimals: {turn:?}");
+    let fine = spin_text(&fixture, "Fine");
+    assert!(fine.starts_with("0.000000000001"), "Fine shows its twelfth decimal: {fine:?}");
+    let coarse = spin_text(&fixture, "Coarse");
+    assert!(coarse.starts_with("10.04"), "Coarse shows the hundredths it stores: {coarse:?}");
+
+    type_into(&mut fixture, "Rotation", "12.3456");
+    assert_eq!(number("rotation"), Some(12.346), "a typed angle rounds to the row's three decimals");
+    let rotation = spin_text(&fixture, "Rotation");
+    assert!(rotation.starts_with("12.346"), "and shows them: {rotation:?}");
+    type_into(&mut fixture, "Turn", "35.26");
+    assert_eq!(number("turn"), Some(35.26), "Turn keeps two decimals");
+    let turn = spin_text(&fixture, "Turn");
+    assert!(turn.starts_with("35.26"), "and shows them: {turn:?}");
+    type_into(&mut fixture, "Snapped", "12.34");
+    assert_eq!(number("snapped"), Some(12.25), "a row with a set step snaps a typed angle to it");
+    let snapped = spin_text(&fixture, "Snapped");
+    assert!(snapped.starts_with("12.25"), "and shows both decimals: {snapped:?}");
+
+    type_into(&mut fixture, "Coarse", "10");
+    assert_eq!(number("coarse"), Some(10.0), "Coarse takes a typed 10");
+    for (label, key, expected) in [("Coarse", "coarse", 10.1), ("Fine", "fine", 2e-12)] {
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some(label))
+            .unwrap_or_else(|| panic!("the {label} field"));
+        fixture.click(&field).settle();
+        fixture.key(egui::Key::ArrowUp, Modifiers::ALT).settle();
+        assert_eq!(number(key), Some(expected), "Alt+Up moves {label} by a full step");
+    }
 }

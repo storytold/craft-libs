@@ -56,6 +56,11 @@ pub struct TrackConfig {
     pub media_start: Option<i64>,
     /// `hdlr` name; a sensible default is used when `None`.
     pub handler_name: Option<String>,
+    /// Track title written to `trak/udta/name` (the stream `title` ffmpeg/OBS write), when
+    /// set; read back as the demuxed track's `name`. Control characters are dropped when
+    /// writing, and the title is truncated to 255 bytes on a char boundary so the plain
+    /// written form cannot be misread as a length-prefixed one on the way back in.
+    pub name: Option<String>,
     /// Audio pre-roll: puts every sample in a `roll` sample group (`sgpd` + `sbgp`, ISO/IEC
     /// 14496-12 §10.1) with this roll distance, the number of samples a decoder must decode before
     /// (negative) a sample for its output to be correct; -1 for AAC. Apple's decoders take an AAC
@@ -67,7 +72,16 @@ pub struct TrackConfig {
 impl TrackConfig {
     /// Configuration for `entry` and a media `timescale` in ticks per second, with language `und`, no edits and no handler name.
     pub fn new(entry: SampleEntry, timescale: u32) -> Self {
-        TrackConfig { entry, timescale, language: "und".into(), edits: Vec::new(), media_start: None, handler_name: None, roll_distance: None }
+        TrackConfig {
+            entry,
+            timescale,
+            language: "und".into(),
+            edits: Vec::new(),
+            media_start: None,
+            handler_name: None,
+            name: None,
+            roll_distance: None,
+        }
     }
 }
 
