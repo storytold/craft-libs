@@ -77,6 +77,7 @@ impl Package {
         for (i, (index, entry)) in entries.iter().enumerate() {
             if skip && work >= limits.max_work {
                 log::warn!("opc: decompression budget spent; skipping the remaining {} entries", entries.len().saturating_sub(i));
+                skipped.extend(entries[i..].iter().filter(|(_, name)| !name.ends_with('/')).map(|(_, name)| stored_name(name)));
                 break;
             }
             if entry.ends_with('/') {
@@ -87,6 +88,7 @@ impl Package {
             if size > limits.max_part {
                 if skip {
                     log::warn!("opc: skipping oversized part {name} ({size} bytes)");
+                    skipped.push(name);
                     continue;
                 }
                 return Err(Error::PartTooLarge { part: name, limit: limits.max_part });
@@ -97,6 +99,7 @@ impl Package {
                 // It fits the part limit but not what is left: refused before inflating anything.
                 if skip {
                     log::warn!("opc: part {name} exceeds size limits; skipped");
+                    skipped.push(name);
                     continue;
                 }
                 return Err(Error::PackageTooLarge { limit: limits.max_total.min(limits.max_work) });

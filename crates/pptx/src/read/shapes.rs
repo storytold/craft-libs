@@ -485,23 +485,8 @@ fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> S
     } else {
         uri.rsplit('/').next().unwrap_or("Object").to_string()
     };
-    // Keep the parts it points to so a save writes it back whole. A part with relationships
-    // of its own, or an external link, can't be carried: the save then falls back to the preview.
-    let parts = xmlx::rel_refs(e)
-        .into_iter()
-        .map(|id| {
-            let rel = part.rels.by_id(&id).filter(|r| !r.external)?;
-            let pkg = imp.pkg;
-            if *imp.has_rels.entry(craft_opc::normalize(&rel.target)).or_insert_with(|| !pkg.rels(&rel.target).list.is_empty()) {
-                return None;
-            }
-            let (kind, target) = (rel.ty.clone(), rel.target.clone());
-            let media = if rel.kind() == "diagramData" { diagram_data(imp, &target) } else { imp.media_for(&target) };
-            Some((id, kind, media?))
-        })
-        .collect::<Option<Vec<_>>>()
-        .unwrap_or_default();
-    s.kind = ShapeKind::Opaque { xml: part.keep(e), preview, label, parts };
+    let (parts, part_rels) = super::objects::capture(imp, part, e).unwrap_or_default();
+    s.kind = ShapeKind::Opaque { xml: part.keep(e), preview, label, parts, part_rels };
     s
 }
 
@@ -544,7 +529,7 @@ fn vml_index(pkg: &crate::package::Package, vml: &str) -> std::collections::Hash
 /// A diagram's data part, without the link to its cached drawing: that link is a slide
 /// relationship id, which a save renumbers. Only diagrams whose drawing is missing or empty get
 /// here, and those are drawn from their data.
-fn diagram_data(imp: &mut Imp, target: &str) -> Option<crate::MediaId> {
+pub(super) fn diagram_data(imp: &mut Imp, target: &str) -> Option<crate::MediaId> {
     let norm_target = craft_opc::normalize(target);
     if let Some(&id) = imp.media_by_part.get(&norm_target) {
         return Some(id);

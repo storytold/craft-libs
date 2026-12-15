@@ -456,7 +456,7 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
             }
             w.close();
         }
-        ShapeKind::Opaque { xml, preview, label, parts } => opaque(w, x, o, cx, s, xml, *preview, label, parts),
+        ShapeKind::Opaque { xml, preview, label, parts, part_rels } => opaque(w, x, o, cx, s, xml, *preview, label, parts, part_rels),
     }
 }
 
@@ -875,6 +875,7 @@ fn opaque(
     preview: Option<crate::MediaId>,
     label: &str,
     parts: &[(String, String, crate::MediaId)],
+    part_rels: &[crate::PartRel],
 ) {
     // Kept XML is written back as it was when every part it references was kept too, with those
     // parts re-added under this slide's relationship ids.
@@ -892,6 +893,7 @@ fn opaque(
                 Some((r.clone(), x.media_rel(o, *m, kind)?))
             })
             .collect::<Option<std::collections::HashMap<_, _>>>()
+            .filter(|_| x.kept_part_rels(part_rels).is_some())
         {
             let mut root = doc.root;
             set_rel_ids(&mut root, &ids, 0);
