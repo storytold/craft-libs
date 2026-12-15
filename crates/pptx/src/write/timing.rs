@@ -662,13 +662,14 @@ fn kept_with_file_ids(kept: &[KeptSequence], idmap: &IdMap) -> (Vec<El>, Vec<El>
     (seqs, builds)
 }
 
-/// The next group (`grpId`) of each shape after those the kept builds use, which stay theirs.
-fn kept_groups(kept_builds: &[El]) -> std::collections::HashMap<u32, u32> {
+/// The next group (`grpId`) of each shape after those the kept builds use, which stay theirs. It is
+/// past the range of a group once a kept build uses the last one.
+fn kept_groups(kept_builds: &[El]) -> std::collections::HashMap<u32, u64> {
     let mut grp_count = std::collections::HashMap::new();
     for b in kept_builds {
         if let (Some(spid), Some(g)) = (b.attr_u32("spid"), b.attr_u32("grpId")) {
             let c = grp_count.entry(spid).or_insert(0);
-            *c = (*c).max(g.saturating_add(1));
+            *c = (*c).max(u64::from(g) + 1);
         }
     }
     grp_count
@@ -752,12 +753,11 @@ pub fn timing(w: &mut Writer, x: &mut Exp, anims: &[Animation], kept: &[KeptSequ
                 // Past the groups the kept builds use; none is left after a kept `grpId` at the
                 // top of the range, and the effect is left out rather than share one.
                 let c = grp_count.entry(spid).or_insert(0);
-                let g = *c;
-                let Some(next) = c.checked_add(1) else {
+                let Ok(g) = u32::try_from(*c) else {
                     log::warn!("pptx: no build group left for an animation on shape {spid}; it was left out");
                     continue;
                 };
-                *c = next;
+                *c += 1;
                 g
             }
         };

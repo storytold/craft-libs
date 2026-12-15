@@ -289,6 +289,16 @@ fn a_kept_build_group_at_the_top_of_the_range_is_not_shared() {
     let xml = slide_xml(&p);
     assert_eq!(xml.matches(r#"grpId="4294967295""#).count(), 1, "only the kept build has that group: {xml}");
     assert!(!xml.contains(r#"grpId="0""#), "{xml}");
+    // A kept build one below the top leaves the last group free: the animation takes it.
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    slide.kept_sequences[0].builds = vec![format!(r#"<p:bldP spid="{}" grpId="4294967294" animBg="1" {NS_P}/>"#, content.0)];
+    let xml = slide_xml(&p);
+    assert_eq!(xml.matches(r#"grpId="4294967294""#).count(), 1, "the kept build keeps its group: {xml}");
+    assert!(
+        xml.contains(r#"<p:bldP spid="#) && xml.matches(r#"grpId="4294967295""#).count() == 2,
+        "the animation and its build entry take the last group: {xml}"
+    );
+    assert_eq!(round(&p).slides[0].animations.len(), 1, "and it is read back");
 }
 
 /// A prefix the file binds on `p:timing`, not on the slide root, stays bound in a kept sequence
