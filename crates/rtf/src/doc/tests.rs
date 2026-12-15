@@ -3004,26 +3004,29 @@ fn a_heading_keeps_its_lines_without_a_second_keepn() {
     assert_eq!(keep_flags(&import(out.as_bytes()).unwrap())[0], (Some(true), Some(true)));
 }
 
-/// `\keep` and `\keepn` in a paragraph style reach its paragraphs, through `\sbasedon` too,
-/// while a direct `\keep0`/`\keepn0` wins over the style and a direct `\keep`/`\keepn` wins
-/// over a style that turns them off.
+/// `\keep` and `\keepn` in a paragraph style reach its paragraphs, through `\sbasedon` too (a
+/// child with no keep words of its own inherits both), while a direct `\keep0`/`\keepn0` wins
+/// over the style and a direct `\keep`/`\keepn` wins over a style that turns them off.
 #[test]
 fn keep_and_keepn_from_a_paragraph_style_are_read() {
     let d = import(
-        br"{\rtf1\ansi{\stylesheet{\s0 Normal;}{\s1\keep\keepn Base;}{\s2\sbasedon1\keepn0 Child;}{\s3\keep0\keepn0 Off;}}\pard\s1 Styled\par\pard\s2\keep0 Child\par\pard\s0 Plain\par\pard\s3\keep\keepn Direct\par}",
+        br"{\rtf1\ansi{\stylesheet{\s0 Normal;}{\s1\keep\keepn Base;}{\s2\sbasedon1\keepn0 Child;}{\s3\keep0\keepn0 Off;}{\s4\sbasedon1 Heir;}}\pard\s1 Styled\par\pard\s4 Heir\par\pard\s2\keep0 Child\par\pard\s0 Plain\par\pard\s3\keep\keepn Direct\par}",
     )
     .unwrap();
     let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
-    assert_eq!(paras.len(), 4, "{:?}", d.body.len());
+    assert_eq!(paras.len(), 5, "{:?}", d.body.len());
     assert_eq!(paras[0].props.keep_lines, Some(true), "the style's keep carries");
     assert_eq!(paras[0].props.keep_next, Some(true), "the style's keepn carries");
+    // A child style with no keep words of its own inherits both from its `\sbasedon` base.
+    assert_eq!(paras[1].props.keep_lines, Some(true), "the child style inherits its base's keep");
+    assert_eq!(paras[1].props.keep_next, Some(true), "the child style inherits its base's keepn");
     // `\keepn0` in the child style turns the base's keepn off; direct `\keep0` turns keep off.
-    assert_eq!(paras[1].props.keep_next, None, "the child style's keepn0 wins over its base");
-    assert_eq!(paras[1].props.keep_lines, None, "the paragraph's keep0 wins over the style");
-    assert_eq!(paras[2].props.keep_next, None, "style flags do not leak to Normal");
-    assert_eq!(paras[2].props.keep_lines, None, "style flags do not leak to Normal");
-    assert_eq!(paras[3].props.keep_next, Some(true), "direct keepn wins over the style's keepn0");
-    assert_eq!(paras[3].props.keep_lines, Some(true), "direct keep wins over the style's keep0");
+    assert_eq!(paras[2].props.keep_next, None, "the child style's keepn0 wins over its base");
+    assert_eq!(paras[2].props.keep_lines, None, "the paragraph's keep0 wins over the style");
+    assert_eq!(paras[3].props.keep_next, None, "style flags do not leak to Normal");
+    assert_eq!(paras[3].props.keep_lines, None, "style flags do not leak to Normal");
+    assert_eq!(paras[4].props.keep_next, Some(true), "direct keepn wins over the style's keepn0");
+    assert_eq!(paras[4].props.keep_lines, Some(true), "direct keep wins over the style's keep0");
 }
 
 /// Widow control off through the document default survives RTF export when the paragraph also
