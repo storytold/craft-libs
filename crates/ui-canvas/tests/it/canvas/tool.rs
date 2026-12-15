@@ -8,8 +8,8 @@ use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{
     Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, Momentary, MomentaryCommands, MomentaryKeys,
-    MomentaryTool, NavigationOptions, ScrollBounds, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath,
-    ToolPointer, ToolRegion, ViewTarget, canvas_space, tool_pass,
+    MomentaryTool, NavigationOptions, ScrollBounds, ShownBars, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey,
+    ToolPath, ToolPointer, ToolRegion, ViewTarget, canvas_space, tool_pass,
 };
 use craft_ui::canvas_controls::Measure;
 use craft_ui::contract::tooltip::DELAY;
@@ -546,6 +546,58 @@ fn a_tool_hovering_near_the_canvas_edge_scrolls_the_view_while_the_pointer_rests
 
     a_hover_past_the_edge_scrolls_nothing_under_a_momentary_tool_a_modal_or_another_canvas();
     an_open_polygon_keeps_its_vertices_while_the_view_scrolls_under_a_resting_pointer();
+}
+
+/// The hover autoscroll rig with the canvas's own scroll bars shown over its edges, as an app
+/// shows them: the vertical bar owns the pointer in the band at the right edge.
+fn band_canvas_with_bars() -> BandCanvas {
+    let tool = Rc::new(RefCell::new(Band { scrolls: true, hovers: 0 }));
+    let view = Rc::new(Cell::new(None::<CanvasView>));
+    let shown_view = Rc::clone(&view);
+    let shown_tool = Rc::clone(&tool);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let at = room.shrink(40.0);
+        let current = shown_view.get().unwrap_or_else(|| CanvasView::new(at, Point::new(600.0, 450.0), 4.0));
+        let mut reply = None;
+        let shown = Canvas::new("Document").document(DOCUMENT).view(current).show_at(ui, at, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut()));
+            }
+        });
+        CanvasScrollbars::new("Scroll bars", Bind::given(current), craft_behavior::kurbo::Rect::new(0.0, 0.0, DOCUMENT.width, DOCUMENT.height))
+            .bars(ShownBars::Both)
+            .show_at(ui, at);
+        let reply = reply.unwrap_or_default();
+        let mut next = reply.view.or(shown.output.view).unwrap_or(current);
+        if let Some(step) = reply.scroll
+            && Autoscroll::scroll(&mut next, step, DOCUMENT).is_some()
+        {
+            ui.ctx().request_repaint();
+        }
+        shown_view.set(Some(next));
+    });
+    fixture.settle();
+    (fixture, tool, view)
+}
+
+/// The scroll bars sit in the edge band a hover autoscroll reads: resting on the right bar still
+/// scrolls the view and hovers the tool (photocraft#23923).
+#[trial]
+fn a_hover_resting_on_the_scroll_bar_still_scrolls_the_view() {
+    let (mut fixture, tool, view) = band_canvas_with_bars();
+    let canvas = fixture.by_role(Role::CANVAS)[0].rect;
+    let centre = |view: &Rc<Cell<Option<CanvasView>>>| view.get().expect("the canvas ran").center;
+    fixture.frame(vec![pointer::moved(Pos2::new(canvas.right() - 2.0, canvas.center().y))]);
+    let (entered, hovers) = (centre(&view), tool.borrow().hovers);
+    fixture.idle(3);
+    assert!(
+        centre(&view).x > entered.x,
+        "resting on the right scroll bar scrolls the view right: {entered:?} -> {:?} (hovers {hovers} -> {})",
+        centre(&view),
+        tool.borrow().hovers
+    );
+    assert!(tool.borrow().hovers >= hovers + 3, "the tool hovers while the pointer rests on the bar");
 }
 
 /// A tool that keeps the points it was clicked at, as a polygon tool keeps its vertices, and autoscrolls on hover.
