@@ -382,7 +382,13 @@ fn props_kind(doc: &Document, props: &ParaProps, blank: bool) -> (Kind, Option<L
         Some(ListInfo {
             ordered: !matches!(lv.format, NumFormat::Bullet | NumFormat::None),
             level: n.level.min(8),
-            start: lv.start,
+            // The num's own start override for this level wins over the level definition's, as in
+            // the model's counters (Word's "Set numbering value").
+            start: doc
+                .numbering
+                .num(n.num)
+                .and_then(|x| x.start_overrides.iter().find(|(l, _)| (*l).min(8) == n.level.min(8)))
+                .map_or(lv.start, |(_, s)| *s),
             list: n.num,
             num: n.num,
             label: Some(super::types::Label::of_level(lv.format, &lv.text).placed(lv.indent, lv.hanging, lv.align)),
@@ -639,10 +645,28 @@ fn flow_list(doc: &Document, kind: Kind, list: Option<ListInfo>, p: &Paragraph, 
     }
     if !opts.lists {
         (li.list, li.label) = (0, None);
-    } else if matches!(kind, Kind::Heading(_)) && li.level < 6 && (p.props.numbering.is_none() || numbered_by_outline(doc, p, &li)) {
+    } else if !opts.numbered_headings
+        && matches!(kind, Kind::Heading(_))
+        && li.level < 6
+        && (p.props.numbering.is_none() || numbered_by_outline(doc, p, &li))
+    {
         return None;
     }
+    li.list = list_identity(doc, li.list);
     Some(li)
+}
+
+/// The identity of `num`'s list, the same at every level so its nested items stay in it: the
+/// model counts per abstract list, so nums of one abstract list with no start override are one
+/// continuing sequence and share the first such num's id; a num with a start override is a list
+/// of its own.
+fn list_identity(doc: &Document, num: u32) -> u32 {
+    let restarts = |n: &craft_wordmodel::numbering::Num| !n.start_overrides.is_empty();
+    let Some(n) = doc.numbering.num(num) else { return num };
+    if restarts(n) {
+        return num;
+    }
+    doc.numbering.nums.iter().find(|m| m.abstract_id == n.abstract_id && !restarts(m)).map_or(num, |m| m.id)
 }
 
 /// The spacing and indents a paragraph sets itself (its style's are not included).
