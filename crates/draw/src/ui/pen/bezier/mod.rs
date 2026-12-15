@@ -20,7 +20,7 @@ use craft_behavior::{
     PartRef, PointerButton, PressPhase, PressStart, Roving, Sense,
 };
 use craft_keymap::{Chord, Key, Mods};
-use craft_theme::{Srgba, State};
+use craft_theme::Srgba;
 use craft_ui::canvas::{CanvasSpace, GestureSnap, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, context_click};
 use craft_ui::canvas_controls::{Marquee, MarqueeLook, line_run};
 use craft_ui::contract::{
@@ -1978,16 +1978,13 @@ impl Component for BezierOverlay<'_> {
             while let Some(item) = items.next_if(|item| item.path == at) {
                 match item.kind {
                     Kind::Handle(_) => {
-                        let touched = matches!(cx.part_state(item.part()).state, State::Hover | State::Pressed);
-                        let fill = if !hollow && !touched {
-                            Fill::Path(style.line)
+                        let resolved = if cx.part_if_declared(item.part()).is_some() {
+                            cx.resolve_part(item.part(), handle_fill)
                         } else {
-                            Fill::Style(if cx.part_if_declared(item.part()).is_some() {
-                                cx.resolve_part(item.part(), handle_fill)
-                            } else {
-                                cx.resolve(handle_fill)
-                            })
+                            cx.resolve(handle_fill)
                         };
+                        // A solid end at rest is the path's colour; under the pointer or pressed the fill moves off its rest value.
+                        let fill = if !hollow && resolved == handle_fill.off.rest { Fill::Path(style.line) } else { Fill::Style(resolved) };
                         marks.push(handle_mark(path, item.knot, item.at, fill));
                     }
                     Kind::Anchor if item.shown => {
