@@ -20,7 +20,10 @@ use std::ops::RangeInclusive;
 
 /// Keep the track still while a drag changes the number. Reopening anchors it to the new value.
 #[derive(Clone, Copy, Default)]
-struct SliderOpening(f64);
+struct SliderOpening {
+    value: f64,
+    place: PopupSliderPlace,
+}
 
 impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     pub(super) fn show_presets(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>, rows: &[Entry<NumberPick>]) {
@@ -91,6 +94,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             .filter(|_| restores)
             .map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))))
             .filter(|grid| step.is_none_or(|step| !stops_on_grid(step, range, *grid)));
+        let placement_changed = cx.memory::<SliderOpening>().place != self.popup_slider_place;
+        if popup.is_open(cx) && (popup.changed(cx) || placement_changed) {
+            cx.memory::<SliderOpening>().value = start;
+        }
+        cx.memory::<SliderOpening>().place = self.popup_slider_place;
         let slider = |ui: &mut egui::Ui, _: &mut crate::contract::BodyCx<'_>| {
             let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
             let slider = match grid {
@@ -105,10 +113,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let edit = if self.popup_slider_place == PopupSliderPlace::UnderThumb
             && let Anchor::Rect(arrow) = ui.anchor_part(SLIDER)
         {
-            if popup.is_open(cx) && popup.changed(cx) {
-                cx.memory::<SliderOpening>().0 = start;
-            }
-            let position = SliderScale::Linear.position(range, cx.memory::<SliderOpening>().0) as f32;
+            let position = slider_opening_position(range, cx.memory::<SliderOpening>().value);
             let direction = if ui.is_rtl() { -1.0 } else { 1.0 };
             let owner_scale = cx
                 .core
@@ -225,3 +230,24 @@ impl DisplayOrder<usize> for Presets<'_> {
 }
 
 impl ItemSource<usize> for Presets<'_> {}
+
+fn slider_opening_position(range: &RangeInclusive<f64>, opening: f64) -> f32 {
+    if !opening.is_finite() {
+        return 0.5;
+    }
+    let position = SliderScale::Linear.position(range, opening) as f32;
+    if position.is_finite() { position } else { 0.5 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slider_opening_position;
+
+    #[test]
+    fn non_finite_popup_opening_values_use_the_finite_midpoint() {
+        let range = 0.0..=100.0;
+        assert_eq!(slider_opening_position(&range, 75.0), 0.75);
+        assert_eq!(slider_opening_position(&range, f64::NAN), 0.5);
+        assert_eq!(slider_opening_position(&range, f64::INFINITY), 0.5);
+    }
+}

@@ -717,6 +717,83 @@ fn with_slider(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui
     NumberField::new("Opacity", data.bind("value", Some(50.0))).range(0.0..=100.0).popup_slider(0.0..=100.0).show(ui).into()
 }
 
+/// The popup's thumb and its under-thumb placement use the popup layer's size, including when a small status-bar field
+/// opens a root-sized layer.
+#[trial]
+fn an_under_thumb_popup_uses_its_layer_thumb_size() {
+    use craft_ui::bars::{Bar, BarKind};
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::env::LayerSize;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::PopupSliderPlace;
+
+    fn offset(in_status_bar: bool) -> f32 {
+        let mut fixture = Fixture::new(move |ui| {
+            let field = |ui: &mut Ui| {
+                NumberField::new("Opacity", Bind::given(0.0))
+                    .range(0.0..=100.0)
+                    .popup_slider(0.0..=100.0)
+                    .popup_slider_place(PopupSliderPlace::UnderThumb)
+                    .show(ui);
+            };
+            if in_status_bar {
+                Bar::new("Status", BarKind::Status)
+                    .trailing(|ui, _| {
+                        field(ui);
+                    })
+                    .show(ui, |_, _| {});
+            } else {
+                field(ui);
+            }
+        });
+        fixture.root_value(LayerSize::Root);
+        fixture.room(Vec2::new(480.0, 400.0)).settle();
+        let opener = fixture.by_role(Role::BUTTON).first().expect("the slider opener").center();
+        fixture.click(&opener).settle();
+        let slider = fixture.by_role(Role::SLIDER).first().expect("the popup slider");
+        slider.rect.left() - opener.x
+    }
+
+    let medium_field = offset(false);
+    let small_status_field = offset(true);
+    assert!(
+        (small_status_field - medium_field).abs() <= 1.0,
+        "both root-sized popup sliders use the same thumb placement: medium={medium_field}, small={small_status_field}"
+    );
+}
+
+/// Changing to under-thumb placement while the slider is open anchors it to the current value.
+#[trial]
+fn changing_popup_slider_placement_while_open_uses_the_current_value() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::PopupSliderPlace;
+    use std::rc::Rc;
+
+    fn popup_rect(initial: PopupSliderPlace, next: Option<PopupSliderPlace>) -> Rect {
+        let place = Rc::new(Cell::new(initial));
+        let shown = Rc::clone(&place);
+        let mut fixture = Fixture::new(move |ui| {
+            NumberField::new("Opacity", Bind::given(75.0)).range(0.0..=100.0).popup_slider(0.0..=100.0).popup_slider_place(shown.get()).show(ui);
+        });
+        fixture.room(Vec2::new(640.0, 400.0)).settle();
+        let opener = fixture.by_role(Role::BUTTON).first().expect("the slider opener").center();
+        fixture.click(&opener).settle();
+        if let Some(next) = next {
+            place.set(next);
+            fixture.settle();
+        }
+        fixture.by_role(Role::SLIDER).first().expect("the popup slider").rect
+    }
+
+    let opened_under_thumb = popup_rect(PopupSliderPlace::UnderThumb, None);
+    let changed_while_open = popup_rect(PopupSliderPlace::FieldAligned, Some(PopupSliderPlace::UnderThumb));
+    assert!(
+        (opened_under_thumb.center() - changed_while_open.center()).length() <= 1.0,
+        "placement changes match an opening at the same value: direct={opened_under_thumb:?}, changed={changed_while_open:?}"
+    );
+}
+
 /// Pressing the popup slider's chevron and dragging moves the value at once, and the release closes the slider.
 #[trial]
 fn a_drag_from_the_slider_chevron_moves_the_value_and_its_release_closes_the_slider() {
