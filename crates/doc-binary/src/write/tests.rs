@@ -345,6 +345,24 @@ fn document_properties_round_trip() {
     assert_eq!(r.core.creator, "A. Writer");
 }
 
+/// The DOP's default tab interval, mirrored margins and different odd and even headers are read
+/// back (WordCraft #7300, #7301, #7299): the reader used to leave all three at their defaults.
+#[test]
+fn page_layout_settings_round_trip() {
+    let mut d = doc_of(vec![para("one"), para("two")]);
+    d.settings.default_tab = 43.0;
+    d.settings.mirror_margins = true;
+    d.settings.even_odd_headers = true;
+    let r = round(&d);
+    assert!((r.settings.default_tab - 43.0).abs() < 0.05, "{}", r.settings.default_tab);
+    assert!(r.settings.mirror_margins);
+    assert!(r.settings.even_odd_headers);
+    // Off stays off, and the default interval stays the default.
+    let plain = round(&doc_of(vec![para("one")]));
+    assert!(!plain.settings.mirror_margins && !plain.settings.even_odd_headers);
+    assert_eq!(plain.settings.default_tab, Document::new().settings.default_tab);
+}
+
 #[test]
 fn lists_round_trip() {
     use craft_wordmodel::numbering::{AbstractNum, Level, Num};
