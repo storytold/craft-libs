@@ -10,7 +10,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   automation (`preview_window`, `preview_zoom`). With Match printer resolution on, a still view asks the app for a finer
   picture of only the part in view (`take_detail_ask`, `DetailRequest`, `set_detail`, `DetailPicture`), capped at the
   printer's resolution and 4096 pixels a side, and says when what it shows is below the printer's resolution. Automation
-  lists `preview_detail_dpi`; moved pages drop the old drawing (`DetailPicture::pages` for one piece per page).
+  lists `preview_detail_dpi`; moved pages drop the old drawing (`DetailPicture::pages` for one piece per page). Each
+  ask and picture carries a `generation`, so only the picture for the latest ask is shown. Limitation: the dialog's
+  modal layer blocks the window's own controls in a native window until ui-contract exempts a modal's own windows.
 - New `resolution` module: `printer_resolution` (Windows print ticket, CUPS option), `job_resolution`, `detail_scale`.
   Additive; no existing item changes.
 

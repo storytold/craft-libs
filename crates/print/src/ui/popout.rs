@@ -200,8 +200,7 @@ impl PreviewWindow {
     fn stop(&mut self) {
         let asked = self.asked.take().is_some();
         let shown = self.detail.take().is_some();
-        // An untaken Draw is replaced, so it never reaches the app after the stop.
-        if asked || shown || matches!(self.ask, Some(DetailAsk::Draw(_))) {
+        if asked || shown {
             self.ask = Some(DetailAsk::Stop);
         }
         self.drawing = None;

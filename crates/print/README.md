@@ -363,7 +363,9 @@ printer and never past 4096 pixels a side), and the app answers with `set_detail
 picture of the region or `Some(DetailPicture::pages(..))` for the visible part of each page. A picture for an older ask is
 ignored; moved pages drop it. Automation lists `preview_detail_dpi`, the dots per inch of the finer picture shown
 (`null` without one). `DetailAsk::Stop` means the drawing is no longer needed; when the dialog itself closes the
-app drops its drawing. The window says the resolution it shows and whether it is below the printer's.
+app drops its drawing. The window says the resolution it shows and whether it is below the printer's. Limitation: while the dialog is open,
+its modal layer blocks the window's own buttons, scrolling and close box in a native window; zoom through
+`set_preview_zoom` or automation until ui-contract lets a modal's own windows take input.
 
 `resolution::printer_resolution` reads a printer's default resolution (Windows: its default print ticket; CUPS: its
 `Resolution` option); it can be slow, so call it off the UI thread. `job_resolution` caps it and `detail_scale` picks the
