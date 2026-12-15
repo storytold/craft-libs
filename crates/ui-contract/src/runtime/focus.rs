@@ -1111,16 +1111,28 @@ pub enum PickedIn {
     Layer(Id),
 }
 
+/// Where a pick leaves the focus (`State::picked_focus`).
+pub(super) enum PickedFocus {
+    /// On this stop: the one that held the focus before the menus or the layer opened, or before a menu bar took it.
+    To(StopRec),
+    /// On none: the root holding it gives it up, as the menu bar the menus opened from took it from no stop.
+    Leave(Id),
+}
+
 /// A pick runs, or another activation closes the menus: in this pass, before the picked command fires, focus
 /// returns from what the pick closes to the stop that held it before the outermost menu or the layer opened, or before
-/// a menu bar took it. The command then reaches that stop, as an Edit command picked from a menu reaches the text
-/// field it edits. Focus in nothing the pick closes stays.
+/// a menu bar took it; a menu bar that took it from no stop gives it up. The command then reaches that stop, as an
+/// Edit command picked from a menu reaches the text field it edits. Focus in nothing the pick closes stays.
 #[doc(hidden)]
 pub fn return_from_pick(ctx: &Context, picked: PickedIn) {
     let focused = egui_focus::focused(ctx);
     let acts = with(ctx, |state| {
         state.focus_now = focused;
-        state.picked_focus(picked).map(|rec| state.focus_stop(rec)).unwrap_or_default()
+        match state.picked_focus(picked) {
+            Some(PickedFocus::To(rec)) => state.focus_stop(rec),
+            Some(PickedFocus::Leave(root)) => vec![Act::Surrender(root)],
+            None => Vec::new(),
+        }
     });
     apply(ctx, acts);
 }

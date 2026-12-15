@@ -1,7 +1,7 @@
 //! Focus movement: Tab and F6, roving groups, initial focus, restore, programmatic requests and focus after
 //! removal. Every movement reads last pass's registrations and returns the egui changes to apply.
 
-use super::{Act, BeginIn, DialogFocus, FocusOrigin, FocusTarget, Initial, PickedIn, State, Stop, StopKey, StopRec, TabReach};
+use super::{Act, BeginIn, DialogFocus, FocusOrigin, FocusTarget, Initial, PickedFocus, PickedIn, State, Stop, StopKey, StopRec, TabReach};
 use crate::runtime::egui::focus as egui_focus;
 use crate::runtime::egui::memory::FastMap;
 use craft_behavior::nav::step;
@@ -865,9 +865,11 @@ impl State {
 
     /// Where a pick returns focus before its command runs: the pick closes the menus the walk out of the layer it ran
     /// in crosses (`walk_out`), or the modal layer it was picked in, so focus goes to the opener of the outermost scope
-    /// that closes, or to the stop a menu bar took focus from when that opener is the bar. `None` when focus is in
+    /// that closes, or to the stop a menu bar took focus from when that opener is the bar. A menu bar that took focus
+    /// from no stop (a title the pointer opened, F10 with nothing focused) does not keep it: the focus leaves the menus
+    /// for none, as before the bar had it, so the bar takes no more keys (Escape among them). `None` when focus is in
     /// nothing the pick closes.
-    pub(super) fn picked_focus(&mut self, picked: PickedIn) -> Option<StopRec> {
+    pub(super) fn picked_focus(&mut self, picked: PickedIn) -> Option<PickedFocus> {
         let inside = self.stop_of_focus()?;
         let mut opener = match picked {
             PickedIn::Menus(layer) => {
@@ -884,8 +886,10 @@ impl State {
         {
             self.bar_return = None;
             opener = held;
+        } else if [self.menu_bar, self.record.menu_bar].contains(&Some(opener.0)) {
+            return Some(PickedFocus::Leave(inside.stop.root));
         }
-        self.find_stop(opener)
+        self.find_stop(opener).map(PickedFocus::To)
     }
 
     /// Whether the scope `from` is `scope` or sits inside it.
