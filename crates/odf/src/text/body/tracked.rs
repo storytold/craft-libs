@@ -148,7 +148,7 @@ impl Body<'_> {
             self.para_cont = false;
             for mut p in paras {
                 p.mark_del = Some(Box::new(mark.clone()));
-                self.finish_para(p);
+                self.finish_para(p, Default::default());
             }
             return;
         };
@@ -167,7 +167,8 @@ impl Body<'_> {
         // The host paragraph now ends at the first deleted paragraph's mark.
         cur.mark_del = Some(Box::new(mark.clone()));
         cur.mark_ins = first_mark_ins;
-        self.finish_para(cur);
+        let host = self.para_sizes.last().map(|(size, stated, font)| (size.filter(|_| *stated), font.clone())).unwrap_or_default();
+        self.finish_para(cur, host);
         for (k, mut p) in it.enumerate() {
             if k + 2 == n {
                 // The last deleted paragraph runs on into the rest of the body paragraph.
@@ -176,7 +177,7 @@ impl Body<'_> {
                 append(&mut rest, p.inlines);
             } else {
                 p.mark_del = Some(Box::new(mark.clone()));
-                self.finish_para(p);
+                self.finish_para(p, Default::default());
             }
         }
         self.para = Some(rest);

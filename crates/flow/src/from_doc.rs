@@ -92,7 +92,8 @@ fn fmt_of(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps, in_code:
             _ => None,
         },
         size: e.size,
-        font: if code || in_code { None } else { e.shown_font().map(Arc::from) },
+        // A code paragraph's font is its style's; a run that names another (not a monospaced one) keeps it.
+        font: if code || (in_code && e.font.as_deref().is_none_or(is_mono)) { None } else { e.shown_font().map(Arc::from) },
         background: e.highlight.and_then(|h| h.rgb()).or(e.shading),
         ins: None,
         del: None,
