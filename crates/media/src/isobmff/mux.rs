@@ -56,18 +56,17 @@ pub struct TrackConfig {
     pub media_start: Option<i64>,
     /// `hdlr` name; a sensible default is used when `None`.
     pub handler_name: Option<String>,
+    /// Track title written to `trak/udta/name` (the stream `title` ffmpeg/OBS write), when
+    /// set; read back as the demuxed track's `name`. Control characters are dropped when
+    /// writing, and the title is truncated to 255 bytes on a char boundary so the plain
+    /// written form cannot be misread as a length-prefixed one on the way back in.
+    pub name: Option<String>,
     /// Audio pre-roll: puts every sample in a `roll` sample group (`sgpd` + `sbgp`, ISO/IEC
     /// 14496-12 §10.1) with this roll distance, the number of samples a decoder must decode before
     /// (negative) a sample for its output to be correct; -1 for AAC. Apple's decoders take an AAC
     /// track's priming from the edit list only when the track has this group. Written by
     /// [`Mp4Writer`]; [`FragmentedWriter`] ignores it.
     pub roll_distance: Option<i16>,
-    /// The `tkhd` enabled flag: an enabled track is presented by default, a disabled one is in the
-    /// movie but not presented unless a player selects it (the usual way to carry a subtitle track
-    /// that starts off, and how the chapter track is written). `true` (the default) writes flags
-    /// `enabled | in_movie`; `false` writes `in_movie` alone. The QuickTime chapter track the
-    /// progressive writer adds itself is always disabled, whatever this says on other tracks.
-    pub enabled: bool,
 }
 
 impl TrackConfig {
@@ -80,8 +79,8 @@ impl TrackConfig {
             edits: Vec::new(),
             media_start: None,
             handler_name: None,
+            name: None,
             roll_distance: None,
-            enabled: true,
         }
     }
 }
@@ -208,6 +207,13 @@ fn too_many_samples() -> Error {
 /// demuxer among them) get samples of bounded size.
 const PCM_CHUNK_BYTES: u64 = 1 << 20;
 
+/// Byte length of one automatic-subtitle sample as the `u32` the sample table holds, checked
+/// before the writer writes (or mutates any table for) the sample: a subtitle sample at or past
+/// 2^32 bytes cannot be represented and is an error, never a silently truncated size.
+fn subtitle_sample_size(byte_len: u64) -> Result<u32> {
+    u32::try_from(byte_len).map_err(|_| Error::Mux("subtitle sample is longer than 2^32 bytes".into()))
+}
+
 /// Frames per PCM chunk: at most [`PCM_CHUNK_BYTES`], at least one frame.
 fn pcm_chunk_frames(frame_bytes: u32) -> u32 {
     (PCM_CHUNK_BYTES / u64::from(frame_bytes.max(1))).max(1) as u32
@@ -225,6 +231,11 @@ struct WTrack {
     tmcd_source: Option<(usize, u32)>,
     /// Track id of the chapter text track (`tref/chap`).
     chap_ref: Option<u32>,
+    /// The `tkhd` enabled flag: stated internally (not on [`TrackConfig`], whose struct
+    /// literals existing callers write) — set from `SubtitleOptions` for subtitle tracks and
+    /// by [`Mp4Writer::set_track_enabled`]; `true` unless told otherwise, and always `false`
+    /// for the writer's own chapter track.
+    enabled: bool,
     /// Samples of a subtitle track added whole (`add_subtitle_track`): (start, duration, encoded
     /// sample) in the media timescale, sorted and non-overlapping. Empty samples for the gaps
     /// between them are written around them at finish, as a timecode or chapter track's samples
@@ -246,8 +257,8 @@ pub struct SubtitleOptions {
     /// ISO 639-2/T language of the track; a value that is not three lowercase letters is written
     /// as `und` (see [`TrackConfig::language`]).
     pub language: String,
-    /// The `tkhd` enabled flag (see [`TrackConfig::enabled`]): the track is presented by default
-    /// when `true`, and only when a player selects it when `false`.
+    /// The `tkhd` enabled flag: the track is presented by default when `true`, and only when a
+    /// player selects it when `false`.
     pub enabled: bool,
     /// `hdlr` name; "SubtitleHandler" when `None`.
     pub handler_name: Option<String>,
@@ -552,6 +563,34 @@ mod tests {
         assert!(t.enabled);
         assert_eq!(t.samples.iter().map(|s| (s.pts, s.duration)).collect::<Vec<_>>(), [(0, 250), (250, 750)]);
         assert_eq!(craft_captions::mov_text::read_sample(&f.read_sample(out.as_slice(), 0, 1).unwrap()).unwrap().text, "Raw cue");
+    }
+
+    /// A struct literal written against the pre-subtitle `TrackConfig` field set (plus the
+    /// later `name`) still compiles: the subtitle work must not add fields callers must name.
+    #[test]
+    fn legacy_track_config_literal_still_compiles() {
+        let cfg = TrackConfig {
+            entry: avc_entry(),
+            timescale: 1000,
+            language: "und".into(),
+            edits: Vec::new(),
+            media_start: None,
+            handler_name: None,
+            name: None,
+            roll_distance: None,
+        };
+        assert_eq!(cfg.timescale, 1000);
+        assert!(cfg.name.is_none());
+    }
+
+    /// The subtitle sample-size gate: at the limit passes, past it is an error — checked on
+    /// the length value alone, so the refusal path needs no multi-gigabyte allocation.
+    #[test]
+    fn subtitle_sample_size_rejects_oversized_samples() {
+        assert_eq!(subtitle_sample_size(0).unwrap(), 0);
+        assert_eq!(subtitle_sample_size(u64::from(u32::MAX)).unwrap(), u32::MAX);
+        assert!(matches!(subtitle_sample_size(u64::from(u32::MAX) + 1), Err(Error::Mux(_))));
+        assert!(matches!(subtitle_sample_size(u64::MAX), Err(Error::Mux(_))));
     }
 
     #[test]

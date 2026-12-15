@@ -4,8 +4,8 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{ParamCurve as _, Point, Size, Vec2};
 use craft_behavior::{CanvasView, EditEvent, PartKey};
 use craft_draw::ui::{
-    AnchorDelete, AnchorTool, AnchorsShown, BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandleSide, HandlesShown, Knot, KnotRef,
-    PathEdit, PathMode, PathSelection, PathTool, PenMode, SegmentMark,
+    AnchorDelete, AnchorTool, AnchorsShown, BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandleSide, HandleStyle, HandlesShown, Knot,
+    KnotRef, PathEdit, PathMode, PathOptionsSettings, PathSelection, PathTool, PenMode, SegmentMark,
 };
 use craft_keymap::Mods;
 use craft_ui::canvas::{Canvas, Guide, Momentary, NavigationOptions, Snap, ToolHost, tool_pass};
@@ -232,6 +232,8 @@ struct State {
     handles: HandlesShown,
     anchors: AnchorsShown,
     segment_mark: SegmentMark,
+    /// The Path Options the overlay draws with.
+    options: PathOptionsSettings,
     body_drag: bool,
     pressed_empty: bool,
     constrain: bool,
@@ -260,6 +262,12 @@ struct State {
     momentary: Option<Momentary>,
     /// Passes in which that tool ran a gesture.
     tool_gestures: usize,
+    /// The overlay's secondary clicks on a part of a path.
+    contexts: Vec<(BezierHit, Pos2)>,
+    /// The overlay's secondary clicks on empty canvas.
+    empty_contexts: Vec<Pos2>,
+    /// The canvas menu requests of the tool under the overlay.
+    host_contexts: Vec<Pos2>,
     /// The revision of the paths the overlay is given, if any.
     revision: Option<u64>,
     /// The overlay only displays the paths ([`BezierOverlay::display`]).
@@ -318,6 +326,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         handles: HandlesShown::Selected,
         anchors: AnchorsShown::All,
         segment_mark: SegmentMark::HandlesOnly,
+        options: PathOptionsSettings::default(),
         body_drag: false,
         pressed_empty: false,
         constrain: false,
@@ -338,6 +347,9 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         resolved_from: None,
         momentary: None,
         tool_gestures: 0,
+        contexts: Vec::new(),
+        empty_contexts: Vec::new(),
+        host_contexts: Vec::new(),
         revision: None,
         display: false,
         reset: None,
@@ -397,6 +409,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 .handles(st.handles)
                 .anchors(st.anchors)
                 .segment_mark(st.segment_mark)
+                .path_options(&st.options)
                 .body_drag(st.body_drag)
                 .constrain_path_dragging(st.constrain);
             let output = match st.anchor_reach_px {
@@ -418,6 +431,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         }
         let tool_view = if let Some(reply) = reply {
             st.tool_gestures += usize::from(reply.gesture.is_some());
+            st.host_contexts.extend(reply.context.map(|request| request.at));
             reply.view
         } else {
             None
@@ -435,6 +449,8 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         st.hover = output.hover;
         st.pressed_empty |= output.pressed_empty;
         st.changes.extend(output.change);
+        st.contexts.extend(output.context);
+        st.empty_contexts.extend(output.context_empty);
         if let Some(select) = output.select {
             st.lone_selects += usize::from(output.edit.events.is_empty());
             st.selection = select;
@@ -876,6 +892,21 @@ fn the_feathered_edge_of_another_paths_handle_end_just_off_the_overlay_draws() {
         assert_eq!(marks(-19.5, 1.0, 1.0, revision), 0, "{revision:?}: the ordinary scale cannot reach");
         assert_eq!(marks(-19.5, 1.0, 0.25, revision), 1, "{revision:?}: shrinking the layer increases feather reach in its points");
     }
+}
+
+// The Path Options' handle style shows: a solid handle end fills in the path's colour with no outline and a hollow one
+// as an unselected anchor with one, so the two look different.
+#[trial]
+fn solid_and_hollow_handle_ends_look_different() {
+    let painted_as = |style: HandleStyle| {
+        let mut h = two_paths();
+        h.update(|st| {
+            st.options.handles = style;
+            st.selection = sel(1, &[(0, 2)]);
+        });
+        format!("{:?}", h.fixture.frame_shapes())
+    };
+    assert_ne!(painted_as(HandleStyle::Solid), painted_as(HandleStyle::Hollow));
 }
 
 // One anchor selected over all paths shows its handles; one in each path is two, so none.
@@ -1981,6 +2012,61 @@ fn the_anchor_tools_take_no_press_off_the_paths_and_show_their_own_cursor() {
         st.precise = true;
     });
     assert_eq!(cursor_at(&mut h, egui::Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::Crosshair)));
+}
+
+// A secondary click on empty canvas under the tools whose parts cover the canvas (Direct Selection's marquee, Add and
+// Delete Anchor's background) is the overlay's to report, for the host's path menu without a point entry, and goes to no
+// one else; one on a path part is still reported with its hit. Convert Point covers nothing and leaves it to the
+// canvas's tool.
+#[trial]
+fn a_secondary_click_on_empty_canvas_is_reported_for_the_host_menu() {
+    let right_click = |h: &mut Harness, at: Pos2| {
+        h.fixture.frame(vec![pointer::moved(at)]);
+        h.fixture.frame(vec![pointer::secondary(at, true)]);
+        h.fixture.frame(vec![pointer::secondary(at, false)]);
+        h.fixture.settle();
+    };
+    let tools = [
+        (BezierTool::Direct, Some(PathTool::DirectSelection)),
+        (BezierTool::AddAnchor, Some(PathTool::AddAnchor)),
+        (BezierTool::DeleteAnchor, Some(PathTool::DeleteAnchor)),
+    ];
+    for (tool, canvas_tool) in tools {
+        let mut h = two_paths();
+        h.update(|st| {
+            st.tool = tool;
+            st.canvas_tool = canvas_tool;
+            st.selection = sel(1, &[]);
+        });
+        let empty = h.screen(p(320.0, 250.0));
+        right_click(&mut h, empty);
+        {
+            let st = h.state.borrow();
+            assert_eq!(st.empty_contexts, vec![empty], "{tool:?}");
+            assert!(st.contexts.is_empty() && st.host_contexts.is_empty(), "{tool:?}: {:?} {:?}", st.contexts, st.host_contexts);
+        }
+        let anchor = h.screen(p(160.0, 60.0));
+        right_click(&mut h, anchor);
+        let st = h.state.borrow();
+        assert_eq!(st.empty_contexts.len(), 1, "{tool:?}: a click on a part is not empty canvas's");
+        assert!(
+            matches!(st.contexts.as_slice(), [(BezierHit::Anchor { path: 1, knot, .. }, at)] if *knot == kr(1) && *at == anchor),
+            "{tool:?}: {:?}",
+            st.contexts
+        );
+    }
+
+    let mut h = two_paths();
+    h.update(|st| {
+        st.tool = BezierTool::Convert;
+        st.canvas_tool = Some(PathTool::ConvertPoint);
+        st.selection = sel(1, &[]);
+    });
+    let empty = h.screen(p(320.0, 250.0));
+    right_click(&mut h, empty);
+    let st = h.state.borrow();
+    assert!(st.empty_contexts.is_empty() && st.contexts.is_empty(), "{:?} {:?}", st.empty_contexts, st.contexts);
+    assert_eq!(st.host_contexts, vec![empty], "Convert Point leaves the click to the canvas's tool");
 }
 
 // A Direct Selection marquee is a gesture like the other drags: it begins with its drag, a release commits it with the

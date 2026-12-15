@@ -1787,6 +1787,7 @@ dependencies = [
  "craft-flags",
  "craft-flow",
  "craft-font-catalog",
+ "craft-font-features",
  "craft-font-manager",
  "craft-font-os-windows",
  "craft-font-store",
@@ -2840,6 +2841,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-font-features"
+version = "0.1.0"
+
+[[package]]
 name = "craft-font-manager"
 version = "0.1.0"
 dependencies = [
@@ -3377,6 +3382,7 @@ name = "craft-layers"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-host",
  "craft-i18n",
  "craft-keymap",
  "craft-theme",

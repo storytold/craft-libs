@@ -602,7 +602,8 @@ pub struct Scrub<V> {
     pub(crate) on_field: bool,
     pub(crate) parts: Vec<(PartRef, ValueDrag)>,
     pub(crate) read: Arc<dyn Fn(&V) -> f64 + Send + Sync>,
-    pub(crate) write: Arc<dyn Fn(f64) -> V + Send + Sync>,
+    /// Makes a value of the number the drag reached, given the number it started from.
+    pub(crate) write: Arc<dyn Fn(f64, f64) -> V + Send + Sync>,
 }
 
 impl<V> Clone for Scrub<V> {
@@ -622,7 +623,16 @@ impl<V> Scrub<V> {
     /// A scrub by `drag`, reading the number a value holds with `read` and making a value of a number with `write`.
     /// Both may capture the control's decimals and step, so a scrubbed value is rounded the way the control rounds.
     pub fn new(drag: ValueDrag, read: impl Fn(&V) -> f64 + Send + Sync + 'static, write: impl Fn(f64) -> V + Send + Sync + 'static) -> Self {
-        Scrub { drag, by_label: false, on_field: false, parts: Vec::new(), read: Arc::new(read), write: Arc::new(write) }
+        Scrub { drag, by_label: false, on_field: false, parts: Vec::new(), read: Arc::new(read), write: Arc::new(move |_, number| write(number)) }
+    }
+
+    /// Makes a value of a number with `write`, which also gets the number the drag started from as its first argument,
+    /// in place of the `write` given to `new`. For a write that rounds toward where the drag began rather than toward
+    /// a fixed point.
+    #[must_use]
+    pub fn write_from_start(mut self, write: impl Fn(f64, f64) -> V + Send + Sync + 'static) -> Self {
+        self.write = Arc::new(write);
+        self
     }
 
     /// A drag on the control's side label scrubs, with or without the focus in the control; the label senses the

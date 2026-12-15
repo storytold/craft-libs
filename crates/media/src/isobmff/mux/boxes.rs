@@ -102,7 +102,7 @@ pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, qt: bool, sh
     let v1 = dur > u32::MAX as u64;
     // a chapter track is in the movie but disabled: players list it as chapters, never show it.
     // Any other track follows its `enabled` (a disabled subtitle track is selectable, not shown).
-    let tkhd_flags = if t.handler == Handler::Text || !t.cfg.enabled { 2 } else { 3 };
+    let tkhd_flags = if t.handler == Handler::Text || !t.enabled { 2 } else { 3 };
     let m = b.start_full(b"tkhd", v1 as u8, tkhd_flags);
     if v1 {
         b.u64(0);
@@ -282,6 +282,28 @@ pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, qt: bool, sh
     write_stbl(b, t, qt, shift, force_co64)?;
     b.end(minf);
     b.end(mdia);
+    if let Some(name) = &t.cfg.name {
+        const MAX_TRACK_TITLE_BYTES: usize = 255;
+        // Control characters (an embedded NUL above all) cannot round-trip through the
+        // NUL-terminated reading, so they are dropped here rather than silently truncating.
+        // Build the bounded prefix directly so a huge input never allocates past 255 bytes,
+        // staying well under the ~8 KiB threshold where a plain payload's first two bytes
+        // could be mistaken for a QuickTime length prefix.
+        let mut cleaned = String::with_capacity(name.len().min(MAX_TRACK_TITLE_BYTES));
+        for c in name.chars().filter(|c| !c.is_control()) {
+            if cleaned.len() + c.len_utf8() > MAX_TRACK_TITLE_BYTES {
+                break;
+            }
+            cleaned.push(c);
+        }
+        if !cleaned.is_empty() {
+            let u = b.start(b"udta");
+            let n = b.start(b"name");
+            b.bytes(cleaned.as_bytes());
+            b.end(n);
+            b.end(u);
+        }
+    }
     b.end(trak);
     Ok(())
 }

@@ -4,8 +4,8 @@ use super::SubtitleOptions;
 use super::boxes::{movie_duration, write_ftyp, write_mvhd, write_trak, write_udta};
 use super::{
     BoxBuf, Brand, Chapter, CodecConfig, Edit, Error, Handler, Read, Result, SampleEntry, Seek, SeekFrom, Tables, TimecodeConfig, TrackConfig,
-    WTrack, Write, WriteSample, WriterOptions, handler_of, normalize_chapters, pcm_chunk_frames, rescale, same_codec, text_sample,
-    text_sample_entry_payload, too_many_samples, validate_track,
+    WTrack, Write, WriteSample, WriterOptions, handler_of, normalize_chapters, pcm_chunk_frames, rescale, same_codec, subtitle_sample_size,
+    text_sample, text_sample_entry_payload, too_many_samples, validate_track,
 };
 
 /// The position after `bytes` more. A writer that takes bytes past the last position a file can
@@ -67,8 +67,18 @@ impl<W: Write + Seek> Mp4Writer<W> {
             tmcd_source: None,
             chap_ref: None,
             auto_subtitles: None,
+            enabled: true,
         });
         Ok(self.tracks.len() - 1)
+    }
+
+    /// Set the `tkhd` enabled flag of a track added with [`add_track`](Self::add_track): an
+    /// enabled track is presented by default, a disabled one is in the movie but not presented
+    /// unless a player selects it. The writer's own chapter track is always disabled.
+    pub fn set_track_enabled(&mut self, track: usize, enabled: bool) -> Result<()> {
+        let t = self.tracks.get_mut(track).ok_or(Error::NoSuchTrack(track))?;
+        t.enabled = enabled;
+        Ok(())
     }
 
     /// Replace a track's sample entry before the file is finished (the `moov` is written last), for
@@ -161,9 +171,9 @@ impl<W: Write + Seek> Mp4Writer<W> {
         }
         let mut cfg = TrackConfig::new(entry, opts.timescale);
         cfg.language = opts.language;
-        cfg.enabled = opts.enabled;
         cfg.handler_name = opts.handler_name;
         let idx = self.add_track(cfg)?;
+        self.tracks[idx].enabled = opts.enabled;
         self.tracks[idx].auto_subtitles = Some(encoded);
         Ok(idx)
     }
@@ -186,6 +196,11 @@ impl<W: Write + Seek> Mp4Writer<W> {
                 samples.push((duration, data));
                 prev_end = start.saturating_add(u64::from(duration));
             }
+            // Every size is checked before a single byte is written or table mutated: an
+            // oversized sample is an error with the writer untouched, never a truncated `stsz`.
+            for (_, data) in &samples {
+                subtitle_sample_size(data.len() as u64)?;
+            }
             let off = self.pos - self.start;
             let t = &mut self.tracks[i].t;
             for (duration, data) in &samples {
@@ -193,7 +208,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
                 self.pos = advance(self.pos, data.len())?;
                 Tables::push_run(&mut t.stts, 1, *duration);
                 Tables::push_run(&mut t.ctts, 1, 0);
-                t.sizes.push(data.len() as u32);
+                t.sizes.push(subtitle_sample_size(data.len() as u64)?);
                 t.sample_count += 1;
                 t.sync.push(t.sample_count as u32);
                 t.media_duration += u64::from(*duration);
@@ -362,6 +377,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
             tmcd_source: None,
             chap_ref: None,
             auto_subtitles: None,
+            enabled: false,
         });
         if let Some(h) = self.tracks.get_mut(host) {
             h.chap_ref = Some(id);

@@ -367,9 +367,9 @@ let bytes = w.finish_faststart()?.into_inner(); // or finish() for moov-at-end
   reads back as `TrackKind::Subtitle`. Feed encoded samples (with empty samples for the gaps)
   through `write_sample` like any track, or hand them whole with their starts to
   `add_subtitle_track(entry, samples, SubtitleOptions)`, which sorts them, cuts overlaps and writes
-  an empty sample for each silence at finish. `TrackConfig::enabled` / `SubtitleOptions::enabled`
-  is the `tkhd` enabled flag (a disabled subtitle track is in the movie but presented only when a
-  player selects it). The fragmented writer takes the same entry through `add_track` and
+  an empty sample for each silence at finish. `SubtitleOptions::enabled` (and
+  `Mp4Writer::set_track_enabled`) is the `tkhd` enabled flag (a disabled subtitle track is in the
+  movie but presented only when a player selects it); ordinary tracks are enabled by default. The fragmented writer takes the same entry through `add_track` and
   `write_sample`, gaps included. Encoding cues into samples is the caller's, with the timed-text
   codec in `craft-captions` (`mov_text::cue_to_sample` + `write_sample`); this crate does not
   depend on it.
