@@ -212,6 +212,8 @@ pub struct CxCore<'a> {
     /// The component has an AccessKit node this pass (step 8), or as a collection member a sub-node under its
     /// collection's: its access data, its members' and its faces' have a reader.
     pub(crate) node: bool,
+    /// The component has an entry in its enclosing accessibility scope this pass, which its report closes.
+    pub(crate) in_scope: bool,
     /// Where the faded component's shapes start and the ground its veil takes (`steps::fade`).
     pub(crate) fade: Option<crate::contract::steps::Fade>,
     /// The focus ring shape each part declared (`focus_shape`), in which step 13 draws the active part's ring.

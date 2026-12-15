@@ -1131,6 +1131,11 @@ impl BodyHooks<'_> {
                 glide.running = true;
             }
             let at = driver.anim("glide", to, spec::FOLLOW);
+            // The aim is worked out again after each run from where the child was placed, and children are placed on
+            // whole pixels: it moves by a fraction of a point as the offset nears it, so the two may never be equal.
+            // Within a pixel of the aim the child is where it will be, and the glide ends there.
+            let pixel = 1.0 / ctx.pixels_per_point();
+            let at = if (at - to).abs().max_elem() < pixel { to } else { at };
             self.offset = ScrollPos { x: f64::from(at.x), y: f64::from(at.y) };
             self.moved = true;
             if at == to {

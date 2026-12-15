@@ -76,7 +76,9 @@ impl RowInput {
     pub(crate) fn of<C: Component>(cx: &mut Cx<'_, C>, level: &MenuLevel) -> RowInput {
         // The rest restarts at each move: a tracked read.
         let moving = crate::runtime::pointer::frame(&cx.core.ctx).delta != Vec2::ZERO;
-        let hovered = cx.response.hovered();
+        // A disabled row's response is never hovered, yet the pointer on it still closes another row's open submenu:
+        // the pass's resolution of what lies under the pointer answers for it.
+        let hovered = cx.response.hovered() || crate::runtime::pointer::hovers(&cx.core.ctx, cx.id);
         let focused = cx.is_focused();
         let keyboard = level.keyboard();
         let by_key = cx.activation().is_some_and(|activation| activation.by_key);
@@ -767,6 +769,10 @@ impl Component for MenuItem<'_> {
         self.withheld = first_key;
         let asked = enabled && (typed || (cx.activation().is_some() && !first_key));
         if self.submenu {
+            // A disabled submenu row opens nothing, yet the pointer resting on it still closes another row's submenu.
+            if !enabled && takes_over && level.clear_submenu() {
+                frame::request_repaint(&ctx);
+            }
             // The pointer opens the submenu once per stay: one Escape closed under a resting pointer stays closed until
             // the pointer moves again.
             let pointed = enabled && takes_over && !cx.memory::<Rest>().opened;

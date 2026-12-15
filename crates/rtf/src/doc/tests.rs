@@ -1176,6 +1176,27 @@ fn character_formatting_change_round_trips() {
 }
 
 #[test]
+fn a_tracked_format_change_on_hidden_text_keeps_the_old_style_hidden() {
+    use craft_wordmodel::props::{CharProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+    // "Secret" was already hidden when Alice made it bold; it stays hidden.
+    let old = CharProps { hidden: Some(true), ..Default::default() };
+    let cp = CharProps { bold: Some(true), hidden: Some(true), fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let doc = doc_with(
+        vec![craft_wordmodel::Paragraph::with_text("Secret", cp)],
+        vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")],
+    );
+    let rtf = export(&doc);
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    let p = paras.first().unwrap();
+    let cp = p.props_of_char(0);
+    assert_eq!(cp.hidden, Some(true), "{rtf}");
+    let change = cp.fmt_change.as_deref().expect("formatting change read back");
+    assert_eq!(change.old.hidden, Some(true), "{rtf}\nold={:?}", change.old);
+}
+
+#[test]
 fn paragraph_formatting_change_round_trips() {
     use craft_wordmodel::props::{CharProps, ParaProps, PropChange};
     use craft_wordmodel::{Align, Revision, RevisionKind};
@@ -2934,4 +2955,54 @@ fn widow_control_off_survives_in_a_footnote() {
     let back = import(rtf.as_bytes()).unwrap();
     assert_eq!(doc_paras(&back)[0].props.widow_control, Some(false));
     assert_eq!(note_widow(&back), Some(Some(false)), "the note stays off");
+}
+
+/// Exact raises and lowers are positions, not superscript/subscript: `\up10` and `\dn8` carry
+/// `w:position` 5 and -4 points, while `\super`/`\sub` stay vertical alignment (#7132).
+/// A run's props by its text (the run containing the needle), via `run_ranges` — `props_at` on
+/// the needle's first byte can land on the previous run's boundary.
+#[test]
+fn up_and_dn_are_positions_not_superscript() {
+    let d = import(br"{\rtf1\ansi {\up10 Raised} {\dn8 Lowered} {\super Super} {\sub Sub}}").unwrap();
+    let p = d.body[0].as_para().unwrap();
+    let props = |needle: &str| -> craft_wordmodel::props::CharProps {
+        p.run_ranges().find(|(r, _)| p.text[r.clone()].contains(needle)).map(|(_, props)| props.clone()).expect(needle)
+    };
+    let raised = props("Raised");
+    assert_eq!(raised.position, Some(5.0), "{raised:?}");
+    assert_eq!(raised.vert_align, None, "a raise is not superscript");
+    let lowered = props("Lowered");
+    assert_eq!(lowered.position, Some(-4.0), "{lowered:?}");
+    assert_eq!(lowered.vert_align, None, "a lower is not subscript");
+    assert_eq!(props("Super").vert_align, Some(craft_wordmodel::props::VertAlign::Superscript), "super stays superscript");
+    assert_eq!(props("Sub").vert_align, Some(craft_wordmodel::props::VertAlign::Subscript), "sub stays subscript");
+}
+
+/// A bare `\up` or `\dn` (no parameter) defaults to six half-points — the same ±3 pt raise
+/// `\super`/`\sub` produce — while `\up0`/`\dn0` stay resets.
+#[test]
+fn bare_up_and_dn_default_to_three_points() {
+    let d = import(br"{\rtf1\ansi {\up Raised} {\dn Dropped} {\up0 Flat}}").unwrap();
+    let p = d.body[0].as_para().unwrap();
+    let props = |needle: &str| -> craft_wordmodel::props::CharProps {
+        p.run_ranges().find(|(r, _)| p.text[r.clone()].contains(needle)).map(|(_, props)| props.clone()).expect(needle)
+    };
+    assert_eq!(props("Raised").position, Some(3.0), "{:?}", props("Raised"));
+    assert_eq!(props("Dropped").position, Some(-3.0), "{:?}", props("Dropped"));
+    assert_eq!(props("Flat").position, None, "{:?}", props("Flat"));
+}
+
+/// `\nosupersub` returns an exact raise or lower to the baseline, as it did when `\up`/`\dn`
+/// were read as superscript/subscript.
+#[test]
+fn nosupersub_clears_an_exact_baseline_shift() {
+    let d = import(br"{\rtf1\ansi\up10 Raised\nosupersub Flat \dn8 Lowered\nosupersub Back}").unwrap();
+    let p = d.body[0].as_para().unwrap();
+    let props = |needle: &str| -> craft_wordmodel::props::CharProps {
+        p.run_ranges().find(|(r, _)| p.text[r.clone()].contains(needle)).map(|(_, props)| props.clone()).expect(needle)
+    };
+    assert_eq!(props("Raised").position, Some(5.0), "{:?}", props("Raised"));
+    assert_eq!(props("Flat").position, None, "{:?}", props("Flat"));
+    assert_eq!(props("Lowered").position, Some(-4.0), "{:?}", props("Lowered"));
+    assert_eq!(props("Back").position, None, "{:?}", props("Back"));
 }

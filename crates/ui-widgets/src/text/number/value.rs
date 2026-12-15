@@ -173,6 +173,19 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     pub cut: bool,
     /// Enter committed text that is not a number, in that pass; the value and the draft stay and the host may say so.
     pub rejected: bool,
+    /// The field's codec cannot read a draft that stays open. Typing or pasting text the codec cannot read sets
+    /// this flag, and it stays true in every pass while the draft stays unreadable. The field marks the same
+    /// draft invalid. The flag is the verdict the field keeps from reading the draft, so a codec the host changes
+    /// while the draft stays as typed does not change it until the field reads the draft again.
+    /// An accessibility edit that sets the whole value commits at once. The field refuses an unreadable value
+    /// without leaving a draft or setting this flag.
+    /// The draft applies no value, so the value stays where earlier input in the edit left it. If the field does not
+    /// accept empty text, clearing it restores the value from before the edit.
+    /// Enter refuses the draft. By default the draft stays and [`Self::rejected`] is set. With
+    /// [`NumberField::cancel_rejected_submit`](crate::text::NumberField::cancel_rejected_submit), the edit is
+    /// canceled and `invalid` clears. Hosts can use this flag to drop their own preview of typed numbers.
+    /// False while no draft is open.
+    pub invalid: bool,
     /// The field's link label was clicked in this pass (`Cx::link_activated`); false unless its side label is a link.
     pub link: bool,
 }
