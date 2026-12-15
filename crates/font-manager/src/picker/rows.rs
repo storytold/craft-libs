@@ -414,7 +414,7 @@ fn class_column(ui: &mut egui::Ui, filters: &mut FontFilters, words: &FontPicker
     filters.class = usize::from(picked).checked_sub(1).and_then(|i| FontClass::ALL.get(i).copied());
 }
 
-/// The sizes the preview size row offers; the three largest sizes share the largest thumbnail.
+/// The sizes the preview size row offers; a larger size the host sets (Extra Large, Huge) shows as the last of them.
 const PREVIEW_SIZES: [FontPreviewSize; 3] = [FontPreviewSize::Small, FontPreviewSize::Medium, FontPreviewSize::Large];
 
 fn script_label(script: FontScript, words: &FontPickerWords) -> Label {
@@ -1036,8 +1036,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         Some(key) => slots.iter().position(|slot| matches!(slot, Slot::Host { row, .. } if row.key == key)),
         None => slots.iter().position(|slot| matches!(slot, Slot::Family { row, .. } if row.family == family)),
     };
-    let size = settings.as_ref().map_or(ThumbSize::None, |s| s.preview.thumb());
-    let sample_size = cx.style.sample(size);
+    let preview = settings.as_ref().map_or(FontPreviewSize::None, |s| s.preview);
+    let (size, sample_size) = (preview.thumb(), cx.style.sample(preview));
     let list_size = ListSize::new(cx.style, plain, sample_size, unfiltered_rows(picker, &infos, settings.as_ref(), &expanded));
     let kept_line = cx.style.kept_line;
     // Rows are keyed, so the stamp names only what rebuilds the list: opening a family keeps the lead.
@@ -1100,7 +1100,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 let room = ui.available_size();
                 let place = list_size.within(room.x, beyond);
                 let (size, sample_size) =
-                    if place.sample > 0.0 { (size, sample_size) } else { (ThumbSize::None, faces_at.style.sample(ThumbSize::None)) };
+                    if place.sample > 0.0 { (size, sample_size) } else { (ThumbSize::None, faces_at.style.sample(FontPreviewSize::None)) };
                 let columns = list_columns(plain, size != ThumbSize::None, &place, &words);
                 let height = list_size.height(room.y, sample_size.row);
                 let mut list = |ui: &mut egui::Ui| {

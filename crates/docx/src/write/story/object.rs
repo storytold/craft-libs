@@ -18,7 +18,7 @@ impl Writer<'_> {
                 w.empty("w:bookmarkEnd", &[("w:id", &id)]);
             }
             InlineObject::PermStart { id, group, editor } => {
-                let id = id.to_string();
+                let id = self.ids.perm(*id).to_string();
                 let mut a = vec![("w:id", id.as_str())];
                 if !group.is_empty() {
                     a.push(("w:edGrp", group.as_str()));
@@ -28,7 +28,7 @@ impl Writer<'_> {
                 }
                 w.empty("w:permStart", &a);
             }
-            InlineObject::PermEnd { id } => w.empty("w:permEnd", &[("w:id", &id.to_string())]),
+            InlineObject::PermEnd { id } => w.empty("w:permEnd", &[("w:id", &self.ids.perm(*id).to_string())]),
             InlineObject::CommentStart { id } => {
                 if self.doc.comments.contains_key(id) {
                     w.empty("w:commentRangeStart", &[("w:id", &id.to_string())]);
@@ -289,7 +289,7 @@ impl Writer<'_> {
         self.pic(w, o, &file, MemberInfo { id: None, off: (0.0, 0.0), link: None }, rels);
         w.close("a:graphicData");
         w.close("a:graphic");
-        w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
+        super::drawing::close_frame(w, float);
         w.close("w:drawing");
         w.close("w:r");
         self.rev_close(w, props);
@@ -410,7 +410,7 @@ impl Writer<'_> {
         let content = self.wsp(w, o, MemberInfo { id: None, off: (0.0, 0.0), link: None }, rels, depth);
         w.close("a:graphicData");
         w.close("a:graphic");
-        w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
+        super::drawing::close_frame(w, float);
         w.close("w:drawing");
         if fallback {
             w.close("mc:Choice");
@@ -626,7 +626,7 @@ impl Writer<'_> {
         w.close(outer);
         w.close("a:graphicData");
         w.close("a:graphic");
-        w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
+        super::drawing::close_frame(w, float);
         w.close("w:drawing");
         w.close("w:r");
         self.rev_close(w, props);

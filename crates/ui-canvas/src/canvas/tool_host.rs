@@ -92,7 +92,7 @@ use super::frame_step;
 use super::momentary::{Momentary, MomentaryCommands, MomentaryTool};
 use super::navigate::{Autoscroll, NavigationOptions};
 use super::readout::shown as readouts_shown;
-use super::tool::{CanvasTool, DragRequest, March, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRequests};
+use super::tool::{CanvasTool, DragRequest, HudRequest, March, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRequests};
 use super::zoom_motion::{self, Steer};
 use super::{CanvasSpace, Snap, ToolPass, ViewTarget, context_click};
 use crate::canvas_controls::{Measure, SmartGuides, SmartLine};
@@ -253,11 +253,12 @@ impl ToolInput {
     }
 }
 
-/// Labelled values for the pointer's side, as a tool handed them over with [`ToolContext::readout`].
+/// Labelled values beside the pointer, or beside the point a tool named, as it handed them over with
+/// [`ToolContext::readout`], [`ToolContext::hud`] or [`ToolContext::hud_at`].
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ToolReadout {
-    /// The pointer on screen.
+    /// The screen point the box sits beside: the pointer, or the point given to [`ToolContext::hud_at`].
     pub at: Pos2,
     /// The rows: a label and its value.
     pub rows: Vec<(Label, String)>,
@@ -285,8 +286,8 @@ pub struct ToolHostResponse {
     pub scroll: Option<Vec2>,
     /// The cursor the tool asked for, after the host requested it.
     pub cursor: Option<Cursor>,
-    /// The values the tool wants beside the pointer. The host has painted them already; this is the data for
-    /// automation.
+    /// The values the tool wants beside the pointer (or the point it named). The host has painted them already; this is
+    /// the data for automation.
     pub readout: Option<ToolReadout>,
     /// The view a tool set with [`ToolContext::set_view`] this pass (the last one, inside the document with Overscroll
     /// off), else the canvas's own ([`ToolPass::view`]): the one view the app copies into its own. A view that
@@ -450,7 +451,7 @@ struct HostState {
 /// The rows a gesture's press or drag asked to show beside the pointer, and the snap lines and measures it marked.
 #[derive(Clone, Debug, Default)]
 struct GestureBox {
-    hud: Option<Vec<(Label, String)>>,
+    hud: Option<HudRequest>,
     readout: Option<Vec<(Label, String)>>,
     snapped: Vec<SnapLine>,
     measures: Vec<Measure>,
@@ -862,9 +863,7 @@ impl<'m> ToolHost<'m> {
             cursor::request_within(&ctx, wanted.clone(), CursorPriority::Tool, cursor::CursorRegion::new(ui.layer_id(), view));
             response.cursor = Some(wanted);
         }
-        if let Some(at) = current.map(|pointer| pointer.pos) {
-            response.readout = show_readout(&ctx, &env, at, requests.hud, requests.readout);
-        }
+        response.readout = show_readout(&ctx, &env, current.map(|pointer| pointer.pos), requests.hud, requests.readout);
         if requests.repaint {
             frame::request_repaint(&ctx);
         }
@@ -1077,11 +1076,15 @@ fn is_tool_step(request: &AccessRequest) -> bool {
 /// The rows of a tool's readout or hud: each a label and its value.
 type ReadoutRows = Vec<(Label, String)>;
 
-/// Paints the box of rows a tool asked for beside the pointer at `at` and returns it: its hud, which replaces a readout
-/// asked for in the same pass (one box per pass) and always paints, else its readout, which paints while readouts show.
-fn show_readout(ctx: &Context, env: &Env, at: Pos2, hud: Option<ReadoutRows>, readout: Option<ReadoutRows>) -> Option<ToolReadout> {
-    let (rows, paints) = if hud.is_some() { (hud, true) } else { (readout, readouts_shown(ctx)) };
-    let rows = rows?;
+/// Paints the box of rows a tool asked for and returns it: its hud, which replaces a readout asked for in the same pass
+/// (one box per pass), always paints and may name its own place, else its readout, which paints while readouts show.
+/// A box beside the `pointer` needs one; a hud at a named place shows without it.
+fn show_readout(ctx: &Context, env: &Env, pointer: Option<Pos2>, hud: Option<HudRequest>, readout: Option<ReadoutRows>) -> Option<ToolReadout> {
+    let (at, rows, paints) = match hud {
+        Some((rows, Some(at))) => (at, rows, true),
+        Some((rows, None)) => (pointer?, rows, true),
+        None => (pointer?, readout?, readouts_shown(ctx)),
+    };
     if paints {
         crate::contract::ghost::readout(ctx, &env.view(), at, &rows);
     }
@@ -1546,18 +1549,40 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
     }
 
-    fn drag(&mut self, pointer: ToolPointer) {
+    fn pointer_autoscroll_area(&mut self, who: Option<StandInKey>) -> Option<Rect> {
+        let rect = self.space?.view.rect;
+        let env = self.env;
+        self.pick_as(who).pointer_autoscroll_area(rect, env)
+    }
+
+    /// Scroll before delivering a real pointer event so tools sample the same view that the host publishes.
+    fn scroll_at_pointer(&mut self, area: Rect, pointer: Pos2) -> bool {
+        let Some(space) = self.space.as_mut() else { return false };
+        let Some(view) = self.view_target.and_then(|target| Autoscroll::at_pointer(*space, target, &self.navigation, area, pointer)) else {
+            return false;
+        };
+        space.set_view(view);
+        self.response.view = Some(view);
+        self.requests.ease = None;
+        true
+    }
+
+    fn drag(&mut self, pointer: ToolPointer, moved: bool) {
         let Some(active) = self.state.gesture.as_mut() else { return };
         active.last = pointer;
         active.dragged = true;
+        let who = active.stand_in;
+        let event_area = self.pointer_autoscroll_area(who);
+        if moved && let Some(area) = event_area {
+            self.scroll_at_pointer(area, pointer.pos);
+        }
         self.answered = true;
         self.drag_saw_view = true;
         self.mark_gesture_lines();
         self.call(Some(pointer), |tool, cx| tool.drag(&pointer, cx));
         self.close_gesture_lines();
         self.report(GesturePhase::Update);
-        let who = self.state.gesture.and_then(|active| active.stand_in);
-        if self.pick_as(who).autoscrolls() {
+        if event_area.is_none() && self.pick_as(who).autoscrolls() {
             self.scroll_past(pointer.pos);
         }
     }
@@ -1568,14 +1593,17 @@ impl<'a, 't: 'a> Run<'a, 't> {
         let Some(active) = self.state.gesture else { return };
         // A tool that takes every move gets each move of the pass, a move to the last move's position included. A pass
         // delivers only the moves it was handed: a rerun pass has none. A held pointer resting in the edge band or past
-        // it, or over a view that moved under a content tool, keeps one drag per pass.
+        // it, or over a view that moved under a content tool, keeps one drag per pass. A tool that scrolls on pointer
+        // events does not get that edge drag, but a stirred pass without a move (a modifier change) still gives it one
+        // drag at the pointer, which does not scroll.
         if self.every_move(start, press) {
             return;
         }
+        let event_scroll = self.pointer_autoscroll_area(active.stand_in).is_some();
         let stirred = pointer::with_pass_pointer(self.ctx, |pass| pass.stirred);
         let view_moved = self.view_moved && !self.pick_as(active.stand_in).view_only();
-        if stirred || view_moved || self.edge_depth(pos).is_some() {
-            self.drag(press_pointer(start, pos, self.time, press, self.kind));
+        if stirred || view_moved || (!event_scroll && self.edge_depth(pos).is_some()) {
+            self.drag(press_pointer(start, pos, self.time, press, self.kind), false);
         }
     }
 
@@ -1584,7 +1612,8 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// does not take every move or the pass has no move to give it.
     fn every_move(&mut self, start: PressStart, press: &PressState) -> bool {
         let Some(active) = self.state.gesture else { return false };
-        if !self.pick_as(active.stand_in).takes_every_move() {
+        let event_scroll = self.pointer_autoscroll_area(active.stand_in).is_some();
+        if !event_scroll && !self.pick_as(active.stand_in).takes_every_move() {
             return false;
         }
         let moves: Vec<(Pos2, Option<PointerSample>)> = pointer::with_pass_pointer(self.ctx, |pass| {
@@ -1602,7 +1631,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         let (from, count) = (active.last.time, moves.len());
         for (k, (at, sample)) in moves.into_iter().enumerate() {
             let time = if k + 1 == count { self.time } else { from + (self.time - from) * (k + 1) as f64 / count as f64 };
-            self.drag(press_pointer(start, at, time, press, self.kind).sample(sample.or(press.sample).unwrap_or(PointerSample::new(1.0))));
+            self.drag(press_pointer(start, at, time, press, self.kind).sample(sample.or(press.sample).unwrap_or(PointerSample::new(1.0))), true);
         }
         count > 0
     }
@@ -1798,9 +1827,21 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 }
                 self.every_move(start, press);
                 let pointer = press_pointer(start, pos, self.time, press, self.kind);
-                // A press that moved past slop and came up within one pass is still a drag.
-                if !click && self.state.gesture.is_some_and(|active| !active.dragged) {
-                    self.drag(pointer);
+                if let Some(active) = self.state.gesture {
+                    // A press that moved past slop and came up within one pass is still a drag.
+                    let final_drag = !click && !active.dragged;
+                    if let Some(area) = self.pointer_autoscroll_area(active.stand_in) {
+                        let scrolled = (active.dragged || final_drag) && self.scroll_at_pointer(area, pointer.pos);
+                        if scrolled || final_drag {
+                            // Deliver the final sample through the normal drag path, before taking the gesture.
+                            let temporary = self.temporary_tool;
+                            self.temporary_tool = active.temporary_tool;
+                            self.drag(pointer, false);
+                            self.temporary_tool = temporary;
+                        }
+                    } else if final_drag {
+                        self.drag(pointer, false);
+                    }
                 }
                 self.end(pointer);
                 self.state.spent = false;

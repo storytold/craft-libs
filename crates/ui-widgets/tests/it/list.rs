@@ -62,6 +62,36 @@ fn a_disabled_trailing_part_takes_no_press_and_is_no_focus_stop() {
     assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))));
 }
 
+/// A focused trailing part that the host disables before the next Enter takes no key press: Enter on it while enabled
+/// reports a press, and the same Enter once it is disabled reports none.
+#[trial]
+fn a_focused_part_disabled_before_enter_takes_no_key_press() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    thread_local!(static ENABLED: Cell<bool> = const { Cell::new(true) });
+    ENABLED.with(|enabled| enabled.set(true));
+    let (mut fixture, seen) = rows_rig(Vec2::new(320.0, 200.0), |key| {
+        let part = TrailingPart::new(0);
+        ListRow::new(NAMES[key])
+            .trailing_part(part, TrailingFace::disclosure(false), format!("Action {key}"))
+            .part_enabled(part, ENABLED.with(Cell::get))
+    });
+    let pressed = |seen: &Events| seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))).count();
+    let row = fixture.by_label(NAMES[0]).expect("the row is exposed");
+    let action = fixture.by_label("Action 0").expect("the action is exposed");
+    fixture.click(&row).key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), action.node, "Forward enters the action");
+    seen.borrow_mut().clear();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(pressed(&seen), 1, "Enter presses the enabled action");
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), action.node, "the action keeps the focus");
+    seen.borrow_mut().clear();
+    ENABLED.with(|enabled| enabled.set(false));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(pressed(&seen), 0, "Enter presses no action disabled before it");
+}
+
 /// A wrapped label field and the leading column each contribute to the row's height.
 #[trial]
 fn a_leading_column_and_a_label_field_set_the_row_height() {
@@ -3045,6 +3075,43 @@ fn a_rename_editor_selects_the_name_once_keeps_the_caret_and_escape_cancels() {
     assert_eq!(edits(&seen), [(0, String::from("Özet"))], "typing replaces the whole multibyte name");
 }
 
+/// With `rename_selects_name`, the rename field selects a name without its extension, so typing keeps the extension; a
+/// name with no dot, or with only a leading one, is selected whole. Without it, the whole name is selected.
+#[trial]
+fn a_rename_editor_can_select_the_name_without_its_extension() {
+    use egui::{Key, Modifiers};
+    const FILES: [&str; 3] = ["Area.js", "Notes", ".hidden"];
+    let renamed = |selects_name: bool, at: usize| -> Option<String> {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(FILES[*key]));
+            let list = List::new("Files").id(list_id()).rename(true).rename_selects_name(selects_name);
+            let out = list.show_items(ui, &source, &mut |key, _| ListRow::new(FILES[*key]));
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0));
+        fixture.settle();
+        request_rename(fixture.ctx(), list_id(), &at);
+        fixture.settle();
+        fixture.type_text("Region").key(Key::Enter, Modifiers::NONE).settle();
+        let names: Vec<String> = seen
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(after.name.clone()),
+                _ => None,
+            })
+            .collect();
+        names.last().cloned()
+    };
+    assert_eq!(renamed(true, 0).as_deref(), Some("Region.js"), "the name is selected, its extension kept");
+    assert_eq!(renamed(true, 1).as_deref(), Some("Region"), "a name with no dot is selected whole");
+    assert_eq!(renamed(true, 2).as_deref(), Some("Region"), "a leading dot is part of the name");
+    assert_eq!(renamed(false, 0).as_deref(), Some("Region"), "without the option, the whole name is selected");
+}
+
 /// A part revealed on a hovered or selected row is exposed only while it shows: a screen reader finds the part of
 /// the hovered row, and no part of the rows that hide theirs.
 #[trial]
@@ -3655,6 +3722,84 @@ fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
     let detail = detail.expect("the detail is drawn");
     assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
     assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
+}
+
+/// Where the text `label` is drawn in `shapes`.
+fn text_rect(shapes: &[egui::Shape], label: &str) -> Option<egui::Rect> {
+    shapes.iter().find_map(|shape| match shape {
+        egui::Shape::Vec(inner) => text_rect(inner, label),
+        egui::Shape::Text(shown) if shown.galley.text() == label => Some(shown.visual_bounding_rect()),
+        _ => None,
+    })
+}
+
+/// A trailing `fx` part that drags is no drag handle once disabled: a primary drag from it reports no `PartDrag`,
+/// while the same part enabled starts one.
+#[trial]
+fn a_disabled_trailing_part_starts_no_drag() {
+    use craft_ui::list::{RowDragSpot, TrailingFace, TrailingPart};
+    use craft_ui::testing::pointer;
+    let drags = |disabled: bool| {
+        let seen: Events = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Layers").show_items(ui, &source, &mut |key, _| {
+                let part = TrailingPart::new(0);
+                let row = ListRow::new(NAMES[*key])
+                    .trailing_part(part, TrailingFace::Strong("fx".into()), "Effects")
+                    .part_drag(RowDragSpot::Trailing(part), 7_u32);
+                if disabled { row.part_enabled(part, false) } else { row }
+            });
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0));
+        fixture.settle();
+        let from = text_rect(&fixture.frame_shapes(), "fx").expect("the part paints its text").center();
+        seen.borrow_mut().clear();
+        fixture.frame(vec![pointer::moved(from)]);
+        fixture.frame(vec![pointer::press(from)]);
+        for step in 1..=4 {
+            fixture.frame(vec![pointer::moved(from + Vec2::new(0.0, 10.0 * step as f32))]);
+        }
+        fixture.frame(vec![pointer::release(from + Vec2::new(0.0, 40.0))]);
+        fixture.settle();
+        seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Item(_, RowEvent::PartDrag(_)))).count()
+    };
+    assert!(drags(false) > 0, "the enabled part starts its drag");
+    assert_eq!(drags(true), 0, "the disabled part starts none");
+}
+
+/// A disabled `Strong` part paints its text in the disabled ink, as a disabled row's label, and its node is disabled;
+/// an enabled one keeps its ink and an enabled node.
+#[trial]
+fn a_disabled_strong_part_paints_the_disabled_ink_and_has_a_disabled_node() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    let part = TrailingPart::new(0);
+    let scene = move |ui: &mut egui::Ui| {
+        let rows = [
+            ListRow::new("Alpha").trailing_part(part, TrailingFace::Strong("fx".into()), "Effects"),
+            ListRow::new("Beta").trailing_part(part, TrailingFace::Strong("fy".into()), "More effects").part_enabled(part, false),
+            ListRow::new("Gamma").enabled(false),
+        ];
+        for (at, row) in rows.into_iter().enumerate() {
+            ui.push_id(at, |ui| craft_ui::testing::show_as_only_item(ui, row));
+        }
+    };
+    let mut frames = craft_ui::testing::Frames::new();
+    frames.idle(4, scene);
+    let shapes = frames.frame_shapes(scene);
+    let (enabled, disabled, row) = (ink_of(&shapes, "fx"), ink_of(&shapes, "fy"), ink_of(&shapes, "Gamma"));
+    assert_eq!(disabled, row, "the disabled part's text takes the disabled ink");
+    assert_ne!(enabled, disabled, "the enabled part's text keeps its own ink");
+    let (fixture, _) = rows_rig(Vec2::new(300.0, 200.0), |key| {
+        let row = ListRow::new(NAMES[key]).trailing_part(TrailingPart::new(0), TrailingFace::Strong("fx".into()), format!("Effects {key}"));
+        if key == 1 { row.part_enabled(TrailingPart::new(0), false) } else { row }
+    });
+    let node = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} has a node")).node;
+    assert!(fixture.tree().is_disabled_key(node("Effects 1")), "the disabled part's node is disabled");
+    assert!(!fixture.tree().is_disabled_key(node("Effects 0")), "an enabled part's node is enabled");
 }
 
 /// The shapes of `shapes`, nested lists opened, drawn wholly inside `rect`.

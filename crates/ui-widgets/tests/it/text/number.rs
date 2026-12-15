@@ -712,6 +712,59 @@ fn a_plain_whole_only_field_still_takes_a_typed_decimal() {
     assert!(alert.is_some_and(|alert| alert.whole && alert.typed == 12.5 && alert.kept == 13.0), "and is reported");
 }
 
+/// A field over 1 to 100 set up by `field`, with `text` typed over 50 and committed with Tab: the value kept and the
+/// range alert the commit reported.
+fn typed_alert(
+    text: &str,
+    field: impl for<'a> Fn(NumberField<'a, Option<f64>>) -> NumberField<'a, Option<f64>>,
+) -> (Option<f64>, Option<craft_ui::text::RangeAlert>) {
+    let mut frames = Frames::new();
+    frames.host(region_host("en"));
+    let value = RefCell::new(Some(50.0));
+    let alert = RefCell::new(None);
+    let at = Cell::new(Pos2::ZERO);
+    let mut show = |ui: &mut Ui| {
+        let mut guard = value.borrow_mut();
+        let out = field(NumberField::new("Opacity", Bind::bound(&mut *guard)).id_salt("opacity").range(1.0..=100.0)).show(ui);
+        at.set(out.response.rect.center());
+        if out.out_of_range.is_some() {
+            *alert.borrow_mut() = out.out_of_range.clone();
+        }
+        // Where Tab takes the focus, so the field commits.
+        NumberField::new("Other", Bind::bound(&mut Some(1.0))).id_salt("other").show(ui);
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
+    frames.frame(vec![Event::Text(text.into())], &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    (value.into_inner(), alert.into_inner())
+}
+
+/// The range alert asks for a whole number only when the field keeps whole numbers: a field that keeps hundredths
+/// and shows none (`display_max_decimals(0)`) takes 12.25 as typed and reports 150.25 as past the range, not as a
+/// fraction, and so does a field that keeps none of its own (`max_decimals(0)`) but shows two.
+#[trial]
+fn the_range_alert_asks_for_a_whole_number_only_where_the_field_keeps_whole_numbers() {
+    fn shows_none(field: NumberField<'_, Option<f64>>) -> NumberField<'_, Option<f64>> {
+        field.step(0.01).display_max_decimals(0)
+    }
+    fn shows_two(field: NumberField<'_, Option<f64>>) -> NumberField<'_, Option<f64>> {
+        field.max_decimals(0).display_max_decimals(2)
+    }
+    type Setup = for<'a> fn(NumberField<'a, Option<f64>>) -> NumberField<'a, Option<f64>>;
+    for (name, field) in [("shows none", shows_none as Setup), ("shows two", shows_two as Setup)] {
+        assert_eq!(typed_alert("12.25", field), (Some(12.25), None), "a field that {name} keeps a typed fraction");
+        let (value, alert) = typed_alert("150.25", field);
+        assert_eq!(value, Some(100.0), "a field that {name} holds a typed value to its range");
+        assert!(alert.is_some_and(|alert| !alert.whole && alert.kept == 100.0), "a field that {name} asks for no whole number");
+    }
+    let (_, alert) = typed_alert("150.25", |field| field.max_decimals(0));
+    assert!(alert.is_some_and(|alert| alert.whole), "a field that keeps and shows no decimals still asks for a whole number");
+}
+
 /// A field over 0 to 100 with a popup slider.
 fn with_slider(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
     NumberField::new("Opacity", data.bind("value", Some(50.0))).range(0.0..=100.0).popup_slider(0.0..=100.0).show(ui).into()
