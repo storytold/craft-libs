@@ -57,7 +57,7 @@ fn idat_bytes(b: &[u8]) -> u64 {
 /// [`idat_bytes`] with the chunk the file ends in counted at the length its header declares. A file cut off inside its
 /// image data holds only the rows before the cut, so the bytes it holds could not make the whole image, but the chunk
 /// it was cut in was meant to hold more. A header is easily forged, so this lifts the inflate bound only for such a
-/// file, and what a lifted bound lets through is still bounded by the limits and by the rows the data really inflates to.
+/// file; the zero-fill of the rows it lacks is bounded separately, by what the file really holds ([`check_cut_fill`]).
 fn idat_declared_bytes(b: &[u8]) -> u64 {
     idat_chunks_declared(b).map(|(data, declared)| (data.len() as u64).max(declared)).sum()
 }
@@ -142,6 +142,24 @@ fn inflate_capacity(idat: u64) -> u64 {
 fn check_inflatable(image_bytes: u64, idat: u64) -> Result<(), CodecError> {
     if image_bytes > inflate_capacity(idat) {
         return Err(CodecError::LimitExceeded(format!("{idat} bytes of PNG image data cannot make {image_bytes} bytes of image")));
+    }
+    Ok(())
+}
+
+/// How many times the rows a cut-off file decoded its image may have in all, when the data it holds could not make
+/// the whole image by itself.
+const CUT_FILL_ROWS: usize = 16;
+
+/// Refuses to zero-fill the rows a file cut off after `rows` of its `height` rows lacks (`row_len` stored bytes
+/// each) when the image is out of proportion to the data the file really holds: either the `idat` bytes it holds
+/// could inflate to the whole image, or the image is at most [`CUT_FILL_ROWS`] times the rows that decoded. The chunk
+/// header's declared length lifts only `check_inflatable`, and a forged one must not also decide how much is filled.
+fn check_cut_fill(rows: usize, height: usize, row_len: u64, idat: u64) -> Result<(), CodecError> {
+    let image_bytes = (height as u64).saturating_mul(row_len);
+    if image_bytes > inflate_capacity(idat) && height / CUT_FILL_ROWS > rows {
+        return Err(CodecError::LimitExceeded(format!(
+            "{idat} bytes of PNG image data holding {rows} of {height} rows cannot make the rest of the image"
+        )));
     }
     Ok(())
 }
@@ -567,6 +585,7 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
                         // draws it; damaged data (deflate, filter, checksum) stays an error.
                         Err(png::DecodingError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof && self.rows > 0 => {
                             let row_len = self.reader.info().raw_row_length_from_width(self.width) as u64;
+                            check_cut_fill(self.rows, self.height, row_len, idat_bytes(self.bytes.as_ref()))?;
                             let (from, end) = ((self.rows as u64).saturating_mul(row_len), (self.height as u64).saturating_mul(row_len));
                             self.cut = Some(CutCheck::new(from, row_len, end));
                             row.fill(0);

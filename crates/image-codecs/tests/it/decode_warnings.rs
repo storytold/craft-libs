@@ -714,6 +714,17 @@ fn a_very_compressible_png_cut_early_keeps_its_rows() {
     assert!(img.data().ends_with(&[0, 0, 0]));
 }
 
+/// The chunk header of a cut file declares the whole image data, which lifts the inflate bound; the few rows the
+/// held bytes decode to must still be in proportion to the image they are asked to fill.
+#[test]
+fn a_tiny_png_cut_early_does_not_fill_a_huge_image() {
+    let side = 8192u32;
+    let raw = vec![0u8; (side as usize + 1) * side as usize];
+    let whole = png_file(side, 0, 8, &[], &zlib(&raw));
+    let (at, _) = idat(&whole);
+    assert!(decode(&whole[..at + 200]).is_err(), "a few hundred bytes must not make an 8192-row image");
+}
+
 #[test]
 fn a_png_cut_off_before_its_first_row_stays_an_error() {
     let whole = png_file(64, 2, 8, &[], &zlib(&png_rows(64, 2, 8, 1).concat()));
