@@ -131,9 +131,12 @@ mod tests {
 
     #[test]
     fn spans_are_cut_to_the_source_merged_where_they_overlap_and_dropped_when_empty() {
-        let t = transcript(vec![span(800, 1200), span(-50, 100), span(50, 300), span(400, 400), span(300, 350)], vec![]);
-        let back = t.sanitized(1000).map(|t| t.spans.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>());
-        assert_eq!(back, Some(vec![(0, 300), (300, 350), (800, 1000)]), "spans that only meet stay apart");
+        let other = TranscriptSpan { model: "whisper-small".into(), language: "fr".into(), ..span(300, 350) };
+        let t = transcript(vec![span(800, 1200), span(-50, 100), span(50, 300), span(400, 400), other.clone()], vec![]);
+        let spans = t.sanitized(1000).map(|t| t.spans).unwrap_or_default();
+        let bounds = spans.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>();
+        assert_eq!(bounds, vec![(0, 300), (300, 350), (800, 1000)], "spans that only meet stay apart");
+        assert_eq!(spans[1], other, "a span that only meets the one before keeps its own model and language");
         assert_eq!(transcript(vec![span(1000, 1200), span(5, 5)], vec![]).sanitized(1000), None);
     }
 
