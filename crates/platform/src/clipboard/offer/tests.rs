@@ -193,9 +193,13 @@ fn a_bitmap_keeps_the_index_of_each_of_its_sources() {
     let plan = Plan::new(&flavors, None);
     assert!(matches!(&plan.parts[..], [part] if matches!(&part.content, Content::Picture(picture) if picture.pixels.is_none())));
     assert_eq!(plan.written(0).image_signature, None);
+}
 
-    // A PNG the app's decoder rejects gives way to pixels from a later flavour: the bitmap is the pixels, written
-    // from their flavour and reported by their signature.
+// A PNG the app's decoder rejects gives way to pixels from a later flavour: the bitmap is the pixels, written from
+// their flavour and reported by their signature. A PNG the decoder reads stays the bitmap's PNG.
+#[test]
+fn a_png_the_decoder_rejects_gives_way_to_later_pixels() {
+    use crate::clipboard::types::{PNG, TEXT};
     let flavors = [Flavor::new(PNG, b"given".to_vec()), Flavor::text("x"), Flavor::rgba8(&pixels())];
     let plan = Plan::new(&flavors, Some(&(Box::new(decode) as super::Decode)));
     assert_eq!(parts(&plan), [(1, TEXT), (2, "picture")]);
@@ -207,6 +211,12 @@ fn a_bitmap_keeps_the_index_of_each_of_its_sources() {
         let served = offer.iter().find(|(name, _)| *name == PNG).map(|(_, data)| data.clone());
         assert_eq!(served.and_then(|png| decode(&png)), Some(pixels()), "the pixels, encoded");
     }
+    // A PNG the decoder reads stays the bitmap's PNG beside later pixels.
+    let flavors = [Flavor::new(PNG, png()), Flavor::text("x"), Flavor::rgba8(&pixels())];
+    let plan = Plan::new(&flavors, Some(&(Box::new(decode) as super::Decode)));
+    assert_eq!(parts(&plan), [(0, "picture"), (1, TEXT)]);
+    assert!(matches!(&plan.parts[0].content, Content::Picture(picture) if picture.given_png().is_some_and(|(index, _)| index == 0)));
+    assert!(plan.written(0).image_signature.is_some());
 }
 
 // On macOS every part goes on the one pasteboard item in the caller's order: text and markup as strings, the rest as

@@ -182,17 +182,21 @@ impl<'a> Plan<'a> {
             }
         }
         let mut png = offered().find(|(_, flavor)| flavor.mime == PNG).map(|(index, flavor)| (index, flavor.data.as_slice()));
+        let mut png_rejected = false;
         let pixels = offered().find_map(|(index, flavor)| {
             let pixels = match &*flavor.mime {
                 RGBA8 => rgba8_image(&flavor.data),
-                PNG => decode.and_then(|decode| decode(&flavor.data)),
+                PNG => {
+                    let decoded = decode.and_then(|decode| decode(&flavor.data)).filter(ClipboardImage::is_whole);
+                    png_rejected |= decode.is_some() && decoded.is_none() && png.is_some_and(|(png, _)| png == index);
+                    decoded
+                }
                 _ => None,
             }?;
             pixels.is_whole().then_some((index, pixels))
         });
-        // Pixels from a later flavour next to a PNG the decoder rejected: the PNG is not a usable bitmap, so the
-        // bitmap is made of the pixels alone.
-        if decode.is_some() && png.zip(pixels.as_ref()).is_some_and(|((png, _), &(pixels, _))| png < pixels) {
+        // A PNG the app's decoder can't read is not a usable bitmap, so the bitmap is made of the pixels alone.
+        if png_rejected {
             png = None;
         }
         if let Some(index) = png.map(|(index, _)| index).into_iter().chain(pixels.as_ref().map(|&(index, _)| index)).min() {
