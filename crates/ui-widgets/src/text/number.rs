@@ -377,7 +377,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// accessible value; the field draws no separate unit then, as the unit is in the text. Focus starts an edit from
     /// the plain number, without parentheses or unit. A committed edit reports the value as usual: it is the host's
     /// job to turn this off, as the value is no longer derived. Steppers, presets and the popup slider work as usual.
-    /// A blank, mixed or named value is shown as it would be without this.
+    /// A named value (an automatic leading over several font sizes, with no one number to show) reads its name in
+    /// parentheses with no unit ("(Auto)"), and focus starts the edit from the plain name. A blank or mixed value is
+    /// shown as it would be without this.
     #[prop]
     derived: bool,
     /// The field writes exactly this many decimals, zeros included ("1.00"), when it has no codec of its own.
@@ -702,18 +704,18 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         })
     }
 
-    /// Whether `value` is shown as a derived value: the field is `derived` and the value is a number it shows, not a
-    /// blank, a mixed value or a name.
+    /// Whether `value` is shown as a derived value: the field is `derived` and the value is a number it shows or a
+    /// name, not a blank or a mixed value.
     fn derives(&self, value: Option<&V>) -> bool {
-        self.derived && !self.shows_blank(value) && value.is_some_and(|value| value.named().is_none() && value.number().is_some())
+        self.derived && !self.shows_blank(value) && value.is_some_and(|value| value.named().is_some() || value.number().is_some())
     }
 
-    /// `number`, as the field writes it, as a derived value: in parentheses with its unit. The inline look's number
-    /// already carries its unit.
-    fn derived_text(&self, number: &str, units: &Units) -> String {
-        match self.unit_label(units).filter(|_| self.look == NumberLook::Centred) {
-            Some(unit) => format!("({number} {})", unit.as_str()),
-            None => format!("({number})"),
+    /// `text`, the field's writing of `value`, as a derived value: in parentheses, a number with its unit ("(87.6 pt)")
+    /// and a name without one ("(Auto)"). The inline look's number already carries its unit.
+    fn derived_text(&self, text: &str, value: &V, units: &Units) -> String {
+        match self.unit_label(units).filter(|_| self.look == NumberLook::Centred && value.named().is_none()) {
+            Some(unit) => format!("({text} {})", unit.as_str()),
+            None => format!("({text})"),
         }
     }
 
@@ -1188,13 +1190,14 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         } else {
             // Every value the field is sized for, shaped in the face it paints: a proportional face sets a shorter
             // value wider than a longer one ("100" beside "111"), so the widest of them takes the value area. A derived
-            // value is sized as it shows at rest, in parentheses with its unit.
+            // value is sized as it shows at rest, in parentheses (with its unit after a number).
             let derived = self.derives(shown);
             let role = self.value_role();
             let units = cx.env.units();
+            let current = shown.unwrap_or(&blank);
             codec
-                .samples(shown.unwrap_or(&blank), if content { self.fit } else { NumberFit::Range })
-                .map(|sample| if derived { self.derived_text(sample.as_str(), &units) } else { sample })
+                .samples(current, if content { self.fit } else { NumberFit::Range })
+                .map(|sample| if derived { self.derived_text(sample.as_str(), current, &units) } else { sample })
                 .map(|sample| {
                     let span = Span::new(sample.as_str());
                     let span = if self.options.tabular { span.tabular() } else { span };
@@ -1243,7 +1246,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.value_width = cx.value().map_or(0.0, |value| {
             let text = self.floor_value_text(Some(value), &cx.env).unwrap_or_else(|| {
                 let text = self.ruled(&cx.env, false, names).format(value);
-                if self.derives(Some(value)) { self.derived_text(&text, &cx.env.units()) } else { text }
+                if self.derives(Some(value)) { self.derived_text(&text, value, &cx.env.units()) } else { text }
             });
             // Measured in the role and face the text part paints it in.
             let span = Span::new(text.as_str());
@@ -1274,9 +1277,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let ruled = self.ruled(&cx.env, shown.is_none(), names);
         // A derived value shows in parentheses until the field is edited; the text part keeps the plain number for the
         // edit to start from.
-        self.options.resting = self
-            .floor_value_text(shown, &cx.env)
-            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units())));
+        self.options.resting = self.floor_value_text(shown, &cx.env).or_else(|| {
+            shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), value, &cx.env.units()))
+        });
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {

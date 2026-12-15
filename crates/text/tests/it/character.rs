@@ -537,3 +537,71 @@ fn a_well_named_a_glyph_shows_no_colour_and_still_files_its_request() {
         assert_eq!(asked[0].color.is_some(), glyph.is_none(), "a placeholder well's request carries no colour: {glyph:?}");
     }
 }
+
+/// The runs painted inside the field labelled `label`.
+fn painted_in(fixture: &Fixture, label: &str) -> Vec<String> {
+    let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field is shown")).rect;
+    fixture.texts().iter().filter(|run| field.expand(0.5).contains_rect(run.rect)).map(|run| run.text.clone()).collect()
+}
+
+/// storytold/photocraft#17900: several type layers that all use Auto leading at different sizes. The leading is not
+/// mixed, only the size is: the leading field reads "(Auto)" with no unit, the size field still reads Mixed, and Auto
+/// at one size still shows that size × 120 %.
+#[trial]
+fn auto_leading_over_several_sizes_reads_auto() {
+    let values = |size| CharacterValues { size, leading: Some(Leading::Auto), ..CharacterValues::default() };
+
+    let several = values(None);
+    let mut fixture = Fixture::new(move |ui| {
+        CharacterControls::new("Character", &several, &[], &[]).show(ui);
+    });
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let leading = painted_in(&fixture, "Leading");
+    assert!(leading.iter().any(|text| text == "(Auto)"), "Auto leading over several sizes reads (Auto): {leading:?}");
+    assert!(!leading.iter().any(|text| text.contains("Mixed") || text == "pt"), "and neither Mixed nor a unit: {leading:?}");
+    let size = painted_in(&fixture, "Font size");
+    assert!(size.iter().any(|text| text == "Mixed"), "the sizes still differ: {size:?}");
+
+    let one = values(Some(36.0));
+    let mut fixture = Fixture::new(move |ui| {
+        CharacterControls::new("Character", &one, &[], &[]).show(ui);
+    });
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let leading = painted_in(&fixture, "Leading");
+    assert!(leading.iter().any(|text| text == "43.2"), "Auto at one 36 pt size still shows 36 × 120 %: {leading:?}");
+    assert!(!leading.iter().any(|text| text.contains("Auto")), "and no Auto word: {leading:?}");
+}
+
+/// A number typed over the "(Auto)" of several sizes sets a fixed leading for the whole selection, and the edit's
+/// before is Auto, the leading every layer had, not a mixed value: undo puts Auto back.
+#[trial]
+fn a_number_typed_over_auto_leading_of_several_sizes_sets_a_fixed_leading() {
+    use craft_behavior::{EditEvent, Mixed};
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let events: Rc<RefCell<Vec<EditEvent<CharacterChange>>>> = Rc::default();
+    let sink = events.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size: None, leading: Some(Leading::Auto), ..CharacterValues::default() };
+        let output = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+        sink.borrow_mut().extend(output.edits);
+    });
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let leading = fixture.by_label("Leading").expect("the leading field");
+    fixture.click(&leading).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("30").key(Key::Enter, Modifiers::NONE).settle();
+    let ended: Vec<(Mixed<CharacterChange>, CharacterChange)> = events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. } => Some((before.clone(), after.clone())),
+            _ => None,
+        })
+        .collect();
+    let fixed = CharacterChange::Leading(Leading::Fixed(30.0));
+    let auto = Mixed::Same(CharacterChange::Leading(Leading::Auto));
+    assert!(ended.iter().any(|(_, after)| *after == fixed), "the typed 30 sets a 30 pt leading: {ended:?}");
+    assert!(ended.iter().all(|(before, _)| *before == auto), "the edit began from Auto: {ended:?}");
+}

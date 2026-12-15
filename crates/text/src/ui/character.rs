@@ -896,8 +896,8 @@ impl Outcome for CharacterControlsOutput {
 ///   the field (presets are shortcuts, not limits: any value in range can be typed). Ranges in points: size
 ///   0.1–1296, leading 0.1–5000, baseline shift −1296–1296; tracking and kerning −1000–10000; scales 0–1000 %. The
 ///   leading menu starts with an Auto row ([`Leading::Auto`]); while leading is Auto the field shows the font size
-///   × 120 %. The kerning menu starts with Metrics and Optical; while either is the kerning the field shows its name,
-///   and the name typed sets it.
+///   × 120 %, or "(Auto)" over a selection of several sizes. The kerning menu starts with Metrics and Optical; while
+///   either is the kerning the field shows its name, and the name typed sets it.
 /// - Family: craft-font-manager's `FontPicker` with `font-picker` and `font_picker`, else a
 ///   `Select` of `families`.
 /// - Toggles are toggle buttons in one row, pressed while on; Tab reaches each.
@@ -1170,12 +1170,17 @@ impl<'a> CharacterControls<'a> {
                     }
                     Cell::Leading => {
                         let side = mark(GlyphLabel::text("A↕"), Some(words.leading_hint.clone()), FieldLayout::Inside);
-                        let points = match values.leading {
-                            Some(Leading::Fixed(points)) => Some(points),
-                            Some(Leading::Auto) => values.size.map(|size| size * AUTO_LEADING),
+                        // Auto over one size shows that size × the auto-leading. Over several sizes there is no one
+                        // number, but the leading is not mixed: the field holds the Auto name and reads "(Auto)".
+                        let shown = match values.leading {
+                            Some(Leading::Fixed(points)) => Some(NamedOr::Number(f64::from(points))),
+                            Some(Leading::Auto) => {
+                                Some(values.size.map_or(NamedOr::Named(AutoLeading), |size| NamedOr::Number(f64::from(size * AUTO_LEADING))))
+                            }
                             None => None,
                         };
-                        let value = mixed(points.map(|points| NamedOr::<AutoLeading>::Number(f64::from(points))));
+                        let auto_over_mixed_size = matches!(shown, Some(NamedOr::Named(AutoLeading)));
+                        let value = mixed(shown);
                         let label = words.leading.clone();
                         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
                             let field = NumberField::named(label.clone(), Bind::given(value))
@@ -1184,6 +1189,7 @@ impl<'a> CharacterControls<'a> {
                                 .presets(&leading_presets)
                                 .scrub_by_label()
                                 .mixed_word(true)
+                                .derived(auto_over_mixed_size)
                                 .sizing(Sizing::FillWidth)
                                 .doc_key(keys::LEADING);
                             match leading_lengths.target {
