@@ -61,11 +61,14 @@ use table::ParaOut;
 const MAX_STREAM: u64 = 1 << 30;
 /// Most header/footer parts we create (matches the docx reader's cap).
 const MAX_PARTS: usize = 50_000;
-/// Hard ceiling on characters materialised across every story walk of one document (body,
-/// headers, notes, text boxes), whatever the file's size. The working budget is tied to the
-/// WordDocument stream (see [`read`]); this caps even a maximal stream.
+/// Default for [`Limits::max_chars`]: the most characters materialised across every story walk
+/// of one document (body, headers, notes, text boxes) by [`read`]. The working budget is also
+/// tied to the WordDocument stream (see [`Limits`]); this caps even a maximal stream. A caller
+/// of [`read_with_limits`] may set a higher value.
 const MAX_TOTAL_CHARS: u64 = 64 << 20;
-/// Most paragraph and cell marks across every story walk of one document. The character
+/// Default for [`Limits::max_paragraphs`]: the most paragraph and cell marks across every story
+/// walk of one document that [`read`] allows (a caller of [`read_with_limits`] may set a higher
+/// value, and then the figures below grow with it). The character
 /// budget does not see them: a mark is one byte of the file but about 1 KB of document, so a
 /// file of nothing but marks would grow memory about a thousand times faster than its size.
 /// The cap bounds a flood to about 2 GB while reading (about 4 GB at the very cap, when the
@@ -213,6 +216,9 @@ fn open_container(bytes: &[u8]) -> Result<craft_cfb::CompoundFile<'_>, DocbinErr
 /// The character budget is also capped at twice the `WordDocument` stream size so an aliased
 /// piece or story table cannot multiply a small stream past that limit either. Exceeding either
 /// limit fails the read with [`DocbinError::Limit`] instead of returning truncated text.
+///
+/// [`Limits::default`] gives the ceilings [`read`] uses. [`read_with_limits`] takes any values,
+/// so a caller may raise the caps above those defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Most characters materialised across every story walk (body, headers, notes, text boxes).
@@ -240,7 +246,8 @@ pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<Docume
     read_with_limits(bytes, password, Limits::default())
 }
 
-/// [`read_with_password`] with caller-chosen [`Limits`].
+/// [`read_with_password`] with caller-chosen [`Limits`]. The caps are not clamped to the
+/// defaults, so a caller may raise them above what [`read`] allows.
 pub fn read_with_limits(bytes: &[u8], password: Option<&str>, limits: Limits) -> Result<Document, DocbinError> {
     let comp = open_container(bytes)?;
     let mut word = stream(&comp, "WordDocument")?.ok_or_else(|| DocbinError::NotWord("no WordDocument stream".into()))?;
@@ -574,7 +581,7 @@ struct WalkCtx<'a> {
     /// footnotes, text boxes) are hostile and can each span a whole subdocument, so thousands of
     /// them could otherwise materialise the same text thousands of times; this bounds the total.
     chars: &'a CharBudget,
-    /// Paragraph and cell marks still allowed across every story walk ([`MAX_PARAGRAPHS`]).
+    /// Paragraph and cell marks still allowed across every story walk ([`Limits::max_paragraphs`]).
     paragraphs: &'a ParaBudget,
     /// Repeated-work bytes left ([`MAX_WORK`]), and what they left out.
     work: &'a Work,
