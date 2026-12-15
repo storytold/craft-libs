@@ -166,7 +166,14 @@ fn source_visitor_staging_ceiling_includes_complete_legacy_record_body() {
 fn source_visitor_staging_ceiling_counts_v6_padding_and_rejects_one_byte_over() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let bytes = write_v6(2, &[sample("$x", 1, 1, 8)], &[], &[], false).unwrap();
-    let truncated = bytes[..bytes.len() - 1].to_vec();
+    let samp = bytes.windows(8).position(|window| window == b"8BIMsamp").unwrap();
+    let data = samp + 12;
+    let body_len = u32::from_be_bytes(bytes[data..data + 4].try_into().unwrap()) as usize;
+    assert_eq!(body_len, 287);
+    let body_start = data + 4;
+    // Keep the section and record lengths intact, ending at the body boundary so the only
+    // missing bytes are the entry's one padding byte.
+    let truncated = bytes[..body_start + body_len].to_vec();
 
     let exact_max_read = std::sync::Arc::new(AtomicUsize::new(0));
     let exact_source = crate::source::Source::new(CountedRead { bytes: truncated.clone(), max_read: exact_max_read.clone() });

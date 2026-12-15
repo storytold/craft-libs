@@ -103,7 +103,7 @@ pub fn visit_source(
     mut cancelled: impl FnMut() -> bool,
     mut visit: impl FnMut(AbrVisitEvent) -> Result<()>,
 ) -> Result<AbrVisitSummary> {
-    let mut r = Cursor::new(source, 0, source.len())?;
+    let mut r = Cursor::new(source, 0, source.get().len())?;
     check_cancelled(&mut cancelled)?;
     let version = r.u16()?;
     check_cancelled(&mut cancelled)?;
@@ -282,6 +282,7 @@ fn visit_v6(
             }
             b"phry" => {
                 hierarchy = Some(read_metadata(source, data_start, actual_len, &mut metadata_left)?);
+                check_cancelled(cancelled)?;
             }
             b"lPdc" => {}
             k => warning(cancelled, visit, format!("section {} ignored", String::from_utf8_lossy(k)))?,
@@ -382,7 +383,7 @@ struct Cursor<'a> {
 
 impl<'a> Cursor<'a> {
     fn new(source: &'a Source, start: u64, len: u64) -> Result<Self> {
-        if start.checked_add(len).is_none_or(|end| end > source.len()) {
+        if start.checked_add(len).is_none_or(|end| end > source.get().len()) {
             return Err(PsdError::UnexpectedEof {
                 offset: usize::try_from(start).unwrap_or(usize::MAX),
                 needed: usize::try_from(len).unwrap_or(usize::MAX),
@@ -443,7 +444,7 @@ impl<'a> Cursor<'a> {
         let Some(end) = at.checked_add(N as u64) else {
             return Ok(None);
         };
-        if end > self.source.len() {
+        if end > self.source.get().len() {
             return Ok(None);
         }
         let mut bytes = [0; N];
