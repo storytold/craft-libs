@@ -458,8 +458,11 @@ impl Writer {
         let cur = &styled(&self.base, cur);
         let mut ctl = String::new();
         let underline = |f: &Fmt| f.underline || f.link.is_some();
-        let old_ab = old.extra.as_ref().and_then(|x| x.bold_cs) == Some(true);
-        let cur_ab = cur.extra.as_ref().and_then(|x| x.bold_cs) == Some(true);
+        // Complex-script bold falls back to bold, so the resolved values are compared; `\b` alone
+        // carries a change when neither side sets it.
+        let bold_cs = |f: &Fmt| f.extra.as_ref().and_then(|x| x.bold_cs);
+        let explicit = bold_cs(old).is_some() || bold_cs(cur).is_some();
+        let (old_ab, cur_ab) = if explicit { (bold_cs(old).unwrap_or(old.bold), bold_cs(cur).unwrap_or(cur.bold)) } else { (false, false) };
         let flags = [
             (old.bold, cur.bold, "\\b", "\\b0"),
             (old_ab, cur_ab, "\\ab", "\\ab0"),
@@ -515,8 +518,11 @@ impl Writer {
         if f.bold {
             ctl.push_str("\\b");
         }
-        if f.extra.as_ref().and_then(|x| x.bold_cs) == Some(true) {
-            ctl.push_str("\\ab");
+        // An explicit "off" matters in a bold run only: complex-script bold follows bold otherwise.
+        match f.extra.as_ref().and_then(|x| x.bold_cs) {
+            Some(true) => ctl.push_str("\\ab"),
+            Some(false) if styled(&self.base, f).bold => ctl.push_str("\\ab0"),
+            _ => {}
         }
         if f.italic {
             ctl.push_str("\\i");

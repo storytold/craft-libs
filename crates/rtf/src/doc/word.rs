@@ -15,6 +15,17 @@ impl Reader {
         }
     }
 
+    /// `\ltrch`, `\rtlch` and `\ab`: after `\ltrch`, the associated `\ab` describes the Latin
+    /// font of a right-to-left run, so only a bare one or one after `\rtlch` is complex-script bold.
+    fn script_word(&mut self, w: &str, on: bool) {
+        match w {
+            "ltrch" => self.st.ltrch = true,
+            "rtlch" => self.st.ltrch = false,
+            _ if self.st.ltrch => {}
+            _ => self.st.fmt.extra.get_or_insert_with(Default::default).bold_cs = Some(on),
+        }
+    }
+
     pub(super) fn word(&mut self, w: &str, p: Option<i32>, starred: bool, first_in_group: bool) {
         // Every control word ends a multibyte run: the code page it is read in may change here
         // (`\f`, `\fcharset`, `\cpg`, `\ansicpg`, `\pard`), and `\par` must see the text before it.
@@ -120,15 +131,17 @@ impl Reader {
                 self.st.rev = RevSt::default();
                 self.st.chg_c = FmtRevSt::default();
                 self.st.hidden = false;
+                self.st.ltrch = false;
             }
             "pard" => {
                 let field = self.st.field;
                 // Revision marks are character formatting, which `\pard` leaves alone.
                 let (dest, fmt, rev, uc, hidden) = (self.st.dest, self.st.fmt.clone(), self.st.rev, self.st.uc, self.st.hidden);
+                let ltrch = self.st.ltrch;
                 // The document-level `\widowctrl` is a default like the code page: it survives.
                 let widow_doc = self.st.widow_doc;
                 let chg_c = std::mem::take(&mut self.st.chg_c);
-                self.st = St { dest, fmt, rev, chg_c, uc, hidden, field, widow_doc, ..Default::default() };
+                self.st = St { dest, fmt, rev, chg_c, ltrch, uc, hidden, field, widow_doc, ..Default::default() };
             }
             "revised" => self.st.rev.ins = on,
             "deleted" => self.st.rev.del = on,
@@ -142,7 +155,7 @@ impl Reader {
             "prauth" => self.st.chg_p.auth = pv,
             "prdate" => self.st.chg_p.date = pv as u32,
             "b" => self.st.fmt.bold = on,
-            "ab" => self.st.fmt.extra.get_or_insert_with(Default::default).bold_cs = Some(on),
+            "ab" | "ltrch" | "rtlch" => self.script_word(w, on),
             "i" => self.st.fmt.italic = on,
             "ul" | "uld" | "uldash" | "uldashd" | "uldashdd" | "uldb" | "ulth" | "ulw" | "ulwave" | "ulhwave" | "ulldash" | "ulthd" => {
                 self.st.fmt.underline = on

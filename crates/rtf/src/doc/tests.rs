@@ -2615,6 +2615,54 @@ fn complex_script_bold_fmt_change_round_trips() {
     assert_eq!(change.old.bold_cs, Some(false));
 }
 
+#[test]
+fn explicit_complex_script_bold_off_in_a_bold_run_round_trips() {
+    use craft_wordmodel::props::CharProps;
+
+    let cp = CharProps { bold: Some(true), bold_cs: Some(false), ..Default::default() };
+    let doc = doc_with(vec![craft_wordmodel::Paragraph::with_text("عربي", cp)], Vec::new());
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\b\\ab0"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let props = doc_paras(&back)[0].props_of_char(0);
+    assert_eq!((props.bold, props.bold_cs), (Some(true), Some(false)));
+}
+
+#[test]
+fn complex_script_bold_change_compares_the_resolved_values() {
+    use craft_wordmodel::props::{CharProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+
+    // Bold on with complex-script bold off before; only the latter changes.
+    let old = CharProps { bold: Some(true), bold_cs: Some(false), ..Default::default() };
+    let cp = CharProps { bold: Some(true), fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let doc =
+        doc_with(vec![craft_wordmodel::Paragraph::with_text("عربي", cp)], vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")]);
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\*\\oldcprops \\ab0"), "{rtf}");
+
+    // The same resolved value, written two ways, is no change.
+    let old = CharProps { bold: Some(true), ..Default::default() };
+    let cp = CharProps { bold: Some(true), bold_cs: Some(true), fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let doc =
+        doc_with(vec![craft_wordmodel::Paragraph::with_text("عربي", cp)], vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")]);
+    assert!(!export(&doc).contains("\\oldcprops \\ab"));
+}
+
+#[test]
+fn ab_after_ltrch_is_the_latin_font_of_a_right_to_left_run() {
+    let d = import(br"{\rtf1\ansi\pard {\ltrch\ab\rtlch xy} {\ltrch\ab0\rtlch\b xy} {\rtlch\ab\ltrch\b0 xy}\par}").unwrap();
+    let paras = doc_paras(&d);
+    let props = |i: usize| {
+        let p = paras[0].props_of_char(i);
+        (p.bold, p.bold_cs)
+    };
+    assert_eq!(props(0).1, None, "\\ab after \\ltrch is not complex-script bold");
+    assert_eq!(props(3).1, None);
+    assert_eq!(props(3).0, Some(true));
+    assert_eq!(props(6).1, Some(true), "\\ab after \\rtlch is");
+}
+
 /// Widow control is off unless the file asks for it: `\widowctrl` or `\widctlpar` turn it on
 /// and `\nowidctlpar` turns it back off, instead of every paragraph importing as on (#7098).
 #[test]
