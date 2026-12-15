@@ -12,6 +12,22 @@ pub(crate) fn show_area<R>(ctx: &Context, name: &'static str, body: impl FnOnce(
     egui::Area::new(crate::runtime::egui::memory::unique(name)).show(ctx, body).inner
 }
 
+/// Whether egui has a modal layer set, which holds the input.
+pub(crate) fn modal_layer_set(ctx: &Context) -> bool {
+    ctx.memory(|memory| memory.top_modal_layer()).is_some()
+}
+
+/// Whether `layer` lies behind egui's modal layer, which egui keeps from taking input.
+pub(crate) fn layer_behind_modal(ctx: &Context, layer: LayerId) -> bool {
+    ctx.memory(|memory| !memory.is_above_modal_layer(layer))
+}
+
+/// Shows an `egui::Modal` named `name` and runs `body` on its `Ui`: an app's own modal area, which sets egui's modal layer.
+#[cfg(feature = "suite")]
+pub(crate) fn show_modal<R>(ctx: &Context, name: &'static str, body: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Modal::new(crate::runtime::egui::memory::unique(name)).show(ctx, body).inner
+}
+
 /// Shows an interactable `egui::Area` at the screen's top left and runs `body` on its `Ui`.
 #[cfg(feature = "testing")]
 pub(crate) fn show_cover<R>(ctx: &Context, name: &'static str, body: impl FnOnce(&mut Ui) -> R) -> R {
