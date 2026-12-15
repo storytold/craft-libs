@@ -291,6 +291,7 @@ impl PartialEq for NumberCodec {
             && self.round_trip_f32 == other.round_trip_f32
             && self.numeric_only == other.numeric_only
             && self.plus == other.plus
+            && self.plus_from.map(f64::to_bits) == other.plus_from.map(f64::to_bits)
             && self.empty.map(f64::to_bits) == other.empty.map(f64::to_bits)
             && self.absolute_plus == other.absolute_plus
             && self.whole_percent == other.whole_percent
@@ -621,8 +622,12 @@ impl Codec for NumberCodec {
             if !number.is_finite() {
                 return String::new();
             }
-            let shown = number.to_string().replace('.', &self.reader.decimal_separator().to_string());
-            return if self.signs(f64::from(number)) { format!("+{shown}") } else { shown };
+            let spelled = number.to_string();
+            // The threshold is held against the decimal the field writes, not the widened binary value (0.7f32 is
+            // 0.69999998 as an f64).
+            let signed = spelled.parse::<f64>().is_ok_and(|written| self.signs(written));
+            let shown = spelled.replace('.', &self.reader.decimal_separator().to_string());
+            return if signed { format!("+{shown}") } else { shown };
         }
         let truncate = self.truncate_display.filter(|_| number.is_finite());
         let places = truncate.unwrap_or(self.decimals);
@@ -853,6 +858,10 @@ mod tests {
         assert!(exposure.writes_sign());
         let exact = NumberCodec::new(Reader::new(), 2).round_trip_f32(true).plus_from(1.0);
         assert_eq!((exact.format(&Some(1.5)), exact.format(&Some(0.5))), ("+1.5".to_owned(), "0.5".to_owned()));
+        let tenths = NumberCodec::new(Reader::new(), 2).round_trip_f32(true).plus_from(0.7);
+        assert_eq!((tenths.format(&Some(0.7)), tenths.format(&Some(0.6))), ("+0.7".to_owned(), "0.6".to_owned()), "a written 0.7 is 0.7");
+        assert_eq!(NumberCodec::new(Reader::new(), 2).plus_from(0.7).format(&Some(0.7)), "+0.7");
+        assert_ne!(NumberCodec::default().plus_from(1.0), NumberCodec::default().plus_from(2.0), "the threshold is part of the codec");
     }
 
     #[test]
