@@ -132,6 +132,10 @@ pub struct TextOptions {
     pub steps_value: bool,
     /// The whole text is selected when the field takes focus, whatever the codec's caret rule says.
     pub select_on_focus: bool,
+    /// With `select_on_focus`, only the name is selected, the text before its last dot: a file name's extension stays
+    /// as it is while typing replaces the name, as a file browser renames a file. A text with no dot, or with only a
+    /// leading one (".hidden"), is selected whole.
+    pub select_name_on_focus: bool,
     /// Pointer focus keeps the text adapter's click position instead of the codec's initial caret or selection.
     pub pointer_caret_on_focus: bool,
     /// A double-click anywhere on the part selects its whole text instead of the word under the pointer: a value that
@@ -287,6 +291,7 @@ impl Default for TextOptions {
             enabled: true,
             steps_value: false,
             select_on_focus: false,
+            select_name_on_focus: false,
             pointer_caret_on_focus: false,
             double_click_selects_all: false,
             keep_caret_on_open: false,

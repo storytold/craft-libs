@@ -6,6 +6,7 @@ pub(crate) mod align;
 pub(crate) mod baseline;
 pub(crate) mod bracket;
 pub(crate) mod caption;
+pub(crate) mod click;
 pub(crate) mod field_row;
 pub(crate) mod field_trailing;
 pub mod group;
