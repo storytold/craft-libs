@@ -218,6 +218,73 @@ pub const TRACKING_PRESETS: [&[f32]; 3] = [&[-100.0, -75.0, -50.0, -25.0, -10.0,
 /// their names are the matching [`CharacterWords`] fields.
 pub const OPENTYPE_FEATURES: [&str; 8] = ["liga", "calt", "dlig", "swsh", "salt", "titl", "ordn", "frac"];
 
+/// An OpenType button the host adds after the [`OPENTYPE_FEATURES`] buttons
+/// ([`CharacterControls::opentype_rows`]), for a feature the fixed eight do not cover, such as the East Asian `palt`,
+/// `hkna` or `ital`. Like the eight, it is an icon-only toggle named `name`, and a press reports
+/// [`CharacterChange::OpenType`] with its tag. It is pressed while its tag is in [`CharacterValues::opentype`] unless
+/// the host gives its state with [`on`](Self::on); a [`disabled`](Self::disabled) button takes no input and its
+/// tooltip says why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenTypeRow {
+    tag: &'static str,
+    name: Label,
+    icon: &'static str,
+    on: OpenTypeState,
+    disabled: Option<Label>,
+}
+
+/// Where an [`OpenTypeRow`]'s pressed state comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OpenTypeState {
+    /// Pressed while the tag is in [`CharacterValues::opentype`].
+    FromValues,
+    /// The host's state; `None` shows the button mixed.
+    Given(Option<bool>),
+}
+
+impl OpenTypeRow {
+    /// The button for the feature `tag` (four letters, such as "hkna"), named `name` (its tooltip and accessible name)
+    /// with the theme's icon `icon`. An icon the theme has no glyph for paints nothing; the button still works.
+    pub fn new(tag: &'static str, name: impl Into<Label>, icon: &'static str) -> Self {
+        OpenTypeRow { tag, name: name.into(), icon, on: OpenTypeState::FromValues, disabled: None }
+    }
+
+    /// Shows the button pressed (`Some(true)`), unpressed (`Some(false)`) or mixed (`None`), whatever
+    /// [`CharacterValues::opentype`] holds: a feature the text always has shows pressed and [`disabled`](Self::disabled).
+    #[must_use]
+    pub fn on(mut self, on: Option<bool>) -> Self {
+        self.on = OpenTypeState::Given(on);
+        self
+    }
+
+    /// Disables the button for `reason`, which its tooltip shows: for example the font has no such feature, or the
+    /// feature applies to one language only. It keeps showing its state.
+    #[must_use]
+    pub fn disabled(mut self, reason: impl Into<Label>) -> Self {
+        self.disabled = Some(reason.into());
+        self
+    }
+
+    /// The feature's tag.
+    pub fn tag(&self) -> &'static str {
+        self.tag
+    }
+
+    /// The toggle the row shows for `values`.
+    fn toggle(&self, values: &CharacterValues) -> Toggle<CharacterChange> {
+        let tag = self.tag;
+        let on = match self.on {
+            OpenTypeState::FromValues => Some(values.opentype.contains(&tag)),
+            OpenTypeState::Given(on) => on,
+        };
+        let toggle = Toggle::new(&self.name, self.icon, on, Box::new(move |on| CharacterChange::OpenType { tag, on }));
+        match &self.disabled {
+            Some(reason) => toggle.disabled(reason),
+            None => toggle,
+        }
+    }
+}
+
 /// The key of the colour request the swatch makes.
 pub const COLOR_KEY: &str = "character.color";
 
@@ -950,6 +1017,10 @@ pub struct CharacterControls<'a> {
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
+    /// The host's OpenType buttons, drawn in this order after the [`OPENTYPE_FEATURES`] buttons (with
+    /// [`CharacterRows::OPENTYPE`]). Default none: the eight alone.
+    #[prop]
+    opentype_rows: &'a [OpenTypeRow],
     /// The glyph the colour well shows in place of a colour, because the host's target has no colour to change, as
     /// [`TypeBar::color_placeholder`](crate::ui::type_bar::TypeBar) does for the bar's well: PhotoCraft names the suite's
     /// `question_mark` while a Type Mask is edited. Default `None`, which shows the colour. The placeholder well reports
@@ -982,6 +1053,7 @@ impl<'a> CharacterControls<'a> {
             rows: CharacterRows::default(),
             preview_font_choices: false,
             anti_alias_methods: &TextAntiAlias::BAR,
+            opentype_rows: &[],
             color_placeholder: None,
             edit_target: None,
         }
@@ -1004,6 +1076,7 @@ impl<'a> CharacterControls<'a> {
         let (families, styles, languages) = (self.families, self.styles, self.languages);
         let unit = self.unit;
         let (rows, anti_alias_methods) = (self.rows, self.anti_alias_methods);
+        let opentype_rows = self.opentype_rows;
         let placeholder = self.color_placeholder;
         #[cfg(feature = "font-picker")]
         let axes_layout = self.axes_layout;
@@ -1359,6 +1432,7 @@ impl<'a> CharacterControls<'a> {
                     .map(|((&tag, icon), name)| {
                         Toggle::new(name, icon, Some(values.opentype.contains(&tag)), Box::new(move |on| CharacterChange::OpenType { tag, on }))
                     })
+                    .chain(opentype_rows.iter().map(|row| row.toggle(values)))
                     .collect();
                 edits.extend(toggle_row(ui, None, &features));
             }
