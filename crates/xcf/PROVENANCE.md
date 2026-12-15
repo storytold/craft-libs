@@ -287,7 +287,10 @@ maps each additional reader policy to its scope and evidence. The
 [standalone probe](clean-room/graph-probe.py) and
 [130 invocation records](clean-room/graph-probes.jsonl) use original
 command-line input. They do not depend on a corpus image or execute saved
-user operations. This is preliminary evidence for one local binary.
+user operations. All 130 records were reproduced with
+[GEGL 0.4.70 from the official GIMP 3.2.4 Windows package](clean-room/graph.md#versioned-replay).
+The replay supersedes the unidentified build as evidence for these inputs.
+It cannot establish the origin of that earlier executable.
 
 A retained, publicly inspectable observation record exists for exactly two graph
 forms in Storytold's corpus, pinned at

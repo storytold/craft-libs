@@ -747,8 +747,13 @@ impl<'a> Xcf<'a> {
         };
         let layer_ptrs = pointers(&mut c, MAX_LAYERS, "layers")?;
         let channels = pointers(&mut c, MAX_CHANNELS, "channels")?;
-        let mut path_sources =
-            (version >= 18).then_some(records::paths::index::Table { start: c.pos, end: None, minimum_end: c.pos, target_start: None });
+        let mut path_sources = (version >= 18).then_some(records::paths::index::Table {
+            start: c.pos,
+            end: None,
+            tile_start: c.pos,
+            minimum_end: c.pos,
+            target_start: None,
+        });
         if version >= 18 {
             let mut n = 0;
             let mut first_target = usize::MAX;
@@ -790,6 +795,9 @@ impl<'a> Xcf<'a> {
                 if n > MAX_CHANNELS {
                     break;
                 }
+            }
+            if let Some(source) = &mut path_sources {
+                source.protect_slots(c.at(source.start), keep_going)?;
             }
             image.path_count += n;
         }

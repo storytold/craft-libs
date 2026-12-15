@@ -12,12 +12,35 @@ fn check(keep_going: &dyn Fn() -> bool) -> Result<()> {
 pub(crate) struct Table {
     pub start: usize,
     pub end: Option<usize>,
-    /// End of the slots inspected before the forward target bound. Without a
-    /// terminator, this limits metadata scanning while drawable framing stays
-    /// at the channel-table boundary.
+    /// First byte available to tiles after the confirmed table or salvaged prefix.
+    pub tile_start: usize,
+    /// End of the slots inspected before the forward target bound. This limits
+    /// metadata scanning even when pixel data looks like another pointer.
     pub minimum_end: usize,
     /// Earliest target bounds the pointer envelope when its zero is missing.
     pub target_start: Option<usize>,
+}
+
+impl Table {
+    /// Without a zero delimiter, reserve only distinct forward offsets at the
+    /// start of the table. A repeated target adds no new path and may be the
+    /// first eight bytes of a tile. Never reserve the entire speculative scan.
+    pub(crate) fn protect_slots(&mut self, mut cursor: Cursor<'_>, keep_going: &dyn Fn() -> bool) -> Result<()> {
+        if let Some(end) = self.end {
+            self.tile_start = end;
+            return Ok(());
+        }
+        let mut targets = std::collections::BTreeSet::new();
+        while cursor.pos < self.minimum_end && targets.len() < crate::MAX_CHANNELS {
+            check(keep_going)?;
+            let Ok(target) = cursor.ptr() else { break };
+            if target < self.minimum_end || target >= cursor.b.len() || !targets.insert(target) {
+                break;
+            }
+            self.tile_start = cursor.pos;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn offsets(

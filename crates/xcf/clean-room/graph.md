@@ -18,8 +18,7 @@ another implementation's behavior.
 The [two published corpus examples](../PROVENANCE.md#graph-text) establish
 only a single operation and one chain reusing an earlier input. No new corpus
 files, pixel comparisons or XCF authoring were involved. The supplemental
-command-line observations below are preliminary. They check a particular
-executable and do not establish general GEGL conformance, acceptance of a
+command-line observations below include a versioned replay and do not establish general GEGL conformance, acceptance of a
 clean-room plan, or a freeze of undocumented syntax. A claim to implement
 additional undocumented features would need the separate plan, approval,
 freeze and verification described in [the format standard](../../../docs/clean-room.md).
@@ -57,7 +56,7 @@ No implementation links were followed.
    integration used the declarations and regression expectations, including
    the public limits in the [crate README](../README.md#graph-fixed-caps).
 
-## Reproducible preliminary observations
+## Command-line observations
 
 [Probe program](graph-probe.py) and [per-invocation record](graph-probes.jsonl).
 The original inputs were generated for this work. The program accepts a
@@ -85,6 +84,40 @@ information in runs 1–2. The corrected replay at 10:20:50 UTC checks both
 streams. Runs 3–130 produced identical recorded fields in both replays.
 The latter replay is committed. These observations are scoped to these
 inputs. They are not a zero-tuning verification of an undocumented format.
+
+### Versioned replay
+
+On 2026-12-15 UTC we checked the Windows package registration (GIMP
+3.2.4.0) and the bundled `lib/pkgconfig/gegl-0.4.pc` (GEGL 0.4.70), then
+checked the signed installer against the [official release index](https://www.gimp.org/gimp_versions.json)
+(STABLE, 3.2.4, Windows, 2026-04-18). The Authenticode signature was valid.
+The replay began at 19:31:52.389530 UTC using the command above with the
+installed executable. No producer source or input image was needed.
+
+| File | SHA-256 |
+| --- | --- |
+| `gimp-3.2.4-setup.exe` | `ec31d757dd82831d201ffcf47ffeac4175df739e0c02d5122e89aeeadfb988cc` |
+| `bin/gegl.exe` | `11489a5d55b034766460a9213c320159e618bdf80a58a21ac77ef4bb12b5ddd6` |
+| `bin/libgegl-0.4-0.dll` | `95b3be41918aa3c16552552f5764173b79131b690c54f832abcdfc3a7b6e32b3` |
+| `lib/pkgconfig/gegl-0.4.pc` | `226ab65b8b413da2efabfb2ccd94b6858dee15ebc6dc10b1e9e721c4728dde0d` |
+
+We also verified the three installed file hashes against the installer
+metadata. In this package the second Inno Setup metadata stream starts
+at byte 186309707. After its 13-byte header, verify and remove the four-byte
+CRC preceding each chunk of up to 4096 bytes. Expand the concatenated
+LZMA1 stream using its five property bytes. The three raw SHA-256 digests
+occur at offsets 801663, 804956 and 705899 respectively in the expanded
+metadata, counting from zero.
+
+The [invocation log](graph-probes.jsonl) also records every replay result.
+Only the first line (executable hash and UTC start) differed. Lines 2-131
+were identical, including arguments, exit status, stderr flags and recorded
+values. Their SHA-256 with UTF-8, LF and a final newline is
+`c2b597288b2e1206a6ed0276084a660dfaabaaaec2f21d1f4a01fabdd263621d`.
+The replay supplies versioned evidence for these inputs without assigning
+a release to the earlier binary.
+
+### Observations and reader choices
 
 | Runs | Observed boundary | Reader policy |
 | --- | --- | --- |

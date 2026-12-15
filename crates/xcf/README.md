@@ -39,6 +39,12 @@ is not decided here. There is no writer, layer-effect evaluator or native text l
   evidence and explicit partial-scan diagnostics.
 - `Xcf::paths` and `records::paths` expose bounded legacy/vector/standalone source
   path geometry, not native paint or shape policy.
+  In version 18 and later a zero terminator protects the full pointer table
+  from tile reads. With no terminator, tiles cannot use the initial distinct
+  forward offsets into the file beyond the scanned slots. The first invalid
+  or repeated target ends that protection because pixels can look like a
+  second copy of a pointer. This recovery rule leaves the optional metadata
+  scan and its incomplete-table diagnostic independent of tile decoding.
 - Text-related layer parasites remain available as original bytes through
   `Xcf::layer_properties` and `records::parasites`. Typed interpretation
   is deferred until a separately reviewed clean-room record establishes the
@@ -151,7 +157,7 @@ syntax, unsupported color forms and malformed relative coefficients return
 an error.
 
 The [graph evidence record](clean-room/graph.md) distinguishes the documented
-chain subset, preliminary command-line observations and reader policies.
+chain subset, versioned command-line observations and reader policies.
 The two published XCF examples do not establish full graph compatibility.
 
 ### Graph fixed caps
