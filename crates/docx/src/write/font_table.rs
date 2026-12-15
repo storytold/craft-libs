@@ -2,7 +2,8 @@
 //! its own: one built in code, or read from another format. It names each font the document
 //! uses with its generic family and pitch, so a reader without the font draws a like one (a sans
 //! for Arial, not its own serif default). A table read from a file is written back as it was
-//! instead (`super::embed::EmbedWriter::font_table`), with the fonts it embeds.
+//! instead, unless it isn't well-formed XML ([`super::embed::EmbedWriter::font_table`]), with the
+//! fonts it embeds.
 
 use craft_wordmodel::Document;
 use craft_wordmodel::font_kind::GenericFamily;

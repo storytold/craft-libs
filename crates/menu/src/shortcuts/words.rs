@@ -38,10 +38,10 @@ craft_ui::words! {
         // Hold shortcuts.
         hold_shortcuts: "keyboardShortcuts.holdShortcuts" = "Hold Shortcuts";
         hold_delay: "keyboardShortcuts.holdDelay" = "Hold delay (seconds):";
-        hold_explanation: "keyboardShortcuts.holdExplanation" = "Hold down a key that types a character to use its command while the key is down; releasing the key goes back.";
+        hold_explanation: "keyboardShortcuts.holdExplanation" = "Press a shortcut briefly to run its regular assignment. Hold the shortcut to run its Hold assignment.";
         hold_column: "keyboardShortcuts.holdColumn" = "Hold";
         add_a_hold_shortcut_to_label: template "keyboardShortcuts.addAHoldShortcutToLabel" = "Add a hold shortcut to {label}";
-        not_holdable: template "keyboardShortcuts.notHoldable" = "{chord}: only a key that types a character, alone or with Shift, can be held";
+        not_holdable: template "keyboardShortcuts.notHoldable" = "{chord}: hold shortcuts use a letter, digit, or punctuation key (except Backtick) with optional Shift and Alt";
         // Table and detail pane.
         command: "keyboardShortcuts.command" = "Command";
         commands: "keyboardShortcuts.commands" = "Commands";
@@ -141,6 +141,8 @@ craft_ui::words! {
         // Sets.
         set: "keyboardShortcuts.set" = "Set:";
         modified: "keyboardShortcuts.modified" = "(modified)";
+        set_modified: template "keyboardShortcuts.setModified" = "{set} (modified)";
+        set_copy: template "keyboardShortcuts.setCopy" = "{set} Copy";
         new_set_more: "keyboardShortcuts.newSetMore" = "New Set…";
         rename_more: "keyboardShortcuts.renameMore" = "Rename…";
         delete: "keyboardShortcuts.delete" = "Delete";
@@ -242,6 +244,7 @@ craft_ui::words! {
         count_unreadable: count "shortcuts.unreadable" = "{n} item could not be read" | "{n} items could not be read";
         count_approximate: count "shortcuts.approximate" = "{n} key read approximately" | "{n} keys read approximately";
         count_cut: count "shortcuts.cut" = "{n} entry cut at a limit" | "{n} entries cut at a limit";
+        count_suggestions_omitted: count "shortcuts.suggestionsOmitted" = "{n} entry beyond the suggestion limit" | "{n} entries beyond the suggestion limit";
         count_changed: count "shortcuts.changed" = "{n} command changed" | "{n} commands changed";
     }
 }

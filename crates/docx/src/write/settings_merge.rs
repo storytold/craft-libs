@@ -249,7 +249,8 @@ fn children(xml: &str, root: &str) -> Option<(usize, usize, Vec<Child>)> {
 const WORD_URI: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
 /// The `w:compat` switches the model writes (`super::settings`).
-const OWNED_COMPAT_SWITCHES: &[&str] = &["w:doNotExpandShiftReturn", "w:doNotUseHTMLParagraphAutoSpacing", "w:allowSpaceOfSameStyleInTable"];
+const OWNED_COMPAT_SWITCHES: &[&str] =
+    &["w:doNotExpandShiftReturn", "w:adjustLineHeightInTable", "w:doNotUseHTMLParagraphAutoSpacing", "w:allowSpaceOfSameStyleInTable"];
 
 /// CT_Compat's sequence (ECMA-376 §17.15.3.9), for placing inserted switches.
 const CT_COMPAT_ORDER: &[&str] = &[

@@ -2,7 +2,7 @@
 //! Each is a named type over a boxed closure; the setter's `func` attribute spells the closure's signature, so the
 //! caller's closure parameters are inferred.
 
-use crate::contract::ListDrag;
+use crate::contract::{ListDrag, ReorderMove};
 
 /// Whether the row of a key passes: `List::can_rename` and `List::can_drag`.
 pub struct RowTest<'a, K>(Box<dyn Fn(&K) -> bool + 'a>);
@@ -57,5 +57,43 @@ impl<K> DropTest<'_, K> {
     #[doc(hidden)]
     pub fn passes(&self, drag: &ListDrag<K>, over: Option<&K>, insert: usize) -> bool {
         (self.0)(drag, over, insert)
+    }
+}
+
+/// Whether a collection takes the move a drop or a stacking key would report: `List::accepts_move`.
+pub struct MoveTest<'a, K>(Box<MoveFn<'a, K>>);
+
+type MoveFn<'a, K> = dyn Fn(&ReorderMove<K>) -> bool + 'a;
+
+impl<'a, K> MoveTest<'a, K> {
+    /// The test that runs `test`.
+    pub fn new(test: impl Fn(&ReorderMove<K>) -> bool + 'a) -> Self {
+        MoveTest(Box::new(test))
+    }
+}
+
+impl<K> MoveTest<'_, K> {
+    #[doc(hidden)]
+    pub fn passes(&self, mv: &ReorderMove<K>) -> bool {
+        (self.0)(mv)
+    }
+}
+
+/// Whether the items of a collection's own drag pass: `List::top_level_takes`.
+pub struct DragTest<'a, K>(Box<DragFn<'a, K>>);
+
+type DragFn<'a, K> = dyn Fn(&ListDrag<K>) -> bool + 'a;
+
+impl<'a, K> DragTest<'a, K> {
+    /// The test that runs `test`.
+    pub fn new(test: impl Fn(&ListDrag<K>) -> bool + 'a) -> Self {
+        DragTest(Box::new(test))
+    }
+}
+
+impl<K> DragTest<'_, K> {
+    #[doc(hidden)]
+    pub fn passes(&self, drag: &ListDrag<K>) -> bool {
+        (self.0)(drag)
     }
 }

@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use craft_imaging::layer_style::{
     Contour, ContourPoint, EffectId, EffectInstance, EffectKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams,
@@ -317,14 +318,35 @@ fn the_contour_editor_grabs_a_point_on_the_top_edge_from_above() {
 
 #[trial]
 fn the_layer_style_preview_spans_the_button_column() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let mut fixture = fixture(&host);
-    host.borrow_mut().open(layer_style().preview_thumb(|cx, rect, _| cx.checker(rect)));
-    fixture.idle(10);
-    let ok = fixture.by_label("OK").expect("the OK button");
-    let swatch = fixture.by_role(Role::IMAGE).into_iter().find(|node| node.rect.left() >= ok.rect.left() - 1.0).expect("the preview swatch");
-    assert!(swatch.rect.top() > ok.rect.bottom(), "the preview stands under the buttons");
-    assert!(swatch.rect.width() >= ok.rect.width() - 1.0, "the preview is as wide as the button column");
-    assert!(swatch.rect.width() > 2.0 * ok.rect.height(), "the preview is larger than a colour swatch");
-    assert!((swatch.rect.height() - swatch.rect.width()).abs() <= 1.0, "the preview stays square");
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        fixture.pixels_per_point(scale);
+        let painted = Arc::new(Mutex::new(None));
+        let capture = Arc::clone(&painted);
+        host.borrow_mut().open(layer_style().preview_thumb(move |cx, rect, _| {
+            *capture.lock().unwrap() = Some((rect, cx.painter.clip_rect()));
+            cx.checker(rect);
+        }));
+        fixture.idle(10);
+        let ok = fixture.by_label("OK").expect("the OK button");
+        let preview = fixture.by_label("Preview").expect("the Preview checkbox");
+        let swatch = fixture
+            .by_role(Role::IMAGE)
+            .into_iter()
+            .find(|node| fixture.tree().name_of(node.node) == Some("Layer Style"))
+            .expect("the preview swatch");
+        assert!(swatch.rect.top() > ok.rect.bottom(), "the preview stands under the buttons");
+        assert!(swatch.rect.top() >= preview.rect.bottom(), "the preview sits below its checkbox");
+        assert!(swatch.rect.width() >= ok.rect.width() - 1.0, "the preview is as wide as the button column");
+        assert!(swatch.rect.width() > 2.0 * ok.rect.height(), "the preview is larger than a colour swatch");
+        assert!((swatch.rect.height() - swatch.rect.width()).abs() <= 1.0, "the preview stays square");
+
+        let (image, clip) = painted.lock().unwrap().expect("the dialog paints the preview");
+        assert!(image.width() >= 48.0, "the preview is only {:.1} points wide at {scale}x", image.width());
+        assert!(clip.contains_rect(image), "the whole thumbnail is visible at {scale}x: image {image:?}, clip {clip:?}");
+        assert!(clip.contains_rect(swatch.rect), "the whole frame is visible at {scale}x: frame {:?}, clip {clip:?}", swatch.rect);
+        assert!(swatch.rect.contains_rect(image), "the accessible image covers the thumbnail");
+        assert!(image.width() < swatch.rect.width() && image.height() < swatch.rect.height(), "the thumbnail leaves room for its frame");
+    }
 }

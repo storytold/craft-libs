@@ -4,7 +4,7 @@ use super::Numbered;
 use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, Role, Tracked};
-use craft_ui::docking::{DockConfig, DockPanels, DragUnit, FloatSpace, GroupAt, float_drop};
+use craft_ui::docking::{DockConfig, DockPanels, DockSizes, DragUnit, FloatSpace, GroupAt, WindowColumn, float_drop};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::testing::pointer::{moved, press, release};
@@ -233,4 +233,34 @@ fn a_float_drop_marks_the_region_its_window_takes_under_the_pointer() {
     let dropped = float_drop(&DragUnit::Panel(2_usize), &space, at, Some(Vec2::new(52.0, 400.0)), None, false);
     let DropMark::Region { area, line: None, .. } = dropped.mark else { panic!("a float marks a region: {:?}", dropped.mark) };
     assert!(area.contains(at), "the region {area:?} lies under the pointer {at:?}");
+}
+
+/// A float area shorter than a collapsed strip limits its position without shrinking the mark or the chip's clear area.
+#[trial]
+fn a_collapsed_strip_taller_than_the_float_area_marks_the_whole_landed_strip() {
+    let sizes = DockSizes::of(&egui::Context::default());
+    let strip = Vec2::new(sizes.iconic_least, sizes.strip * 4.0);
+    let space = FloatSpace::new(Rect::from_min_size(Pos2::ZERO, Vec2::new(ROOM.x, strip.y / 2.0)), &sizes);
+    for rtl in [false, true] {
+        for share in [0.25, 0.75] {
+            let column = Column::new(vec![Group::new(vec![2_usize], 0)]).with_iconic(true);
+            let mut layout = Layout::new(Some(Node::dock(DockEdge::Start, vec![column])), Vec::new());
+            let at = Pos2::new(space.area.width() * share, space.area.center().y);
+            let dropped = float_drop(&DragUnit::Column(2), &space, at, None, Some(strip), rtl);
+            let DropMark::Region { area, .. } = dropped.mark else { panic!("the float marks its strip") };
+            let clear = dropped.beside.expect("the chip keeps off the strip").clear;
+            layout.apply(dropped.action).expect("the column floats");
+            let window = layout.floating.first().expect("the floated window exists");
+            let edge = window.edge.expect("the collapsed window keeps to an edge");
+            let landed = WindowColumn::collapsed(edge, strip, (strip.x, strip.x))
+                .shown(window.rect, space.chrome, rtl)
+                .expect("the collapsed window shows its strip");
+            assert!(landed.height() > space.area.height(), "the strip remains taller than the float area");
+            assert!(area.contains_rect(landed) && landed.contains_rect(area), "the mark {area:?} matches the landed strip {landed:?}");
+            assert!(
+                clear.contains_rect(landed) && landed.contains_rect(clear),
+                "the chip's clear area {clear:?} matches the landed strip {landed:?}"
+            );
+        }
+    }
 }

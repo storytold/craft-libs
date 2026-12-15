@@ -394,18 +394,13 @@ fn a_wheel_line_pans_the_canvas_photoshops_line_and_ctrl_alt_zooms_as_alt_does()
         wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
         let alt = view.get().zoom / panned.zoom;
         assert!((alt - WheelNavigation::NOTCH).abs() < 1e-3, "{os:?}: Alt + a line zooms a notch: {alt}");
-        // egui reports Ctrl as `ctrl` with `command` off macOS, and the Control key as `ctrl` alone on macOS.
-        let ctrl_alt = if os.is_mac() {
-            Modifiers { alt: true, ctrl: true, ..Modifiers::NONE }
-        } else {
-            Modifiers { alt: true, ctrl: true, command: true, ..Modifiers::NONE }
-        };
+        let ctrl_alt = Mods { alt: true, ..Mods::CTRL }.to_egui(os);
         let at = view.get();
         wheel_line(&mut fixture, &view, 1.0, ctrl_alt);
         assert!((view.get().zoom / at.zoom - WheelNavigation::NOTCH).abs() < 1e-3, "{os:?}: Ctrl + Alt zooms as Alt does");
         if os.is_mac() {
             let at = view.get();
-            wheel_line(&mut fixture, &view, 1.0, Modifiers { alt: true, mac_cmd: true, command: true, ..Modifiers::NONE });
+            wheel_line(&mut fixture, &view, 1.0, Mods { alt: true, ..Mods::CMD }.to_egui(os));
             assert_eq!(view.get().zoom, at.zoom, "⌘ + ⌥ is no zoom");
         }
     }
@@ -479,7 +474,8 @@ fn the_wheel_line_sets_the_scroll_but_not_the_zoom_per_notch_in_the_acrobat_sche
 #[trial]
 fn ctrl_wheel_sideways_scrolls_whole_notches_sideways_and_a_trackpad_still_zooms() {
     let line = f64::from(NavigationOptions::default().wheel_line);
-    for (os, lead) in [(Platform::Mac, Modifiers::MAC_CMD | Modifiers::COMMAND), (Platform::Windows, Modifiers::CTRL | Modifiers::COMMAND)] {
+    for os in [Platform::Mac, Platform::Windows] {
+        let lead = Mods::CMD.to_egui(os);
         for scheme in [WheelScheme::Scroll, WheelScheme::Zoom] {
             let mut options = NavigationOptions::default();
             options.wheel = scheme;
@@ -2201,6 +2197,41 @@ fn a_middle_drag_started_on_the_canvas_keeps_panning_it_outside() {
     fixture.frame(vec![pointer::moved(outside)]);
     assert_ne!(view.get().center, inside, "the canvas keeps panning with the pointer outside it");
     middle(&mut fixture, outside, false);
+}
+
+/// Platforms can report the last movement and the button going up in the same frame.
+#[trial]
+fn middle_pan_reaches_the_release_position_on_background_and_content() {
+    for over_content in [false, true] {
+        let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+        let shown = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut given = shown.get();
+            given.rect = ui.available_rect_before_wrap();
+            let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |ui, body| {
+                if over_content {
+                    ui.interact(body.rect, egui::Id::unique("app content"), egui::Sense::click_and_drag());
+                }
+            });
+            shown.set(canvas.output.view.unwrap_or(given));
+        });
+        fixture.settle();
+        let initial = view.get();
+        let at = initial.rect.center();
+        middle(&mut fixture, at, true);
+        fixture.frame(vec![pointer::moved(at + Vec2::new(24.0, -12.0))]);
+        assert_eq!(view.get().center, Point::new(1976.0, 2012.0), "the held drag pans (content: {over_content})");
+        let end = at + Vec2::new(114.0, 33.0);
+        fixture.frame(vec![
+            pointer::moved(end),
+            egui::Event::PointerButton { pos: end, button: egui::PointerButton::Middle, pressed: false, modifiers: Modifiers::NONE },
+            pointer::moved(end + Vec2::new(30.0, 20.0)),
+        ]);
+        let expected = Point::new(1886.0, 1967.0);
+        assert_eq!(view.get().center, expected, "the drag ends at the release point (content: {over_content})");
+        fixture.idle(2);
+        assert_eq!(view.get().center, expected, "the release displacement is applied once");
+    }
 }
 
 #[trial]
