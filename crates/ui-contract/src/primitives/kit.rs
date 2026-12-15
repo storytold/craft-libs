@@ -115,6 +115,18 @@ pub enum TickRank {
     Major,
 }
 
+impl TickRank {
+    /// The length of a tick of this rank in a strip `depth` points deep, in points: a major one is as long as the strip
+    /// is deep, the shorter ones have one length whatever the depth.
+    pub const fn length(self, depth: f32) -> f32 {
+        match self {
+            TickRank::Minor => TICK_MINOR,
+            TickRank::Mid => TICK_MID,
+            TickRank::Major => depth,
+        }
+    }
+}
+
 /// The length of a minor tick, in points. The same in every density, as in the apps' rulers.
 const TICK_MINOR: f32 = 3.0;
 
@@ -148,11 +160,7 @@ impl Tick {
             TickEdge::Bottom | TickEdge::Top => rect.height(),
             TickEdge::Left | TickEdge::Right => rect.width(),
         };
-        let length = match self.rank {
-            TickRank::Minor => TICK_MINOR,
-            TickRank::Mid => TICK_MID,
-            TickRank::Major => depth,
-        };
+        let length = self.rank.length(depth);
         match (face, edge) {
             (RulerFace::Edge, TickEdge::Bottom) => (pos2(rect.left() + self.at, rect.bottom()), pos2(rect.left() + self.at, rect.bottom() - length)),
             (RulerFace::Edge, TickEdge::Top) => (pos2(rect.left() + self.at, rect.top()), pos2(rect.left() + self.at, rect.top() + length)),
@@ -694,6 +702,13 @@ impl GridInk {
         self.stroke = stroke;
         self
     }
+
+    /// The resolved major and minor colours, including the default minor tint.
+    pub fn colors(&self, look: &GridLook) -> (Color32, Color32) {
+        let major = self.major.map_or(look.color, |color| color.0);
+        let minor = self.minor.map_or_else(|| major.gamma_multiply(MINOR_SHARE), |color| color.0);
+        (major, minor)
+    }
 }
 
 /// What the lines of a grid read from the tokens: the line colour and width, and the dash and gap lengths.
@@ -722,8 +737,7 @@ pub fn grid_lines(tokens: &UiTokens, grid: &GridLines, ink: &GridInk, pixels_per
 /// [`grid_lines`] from a look read earlier.
 pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_per_point: f32) -> Vec<Shape> {
     let Some(extent) = grid.extent else { return Vec::new() };
-    let major = ink.major.map_or(look.color, |color| color.0);
-    let minor = ink.minor.map_or_else(|| major.gamma_multiply(MINOR_SHARE), |color| color.0);
+    let (major, minor) = ink.colors(look);
     let screen = |x: f64, y: f64| match &grid.view {
         Some(view) => view.to_screen(kurbo::Point::new(x, y)),
         None => pos2(x as f32, y as f32),

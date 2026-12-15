@@ -1,0 +1,97 @@
+//! A panel whose spec names a command scope (`PanelSpec::command_scope`): the dock shows its body as an instance of
+//! the scope, so the scope's binding matches while focus is in that panel, and an app binding of the same chord
+//! matches everywhere else.
+
+use craft_behavior::Axis;
+use craft_behavior::dock::{Layout, Node, SplitSize, Workspace};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, BodyCx, CommandSet, PlainData, Show as _, Tracked};
+use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs};
+use craft_ui::patterns::dock::DockArea;
+use craft_ui::runtime::commands::{CommandRef, Commands as _};
+use craft_ui::runtime::focus::{FocusTarget, request};
+use craft_ui::runtime::frame::take_output;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Id, Key, Modifiers, Ui, Vec2};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// The scoped panel's command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "dockScopeTrial", scope = "trial.dockPanel")]
+#[non_exhaustive]
+enum PanelCommand {
+    #[command(label = "Mark", default = "Cmd+Alt+P")]
+    Mark,
+}
+
+/// The app's command on the same chord.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "dockAppTrial")]
+#[non_exhaustive]
+enum AppCommand {
+    #[command(label = "Publish", default = "Cmd+Alt+P")]
+    Publish,
+}
+
+/// Panel 1 names the scope; panel 2 names none.
+const SCOPED: usize = 1;
+
+#[derive(PlainData)]
+struct Specs;
+
+impl PanelSpecs<usize> for Specs {
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        let spec = PanelSpec::new(format!("Panel {panel}"));
+        if *panel == SCOPED { spec.command_scope(Some(<PanelCommand as CommandSet>::SCOPE)) } else { spec }
+    }
+}
+
+/// What the scoped panel took and the buttons focus is put on.
+#[derive(Clone, Default)]
+struct Seen {
+    panel: Rc<Cell<usize>>,
+    buttons: [Rc<Cell<Option<Id>>>; 2],
+}
+
+struct Panels(Seen);
+
+impl DockPanels<usize> for Panels {
+    fn body(&mut self, panel: &usize, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        let seen = &self.0;
+        if *panel == SCOPED {
+            while cx.take_command::<PanelCommand>().is_some() {
+                seen.panel.set(seen.panel.get() + 1);
+            }
+        }
+        seen.buttons[*panel - 1].set(Some(Button::new(format!("Button {panel}")).show(ui).id));
+    }
+}
+
+/// The scoped panel's binding fires only with focus in that panel; the app's binding of the same chord fires with
+/// focus in the other panel.
+#[trial]
+fn a_panel_scoped_binding_fires_only_with_focus_in_its_panel() {
+    let seen = Seen::default();
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![1], 0), Node::tabs(vec![2], 0));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let (mut panels, specs) = (Panels(seen.clone()), Tracked::new(Specs));
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 500.0)).settle();
+    // The chord pressed with focus in `panel`: whether the app's command fired.
+    let press = |fixture: &mut Fixture, panel: usize| {
+        request(fixture.ctx(), FocusTarget::Id(seen.buttons[panel - 1].get().expect("the panel's button ran")));
+        fixture.settle();
+        let _ = take_output(fixture.ctx());
+        fixture.key(Key::P, Modifiers::COMMAND | Modifiers::ALT);
+        fixture.settle();
+        take_output(fixture.ctx()).fired.iter().any(|fired| fired.command == CommandRef::from(AppCommand::Publish))
+    };
+    let app = press(&mut fixture, SCOPED);
+    assert!(seen.panel.get() == 1 && !app, "with focus in the scoped panel its binding fires, not the app's: app fired {app}");
+    let app = press(&mut fixture, 2);
+    assert!(seen.panel.get() == 1 && app, "with focus elsewhere the app's binding fires, not the panel's: app fired {app}");
+}

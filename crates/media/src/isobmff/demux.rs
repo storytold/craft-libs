@@ -125,9 +125,14 @@ pub struct Track {
     pub handler: FourCc,
     /// Handler name string from `hdlr`.
     pub handler_name: String,
+    /// Track title from `trak/udta/name` (the stream `title` ffmpeg/OBS write), when the
+    /// file carries one: distinct from the handler name, which is usually a stock string
+    /// like `SoundHandler` on every track.
+    pub name: Option<String>,
     /// Media timescale (`mdhd`).
     pub timescale: u32,
-    /// Media duration in the media timescale (`mdhd`).
+    /// Media duration in the media timescale (`mdhd`; for fragmented files, at least that of the
+    /// samples, and for one cut short, up to where the samples it holds stop being shown).
     pub duration: u64,
     /// Track duration in the movie timescale (`tkhd`).
     pub tkhd_duration: u64,
@@ -173,18 +178,36 @@ pub struct Track {
 }
 
 impl Track {
-    /// The first sample entry's codec configuration.
+    /// The first sample entry's codec configuration. A decoder of the track takes
+    /// [`Track::decoded_entry`], which can be another.
     pub fn codec(&self) -> Option<&CodecConfig> {
         self.entries.first().map(|e| &e.codec)
     }
 
     /// What a decoder needs for this track, in the container-neutral form the codec crates take:
-    /// [`Track::codec_params_for`] the first sample's description (the first entry for a track
-    /// without samples, or when that index names no entry). A track whose samples use more than
-    /// one description ([`Track::has_mixed_descriptions`]) needs `codec_params_for` per sample.
+    /// [`Track::codec_params_for`] the [`decoded_entry`](Track::decoded_entry). A track whose
+    /// samples use more than one description ([`Track::has_mixed_descriptions`]) needs
+    /// `codec_params_for` per sample.
     pub fn codec_params(&self) -> crate::CodecParams {
+        self.codec_params_for(self.decoded_index())
+    }
+
+    /// The sample description [`Track::codec_params`] describes, so the one a decoder of the
+    /// track takes: the first sample's ([`Sample::description_index`]), or the first entry for a
+    /// track without samples or when that index names no entry. A stream's size, colour or Dolby
+    /// Vision configuration is described from this entry: the first entry can belong to samples
+    /// that are never decoded. A track whose samples use more than one description
+    /// ([`Track::has_mixed_descriptions`]) needs the entry per sample: this one describes only the
+    /// samples that name it, and another sample's is the entry its `description_index` names in
+    /// [`Track::entries`].
+    pub fn decoded_entry(&self) -> Option<&SampleEntry> {
+        self.entries.get(self.decoded_index() as usize - 1)
+    }
+
+    /// [`Track::decoded_entry`]'s 1-based index, 1 when there is none.
+    fn decoded_index(&self) -> u32 {
         let first = self.samples.first().map(|s| s.description_index);
-        self.codec_params_for(first.filter(|&i| i >= 1 && i as usize <= self.entries.len()).unwrap_or(1))
+        first.filter(|&i| i >= 1 && i as usize <= self.entries.len()).unwrap_or(1)
     }
 
     /// What a decoder needs for the samples whose [`Sample::description_index`] is
@@ -224,6 +247,7 @@ impl Track {
         self.samples.windows(2).any(|w| w[0].description_index != w[1].description_index)
     }
     /// Video parameters of the track's first sample description, or `None` for other track kinds.
+    /// A decoder of the track takes [`Track::decoded_entry`], which can be another.
     pub fn video(&self) -> Option<&crate::isobmff::codec::VideoParams> {
         self.entries.first().and_then(|e| e.video.as_ref())
     }
@@ -245,7 +269,8 @@ impl Track {
             _ => None,
         }
     }
-    /// The first sample entry's audio parameters, or `None` for non-audio tracks.
+    /// The first sample entry's audio parameters, or `None` for non-audio tracks. A decoder of
+    /// the track takes [`Track::decoded_entry`], which can be another.
     pub fn audio(&self) -> Option<&crate::isobmff::codec::AudioParams> {
         self.entries.first().and_then(|e| e.audio.as_ref())
     }
@@ -315,7 +340,8 @@ pub struct Mp4File {
     pub is_quicktime: bool,
     /// Movie timescale (`mvhd`).
     pub timescale: u32,
-    /// Movie duration in the movie timescale (`mvhd`; for fragmented files, the longest track).
+    /// Movie duration in the movie timescale (`mvhd`; for fragmented files, at least the longest
+    /// track, and for one cut short, the longest track).
     pub duration: u64,
     /// Tracks in `trak` order. The track indices taken by other methods refer to this list.
     pub tracks: Vec<Track>,
@@ -325,7 +351,7 @@ pub struct Mp4File {
     pub fragmented: bool,
     /// Byte offset of the `moov` box.
     pub moov_offset: u64,
-    /// Number of `moof` boxes found.
+    /// Number of `moof` boxes read. A last `moof` that the file ends inside is not read.
     pub fragment_count: usize,
     /// Nero chapter list (`udta/chpl`), starts in the movie timescale. QuickTime chapter tracks
     /// live in media data: read them with [`Mp4File::read_chapters`].
@@ -445,20 +471,35 @@ fn read_range<S: ByteSource + ?Sized>(src: &S, offset: u64, size: u64) -> Result
     Ok(v)
 }
 
-/// Parse an MP4/MOV file. Only box headers, `ftyp`, `moov` and `moof` boxes are read.
+/// Parse an MP4/MOV file. Only box headers, `ftyp`, `moov` and `moof` boxes, and a four-byte
+/// trailer after the last box, are read. Four zero bytes there are the QuickTime terminator; any
+/// other trailer shorter than a box header is a header the file was cut inside, so the file counts
+/// as cut short.
 pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
     let len = src.len();
     let mut offset = 0u64;
     let mut ftyp: Option<Vec<u8>> = None;
     let mut moov: Option<(u64, Vec<u8>)> = None;
     let mut moofs: Vec<(u64, Vec<u8>)> = Vec::new();
+    // The file ends inside a box or a box header, or lacks media data of its last fragment.
+    let mut cut_short = false;
     while offset + 8 <= len {
         let n = (len - offset).min(32) as usize;
         let mut hb = [0u8; 32];
         src.read_at(offset, &mut hb[..n])?;
-        let h = BoxHeader::parse(&hb[..n])?;
+        let h = match BoxHeader::parse(&hb[..n]) {
+            Ok(h) => h,
+            // The file ends inside the header (a 64-bit size or a `uuid` type): it was cut here.
+            Err(Error::Truncated(_)) => {
+                cut_short = true;
+                break;
+            }
+            Err(e) => return Err(e),
+        };
         let size = h.size.unwrap_or(len - offset);
         let end = offset.saturating_add(size).min(len);
+        let cut = end - offset < size;
+        cut_short |= cut;
         let body_len = end.saturating_sub(offset + h.header_len);
         let read_body = |max: u64| -> Result<Vec<u8>> {
             if body_len > max {
@@ -469,7 +510,9 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         match &h.kind.0 {
             b"ftyp" if ftyp.is_none() => ftyp = Some(read_body(1 << 16)?),
             b"moov" if moov.is_none() => moov = Some((offset, read_body(MAX_HEADER_BOX)?)),
-            b"moof" => moofs.push((offset, read_body(MAX_HEADER_BOX)?)),
+            // A `moof` the file ends inside is left out: the media data its runs point to follows
+            // it, so none of its samples is in the file.
+            b"moof" if !cut => moofs.push((offset, read_body(MAX_HEADER_BOX)?)),
             _ => {}
         }
         if h.size.is_none() {
@@ -477,6 +520,13 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         }
         // A box that claims to run past the end of the file ends the scan.
         offset = end;
+    }
+    // Fewer bytes after the last box than a box header holds: the file ends inside that header,
+    // unless they are the QuickTime terminator.
+    if !cut_short && offset < len && len - offset < 8 {
+        // A complete QuickTime terminator is four zero bytes. Other short trailers are partial headers.
+        let mut terminator = [0; 4];
+        cut_short = len - offset != 4 || src.read_at(offset, &mut terminator).is_err() || terminator != [0; 4];
     }
     let (moov_offset, moov) = moov.ok_or(Error::NoMoov)?;
     let mut file = Mp4File {
@@ -548,7 +598,7 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
     }
     let mut budget = SampleBudget::new(len);
     for p in trak_payloads {
-        let t = parse_trak(p, &file, len, &mut budget)?;
+        let t = parse_trak(p, &file, len, &mut budget, &mut meta_left)?;
         file.tracks.push(t);
     }
     // Movie fragments.
@@ -559,13 +609,33 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
     for (i, t) in file.tracks.iter().enumerate() {
         track_index.entry(t.id).or_insert(i);
     }
-    for (moof_off, moof) in &moofs {
-        parse_moof(*moof_off, moof, &mut file.tracks, &track_index, &trex, &mut next_dts, &mut budget)?;
+    let mut before_last_moof = Vec::new();
+    for (i, (moof_off, moof)) in moofs.iter().enumerate() {
+        if i + 1 == moofs.len() {
+            before_last_moof = file.tracks.iter().map(|t| t.samples.len()).collect();
+        }
+        let moof = Moof { offset: *moof_off, body: moof, file_end: (i + 1 == moofs.len()).then_some(len) };
+        // Samples of the last `moof` left out because their bytes are not in the file: a cut.
+        cut_short |= parse_moof(moof, &mut file.tracks, &track_index, &trex, &mut next_dts, &mut budget)?;
+    }
+    // A file cut inside the media data of its last fragment still lists the samples of that
+    // fragment whose bytes it lost. Each track ends at its last sample there that the file holds.
+    for (t, from) in file.tracks.iter_mut().zip(before_last_moof) {
+        let held = |s: &Sample| s.offset.checked_add(u64::from(s.size)).is_some_and(|end| end <= len);
+        let keep = t.samples.get(from..).and_then(|run| run.iter().rposition(held)).map_or(from, |i| from + i + 1);
+        cut_short |= keep < t.samples.len();
+        t.samples.truncate(keep);
+    }
+    // The durations `moov` declares for a fragmented file may cover fragments a cut lost: a file
+    // cut short lasts as long as the samples it holds are shown.
+    let held_only = file.fragmented && cut_short;
+    if held_only {
+        file.duration = 0;
     }
     for t in &mut file.tracks {
-        if file.fragmented && !moofs.is_empty() {
+        if held_only || (file.fragmented && !moofs.is_empty()) {
             let d: u64 = t.samples.iter().map(|s| s.duration as u64).sum();
-            t.duration = t.duration.max(d);
+            t.duration = if held_only { d.max(shown_until(&t.samples)) } else { t.duration.max(d) };
             if t.timescale > 0 && file.timescale > 0 {
                 let md = (t.duration as u128 * file.timescale as u128 / t.timescale as u128) as u64;
                 file.duration = file.duration.max(md);
@@ -585,6 +655,15 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         t.mpeg_audio = mpeg_audio_layers(t, &src);
     }
     Ok(file)
+}
+
+/// How long `samples`, in decode order, run: from the decode time of the first to where the last
+/// of them stops being shown. A cut that loses B-frames can hold a picture shown after them, past
+/// the sum of the durations.
+fn shown_until(samples: &[Sample]) -> u64 {
+    let Some(first) = samples.first() else { return 0 };
+    let end = samples.iter().map(|s| i128::from(s.pts) + i128::from(s.duration)).max().unwrap_or_default();
+    u64::try_from((end - i128::from(first.dts)).max(0)).unwrap_or(u64::MAX)
 }
 
 /// For each [`CodecConfig::Mp3`] entry, the layer its first sample's frame header names (these
@@ -648,12 +727,89 @@ fn rescale(v: i128, from: u32, to: u32) -> i64 {
     (v * to as i128 / from as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64
 }
 
-fn parse_trak(p: &[u8], file: &Mp4File, file_len: u64, budget: &mut SampleBudget) -> Result<Track> {
+/// Length of a title's decoded text without building it, so the metadata budget can be
+/// charged before any conversion allocates: the exact `from_utf8_lossy` length for plain
+/// text (see [`metadata::lossy_len`]), and for UTF-16BE the sum of the decoded chars'
+/// lengths (an unpaired unit counts as the three-byte replacement char, as decoding does).
+fn title_text_len(s: &[u8]) -> usize {
+    match s.strip_prefix(&[0xFE, 0xFF]) {
+        Some(rest) => char::decode_utf16(rest.as_chunks::<2>().0.iter().map(|bytes| u16::from_be_bytes(*bytes)))
+            .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER).len_utf8())
+            .sum(),
+        None => metadata::lossy_len(s),
+    }
+}
+
+/// Decode a track-title text: UTF-16BE when it carries the FE FF BOM, plain UTF-8 lossy
+/// otherwise (the same reading the structured-string atoms elsewhere in this crate get).
+/// The decoded length is charged against the metadata budget before the text is built,
+/// like the `©xxx` and `ilst` paths: a hostile title cannot force an allocation far past
+/// the cap (each invalid UTF-8 byte would otherwise become a three-byte replacement).
+/// An empty text is absent and charges nothing.
+fn decode_title_text(s: &[u8], left: &mut usize) -> Option<String> {
+    let len = title_text_len(s);
+    if len == 0 || !metadata::charge_metadata(left, 0, len) {
+        return None;
+    }
+    Some(match s.strip_prefix(&[0xFE, 0xFF]) {
+        Some(rest) => char::decode_utf16(rest.as_chunks::<2>().0.iter().map(|bytes| u16::from_be_bytes(*bytes)))
+            .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect(),
+        None => String::from_utf8_lossy(s).into_owned(),
+    })
+}
+
+/// A `trak/udta/name` title, charged against the metadata budget like other text metadata.
+/// Two shapes exist: the plain bytes ffmpeg writes (no header, optionally NUL-terminated)
+/// and the QuickTime string-atom form `[u16 length][u16 locale][text]` used for `©nam`
+/// and timecode names elsewhere in this crate.
+fn track_title(payload: &[u8], left: &mut usize) -> Option<String> {
+    if payload.len() >= 4 {
+        let n = u16::from_be_bytes([payload[0], payload[1]]) as usize;
+        // A complete QuickTime string atom fills the payload exactly ([len][locale][text]).
+        // A plain payload whose first two bytes coincidentally encode a fitting length is
+        // longer than that, and stays plain: reading it as structured would drop its head
+        // (the four header bytes) and its tail (everything past byte 4+n).
+        match payload.get(4..4 + n) {
+            Some(s) if n > 0 && payload.len() == 4 + n => decode_title_text(s, left),
+            _ => decode_title_text(plain_title_bytes(payload), left),
+        }
+    } else {
+        decode_title_text(plain_title_bytes(payload), left)
+    }
+}
+
+/// The text bytes of a plain (unstructured) title payload, up to its terminator. UTF-16BE
+/// text (FE FF BOM) terminates on an aligned U+0000 unit: splitting at the first zero byte
+/// would cut every ASCII-range character in half and drop the title behind its BOM.
+fn plain_title_bytes(payload: &[u8]) -> &[u8] {
+    if payload.starts_with(&[0xFE, 0xFF]) {
+        let mut i = 2;
+        while i + 1 < payload.len() {
+            if payload[i] == 0 && payload[i + 1] == 0 {
+                return &payload[..i];
+            }
+            i += 2;
+        }
+        payload
+    } else {
+        payload.split(|&b| b == 0).next().unwrap_or(&[])
+    }
+}
+
+/// A 3GP title atom (`tnam`/`titl`, as current ffmpeg writes track titles):
+/// version/flags + language + NUL-terminated text.
+fn track_title_3gp(payload: &[u8], left: &mut usize) -> Option<String> {
+    decode_title_text(plain_title_bytes(payload.get(6..)?), left)
+}
+
+fn parse_trak(p: &[u8], file: &Mp4File, file_len: u64, budget: &mut SampleBudget, meta_left: &mut usize) -> Result<Track> {
     let mut t = Track {
         id: 0,
         kind: TrackKind::Other,
         handler: FourCc::default(),
         handler_name: String::new(),
+        name: None,
         timescale: 0,
         duration: 0,
         tkhd_duration: 0,
@@ -724,6 +880,11 @@ fn parse_trak(p: &[u8], file: &Mp4File, file_len: u64, budget: &mut SampleBudget
                     t.references.push((r.kind, ids));
                 }
             }
+            b"udta" if t.name.is_none() => {
+                t.name = find(b.payload, b"name")
+                    .and_then(|p| track_title(p, meta_left))
+                    .or_else(|| find(b.payload, b"tnam").or_else(|| find(b.payload, b"titl")).and_then(|p| track_title_3gp(p, meta_left)));
+            }
             b"mdia" => mdia = Some(b.payload),
             _ => {}
         }
@@ -793,5 +954,75 @@ mod moof;
 mod stbl;
 
 use metadata::{parse_meta, parse_udta};
-use moof::parse_moof;
+use moof::{Moof, parse_moof};
 use stbl::parse_stbl;
+
+#[cfg(test)]
+mod track_title_tests {
+    use super::{track_title, track_title_3gp};
+
+    #[test]
+    fn plain_and_structured_titles_decode() {
+        let mut left = 1 << 20;
+        // ffmpeg's plain form, with and without the terminating NUL
+        assert_eq!(track_title(b"Game", &mut left).as_deref(), Some("Game"));
+        assert_eq!(track_title(b"Game\0ignored", &mut left).as_deref(), Some("Game"));
+        // QuickTime string atom: [u16 length][u16 locale][text]
+        assert_eq!(track_title(b"\x00\x04\x55\xc4Game", &mut left).as_deref(), Some("Game"));
+        // structured form with UTF-16BE text behind a BOM
+        let mut utf16 = vec![0x00, 0x0A, 0x00, 0x00, 0xFE, 0xFF];
+        utf16.extend("Game".encode_utf16().flat_map(|u| u.to_be_bytes()));
+        assert_eq!(track_title(&utf16, &mut left).as_deref(), Some("Game"));
+        // plain UTF-16BE behind a BOM, U+0000-terminated: the terminator is an aligned
+        // zero unit, not the high byte of every ASCII-range character
+        let mut plain16 = vec![0xFE, 0xFF];
+        plain16.extend("Game".encode_utf16().flat_map(|u| u.to_be_bytes()));
+        plain16.extend_from_slice(&[0x00, 0x00]);
+        plain16.extend_from_slice(b"ignored");
+        assert_eq!(track_title(&plain16, &mut left).as_deref(), Some("Game"));
+        // a long plain title from another muxer: its first two bytes ('AA' = 0x4141) happen
+        // to encode a fitting length, but the payload is longer than the claimed atom, so
+        // it stays plain and round-trips whole instead of losing head and tail
+        let long_plain = vec![b'A'; 18_000];
+        let mut big_left = 1 << 20;
+        assert_eq!(track_title(&long_plain, &mut big_left).map(|t| t.len()), Some(18_000));
+        // empty stays absent, and an exhausted budget refuses the title
+        assert_eq!(track_title(b"", &mut left), None);
+        assert_eq!(track_title(b"\0", &mut left), None);
+        assert_eq!(track_title(b"Game", &mut 0), None);
+    }
+
+    #[test]
+    fn budget_is_charged_at_the_decoded_length_before_converting() {
+        // Ten invalid bytes decode to ten three-byte replacements (30 bytes), so with the
+        // 64-byte entry cost a budget of 93 refuses the title though the raw payload plus
+        // the cost would fit, and the refusal leaves the budget untouched.
+        let payload = [0xFFu8; 10];
+        let mut left = 93;
+        assert_eq!(track_title(&payload, &mut left), None);
+        assert_eq!(left, 93);
+        let mut left = 94;
+        let text = track_title(&payload, &mut left).expect("title fits its decoded length");
+        assert_eq!(text.chars().count(), 10);
+        assert!(text.chars().all(|c| c == char::REPLACEMENT_CHARACTER));
+        assert_eq!(left, 0);
+        // an exhausted budget refuses a 3GP title the same way, before converting it
+        let mut gp = vec![0x00, 0x00, 0x00, 0x00, 0x55, 0xC4];
+        gp.extend_from_slice(&[0xFF; 10]);
+        assert_eq!(track_title_3gp(&gp, &mut 93), None);
+    }
+
+    #[test]
+    fn three_gp_titles_decode() {
+        let mut left = 1 << 20;
+        let mut payload = vec![0x00, 0x00, 0x00, 0x00, 0x55, 0xC4];
+        payload.extend_from_slice(b"Mic\0rest");
+        assert_eq!(track_title_3gp(&payload, &mut left).as_deref(), Some("Mic"));
+        // UTF-16BE text after the 6-byte header, U+0000-terminated
+        let mut payload16 = vec![0x00, 0x00, 0x00, 0x00, 0x55, 0xC4, 0xFE, 0xFF];
+        payload16.extend("Mic".encode_utf16().flat_map(|u| u.to_be_bytes()));
+        payload16.extend_from_slice(&[0x00, 0x00]);
+        assert_eq!(track_title_3gp(&payload16, &mut left).as_deref(), Some("Mic"));
+        assert_eq!(track_title_3gp(&payload[..5], &mut left), None);
+    }
+}

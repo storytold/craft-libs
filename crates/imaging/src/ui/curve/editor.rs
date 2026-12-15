@@ -1,7 +1,7 @@
 //! `CurveEditor`: a tone curve's graph with its points, the host's rows, the Input and Output fields of the selected
 //! point, the Corner check box and a hint line.
 
-use super::graph::{CurveChannel, CurveGraph, CurveGraphOutput, CurveSampler, outputs};
+use super::graph::{CurveChannel, CurveGraph, CurveGraphOutput, CurveSampler, PointHandles, outputs};
 use super::model::{Curve, CurveRules};
 use super::words::CurveWords;
 use crate::ui::histogram::HistogramData;
@@ -137,6 +137,9 @@ pub struct CurveEditor<'a> {
     /// Points can be corner points.
     #[prop(flag)]
     corners: bool,
+    /// How the points' handles are drawn.
+    #[prop]
+    handles: PointHandles,
     /// The active channel's histogram, drawn behind the curve.
     #[prop]
     histogram: Option<&'a HistogramData>,
@@ -177,6 +180,7 @@ impl<'a> CurveEditor<'a> {
             hint: None,
             pencil: false,
             corners: false,
+            handles: PointHandles::Square,
             histogram: None,
             overlays: &[],
             selection: None,
@@ -209,6 +213,7 @@ impl<'a> CurveEditor<'a> {
             hint,
             pencil,
             corners,
+            handles,
             histogram,
             overlays,
             selection: host_selection,
@@ -218,7 +223,7 @@ impl<'a> CurveEditor<'a> {
             hover_readout,
         } = self;
         let words = craft_ui::runtime::env::Env::of(ui).words::<CurveWords>();
-        let rules = CurveRules { levels: levels as f32, max_points: max_points.max(2) };
+        let rules = CurveRules::new(levels as f32, max_points.max(2));
         // The readout samples the curve as the graph draws it.
         let reading_sampler = sampler.clone().filter(|_| hover_readout);
         let mut out: Option<(EditResponse<Curve>, Option<usize>)> = None;
@@ -241,6 +246,7 @@ impl<'a> CurveEditor<'a> {
                 .levels(levels)
                 .max_points(max_points)
                 .bars(bars)
+                .handles(handles)
                 .overlays(overlays);
             if let Some(data) = histogram {
                 graph = graph.histogram(data);
@@ -277,7 +283,7 @@ impl<'a> CurveEditor<'a> {
             if let Some(now) = now.filter(|now| fields && (pencil || now.points().is_some())) {
                 let at = selected.filter(|&i| !pencil && now.points().is_some_and(|points| i < points.len()));
                 let reading = hover.filter(|_| hover_readout && at.is_none()).and_then(|input| {
-                    let output = *outputs(&now, reading_sampler.as_ref(), rules.levels).get(input as usize)?;
+                    let output = *outputs(&now, reading_sampler.as_ref(), rules.levels, rules.domain).get(input as usize)?;
                     Some([input, output.round().clamp(0.0, rules.levels)])
                 });
                 // Pencil mode has no point fields: its row is the readout alone, there only while the pointer is over

@@ -56,6 +56,11 @@ pub struct TrackConfig {
     pub media_start: Option<i64>,
     /// `hdlr` name; a sensible default is used when `None`.
     pub handler_name: Option<String>,
+    /// Track title written to `trak/udta/name` (the stream `title` ffmpeg/OBS write), when
+    /// set; read back as the demuxed track's `name`. Control characters are dropped when
+    /// writing, and the title is truncated to 255 bytes on a char boundary so the plain
+    /// written form cannot be misread as a length-prefixed one on the way back in.
+    pub name: Option<String>,
     /// Audio pre-roll: puts every sample in a `roll` sample group (`sgpd` + `sbgp`, ISO/IEC
     /// 14496-12 §10.1) with this roll distance, the number of samples a decoder must decode before
     /// (negative) a sample for its output to be correct; -1 for AAC. Apple's decoders take an AAC
@@ -67,7 +72,16 @@ pub struct TrackConfig {
 impl TrackConfig {
     /// Configuration for `entry` and a media `timescale` in ticks per second, with language `und`, no edits and no handler name.
     pub fn new(entry: SampleEntry, timescale: u32) -> Self {
-        TrackConfig { entry, timescale, language: "und".into(), edits: Vec::new(), media_start: None, handler_name: None, roll_distance: None }
+        TrackConfig {
+            entry,
+            timescale,
+            language: "und".into(),
+            edits: Vec::new(),
+            media_start: None,
+            handler_name: None,
+            name: None,
+            roll_distance: None,
+        }
     }
 }
 
@@ -250,6 +264,47 @@ mod tests {
 
     fn avc_entry() -> SampleEntry {
         SampleEntry::avc(AvcConfig::new(vec![vec![0x67, 0x42, 0, 0x1E]], vec![vec![0x68, 0xCE]], 4), 64, 48)
+    }
+
+    #[test]
+    fn faststart_reports_progress_and_can_stop_during_media_relocation() {
+        let media = vec![0x31; 2 * 1024 * 1024 + 19];
+        let movie = || {
+            let mut writer = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+            let video = writer.add_track(TrackConfig::new(avc_entry(), 1000)).unwrap();
+            writer.write_sample(video, WriteSample { data: &media, duration: 1000, composition_offset: 0, is_sync: true }).unwrap();
+            writer
+        };
+        let mut checkpoints = Vec::new();
+        let stopped = movie()
+            .finish_faststart_with_progress(|moved, total| {
+                checkpoints.push((moved, total));
+                moved == 0
+            })
+            .unwrap();
+        assert!(stopped.is_none(), "stopping leaves no finished movie");
+        assert_eq!(checkpoints.len(), 2, "stop after the first relocated chunk");
+        let total = checkpoints[0].1;
+        assert_eq!(checkpoints[0].0, 0);
+        assert!(checkpoints[1].0 > 0 && checkpoints[1].0 < total);
+
+        let mut moved = Vec::new();
+        let complete = movie()
+            .finish_faststart_with_progress(|bytes, target| {
+                assert_eq!(target, total);
+                moved.push(bytes);
+                true
+            })
+            .unwrap()
+            .unwrap()
+            .into_inner();
+        assert_eq!(moved.first(), Some(&0));
+        assert_eq!(moved.last(), Some(&total));
+        assert!(moved.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(moved.len() > checkpoints.len());
+        assert_eq!(complete, movie().finish_faststart().unwrap().into_inner());
+        let file = crate::isobmff::open(complete.as_slice()).unwrap();
+        assert_eq!(file.read_sample(complete.as_slice(), 0, 0).unwrap(), media);
     }
 
     fn chaptered(brand: Brand, chapters: Vec<Chapter>, fast: bool) -> Vec<u8> {

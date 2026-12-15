@@ -27,6 +27,7 @@ pub mod pass;
 pub mod plugin;
 pub mod repaint;
 pub mod response;
+pub(crate) mod root;
 pub mod scale;
 pub mod sizing;
 pub mod stack;
@@ -37,6 +38,8 @@ pub mod text_edit;
 pub mod text_layout;
 pub mod textures;
 pub mod viewports;
+#[cfg(target_arch = "wasm32")]
+mod web_access;
 pub mod widgets;
 
 pub mod injected;

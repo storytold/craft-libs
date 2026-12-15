@@ -270,3 +270,122 @@ fn a_track_reports_its_media_creation_time_else_its_own() {
         }
     }
 }
+
+/// A track title (`trak/udta/name`, as ffmpeg/OBS write stream titles) round-trips
+/// alongside — not instead of — the `hdlr` handler name, which stays the stock default.
+#[test]
+fn track_title_round_trips_beside_the_handler_name() {
+    let pcm = |name: Option<&str>| {
+        let mut cfg = TrackConfig::new(
+            SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: 48000.0 }),
+            48000,
+        );
+        cfg.name = name.map(str::to_string);
+        cfg
+    };
+    for brand in [Brand::Mp4, Brand::Mov] {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(brand)).unwrap();
+        let a = w.add_track(pcm(Some("Game"))).unwrap();
+        let b = w.add_track(pcm(None)).unwrap();
+        for t in [a, b] {
+            w.write_sample(t, WriteSample { data: &[0u8; 96], duration: 0, composition_offset: 0, is_sync: true }).unwrap();
+        }
+        let out = w.finish().unwrap().into_inner();
+        let f = open(out.as_slice()).unwrap();
+        assert_eq!(f.tracks[a].name.as_deref(), Some("Game"), "{brand:?}");
+        assert_eq!(f.tracks[a].handler_name, "SoundHandler", "{brand:?}");
+        assert_eq!(f.tracks[b].name, None, "{brand:?}");
+        assert_eq!(f.tracks[b].handler_name, "SoundHandler", "{brand:?}");
+    }
+}
+
+/// A title far past the length at which its first two bytes could be mistaken for a
+/// length prefix reads back as its (char-boundary) truncation, never as a slice of itself.
+#[test]
+fn a_long_track_title_round_trips_truncated_not_misread() {
+    let pcm = |name: &str| {
+        let mut cfg = TrackConfig::new(
+            SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: 48000.0 }),
+            48000,
+        );
+        cfg.name = Some(name.to_string());
+        cfg
+    };
+    for (name, expected) in [
+        ("AA".repeat(9000), "A".repeat(255)),
+        ("é".repeat(200), "é".repeat(127)),
+        (format!("{}{}", "\0\n".repeat(100), "é".repeat(200)), "é".repeat(127)),
+    ] {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        let a = w.add_track(pcm(&name)).unwrap();
+        w.write_sample(a, WriteSample { data: &[0u8; 96], duration: 0, composition_offset: 0, is_sync: true }).unwrap();
+        let out = w.finish().unwrap().into_inner();
+        let f = open(out.as_slice()).unwrap();
+        assert_eq!(f.tracks[a].name.as_deref(), Some(expected.as_str()));
+    }
+}
+
+/// Inspect the actual atom layout. Our reader accepts both direct and wave-wrapped esds.
+fn aac_description(brand: Brand, asc: &[u8], channels: u32, rate: u32) -> Vec<u8> {
+    aac_entry_bytes(brand, SampleEntry::aac(asc.to_vec(), channels, rate), rate, asc)
+}
+
+fn aac_entry_bytes(brand: Brand, entry: SampleEntry, rate: u32, asc: &[u8]) -> Vec<u8> {
+    let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(brand)).unwrap();
+    let id = w.add_track(TrackConfig::new(entry, rate)).unwrap();
+    for data in [&[1, 2, 3][..], &[4, 5]] {
+        w.write_sample(id, WriteSample { data, duration: 1024, composition_offset: 0, is_sync: true }).unwrap();
+    }
+    let bytes = w.finish().unwrap().into_inner();
+    let file = open(bytes.as_slice()).unwrap();
+    let track = &file.tracks[0];
+    assert_eq!(track.samples[1].dts, 1024);
+    assert_eq!(file.read_sample(bytes.as_slice(), 0, 1).unwrap(), [4, 5]);
+    let CodecConfig::Aac(config) = &track.entries[0].codec else { panic!("missing AAC") };
+    assert_eq!(config.asc, asc);
+    let start = bytes.windows(4).position(|b| b == b"stsd").unwrap() + 12;
+    let size = u32::from_be_bytes(bytes[start..start + 4].try_into().unwrap()) as usize;
+    bytes[start..start + size].to_vec()
+}
+
+#[test]
+fn quicktime_aac_wraps_the_mp4_descriptor_in_wave() {
+    let mp4 = aac_description(Brand::Mp4, &[0x11, 0x90], 2, 48000);
+    assert_eq!(&mp4[4..8], b"mp4a");
+    assert_eq!(&mp4[16..24], &[0; 8]);
+    assert_eq!(&mp4[24..36], &[0, 2, 0, 16, 0, 0, 0, 0, 0xbb, 0x80, 0, 0]);
+    assert_eq!(&mp4[40..44], b"esds");
+    let mov = aac_description(Brand::Mov, &[0x11, 0x90], 2, 48000);
+    assert_eq!(&mov[16..18], &1u16.to_be_bytes());
+    assert_eq!(&mov[24..36], &[0, 2, 0, 16, 0xff, 0xfe, 0, 0, 0xbb, 0x80, 0, 0]);
+    assert_eq!(&mov[36..52], &[0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
+    assert_eq!(&mov[52..56], &((mov.len() - 52) as u32).to_be_bytes());
+    assert_eq!(&mov[56..84], b"wave\0\0\0\x0cfrmamp4a\0\0\0\x0cmp4a\0\0\0\0");
+    assert_eq!(&mov[84..mov.len() - 8], &mp4[36..]);
+    assert_eq!(&mov[mov.len() - 8..], &[0, 0, 0, 8, 0, 0, 0, 0]);
+}
+
+#[test]
+fn quicktime_aac_high_rate_and_surround_use_extended_sound_fields() {
+    for (asc, channels, rate) in [([0x10, 0x10], 2u32, 96000), ([0x11, 0xb0], 6, 48000)] {
+        let mov = aac_description(Brand::Mov, &asc, channels, rate);
+        assert_eq!(&mov[16..18], &2u16.to_be_bytes());
+        assert_eq!(&mov[28..30], &(-2i16).to_be_bytes());
+        assert_eq!(&mov[40..48], &f64::from(rate).to_be_bytes());
+        assert_eq!(&mov[48..52], &channels.to_be_bytes());
+        assert_eq!(&mov[56..68], &[0; 12]);
+        assert_eq!(&mov[68..72], &1024u32.to_be_bytes());
+        assert_eq!(&mov[76..80], b"wave");
+    }
+}
+
+#[test]
+fn quicktime_aac_keeps_short_frames_and_recovers_high_rates_from_iso_entries() {
+    let short = aac_description(Brand::Mov, &[0x11, 0x94], 2, 48000);
+    assert_eq!(&short[36..40], &960u32.to_be_bytes());
+    let asc = [0x10, 0x30]; // AAC-LC, 96 kHz, six channels
+    let entry = SampleEntry::aac(asc.to_vec(), 2, 0);
+    let mov = aac_entry_bytes(Brand::Mov, entry, 96000, &asc);
+    assert_eq!(&mov[40..48], &96000f64.to_be_bytes());
+    assert_eq!(&mov[48..52], &6u32.to_be_bytes());
+}

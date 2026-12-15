@@ -1,5 +1,7 @@
 //! The Shape tools and the Create Shape dialog. The view maps one document unit to one screen point.
 
+use craft_behavior::Axis;
+use craft_behavior::geometry::{SnapKind, SnapKinds, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{ParamCurve as _, Point, Rect, Vec2};
 use craft_behavior::{CanvasView, EditEvent};
 use craft_draw::geometry::shape::ShapeGeometry;
@@ -7,6 +9,7 @@ use craft_draw::ui::shape::VectorMode;
 use craft_draw::ui::shape_drag::{
     BoxConstraint, BoxConstraints, CreateShapeDialog, CreateShapeOptions, CreatedShape, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind,
 };
+use craft_ui::canvas::Snap;
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult};
 use craft_ui::testing::{Fixture, ToolFixture, trial};
@@ -37,6 +40,16 @@ impl Shapes {
         let mut tool = ShapeDragTool::new();
         tool.options(options);
         Shapes { fixture: ToolFixture::with_view("Shape", tool, room_view, |_, _| {}), log: Vec::new() }
+    }
+
+    /// [`new`](Self::new) on a canvas that snaps to `targets`, the tool snapping to `kinds`.
+    fn snapped(options: ShapeDragOptions, targets: SnapTargets, kinds: SnapKinds) -> Self {
+        let mut tool = ShapeDragTool::new();
+        tool.options(options).snapping(kinds);
+        let snap = Snap::new(std::sync::Arc::new(targets), SnapOptions::default());
+        let mut fixture = ToolFixture::with_snap("Shape", tool, room_view, snap, |_, _| {});
+        fixture.fixture().frame(Vec::new());
+        Shapes { fixture, log: Vec::new() }
     }
 
     fn sync(&mut self) {
@@ -143,6 +156,23 @@ fn a_shift_line_snaps_to_the_axis_or_the_diagonal_and_commits_what_it_proposed()
     assert_eq!(shapes.proposed(), shapes.committed());
 }
 
+/// The Line takes the options' weight as it is, down to 0 (a line only its stroke shows); a negative weight is 0.
+#[trial]
+fn a_line_drag_keeps_a_weight_below_one_and_a_weight_of_zero() {
+    let weight_of = |weight: f64| {
+        let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Line).line_weight(weight));
+        shapes.drag(PRESS, PRESS + Vec2::new(60.0, 0.0), Modifiers::NONE);
+        match shapes.committed() {
+            Some(ShapeGeometry::Line { weight, .. }) => weight,
+            other => panic!("a line: {other:?}"),
+        }
+    };
+    assert_eq!(weight_of(0.0), 0.0, "a weight of 0 draws no bar");
+    assert_eq!(weight_of(0.5), 0.5);
+    assert_eq!(weight_of(-3.0), 0.0);
+    assert_eq!(weight_of(12.0), 12.0);
+}
+
 /// ⇧ squares the box from the drag's shorter side, ⇧⌥ from the press as the centre; an Ellipse becomes a circle.
 #[trial]
 fn shift_squares_the_box_from_the_shorter_side() {
@@ -226,6 +256,30 @@ fn a_triangle_fills_its_box_and_shift_makes_it_equilateral() {
     assert!(centred.len() >= 3, "a triangle: {centred:?}");
     let centre = (centred[0].to_vec2() + centred[1].to_vec2() + centred[2].to_vec2()) / 3.0;
     assert!((centre.to_point() - PRESS).hypot() < 1e-9, "⇧⌥ puts the centre on the press, got {centre:?}");
+}
+
+/// A box drag lands on whole pixels by default; with `whole_pixels` off (Photoshop's Align Edges off) the box keeps
+/// the drag's fractions, the preview the same as the commit, and a side under a pixel still draws nothing.
+#[trial]
+fn whole_pixels_off_keeps_the_drags_fractions() {
+    let (from, to) = (PRESS + Vec2::new(0.25, 0.75), PRESS + Vec2::new(30.5, 20.25));
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
+    shapes.drag(from, to, Modifiers::NONE);
+    assert_eq!(shapes.committed_box(), Some(Rect::new(100.0, 101.0, 130.0, 121.0)), "whole pixels by default");
+
+    for kind in [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Triangle, ShapeKind::Custom] {
+        let mut shapes = Shapes::new(ShapeDragOptions::new(kind).whole_pixels(false));
+        shapes.drag(from, to, Modifiers::NONE);
+        assert_eq!(shapes.committed_box(), Some(Rect::new(100.25, 100.75, 130.5, 120.25)), "{kind:?} keeps the fractions");
+        assert_eq!(shapes.proposed(), shapes.committed(), "{kind:?}: the preview is the commit");
+        shapes.forget();
+        shapes.drag(from, from + Vec2::new(0.75, 20.0), Modifiers::NONE);
+        assert_eq!(shapes.committed(), None, "{kind:?}: a side under a pixel draws nothing");
+    }
+
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle).whole_pixels(false));
+    shapes.drag(from, to, Modifiers::SHIFT | Modifiers::ALT);
+    assert_eq!(shapes.committed_box(), Some(Rect::new(80.75, 81.25, 119.75, 120.25)), "⇧⌥ squares and centres before keeping the fractions");
 }
 
 /// A press moved 2 × 1 points and released: a Rectangle in Shape mode draws it, in Path mode it is a click, and an
@@ -374,6 +428,114 @@ fn create_shape_alerts_once_for_a_size_typed_past_its_range() {
     }
 }
 
+/// A width typed past its range and committed with Enter, which also accepts the dialog in that pass, keeps the
+/// dialog open with the clamped width and its range alert, as Tab before OK does (#4162); the next Enter answers
+/// the clamped width.
+#[trial]
+fn create_shape_enter_on_a_size_past_its_range_keeps_the_dialog_open_with_its_alert() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::Vec2::new(1200.0, 900.0));
+    let options = CreateShapeOptions::initial(ShapeKind::Rectangle, Point::new(10.0, 20.0)).recalled();
+    host.borrow_mut().open(CreateShapeDialog::new(options).alert_title("PhotoCraft"));
+    fixture.settle();
+    let width =
+        fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some("Width")).expect("the Width field");
+    fixture.click(&width).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("400000");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(host.borrow_mut().take::<CreateShapeDialog>().is_none(), "the dialog gives no answer while its alert is pending");
+    let open = host.borrow_mut().get_mut::<CreateShapeDialog>().map(|dialog| (dialog.options().size.0, dialog.take_range_alert().is_some()));
+    assert_eq!(open, Some((300_000.0, true)), "the open dialog keeps the end of the range and its range alert");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let Some(DialogResult::Ok(shape)) = host.borrow_mut().take::<CreateShapeDialog>() else { panic!("the next Enter answers the shape") };
+    assert!(shape.geometry.bounds().width() > 400.0, "the answer carries the clamped width");
+}
+
+/// The dialog of `kind` at (10, 20) whose Width takes 0.
+fn open_zero_width(host: &mut DialogHost, kind: ShapeKind) -> DialogId {
+    host.open(CreateShapeDialog::new(CreateShapeOptions::initial(kind, Point::new(10.0, 20.0)).zero_width()))
+}
+
+/// With `zero_width` (PhotoCraft's Create Rectangle) the Width takes 0 and OK then answers an empty shape, which the
+/// app creates nothing for (storytold/photocraft#13339). Height keeps its 1 px minimum, a Width between 0 and 1 px is
+/// refused as before, and without `zero_width` the Width keeps its minimum.
+#[trial]
+fn a_zero_width_dialog_takes_a_width_of_zero_and_answers_nothing_to_create() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = open_zero_width(&mut host, ShapeKind::Rectangle);
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(0)), Ok(()));
+    let shape = confirm(&mut host, &ctx).expect("OK answers");
+    assert!(shape.empty, "Width 0 creates nothing");
+    assert_eq!(shape.geometry.bounds().width(), 0.0);
+
+    let id = open_zero_width(&mut host, ShapeKind::Rectangle);
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(1)), Ok(()));
+    let shape = confirm(&mut host, &ctx).expect("OK answers");
+    assert!(!shape.empty);
+    assert_eq!(shape.geometry.bounds(), Rect::new(10.0, 20.0, 11.0, 120.0));
+
+    // Every kind answers an empty shape as a rectangle 0 wide.
+    for kind in [ShapeKind::Ellipse, ShapeKind::Triangle, ShapeKind::Polygon, ShapeKind::Star] {
+        let id = open_zero_width(&mut host, kind);
+        assert_eq!(host.set_json_field(&ctx, id, "width", json!(0)), Ok(()));
+        let shape = confirm(&mut host, &ctx).expect("OK answers");
+        assert!(shape.empty, "{kind:?}");
+        assert!(matches!(shape.geometry, ShapeGeometry::Rect { .. }), "{kind:?}: {:?}", shape.geometry);
+    }
+
+    // A Width that only rounds to 0 is refused like any other under a pixel.
+    let refused = [(true, "height", 0.0), (true, "width", 0.5), (true, "width", -1.0), (true, "width", 0.0004), (true, "width", -0.0004)];
+    for (zero, field, value) in refused.into_iter().chain([(false, "width", 0.0)]) {
+        let kind = ShapeKind::Rectangle;
+        let id = if zero { open_zero_width(&mut host, kind) } else { open_create(&mut host, kind) };
+        assert_eq!(host.set_json_field(&ctx, id, field, json!(value)), Ok(()));
+        assert!(!host.confirm::<CreateShapeDialog>(&ctx), "zero_width {zero}: {field} {value} is refused");
+        assert!(host.cancel::<CreateShapeDialog>(&ctx));
+        let _ = host.take::<CreateShapeDialog>();
+    }
+}
+
+/// Typed into a `zero_width` dialog's Width field, 0 stays 0 with no range alert and a size under a pixel becomes 1 px;
+/// without `zero_width` the Width keeps its 1 px minimum.
+#[trial]
+fn a_zero_width_field_takes_a_typed_zero() {
+    for (zero_width, zero) in [(true, 0.0), (false, 1.0)] {
+        let kind = ShapeKind::Rectangle;
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(egui::Vec2::new(1200.0, 900.0));
+        let options = CreateShapeOptions::initial(kind, Point::new(10.0, 20.0)).recalled();
+        host.borrow_mut().open(CreateShapeDialog::new(if zero_width { options.zero_width() } else { options }));
+        fixture.settle();
+        let width = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|field| fixture.tree().name_of(field.node) == Some("Width"))
+            .expect("the Width field");
+        let type_width = |fixture: &mut Fixture, text: &str| {
+            fixture.click(&width).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+        };
+        let width_now = |host: &Rc<RefCell<DialogHost>>| host.borrow().get::<CreateShapeDialog>().map(|dialog| dialog.options().size.0);
+        let take = |host: &Rc<RefCell<DialogHost>>| host.borrow_mut().get_mut::<CreateShapeDialog>().and_then(CreateShapeDialog::take_range_alert);
+
+        type_width(&mut fixture, "0");
+        assert_eq!(width_now(&host), Some(zero), "zero_width {zero_width}: a typed 0");
+        if zero_width {
+            assert!(take(&host).is_none(), "0 is in the range");
+            type_width(&mut fixture, "250");
+            assert_eq!(width_now(&host), Some(250.0));
+            type_width(&mut fixture, "0.4");
+            assert_eq!(width_now(&host), Some(1.0), "under a pixel keeps the 1 px minimum");
+        }
+    }
+}
+
 /// The ends of each piece of `shape`'s outline, in order: for a rounded triangle, where each arc meets an edge.
 fn anchors(shape: &ShapeGeometry) -> Vec<Point> {
     shape.to_path(0.1).elements().iter().filter_map(|el| el.end_point()).collect()
@@ -492,4 +654,95 @@ fn create_triangle_takes_one_corner_radius() {
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     let radii = host.borrow().get::<CreateShapeDialog>().map(|dialog| dialog.options().radii);
     assert_eq!(radii, Some([30.0; 4]), "the typed radius is the triangle's");
+}
+
+/// Preview edits affect the drawn line immediately and never the committed Star outline.
+#[trial]
+fn a_shape_preview_uses_its_opted_in_style_without_changing_geometry() {
+    let mut plain = Shapes::new(ShapeDragOptions::new(ShapeKind::Star).star_ratio(0.5));
+    let mut styled = Shapes::new(ShapeDragOptions::new(ShapeKind::Star).star_ratio(0.5));
+    let (from, to) = (Point::new(30.0, 40.0), Point::new(190.0, 150.0));
+    for h in [&mut plain, &mut styled] {
+        h.press(from, Modifiers::NONE);
+        h.move_to(to, Modifiers::NONE);
+    }
+    let mut options = craft_draw::ui::PathOptionsSettings { thickness: Some(6.0), color: Some([197, 37, 93]), ..Default::default() };
+    styled.fixture.tool_mut().path_options(Some(options));
+    let ink = egui::Color32::from_rgb(197, 37, 93);
+    let painted = styled.fixture.fixture().frame_shapes();
+    assert!(
+        painted.iter().any(|shape| matches!(shape, egui::Shape::Path(path)
+        if path.closed && path.points.len() == 10 && path.stroke.width > 2.0
+        && matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(color) if *color == ink))),
+        "the live Star line uses both preferences"
+    );
+    // Updating preferences during a held drag does not freeze the press-time appearance.
+    options.thickness = Some(2.0);
+    options.color = None;
+    styled.fixture.tool_mut().path_options(Some(options));
+    let changed = styled.fixture.fixture().frame_shapes();
+    assert!(!changed.iter().any(|shape| matches!(shape, egui::Shape::Path(path)
+        if matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(color) if *color == ink))));
+    assert!(
+        changed.iter().any(|shape| matches!(shape, egui::Shape::Path(path) if path.closed && path.points.len() == 10 && path.stroke.width < 6.0 && path.stroke.width > 0.0))
+    );
+    // Invalid stored widths fall back to the theme; extreme finite ones remain bounded.
+    for width in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        options.thickness = Some(width);
+        styled.fixture.tool_mut().path_options(Some(options));
+        assert_eq!(format!("{:?}", styled.fixture.fixture().frame_shapes()), format!("{:?}", plain.fixture.fixture().frame_shapes()));
+    }
+    for (width, expected) in [(-100.0, 0.5), (10000.0, 8.0)] {
+        options.thickness = Some(width);
+        styled.fixture.tool_mut().path_options(Some(options));
+        assert!(styled.fixture.fixture().frame_shapes().iter().any(|shape| matches!(shape,
+            egui::Shape::Path(path) if path.closed && path.points.len() == 10 && path.stroke.width == expected)));
+    }
+    // Opting out restores the complete original themed paint, not just its color.
+    styled.fixture.tool_mut().path_options(None);
+    assert_eq!(format!("{:?}", styled.fixture.fixture().frame_shapes()), format!("{:?}", plain.fixture.fixture().frame_shapes()));
+    for h in [&mut plain, &mut styled] {
+        h.release(to, Modifiers::NONE);
+    }
+    assert_eq!(styled.committed(), plain.committed());
+}
+
+// storytold/photocraft#16864: Photoshop's Rectangle tool does not pull a drawn shape's corners onto another layer's
+// edges or centre, and still onto a guide. A layer spans x 100 to 300 (centre 200), a guide runs along y = 190. Every
+// kind (the default) pulls 104 and 298 onto the edges.
+#[trial]
+fn photoshop_s_shape_snap_leaves_out_other_layers_edges_and_centres() {
+    let targets = || {
+        let mut targets = SnapTargets::new();
+        for (x, kind) in [(100.0, SnapKind::LayerEdge), (200.0, SnapKind::LayerCenter), (300.0, SnapKind::LayerEdge)] {
+            targets.add(SnapTarget::new(Axis::Y, x, kind));
+        }
+        targets.add(SnapTarget::new(Axis::X, 190.0, SnapKind::Guide));
+        targets
+    };
+    let options = ShapeDragOptions::new(ShapeKind::Rectangle);
+
+    let mut shapes = Shapes::snapped(options, targets(), ShapeDragTool::PHOTOSHOP_SNAP);
+    shapes.drag(Point::new(104.0, 100.0), Point::new(298.0, 187.0), Modifiers::NONE);
+    assert_eq!(shapes.committed_box(), Some(Rect::new(104.0, 100.0, 298.0, 190.0)), "the layer's edges stay apart, the guide snaps");
+    shapes.forget();
+    shapes.drag(Point::new(104.0, 100.0), Point::new(203.0, 150.0), Modifiers::NONE);
+    assert_eq!(shapes.committed_box(), Some(Rect::new(104.0, 100.0, 203.0, 150.0)), "the layer's centre stays apart");
+
+    let mut shapes = Shapes::snapped(options, targets(), SnapKinds::ALL);
+    shapes.drag(Point::new(104.0, 100.0), Point::new(298.0, 187.0), Modifiers::NONE);
+    assert_eq!(shapes.committed_box(), Some(Rect::new(100.0, 100.0, 300.0, 190.0)), "every kind pulls the corners onto the edges");
+}
+
+// A thin star's points turn back nearly on themselves: the outline drawn during the drag stays near the star instead
+// of running miter spikes off its points.
+#[trial]
+fn the_preview_of_a_thin_star_stays_near_the_star() {
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Star).sides(5).star_ratio(0.02));
+    shapes.press(Point::new(100.0, 100.0), Modifiers::NONE);
+    shapes.move_to(Point::new(160.0, 150.0), Modifiers::NONE);
+    shapes.move_to(Point::new(260.0, 250.0), Modifiers::NONE);
+    let (lines, farthest) = super::bezier::line_reach(shapes.fixture.fixture().frame_shapes(), |_| true);
+    assert!(lines > 0, "the preview strokes the star");
+    assert!(farthest <= 2.0 + 1e-3, "the preview reaches {farthest} line widths past the star");
 }
