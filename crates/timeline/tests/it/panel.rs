@@ -2495,6 +2495,39 @@ fn a_locked_clip_is_picked_only_where_the_app_lets_locked_clips_be_picked() {
     }
 }
 
+/// A wheel turn every frame is a new zoom every frame: the view keeps zooming under it, and does not wait for the wheel
+/// to stop.
+#[trial]
+fn a_zoom_follows_a_wheel_that_keeps_turning() {
+    let mut panel = panel();
+    let shown = |panel: &Panel| panel.sequence.borrow().axis.expect("the panel ran its body").view.points_per_second;
+    let rest = shown(&panel);
+    for _ in 0..20 {
+        panel.sequence.borrow_mut().view.points_per_second *= 1.05;
+        panel.fixture.advance(1.0 / 60.0).frame(Vec::new());
+    }
+    let asked = panel.sequence.borrow().view.points_per_second;
+    assert!(shown(&panel) > (rest * asked).sqrt(), "more than half way after a third of a second: {rest} to {asked}, now {}", shown(&panel));
+    panel.fixture.advance(2.0).settle();
+    assert!((shown(&panel) - asked).abs() / asked < 1e-3, "it arrives: {asked}, now {}", shown(&panel));
+}
+
+/// A zoom the app sets after the timeline rested eases from the zoom at rest: the time at rest is no part of the ease.
+#[trial]
+fn a_zoom_set_after_a_rest_eases() {
+    let mut panel = panel();
+    let shown = |panel: &Panel| panel.sequence.borrow().axis.expect("the panel ran its body").view.points_per_second;
+    let rest = shown(&panel);
+    panel.sequence.borrow_mut().view.points_per_second *= 2.0;
+    panel.fixture.advance(1.0).frame(Vec::new());
+    assert!((shown(&panel) - rest).abs() / rest < 1e-3, "the ease starts at the zoom at rest: {rest}, now {}", shown(&panel));
+    panel.fixture.advance(1.0 / 60.0).frame(Vec::new());
+    let easing = shown(&panel);
+    assert!(easing > rest * 1.01 && easing < rest * 1.99, "it eases: {rest} to {}, now {easing}", rest * 2.0);
+    panel.fixture.advance(2.0).settle();
+    assert!((shown(&panel) - rest * 2.0).abs() / rest < 1e-3, "it arrives, now {}", shown(&panel));
+}
+
 /// While a zoom in eases, the panel still shows the clips on both sides that will be out of view at its end.
 #[trial]
 fn a_zoom_in_keeps_the_clips_in_view_while_it_eases() {
