@@ -90,18 +90,27 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
         ins: None,
         del: None,
         fmt_change: None,
-        extra: e.bold_cs.map(|b| Box::new(CharProps { bold_cs: Some(b), ..Default::default() })),
+        extra: None,
     }
+}
+
+/// [`fmt_of`] with the complex-script bold of `cp`'s effective properties in [`Fmt::extra`]: only
+/// RTF, which writes it (`\ab`), asks for it, so runs that differ in nothing else still merge in
+/// the other formats.
+fn fmt_with_bold_cs(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
+    let mut f = fmt_of(doc, cp, in_code);
+    f.extra = effective(doc, cp).bold_cs.map(|b| Box::new(CharProps { bold_cs: Some(b), ..Default::default() }));
+    f
 }
 
 /// The flow formatting of a run with properties `props`: with `opts.chars`, its extra formatting,
 /// its custom character style by name (only its direct formatting then its own) and a
 /// monospaced font by its name.
 fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code: bool, opts: FlowOpts) -> Fmt {
-    let mut f = fmt_of(doc, props, in_code);
     if !opts.chars {
-        return f;
+        return if opts.tracked { fmt_with_bold_cs(doc, props, in_code) } else { fmt_of(doc, props, in_code) };
     }
+    let mut f = fmt_of(doc, props, in_code);
     let custom = props.style.as_deref().filter(|id| is_custom_char_style(doc, id));
     let direct;
     let props_now = match custom {
@@ -632,7 +641,8 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         let mut f = run_fmt(doc, p.props.style.as_deref(), props, in_code, opts);
         if tracked {
             (f.ins, f.del) = rev_marks(doc, props);
-            f.fmt_change = props.fmt_change.as_deref().map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: fmt_of(doc, &c.old, in_code) }));
+            f.fmt_change =
+                props.fmt_change.as_deref().map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: fmt_with_bold_cs(doc, &c.old, in_code) }));
         }
         let mut buf = String::new();
         for c in text.chars() {
