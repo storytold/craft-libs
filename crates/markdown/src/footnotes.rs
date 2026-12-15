@@ -1,11 +1,14 @@
-//! Footnotes: `[^label]` in the text and `[^label]: …` for the note, as GitHub reads them.
+//! Footnotes: `[^label]` in the text and `[^label]: …` for the note, as GitHub reads them. A note
+//! written where it belongs, `^[text]`, is read by `inlines`.
 //!
 //! Nothing is lost for not matching: a reference without a definition, a definition without a
 //! reference and a second definition of a label all stay in the document as text.
 
-use super::blocks::{Refs, atx_heading, fence, indent, interrupts, is_blank, list_marker, ref_label, strip_indent};
+use super::blocks::{
+    Refs, atx_heading, fence, indent, interrupts, is_blank, item_start, list_marker, parse_blocks, ref_label, strip_indent, thematic_break,
+};
 use super::{Arc, FBlock, HashMap};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashSet;
 
 /// Longest label, as CommonMark's for links.
@@ -19,16 +22,20 @@ const MAX_REPEATED: usize = 1 << 20;
 /// What the inline parser looks labels up in.
 pub(super) struct Defs<'a> {
     pub(super) refs: &'a Refs,
-    notes: Option<&'a Notes>,
+    notes: Option<&'a Notes<'a>>,
+    /// Whether the text can hold notes at all: one in a note or a picture's description can't.
+    pub(super) holds_notes: bool,
 }
 
 impl<'a> Defs<'a> {
+    /// For text that holds no notes.
     pub(super) fn new(refs: &'a Refs) -> Self {
-        Self { refs, notes: None }
+        Self { refs, notes: None, holds_notes: false }
     }
 
-    pub(super) fn with_notes(refs: &'a Refs, notes: &'a Notes) -> Self {
-        Self { refs, notes: Some(notes) }
+    /// For the document's own text, with its footnote definitions if it has any.
+    pub(super) fn body(refs: &'a Refs, notes: Option<&'a Notes<'a>>) -> Self {
+        Self { refs, notes, holds_notes: true }
     }
 
     /// The content of the note a reference to `label` places, or `None` when the reference is text.
@@ -48,24 +55,40 @@ pub(super) enum Piece {
     },
 }
 
-struct Note {
-    blocks: Vec<FBlock>,
-    /// About what a copy costs.
-    size: usize,
-    used: Cell<bool>,
+struct Note<'a> {
+    content: &'a [String],
+    /// The content and its table cells, read when the first reference places the note: one that
+    /// nothing places takes no cells from the document's tables.
+    placed: OnceCell<(Vec<FBlock>, usize)>,
     /// Written in the document as text, so references to it are text as well.
     closed: Cell<bool>,
 }
 
-pub(super) struct Notes {
-    by_label: HashMap<Arc<str>, Note>,
+impl Note<'_> {
+    /// About what a copy costs.
+    fn size(&self) -> usize {
+        64 + self.content.iter().map(|l| l.len() + 64).sum::<usize>()
+    }
+}
+
+pub(super) struct Notes<'a> {
+    by_label: HashMap<Arc<str>, Note<'a>>,
+    refs: &'a Refs,
+    /// The table cells the document may still make, shared with its text.
+    cells: &'a Cell<usize>,
     repeats: Cell<usize>,
 }
 
-impl Notes {
-    pub(super) fn new(notes: impl Iterator<Item = (Arc<str>, Vec<FBlock>, usize)>) -> Self {
-        let note = |blocks, size| Note { blocks, size, used: Cell::new(false), closed: Cell::new(false) };
-        Self { by_label: notes.map(|(label, blocks, size)| (label, note(blocks, size))).collect(), repeats: Cell::new(MAX_REPEATED) }
+impl<'a> Notes<'a> {
+    pub(super) fn new(pieces: &'a [Piece], refs: &'a Refs, cells: &'a Cell<usize>) -> Self {
+        let by_label = pieces
+            .iter()
+            .filter_map(|piece| match piece {
+                Piece::Text(_) => None,
+                Piece::Note { label, content, .. } => Some((label.clone(), Note { content, placed: OnceCell::new(), closed: Cell::new(false) })),
+            })
+            .collect();
+        Self { by_label, refs, cells, repeats: Cell::new(MAX_REPEATED) }
     }
 
     fn place(&self, label: &str) -> Option<Vec<FBlock>> {
@@ -73,15 +96,21 @@ impl Notes {
         if note.closed.get() {
             return None;
         }
-        if note.used.replace(true) {
-            self.repeats.set(self.repeats.get().checked_sub(note.size)?);
+        if let Some((blocks, cells)) = note.placed.get() {
+            let repeats = self.repeats.get().checked_sub(note.size())?;
+            self.cells.set(self.cells.get().checked_sub(*cells)?);
+            self.repeats.set(repeats);
+            return Some(blocks.clone());
         }
-        Some(note.blocks.clone())
+        let before = self.cells.get();
+        // A note holds no notes, so a reference in one stays text.
+        let blocks = parse_blocks(note.content, 1, 0, &Defs::new(self.refs), self.cells);
+        Some(note.placed.get_or_init(|| (blocks, before - self.cells.get())).0.clone())
     }
 
     /// Close the note if no reference placed it; whether that happened.
     pub(super) fn close_unused(&self, label: &str) -> bool {
-        self.by_label.get(label).is_some_and(|note| !note.used.get() && !note.closed.replace(true))
+        self.by_label.get(label).is_some_and(|note| note.placed.get().is_none() && !note.closed.replace(true))
     }
 }
 
@@ -125,7 +154,7 @@ fn referred(lines: &[String]) -> HashSet<String> {
 }
 
 /// Split `lines` at the footnote definitions something refers to; `None` when there are none.
-/// Lines in fenced code and in HTML comments are never definitions.
+/// Lines in fenced code, in HTML comments and in list items are never definitions.
 pub(super) fn split(lines: &[String]) -> Option<Vec<Piece>> {
     if !lines.iter().any(|l| definition(l).is_some()) {
         return None;
@@ -136,15 +165,37 @@ pub(super) fn split(lines: &[String]) -> Option<Vec<Piece>> {
     let mut text: Vec<String> = Vec::new();
     let mut open: Option<(char, usize)> = None;
     let mut comment = false;
+    // Where the text of the list item the lines are in starts, as `parse_list` reads it.
+    let mut item: Option<usize> = None;
+    // Whether the line before was blank, and whether it left no paragraph to go on with.
+    let (mut blank, mut fresh) = (true, true);
     let mut i = 0;
     while let Some(line) = lines.get(i) {
         i += 1;
         let t = line.trim_start_matches([' ', '\t']);
-        let marker = (indent(line) < 4).then(|| fence(t)).flatten();
+        let inside = item.filter(|&start| indent(line) >= start);
+        let starts = interrupts(line) || if item.is_some() { blank || list_marker(t).is_some() } else { fresh };
+        if inside.is_none() && !is_blank(line) && starts {
+            if item.take().is_some() {
+                // Code or a comment the item leaves open ends with it.
+                (open, comment) = (None, false);
+            }
+            if open.is_none()
+                && !comment
+                && !thematic_break(t)
+                && let Some((_, start, first)) = item_start(line)
+            {
+                item = Some(start);
+                open = fence(&first);
+            }
+        }
+        let marker = (indent(line) - inside.unwrap_or(0) < 4).then(|| fence(t)).flatten();
+        blank = is_blank(line);
+        fresh = blank || marker.is_some() || atx_heading(t).is_some() || thematic_break(t);
         if comment {
             comment = !line.contains("-->");
-        } else if let Some((c, n)) = open {
-            if marker.is_some_and(|(fc, fl)| fc == c && fl >= n) && t.trim_start_matches(c).trim().is_empty() {
+        } else if open.is_some() {
+            if closes(open, marker, t) {
                 open = None;
             }
         } else if marker.is_some() {
@@ -154,7 +205,7 @@ pub(super) fn split(lines: &[String]) -> Option<Vec<Piece>> {
         } else if let Some((label, first)) = definition(line) {
             let label: Arc<str> = ref_label(label).into();
             let start = i - 1;
-            if labels.contains(&*label) && seen.insert(label.clone()) {
+            if inside.is_none() && labels.contains(&*label) && seen.insert(label.clone()) {
                 let mut content = vec![first.trim_start().to_string()];
                 i = continuation(lines, i, &mut content);
                 let mut source: Vec<String> = lines.get(start..i).unwrap_or_default().to_vec();
@@ -163,6 +214,8 @@ pub(super) fn split(lines: &[String]) -> Option<Vec<Piece>> {
                     pieces.push(Piece::Text(std::mem::take(&mut text)));
                 }
                 pieces.push(Piece::Note { label, content, source });
+                item = None;
+                (blank, fresh) = (true, true);
                 continue;
             }
             // Not a definition after all: its label is no reference either.
@@ -182,6 +235,11 @@ pub(super) fn split(lines: &[String]) -> Option<Vec<Piece>> {
     Some(pieces)
 }
 
+/// Whether the line `t`, whose fence is `marker`, closes the fenced code `open` started.
+fn closes(open: Option<(char, usize)>, marker: Option<(char, usize)>, t: &str) -> bool {
+    open.zip(marker).is_some_and(|((c, n), (with, len))| with == c && len >= n && t.trim_start_matches(c).trim().is_empty())
+}
+
 /// Make the label a line starts with plain text.
 fn escape_label(lines: &mut [String]) {
     if let Some(first) = lines.first_mut() {
@@ -192,7 +250,26 @@ fn escape_label(lines: &mut [String]) {
 /// Take the lines from `i` that go on with the note `content` starts: those indented by four, and
 /// the rest of a paragraph. Returns the index after them.
 fn continuation(lines: &[String], mut i: usize, content: &mut Vec<String>) -> usize {
+    let mut open: Option<(char, usize)> = None;
+    // Whether the content ends in a paragraph, which a line without the indent goes on with.
+    let mut paragraph = false;
+    let mut read = 0;
     while let Some(line) = lines.get(i) {
+        for l in content.iter().skip(read) {
+            let t = l.trim_start_matches(' ');
+            let marker = (indent(l) < 4).then(|| fence(t)).flatten();
+            if open.is_some() {
+                paragraph = false;
+                if closes(open, marker, t) {
+                    open = None;
+                }
+            } else {
+                open = marker;
+                let block = marker.is_some() || atx_heading(t).is_some() || thematic_break(t) || t.starts_with("<!--");
+                paragraph = !is_blank(l) && !block && (paragraph || indent(l) < 4);
+            }
+        }
+        read = content.len();
         if is_blank(line) {
             // Blank lines are the note's only when more of it follows them.
             let next = lines.iter().skip(i).position(|l| !is_blank(l)).map(|n| i + n);
@@ -201,10 +278,9 @@ fn continuation(lines: &[String], mut i: usize, content: &mut Vec<String>) -> us
             i = next;
             continue;
         }
-        let goes_on = content.last().is_some_and(|l| !is_blank(l) && atx_heading(l).is_none());
         if indent(line) >= 4 {
             content.push(strip_indent(line, 4).to_string());
-        } else if goes_on && !interrupts(line) && list_marker(line.trim_start_matches(' ')).is_none() && definition(line).is_none() {
+        } else if paragraph && !interrupts(line) && list_marker(line.trim_start_matches(' ')).is_none() && definition(line).is_none() {
             content.push(line.trim_start_matches(' ').to_string());
         } else {
             break;

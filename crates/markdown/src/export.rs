@@ -69,6 +69,16 @@ fn code_span(t: &str) -> String {
     format!("{ticks}{pad}{t}{pad}{ticks}")
 }
 
+/// What a piece of inline Markdown holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    Text,
+    /// A note's label, formatted and linked as the text around it.
+    Note,
+    /// Markdown that stands outside links and emphasis.
+    Raw,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Mark {
     Bold,
@@ -87,7 +97,7 @@ fn inlines_md_table(inlines: &[Inline]) -> String {
 
 fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
     // Split into (text, fmt) pieces with whitespace moved outside emphasis.
-    let mut pieces: Vec<(String, Fmt, Option<String>)> = Vec::new();
+    let mut pieces: Vec<(String, Fmt, Holds)> = Vec::new();
     let eq = craft_flow::equations_as_text(inlines);
     // Markdown keeps no ruby: its base text goes through the text path below.
     let inlines = craft_flow::ruby_as_text(&eq);
@@ -101,35 +111,35 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
                     let trail = &t[t.trim_end_matches([' ', '\t', '\n']).len()..];
                     let plain = Fmt { bold: false, italic: false, strike: false, ..f.clone() };
                     if !lead.is_empty() {
-                        pieces.push((lead.to_string(), plain.clone(), None));
+                        pieces.push((lead.to_string(), plain.clone(), Holds::Text));
                     }
                     if !core.is_empty() {
-                        pieces.push((core.to_string(), f.clone(), None));
+                        pieces.push((core.to_string(), f.clone(), Holds::Text));
                     }
                     if !trail.is_empty() && !core.is_empty() {
-                        pieces.push((trail.to_string(), plain, None));
+                        pieces.push((trail.to_string(), plain, Holds::Text));
                     }
                 } else {
-                    pieces.push((t.clone(), f.clone(), None));
+                    pieces.push((t.clone(), f.clone(), Holds::Text));
                 }
             }
             Inline::Image(img) => {
                 let name = format!("image.{}", img.ext);
-                pieces.push((String::new(), Fmt::default(), Some(format!("![{}]({})", escape(&img.alt), name))));
+                pieces.push((format!("![{}]({})", escape(&img.alt), name), Fmt::default(), Holds::Raw));
             }
             Inline::Anchor(a) => {
                 let safe: String = a.chars().filter(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')).collect();
-                pieces.push((String::new(), Fmt::default(), Some(format!("<a id=\"{safe}\"></a>"))));
+                pieces.push((format!("<a id=\"{safe}\"></a>"), Fmt::default(), Holds::Raw));
             }
             Inline::Figure(alt) | Inline::Chart(craft_flow::Chart { alt, .. }) => {
-                pieces.push((String::new(), Fmt::default(), Some(format!("![{}]()", escape(alt)))))
+                pieces.push((format!("![{}]()", escape(alt)), Fmt::default(), Holds::Raw))
             }
             Inline::Equation { .. } => {}
             // ASK and SET show nothing (see `model::shows_nothing`).
             Inline::Field { instr, .. } if model::shows_nothing(instr) => {}
-            Inline::Field { result, fmt, .. } | Inline::Control { text: result, fmt, .. } => pieces.push((result.clone(), fmt.clone(), None)),
+            Inline::Field { result, fmt, .. } | Inline::Control { text: result, fmt, .. } => pieces.push((result.clone(), fmt.clone(), Holds::Text)),
             // Its label, put in `custom` by `take_notes`.
-            Inline::Note { custom, .. } => pieces.push((String::new(), Fmt::default(), Some(note_label(custom)))),
+            Inline::Note { custom, fmt, .. } => pieces.push((note_label(custom), fmt.clone(), Holds::Note)),
             Inline::Comment { .. }
             | Inline::CommentEnd(_)
             | Inline::Shape { .. }
@@ -150,18 +160,18 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
             out.push_str(marker(m));
         }
     };
-    for (text, f, raw) in pieces {
+    for (text, f, holds) in pieces {
         // Links are the outermost construct; a script or other non-web target is plain text.
         let f_link = f.link.clone().filter(|l| craft_wordmodel::link::is_safe_href(l));
-        if f_link != link || raw.is_some() {
+        if f_link != link || holds == Holds::Raw {
             close_all(&mut out, &mut stack);
             if let Some(l) = &link {
                 out.push_str(&format!("]({})", link_target(l)));
             }
             link = None;
-            if let Some(r) = raw {
-                after_note = r.starts_with("[^");
-                out.push_str(&r);
+            if holds == Holds::Raw {
+                after_note = false;
+                out.push_str(&text);
                 continue;
             }
             if let Some(l) = f_link {
@@ -171,13 +181,15 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
         }
         let want: Vec<Mark> =
             [(f.bold, Mark::Bold), (f.italic, Mark::Italic), (f.strike, Mark::Strike)].iter().filter(|x| x.0).map(|x| x.1).collect();
-        let body = if f.code {
+        let body = if holds == Holds::Note {
+            text
+        } else if f.code {
             if in_table { code_span(&text.replace('|', "\\|")) } else { code_span(&text) }
         } else {
             escape(&text).replace('\n', "\\\n").replace('\t', "    ")
         };
         // Straight after a note's label these would make it a definition or a link.
-        let body = if std::mem::take(&mut after_note) && body.starts_with([':', '(']) { format!("\\{body}") } else { body };
+        let body = if std::mem::replace(&mut after_note, holds == Holds::Note) && body.starts_with([':', '(']) { format!("\\{body}") } else { body };
         // Close until the stack is a prefix of what we want.
         let mut close = String::new();
         while let Some(pos) = stack.iter().position(|m| !want.contains(m)) {

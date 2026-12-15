@@ -1,6 +1,6 @@
 use super::blocks::{MAX_NEST, Refs, ref_label};
 use super::footnotes::{self, Defs};
-use super::{Arc, Fmt, HashMap, Inline, decode_entity, make_img, model};
+use super::{Arc, FBlock, Fmt, HashMap, Inline, Para, decode_entity, make_img, model};
 
 // ---- inlines ----
 
@@ -145,8 +145,8 @@ struct LinkScan<'a> {
 }
 
 impl<'a> LinkScan<'a> {
-    fn parse_at(&mut self, open: usize) -> Option<(&'a str, Arc<str>, usize)> {
-        let bytes = self.text.as_bytes();
+    /// The closing `]` of the `[` at byte `open`, while the budget lasts.
+    fn close_of(&mut self, open: usize) -> Option<usize> {
         let close = match self.known.get(&open).copied() {
             Some(found) => found,
             None if self.budget > 0 => {
@@ -156,9 +156,22 @@ impl<'a> LinkScan<'a> {
             }
             None => None,
         }?;
-        if self.budget == 0 {
+        (self.budget > 0).then_some(close)
+    }
+
+    /// The text of the note `^[text]` whose `[` is at byte `open`, and the index after it. A link
+    /// or a `[^label]` comes first there, as without the `^`.
+    fn note_at(&mut self, open: usize) -> Option<(&'a str, usize)> {
+        if footnotes::reference(self.text.get(open..)?).is_some() || self.parse_at(open).is_some() {
             return None;
         }
+        let close = self.close_of(open)?;
+        Some((self.text.get(open + 1..close)?.trim(), close + 1))
+    }
+
+    fn parse_at(&mut self, open: usize) -> Option<(&'a str, Arc<str>, usize)> {
+        let bytes = self.text.as_bytes();
+        let close = self.close_of(open)?;
         let label_text = self.text.get(open + 1..close)?;
         if bytes.get(close + 1) == Some(&b'(') {
             let destination = link_dest(self.text, close + 1);
@@ -312,9 +325,7 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, defs: &Defs) -> Vec<Node> {
     let mut text_start = 0usize;
     macro_rules! flush {
         () => {
-            if text_start < i {
-                push_text(&mut nodes, s.get(text_start..i).unwrap_or(""), base);
-            }
+            push_text(&mut nodes, s.get(text_start..i).unwrap_or(""), base);
         };
     }
     while let Some(&c) = b.get(i) {
@@ -409,6 +420,15 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, defs: &Defs) -> Vec<Node> {
                     },
                 }
             }
+            b'^' if defs.holds_notes && depth < MAX_NEST && b.get(i + 1) == Some(&b'[') => match inline_note(&mut links, i + 1, base, depth) {
+                Some((note, end)) => {
+                    flush!();
+                    nodes.push(Node::Inl(note));
+                    i = end;
+                    text_start = i;
+                }
+                None => i += 1,
+            },
             b'<' => {
                 if let Some((end, parsed)) = angle_inlines(s, i, base) {
                     flush!();
@@ -449,6 +469,18 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, defs: &Defs) -> Vec<Node> {
     }
     flush!();
     nodes
+}
+
+/// The note `^[text]` whose `[` is at byte `open`, and the index after it. It holds no notes, so
+/// `^[` in one is text.
+fn inline_note(links: &mut LinkScan, open: usize, base: &Fmt, depth: usize) -> Option<(Inline, usize)> {
+    let (text, end) = links.note_at(open)?;
+    let inlines = parse_inlines(text, &Fmt::default(), depth + 1, links.refs);
+    if inlines.is_empty() {
+        return None;
+    }
+    let blocks = vec![FBlock::Para(Para { inlines, ..Default::default() })];
+    Some((Inline::Note { endnote: false, custom: String::new(), blocks, fmt: base.clone() }, end))
 }
 
 fn angle_inlines(s: &str, start: usize, base: &Fmt) -> Option<(usize, Vec<Node>)> {
@@ -642,7 +674,16 @@ fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
                 last_text = Some(n);
             }
             Node::Inl(Inline::Text(t, f)) => push(&mut out, t, f, em, strong, strike),
-            Node::Inl(other) => out.push(other.clone()),
+            Node::Inl(other) => {
+                let mut other = other.clone();
+                // The note's reference is formatted with the text around it; its content is not.
+                if let Inline::Note { fmt, .. } = &mut other {
+                    fmt.italic |= em > 0;
+                    fmt.bold |= strong > 0;
+                    fmt.strike |= strike > 0;
+                }
+                out.push(other);
+            }
             Node::Delim { ch, left, opens, closes, .. } => {
                 for e in closes {
                     match e {

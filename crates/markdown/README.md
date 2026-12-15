@@ -14,6 +14,9 @@ from the [craft-flow](../flow/README.md) model and a craft-wordmodel `Document`.
   with the same text. A reference without a definition, a definition without a reference (or only
   one in another note) and a second definition of a label stay text. Definitions are read at the
   top level, not inside a quote or a list item.
+- Notes written where they belong, as in Pandoc: `^[text]` is a footnote of that one paragraph,
+  with its inline formatting. A link (`^[text](url)`) or a `[^label]` after the `^` comes first,
+  and a note holds no notes. `\^[text]` is text.
 - Write (`export`): the same constructs; pictures become `![alt](name)`. Footnotes and endnotes
   are numbered in one sequence and defined at the end.
 

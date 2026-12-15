@@ -1038,6 +1038,65 @@ fn footnote_syntax_that_makes_no_note_stays_text() {
     // As in GitHub's Markdown, a link comes before a reference.
     keeps("[^1](https://example.com)\n\n[^1]: Note\n", &["^1", "[^1]: Note"], &[]);
     keeps("[^a b] [^] [^\n\n[^]: x\n", &["[^a b] [^] [^", "[^]: x"], &[]);
+    // Definitions are read at the top level: one in a list item is the item's text.
+    keeps("- item\n  [^a]: note\n\nOutside[^a].\n", &["[^a]: note", "Outside[^a]."], &[]);
+    keeps("1. item\n\n   [^a]: text\n\nOutside[^a].\n\n[^a]: Note\n", &["[^a]: text", "Outside"], &["Note"]);
+    keeps("- ```\n  [^a]: code\n  ```\n\nOutside[^a].\n\n[^a]: Note\n", &["[^a]: code", "Outside"], &["Note"]);
+    keeps("- ```\n  open\n\nOutside[^a].\n\n[^a]: Note\n", &["open", "Outside"], &["Note"]);
+    keeps("- item\n\n  [^a]: Note\n- item[^b]\n\n  [^b]: Item\n\n [^b]: Note\n", &["[^a]: Note", "[^b]: Item"], &["Note"]);
+    // After a note's code block, only an indented line goes on with the note.
+    keeps("a[^n]\n\n[^n]: ```\n    code\n    ```\nAfter\n", &["a", "After"], &["code"]);
+    // The order of definitions that make no note doesn't matter.
+    for unused in ["[^a]: See[^b]\n\n[^b]: B\n", "[^b]: B\n\n[^a]: See[^b]\n"] {
+        keeps(&format!("Only `[^a]`.\n\n{unused}"), &["[^a]: See[^b]", "[^b]: B"], &[]);
+    }
+}
+
+/// `^[text]` is a note where it stands (designcraft#77).
+#[test]
+fn inline_footnotes_are_notes() {
+    let md = "# Head^[H]\n\nOne^[see *this*\nand [that](https://example.com) `]`], two[^1].\n\n- item^[I]\n\n| a^[T] | b |\n|---|---|\n| 1 | 2 |\n\n[link^[L]](https://example.com)\n\n[^1]: Two\n";
+    let doc = import(md);
+    assert_eq!(note_texts(&doc), ["H", "see this and that ]", "Two", "I", "T", "L"]);
+    assert!(!body_text(&doc).contains(['^', '[', ']']), "{:?}", body_text(&doc));
+    let out = export(&doc);
+    assert!(out.contains("see *this* and [that](https://example.com) `]`"), "{out}");
+    assert_eq!(note_texts(&import(&out)), note_texts(&doc), "{out}");
+
+    let keeps = |md: &str, want: &str, notes: &[&str]| {
+        let doc = import(md);
+        assert!(body_text(&doc).contains(want), "{md:?}: {:?}", body_text(&doc));
+        assert_eq!(note_texts(&doc), notes, "{md:?}");
+    };
+    for text in ["a\\^[b]", "a`^[b]`", "a^[b", "a^\\[b]", "![a^[b]](pic.png)"] {
+        keeps(text, "a^[b", &[]);
+    }
+    keeps("a^[] ^[ ]", "a^[] ^[ ]", &[]);
+    // A link comes first, and a reference, defined or not.
+    keeps("a^[b](https://example.com)", "a^b", &[]);
+    keeps("a^[b]\n\n[b]: https://example.com\n", "a^b", &[]);
+    keeps("a^[^1]", "a^[^1]", &[]);
+    keeps("a^[^1]\n\n[^1]: Note\n", "a^", &["Note"]);
+    // A note holds no notes.
+    keeps("a^[b ^[c] [^1] d]\n\n[^1]: Note\n", "[^1]: Note", &["b ^[c] [^1] d"]);
+}
+
+/// The reference is bold, struck or linked with the text around it, and its note is not.
+#[test]
+fn a_footnote_reference_keeps_its_formatting() {
+    for (md, bold) in [("**a[^1], b**\n\n[^1]: N\n", true), ("[a[^1], b](https://example.com)\n\n[^1]: N\n", false)] {
+        let doc = import(md);
+        let flow = craft_flow::from_doc_with(&doc, craft_flow::FlowOpts { notes: true, ..Default::default() });
+        let Some(FBlock::Para(p)) = flow.blocks.first() else { panic!("{flow:?}") };
+        let note = p.inlines.iter().find_map(|i| if let Inline::Note { fmt, blocks, .. } = i { Some((fmt, blocks)) } else { None });
+        let Some((fmt, blocks)) = note else { panic!("{p:?}") };
+        assert!(fmt.bold == bold && fmt.link.is_some() != bold, "{fmt:?}");
+        assert!(
+            matches!(&blocks[..], [FBlock::Para(n)] if matches!(&n.inlines[..], [Inline::Text(_, f)] if !f.bold && f.link.is_none())),
+            "{blocks:?}"
+        );
+        assert_eq!(export(&doc), md);
+    }
 }
 
 /// Saving an opened file keeps its notes.
@@ -1052,6 +1111,8 @@ fn footnotes_round_trip() {
         "**bold[^1] on**[^2]\n\n[^1]: A\n\n[^2]: B\n",
         "[^1]\\: not a definition\n\n[^1]: Note\n",
         "a[^1]\\(not a link)\n\n[^1]: Note\n",
+        "a**[^1]**b ~~c~~*[^1]*(d)\n\n[^1]: Note\n",
+        "x^[^1] and \\^[not a note]\n\n[^1]: Note\n",
     ] {
         let doc = import(md);
         let out = export(&doc);
@@ -1073,8 +1134,35 @@ fn hostile_footnotes_stay_bounded() {
     assert!(body_text(&doc).contains("[^1]"), "references past the limit stay text");
     let many: String = (0..20_000).map(|i| format!("a[^{i}]\n\n[^{i}]: n\n\n")).collect();
     assert_eq!(note_texts(&import(&many)).len(), 20_000);
-    let (_, work) = with_work(|| import(&"[^".repeat(100_000)));
-    assert!(work < 100 * 200_000, "{work}");
+    for part in ["[^", "^[", "^[a]", "^[a", "^[a]("] {
+        let (_, work) = with_work(|| import(&part.repeat(100_000)));
+        assert!(work < 100 * 100_000 * part.len(), "{part}: {work}");
+    }
+    // Deepest nesting on both sides of a reference.
+    let deep = format!("{0} a[^1]\n\n[^1]: {0} b\n", ">".repeat(30));
+    assert_eq!(note_texts(&import(&deep)).len(), 1);
+}
+
+/// A note's table counts against the document's cells for each reference that places it.
+#[test]
+fn tables_in_footnotes_share_the_document_cells() {
+    let cells = |doc: &Document| -> usize {
+        let blocks = |b: &[Arc<craft_wordmodel::Block>]| -> usize {
+            b.iter()
+                .filter_map(|b| if let craft_wordmodel::Block::Table(t) = &**b { Some(t) } else { None })
+                .map(|t| t.rows.iter().map(|r| r.cells.len()).sum::<usize>())
+                .sum()
+        };
+        blocks(&doc.body) + doc.parts.values().map(|p| blocks(&p.blocks)).sum::<usize>()
+    };
+    let table = format!("|{}\n    |{}\n{}", "a|".repeat(60), "-|".repeat(60), "    |x|\n".repeat(2000));
+    let many = import(&format!("{}\n\n[^1]: {table}", "x[^1] ".repeat(4)));
+    assert!(cells(&many) <= MAX_TABLE_CELLS, "{}", cells(&many));
+    assert!(!note_texts(&many).is_empty() && body_text(&many).contains("[^1]"), "references past the limit stay text");
+    // One that nothing places leaves the cells to the body's tables.
+    let full = format!("|{}\n    |{}\n{}", "a|".repeat(60), "-|".repeat(60), "    |x|\n".repeat(4400));
+    let unused = import(&format!("`[^1]`\n\n| body | b |\n|---|---|\n\n[^1]: {full}"));
+    assert!(matches!(unused.body.get(1).map(|b| &**b), Some(craft_wordmodel::Block::Table(_))), "the body's table is kept");
 }
 
 #[test]

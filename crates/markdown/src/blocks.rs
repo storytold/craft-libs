@@ -146,7 +146,7 @@ pub fn parse(text: &str) -> model::Flow {
     let mut blocks = match footnotes::split(&lines) {
         None => {
             take_definitions(&mut lines, &mut refs);
-            parse_blocks(&lines, 0, 0, &Defs::new(&refs), &budget)
+            parse_blocks(&lines, 0, 0, &Defs::body(&refs, None), &budget)
         }
         Some(pieces) => parse_pieces(pieces, refs, &budget),
     };
@@ -167,15 +167,8 @@ fn parse_pieces(mut pieces: Vec<Piece>, mut refs: Refs, budget: &std::cell::Cell
             Piece::Note { content, .. } => take_definitions(content, &mut refs),
         }
     }
-    // A note holds no notes, so a reference in one stays text.
-    let notes = footnotes::Notes::new(pieces.iter().filter_map(|piece| match piece {
-        Piece::Text(_) => None,
-        Piece::Note { label, content, .. } => {
-            let size = 64 + content.iter().map(|l| l.len() + 64).sum::<usize>();
-            Some((label.clone(), parse_blocks(content, 1, 0, &Defs::new(&refs), budget), size))
-        }
-    }));
-    let defs = Defs::with_notes(&refs, &notes);
+    let notes = footnotes::Notes::new(&pieces, &refs, budget);
+    let defs = Defs::body(&refs, Some(&notes));
     let parsed: Vec<Vec<FBlock>> = pieces
         .iter()
         .map(|piece| match piece {
@@ -183,11 +176,14 @@ fn parse_pieces(mut pieces: Vec<Piece>, mut refs: Refs, budget: &std::cell::Cell
             Piece::Note { .. } => Vec::new(),
         })
         .collect();
+    // All are closed before any is read as text, so one can't place another and the order of the
+    // definitions doesn't matter.
+    let unused: Vec<bool> = pieces.iter().map(|piece| matches!(piece, Piece::Note { label, .. } if notes.close_unused(label))).collect();
     let mut out = Vec::new();
-    for (piece, blocks) in pieces.iter().zip(parsed) {
+    for ((piece, blocks), unused) in pieces.iter().zip(parsed).zip(unused) {
         out.extend(blocks);
-        if let Piece::Note { label, source, .. } = piece
-            && notes.close_unused(label)
+        if let Piece::Note { source, .. } = piece
+            && unused
         {
             out.extend(parse_blocks(source, 0, 0, &defs, budget));
         }
@@ -456,7 +452,7 @@ fn code_para(line: &str) -> FBlock {
 
 /// Parse block structure. `level` is the list nesting level for lists found here.
 /// `budget`: the table cells the document may still make ([`super::MAX_TABLE_CELLS`]).
-fn parse_blocks(lines: &[String], depth: usize, level: u8, defs: &Defs, budget: &std::cell::Cell<usize>) -> Vec<FBlock> {
+pub(super) fn parse_blocks(lines: &[String], depth: usize, level: u8, defs: &Defs, budget: &std::cell::Cell<usize>) -> Vec<FBlock> {
     let mut out = Vec::new();
     let mut para: Vec<String> = Vec::new();
     let mut i = 0;
@@ -681,29 +677,37 @@ fn marker_space(ind: usize, marker_len: usize, after: &str) -> (usize, usize) {
     (cols, bytes)
 }
 
+/// The list item `line` starts: its marker, the indentation its text starts at, and the text on
+/// the line.
+pub(super) fn item_start(line: &str) -> Option<(Marker, usize, String)> {
+    let ind = indent(line);
+    if ind >= 4 {
+        return None;
+    }
+    let t = line.trim_start_matches([' ', '\t']);
+    let m = list_marker(t)?;
+    let after = t.get(m.len..).unwrap_or("");
+    if is_blank(after) {
+        return Some((m, ind + m.len + 1, String::new()));
+    }
+    let (spaces, skip) = if indent(after) > 4 {
+        (1, 1)
+    } else if after.starts_with([' ', '\t']) {
+        marker_space(ind, m.len, after)
+    } else {
+        (0, 0)
+    };
+    Some((m, ind + m.len + spaces, after.get(skip.min(after.len())..).unwrap_or("").to_string()))
+}
+
 /// Parse a list starting at `lines[i]`; returns the index after it.
 fn parse_list(lines: &[String], mut i: usize, depth: usize, level: u8, out: &mut Vec<FBlock>, defs: &Defs, budget: &std::cell::Cell<usize>) -> usize {
     let Some(first) = lines.get(i).and_then(|l| list_marker(l.trim_start_matches([' ', '\t']))) else { return i + 1 };
     while let Some(line) = lines.get(i) {
-        let ind = indent(line);
-        if ind >= 4 {
-            break;
-        }
-        let t = line.trim_start_matches([' ', '\t']);
-        let Some(m) = list_marker(t) else { break };
+        let Some((m, content_indent, item0)) = item_start(line) else { break };
         if m.ordered != first.ordered || m.ch != first.ch {
             break;
         }
-        let after = t.get(m.len..).unwrap_or("");
-        let (spaces, skip) = if indent(after) > 4 {
-            (1, 1)
-        } else if after.starts_with([' ', '\t']) {
-            marker_space(ind, m.len, after)
-        } else {
-            (0, 0)
-        };
-        let content_indent = if is_blank(after) { ind + m.len + 1 } else { ind + m.len + spaces };
-        let item0 = if is_blank(after) { String::new() } else { after.get(skip.min(after.len())..).unwrap_or("").to_string() };
         let mut item: Vec<String> = vec![item0];
         i += 1;
         while let Some(l) = lines.get(i) {

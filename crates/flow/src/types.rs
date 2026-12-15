@@ -53,6 +53,7 @@ pub fn kept_link(target: &str) -> Option<Arc<str>> {
 /// What an importer leaves out to stay within a limit (review of #3873: no limit drops data
 /// without saying so).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Dropped {
     /// A font name over [`MAX_FONT_NAME`].
     Font,
