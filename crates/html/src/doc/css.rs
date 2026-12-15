@@ -508,17 +508,30 @@ pub(super) struct ParentStyle {
     pub(super) background: Option<Rgb>,
 }
 
+/// How white space in text is processed (CSS Text Level 3 `white-space`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum WhiteSpace {
+    /// Collapse sequences of white space; newlines become spaces.
+    #[default]
+    Normal,
+    /// Collapse spaces and tabs, preserve newlines, and remove spaces at line edges.
+    PreLine,
+    /// Preformatted: keep all spaces and newlines.
+    Preserve,
+}
+
 /// Apply CSS `style` declarations to formatting and block properties, updating character and block attributes.
 pub(super) fn apply_style(
     css: &str,
     f: &mut Fmt,
     align: &mut Option<Align>,
-    preserve: &mut bool,
+    white_space: &mut WhiteSpace,
     page_break: &mut bool,
     page_break_after: &mut bool,
     parent: ParentStyle,
 ) -> OwnBackground {
     let mut own = OwnBackground::Inherited;
+    let inherited_white_space = *white_space;
     for (k, v) in decls(css) {
         let lv = v.to_ascii_lowercase();
         match k.as_str() {
@@ -666,7 +679,15 @@ pub(super) fn apply_style(
                     _ => *align,
                 }
             }
-            "white-space" => *preserve = lv.starts_with("pre"),
+            "white-space" => {
+                *white_space = match lv.as_str() {
+                    "pre" | "pre-wrap" | "break-spaces" => WhiteSpace::Preserve,
+                    "pre-line" => WhiteSpace::PreLine,
+                    "normal" | "nowrap" | "initial" => WhiteSpace::Normal,
+                    "inherit" | "unset" => inherited_white_space,
+                    _ => *white_space,
+                };
+            }
             "page-break-before" | "break-before" => *page_break = lv == "always" || lv == "page",
             "page-break-after" | "break-after" => *page_break_after = lv == "always" || lv == "page",
             _ => {}
