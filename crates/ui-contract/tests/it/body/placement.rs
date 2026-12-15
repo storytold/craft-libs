@@ -422,6 +422,7 @@ fn a_corners_only_layer_resizes_by_its_corner_and_not_its_edges() {
 fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
     let overlay = Overlay::floating().movable(true).resizable(true).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true);
+    let probe_center = |rect: Rect| rect.min + Vec2::new(BODY.x / 2.0, HEADER.y + BODY.y / 2.0);
     let mut show = |ui: &mut Ui| {
         let props =
             ContainerProps::new().mount(Mount::Layer(overlay.clone())).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
@@ -447,11 +448,11 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
         "the saved layer is fitted to the smaller window: {remembered:?} -> {fitted:?}"
     );
     log.borrow_mut().clear();
-    pointer::click(&mut frames, fitted.center(), &mut show);
+    pointer::click(&mut frames, probe_center(fitted), &mut show);
     frames.idle(2, &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
     frames.idle(2, &mut show);
-    let began = log.borrow().iter().find(|change| change.phase == GesturePhase::Begin).copied().expect("keyboard Size reports its fitted Begin");
+    let began = *log.borrow().last().expect("keyboard Size reports its fitted Begin");
     assert_eq!(began.phase, GesturePhase::Begin);
     assert!(near(began.rect, fitted), "Size begins at the displayed fitted geometry: {:?} vs {fitted:?}", began.rect);
     frames.window(Vec2::new(1200.0, 900.0));
@@ -477,7 +478,7 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     frames.idle(3, &mut show);
     let fitted = shown.get();
     log.borrow_mut().clear();
-    pointer::click(&mut frames, fitted.center(), &mut show);
+    pointer::click(&mut frames, probe_center(fitted), &mut show);
     frames.idle(2, &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Move, FireSource::Menu), "the floating layer accepts keyboard Move");
     frames.idle(2, &mut show);
@@ -500,7 +501,7 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     frames.idle(3, &mut show);
     let fitted = shown.get();
     log.borrow_mut().clear();
-    pointer::click(&mut frames, fitted.center(), &mut show);
+    pointer::click(&mut frames, probe_center(fitted), &mut show);
     frames.idle(2, &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Move, FireSource::Menu), "keyboard Move restarts on the fitted float");
     frames.idle(2, &mut show);
@@ -515,7 +516,7 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     assert!(near(cancelled.rect, fitted), "Cancel reports the restored fitted geometry: {:?} vs {fitted:?}", cancelled.rect);
     assert!(near(shown.get(), fitted), "Escape restores the fitted position: {:?} vs {fitted:?}", shown.get());
 
-    pointer::click(&mut frames, fitted.center(), &mut show);
+    pointer::click(&mut frames, probe_center(fitted), &mut show);
     frames.idle(2, &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "keyboard Size restarts on the fitted float");
     frames.idle(2, &mut show);
