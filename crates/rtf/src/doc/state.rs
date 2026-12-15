@@ -216,6 +216,9 @@ pub(super) struct St {
     /// the `\oldcprops` words, applied on top of the run's formatting when text is read: Word
     /// writes only the properties that changed there.
     pub(super) chg_c: FmtRevSt<OldWords>,
+    /// The last `\ltrch` (true) or `\rtlch` (false) in the group: `\ab` after `\ltrch` describes
+    /// the Latin font of a right-to-left run, not the complex-script one.
+    pub(super) ltrch: bool,
     /// While an `\oldcprops` group is read: its character formatting words, and the author and
     /// date of the change (`\crauth`/`\crdate`, which Word writes inside the group).
     pub(super) old_words: OldWords,
@@ -266,6 +269,7 @@ impl Default for St {
             fmt: Fmt::default(),
             rev: RevSt::default(),
             chg_c: FmtRevSt::default(),
+            ltrch: false,
             chg_p: FmtRevSt::default(),
             old_words: Vec::new(),
             old_rev: (None, None),

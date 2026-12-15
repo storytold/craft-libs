@@ -2570,6 +2570,54 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
     assert_eq!(texts(&flow), ["Normal:Body"]);
 }
 
+#[test]
+fn complex_script_bold_exports_ab_and_roundtrips() {
+    use craft_wordmodel::props::CharProps;
+
+    let doc = doc_with(
+        vec![
+            craft_wordmodel::Paragraph::with_text("عربي", CharProps { bold_cs: Some(true), ..Default::default() }),
+            craft_wordmodel::Paragraph::with_text("bold", CharProps { bold: Some(true), ..Default::default() }),
+        ],
+        Vec::new(),
+    );
+
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\ab "), "expected \\ab for complex-script bold: {rtf}");
+    assert!(!rtf.contains("{\\b\\ab "), "Latin bold must stay off when only bold_cs is set: {rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    assert_eq!(paras[0].text, "عربي");
+    let ar = paras[0].props_of_char(0);
+    assert_eq!(ar.bold_cs, Some(true));
+    assert_ne!(ar.bold, Some(true));
+    assert_eq!(paras[1].text, "bold");
+    let en = paras[1].props_of_char(0);
+    assert_eq!(en.bold, Some(true));
+    assert_eq!(en.bold_cs, None);
+}
+
+#[test]
+fn complex_script_bold_fmt_change_round_trips() {
+    use craft_wordmodel::props::{CharProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+
+    let old = CharProps { bold_cs: Some(false), ..Default::default() };
+    let cp = CharProps { bold_cs: Some(true), fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let doc =
+        doc_with(vec![craft_wordmodel::Paragraph::with_text("عربي", cp)], vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")]);
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\*\\oldcprops \\ab0"), "{rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    let back_cp = paras.first().unwrap().props_of_char(0);
+    assert_eq!(back_cp.bold_cs, Some(true));
+    let change = back_cp.fmt_change.as_deref().expect("formatting change read back");
+    assert_eq!(change.old.bold_cs, Some(false));
+}
+
 /// Hidden body text keeps as hidden (the run's character props carry it, a save writes
 /// `w:vanish`) instead of vanishing from the import; a hidden field result still drops with
 /// the field (#7116).
@@ -2870,6 +2918,123 @@ fn a_footnote_in_hidden_text_is_not_exported() {
     d.body = vec![craft_wordmodel::para_block(p)];
     let rtf = export(&d);
     assert!(!rtf.contains("SECRET") && !rtf.contains("\\footnote"), "{rtf}");
+}
+
+#[test]
+fn explicit_complex_script_bold_off_in_a_bold_run_round_trips() {
+    use craft_wordmodel::props::CharProps;
+
+    let cp = CharProps { bold: Some(true), bold_cs: Some(false), ..Default::default() };
+    let doc = doc_with(vec![craft_wordmodel::Paragraph::with_text("عربي", cp)], Vec::new());
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\b\\ab0"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let props = doc_paras(&back)[0].props_of_char(0);
+    assert_eq!((props.bold, props.bold_cs), (Some(true), Some(false)));
+}
+
+#[test]
+fn complex_script_bold_change_compares_the_resolved_values() {
+    use craft_wordmodel::props::{CharProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+
+    // Bold on with complex-script bold off before; only the latter changes.
+    let old = CharProps { bold: Some(true), bold_cs: Some(false), ..Default::default() };
+    let cp = CharProps { bold: Some(true), fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let doc =
+        doc_with(vec![craft_wordmodel::Paragraph::with_text("عربي", cp)], vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")]);
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\*\\oldcprops \\ab0"), "{rtf}");
+
+    // The same resolved value, written two ways, is no change.
+    let old = CharProps { bold: Some(true), ..Default::default() };
+    let cp = CharProps { bold: Some(true), bold_cs: Some(true), fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let doc =
+        doc_with(vec![craft_wordmodel::Paragraph::with_text("عربي", cp)], vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")]);
+    assert!(!export(&doc).contains("\\oldcprops \\ab"));
+}
+
+#[test]
+fn complex_script_bold_change_restores_the_old_fallback() {
+    use craft_wordmodel::props::{CharProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+
+    let old = CharProps { bold: Some(false), bold_cs: Some(true), ..Default::default() };
+    let cp = CharProps { bold: Some(true), fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let doc =
+        doc_with(vec![craft_wordmodel::Paragraph::with_text("عربي", cp)], vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")]);
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\*\\oldcprops \\b0\\ab"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    let props = paras[0].props_of_char(0);
+    let change = props.fmt_change.as_deref().expect("formatting change read back");
+    assert_eq!(change.old.bold_cs, Some(true));
+    assert_ne!(change.old.bold, Some(true));
+}
+
+#[test]
+fn old_character_properties_inherit_the_script_selector() {
+    let inherited = import(br"{\rtf1\ansi\pard\ltrch{\*\oldcprops\ab}x\par}").unwrap();
+    let explicit = import(br"{\rtf1\ansi\pard\ltrch{\*\oldcprops\rtlch\ab}x\par}").unwrap();
+    for (doc, expected) in [(inherited, None), (explicit, Some(true))] {
+        let paras = doc_paras(&doc);
+        let props = paras[0].props_of_char(0);
+        let change = props.fmt_change.as_deref().expect("formatting change read back");
+        assert_eq!(change.old.bold_cs, expected);
+    }
+}
+
+#[test]
+fn ab_after_ltrch_is_the_latin_font_of_a_right_to_left_run() {
+    let d = import(br"{\rtf1\ansi\pard {\ltrch\ab\rtlch xy} {\ltrch\ab0\rtlch\b xy} {\rtlch\ab\ltrch\b0 xy}\par}").unwrap();
+    let paras = doc_paras(&d);
+    let props = |i: usize| {
+        let p = paras[0].props_of_char(i);
+        (p.bold, p.bold_cs)
+    };
+    assert_eq!(props(0).1, None, "\\ab after \\ltrch is not complex-script bold");
+    assert_eq!(props(3).1, None);
+    assert_eq!(props(3).0, Some(true));
+    assert_eq!(props(6).1, Some(true), "\\ab after \\rtlch is");
+}
+
+#[test]
+fn complex_script_bold_off_in_old_bold_survives_when_current_omits_ab0() {
+    use craft_wordmodel::props::{CharProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+
+    let old = CharProps { bold: Some(true), bold_cs: Some(false), ..Default::default() };
+    let cp = CharProps { bold: Some(false), bold_cs: Some(false), fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let doc =
+        doc_with(vec![craft_wordmodel::Paragraph::with_text("عربي", cp)], vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")]);
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\*\\oldcprops \\b\\ab0"), "{rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let back_cp = doc_paras(&back)[0].props_of_char(0);
+    let change = back_cp.fmt_change.as_deref().expect("formatting change read back");
+    assert_eq!(change.old.bold, Some(true));
+    assert_eq!(change.old.bold_cs, Some(false));
+}
+
+#[test]
+fn complex_script_bold_off_in_old_bold_survives_when_current_is_plain() {
+    use craft_wordmodel::props::{CharProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+
+    let old = CharProps { bold: Some(true), bold_cs: Some(false), ..Default::default() };
+    let cp = CharProps { fmt_change: PropChange::boxed(0, old), ..Default::default() };
+    let doc =
+        doc_with(vec![craft_wordmodel::Paragraph::with_text("عربي", cp)], vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")]);
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\*\\oldcprops \\b\\ab0"), "{rtf}");
+
+    let back = import(rtf.as_bytes()).unwrap();
+    let back_cp = doc_paras(&back)[0].props_of_char(0);
+    let change = back_cp.fmt_change.as_deref().expect("formatting change read back");
+    assert_eq!(change.old.bold, Some(true));
+    assert_eq!(change.old.bold_cs, Some(false));
 }
 
 /// Widow control is off unless the file asks for it: `\widowctrl` or `\widctlpar` turn it on
