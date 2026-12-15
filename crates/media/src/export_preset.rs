@@ -6,7 +6,9 @@
 //! - as a container metadata entry under [`EXPORT_PRESET_METADATA_KEY`], for muxers that store
 //!   arbitrary text keys ([`ExportPresetMetadata::metadata_entry`] builds the entry,
 //!   [`ExportPresetMetadata::from_mp4_file`] reads it back from an MP4/MOV);
-//! - as a sidecar file `<name>.craft-export.json` next to the video
+//! - as a sidecar file `<video file name>.craft-export.json` next to the video (the suffix
+//!   follows the complete name, extension included, so `clip.mp4` and `clip.mov` never share a
+//!   sidecar)
 //!   ([`ExportPresetMetadata::write_sidecar`] / [`read_sidecar`](ExportPresetMetadata::read_sidecar)),
 //!   which needs nothing from the container.
 //!
@@ -15,6 +17,7 @@
 //! hand-written, strict, and bounded; unknown keys are skipped so newer minor revisions stay
 //! readable.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -163,6 +166,25 @@ impl ExportPresetMetadata {
         (EXPORT_PRESET_METADATA_KEY.to_string(), self.to_json())
     }
 
+    /// Serialize for persistent storage, rejecting a preset a reader would refuse: an
+    /// unsupported version, a non-finite `frame_rate`/`loudness_target_lufs`, or a serialized
+    /// block over [`MAX_PRESET_BYTES`]. Checked before any file is touched, so a rejected save
+    /// never replaces a readable sidecar.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn validated_json(&self) -> Result<String> {
+        if self.version != EXPORT_PRESET_VERSION {
+            return Err(Error::UnsupportedVersion(self.version));
+        }
+        if self.frame_rate.is_some_and(|v| !v.is_finite()) || self.loudness_target_lufs.is_some_and(|v| !v.is_finite()) {
+            return Err(Error::Invalid("export preset has a non-finite numeric setting".into()));
+        }
+        let json = self.to_json();
+        if json.len() > MAX_PRESET_BYTES {
+            return Err(Error::Invalid("export preset metadata is too large".into()));
+        }
+        Ok(json)
+    }
+
     /// This preset as its JSON block.
     pub fn to_json(&self) -> String {
         let mut out = String::from("{\"version\":");
@@ -216,10 +238,17 @@ impl ExportPresetMetadata {
         }
     }
 
-    /// The sidecar path for a video file: `<stem>.craft-export.json` beside it.
+    /// The sidecar path for a video file: the complete file name (extension included) plus
+    /// [`EXPORT_PRESET_SIDECAR_SUFFIX`] beside it, so distinct videos never share a sidecar.
     pub fn sidecar_path_for(video_path: &Path) -> PathBuf {
-        match video_path.file_stem() {
-            Some(stem) => video_path.with_file_name(format!("{}.craft-export.json", stem.to_string_lossy())),
+        match video_path.file_name() {
+            Some(name) => {
+                // Append on the OsStr itself: a lossy conversion could merge distinct
+                // non-UTF-8 file names into one sidecar path.
+                let mut s = name.to_os_string();
+                s.push(EXPORT_PRESET_SIDECAR_SUFFIX);
+                video_path.with_file_name(s)
+            }
             None => {
                 let mut s = video_path.as_os_str().to_os_string();
                 s.push(EXPORT_PRESET_SIDECAR_SUFFIX);
@@ -229,59 +258,103 @@ impl ExportPresetMetadata {
     }
 
     /// Write this preset to the sidecar path of `video_path`, through a temporary sibling.
+    /// The payload is validated before anything is written, each save stages through its own
+    /// exclusively-created sibling (concurrent saves cannot commit each other's bytes), and
+    /// publication is a single rename — a failed rename cleans up only the staging file and
+    /// never deletes an already-committed sidecar.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn write_sidecar(&self, video_path: &Path) -> Result<PathBuf> {
         use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static STAGING_COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let payload = self.validated_json()?;
         let path = Self::sidecar_path_for(video_path);
-        let tmp = path.with_file_name(format!("{}.tmp", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-        {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(self.to_json().as_bytes())?;
-            f.sync_all()?;
+        let stem_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (tmp, mut file) = loop {
+            let n = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = path.with_file_name(format!("{stem_name}.tmp-{}-{n}", std::process::id()));
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+                Ok(f) => break (candidate, f),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        let write_result = (|| {
+            file.write_all(payload.as_bytes())?;
+            file.sync_all()?;
+            Ok::<(), std::io::Error>(())
+        })();
+        drop(file);
+        if let Err(e) = write_result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
         }
         match std::fs::rename(&tmp, &path) {
             Ok(()) => Ok(path),
             Err(e) => {
-                // Windows cannot rename over an existing file.
-                if path.exists() {
-                    let _ = std::fs::remove_file(&path);
-                    std::fs::rename(&tmp, &path)?;
-                    Ok(path)
-                } else {
-                    Err(e.into())
-                }
+                let _ = std::fs::remove_file(&tmp);
+                Err(e.into())
             }
         }
     }
 
-    /// Read the sidecar preset belonging to `video_path`.
+    /// Read the sidecar preset belonging to `video_path`. At most
+    /// `MAX_PRESET_BYTES + 1` bytes are read, so an oversized sidecar is rejected without
+    /// allocating for its full size (and a file growing during the read still hits the limit).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_sidecar(video_path: &Path) -> Result<Self> {
+        use std::io::Read;
         let path = Self::sidecar_path_for(video_path);
-        let bytes = std::fs::read(&path)?;
+        let mut file = std::fs::File::open(&path)?;
+        let mut bytes = Vec::new();
+        file.by_ref().take((MAX_PRESET_BYTES as u64) + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_PRESET_BYTES {
+            return Err(Error::Invalid("export preset metadata is too large".into()));
+        }
         let text = String::from_utf8(bytes).map_err(|_| Error::Invalid("sidecar is not UTF-8".into()))?;
         Self::from_json(&text)
     }
 
+    /// Choose between the embedded entry and the sidecar: a readable embedded preset wins;
+    /// an embedded entry that cannot be used (unsupported version, malformed) falls back to a
+    /// readable sidecar, and its error surfaces when no usable sidecar exists. With no
+    /// embedded entry, a missing sidecar is [`Error::Missing`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn recover_preset(embedded: Result<Option<Self>>, sidecar: Result<Self>) -> Result<Self> {
+        match embedded {
+            Ok(Some(preset)) => Ok(preset),
+            Ok(None) => match sidecar {
+                Ok(preset) => Ok(preset),
+                Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::Missing),
+                Err(e) => Err(e),
+            },
+            Err(embedded_err) => match sidecar {
+                Ok(preset) => Ok(preset),
+                Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Err(embedded_err),
+                Err(e) => Err(e),
+            },
+        }
+    }
+
     /// Recover the preset for an exported video file: the container metadata entry when the
-    /// container carries one (MP4/MOV), otherwise the sidecar. [`Error::Missing`] when neither
-    /// exists (a genuine I/O failure to open the file is still an I/O error).
+    /// container carries a readable one (MP4/MOV), otherwise the sidecar (an unreadable
+    /// embedded entry falls back to a readable sidecar). [`Error::Missing`] when neither
+    /// exists; a missing video file still allows the sidecar-only path, but any other failure
+    /// to open the video is an I/O error.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_for_video(video_path: &Path) -> Result<Self> {
         #[cfg(feature = "isobmff")]
-        {
-            if let Ok(file) = std::fs::File::open(video_path)
-                && let Ok(parsed) = crate::isobmff::open(&file)
-                && let Some(preset) = Self::from_mp4_file(&parsed)?
-            {
-                return Ok(preset);
-            }
-        }
-        match Self::read_sidecar(video_path) {
-            Ok(preset) => Ok(preset),
-            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::Missing),
-            Err(e) => Err(e),
-        }
+        let embedded = match std::fs::File::open(video_path) {
+            Ok(file) => match crate::isobmff::open(&file) {
+                Ok(parsed) => Self::from_mp4_file(&parsed),
+                Err(_) => Ok(None),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => return Err(Error::Io(e)),
+        };
+        #[cfg(not(feature = "isobmff"))]
+        let embedded: Result<Option<Self>> = Ok(None);
+        Self::recover_preset(embedded, Self::read_sidecar(video_path))
     }
 }
 
@@ -423,19 +496,50 @@ impl<'a> Parser<'a> {
         char::from_u32(first).ok_or_else(|| Error::Invalid("invalid unicode escape".into()))
     }
 
+    /// One JSON number token, validated against the JSON grammar (`-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`)
+    /// so malformed forms (`1e`, `1.`, `-`, `+1`, leading zeros) are rejected whether the
+    /// number is a known field or a skipped unknown value.
     fn number_token(&mut self) -> Result<&'a [u8]> {
         self.skip_ws();
         let start = self.pos;
+        let bad = || Error::Invalid(format!("bad number at byte {start}"));
         if self.bytes.get(self.pos) == Some(&b'-') {
             self.pos += 1;
         }
-        let mut any = false;
-        while self.bytes.get(self.pos).is_some_and(|b| matches!(b, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')) {
-            any = true;
-            self.pos += 1;
+        match self.bytes.get(self.pos) {
+            Some(b'0') => {
+                self.pos += 1;
+                if self.bytes.get(self.pos).is_some_and(|b| b.is_ascii_digit()) {
+                    return Err(bad());
+                }
+            }
+            Some(b'1'..=b'9') => {
+                while self.bytes.get(self.pos).is_some_and(|b| b.is_ascii_digit()) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(Error::Invalid(format!("expected a value at byte {start}"))),
         }
-        if !any {
-            return Err(Error::Invalid(format!("expected a value at byte {start}")));
+        if self.bytes.get(self.pos) == Some(&b'.') {
+            self.pos += 1;
+            if !self.bytes.get(self.pos).is_some_and(|b| b.is_ascii_digit()) {
+                return Err(bad());
+            }
+            while self.bytes.get(self.pos).is_some_and(|b| b.is_ascii_digit()) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !self.bytes.get(self.pos).is_some_and(|b| b.is_ascii_digit()) {
+                return Err(bad());
+            }
+            while self.bytes.get(self.pos).is_some_and(|b| b.is_ascii_digit()) {
+                self.pos += 1;
+            }
         }
         Ok(self.bytes.get(start..self.pos).unwrap_or(&[]))
     }
@@ -443,21 +547,17 @@ impl<'a> Parser<'a> {
     fn f64_value(&mut self) -> Result<f64> {
         let tok = self.number_token()?;
         let text = std::str::from_utf8(tok).map_err(|_| Error::Invalid("bad number".into()))?;
-        text.parse::<f64>().map_err(|_| Error::Invalid(format!("bad number {text:?}")))
+        let value: f64 = text.parse().map_err(|_| Error::Invalid(format!("bad number {text:?}")))?;
+        if !value.is_finite() {
+            return Err(Error::Invalid(format!("non-finite number {text:?}")));
+        }
+        Ok(value)
     }
 
     fn u64_value(&mut self) -> Result<u64> {
         let tok = self.number_token()?;
         let text = std::str::from_utf8(tok).map_err(|_| Error::Invalid("bad number".into()))?;
-        if let Ok(v) = text.parse::<u64>() {
-            return Ok(v);
-        }
-        let v: f64 = text.parse().map_err(|_| Error::Invalid(format!("bad number {text:?}")))?;
-        if v < 0.0 || v.fract() != 0.0 || v > u64::MAX as f64 {
-            return Err(Error::Invalid(format!("number {text:?} is not a whole unsigned value")));
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        Ok(v as u64)
+        exact_u64(text).ok_or_else(|| Error::Invalid(format!("number {text:?} is not a whole unsigned value")))
     }
 
     fn u32_value(&mut self) -> Result<u32> {
@@ -543,7 +643,7 @@ impl<'a> Parser<'a> {
 
     fn preset(&mut self) -> Result<ExportPresetMetadata> {
         let mut p = ExportPresetMetadata::default();
-        let mut seen: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
         let mut version_seen = false;
         self.eat(b'{')?;
         if self.peek()? == b'}' {
@@ -551,10 +651,9 @@ impl<'a> Parser<'a> {
         }
         loop {
             let key = self.string()?;
-            if seen.iter().any(|k| k == &key) {
+            if !seen.insert(key.clone()) {
                 return Err(Error::Invalid(format!("duplicate preset key {key:?}")));
             }
-            seen.push(key.clone());
             self.eat(b':')?;
             match key.as_str() {
                 "version" => {
@@ -587,6 +686,112 @@ impl<'a> Parser<'a> {
             return Err(Error::Invalid("export preset has no version".into()));
         }
         Ok(p)
+    }
+}
+
+/// The exact `u64` value of a grammar-valid JSON number token, or `None` when it is negative,
+/// fractional, or out of range. Decimal/exponent forms are converted exactly (`1.0`, `1e2`,
+/// `12300e-2` are whole; `1.0000000000000001` and `18446744073709551616` are not) instead of
+/// rounding through `f64`, which would silently accept both of the latter. `u64::MAX` itself
+/// is accepted.
+fn exact_u64(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    let (negative, mut idx) = match bytes.first() {
+        Some(b'-') => (true, 1),
+        _ => (false, 0),
+    };
+    let int_start = idx;
+    while bytes.get(idx).is_some_and(|b| b.is_ascii_digit()) {
+        idx += 1;
+    }
+    if int_start == idx {
+        return None;
+    }
+    let int_part = text.get(int_start..idx)?;
+    let mut frac_part = "";
+    if bytes.get(idx) == Some(&b'.') {
+        idx += 1;
+        let frac_start = idx;
+        while bytes.get(idx).is_some_and(|b| b.is_ascii_digit()) {
+            idx += 1;
+        }
+        if frac_start == idx {
+            return None;
+        }
+        frac_part = text.get(frac_start..idx)?;
+    }
+    // Exponent, clamped: any magnitude past ~1e6 already decides overflow/underflow.
+    let mut exp: i64 = 0;
+    if matches!(bytes.get(idx), Some(b'e' | b'E')) {
+        idx += 1;
+        let exp_sign: i64 = match bytes.get(idx) {
+            Some(b'-') => {
+                idx += 1;
+                -1
+            }
+            Some(b'+') => {
+                idx += 1;
+                1
+            }
+            _ => 1,
+        };
+        let exp_start = idx;
+        while bytes.get(idx).is_some_and(|b| b.is_ascii_digit()) {
+            exp = exp.saturating_mul(10).saturating_add(i64::from(bytes.get(idx).copied()? - b'0'));
+            if exp > 1_000_000 {
+                exp = 1_000_000;
+            }
+            idx += 1;
+        }
+        if exp_start == idx {
+            return None;
+        }
+        exp *= exp_sign;
+    }
+    if idx != bytes.len() {
+        return None;
+    }
+    let mut digits = String::with_capacity(int_part.len() + frac_part.len());
+    digits.push_str(int_part);
+    digits.push_str(frac_part);
+    let significant = digits.trim_start_matches('0');
+    if significant.is_empty() {
+        return Some(0);
+    }
+    if negative {
+        return None;
+    }
+    let shift = exp.saturating_sub(frac_part.len() as i64);
+    let parse_digits = |digits: &str| -> Option<u128> {
+        let mut value: u128 = 0;
+        for b in digits.bytes() {
+            value = value.checked_mul(10)?.checked_add(u128::from(b - b'0'))?;
+        }
+        Some(value)
+    };
+    if shift >= 0 {
+        let total = significant.len().checked_add(shift as usize)?;
+        if total > 20 {
+            return None;
+        }
+        let mut value = parse_digits(significant)?;
+        for _ in 0..shift {
+            value *= 10;
+        }
+        u64::try_from(value).ok()
+    } else {
+        let k = (usize::try_from(-shift).ok())?;
+        if k >= significant.len() {
+            return None;
+        }
+        let (int_digits, tail) = significant.split_at(significant.len() - k);
+        if !tail.bytes().all(|b| b == b'0') {
+            return None;
+        }
+        if int_digits.len() > 20 {
+            return None;
+        }
+        u64::try_from(parse_digits(int_digits)?).ok()
     }
 }
 
@@ -664,6 +869,13 @@ mod tests {
             "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"width\":-3}",
             "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"width\":1.5}",
             "{\"version\":-1,\"container\":\"mp4\",\"video_codec\":\"h264\"}",
+            "{\"version\":1,\"future\":1e,\"container\":\"mp4\",\"video_codec\":\"h264\"}",
+            "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"frame_rate\":1.}",
+            "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"frame_rate\":1e400}",
+            "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"loudness_target_lufs\":1e400}",
+            "{\"version\":1.0000000000000001,\"container\":\"mp4\",\"video_codec\":\"h264\"}",
+            "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"target_bytes\":18446744073709551616}",
+            "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"width\":01}",
         ];
         for text in cases {
             assert!(ExportPresetMetadata::from_json(text).is_err(), "accepted hostile preset: {text:?}");
@@ -672,12 +884,30 @@ mod tests {
             ExportPresetMetadata::from_json("{\"version\":2,\"container\":\"mp4\",\"video_codec\":\"h264\"}"),
             Err(Error::UnsupportedVersion(2))
         ));
+        // Valid exponent notation and exact whole-number forms are accepted; `u64::MAX` too.
+        let p = ExportPresetMetadata::from_json(
+            "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"frame_rate\":1e2,\"target_bytes\":18446744073709551615}",
+        )
+        .unwrap();
+        assert_eq!(p.frame_rate, Some(100.0));
+        assert_eq!(p.target_bytes, Some(u64::MAX));
+        let p = ExportPresetMetadata::from_json("{\"version\":1.0,\"container\":\"mp4\",\"video_codec\":\"h264\",\"width\":12300e-2}").unwrap();
+        assert_eq!(p.version, 1);
+        assert_eq!(p.width, 123);
     }
 
     #[test]
-    fn sidecar_path_and_round_trip() {
-        assert_eq!(ExportPresetMetadata::sidecar_path_for(Path::new("movie.mp4")), Path::new("movie.craft-export.json"));
-        assert_eq!(ExportPresetMetadata::sidecar_path_for(Path::new("a.b.mkv")), Path::new("a.b.craft-export.json"));
+    fn sidecar_path_uses_the_complete_file_name() {
+        // The suffix follows the whole file name, so `clip.mp4` and `clip.mov` keep separate
+        // presets instead of overwriting one shared `clip.craft-export.json`.
+        assert_eq!(ExportPresetMetadata::sidecar_path_for(Path::new("movie.mp4")), Path::new("movie.mp4.craft-export.json"));
+        assert_eq!(ExportPresetMetadata::sidecar_path_for(Path::new("a.b.mkv")), Path::new("a.b.mkv.craft-export.json"));
+        assert_ne!(ExportPresetMetadata::sidecar_path_for(Path::new("clip.mp4")), ExportPresetMetadata::sidecar_path_for(Path::new("clip.mov")));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn sidecar_round_trip() {
         let dir = craft_media_testkit::private_dir("preset-sidecar");
         let video = dir.join("clip.mp4");
         let p = full();
@@ -689,6 +919,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn write_sidecar_validates_before_replacing_a_readable_sidecar() {
+        let dir = craft_media_testkit::private_dir("preset-sidecar-validate");
+        let video = dir.join("clip.mp4");
+        let p = full();
+        p.write_sidecar(&video).unwrap();
+        // Unsupported version, non-finite setting, and oversized payload are all rejected
+        // without touching the committed sidecar.
+        let mut bad_version = full();
+        bad_version.version = 2;
+        assert!(matches!(bad_version.write_sidecar(&video), Err(Error::UnsupportedVersion(2))));
+        assert_eq!(ExportPresetMetadata::read_sidecar(&video).unwrap(), p);
+        let bad_finite = full().with_frame_rate(f64::INFINITY);
+        assert!(bad_finite.write_sidecar(&video).is_err());
+        assert_eq!(ExportPresetMetadata::read_sidecar(&video).unwrap(), p);
+        let oversized = full().with_name("a".repeat(MAX_PRESET_BYTES));
+        assert!(oversized.write_sidecar(&video).is_err());
+        assert_eq!(ExportPresetMetadata::read_sidecar(&video).unwrap(), p);
+        // A valid payload at exactly the reader's limit is still writable and readable.
+        let base_len = full().with_name("").to_json().len();
+        let exact = full().with_name("a".repeat(MAX_PRESET_BYTES - base_len));
+        assert_eq!(exact.to_json().len(), MAX_PRESET_BYTES);
+        exact.write_sidecar(&video).unwrap();
+        assert_eq!(ExportPresetMetadata::read_sidecar(&video).unwrap(), exact);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn embedded_errors_fall_back_to_a_readable_sidecar() {
+        let sidecar = full();
+        // Both sources present, embedded entry unsupported: the sidecar recovers the preset.
+        let recovered = ExportPresetMetadata::recover_preset(Err(Error::UnsupportedVersion(2)), Ok(sidecar.clone())).unwrap();
+        assert_eq!(recovered, sidecar);
+        // No usable sidecar: the embedded error surfaces instead of a plain Missing.
+        let missing_sidecar = Err(Error::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "no sidecar")));
+        assert!(matches!(
+            ExportPresetMetadata::recover_preset(Err(Error::UnsupportedVersion(2)), missing_sidecar),
+            Err(Error::UnsupportedVersion(2))
+        ));
+        // A readable embedded preset wins; no embedded entry + no sidecar is Missing.
+        let embedded = full().with_name("embedded");
+        assert_eq!(ExportPresetMetadata::recover_preset(Ok(Some(embedded.clone())), Ok(sidecar.clone())).unwrap(), embedded);
+        let missing_sidecar = Err(Error::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "no sidecar")));
+        assert!(matches!(ExportPresetMetadata::recover_preset(Ok(None), missing_sidecar), Err(Error::Missing)));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn read_for_video_without_any_preset_is_missing_not_an_io_error() {
         let dir = craft_media_testkit::private_dir("preset-missing");

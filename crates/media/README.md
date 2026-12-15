@@ -446,9 +446,11 @@ Three small modules support an export dialog:
 - `export_preset::ExportPresetMetadata` is the versioned JSON block recording what an export was
   made with (container, codecs, size, frame rate, bitrates, target size, loudness target). It is
   stored as a named metadata entry (`com.craft.export-preset`, read back from MP4/MOV by
-  `from_mp4_file`) or as a `<name>.craft-export.json` sidecar next to the video;
-  `read_for_video` tries the container entry first, then the sidecar. This crate's MP4 writer
-  stores only `©xxx` atoms, so it cannot embed the entry itself — the sidecar works with every
+  `from_mp4_file`) or as a `<video file name>.craft-export.json` sidecar next to the video
+  (the suffix follows the complete name including its extension, so `clip.mp4` and `clip.mov`
+  never share a sidecar); `read_for_video` tries the container entry first, then the sidecar,
+  falling back to a readable sidecar when the embedded entry is unsupported or malformed. This
+  crate's MP4 writer stores only `©xxx` atoms, so it cannot embed the entry itself — the sidecar works with every
   container. The reader is strict and bounded (unknown keys are skipped for forward compatibility).
 
 ## `matroska`

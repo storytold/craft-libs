@@ -12,9 +12,12 @@ use crate::AudioBuffer;
 use craft_media::preflight::PreflightInput;
 
 /// Peak level of `buffer` in dBFS (`20·log10` of the largest absolute sample), or `-∞` for
-/// silence/empty input. NaN samples are ignored, matching [`AudioBuffer::peak`].
+/// silence/empty input. Only the first [`AudioBuffer::frames`] samples of each channel count —
+/// the frames an export encodes — matching [`rms_dbfs`]. NaN samples are ignored.
 pub fn sample_peak_dbfs(buffer: &AudioBuffer) -> f64 {
-    let peak = buffer.peak();
+    let frames = buffer.frames();
+    let peak =
+        buffer.channels.iter().flat_map(|ch| ch.iter().take(frames)).fold(0.0f32, |acc, &s| if s.is_finite() { acc.max(s.abs()) } else { acc });
     if peak > 0.0 { 20.0 * f64::from(peak).log10() } else { f64::NEG_INFINITY }
 }
 
@@ -77,6 +80,17 @@ mod tests {
         let empty = AudioBuffer::default();
         assert_eq!(sample_peak_dbfs(&empty), f64::NEG_INFINITY);
         assert_eq!(rms_dbfs(&empty), f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn peak_ignores_samples_past_the_exported_frames() {
+        // Frames are the shortest channel (1): the trailing 2.0 is never encoded, so the
+        // exported audio is silent even though the raw buffers contain a hot sample.
+        let b = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.0, 2.0], vec![0.0]] };
+        assert_eq!(sample_peak_dbfs(&b), f64::NEG_INFINITY);
+        // A hot sample inside the common frames still reports.
+        let b = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.0, 2.0], vec![0.25]] };
+        assert!(sample_peak_dbfs(&b) > f64::NEG_INFINITY);
     }
 
     #[test]

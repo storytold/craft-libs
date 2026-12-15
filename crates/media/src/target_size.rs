@@ -151,10 +151,16 @@ pub struct TargetSizeSolution {
 const VERY_LOW_BITRATE_BPS: u32 = 100_000;
 
 impl TargetSizeSolver {
-    /// Solve `request` into a video bitrate. The solver's overhead applies unless the caller
-    /// built the solver with [`TargetSizeSolver::for_container`].
+    /// Solve `request` into a video bitrate. A solver still carrying the default overhead
+    /// fraction takes its overhead from `request.container`; any other fraction is an explicit
+    /// override and applies as set (as does [`TargetSizeSolver::for_container`]).
     pub fn solve(&self, request: &TargetSizeRequest) -> Result<TargetSizeSolution> {
-        self.solve_with_overhead(request, self.overhead_fraction)
+        let overhead_fraction = if self.overhead_fraction == Self::default().overhead_fraction {
+            request.container.default_overhead_fraction()
+        } else {
+            self.overhead_fraction
+        };
+        self.solve_with_overhead(request, overhead_fraction)
     }
 
     /// A solver whose overhead fraction is the default for `container`.
@@ -189,8 +195,22 @@ impl TargetSizeSolver {
         if video_bps_f < 1.0 {
             return Err(TargetSizeError::AudioExceedsTarget);
         }
-        let video_bitrate_bps = video_bps_f.round() as u32;
-        let overhead_bps = (request.target_bytes as f64 * 8.0 * overhead_fraction / request.duration_secs).round() as u32;
+        // Round the video budget down: the returned bitrate must never spend more than the
+        // target allows. A solution whose bitrates cannot be represented exactly in `u32` is
+        // invalid rather than silently saturated.
+        let video_bps_floor = video_bps_f.floor();
+        if video_bps_floor > f64::from(u32::MAX) {
+            return invalid("the solved video bitrate exceeds the representable range".to_string());
+        }
+        let video_bitrate_bps = video_bps_floor as u32;
+        let Some(total_bitrate_bps) = video_bitrate_bps.checked_add(request.audio_bitrate_bps) else {
+            return invalid("the solved total bitrate exceeds the representable range".to_string());
+        };
+        let overhead_bps_f = (request.target_bytes as f64 * 8.0 * overhead_fraction / request.duration_secs).round();
+        if overhead_bps_f > f64::from(u32::MAX) {
+            return invalid("the solved container overhead exceeds the representable range".to_string());
+        }
+        let overhead_bps = overhead_bps_f as u32;
         let mut warnings = Vec::new();
         if let (Some(w), Some(h)) = (request.width, request.height)
             && w > 0
@@ -206,11 +226,11 @@ impl TargetSizeSolver {
         if video_bitrate_bps < VERY_LOW_BITRATE_BPS {
             warnings.push(TargetSizeWarning::VeryLowBitrate { video_bitrate_bps });
         }
-        let estimated_media_bytes = ((f64::from(video_bitrate_bps) + audio_bps) * request.duration_secs / 8.0).round() as u64;
+        let estimated_media_bytes = ((f64::from(video_bitrate_bps) + audio_bps) * request.duration_secs / 8.0).floor() as u64;
         Ok(TargetSizeSolution {
             video_bitrate_bps,
             audio_bitrate_bps: request.audio_bitrate_bps,
-            total_bitrate_bps: video_bitrate_bps.saturating_add(request.audio_bitrate_bps),
+            total_bitrate_bps,
             container_overhead_bps: overhead_bps,
             estimated_media_bytes,
             warnings,
@@ -316,6 +336,35 @@ mod tests {
         ] {
             assert!(bad.solve(&req(1_000_000, 100.0, 0)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn default_solver_takes_overhead_from_the_request_container() {
+        // 10 MB, 100 s, 128 kbit/s audio: the Matroska default (0.5% overhead, 2% safety)
+        // leaves more for video than the MP4 default (1% overhead).
+        let solver = TargetSizeSolver::default();
+        let mkv = TargetSizeRequest::new(10_000_000, 100.0, 128_000, TargetContainer::Matroska);
+        let s = solver.solve(&mkv).unwrap();
+        assert_eq!(s.video_bitrate_bps, 652_080);
+        assert_eq!(s.container_overhead_bps, 4_000);
+        // An explicit (non-default) solver fraction is an override and still applies as set:
+        // 2% overhead leaves 80_000_000 * 0.98 * 0.98 / 100 - 128_000 = 640_320 bit/s.
+        let explicit = TargetSizeSolver { overhead_fraction: 0.02, ..TargetSizeSolver::default() };
+        assert_eq!(explicit.solve(&mkv).unwrap().video_bitrate_bps, 640_320);
+    }
+
+    #[test]
+    fn video_budget_rounds_down_so_the_estimate_never_exceeds_the_target() {
+        let solver = TargetSizeSolver { overhead_fraction: 0.0, safety_margin_fraction: 0.0, ..TargetSizeSolver::default() };
+        let s = solver.solve(&req(1_000_000, 299.0, 0)).unwrap();
+        assert_eq!(s.video_bitrate_bps, 26_755, "8,000,000 bits over 299 s floors to 26,755 bit/s (rounding would give 26,756 and overshoot)");
+        assert!(s.estimated_media_bytes <= 1_000_000, "{}", s.estimated_media_bytes);
+    }
+
+    #[test]
+    fn unrepresentable_bitrates_are_errors_not_saturated_values() {
+        // 600 MB in 1 s solves far past `u32::MAX` bits per second.
+        assert!(TargetSizeSolver::default().solve(&req(600_000_000, 1.0, 192_000)).is_err());
     }
 
     #[test]

@@ -110,7 +110,7 @@ impl TransferKind {
         match code {
             16 => TransferKind::HdrPq,
             18 => TransferKind::HdrHlg,
-            1 | 4 | 5 | 6 | 7 | 8 | 13 => TransferKind::Sdr,
+            1 | 4 | 5 | 6 | 7 | 8 | 13 | 14 | 15 => TransferKind::Sdr,
             _ => TransferKind::Unknown,
         }
     }
@@ -475,6 +475,9 @@ mod tests {
         assert_eq!(TransferKind::from_h273(18), TransferKind::HdrHlg);
         assert_eq!(TransferKind::from_h273(1), TransferKind::Sdr);
         assert_eq!(TransferKind::from_h273(13), TransferKind::Sdr);
+        // BT.2020 10-bit / 12-bit transfers are SDR transfers, not PQ/HLG and not unknown.
+        assert_eq!(TransferKind::from_h273(14), TransferKind::Sdr);
+        assert_eq!(TransferKind::from_h273(15), TransferKind::Sdr);
         assert_eq!(TransferKind::from_h273(2), TransferKind::Unknown);
         assert!(TransferKind::HdrPq.is_hdr());
         assert!(!TransferKind::Sdr.is_hdr());
