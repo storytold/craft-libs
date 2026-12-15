@@ -231,6 +231,8 @@ struct Setup {
     playhead: Tick,
     /// A time the scrub snaps to, with Snap on.
     snap: Option<Tick>,
+    /// A time the playhead alone snaps to ([`TimelineRuler::scrub_snap`]): its list holds no entry for the playhead.
+    scrub_snap: Option<Tick>,
     /// The view's points a second, [`POINTS_PER_SECOND`] when not given.
     zoom: Option<f64>,
 }
@@ -266,6 +268,8 @@ fn ruler_with(setup: Setup) -> Ruler {
             // the playhead is one of the app's targets, as the panel lists it
             targets.push(*playhead);
             targets.extend(setup.snap);
+            let mut scrub_targets = SnapTargets::new();
+            scrub_targets.extend(setup.scrub_snap);
             let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead))
                 .look(setup.look)
                 .in_out(setup.in_out)
@@ -279,6 +283,7 @@ fn ruler_with(setup: Setup) -> Ruler {
                 None => ruler,
             };
             let ruler = if setup.snap.is_some() { ruler.snap(&targets) } else { ruler };
+            let ruler = if setup.scrub_snap.is_some() { ruler.scrub_snap(&scrub_targets, true) } else { ruler };
             let ruler = match setup.work_area {
                 Some(area) => ruler.work_area(area),
                 None => ruler,
@@ -406,6 +411,21 @@ fn a_scrub_snaps_to_a_target_in_reach_and_moves_freely_away_from_it() {
     ruler.fixture.drag_hold_at(from, vec2(-40.0, 0.0));
     ruler.fixture.release_at(from + vec2(-40.0, 0.0));
     assert!(ruler.playhead() < secs(14.0) && ruler.playhead() > cut, "a scrub far from every target follows the pointer: {:?}", ruler.playhead());
+}
+
+/// The playhead's own targets ([`TimelineRuler::scrub_snap`]) are what it snaps to and hold no entry for the playhead
+/// itself. A scrub that has reached one of them stays on it while the pointer stays near: the entry at the playhead's
+/// time used to be taken for the playhead's own and left out, which let the playhead go at the next move.
+#[trial]
+fn a_scrub_stays_on_a_target_of_its_own_it_has_reached() {
+    let cut = secs(10.0);
+    let mut ruler = ruler_with(Setup { playhead: secs(5.0), scrub_snap: Some(cut), ..Setup::default() });
+    let y = ruler.rect().height() / 2.0;
+    let from = ruler.at(secs(12.0), y);
+    ruler.fixture.drag_hold_at(from, ruler.at(cut, y) - from + vec2(3.0, 0.0));
+    assert_eq!(ruler.playhead(), cut, "a scrub that comes to rest just past the target is on it");
+    ruler.fixture.release_at(ruler.at(cut, y) + vec2(2.0, 0.0));
+    assert_eq!(ruler.playhead(), cut, "one more move near the target leaves the playhead on it");
 }
 
 /// A secondary click on the work-area bar reports the time under it for the ruler's menu, as one on the strip does; a
