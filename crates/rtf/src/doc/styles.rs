@@ -92,10 +92,13 @@ impl Reader {
         // Direct `\rtlpar`/`\ltrpar` wins over the style's direction.
         p.rtl = st.rtldir.or_else(|| self.file_style(st.style).rtl).unwrap_or(false);
         p.page_break = st.pagebb;
+        let x = p.extra.get_or_insert_with(Default::default);
+        if !st.tabs.is_empty() && x.tabs.is_none() {
+            x.tabs = Some(st.tabs.clone());
+        }
         // The widow words carry the state: the paragraph's own `\widctlpar`/`\nowidctlpar`
         // wins, then its style's, then the document-level `\widowctrl` (which `\pard` leaves
         // alone) decides — off by default, not every paragraph importing as on (#7098).
-        let x = p.extra.get_or_insert_with(Default::default);
         x.widow_control = Some(st.widctlpar.or_else(|| self.file_style(st.style).widow).unwrap_or(st.widow_doc));
         p.spacing = spacing(st);
         p.borders = st.borders.any_visible().then_some(st.borders);
@@ -220,6 +223,17 @@ pub(super) fn is_format_word(w: &str) -> bool {
             | "s"
             | "outlinelevel"
             | "pagebb"
+            | "tx"
+            | "tb"
+            | "tql"
+            | "tqr"
+            | "tqc"
+            | "tqdec"
+            | "tbar"
+            | "tldot"
+            | "tlhyph"
+            | "tlul"
+            | "tlmdot"
             | "widowctrl"
             | "widctlpar"
             | "nowidctlpar"

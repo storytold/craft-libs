@@ -162,6 +162,9 @@ pub(super) const MAX_OLD_WORDS: usize = 64;
 /// Most authors read from a `\revtbl` (hostile input).
 pub(super) const MAX_REV_AUTHORS: usize = 10_000;
 
+/// Most tab stops one paragraph keeps (hostile input: the stops a group holds clone with it).
+pub(super) const MAX_TABS: usize = 256;
+
 /// Tracked-change character properties: `\revised` / `\deleted`, their authors (`\revtbl`
 /// indices) and dates (DTTM).
 #[derive(Clone, Copy, Debug, Default)]
@@ -234,6 +237,11 @@ pub(super) struct St {
     pub(super) ilvl: u8,
     pub(super) outline: Option<u8>,
     pub(super) pagebb: bool,
+    /// Tab stops collected so far (`\tx` with a pending `\tq*`/`\tl*` word).
+    pub(super) tabs: Vec<craft_wordmodel::props::TabStop>,
+    /// The `\tq*`/`\tl*` words before the next `\tx`: the stop's alignment and leader.
+    pub(super) tab_align: Option<craft_wordmodel::props::TabAlign>,
+    pub(super) tab_leader: Option<craft_wordmodel::props::TabLeader>,
     /// Widow control for this paragraph: `\widctlpar` on, `\nowidctlpar` off, none set
     /// follows the document-level `\widowctrl` (`w:widowControl`).
     pub(super) widctlpar: Option<bool>,
@@ -279,6 +287,9 @@ impl Default for St {
             ilvl: 0,
             outline: None,
             pagebb: false,
+            tabs: Vec::new(),
+            tab_align: None,
+            tab_leader: None,
             widctlpar: None,
             widow_doc: false,
             field: None,

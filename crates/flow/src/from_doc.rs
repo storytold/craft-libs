@@ -329,7 +329,9 @@ fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<B
         drop_cap_distance: p.drop_cap_distance.filter(|_| p.drop_cap.is_some_and(|l| l > 1)),
         keep_lines: p.keep_lines.filter(|k| *k),
         outline_level,
-        widow_control: p.widow_control.filter(|w| !*w),
+        // Resolved, so a paragraph that inherits widow control off from the document defaults or
+        // its style keeps it: `paras` must not lose what the tracked-only path used to write.
+        widow_control: (!doc.styles.resolve_para(p).widow_control).then_some(false),
         // Hyphenated (the document hyphenates and the paragraph doesn't opt out): `Some(false)`.
         suppress_hyphens: (doc.settings.auto_hyphenation && p.suppress_hyphens != Some(true)).then_some(false),
         ..Default::default()

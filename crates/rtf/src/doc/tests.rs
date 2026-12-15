@@ -1,6 +1,6 @@
 #![allow(clippy::type_complexity)] // The tests came from an app whose lints allow this.
 use super::*;
-use craft_wordmodel::props::CharProps;
+use craft_wordmodel::props::{CharProps, TabAlign, TabLeader, TabStop};
 
 fn texts(f: &Flow) -> Vec<String> {
     f.blocks
@@ -2544,6 +2544,33 @@ fn saving_keeps_prior_paragraph_borders() {
     }
 }
 
+/// A tracked paragraph formatting change keeps the previous tab stops in the old snapshot through
+/// saves, separately from the current paragraph's stops: the old `\tqr\tx1440` stop survives, and
+/// the current `\tqc\tx2880` stop does not get mixed into it.
+#[test]
+fn saving_keeps_prior_paragraph_tab_stops() {
+    let rtf = br"{\rtf1\ansi{\*\revtbl{Unknown;}{Alice;}}
+\pard\qc\tqc\tx2880\prauth1\prdate-2014675576{\*\oldpprops\pard\ql\tqr\tx1440}Changed\par\pard\ql Neighbor\par}";
+    let mut doc = import(rtf).unwrap();
+    let current = vec![TabStop { pos: 144.0, align: TabAlign::Center, leader: TabLeader::None }];
+    let previous = vec![TabStop { pos: 72.0, align: TabAlign::Right, leader: TabLeader::None }];
+    let p = doc.body[0].as_para().unwrap();
+    assert_eq!(p.props.tabs.clone(), Some(current.clone()), "the current paragraph's stop is read");
+    let old = prior_props(&doc);
+    assert_eq!(old.tabs.clone(), Some(previous.clone()), "the old snapshot's stop is read");
+    for _ in 0..2 {
+        let saved = export(&doc);
+        assert!(saved.contains("{\\*\\oldpprops"), "{saved}");
+        doc = import(saved.as_bytes()).unwrap();
+        let p = doc.body[0].as_para().unwrap();
+        assert_eq!(p.props.align, Some(Align::Center));
+        assert_eq!(p.props.tabs.clone(), Some(current.clone()), "current stops survive separately");
+        let change = p.props.fmt_change.as_deref().expect("paragraph formatting change read back");
+        assert_eq!(change.old.tabs.clone(), Some(previous.clone()), "old tab stops survive the save: {saved}");
+        assert_eq!(doc.body[1].as_para().unwrap().text, "Neighbor");
+    }
+}
+
 #[test]
 fn metadata_text_survives_nested_formatting_without_reading_other_destinations() {
     let flow = parse(br"{\rtf1\ansi{\fonttbl{\f0 Arial;}}{\info{\title Before {\b bold {\i caf\u233?}}{\fonttbl{\f0 Wrong;}}{\*\bkmkstart hidden}{\pict\pngblip 00} After}{\author Author}}\f0 Body}").unwrap();
@@ -2568,6 +2595,107 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
             .unwrap();
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
+}
+
+/// Tab stops come in with the paragraph: a `\tq*`/`\tl*` word before `\tx` gives the stop its
+/// alignment and leader (twips become points); a paragraph without `\tx` keeps none (#7117).
+#[test]
+fn tab_stops_with_alignment_and_leader_are_read() {
+    let d = import(br"{\rtf1\ansi\pard\tqr\tldot\tx3500 Right\par\pard\qc\tql\tx960\tqr\tx2400 Both\par\pard Plain\par}").unwrap();
+    let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 3, "{:?}", d.body.len());
+    let x = |p: &craft_wordmodel::Paragraph| p.props.tabs.clone().unwrap_or_default();
+    assert_eq!(
+        x(paras[0]),
+        vec![craft_wordmodel::props::TabStop {
+            pos: 175.0,
+            align: craft_wordmodel::props::TabAlign::Right,
+            leader: craft_wordmodel::props::TabLeader::Dot
+        }],
+        "one right stop at 175 pt with a dot leader"
+    );
+    assert_eq!(x(paras[1]).len(), 2, "both stops read");
+    assert_eq!(x(paras[1])[0].align, craft_wordmodel::props::TabAlign::Left, "the last tq word before a tx decides");
+    assert_eq!(x(paras[1])[1].align, craft_wordmodel::props::TabAlign::Right);
+    assert!(x(paras[2]).is_empty(), "a paragraph without tx keeps none");
+}
+
+/// `\tb n` reads a bar stop at its position, like `\tx` with the `\tbar` alignment, and keeps
+/// the pending leader.
+#[test]
+fn a_bar_tab_position_is_read() {
+    let d = import(br"{\rtf1\ansi\pard\tldot\tb1440 Bar\par\pard\tx960 Plain\par}").unwrap();
+    let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
+    let x = |p: &craft_wordmodel::Paragraph| p.props.tabs.clone().unwrap_or_default();
+    assert_eq!(
+        x(paras[0]),
+        vec![craft_wordmodel::props::TabStop {
+            pos: 72.0,
+            align: craft_wordmodel::props::TabAlign::Bar,
+            leader: craft_wordmodel::props::TabLeader::Dot
+        }],
+        "one bar stop at 72 pt with a dot leader"
+    );
+}
+
+fn tabs_of(d: &Document) -> Vec<Option<Vec<TabStop>>> {
+    d.body.iter().filter_map(|b| b.as_para()).map(|p| p.props.tabs.clone()).collect()
+}
+
+#[test]
+fn tab_stops_keep_position_alignment_and_leader_through_a_save() {
+    let d = import(br"{\rtf1\ansi\pard\tqr\tldot\tx7200\tqc\tx3600\tx1800\tb900 A\tab B\par\pard C\par}").unwrap();
+    let read = tabs_of(&d);
+    let stops = read[0].clone().expect("the first paragraph has tab stops");
+    assert_eq!(stops.len(), 4, "{stops:?}");
+    assert_eq!((stops[0].align, stops[0].leader), (TabAlign::Right, TabLeader::Dot));
+    assert_eq!((stops[1].align, stops[1].leader), (TabAlign::Center, TabLeader::None));
+    assert_eq!((stops[2].align, stops[3].align), (TabAlign::Left, TabAlign::Bar));
+    assert!(stops[0].pos > stops[1].pos && stops[1].pos > stops[2].pos, "{stops:?}");
+    // The next paragraph starts over: `\pard` resets the stops.
+    assert_eq!(read[1], None);
+    assert_eq!(tabs_of(&import(export(&d).as_bytes()).unwrap()), read);
+}
+
+/// The stop collection is bounded: stops past the cap are dropped, but a dropped stop still
+/// consumes the pending alignment and leader.
+#[test]
+fn the_tab_stop_collection_is_bounded() {
+    // 300 stops, a right alignment on each: the cap keeps the first 256, and no pending
+    // alignment leaks onto a kept stop from a dropped one.
+    let mut rtf = String::from(r"{\rtf1\ansi\pard");
+    for _ in 0..300 {
+        rtf.push_str(r"\tqr\tx100");
+    }
+    rtf.push_str(r"\tx200 Text\par}");
+    let f = parse(rtf.as_bytes()).unwrap();
+    let paras: Vec<_> = f.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p) } else { None }).collect();
+    let x: Vec<craft_wordmodel::props::TabStop> = paras[0].extra.as_ref().and_then(|e| e.tabs.clone()).unwrap_or_default();
+    assert_eq!(x.len(), 256, "stops past the cap are dropped");
+    assert_eq!(x.last().map(|t| t.pos), Some(5.0), "the kept stops end at the cap (200 twips was dropped)");
+    assert_eq!(x.last().map(|t| t.align), Some(craft_wordmodel::props::TabAlign::Right), "the kept stops carry their own alignment");
+}
+
+/// Tab stops left of the margin keep their negative position through a save: `\tx` and `\tb` may
+/// be negative, and the reader must not clamp them to 0.
+#[test]
+fn negative_tab_stops_keep_their_position_through_a_save() {
+    let d = import(br"{\rtf1\ansi\pard\tql\tx-300\tqr\tldot\tx-720\tqc\tx1440\tldot\tb-720 A\tab B\par}").unwrap();
+    let read = tabs_of(&d);
+    let stops = read[0].clone().expect("the paragraph has tab stops");
+    assert_eq!(
+        stops,
+        vec![
+            TabStop { pos: -15.0, align: TabAlign::Left, leader: TabLeader::None },
+            TabStop { pos: -36.0, align: TabAlign::Right, leader: TabLeader::Dot },
+            TabStop { pos: 72.0, align: TabAlign::Center, leader: TabLeader::None },
+            TabStop { pos: -36.0, align: TabAlign::Bar, leader: TabLeader::Dot },
+        ],
+        "{stops:?}"
+    );
+    let rtf = export(&d);
+    assert!(rtf.contains("\\tx-300") && rtf.contains("\\tx-720") && rtf.contains("\\tb-720"), "negative stops are written signed: {rtf}");
+    assert_eq!(tabs_of(&import(rtf.as_bytes()).unwrap()), read, "negative stops round trip");
 }
 
 /// Hidden body text keeps as hidden (the run's character props carry it, a save writes
@@ -2934,4 +3062,31 @@ fn widow_control_off_survives_in_a_footnote() {
     let back = import(rtf.as_bytes()).unwrap();
     assert_eq!(doc_paras(&back)[0].props.widow_control, Some(false));
     assert_eq!(note_widow(&back), Some(Some(false)), "the note stays off");
+}
+
+/// Inherited widow control off survives export when paragraph extras are kept: the document
+/// default is off and the paragraph sets nothing directly, but it has tab stops (so `paras: true`
+/// carries its extras) and a tracked paragraph-formatting change (so the old snapshot carries
+/// extras too). The current paragraph and the old snapshot both keep `\nowidctlpar`.
+#[test]
+fn inherited_widow_control_off_survives_with_paragraph_extras() {
+    use craft_wordmodel::props::{CharProps, ParaProps, PropChange};
+    use craft_wordmodel::{Align, Revision, RevisionKind};
+    let mut doc = Document::new();
+    std::sync::Arc::make_mut(&mut doc.styles).default_para.widow_control = Some(false);
+    let mut p = craft_wordmodel::Paragraph::with_text("Tabbed", CharProps::default());
+    p.props.tabs = Some(vec![TabStop { pos: 144.0, align: TabAlign::Right, leader: TabLeader::Dot }]);
+    p.props.fmt_change = PropChange::boxed(0, ParaProps { align: Some(Align::Left), widow_control: None, ..Default::default() });
+    doc.body = vec![craft_wordmodel::para_block(p)];
+    doc.revisions = vec![Revision::new(RevisionKind::Format, "Bob", "2025-01-02T08:05:00Z")];
+    let rtf = export(&doc);
+    assert_eq!(rtf.matches("\\nowidctlpar").count(), 2, "current and old snapshots keep widow control off: {rtf}");
+    assert!(rtf.contains("\\tqr\\tldot\\tx2880"), "the tab stops that need paragraph extras are written: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = doc_paras(&back)[0];
+    assert_eq!(p.props.widow_control, Some(false), "the current paragraph keeps widow control off");
+    assert_eq!(p.props.tabs.clone(), Some(vec![TabStop { pos: 144.0, align: TabAlign::Right, leader: TabLeader::Dot }]), "its tab stops survive too");
+    let change = p.props.fmt_change.as_deref().expect("the paragraph formatting change is read back");
+    assert_eq!(change.old.widow_control, Some(false), "the old snapshot keeps widow control off");
+    assert!(!back.styles.resolve_para(&p.props).widow_control, "both resolve to off");
 }
