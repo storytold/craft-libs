@@ -881,13 +881,14 @@ fn a_drag_from_the_band_is_the_canvas_tools() {
     assert!(a.canvas_dragged.get(), "the canvas under the overlay takes the drag");
 }
 
-/// The band shows the copy cursor (an arrow with a plus); the line keeps its move cursor.
+/// The band shows an arrow with a plus, painted so every system shows the plus; the line keeps its move cursor.
 #[trial]
 fn the_band_shows_its_own_cursor() {
     let mut a = adds();
     let beside = a.screen(0.35, vec2(0.0, -15.0));
     a.fixture.frame(vec![pointer::moved(beside)]).frame(Vec::new());
-    assert_eq!(a.fixture.cursor_icon(), egui::CursorIcon::Copy);
+    let arrow_plus = craft_behavior::PaintedCursor::badged(craft_behavior::CursorIcon::Default, craft_behavior::CursorBadge::Add);
+    assert_eq!(craft_ui::runtime::cursor::current(a.fixture.ctx()), Some(arrow_plus.into()));
     let on_line = a.screen(0.375, Vec2::ZERO);
     a.fixture.frame(vec![pointer::moved(on_line)]).frame(Vec::new());
     assert_eq!(a.fixture.cursor_icon(), egui::CursorIcon::Move);
