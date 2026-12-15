@@ -212,7 +212,7 @@ impl FillCanvas {
 ///   [`FillEvent::FillArea`] with [`FillAreaEdit::lasso`](super::FillAreaEdit::lasso) when it has
 ///   3 points or more.
 /// - **Polygonal Lasso**: the same operation and edit, drawn by `DraftKind::Polygonal`. Clicks add vertices;
-///   a click near the start or last point, a double-click or Enter closes. Backspace, Delete and secondary click
+///   a click near the start or last point, a double-click, Cmd-click or Enter closes. Backspace, Delete and secondary click
 ///   retract; Escape cancels. The draft supplies the main Polygonal Lasso's modifier and close rules.
 /// - **Brush resize**: Alt + right-drag or Control + Alt + drag, size only, `max_diameter` 5000.
 /// - The lasso path and the resize preview are canvas controls the workspace shows from the state
@@ -348,10 +348,13 @@ impl CanvasTool for FillCanvasTool<'_> {
                 let doc = space.view.to_doc(pointer.pos);
                 // The fill area always has something to combine with: Shift adds, Alt subtracts,
                 // both intersect, else the bar's operation.
+                let point = DraftPoint::new(doc, pointer.mods, space.view.zoom);
                 let event = if kind == DraftKind::Polygonal && draft.is_open() && pointer.clicks >= 2 {
                     draft.close()
+                } else if kind == DraftKind::Polygonal && draft.is_open() && pointer.mods.cmd && draft.points().len() >= 2 {
+                    draft.close_at(point)
                 } else {
-                    draft.press(DraftPoint::new(doc, pointer.mods, space.view.zoom), true)
+                    draft.press(point, true)
                 };
                 let handled = event.is_some() || draft.is_open();
                 if let Some(DraftEvent::Started { intent, .. }) = &event {

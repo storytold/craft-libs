@@ -675,6 +675,35 @@ fn polygonal_fill_commits_each_bar_mode_as_one_edit() {
 }
 
 #[trial]
+fn polygonal_fill_cmd_click_closes_at_the_point_with_the_first_vertex_operation() {
+    let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 1000));
+    rig.set("tool", serde_json::json!("polygonalLasso"));
+    rig.fixture.idle(2);
+    let subtract = rig.fixture.by_label("Subtract from selection").expect("the lasso bar exposes Subtract");
+    rig.fixture.click(&subtract).idle(2);
+
+    let a = rig.canvas() + vec2(-40.0, -30.0);
+    let b = rig.canvas() + vec2(35.0, -30.0);
+    let c = rig.canvas() + vec2(0.0, 40.0);
+    rig.fixture.click_at(a);
+    rig.fixture.click_at(b);
+    assert!(rig.with(|workspace| workspace.session().fill_edits.is_empty()), "ordinary releases leave the polygon open");
+
+    let add = rig.fixture.by_label("Add to selection").expect("the lasso bar exposes Add");
+    rig.fixture.click(&add).idle(2);
+    rig.fixture.hold(Modifiers::COMMAND);
+    rig.fixture.click_at(c).idle(2);
+    rig.fixture.hold(NONE);
+
+    let edits = rig.with(|workspace| workspace.session().fill_edits.clone());
+    assert_eq!(edits.len(), 1, "Cmd-click commits one polygon");
+    let FillAreaEdit::Subtract { points, .. } = &edits[0] else {
+        panic!("the operation remains the one captured at the first vertex");
+    };
+    assert_eq!(points.len(), 3, "Cmd-click contributes its closing point");
+}
+
+#[trial]
 fn polygonal_fill_two_point_closure_releases_pending_preview() {
     let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 1000));
     rig.fixture.host(Arc::new(craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).build()));
