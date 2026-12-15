@@ -1,5 +1,5 @@
 use super::export::HEAD_SIZES;
-use super::state::{Dest, ListLevel, St};
+use super::state::{Dest, ListLevel, MAX_TABS, St};
 use super::{Fmt, Kind, ListInfo, Para, Reader, model};
 
 impl Reader {
@@ -32,6 +32,12 @@ impl Reader {
             out.font = out.font.or(d.font);
             out.rtl = out.rtl.or(d.rtl);
             out.widow = out.widow.or(d.widow);
+            // A based-on style's stops are inherited, a stop at the same position overridden.
+            for t in &d.tabs {
+                if out.tabs.len() < MAX_TABS && !out.tabs.iter().any(|o| o.pos == t.pos) {
+                    out.tabs.push(*t);
+                }
+            }
             cur = d.based_on;
         }
         out
@@ -93,8 +99,17 @@ impl Reader {
         p.rtl = st.rtldir.or_else(|| self.file_style(st.style).rtl).unwrap_or(false);
         p.page_break = st.pagebb;
         let x = p.extra.get_or_insert_with(Default::default);
-        if !st.tabs.is_empty() && x.tabs.is_none() {
-            x.tabs = Some(st.tabs.clone());
+        if x.tabs.is_none() {
+            // The paragraph's own stops, then its style's at other positions.
+            let mut tabs = st.tabs.clone();
+            for t in self.file_style(st.style).tabs {
+                if tabs.len() < MAX_TABS && !tabs.iter().any(|o| o.pos == t.pos) {
+                    tabs.push(t);
+                }
+            }
+            if !tabs.is_empty() {
+                x.tabs = Some(tabs);
+            }
         }
         // The widow words carry the state: the paragraph's own `\widctlpar`/`\nowidctlpar`
         // wins, then its style's, then the document-level `\widowctrl` (which `\pard` leaves
@@ -143,7 +158,7 @@ pub(super) fn styled(base: &Fmt, f: &Fmt) -> Fmt {
 }
 
 /// A `\stylesheet` entry's character formatting; `None` where the entry doesn't set it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct StyleDef {
     pub(super) based_on: Option<i32>,
     pub(super) bold: Option<bool>,
@@ -155,6 +170,10 @@ pub(super) struct StyleDef {
     pub(super) rtl: Option<bool>,
     /// `\widctlpar` (`Some(true)`) or `\nowidctlpar`: the widow control the style sets.
     pub(super) widow: Option<bool>,
+    /// The tab stops the style sets (`\tx`, `\tb`), and the alignment and leader pending for the next.
+    pub(super) tabs: Vec<craft_wordmodel::props::TabStop>,
+    pub(super) tab_align: Option<craft_wordmodel::props::TabAlign>,
+    pub(super) tab_leader: Option<craft_wordmodel::props::TabLeader>,
 }
 
 /// Clear from `f` the formatting a paragraph of kind `kind` gets from its style, whose

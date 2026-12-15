@@ -2698,6 +2698,83 @@ fn negative_tab_stops_keep_their_position_through_a_save() {
     assert_eq!(tabs_of(&import(rtf.as_bytes()).unwrap()), read, "negative stops round trip");
 }
 
+/// A tracked paragraph formatting change in a cell of a styled table (Table Grid, the default of
+/// new tables) is still written: the table style's paragraph formatting is laid over the cell's
+/// paragraph without dropping the change.
+#[test]
+fn tracked_paragraph_change_in_a_table_grid_cell_is_written() {
+    use craft_wordmodel::props::{ParaProps, PropChange};
+    use craft_wordmodel::{Align, Block, Revision, RevisionKind};
+    let mut d = craft_wordmodel::Document::new();
+    d.revisions = vec![Revision::new(RevisionKind::Format, "Bob", "2025-01-02T08:05:00Z")];
+    let mut t = craft_wordmodel::Table::new(1, 1, 400.0);
+    if let Some(Block::Para(p)) =
+        t.rows.first_mut().and_then(|r| r.cells.first_mut()).and_then(|c| c.blocks.first_mut()).map(std::sync::Arc::make_mut)
+    {
+        p.props.align = Some(Align::Center);
+        p.props.fmt_change = PropChange::boxed(0, ParaProps { align: Some(Align::Right), ..Default::default() });
+    }
+    d.body.push(std::sync::Arc::new(Block::Table(t)));
+    let rtf = export(&d);
+    assert!(rtf.contains("{\\*\\oldpprops") && rtf.contains("\\prauth1"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let Some(Block::Table(t)) = back.body.iter().map(|b| &**b).find(|b| matches!(b, Block::Table(_))) else { panic!("{rtf}") };
+    let Some(Block::Para(p)) = t.rows[0].cells[0].blocks.first().map(|b| &**b) else { panic!("{rtf}") };
+    let change = p.props.fmt_change.as_deref().expect("the change is read back");
+    assert_eq!(change.old.align, Some(Align::Right));
+    assert_eq!(rev_of(&back, Some(change.rev)).map(|r| r.1), Some("Bob".to_string()));
+}
+
+/// A document whose tab stops count from the paragraph's indent (ODT) keeps them where they are
+/// on the page: RTF counts from the margin, so the writer adds the indent back, for the current
+/// and the old paragraph formatting alike.
+#[test]
+fn tab_stops_measured_from_the_indent_are_written_from_the_margin() {
+    use craft_wordmodel::props::{ParaProps, PropChange};
+    use craft_wordmodel::{Revision, RevisionKind};
+    let stop = TabStop { pos: 108.0, align: TabAlign::Right, leader: TabLeader::None };
+    let para = |from_indent: bool| {
+        let mut p = craft_wordmodel::Paragraph::with_text("A\tB", CharProps::default());
+        p.props.indent_left = Some(36.0);
+        p.props.tabs = Some(vec![stop]);
+        p.props.fmt_change =
+            PropChange::boxed(0, ParaProps { indent_left: Some(18.0), tabs: Some(vec![TabStop { pos: 72.0, ..stop }]), ..Default::default() });
+        let mut d = doc_with(vec![p], vec![Revision::new(RevisionKind::Format, "Bob", "2025-01-02T08:05:00Z")]);
+        if from_indent {
+            d.settings.odf = Some(craft_wordmodel::OdfLayout { tabs_from_indent: true });
+        }
+        d
+    };
+    let tabs_of_para = |d: &Document| -> (Vec<TabStop>, Vec<TabStop>) {
+        let p = doc_paras(d)[0];
+        (p.props.tabs.clone().unwrap_or_default(), p.props.fmt_change.as_deref().and_then(|c| c.old.tabs.clone()).unwrap_or_default())
+    };
+    // The document holds its stops from the margin either way, so a save writes the same stops.
+    let plain = tabs_of_para(&import(export(&para(false)).as_bytes()).unwrap());
+    assert_eq!((plain.0.first().map(|t| t.pos), plain.1.first().map(|t| t.pos)), (Some(108.0), Some(72.0)), "{plain:?}");
+    let from_indent = tabs_of_para(&import(export(&para(true)).as_bytes()).unwrap());
+    assert_eq!(from_indent, plain, "the stops stay where they are on the page");
+}
+
+/// A stylesheet entry's tab stops are the stops of the paragraphs in the style that have none of
+/// their own; a based-on style's are inherited, and a paragraph's own stop beside them stays.
+#[test]
+fn tab_stops_of_a_stylesheet_entry_are_read() {
+    let d = import(
+        br"{\rtf1\ansi{\stylesheet{\s0 Normal;}{\s4\tqc\tx1000 Base;}{\s5\sbasedon4\tqr\tldot\tx7200 Toc;}}\pard\s5 A\par\pard\s5\tx300 B\par\pard C\par}",
+    )
+    .unwrap();
+    let t = tabs_of(&d);
+    let a = t[0].clone().expect("the style's stops");
+    assert_eq!(a.len(), 2, "{a:?}");
+    assert_eq!((a[0].pos, a[0].align, a[0].leader), (360.0, TabAlign::Right, TabLeader::Dot));
+    assert_eq!((a[1].pos, a[1].align), (50.0, TabAlign::Center));
+    let b = t[1].clone().expect("own and style stops");
+    assert_eq!(b.first().map(|x| x.pos), Some(15.0), "its own stop first: {b:?}");
+    assert_eq!(b.len(), 3, "{b:?}");
+    assert_eq!(t[2], None, "a paragraph in no such style has none");
+}
+
 /// Hidden body text keeps as hidden (the run's character props carry it, a save writes
 /// `w:vanish`) instead of vanishing from the import; a hidden field result still drops with
 /// the field (#7116).

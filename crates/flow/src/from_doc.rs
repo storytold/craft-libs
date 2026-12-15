@@ -305,10 +305,11 @@ fn flow_para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps, opts: 
 
 /// The paragraph formatting only [`Para::extra`] holds that `p` sets itself; `None` when none.
 fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<Box<craft_wordmodel::props::ParaProps>> {
+    // The indent the tab stops are measured from, where the document measures them so (ODT): the
+    // extra holds it as `indent_left`, so a format that counts from the margin adds it back.
+    let from_indent = tabs_from_indent(doc).then(|| doc.styles.resolve_para(p).indent_left);
     let tabs = p.tabs.clone().filter(|t| !t.is_empty()).map(|mut tabs| {
-        // Measured from the paragraph's indent where the document measures them so (ODT).
-        if tabs_from_indent(doc) {
-            let indent = doc.styles.resolve_para(p).indent_left;
+        if let Some(indent) = from_indent {
             for t in &mut tabs {
                 t.pos = (t.pos - indent).clamp(-1584.0, 1584.0);
             }
@@ -320,6 +321,7 @@ fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<B
     // heading style's where the style is based on one).
     let outline_level = p.outline_level.or_else(|| style.as_ref().and_then(|_| doc.styles.resolve_para(p).outline_level));
     let x = craft_wordmodel::props::ParaProps {
+        indent_left: tabs.as_ref().and(from_indent),
         tabs,
         shading: doc.styles.resolve_para(p).shading,
         style,
@@ -1369,6 +1371,8 @@ fn with_cell_text(doc: &Document, blocks: &Blocks, styled: &StyledCell, margins:
                     props.overlay(&p.props);
                     // Direct only, so no overlay carries it: a list item's further paragraph stays one.
                     props.list_item = p.props.list_item;
+                    // Nor does it carry a tracked change of the paragraph's formatting.
+                    props.fmt_change.clone_from(&p.props.fmt_change);
                     p.props = props;
                 }
                 if margins {

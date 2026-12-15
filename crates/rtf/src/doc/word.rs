@@ -414,43 +414,8 @@ impl Reader {
     /// copies the whole state), so the collection is bounded; a discarded stop still consumes
     /// its pending alignment and leader, so they do not apply to a later stop.
     fn tab_word(&mut self, w: &str, p: Option<i32>) -> bool {
-        let pv = p.unwrap_or(0);
-        match w {
-            "tx" => {
-                let align = self.st.tab_align.take();
-                let leader = self.st.tab_leader.take();
-                if self.st.tabs.len() < MAX_TABS {
-                    self.st.tabs.push(craft_wordmodel::props::TabStop {
-                        pos: (pv as f32 / 20.0).clamp(-1584.0, 1584.0),
-                        align: align.unwrap_or_default(),
-                        leader: leader.unwrap_or_default(),
-                    });
-                }
-            }
-            // A bar tab position: `\tb n` (twips from the left margin), beside the `\tbar`
-            // alignment word.
-            "tb" => {
-                let leader = self.st.tab_leader.take();
-                if self.st.tabs.len() < MAX_TABS {
-                    self.st.tabs.push(craft_wordmodel::props::TabStop {
-                        pos: (pv as f32 / 20.0).clamp(-1584.0, 1584.0),
-                        align: craft_wordmodel::props::TabAlign::Bar,
-                        leader: leader.unwrap_or_default(),
-                    });
-                }
-            }
-            "tql" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Left),
-            "tqr" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Right),
-            "tqc" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Center),
-            "tqdec" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Decimal),
-            "tbar" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Bar),
-            "tldot" => self.st.tab_leader = Some(craft_wordmodel::props::TabLeader::Dot),
-            "tlhyph" => self.st.tab_leader = Some(craft_wordmodel::props::TabLeader::Hyphen),
-            "tlul" => self.st.tab_leader = Some(craft_wordmodel::props::TabLeader::Underscore),
-            "tlmdot" => self.st.tab_leader = Some(craft_wordmodel::props::TabLeader::MiddleDot),
-            _ => return false,
-        }
-        true
+        let st = &mut self.st;
+        tab_stop_word(w, p.unwrap_or(0), &mut st.tabs, &mut st.tab_align, &mut st.tab_leader)
     }
 
     fn skip_ignorable_destination(&mut self, word: &str, starred: bool, first_in_group: bool) -> bool {
@@ -497,7 +462,10 @@ impl Reader {
                     "ltrpar" | "ltrdir" => def.rtl = Some(false),
                     "widctlpar" => def.widow = Some(true),
                     "nowidctlpar" => def.widow = Some(false),
-                    _ => {}
+                    // The tab stops the style sets: its paragraphs without stops of their own take them.
+                    _ => {
+                        tab_stop_word(word, value, &mut def.tabs, &mut def.tab_align, &mut def.tab_leader);
+                    }
                 }
                 true
             }
@@ -721,4 +689,48 @@ fn metadata_text_word(word: &str) -> bool {
 /// The target of a `HYPERLINK` field instruction; `%22` is a quote, as the writer stores one.
 pub(super) fn hyperlink(instr: &str) -> Option<String> {
     craft_wordmodel::link::hyperlink_target(instr).map(|t| t.replace("%22", "\""))
+}
+
+/// A tab word of `w` (`pv` its parameter) applied to `tabs` with the pending alignment and leader
+/// (a paragraph's, or a stylesheet entry's): `\tx n` records a stop at `n` twips with them, `\tb n`
+/// a bar stop, and the `\tq*`/`\tl*` words set what the next stop takes. Returns whether `w` is a
+/// tab word.
+fn tab_stop_word(
+    w: &str,
+    pv: i32,
+    tabs: &mut Vec<craft_wordmodel::props::TabStop>,
+    pending_align: &mut Option<craft_wordmodel::props::TabAlign>,
+    pending_leader: &mut Option<craft_wordmodel::props::TabLeader>,
+) -> bool {
+    use craft_wordmodel::props::{TabAlign, TabLeader, TabStop};
+    match w {
+        "tx" => {
+            let align = pending_align.take();
+            let leader = pending_leader.take();
+            if tabs.len() < MAX_TABS {
+                tabs.push(TabStop {
+                    pos: (pv as f32 / 20.0).clamp(-1584.0, 1584.0),
+                    align: align.unwrap_or_default(),
+                    leader: leader.unwrap_or_default(),
+                });
+            }
+        }
+        "tb" => {
+            let leader = pending_leader.take();
+            if tabs.len() < MAX_TABS {
+                tabs.push(TabStop { pos: (pv as f32 / 20.0).clamp(-1584.0, 1584.0), align: TabAlign::Bar, leader: leader.unwrap_or_default() });
+            }
+        }
+        "tql" => *pending_align = Some(TabAlign::Left),
+        "tqr" => *pending_align = Some(TabAlign::Right),
+        "tqc" => *pending_align = Some(TabAlign::Center),
+        "tqdec" => *pending_align = Some(TabAlign::Decimal),
+        "tbar" => *pending_align = Some(TabAlign::Bar),
+        "tldot" => *pending_leader = Some(TabLeader::Dot),
+        "tlhyph" => *pending_leader = Some(TabLeader::Hyphen),
+        "tlul" => *pending_leader = Some(TabLeader::Underscore),
+        "tlmdot" => *pending_leader = Some(TabLeader::MiddleDot),
+        _ => return false,
+    }
+    true
 }

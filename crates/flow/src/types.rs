@@ -719,7 +719,8 @@ pub struct Para {
     /// list, alignment, page break, spacing and borders of `old`; its inlines are unused).
     pub fmt_change: Option<Box<FmtChange<Para>>>,
     /// Paragraph formatting beyond the fields above, for formats that keep it (ODT): its own
-    /// tab stops. Only flows asked for it ([`FlowOpts::paras`]) hold it.
+    /// tab stops (measured from the paragraph's indent where the document measures them so, ODT:
+    /// then its `indent_left` is that resolved indent). Only flows asked for it ([`FlowOpts::paras`]) hold it.
     pub extra: Option<Box<craft_wordmodel::props::ParaProps>>,
     /// The paragraph mark's direct formatting (its size sets an empty paragraph's height), for
     /// formats that keep it (ODT): only flows asked for paragraph formatting

@@ -765,7 +765,8 @@ impl Writer {
     /// Tab stops in the order the paragraph holds them: a stop's alignment, then its leader,
     /// then its position. A bar stop is a `\tb` position of its own. A clear stop only removes an
     /// inherited stop at its position, and the stylesheet writes no stops to inherit.
-    fn tab_stops(&self, tabs: &[craft_wordmodel::props::TabStop], out: &mut String) {
+    /// `from` is the indent the stops are measured from (`\tx` counts from the margin).
+    fn tab_stops(&self, tabs: &[craft_wordmodel::props::TabStop], from: f32, out: &mut String) {
         use craft_wordmodel::props::{TabAlign, TabLeader};
         for t in tabs.iter().filter(|t| t.pos.is_finite() && t.align != TabAlign::Clear) {
             out.push_str(match t.align {
@@ -781,7 +782,8 @@ impl Writer {
                 TabLeader::MiddleDot => "\\tlmdot",
                 TabLeader::None => "",
             });
-            let twips = (t.pos * 20.0).round() as i64;
+            let pos = (t.pos + from).clamp(-1584.0, 1584.0);
+            let twips = (pos * 20.0).round() as i64;
             if t.align == TabAlign::Bar {
                 out.push_str(&format!("\\tb{twips}"));
             } else {
@@ -835,7 +837,9 @@ impl Writer {
             Kind::Normal => {}
         }
         if let Some(tabs) = p.extra.as_ref().and_then(|e| e.tabs.as_ref()) {
-            self.tab_stops(tabs, &mut out);
+            // An ODT document's stops count from the indent, which the extra holds then.
+            let from = p.extra.as_ref().and_then(|e| e.indent_left).filter(|i| i.is_finite()).unwrap_or(0.0);
+            self.tab_stops(tabs, from, &mut out);
         }
         out
     }
