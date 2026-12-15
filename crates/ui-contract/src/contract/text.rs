@@ -934,6 +934,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     text_press.blocked = text_press
         .blocked
         .filter(|blocked| text_press.down == Some(*blocked) || text_press.released.is_some_and(|(_, released)| released == *blocked));
+    let double_clicked = text_press.released.is_some_and(|(_, start)| start.clicks >= 2);
     let active = text_press.down.is_some() || text_press.released.is_some() || text_press.blocked.is_some();
     if tracked || active {
         *core.memory.press::<TextPress>(text_press_id) = active.then_some(text_press);
@@ -971,6 +972,9 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             // A drag, or a press that ended elsewhere: the pointer's caret or range stays.
             state.select_on_click = false;
         }
+    }
+    if decl.options.select_on_focus && !decl.options.multiline() && out.focused && double_clicked {
+        adapter::select(&ctx, widget, 0, decl.shown.chars().count());
     }
     PreparedText { widget, out, read_only, list_open, caret_visible, commit_now, was_focused, window_blur, menu_open: held, left_for_part }
 }
