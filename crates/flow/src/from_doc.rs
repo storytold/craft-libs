@@ -288,11 +288,16 @@ fn story_holds_a_note_ref(blocks: Option<&Blocks>) -> bool {
 
 /// Whether the note's story starts with its custom mark `custom` as a run of its own in the
 /// note-reference character style (how Word writes it), not just text that begins with the same
-/// characters.
-fn story_starts_with_mark_run(blocks: Option<&Blocks>, custom: &str) -> bool {
+/// characters. Word in other languages names the style's id in that language, so the style's
+/// name counts as well as its id.
+fn story_starts_with_mark_run(doc: &Document, blocks: Option<&Blocks>, custom: &str) -> bool {
     let Some(p) = blocks.and_then(|b| b.first()).and_then(|b| b.as_para()) else { return false };
     let Some(run) = p.runs.first() else { return false };
-    matches!(run.props.style.as_deref(), Some("FootnoteReference" | "EndnoteReference")) && p.text.get(..run.len) == Some(custom)
+    let reference_style = run.props.style.as_deref().is_some_and(|id| {
+        matches!(id, "FootnoteReference" | "EndnoteReference")
+            || doc.styles.get(id).is_some_and(|s| ["footnote reference", "endnote reference"].iter().any(|n| s.name.eq_ignore_ascii_case(n)))
+    });
+    reference_style && p.text.get(..run.len) == Some(custom)
 }
 
 /// The flow inlines for a note reference, comment mark or field `o` of `doc`, when `opts` asks
@@ -323,7 +328,7 @@ fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts) -> Op
                 // characters, even one that is only those characters, stays.
                 if !custom.is_empty()
                     && !story_holds_a_note_ref(story)
-                    && story_starts_with_mark_run(story, custom)
+                    && story_starts_with_mark_run(doc, story, custom)
                     && matches!(first.inlines.first(), Some(Inline::Text(t, _)) if t.as_str() == custom.as_str())
                 {
                     first.inlines.remove(0);
@@ -1359,6 +1364,14 @@ mod stacking_tests {
         let mark = || CharProps { style: Some("FootnoteReference".into()), ..Default::default() };
         let first_text = |runs: Vec<(&str, CharProps)>| {
             let mut d = craft_wordmodel::Document::new();
+            // As a Portuguese Word file has it: the id translated, the name not.
+            std::sync::Arc::make_mut(&mut d.styles).styles.push(craft_wordmodel::styles::Style {
+                id: "Refdenotaderodap".into(),
+                name: "Footnote Reference".into(),
+                kind: craft_wordmodel::styles::StyleKind::Character,
+                chr: CharProps { vert_align: Some(craft_wordmodel::props::VertAlign::Superscript), ..Default::default() },
+                ..Default::default()
+            });
             let mut story = craft_wordmodel::Paragraph::new();
             for (text, props) in runs {
                 story.push_text(text, &props);
@@ -1375,6 +1388,8 @@ mod stacking_tests {
         };
         // The mark run, as Word writes it: its own run in the note-reference style.
         assert_eq!(first_text(vec![("a", mark()), ("and so", CharProps::default())]), "and so");
+        let translated = CharProps { style: Some("Refdenotaderodap".into()), ..Default::default() };
+        assert_eq!(first_text(vec![("a", translated), ("and so", CharProps::default())]), "and so");
         // The mark run is gone: the body's leading characters are the note's own.
         assert_eq!(first_text(vec![("and so", CharProps::default())]), "and so");
         // Even a first body run that is exactly the mark stays: it lacks the reference style.
