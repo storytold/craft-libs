@@ -673,7 +673,7 @@ impl Codec for NumberCodec {
                     ',' => Some('.'),
                     _ => None,
                 }
-                && trimmed.split_once(mark).is_some_and(|(_, after)| after.trim_start().chars().next().and_then(crate::quantity::digit).is_some())
+                && trimmed.contains(mark)
             {
                 let start = if (self.plus || self.absolute_plus) && trimmed.starts_with('+') { None } else { *start };
                 match self.reader.read_tagged_strict(trimmed, start) {
@@ -937,8 +937,11 @@ mod review_tests {
         let codec = NumberCodec::new(Reader::new(), 2).strict_decimal_input(true).or_parse(custom);
         assert_eq!(codec.parse("v,2", &None), Ok(Some(42.0)), "a nonnumeric word still reaches the second reader");
 
-        let malformed = NumberCodec::new(Reader::new(), 2).strict_decimal_input(true).or_parse(|text| (text == "12x,5").then_some(42.0));
-        assert_eq!(malformed.parse("12x,5", &None), Err(NotAValue), "malformed numeric text cannot bypass strict parsing");
+        let malformed =
+            NumberCodec::new(Reader::new(), 2).strict_decimal_input(true).or_parse(|text| matches!(text, "12x,5" | "12,abc").then_some(42.0));
+        for text in ["12x,5", "12,abc"] {
+            assert_eq!(malformed.parse(text, &None), Err(NotAValue), "malformed numeric text cannot bypass strict parsing");
+        }
     }
 
     /// A share field's signed percentage is that number, not a share of the start value again.
