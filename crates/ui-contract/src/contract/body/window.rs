@@ -453,12 +453,12 @@ impl BodyHooks<'_> {
                 _ => WindowModeKind::Size,
             };
             if mode.kind.is_some() {
-                self.reports.push(step(current.rect_over(rect), GesturePhase::Commit));
+                self.reports.push(step(if fit_saved_size { rect } else { current.rect_over(rect) }, GesturePhase::Commit));
             }
             if mode.kind == Some(kind) {
                 mode = WindowMode::default();
             } else {
-                let began = if kind == WindowModeKind::Size && fit_saved_size { rect } else { current.rect_over(rect) };
+                let began = if fit_saved_size { rect } else { current.rect_over(rect) };
                 mode = WindowMode { kind: Some(kind), restore: current.clone(), began: Some(began), ..WindowMode::default() };
                 self.reports.push(step(began, GesturePhase::Begin));
             }
@@ -466,7 +466,7 @@ impl BodyHooks<'_> {
         // A primary press ends the mode and keeps the placement reached, like Enter.
         let pressed = || pointer::with_frame(&ctx, |frame, _| frame.is_some_and(|frame| frame.press.is_some()));
         if mode.kind.is_some() && (!commands::focus_within(&ctx, id) || pressed()) {
-            self.reports.push(step(current.rect_over(rect), GesturePhase::Commit));
+            self.reports.push(step(if fit_saved_size { rect } else { current.rect_over(rect) }, GesturePhase::Commit));
             mode = WindowMode::default();
         }
         if let Some(kind) = mode.kind {
@@ -476,7 +476,7 @@ impl BodyHooks<'_> {
             // A fitted saved size is only materialized after a keyboard step actually changes its displayed geometry.
             // Until then the stored placement remains intact, and Escape still restores that exact placement.
             let mut placement = current;
-            let mut fitted_baseline = kind == WindowModeKind::Size && fit_saved_size && placement == mode.restore;
+            let mut fitted_baseline = fit_saved_size && placement == mode.restore;
             let mut changed = false;
             for (key, direction) in MODE_ARROWS {
                 for (mods, scale) in [(Mods::NONE, 1.0), (Mods::SHIFT, 4.0)] {
@@ -484,7 +484,8 @@ impl BodyHooks<'_> {
                     keys::capture(&ctx, id, chord);
                     while keys::take_claimed(&ctx, id, chord) {
                         let delta = Vec2::new(f32::from(direction[0]), f32::from(direction[1])) * unit * scale;
-                        let before = if fitted_baseline { mode.began.unwrap_or(rect) } else { placement.rect_over(rect) };
+                        let before =
+                            if fit_saved_size && (kind == WindowModeKind::Move || fitted_baseline) { rect } else { placement.rect_over(rect) };
                         let next = match kind {
                             WindowModeKind::Move => limits.moved(before, delta),
                             // Left and Right act on the free horizontal edge only, Up and Down on the vertical one.
@@ -492,7 +493,11 @@ impl BodyHooks<'_> {
                             WindowModeKind::Size => limits.resized(before, 0, size_y, delta),
                         };
                         if next != before {
-                            placement = Placement::at(next);
+                            placement = if kind == WindowModeKind::Move {
+                                Placement { pos: Some(next.min.into()), size: current.size }
+                            } else {
+                                Placement::at(next)
+                            };
                             fitted_baseline = false;
                             changed = true;
                         }
@@ -507,9 +512,12 @@ impl BodyHooks<'_> {
                     if key == Key::Escape {
                         placement = mode.restore.clone();
                         changed = true;
-                        self.reports.push(step(mode.began.unwrap_or(rect), GesturePhase::Cancel));
+                        self.reports.push(step(if fit_saved_size { rect } else { mode.began.unwrap_or(rect) }, GesturePhase::Cancel));
                     } else {
-                        self.reports.push(step(placement.rect_over(rect), GesturePhase::Commit));
+                        self.reports.push(step(
+                            if fit_saved_size && placement == mode.restore { rect } else { placement.rect_over(rect) },
+                            GesturePhase::Commit,
+                        ));
                     }
                     mode = WindowMode::default();
                 }

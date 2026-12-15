@@ -421,7 +421,7 @@ fn a_corners_only_layer_resizes_by_its_corner_and_not_its_edges() {
 #[trial]
 fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
-    let overlay = Overlay::floating().movable(true).resizable(true).fit_saved_layer_size_to_room(true);
+    let overlay = Overlay::floating().movable(true).resizable(true).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true);
     let mut show = |ui: &mut Ui| {
         let props =
             ContainerProps::new().mount(Mount::Layer(overlay.clone())).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);

@@ -345,7 +345,8 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     fixture.click_at(preview.center()).click_at(preview.center()).settle();
     assert_whole_picture(&mut fixture);
     let fitted_width = painted(&mut fixture).0.width();
-    fixture.room(Vec2::new(1440.0, 1000.0)).settle();
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("the export dialog to resize").rect;
+    fixture.drag_at(dialog.right_bottom() - Vec2::splat(1.0), Vec2::new(200.0, 120.0)).idle(4);
     let larger_fitted_width = painted(&mut fixture).0.width();
     assert!(larger_fitted_width > fitted_width + 10.0, "a double-clicked Fit view follows the larger well: {fitted_width} -> {larger_fitted_width}");
     assert_whole_picture(&mut fixture);
