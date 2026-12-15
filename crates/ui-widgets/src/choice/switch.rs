@@ -161,10 +161,15 @@ impl Component for Switch<'_> {
         let on = cx.value().copied().unwrap_or(false);
         let at = if cx.mixed { MIXED_AT } else { cx.anim_bool("on", on, spec::CHECK) };
         if self.look.is_lamp() {
-            // The face sits in the middle of the square the switch measures, which stays its hit area; a field lamp
-            // fills it.
-            let side = if self.look == SwitchLook::FieldLamp { style.field_lamp } else { style.lamp_face };
-            let face = Rect::from_center_size(cx.rect.center(), Vec2::splat(side));
+            // The face sits in the middle of the square the switch measures, which stays its hit area. A field lamp
+            // fills its square at the start of the field column, however wide a filling cell makes its rect.
+            let face = if self.look == SwitchLook::FieldLamp {
+                let side = style.field_lamp.min(cx.rect.height());
+                let start = Flow::new(cx.rect, cx.flow.is_rtl()).span(0.0, side);
+                Rect::from_center_size(start.center(), Vec2::splat(side))
+            } else {
+                Rect::from_center_size(cx.rect.center(), Vec2::splat(style.lamp_face))
+            };
             let mix = cx.state().t;
             lamp_face_unlit(&ui.draw(), face, at, cx.resolve(&style.lamp_tone), style.lamp_unlit, mix.hover, mix.press);
             return;
