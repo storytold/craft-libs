@@ -111,6 +111,9 @@ pub struct Slider<'a> {
     /// How positions along the track map to values.
     #[prop]
     scale: SliderScale,
+    /// Reverse the track presentation without changing numeric keyboard steps.
+    #[prop]
+    reversed: bool,
     /// The axis the track runs along: `Y` runs it bottom to top (not mirrored by right-to-left), the thumb travels
     /// vertically and Up and Page Up raise the value.
     #[style_key]
@@ -229,6 +232,7 @@ impl<'a> Slider<'a> {
             step: None,
             stepper: None,
             scale: SliderScale::Linear,
+            reversed: false,
             axis: craft_behavior::flow::Axis::X,
             fill: true,
             thumb: SliderThumb::Round,
@@ -328,7 +332,7 @@ impl<'a> Slider<'a> {
     }
 
     fn track_scale(&self) -> Scale {
-        Scale::new(&self.range, self.step, self.scale)
+        Scale::new(&self.range, self.step, self.scale).reversed(self.reversed)
     }
 
     fn key_value(&self, from: Option<f64>, scale: &Scale, movement: NavMove, mods: MoveMods) -> Option<f64> {
@@ -772,7 +776,13 @@ impl Component for Slider<'_> {
         let centre = if self.axis == Axis::X { Pos2::new(at, along.area.center().y) } else { Pos2::new(along.area.center().x, at) };
         if !faced {
             let reach = if self.axis == Axis::X { (centre.x - flow.start_x()).abs() } else { along.area.bottom() - centre.y };
-            let fill = value.filter(|_| self.fill).map(|_| Fill { color: cx.resolve(&style.track.filled), from: 0.0, to: reach });
+            let fill = value.filter(|_| self.fill).map(|_| {
+                // Horizontal fill is not clipped by track::paint: stop at the far thumb-travel edge,
+                // measured from the same reading-direction start as reach (also in RTL).
+                let extent = if self.axis == Axis::X { (along.at(1.0) - flow.start_x()).abs() } else { along.area.height() };
+                let (from, to) = if self.reversed { (reach, extent) } else { (0.0, reach) };
+                Fill { color: cx.resolve(&style.track.filled), from, to }
+            });
             track::paint(&draw, &style.track, along, cx.resolve(&style.track.unfilled), fill);
         }
         let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };

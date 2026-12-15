@@ -12,7 +12,7 @@ use super::host_requests::HostRequests;
 use super::param::{Param, ParamKind, edited_rows, open_fields, set_color_field};
 use super::preview::{PagerStep, PaneOverlay, PanePager, PreviewPane, PreviewState, PreviewView, PreviewZoom};
 
-use super::rows::{ParamRows, ParamRowsOutput, RadioLayout};
+use super::rows::{GroupExpansion, ParamRows, ParamRowsOutput, RadioLayout};
 
 use crate::contract::{
     Bind, BodyCx, CanvasGesture, CollectionEvent, Gap, NoValue, Outcome, Props as _, Remember as _, Sampler as _, SaveKey, Show as _,
@@ -1668,6 +1668,7 @@ pub struct HostedParamDialog {
     fields: DialogFields,
     build: Box<Build>,
     requests: HostRequests,
+    groups: Vec<GroupExpansion>,
     /// The last range alert a row raised, with its title and the env the dialog showed in (which words it), until the
     /// host takes it.
     range_alert: Option<(Label, RangeAlert, Env)>,
@@ -1825,6 +1826,7 @@ impl HostedParamDialog {
             fields,
             build: Box::new(build),
             requests: HostRequests::new(),
+            groups: Vec::new(),
             range_alert: None,
             previews,
             preview_on: true,
@@ -1875,6 +1877,12 @@ impl HostedParamDialog {
         self.id = dialog_id((self.key.as_str(), instance));
         self.instance = Some(self.id);
         self
+    }
+
+    /// Actual states of visible groups that opted into reporting, observed in the latest non-measuring pass.
+    /// These are presentation metadata and are never included in `json_fields` or accepted command values.
+    pub fn groups(&self) -> &[GroupExpansion] {
+        &self.groups
     }
 
     /// The values the dialog shows.
@@ -2473,6 +2481,9 @@ impl StackDialog for HostedParamDialog {
                 self.filed_button = shown.accepting_button;
                 self.filed_tab = shown.accepted_tab;
             }
+        }
+        if !measuring {
+            self.groups = shown.rows.as_ref().map(|rows| rows.groups.clone()).unwrap_or_default();
         }
         if let Some(mut rows) = shown.rows {
             self.requests.absorb(&mut rows);

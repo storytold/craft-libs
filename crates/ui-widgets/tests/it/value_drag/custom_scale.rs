@@ -185,3 +185,47 @@ fn custom_scale_does_not_change_builtin_linear_power_or_log_tracks() {
         assert!((rig.thumb().center().x - rig.at(0.5).x).abs() < 0.001);
     }
 }
+
+/// The reversed fill ends at the painted groove, including RTL; ordinary and vertical fills keep their geometry.
+#[trial]
+fn reversed_slider_fill_stays_inside_the_actual_groove() {
+    use craft_behavior::Axis;
+    use craft_ui::runtime::env::Direction;
+
+    for axis in [Axis::X, Axis::Y] {
+        let area = if axis == Axis::X { FIELD } else { Rect::from_min_max(Pos2::new(20.0, 20.0), Pos2::new(50.0, 420.0)) };
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            for reversed in [false, true] {
+                for value in [0.25, 0.5, 0.75] {
+                    let mut fixture = Fixture::new(move |ui| {
+                        Slider::new(Bind::given(value), 0.0..=1.0).axis(axis).fill(true).reversed(reversed).label("Fill extent").show_at(ui, area);
+                    });
+                    fixture.direction(direction).motion(MotionMode::Off).settle();
+                    let tracks: Vec<_> = fixture
+                        .frame_shapes()
+                        .into_iter()
+                        .filter_map(|shape| {
+                            let egui::Shape::Rect(shape) = shape else { return None };
+                            let thin =
+                                if axis == Axis::X { shape.rect.height() < area.height() / 4.0 } else { shape.rect.width() < area.width() / 4.0 };
+                            (shape.fill.a() > 0 && thin && area.contains_rect(shape.rect)).then_some(shape.rect)
+                        })
+                        .collect();
+                    assert_eq!(tracks.len(), 2, "the actual groove and fill: {axis:?}, {direction:?}, reversed={reversed}: {tracks:?}");
+                    let (groove, fill) = (tracks[0], tracks[1]);
+                    assert!(
+                        groove.expand(0.01).contains_rect(fill),
+                        "fill must stay in the painted groove: {axis:?}, {direction:?}, reversed={reversed}, value={value}: {fill:?} vs {groove:?}"
+                    );
+                    let edge = match axis {
+                        Axis::X if (direction == Direction::Rtl) == reversed => (fill.left(), groove.left()),
+                        Axis::X => (fill.right(), groove.right()),
+                        _ if reversed => (fill.top(), groove.top()),
+                        _ => (fill.bottom(), groove.bottom()),
+                    };
+                    assert!((edge.0 - edge.1).abs() < 0.01, "the fill terminates at its groove edge: {edge:?}");
+                }
+            }
+        }
+    }
+}
