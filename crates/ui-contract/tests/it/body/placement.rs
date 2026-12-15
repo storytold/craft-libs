@@ -41,6 +41,17 @@ struct Pane<'a> {
     log: &'a RefCell<Vec<PlacementChange>>,
 }
 
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct FocusPane<'a> {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    log: &'a RefCell<Vec<PlacementChange>>,
+    focus_press: &'a RefCell<Vec<(bool, bool)>>,
+}
+
 impl Component for Pane<'_> {
     const ROLE: Role = Role::GROUP;
     type Style = PlainStyle;
@@ -56,6 +67,34 @@ impl Component for Pane<'_> {
 }
 
 impl Container for Pane<'_> {
+    fn header(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        allocate(ui, HEADER);
+    }
+
+    fn placement_changed(&mut self, change: &PlacementChange) {
+        self.log.borrow_mut().push(*change);
+    }
+}
+
+impl Component for FocusPane<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: FocusPaneStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        let (ctx, id) = (cx.core.ctx.clone(), cx.core.id);
+        let focused = commands::focus_within(&ctx, id);
+        let pressed = craft_ui::runtime::pointer::frame(&ctx).press.is_some();
+        self.focus_press.borrow_mut().push((focused, pressed));
+        cx.response.clone()
+    }
+}
+
+impl Container for FocusPane<'_> {
     fn header(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
         allocate(ui, HEADER);
     }
@@ -186,6 +225,12 @@ fn assert_keyboard_size_began(changes: &[PlacementChange], fitted: Rect) {
         changes.iter().map(|change| change.rect).collect::<Vec<_>>()
     );
     assert!(near(began.rect, fitted), "Size begins at the displayed fitted geometry: {:?} vs {fitted:?}", began.rect);
+}
+
+fn assert_keyboard_size_focus_and_press(focus_press: &[(bool, bool)]) {
+    let (focused, pressed) = *focus_press.last().expect("the command pass reports focus and pointer state");
+    assert!(focused, "Size command keeps focus within its Pane; observations={focus_press:?}");
+    assert!(!pressed, "the command pass has no primary press; observations={focus_press:?}");
 }
 
 fn assert_keyboard_size_committed(changes: &[PlacementChange], displayed: Rect, remembered: Rect) {
@@ -446,15 +491,17 @@ fn a_corners_only_layer_resizes_by_its_corner_and_not_its_edges() {
 /// Keyboard Size starts at the fitted size the user can see, while Escape preserves the remembered oversized placement.
 #[trial]
 fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
-    let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let (shown, log, seen, focus_press) =
+        (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()), RefCell::new(Vec::new()));
     let overlay = Overlay::floating().movable(true).resizable(true).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true);
     let probe_center = |rect: Rect| rect.min + Vec2::new(BODY.x / 2.0, HEADER.y + BODY.y / 2.0);
     let mut show = |ui: &mut Ui| {
         let props =
             ContainerProps::new().mount(Mount::Layer(overlay.clone())).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
-        let out = Pane { common: Common::new(), props, log: &log }.id_salt("keyboard-fitted-size").show(ui, |ui, _| {
-            Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
-        });
+        let out =
+            FocusPane { common: Common::new(), props, log: &log, focus_press: &focus_press }.id_salt("keyboard-fitted-size").show(ui, |ui, _| {
+                Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            });
         shown.set(out.output.rect);
     };
     let mut frames = Frames::new();
@@ -473,8 +520,10 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     assert!((fitted.height() - remembered.height()).abs() < SLACK, "the saved height remains available: {remembered:?} -> {fitted:?}");
     log.borrow_mut().clear();
     pointer::click(&mut frames, probe_center(fitted), &mut show);
+    focus_press.borrow_mut().clear();
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
-    frames.idle(2, &mut show);
+    frames.idle(1, &mut show);
+    assert_keyboard_size_focus_and_press(&focus_press.borrow());
     assert_keyboard_size_began(&log.borrow(), fitted);
     frames.window(Vec2::new(1200.0, 900.0));
     frames.idle(3, &mut show);
