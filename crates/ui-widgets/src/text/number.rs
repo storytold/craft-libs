@@ -1142,7 +1142,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             typed,
             kept: kept.unwrap_or_else(|| rule.settle(typed)),
             range: rule.bounds(),
-            whole: self.commit_places() == Some(0) || *decimals.end() == 0,
+            // A whole number is asked for only when the field neither keeps nor shows a fraction: a display cap of
+            // its own (`display_max_decimals`) changes what the field shows, not the values it takes.
+            whole: self.commit_places() == Some(0) || (self.decimals() == 0 && *decimals.end() == 0),
             unit: self.unit.clone(),
             unit_kind: self.unit_kind,
             decimals,
