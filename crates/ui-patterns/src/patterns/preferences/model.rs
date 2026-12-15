@@ -47,6 +47,8 @@ pub struct PageSpec<'a> {
     pub resettable: bool,
     /// How the page lays out its groups.
     pub arrangement: PageArrangement,
+    /// The translated hint the page's tab or list entry shows under the pointer ("Audio settings"); none by default.
+    pub hint: Option<&'a str>,
 }
 
 /// How a page lays out its groups.
@@ -78,6 +80,13 @@ impl<'a> PageSpec<'a> {
         self
     }
 
+    /// Sets the hint the page's tab or list entry shows under the pointer.
+    #[must_use]
+    pub fn hint(mut self, hint: &'a str) -> Self {
+        self.hint = Some(hint);
+        self
+    }
+
     /// A plain page of one untitled group.
     pub fn new(id: &'a str, title: &'a str, rows: Vec<RowSpec<'a>>) -> Self {
         Self {
@@ -89,13 +98,14 @@ impl<'a> PageSpec<'a> {
             custom: false,
             resettable: true,
             arrangement: PageArrangement::Stacked,
+            hint: None,
         }
     }
 
     /// A page the host draws ([`PreferencesModel::custom_page`]). Its [`group`](PageSpec::group)s follow the host's
     /// part, drawn and searched as a plain page's groups are.
     pub fn custom(id: &'a str, title: &'a str) -> Self {
-        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true, resettable: true, arrangement: PageArrangement::Stacked }
+        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true, resettable: true, arrangement: PageArrangement::Stacked, hint: None }
     }
 
     /// Adds `group` under a custom page's own part, where the search sees its rows.
