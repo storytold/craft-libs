@@ -57,7 +57,8 @@ pub struct KeyRole {
     /// `Intent::Delete`. Any other role leaves them to the command scope chain.
     pub deletes: bool,
     /// A collection of rows stacked one per line (a list or tree, no cells): Shift with Left or Right is no move, so it
-    /// stays a shortcut candidate (Photoshop's Show and Hide Effects in the Layers panel).
+    /// stays a shortcut candidate (Photoshop's Show and Hide Effects in the Layers panel), unless the arrows move a
+    /// cursor of its own (`cursor_arrows`).
     pub stacked: bool,
     /// A collection that leaves its arrow keys to the component around it (`ItemKeys::Owner`): they are no moves
     /// of this role.
@@ -369,7 +370,8 @@ pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
     if role.owner_arrows && is_arrow(key) {
         return None;
     }
-    if role.stacked && mods.shift && matches!(key, Key::Left | Key::Right) {
+    // A cursor of the collection's own moves sideways in time or cells, so its Shift+Left and Right extend.
+    if role.stacked && !role.cursor_arrows && mods.shift && matches!(key, Key::Left | Key::Right) {
         return None;
     }
     movement(mac, key, mods, role)
