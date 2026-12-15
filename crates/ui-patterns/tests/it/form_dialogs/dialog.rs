@@ -2547,3 +2547,260 @@ fn a_range_rows_arrow_step_leaves_typed_values_at_its_decimals() {
     press_in(&mut fixture, "Coarse", Key::ArrowUp, Modifiers::NONE);
     assert!(near(number("coarse"), 10.1), "Up moves Coarse by its last decimal: {}", number("coarse"));
 }
+
+/// A wheel notch offsets a typed value at the row's precision, in both Range layouts.
+#[trial]
+fn a_range_rows_wheel_keeps_arrow_step_decimals() {
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = arrow_step_rows(fields.clone());
+    for (label, key, text, mods, expected) in [
+        ("Exact", "exact", "12.34567", Modifiers::NONE, 12.44567),
+        ("Exact popup", "exact_popup", "12.34567", Modifiers::NONE, 12.44567),
+        ("Exact popup", "exact_popup", "12.34567", Modifiers::ALT, 12.35567),
+        ("Stepped", "stepped", "12.345", Modifiers::NONE, 12.4),
+        ("Coarse", "coarse", "180", Modifiers::NONE, 180.0),
+    ] {
+        type_into(&mut fixture, label, text);
+        wheel_in(&mut fixture, label, mods);
+        let value = fields.borrow().number(key).expect("committed value");
+        assert!((value - expected).abs() < 1e-9, "{label} after one wheel notch: {value}, expected {expected}");
+    }
+}
+
+#[trial]
+fn a_range_rows_offsets_keep_bound_precision_without_decimals() {
+    use craft_ui::value_drag::SliderScale;
+
+    for popup in [false, true] {
+        let start = 12.34567;
+        let row = Param::new("amount", "Amount", ParamKind::range(0.0, 100.0, start, SliderScale::Linear)).arrow_step(0.1);
+        let row = if popup { row.popup_slider() } else { row };
+        let fields = Rc::new(RefCell::new(DialogFields::new()));
+        let held = fields.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            ParamDialog::new("bound-arrow-step", "Amount", vec![row.clone()]).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+        });
+        fixture.room(vec2(1440.0, 900.0)).settle();
+        wheel_in(&mut fixture, "Amount", Modifiers::NONE);
+        let wheeled = fields.borrow().number("amount").expect("wheeled amount");
+        assert!((wheeled - start - 0.1).abs() < 1e-10, "one notch preserves the bound fraction with popup={popup}: {wheeled}");
+        wheel_in(&mut fixture, "Amount", Modifiers::ALT);
+        let fine = fields.borrow().number("amount").expect("fine wheel amount");
+        assert!((fine - wheeled - 0.01).abs() < 1e-10, "a fine notch preserves the bound fraction with popup={popup}: {fine}");
+
+        // Leave the text editor before dragging, as after committing a typed value.
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the amount field");
+        fixture.drag(&field, vec2(30.0, 0.0)).settle();
+        let scrubbed = fields.borrow().number("amount").expect("scrubbed amount");
+        let steps = (scrubbed - fine) / 0.1;
+        assert!(steps > 0.0 && (steps - steps.round()).abs() < 1e-9, "scrub preserves the bound fraction with popup={popup}: {scrubbed}");
+    }
+}
+
+#[trial]
+fn a_range_row_stores_an_off_grid_endpoint_reached_by_the_wheel() {
+    use craft_ui::value_drag::SliderScale;
+
+    let end = 1.234;
+    for popup in [false, true] {
+        for (start, step, places) in [(1.22, 0.02, 2), (0.0, 2.0, 0), (end, 0.02, 2)] {
+            let row = Param::new("amount", "Amount", ParamKind::range(0.0, end, start, SliderScale::Linear)).arrow_step(step).decimals(places);
+            let row = if popup { row.popup_slider() } else { row };
+            let fields = Rc::new(RefCell::new(DialogFields::new()));
+            let held = fields.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                ParamDialog::new("bounded-arrow-step", "Amount", vec![row.clone()]).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+            });
+            fixture.room(vec2(1440.0, 900.0)).settle();
+            assert_eq!(fields.borrow().number("amount"), Some(start), "the opening value is exact with popup={popup}");
+            for _ in 0..2 {
+                wheel_in(&mut fixture, "Amount", Modifiers::NONE);
+                assert_eq!(fields.borrow().number("amount"), Some(end), "the wheel holds the exact end with popup={popup}, places={places}");
+            }
+        }
+    }
+}
+
+#[trial]
+fn a_converted_range_row_keeps_its_endpoint_when_typed_or_rounded_to_it() {
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::value_drag::SliderScale;
+
+    let end = 1.077;
+    for popup in [false, true] {
+        let row = Param::new("width", "Width", ParamKind::range(0.0, end, 1.0, SliderScale::Linear))
+            .arrow_step(0.01)
+            .decimals(2)
+            .length(LengthUnits::new(UnitKind::Inches, UnitKind::Pixels, 30.0));
+        let row = if popup { row.popup_slider() } else { row };
+        let fields = Rc::new(RefCell::new(DialogFields::new()));
+        let held = fields.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            ParamDialog::new("converted-arrow-step", "Size", vec![row.clone()]).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+        });
+        fixture.room(vec2(1440.0, 900.0)).settle();
+        for typed in ["40", "32.28"] {
+            type_into(&mut fixture, "Width", "30");
+            type_into(&mut fixture, "Width", typed);
+            assert_eq!(fields.borrow().number("width"), Some(end), "{typed} lands on the exact bound with popup={popup}");
+        }
+    }
+}
+
+#[trial]
+fn a_converted_popup_slider_keeps_its_stored_endpoint() {
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::value_drag::SliderScale;
+
+    let end = 1.077;
+    let row = Param::new("width", "Width", ParamKind::range(0.0, end, 0.5, SliderScale::Linear))
+        .arrow_step(0.01)
+        .decimals(2)
+        .length(LengthUnits::new(UnitKind::Inches, UnitKind::Pixels, 30.0))
+        .popup_slider();
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let held = fields.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("converted-popup", "Size", vec![row.clone()]).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+    });
+    fixture.room(vec2(1440.0, 900.0)).settle();
+    let chevron = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Slider"))
+        .expect("the popup slider arrow");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the popup slider").rect;
+    fixture.drag_at(track.center(), vec2(track.width(), 0.0)).settle();
+    assert_eq!(fields.borrow().number("width"), Some(end), "the popup track lands on the exact stored bound");
+}
+
+fn wheel_in(fixture: &mut Fixture, label: &str, modifiers: Modifiers) {
+    let field = fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some(label))
+        .unwrap_or_else(|| panic!("the {label} field"));
+    fixture.click(&field).settle();
+    fixture
+        .frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers,
+            source: egui::MouseWheelSource::Wheel,
+        }])
+        .advance(craft_behavior::GESTURE_GAP * 2.0)
+        .idle(3);
+}
+
+#[trial]
+fn a_length_range_uses_stored_units_for_unrepresentable_scales() {
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::value_drag::SliderScale;
+
+    for (stored, shown) in [(UnitKind::Pixels, UnitKind::Points), (UnitKind::Points, UnitKind::Pixels)] {
+        for popup in [false, true] {
+            let row = Param::new("depth", "Depth", ParamKind::range(10.0, 100.0, 20.0, SliderScale::Linear))
+                .length(LengthUnits::new(stored, shown, f64::from_bits(1)))
+                .decimals(2)
+                .arrow_step(1.0);
+            let row = if popup {
+                let reader = craft_behavior::Reader::new().unit("pt", 1.0).unit("px", 1.0);
+                row.popup_slider().unit_label("Requested unit").codec(craft_behavior::NumberCodec::new(reader, 2))
+            } else {
+                row
+            };
+            let fields = Rc::new(RefCell::new(DialogFields::new()));
+            let held = fields.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                ParamDialog::new("invalid-length-scale", "Length", vec![row.clone()]).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+            });
+            fixture.room(vec2(1440.0, 900.0)).settle();
+            let (stored_label, shown_label) = if stored == UnitKind::Pixels { ("px", "pt") } else { ("pt", "px") };
+            type_into(&mut fixture, "Depth", &format!("30 {shown_label}"));
+            assert_eq!(fields.borrow().number("depth"), Some(20.0), "an unavailable unit must not commit with popup={popup}");
+            assert!(fixture.texts().iter().any(|run| run.text == stored_label), "the field labels its stored unit with popup={popup}");
+            assert!(
+                !fixture.texts().iter().any(|run| run.text == shown_label || run.text == "Requested unit"),
+                "the unavailable unit is not painted with popup={popup}"
+            );
+            type_into(&mut fixture, "Depth", &format!("40 {stored_label}"));
+            assert_eq!(fields.borrow().number("depth"), Some(40.0), "an explicit stored unit commits with popup={popup}");
+            type_into(&mut fixture, "Depth", "50");
+            assert_eq!(fields.borrow().number("depth"), Some(50.0), "bare input uses the stored unit with popup={popup}");
+            wheel_in(&mut fixture, "Depth", Modifiers::NONE);
+            let value = fields.borrow().number("depth").expect("wheeled length");
+            assert_eq!(value, 51.0, "the configured wheel step uses the stored unit with {stored:?}, {shown:?}, popup={popup}");
+        }
+    }
+}
+
+/// A shown pixel step can use fewer decimals than the value it writes in inches.
+#[trial]
+fn a_length_range_keeps_offsets_beyond_twelve_stored_decimals() {
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::value_drag::SliderScale;
+
+    for popup in [false, true] {
+        let step = 1e-13;
+        let row = Param::new("depth", "Depth", ParamKind::range(0.0, 1.0, 0.0, SliderScale::Linear))
+            .length(LengthUnits::new(UnitKind::Inches, UnitKind::Pixels, 1000.0))
+            .decimals(13)
+            .arrow_step(step);
+        let row = if popup { row.popup_slider() } else { row };
+        let fields = Rc::new(RefCell::new(DialogFields::new()));
+        let held = fields.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            ParamDialog::new("fine-length-offset", "Length", vec![row.clone()]).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+        });
+        fixture.room(vec2(1440.0, 900.0)).settle();
+        for notches in 1..=2 {
+            wheel_in(&mut fixture, "Depth", Modifiers::NONE);
+            let value = fields.borrow().number("depth").expect("wheeled length");
+            assert!((value / step - f64::from(notches)).abs() < 1e-9, "notch {notches} keeps its stored precision with popup={popup}: {value}");
+        }
+
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the depth field");
+        fixture.drag(&field, vec2(30.0, 0.0)).settle();
+        let value = fields.borrow().number("depth").expect("scrubbed length");
+        let steps = value / step;
+        assert!(steps > 2.0 && (steps - steps.round()).abs() < 1e-9, "scrub keeps its stored precision with popup={popup}: {value}");
+    }
+}
+
+/// A length field can show fewer decimals in inches than the row stores in points.
+#[trial]
+fn a_length_range_rows_arrow_step_offsets_keep_stored_decimals() {
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::value_drag::SliderScale;
+
+    for (popup, decimals) in [(false, true), (true, true), (false, false), (true, false)] {
+        let row = Param::new("depth", "Depth", ParamKind::range(0.0, 7200.0, 72.0, SliderScale::Linear))
+            .length(LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0))
+            .arrow_step(72.0);
+        let row = if decimals { row.decimals(5) } else { row };
+        let row = if popup { row.popup_slider() } else { row };
+        let fields = Rc::new(RefCell::new(DialogFields::new()));
+        let held = fields.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            ParamDialog::new("length-arrow-step", "Length", vec![row.clone()]).values(Bind::bound(&mut *held.borrow_mut())).show(ui);
+        });
+        fixture.room(vec2(1440.0, 900.0)).settle();
+        type_into(&mut fixture, "Depth", "1.23456");
+        let typed = fields.borrow().number("depth").expect("typed length");
+        assert!((typed - 88.88832).abs() < 1e-9, "typed inches in points: {typed}");
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the depth field");
+        fixture.drag(&field, vec2(30.0, 0.0)).settle();
+        let scrubbed = fields.borrow().number("depth").expect("scrubbed length");
+        let steps = (scrubbed - typed) / 72.0;
+        assert!(steps > 0.0 && (steps - steps.round()).abs() < 1e-9, "scrub keeps the typed fraction of a step: {scrubbed}");
+
+        type_into(&mut fixture, "Depth", "1.23456");
+        wheel_in(&mut fixture, "Depth", Modifiers::NONE);
+        let wheeled = fields.borrow().number("depth").expect("wheeled length");
+        assert!((wheeled - typed - 72.0).abs() < 1e-9, "one wheel notch adds 72 points: {wheeled}");
+    }
+}
