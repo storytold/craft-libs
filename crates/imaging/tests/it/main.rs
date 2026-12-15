@@ -3,6 +3,7 @@
 pub(crate) mod adjust_editors;
 pub(crate) mod adjust_tone;
 pub(crate) mod adjustment_kinds;
+pub(crate) mod blend_if;
 pub(crate) mod blur_pins;
 pub(crate) mod brightness_contrast_clip_sdr;
 pub(crate) mod brightness_contrast_limits;
@@ -22,6 +23,7 @@ pub(crate) mod hosted_dialogs;
 pub(crate) mod layer_style;
 pub(crate) mod layer_style_blend_list;
 pub(crate) mod layer_style_blend_wheel;
+pub(crate) mod layer_style_channel_names;
 pub(crate) mod layer_style_gradient_method;
 pub(crate) mod layer_style_inner_shadow_copy;
 pub(crate) mod layer_style_opacity_alert;
