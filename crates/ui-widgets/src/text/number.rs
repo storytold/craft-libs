@@ -384,12 +384,15 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// accessible value; the field draws no separate unit then, as the unit is in the text. Focus starts an edit from
     /// the plain number, without parentheses or unit. A committed edit reports the value as usual: it is the host's
     /// job to turn this off, as the value is no longer derived. Steppers, presets and the popup slider work as usual.
-    /// A blank, mixed or named value is shown as it would be without this.
+    /// A blank, mixed or named value is shown as it would be without this, unless a [`derived_word`](Self::derived_word)
+    /// is set.
     #[prop]
     derived: bool,
     /// With [`derived`](Self::derived), the word a derived value reads at rest in place of its number, in parentheses
     /// and with no unit ("(Auto)" for an automatic leading); that text is its accessible value. Focus still starts an
-    /// edit from the plain number, and the field is sized for the word as it shows. Without `derived` it changes nothing.
+    /// edit from the plain number, and the field is sized for the word as it shows. A name or a blank reads the word too
+    /// ("(Auto)" for an automatic leading over several font sizes), and an edit starts from the plain name or the blank;
+    /// a mixed value still reads as mixed. Without `derived` it changes nothing.
     #[prop(into)]
     derived_word: Option<Label>,
     /// The field writes exactly this many decimals, zeros included ("1.00"), when it has no codec of its own.
@@ -721,9 +724,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// Whether `value` is shown as a derived value: the field is `derived` and the value is a number it shows, not a
-    /// blank, a mixed value or a name.
+    /// blank, a mixed value or a name. With a [`derived_word`](Self::derived_word) a name or a blank is one too (it
+    /// reads the word); a mixed value never is.
     fn derives(&self, value: Option<&V>) -> bool {
-        self.derived && !self.shows_blank(value) && value.is_some_and(|value| value.named().is_none() && value.number().is_some())
+        self.derived
+            && !self.shows_blank(value)
+            && value.is_some_and(|value| self.derived_word.is_some() || (value.named().is_none() && value.number().is_some()))
     }
 
     /// `number`, as the field writes it, as a derived value: in parentheses with its unit. The inline look's number
