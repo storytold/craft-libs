@@ -498,8 +498,11 @@ fn keyboard_size_on_a_position_fitted_saved_float_starts_at_its_displayed_rect()
     let overlay = Overlay::floating().movable(true).resizable(true).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true);
     let probe_center = |rect: Rect| rect.min + Vec2::new(BODY.x / 2.0, HEADER.y + BODY.y / 2.0);
     let mut show = |ui: &mut Ui| {
-        let props =
-            ContainerProps::new().mount(Mount::Layer(overlay.clone())).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
+        let props = ContainerProps::new()
+            .mount(Mount::Layer(overlay.clone()))
+            .sizing(Sizing::Content)
+            .command_scope(<WindowCommand as CommandSet>::SCOPE)
+            .header(HeaderRegion::new().band(DragBand::Move));
         let out = FocusPane { common: Common::new(), props, log: &log, focus_press: &focus_press }.id_salt("keyboard-position-fitted-size").show(
             ui,
             |ui, _| {
@@ -512,20 +515,26 @@ fn keyboard_size_on_a_position_fitted_saved_float_starts_at_its_displayed_rect()
     frames.window(Vec2::new(1200.0, 900.0));
     frames.idle(4, &mut show);
     let opened = shown.get();
+    let opening_room = craft_ui::contract::overlay::layer_room(&frames.ctx);
+    assert!(opening_room.contains_rect(opened), "the float opens inside the layer room: {opening_room:?}: {opened:?}");
     pointer::drag(&mut frames, opened.right_bottom() - Vec2::splat(1.0), Vec2::new(180.0, 0.0), &mut show);
     frames.idle(3, &mut show);
     let user_sized = shown.get();
     assert!(user_sized.width() > opened.width() + 120.0, "a grip resize creates explicit width above natural sizing: {opened:?} -> {user_sized:?}");
     assert!(user_sized.width() < 640.0, "the saved width remains below the narrower room: {user_sized:?}");
-    let move_to_right_edge = 1140.0 - user_sized.right();
-    pointer::drag(&mut frames, header_of(user_sized), Vec2::new(move_to_right_edge, 0.0), &mut show);
+    let room = craft_ui::contract::overlay::layer_room(&frames.ctx);
+    let move_to_right_edge = room.right() - user_sized.right() - SLACK;
+    let move_press = header_of(user_sized);
+    assert!(room.contains(move_press), "the move-band press starts inside the live layer room: {room:?}: {move_press:?}");
+    pointer::drag(&mut frames, move_press, Vec2::new(move_to_right_edge, 0.0), &mut show);
     frames.idle(3, &mut show);
     let remembered = shown.get();
     assert!(
         (remembered.size() - user_sized.size()).abs().max_elem() < SLACK,
         "moving keeps the user-sized placement: {user_sized:?} -> {remembered:?}"
     );
-    assert!(remembered.right() > 1100.0, "the saved float is near the room's right edge: {remembered:?}");
+    assert!(remembered.min.x > user_sized.min.x + SLACK, "the move-band drag changes the float origin: {user_sized:?} -> {remembered:?}");
+    assert!(remembered.right() > room.right() - 4.0, "the moved float reaches the live room's right edge: {room:?}: {remembered:?}");
 
     frames.window(Vec2::new(640.0, 900.0));
     frames.idle(3, &mut show);
@@ -538,6 +547,13 @@ fn keyboard_size_on_a_position_fitted_saved_float_starts_at_its_displayed_rect()
     frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
     frames.idle(1, &mut show);
     let probe = seen.borrow().id.expect("the Probe has an instance id");
+    let probe_rect = seen.borrow().rect;
+    assert!(
+        probe_rect.contains(probe_center(fitted)),
+        "the click point is inside the fitted Probe: {:?} in {:?}",
+        probe_center(fitted),
+        probe_rect
+    );
     let focused = *focus_press.borrow().last().expect("Tab focus reports the current focus");
     assert_keyboard_size_focus_and_press(focused, probe, "after the settled Tab focus step");
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
