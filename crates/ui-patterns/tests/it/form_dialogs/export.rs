@@ -328,9 +328,15 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     };
     let _ = painted_origin(&mut fixture);
     let sized_dialog = fixture.by_role(Role::DIALOG).first().expect("the resized dialog").rect;
-    fixture.window(Vec2::new(1200.0, 800.0)).settle();
+    let smaller_window = Vec2::new(1200.0, 800.0);
+    fixture.window(smaller_window).settle();
+    let viewport = fixture.ctx().viewport_rect();
+    assert_eq!(viewport.size(), smaller_window, "the fixture applies the requested smaller viewport");
     let fitted_dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog fitted to the smaller window").rect;
-    assert!(fitted_dialog.width() < sized_dialog.width() && fitted_dialog.height() < sized_dialog.height());
+    assert!(
+        fitted_dialog.width() < sized_dialog.width() && fitted_dialog.height() < sized_dialog.height(),
+        "the resizable saved dialog fits the actual viewport {viewport:?}: {sized_dialog:?} -> {fitted_dialog:?}"
+    );
     let before_pan = painted_origin(&mut fixture);
     let preview = fixture.by_label("Preview").expect("the resized preview well");
     fixture.drag_at(preview.center(), Vec2::new(8.25, 0.25)).idle(4);

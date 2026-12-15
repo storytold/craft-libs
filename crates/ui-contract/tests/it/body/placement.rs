@@ -444,8 +444,8 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     frames.idle(3, &mut show);
     let fitted = shown.get();
     assert!(
-        fitted.width() < remembered.width() - SLACK && fitted.height() < remembered.height() - SLACK,
-        "the saved layer is fitted to the smaller window: {remembered:?} -> {fitted:?}"
+        fitted.width() < remembered.width() - SLACK && (fitted.height() - remembered.height()).abs() < SLACK,
+        "the saved width is fitted while its height remains available: {remembered:?} -> {fitted:?}"
     );
     log.borrow_mut().clear();
     pointer::click(&mut frames, probe_center(fitted), &mut show);
@@ -520,6 +520,8 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     frames.idle(2, &mut show);
     let resized = shown.get();
     assert!(resized.width() < fitted.width() - SLACK, "keyboard resize starts from the displayed fitted edge: {fitted:?} -> {resized:?}");
+    assert!((resized.height() - fitted.height()).abs() < SLACK, "a horizontal Size step preserves fitted height: {fitted:?} -> {resized:?}");
+    assert_eq!(log.borrow().last().map(|change| change.phase), Some(GesturePhase::Update), "a horizontal Size step reports Update");
     frames.window(Vec2::new(560.0, 400.0));
     frames.idle(3, &mut show);
     let clamped = shown.get();
@@ -530,8 +532,12 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
         resized_after_room_change.width() < clamped.width() - SLACK,
         "Size rebases to the newly fitted rectangle after the room shrinks: {clamped:?} -> {resized_after_room_change:?}"
     );
+    assert!((resized_after_room_change.height() - fitted.height()).abs() < SLACK, "a second horizontal step preserves height");
     frames.frame(vec![key_press(Key::Escape, Modifiers::NONE)], &mut show);
     frames.idle(3, &mut show);
+    let size_cancel = *log.borrow().last().expect("keyboard Size reports its Cancel");
+    assert_eq!(size_cancel.phase, GesturePhase::Cancel);
+    assert!(near(size_cancel.rect, fitted), "Size Cancel reports the original fitted geometry: {:?} vs {fitted:?}", size_cancel.rect);
     frames.window(SMALL_WINDOW);
     frames.idle(3, &mut show);
     assert!(
