@@ -669,6 +669,18 @@ fn findings_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     findings_list(ui, &[])
 }
 
+/// FilmCraft's log lists (`LogListLook::Plain`, set at the app's root): the rows lie on the panel, with no well.
+#[story(FindingsList<'static>, covers = [], drive = Drive::Never, title = "Plain")]
+fn findings_plain(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::LogListLook::Plain);
+        },
+        |ui| findings_list(ui, &findings(5)),
+    )
+}
+
 #[story(FindingsSummary<'static>, covers = [Default], drive = Drive::Never)]
 fn findings_summary(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     FindingsSummary::new(&findings(3)).show(ui).into()
@@ -726,6 +738,18 @@ fn event_list_one(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(EventList<'static>, covers = [Empty], drive = Drive::Never)]
 fn event_list_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     event_list(ui, 0)
+}
+
+/// FilmCraft's log lists (`LogListLook::Plain`, set at the app's root): the rows lie on the panel, with no well.
+#[story(EventList<'static>, covers = [], drive = Drive::Never, title = "Plain")]
+fn event_list_plain(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::LogListLook::Plain);
+        },
+        |ui| event_list(ui, 12),
+    )
 }
 
 /// An undo list of `count` actions, "Step 1" the oldest, starting with `mark`, and its footer as the readout: the

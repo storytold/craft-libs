@@ -39,7 +39,11 @@ mod convert;
 mod device;
 mod function;
 mod interpret;
+#[cfg(test)]
+mod marked_content_tests;
 mod ocg;
+#[cfg(test)]
+mod path_tests;
 #[cfg(test)]
 mod self_draw_tests;
 mod soft_mask;

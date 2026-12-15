@@ -130,8 +130,8 @@ fn layers_under(ctx: &Context, point: Pos2, skipped: Option<LayerId>) -> Vec<Lay
 }
 
 /// The screen rects of the layers that lie over `layer` in the layer order, without `layer`'s own sublayers and the
-/// modal scrim `scrim`: what can hide a canvas from a pointer.
-pub(crate) fn rects_over(ctx: &Context, layer: LayerId, scrim: Option<LayerId>) -> Vec<Rect> {
+/// modal scrims `scrims`: what can hide a canvas from a pointer.
+pub(crate) fn rects_over(ctx: &Context, layer: LayerId, scrims: &[LayerId]) -> Vec<Rect> {
     let own = |other: LayerId| {
         other == layer || ctx.memory(|memory| memory.areas().parent_layer(other) == Some(layer) || memory.areas().parent_layer(layer) == Some(other))
     };
@@ -141,7 +141,7 @@ pub(crate) fn rects_over(ctx: &Context, layer: LayerId, scrim: Option<LayerId>) 
     let above: std::collections::HashSet<LayerId> = order.into_iter().skip(skip).collect();
     interactive_layers(ctx, None)
         .into_iter()
-        .filter(|(other, _)| above.contains(other) && !own(*other) && Some(*other) != scrim)
+        .filter(|(other, _)| above.contains(other) && !own(*other) && !scrims.contains(other))
         .map(|(_, rect)| rect)
         .collect()
 }
@@ -251,6 +251,14 @@ pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: imp
     inner
 }
 
+/// Runs `body` once: in the body layer `layer` when there is one (`show_body_layer`), else in `ui`.
+pub(crate) fn show_in_body_layer(ctx: &Context, ui: &mut egui::Ui, layer: Option<BodyLayer>, body: &mut dyn FnMut(&mut egui::Ui)) {
+    match layer {
+        Some(layer) => show_body_layer(ctx, layer, body),
+        None => body(ui),
+    }
+}
+
 /// The transform of a body zoomed by `scale` about its top left `at` and moved by `offset`.
 pub(crate) fn body_transform(at: Pos2, scale: f32, offset: Vec2) -> TSTransform {
     TSTransform::new(at.to_vec2() * (1.0 - scale) + offset, scale)
@@ -263,6 +271,11 @@ pub(crate) fn body_map(at: Pos2, scale: f32, offset: Vec2) -> LayerMap {
 
 /// An egui layer, as the runtime's shape records name it.
 pub type LayerKey = egui::LayerId;
+
+/// The top layer at `point`, excluding the window's background layer.
+pub fn layer_above_background_at(ctx: &Context, point: Pos2) -> Option<LayerKey> {
+    ctx.layer_id_at(point).filter(|layer| layer.order != Order::Background)
+}
 
 /// How an overlay layer ranks among egui's orders, bottom to top: the one place the runtime chooses an `Order`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -549,6 +562,147 @@ pub(crate) fn transformed_descendants(ctx: &Context, parent: LayerId) -> Vec<Lay
     found
 }
 
+/// What `layer` and the transformed layers under it ([`transformed_descendants`]) have painted in this pass, in screen
+/// space moved by `by`. The layer comes first, then its transformed descendants in paint order, with unlisted layers last.
+pub(crate) fn layer_shapes(ctx: &Context, layer: LayerId, by: Vec2) -> Vec<egui::epaint::ClippedShape> {
+    let mut shapes = Vec::new();
+    let order = area_order(ctx);
+    let mut descendants = transformed_descendants(ctx, layer);
+    descendants.sort_by_key(|layer| order.iter().position(|listed| listed == layer).unwrap_or(usize::MAX));
+    for layer in std::iter::once(layer).chain(descendants) {
+        let moved = TSTransform::from_translation(by) * layer_to_screen(ctx, layer);
+        let from = shapes.len();
+        ctx.graphics(|layers| shapes.extend(layers.get(layer).into_iter().flat_map(|list| list.all_entries().cloned())));
+        shapes[from..].iter_mut().for_each(|shape| shape.transform(moved));
+    }
+    shapes
+}
+
+/// Keeps only the paint outside the screen-space `rect` on `layer` and its transformed descendants.
+pub(crate) fn clip_layer_out(ctx: &Context, layer: LayerId, rect: Rect) {
+    for layer in std::iter::once(layer).chain(transformed_descendants(ctx, layer)) {
+        let rect = layer_to_screen(ctx, layer).inverse() * rect;
+        let bands = [
+            Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY), Pos2::new(f32::INFINITY, rect.min.y)),
+            Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.max.y), Pos2::new(f32::INFINITY, f32::INFINITY)),
+            Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.min.y), Pos2::new(rect.min.x, rect.max.y)),
+            Rect::from_min_max(Pos2::new(rect.max.x, rect.min.y), Pos2::new(f32::INFINITY, rect.max.y)),
+        ];
+        ctx.graphics_mut(|layers| {
+            let Some(list) = layers.get_mut(layer) else { return };
+            let original = std::mem::take(list);
+            let mut kept = Vec::new();
+            for shape in original.all_entries() {
+                for band in bands {
+                    let clip_rect = shape.clip_rect.intersect(band);
+                    if clip_rect.is_positive() {
+                        let mut clipped = shape.clone();
+                        clipped.clip_rect = clip_rect;
+                        kept.push(clipped);
+                    }
+                }
+            }
+            list.add(Rect::EVERYTHING, egui::Shape::PaintChunk(kept.into()));
+        });
+    }
+}
+
+/// The copy of a popup's paint for the window above the palettes has its transformed bodies in the order egui paints
+/// them. Each layer paints a square of its own size, which tells the shapes apart.
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn copied_layer_shapes_follow_the_paint_order_of_transformed_layers() {
+    let ctx = super::fixture::bare_context();
+    let layers =
+        ["popup", "first body", "second body", "nested body"].map(|name| LayerId::new(Order::Foreground, crate::runtime::egui::memory::unique(name)));
+    let family = || {
+        ctx.set_sublayer(layers[0], layers[1]);
+        ctx.set_sublayer(layers[0], layers[2]);
+        ctx.set_sublayer(layers[1], layers[3]);
+        for layer in &layers[1..] {
+            ctx.set_transform_layer(*layer, TSTransform::from_scaling(2.0));
+        }
+    };
+    let widths = |shapes: &[egui::epaint::ClippedShape]| {
+        let square = |shape: &egui::epaint::ClippedShape| if let egui::Shape::Rect(square) = &shape.shape { Some(square.rect.width()) } else { None };
+        shapes.iter().filter_map(square).collect::<Vec<_>>()
+    };
+    for order in [[layers[0], layers[1], layers[3], layers[2]], [layers[0], layers[3], layers[2], layers[1]]] {
+        let mut first = ctx.run_ui(egui::RawInput::default(), |_| {
+            family();
+            ctx.set_layer_order(&order);
+        });
+        // The trial shows nothing on a screen, so it lets the textures go.
+        first.textures_delta.clear();
+        let mut copied = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+            family();
+            ctx.set_layer_order(&order);
+            for (at, layer) in layers.into_iter().enumerate() {
+                let square = Rect::from_min_size(Pos2::ZERO, (at + 1) as f32 * (Vec2::X + Vec2::Y));
+                ctx.layer_painter(layer).rect_filled(square, 0.0, Color32::default());
+            }
+            copied = layer_shapes(&ctx, layers[0], Vec2::ZERO);
+        });
+        output.textures_delta.clear();
+        assert_eq!(widths(&copied), widths(&output.shapes), "the copied popup paints its transformed bodies in egui's order");
+        assert_eq!(widths(&copied).len(), layers.len(), "the popup and every transformed body are copied once");
+    }
+}
+
+/// Taking a popup's paint out of its window keeps what it paints around its rect, in each transformed body's space.
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn clipping_a_layer_out_preserves_its_shadow_in_each_transformed_space() {
+    let ctx = super::fixture::bare_context();
+    let layers = ["popup", "body", "nested body"].map(|name| LayerId::new(Order::Foreground, crate::runtime::egui::memory::unique(name)));
+    let (right, down) = (Vec2::X, Vec2::Y);
+    let transforms = [
+        TSTransform::new(right * 10.0 + down * 20.0, 2.0),
+        TSTransform::new(down * 10.0 - right * 20.0, 0.5),
+        TSTransform::new(right * 30.0 - down * 40.0, 1.5),
+    ];
+    let rect = Rect::from_center_size(Pos2::ZERO, (right + down) * 60.0);
+    let outside =
+        [rect.center_top() - down * 5.0, rect.center_bottom() + down * 5.0, rect.left_center() - right * 5.0, rect.right_center() + right * 5.0];
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+        ctx.set_sublayer(layers[0], layers[1]);
+        ctx.set_sublayer(layers[1], layers[2]);
+        for (layer, transform) in layers.into_iter().zip(transforms) {
+            ctx.set_transform_layer(layer, transform);
+            let bounds = transform.inverse() * rect.expand(10.0);
+            Painter::new(ctx.clone(), layer, bounds).rect_filled(bounds, 0.0, Color32::default());
+        }
+        clip_layer_out(&ctx, layers[0], rect);
+        for (layer, transform) in layers.into_iter().zip(transforms) {
+            ctx.graphics(|graphics| {
+                let kept = graphics
+                    .get(layer)
+                    .into_iter()
+                    .flat_map(|list| list.all_entries())
+                    .flat_map(|shape| if let egui::Shape::PaintChunk(kept) = &shape.shape { kept.iter() } else { [].iter() })
+                    .collect::<Vec<_>>();
+                assert!(!kept.is_empty(), "the paint outside the popup survives");
+                for shape in &kept {
+                    assert!(!shape.clip_rect.intersect(transform.inverse() * rect).is_positive(), "no paint remains inside the popup");
+                    assert!((transform.inverse() * rect.expand(10.0)).contains_rect(shape.clip_rect), "the original clip still bounds the shadow");
+                }
+                for at in outside {
+                    let copies = kept.iter().filter(|shape| shape.clip_rect.contains(transform.inverse() * at)).count();
+                    assert_eq!(copies, 1, "each side keeps its shadow once");
+                }
+            });
+        }
+    });
+    output.textures_delta.clear();
+}
+
+/// Paints `shapes` ([`layer_shapes`]) on the background of the running viewport.
+pub(crate) fn paint_shapes(ctx: &Context, shapes: Vec<egui::epaint::ClippedShape>) {
+    let shape = egui::Shape::PaintChunk(shapes.into());
+    ctx.graphics_mut(|layers| layers.entry(LayerId::background()).add(Rect::EVERYTHING, shape));
+}
+
 /// Limits `ui` to `max` and at least `min_width` across: the room the placement leaves the layer's body.
 pub(crate) fn bound(ui: &mut egui::Ui, max: Vec2, min_width: f32) {
     ui.set_max_size(max);
@@ -562,7 +716,12 @@ pub(crate) fn fade(ui: &mut egui::Ui, opacity: f32) {
 
 /// The painter of the ghost layer, over the whole screen and above every popup. The layer takes no input.
 pub(crate) fn ghost_painter(ctx: &Context) -> Painter {
-    ctx.layer_painter(layer_of(Tier::Tooltip, crate::runtime::egui::memory::unique("craft_ui.ghost")))
+    ctx.layer_painter(ghost_layer())
+}
+
+/// Names the ghost layer shared by its painter and lifted windows.
+pub(crate) fn ghost_layer() -> LayerId {
+    layer_of(Tier::Tooltip, crate::runtime::egui::memory::unique("craft_ui.ghost"))
 }
 
 /// The pointer position of the running pass, in screen space.
@@ -688,4 +847,20 @@ pub(crate) fn open_host_popup(ctx: &Context, id: egui::Id) {
 #[cfg(feature = "suite")]
 pub(crate) fn host_popup_open(ctx: &Context, id: egui::Id) -> bool {
     egui::Popup::is_id_open(ctx, id)
+}
+
+/// How much `ctx` scales `layer`, 1 for a layer it does not transform.
+pub(crate) fn layer_scale(ctx: &Context, layer: LayerId) -> f32 {
+    ctx.layer_transform_to_global(layer).map(|transform| transform.scaling).filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(1.0)
+}
+
+/// How far in `layer`'s points a shape's feathered edge spans when tessellated on `layer` (`0.0` when feathering is
+/// off).
+pub(crate) fn feather_reach(ctx: &Context, layer: LayerId) -> f32 {
+    let options = ctx.tessellation_options(|options| *options);
+    if !options.feathering {
+        return 0.0;
+    }
+    let pixels_per_point = (ctx.pixels_per_point() * layer_scale(ctx, layer)).max(f32::EPSILON);
+    options.feathering_size_in_pixels.max(0.0) / pixels_per_point
 }

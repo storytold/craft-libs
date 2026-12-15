@@ -17,7 +17,7 @@ use craft_ui::form::{FieldGroup, SliderField};
 use craft_ui::runtime::env::{Env, Label, UnitKind, WheelScope, WordTemplate, with_env};
 use craft_ui::style::DataColor;
 use craft_ui::text::UnitPlacement;
-use craft_ui::value_drag::TrackFace;
+use craft_ui::value_drag::{SliderScale, TrackFace};
 use egui::{Response, Ui};
 
 use super::{AdjustContext, AdjustWords};
@@ -125,11 +125,12 @@ impl AdjustField {
     }
 
     /// The row's slider over `value`, with its colour track while `context` shows tracks.
-    fn slider(&self, ui: &Ui, value: f64, context: AdjustContext) -> SliderField<'_> {
+    fn slider(&self, ui: &Ui, value: f64, context: AdjustContext, scale: SliderScale) -> SliderField<'_> {
         // A wheel notch moves at least 0.01: a notch of 0.0001 across Offset's range would not move the thumb.
         let mut slider = SliderField::new(self.label.clone(), Bind::given(value).reset(self.default), self.range.clone())
             .step(self.stride())
-            .wheel_step(self.stride().max(0.01));
+            .wheel_step(self.stride().max(0.01))
+            .scale(scale);
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
         }
@@ -318,12 +319,20 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         }
     }
 
-    /// A one-step change the editor makes itself (a Default button): `after` as one `Set` named `label`.
+    /// The value the binding holds after this pass's writes so far: a part's commit earlier in the pass, or the value
+    /// the pass started with.
+    pub(super) fn landed(&self) -> V {
+        self.events.landed().cloned().unwrap_or_else(|| self.now.clone())
+    }
+
+    /// A one-step change the editor makes itself (a Default button): `after` as one `Set` named `label`, from the
+    /// value earlier writes in the pass left.
     pub(super) fn set(&mut self, cx: &mut BodyCx<'_>, label: &Label, after: V) {
-        if after == self.now {
+        let before = self.landed();
+        if after == before {
             return;
         }
-        let event = EditEvent::set(Mixed::Same(self.now.clone()), after, Arc::from(label.as_str()), None);
+        let event = EditEvent::set(Mixed::Same(before), after, Arc::from(label.as_str()), None);
         let _ = self.bind.reborrow().write(cx, &event);
         self.events.push(event);
     }
@@ -354,8 +363,21 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
     /// One row: `field`'s slider showing `value`, its edit lifted onto the editor's value by `set` with
     /// the number rounded to the field's step.
     pub(super) fn slider_row(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, field: &AdjustField, value: f64, set: impl Fn(&V, f64) -> V) {
+        self.slider_row_scaled(ui, cx, field, value, SliderScale::Linear, set);
+    }
+
+    /// One row with an optional track projection; editing and reported values stay in the field's model units.
+    pub(super) fn slider_row_scaled(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut BodyCx<'_>,
+        field: &AdjustField,
+        value: f64,
+        scale: SliderScale,
+        set: impl Fn(&V, f64) -> V,
+    ) {
         let context = self.context;
-        let mut edit = field.slider(ui, field.clamp(value), context).id_salt(field.key).show(ui).edit;
+        let mut edit = field.slider(ui, field.clamp(value), context, scale).id_salt(field.key).show(ui).edit;
         // A drag proposes the slider's own stops and the slider compares what it is shown with what it proposed, so
         // the running gesture carries them as they are; the value that ends the edit is rounded to the field's places.
         edit.events = std::mem::take(&mut edit.events)
