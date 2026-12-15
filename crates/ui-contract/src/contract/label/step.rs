@@ -324,7 +324,7 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
     // A label and its control show together when the scroll view has room for the whole row or bar member.
     let strip_view = env.lazy.filter(|view| view.whole_rows);
     let row = scroll_row(placed.label, placed.control, placed.trailing, strip_view.is_some());
-    let cut = crate::contract::run::cut_by_scroll_view(&kids, env, row);
+    let cut = crate::contract::run::cut_by_scroll_view(&kids, env, row, true);
     if cut {
         kids.set_clip_rect(Rect::NOTHING);
     }
@@ -495,7 +495,7 @@ fn flow_leaf_row<C: Show>(
     let installed = inside.clone().map(|inside| Env::install_for(ui, inside));
     // Judge the control and its label as one scroll member, as the label step did.
     let shown_clip = ui.clip_rect();
-    let cut = !ui.is_sizing_pass() && crate::contract::run::scroll_member(ui, &env, row, false);
+    let cut = !ui.is_sizing_pass() && crate::contract::run::scroll_member(ui, &env, row, false, true);
     if cut {
         ui.set_clip_rect(Rect::NOTHING);
     }

@@ -175,6 +175,66 @@ fn scrolling_to_a_number_field_reveals_its_stacked_slider_between_strips() {
     assert!(shows(view, slider.rect), "revealing the number field also reveals its stacked slider");
 }
 
+/// Eight rows keyed by their place.
+struct Few;
+
+impl DisplayOrder<usize> for Few {
+    fn len(&self) -> usize {
+        8
+    }
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        Some(Cow::Owned(format!("Few {at}")))
+    }
+}
+
+impl ItemSource<usize> for Few {}
+
+fn paints_exact_text(fixture: &mut Fixture, text: &str) -> bool {
+    fixture.frame_clipped_shapes().iter().any(|(clip, shape)| {
+        clip.is_positive()
+            && clip.intersects(shape.visual_bounding_rect())
+            && matches!(shape, egui::Shape::Text(galley) if galley.galley.job.text == text)
+    })
+}
+
+/// A list between strips is not one strip row: the rows that lie whole in the view paint, and the arrow keys bring the
+/// lead row into view.
+#[trial]
+fn a_list_between_strips_paints_its_whole_rows_and_the_arrow_keys_show_the_lead_row() {
+    let stack = Id::NULL.with("strip-list");
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill_width().room_height(280.0).show(ui, |ui, _| {
+            Stack::new().id(stack).fill_width().scroll(Scroll::vertical().strips()).show(ui, |ui, _| {
+                Block::new(Vec2::new(100.0, 180.0)).show(ui);
+                List::new("Few").show_items(ui, &Few, &mut |key, _| ListRow::new(format!("Few {key}")));
+                Block::new(Vec2::new(100.0, 180.0)).show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(300.0, 320.0)).settle();
+    let back = fixture.part_rect(stack, STRIP_BACK).expect("the upper strip");
+    let forward = fixture.part_rect(stack, STRIP_FORWARD).expect("the lower strip");
+    let view = Rect::from_min_max(back.left_bottom(), forward.right_top());
+    let whole: Vec<usize> = (0..8).filter(|at| fixture.by_label(&format!("Few {at}")).is_some_and(|row| shows(view, row.rect))).collect();
+    assert!(!whole.is_empty(), "the fixture puts a list row whole in the view");
+    for at in whole {
+        assert!(paints_exact_text(&mut fixture, &format!("Few {at}")), "row {at} lies whole in the view and paints");
+    }
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    for step in 0..5 {
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        let focused = fixture.tree().focused_key();
+        let lead =
+            (0..8).find(|at| fixture.by_label(&format!("Few {at}")).is_some_and(|row| row.node == focused)).expect("the focus is on a list row");
+        let rect = fixture.by_label(&format!("Few {lead}")).expect("the lead row's node").rect;
+        assert!(shows(view, rect), "the lead row {lead} is in the view after {step} moves down: {rect:?} in {view:?}");
+        assert!(paints_exact_text(&mut fixture, &format!("Few {lead}")), "the lead row {lead} paints");
+    }
+}
+
 const CAPTION: &str = "Target caption";
 
 fn strip_field() -> Fixture {

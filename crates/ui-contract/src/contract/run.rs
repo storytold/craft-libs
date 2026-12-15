@@ -1219,9 +1219,11 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // Only a member in flow is judged: a part shown at a rect, and a control in a label scope, belong to the member
     // around them (a labelled control's pair is judged by the label step).
     let judged = !p.dropped && e.member() && matches!(at, ShowAt::Flow) && !scope::in_label(&ctx);
-    let cut = judged && scroll_member(ui, env, hit, facts.rule);
+    // A collection's rows are judged individually, so its root keeps its normal strip clip.
+    let strips = e.shape() != ShapeKind::Item;
+    let cut = judged && scroll_member(ui, env, hit, facts.rule, strips);
     let enclosing_row = env.view().scroll_reveal_row();
-    let strip_row = env.lazy.filter(|view| judged && enclosing_row.is_none() && view.whole_rows).and_then(|view| {
+    let strip_row = env.lazy.filter(|view| judged && strips && enclosing_row.is_none() && view.whole_rows).and_then(|view| {
         let row = view.rect_from(ui, hit);
         view.fits_strip_row(row).then_some((view, row))
     });
@@ -1626,9 +1628,9 @@ fn bar_line(env: &Env) -> Option<Id> {
 /// shows it only in part. Such a member is not shown until a scroll brings it in whole; it keeps its stop, so Tab
 /// reaches it and the reveal scrolls it in. In the run that paints, a member that is not itself a `rule` is noted to
 /// the line, so the rules before it show with it or not (`draw_bar_rules`).
-pub(crate) fn scroll_member(ui: &Ui, env: &Env, hit: Rect, rule: bool) -> bool {
+pub(crate) fn scroll_member(ui: &Ui, env: &Env, hit: Rect, rule: bool, strips: bool) -> bool {
     let ctx = ui.ctx();
-    let cut = cut_by_scroll_view(ui, env, hit);
+    let cut = cut_by_scroll_view(ui, env, hit, strips);
     if !rule
         && !crate::runtime::measure::active(ctx)
         && let Some(line) = bar_line(env)
@@ -1687,7 +1689,8 @@ fn draw_bar_rule(ui: &Ui, rule: &LineItem) {
 
 /// Bars show whole members horizontally. A strip-scrolled view shows whole rows vertically. A member larger
 /// than the view still shows in part so that it can be reached by scrolling.
-pub(crate) fn cut_by_scroll_view(ui: &Ui, env: &Env, rect: Rect) -> bool {
+/// Collection roots pass `strips = false` and are eligible only for horizontal bar clipping.
+pub(crate) fn cut_by_scroll_view(ui: &Ui, env: &Env, rect: Rect, strips: bool) -> bool {
     let Some(view) = env.lazy else { return false };
     let bar = view.axes.0 && env.values.get::<crate::contract::InBar>().0;
     if !view.whole_rows && !bar {
@@ -1696,7 +1699,7 @@ pub(crate) fn cut_by_scroll_view(ui: &Ui, env: &Env, rect: Rect) -> bool {
     crate::runtime::replay::note_whole_scroll_clipping(ui.ctx());
     let rect = view.rect_from(ui, rect);
     let room = view.rect.expand(0.5);
-    (view.fits_strip_row(rect) && (rect.top() < room.top() || rect.bottom() > room.bottom()))
+    (strips && view.fits_strip_row(rect) && (rect.top() < room.top() || rect.bottom() > room.bottom()))
         || (bar && rect.width() <= view.rect.width() + 0.5 && (rect.left() < room.left() || rect.right() > room.right()))
 }
 
