@@ -12,7 +12,7 @@ use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 
 use super::Plan;
-use super::pasteboard::{Item, RTF_TYPE, mime, pasteboard_type, plan_items};
+use super::pasteboard::{Item, RTF_TYPE, mime, plan_items, read_types};
 use crate::clipboard::types::{ClipboardError, RTF};
 
 /// Most types looked at.
@@ -87,7 +87,9 @@ pub(super) fn rtf(_state: &mut State, limit: u64, _offered: &mut Option<super::O
 }
 
 pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64, _offered: &mut Option<super::Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
-    match pasteboard_type(mime) {
+    let types = NSPasteboard::generalPasteboard().types();
+    let held = |name: &str| types.as_ref().is_some_and(|types| types.iter().any(|offered| offered.to_string() == name));
+    match read_types(mime).into_iter().find(|name| held(name)) {
         Some(name) => read_type(name, limit),
         None => Ok(None),
     }
@@ -114,9 +116,12 @@ pub(super) fn formats(_state: &mut State) -> Vec<String> {
 /// Whether the pasteboard holds the type [`encoded`] (or [`rtf`]) reads `mime` from, looked for among all of its types,
 /// so a type past the first [`MAX_TYPES`] that [`formats`] lists is still found. `None` for any other type.
 pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
-    let name = if mime == RTF { RTF_TYPE } else { pasteboard_type(mime)? };
+    let names = if mime == RTF { vec![RTF_TYPE] } else { read_types(mime) };
+    if names.is_empty() {
+        return None;
+    }
     let Some(types) = NSPasteboard::generalPasteboard().types() else { return Some(false) };
-    Some(types.iter().any(|offered| offered.to_string() == name))
+    Some(types.iter().any(|offered| names.contains(&offered.to_string().as_str())))
 }
 
 pub(super) fn owns(state: &mut State, _owner: &[u8]) -> Option<bool> {

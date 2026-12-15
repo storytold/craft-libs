@@ -144,7 +144,7 @@ fn every_flavour_is_kept_in_the_callers_order() {
     assert!(matches!(&plan.parts[2].content, Content::Bytes { data, .. } if *data == svg.data.as_slice()));
 
     let flavors = [Flavor::new("application/x-app-fragment", b"{}".to_vec()), Flavor::new(EMF, b"emf".to_vec()), Flavor::text("x")];
-    assert_eq!(parts(&Plan::new(&flavors, None)), [(2, TEXT)]);
+    assert_eq!(parts(&Plan::new(&flavors, None)), [(1, EMF), (2, TEXT)]);
     let flavors = [Flavor::new("application/x-app-fragment", b"{}".to_vec())];
     assert!(Plan::new(&flavors, None).parts.is_empty());
 }
@@ -273,14 +273,26 @@ fn the_pasteboard_gets_every_part_under_its_types() {
     assert_eq!(read.find(craft_tiff::tags::EXTRA_SAMPLES).and_then(|entry| entry.value.get_u64(0)), Some(2), "straight alpha");
 }
 
+// A PDF is read from Apple's own pasteboard type as well as `com.adobe.pdf`, the one a write sets, and both types
+// are listed as PDF.
+#[test]
+fn the_pasteboard_reads_a_pdf_from_either_type() {
+    use super::pasteboard::{APPLE_PDF_TYPE, mime, read_types};
+    use crate::clipboard::types::{PDF, SVG};
+    assert_eq!(read_types(PDF), ["com.adobe.pdf", APPLE_PDF_TYPE]);
+    assert_eq!(read_types(SVG), ["public.svg-image"]);
+    assert_eq!(mime(APPLE_PDF_TYPE), Some(PDF));
+}
+
 // On Windows every part goes in the caller's order under its formats: text as UTF-16 with its NUL, HTML with its
 // CF_HTML header, a bitmap as PNG (encoded when the pixels come first), as CF_DIBV5 that reads back as its pixels,
-// and over white as CF_DIB, and copied files as CF_HDROP. A PDF has no Windows format.
+// and over white as CF_DIB, copied files as CF_HDROP, a PDF under both names Adobe apps read and an EMF as an
+// enhanced metafile.
 #[test]
 fn windows_gets_every_part_under_its_formats() {
     use super::win_formats::{CF_HDROP, CF_UNICODETEXT, Format, formats, plan_formats};
     use crate::clipboard::dib::{CF_DIB, CF_DIBV5, Decoded, dib_image};
-    use crate::clipboard::types::{HTML, MATHML, PDF, RTF, SVG};
+    use crate::clipboard::types::{EMF, HTML, MATHML, PDF, RTF, SVG};
 
     let (_dir, files, _) = files_in(&["a.svg"]);
     let flavors = [
@@ -291,6 +303,7 @@ fn windows_gets_every_part_under_its_formats() {
         Flavor::new(MATHML, b"<math/>".to_vec()),
         Flavor::new(SVG, b"<svg/>".to_vec()),
         Flavor::new(PDF, b"%PDF".to_vec()),
+        Flavor::new(EMF, b"emf".to_vec()),
         Flavor::files(&files),
     ];
     let plan = Plan::new(&flavors, None);
@@ -308,6 +321,9 @@ fn windows_gets_every_part_under_its_formats() {
             Format::Registered("MathML"),
             Format::Registered("MathML Presentation"),
             Format::Registered("image/svg+xml"),
+            Format::Registered("Portable Document Format"),
+            Format::Registered("application/pdf"),
+            Format::EnhMetafile,
             Format::Standard(CF_HDROP),
         ]
     );

@@ -15,10 +15,10 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use clipboard_win::{Clipboard, EnumFormats, formats as cf, raw};
 
-use super::win_formats::{self, Format, HTML_FORMAT, MATHML_FORMATS, PNG_FORMAT, RTF_FORMAT, SVG_FORMAT};
+use super::win_formats::{self, Format, HTML_FORMAT, MATHML_FORMATS, PDF_FORMATS, PNG_FORMAT, RTF_FORMAT, SVG_FORMAT};
 use super::{MAX_FILE_LIST_BYTES, Plan, drop_files_within, read_enhmetafile_with, read_padded, read_stable, utf16_prefix, utf16_text};
 use crate::clipboard::dib::{Copied, Decoded, png_image, read_dibs, read_result};
-use crate::clipboard::types::{ClipboardError, ClipboardImage, EMF, EPS, HTML, MATHML, PNG, RTF, SVG, TEXT, URI_LIST};
+use crate::clipboard::types::{ClipboardError, ClipboardImage, EMF, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST};
 
 /// The registered format the owner marker goes under.
 const OWNER_FORMAT: &str = "Craft Clipboard Owner";
@@ -56,6 +56,7 @@ fn set(format: Format<'_>, bytes: &[u8]) -> Result<(), String> {
     let id = match format {
         Format::Standard(id) => id,
         Format::Registered(name) => register(name).ok_or_else(|| format!("couldn't register {name}"))?,
+        Format::EnhMetafile => return craft_win32::set_clipboard_enhmetafile(bytes).map_err(|error| format!("{format:?}: {error}")),
     };
     raw::set_without_clear(id, bytes).map_err(|error| format!("{format:?}: {error}"))
 }
@@ -99,6 +100,7 @@ pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64, _offered: &mut
         SVG => SVG_FORMAT,
         PNG => PNG_FORMAT,
         EMF => return read_enhmetafile(limit),
+        PDF => return read_padded(mime, limit, |padded| read_first_registered(&PDF_FORMATS, padded)),
         EPS => return read_padded(mime, limit, |padded| read_first_registered(&EPS_FORMATS, padded)),
         _ => return Ok(None),
     };
@@ -270,6 +272,7 @@ fn mime(format: u32, name: Option<&str>) -> Option<&'static str> {
         cf::CF_ENHMETAFILE => Some(EMF),
         _ => match name? {
             name if EPS_FORMATS.iter().any(|format| format.eq_ignore_ascii_case(name)) => Some(EPS),
+            name if PDF_FORMATS.iter().any(|format| format.eq_ignore_ascii_case(name)) => Some(PDF),
             HTML_FORMAT => Some(HTML),
             PNG_FORMAT => Some(PNG),
             SVG_FORMAT => Some(SVG),
@@ -307,6 +310,7 @@ pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
         RTF => RTF_FORMAT,
         EMF => return Some(raw::is_format_avail(cf::CF_ENHMETAFILE)),
         EPS => return Some(EPS_FORMATS.into_iter().any(|name| register(name).is_some_and(raw::is_format_avail))),
+        PDF => return Some(PDF_FORMATS.into_iter().any(|name| register(name).is_some_and(raw::is_format_avail))),
         _ => return None,
     };
     let Some(format) = register(name) else { return Some(false) };

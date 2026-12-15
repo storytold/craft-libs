@@ -10,8 +10,8 @@
 //!   write tells whether the copy is still ours.
 //! - Windows: one opening of the clipboard, emptied and given every format: `CF_UNICODETEXT`, CF_HTML
 //!   (`HTML Format`), `Rich Text Format`, MathML, SVG (`image/svg+xml`), `PNG`, the pixels as `CF_DIBV5` and over
-//!   white as `CF_DIB`, the file list as `CF_HDROP`, and the owner marker last. A PDF has no standard Windows format
-//!   and is left out.
+//!   white as `CF_DIB`, the file list as `CF_HDROP`, PDF (`Portable Document Format` and `application/pdf`), an enhanced
+//!   metafile (`CF_ENHMETAFILE`), and the owner marker last.
 //! - Wayland (`data-control`, else `wl_data_device`): one offer of every part, the file list (`text/uri-list` and
 //!   GNOME Files' list) among them, and the owner marker.
 //! - X11: a native offer that serves every part, with the file list's paths prepared once; the native reader
@@ -20,7 +20,7 @@
 //! On Wayland the text also goes under every plain-text name, on X11 under its UTF-8 names (`UTF8_STRING`,
 //! `text/plain` and `text/plain;charset=utf-8`). A bitmap given as pixels only is offered as PNG
 //! on Windows, Wayland and X11 (encoded here) and as TIFF on macOS. Reading another program's RTF, SVG and PDF works
-//! on all four (PDF except on Windows).
+//! on all four.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -111,7 +111,7 @@ impl Offer {
 }
 
 /// The flavours a write carries as the caller's own bytes, under each platform's names for them.
-const BYTE_TYPES: [&str; 6] = [TEXT, HTML, RTF, MATHML, SVG, PDF];
+const BYTE_TYPES: [&str; 7] = [TEXT, HTML, RTF, MATHML, SVG, PDF, EMF];
 
 /// What one part of a write holds.
 enum Content<'a> {
@@ -382,7 +382,7 @@ pub(super) fn read_rtf(offer: &mut Offer, limit: u64, offered: &mut Option<Offer
 }
 
 /// The clipboard's bytes of `mime` ([`SVG`], [`PDF`], [`PNG`], [`EMF`] or [`EPS`]), at most `limit` of them. `None`
-/// for any other type, and where the platform has no format for it (PDF on Windows).
+/// for any other type.
 pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
     if ![SVG, PDF, PNG, EMF, EPS].contains(&mime) {
         return Ok(None);
@@ -576,8 +576,7 @@ pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
     })
 }
 
-/// Whether the offer holds `mime`. [`RTF`], [`SVG`] and [`PNG`] on Windows, and [`RTF`], [`SVG`], [`PDF`] and [`PNG`]
-/// on macOS, are looked up by the one format [`read_rtf`] or [`read_encoded`] reads, so a bitmap in another format does not count as PNG, and a
+/// Whether the offer holds `mime`. [`RTF`], [`SVG`], [`PDF`] and [`PNG`] on Windows and macOS, are looked up by the one format [`read_rtf`] or [`read_encoded`] reads, so a bitmap in another format does not count as PNG, and a
 /// format past the fixed count [`formats`] lists is still found. Any other type is looked up in [`formats`], which
 /// is asked once and kept in `offered` for the next lookup.
 pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Offered>) -> bool {
@@ -687,7 +686,7 @@ fn trim_padding(mime: &str, mut bytes: Vec<u8>) -> Vec<u8> {
             let end = bytes.as_chunks::<2>().0.iter().rposition(|unit| *unit != [0, 0]).map_or(0, |unit| 2 * unit + 2);
             bytes.truncate(end);
         }
-        SVG => {
+        SVG | PDF => {
             let end = bytes.iter().rposition(|&byte| byte != 0).map_or(0, |at| at + 1);
             bytes.truncate(end);
         }

@@ -13,6 +13,8 @@ pub(super) const RTF_TYPE: &str = "public.rtf";
 pub(super) const SVG_TYPE: &str = "public.svg-image";
 /// PDF's pasteboard type (`NSPasteboardTypePDF`).
 pub(super) const PDF_TYPE: &str = "com.adobe.pdf";
+/// The type some PDF-writing apps (Preview among them) put a PDF under. Read only.
+pub(super) const APPLE_PDF_TYPE: &str = "Apple PDF pasteboard type";
 /// PNG's pasteboard type (`NSPasteboardTypePNG`).
 pub(super) const PNG_TYPE: &str = "public.png";
 /// TIFF's pasteboard type (`NSPasteboardTypeTIFF`), the bitmap type every macOS app reads.
@@ -38,6 +40,14 @@ pub(super) fn pasteboard_type(mime: &str) -> Option<&'static str> {
     }
 }
 
+/// The pasteboard types a read of `mime` takes its bytes from, the first one held first.
+pub(super) fn read_types(mime: &str) -> Vec<&'static str> {
+    match mime {
+        PDF => vec![PDF_TYPE, APPLE_PDF_TYPE],
+        mime => pasteboard_type(mime).into_iter().collect(),
+    }
+}
+
 /// The MIME type a pasteboard type is read as, for `formats`; `None` for types nothing reads.
 pub(super) fn mime(name: &str) -> Option<&'static str> {
     match name {
@@ -45,7 +55,7 @@ pub(super) fn mime(name: &str) -> Option<&'static str> {
         HTML_TYPE => Some(HTML),
         PNG_TYPE | TIFF_TYPE => Some(PNG),
         SVG_TYPE => Some(SVG),
-        PDF_TYPE => Some(PDF),
+        PDF_TYPE | APPLE_PDF_TYPE => Some(PDF),
         EPS_TYPE => Some(EPS),
         "public.file-url" => Some(URI_LIST),
         RTF_TYPE => Some(RTF),

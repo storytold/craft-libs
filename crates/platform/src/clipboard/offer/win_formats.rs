@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use super::{Content, Part, Plan, wrap_cf_html};
 use crate::clipboard::dib::{CF_DIB, CF_DIBV5, dibv5, opaque_bmp, png as encode_png};
-use crate::clipboard::types::{HTML, MATHML, RTF, SVG, TEXT};
+use crate::clipboard::types::{EMF, HTML, MATHML, PDF, RTF, SVG, TEXT};
 
 /// `CF_UNICODETEXT`'s format number.
 pub(super) const CF_UNICODETEXT: u32 = 13;
@@ -20,6 +20,8 @@ pub(super) const HTML_FORMAT: &str = "HTML Format";
 pub(super) const PNG_FORMAT: &str = "PNG";
 /// SVG markup's registered format, named by its MIME type as browsers and drawing programs name it.
 pub(super) const SVG_FORMAT: &str = SVG;
+/// The registered formats PDF goes under, the one Adobe apps read first: its name, then its MIME type.
+pub(super) const PDF_FORMATS: [&str; 2] = ["Portable Document Format", PDF];
 /// The clipboard format names for MathML that Windows programs read (W3C MathML 3 §6.2.4; Office
 /// reads and writes both).
 pub(super) const MATHML_FORMATS: [&str; 2] = ["MathML", "MathML Presentation"];
@@ -29,6 +31,8 @@ pub(super) const MATHML_FORMATS: [&str; 2] = ["MathML", "MathML Presentation"];
 pub(super) enum Format<'a> {
     Standard(u32),
     Registered(&'a str),
+    /// An enhanced metafile (`CF_ENHMETAFILE`), which the clipboard holds as a handle made from the EMF file's bytes.
+    EnhMetafile,
 }
 
 /// UTF-16LE text with its terminating NUL, as Windows text formats hold it.
@@ -59,7 +63,7 @@ pub(super) fn plan_formats<'a>(plan: &'a Plan<'_>) -> Vec<(usize, Format<'a>, Co
 }
 
 /// The formats one part of a write goes under, in the order they are set, each with its bytes and the index of the
-/// flavour they come from. A PDF has no standard Windows format, so it gives none. A bitmap's `PNG` is the caller's
+/// flavour they come from. A bitmap's `PNG` is the caller's
 /// when it is the bitmap's PNG ([`given_png`](super::Picture::given_png)), else its pixels encoded; its pixels also
 /// go as `CF_DIBV5` and, over white, as `CF_DIB`, for apps that read a bitmap's alpha as black.
 pub(super) fn formats<'a>(part: &'a Part<'_>) -> Vec<(usize, Format<'a>, Cow<'a, [u8]>)> {
@@ -75,6 +79,8 @@ pub(super) fn formats<'a>(part: &'a Part<'_>) -> Vec<(usize, Format<'a>, Cow<'a,
                 MATHML_FORMATS.into_iter().map(|name| (index, Format::Registered(name), Cow::Owned(bytes.clone()))).collect()
             }
             SVG => vec![(index, Format::Registered(SVG_FORMAT), Cow::Borrowed(*data))],
+            PDF => PDF_FORMATS.into_iter().map(|name| (index, Format::Registered(name), Cow::Borrowed(*data))).collect(),
+            EMF => vec![(index, Format::EnhMetafile, Cow::Borrowed(*data))],
             _ => Vec::new(),
         },
         Content::Picture(picture) => {

@@ -17,7 +17,7 @@ pub const PNG: &str = "image/png";
 pub const SVG: &str = "image/svg+xml";
 /// `application/pdf`.
 pub const PDF: &str = "application/pdf";
-/// `image/emf`: an enhanced metafile, the vector art Windows programs copy (`CF_ENHMETAFILE`). Read only.
+/// `image/emf`: an enhanced metafile, the vector art Windows programs copy (`CF_ENHMETAFILE`). A write offers it on Windows only.
 pub const EMF: &str = "image/emf";
 /// `application/postscript`: Encapsulated PostScript. Read only; a write does not offer it.
 pub const EPS: &str = "application/postscript";
