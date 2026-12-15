@@ -1603,6 +1603,9 @@ impl Body<'_> {
                     let owed = t.hcover.min(n);
                     t.hcover -= owed;
                     n -= owed;
+                    let omitted = t.hcover_omitted.min(n);
+                    t.hcover_omitted -= omitted;
+                    n -= omitted;
                     let occupied = t.row.iter().fold(0usize, |cols, c| cols.saturating_add(c.colspan.max(1) as usize));
                     n = n.min(craft_wordmodel::table::MAX_COLS.saturating_sub(occupied));
                     if n > 1 {
@@ -1687,6 +1690,7 @@ impl Body<'_> {
             rows: Vec::new(),
             row: Vec::new(),
             hcover: 0,
+            hcover_omitted: 0,
             row_repeat: 1,
             widths: Vec::new(),
             shares: Vec::new(),
@@ -1708,6 +1712,7 @@ impl Body<'_> {
             t.row_background = background;
             t.row.clear();
             t.hcover = 0;
+            t.hcover_omitted = 0;
             t.row_repeat = repeat_count(a, "table:number-rows-repeated", craft_wordmodel::table::MAX_ROWS);
             // Discarded rows leave their properties behind: drop them before checking whether a
             // retained row may still take properties of its own.
@@ -2232,6 +2237,7 @@ impl Body<'_> {
                     span = room;
                 }
             }
+            let source_copies = copies;
             if copies > 1 {
                 // The copies after the first are paid from the document's budgets (the content
                 // inside the cell, nested tables included, weighs in); once either is spent the
@@ -2242,8 +2248,12 @@ impl Body<'_> {
                 self.repeat_budget.weight -= cost.weight * (copies - 1);
                 self.repeat_budget.cells -= cost.cells * (copies - 1);
             }
+            let omitted = source_copies.saturating_sub(copies);
             // Every retained copy of a spanning cell is owed its own covered columns.
             t.hcover = span.saturating_sub(1).saturating_mul(copies);
+            // Copies the budget dropped leave their covered placeholders to be consumed silently
+            // with the row, so they cannot turn into covered cells (or vertical merges in to_doc).
+            t.hcover_omitted = span.saturating_sub(1).saturating_mul(omitted);
             let mut at = occupied;
             for _ in 0..copies {
                 let mut copy = cell.clone();

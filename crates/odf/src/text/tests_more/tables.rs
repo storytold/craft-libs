@@ -406,6 +406,32 @@ fn repeated_spanning_cells_respect_the_column_cap() {
     assert!(row.last().is_some_and(|c| c.covered));
 }
 
+#[test]
+fn spanning_copies_dropped_by_the_budget_leave_no_covered_placeholders() {
+    // Exhaust the cell budget, then two rows each hold a colspan-2 cell repeated twice and two
+    // covered cells. Only one spanning copy fits; the second copy's covered placeholder must be
+    // consumed with the row, not kept as a covered cell that to_doc turns into a vertical merge.
+    let first = r#"<table:table-row table:number-rows-repeated="32767"><table:table-cell table:number-columns-repeated="63"><text:p>x</text:p></table:table-cell></table:table-row>"#;
+    let spend = r#"<table:table-row table:number-rows-repeated="100"><table:table-cell><text:p>x</text:p></table:table-cell></table:table-row>"#;
+    let target = r#"<table:table-row><table:table-cell table:number-columns-spanned="2" table:number-columns-repeated="2"><text:p>t</text:p></table:table-cell><table:covered-table-cell table:number-columns-repeated="2"/></table:table-row>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table>{first}{spend}{target}{target}</table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    for row in &t.rows[t.rows.len() - 2..] {
+        assert_eq!(row.len(), 1, "the dropped spanning copy left no covered placeholder");
+        assert!(row.iter().all(|c| !c.covered), "no covered placeholder is kept");
+    }
+    // And converting to the document model invents no vertical merge there.
+    let d = craft_flow::to_doc(&f);
+    let dt = d.body.iter().find_map(|b| b.as_table()).expect("a table");
+    for row in &dt.rows[dt.rows.len() - 2..] {
+        assert_eq!(row.cells.len(), 1, "the last rows keep their spanning cell only");
+        assert!(row.cells.iter().all(|c| c.props.vmerge == craft_wordmodel::props::VMerge::None), "no vertical merge is invented");
+    }
+}
+
 /// Cells in `blocks`, the tables nested in them counted too.
 fn all_cells(blocks: &[FBlock]) -> usize {
     blocks
