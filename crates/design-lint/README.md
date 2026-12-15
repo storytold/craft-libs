@@ -105,6 +105,34 @@ craft-design-lint check --baseline design-lint-baseline.toml
 
 The baseline stores error-finding counts per file and rule. The check fails when a count rises (a new file or rule counts from zero) and prints the findings of the rising files and rules. A file that does not parse always fails, and no baseline is written while one exists.
 
+## Time bounds in tests
+
+```
+craft-design-lint time-bounds [--root DIR] [--baseline FILE | --write-baseline FILE | --all]
+```
+
+`time-bounds` scans `.rs` files under `crates/`, skipping `fixtures` folders. It reports test code that bounds wall-clock time. Such a test fails when a busy runner is slow.
+
+| Rule | Flags |
+|---|---|
+| `time-bound` | `assert!`, `debug_assert!` or `prop_assert!` whose condition holds only while a clock reading stays under a limit (`t.elapsed() < limit`, `Instant::now() < deadline`, `limit > took`); `assert_eq!` and its variants with a clock reading on either side; a `then` or `else` block that panics once a clock reading passes a limit |
+| `time-bound/marker` | a `// time-bound: allow(..)` marker that has no reason, is malformed, or covers nothing |
+| `parse` | Syntax errors in files the check parses. It parses files that can hold a finding or declare an out-of-line module. It also parses a file if the initial scan skips more whitespace and comment bytes than the file contains. It reports files larger than 16 MiB and gives their size without reading them. |
+
+A clock reading is a measured span (`elapsed`, `duration_since` and its `saturating_` and `checked_` forms, or the difference of two instants) or the current instant (`Instant::now()`, `SystemTime::now()`, or a module's `now()` such as `motion::now()`). Method calls and arithmetic can carry a reading through operations such as `min`, `max`, and `saturating_add`. A `let` or an assignment can store a reading in a local. The check skips span-reading methods on a local that a `let` binds to a non-clock value, such as a controllable clock.
+
+A local set to `Instant::now()` or `SystemTime::now()` holds a sample. A local set to an offset instant such as `Instant::now() + wait` holds a deadline. Subtracting an untracked duration from an instant keeps the instant's classification. The check flags a comparison that requires a sample to be earlier than a deadline. A lower bound such as `t.elapsed() >= wait` or `Instant::now() >= deadline` passes on a slow runner. The time left until a kept instant (`deadline.saturating_duration_since(Instant::now())`) shrinks on a slow runner, so the check flags `remaining > Duration::ZERO`.
+
+The check also flags a lower bound on a fixed duration minus elapsed time, such as `WAIT.saturating_sub(start.elapsed()) > Duration::ZERO`. An upper bound inside a disjunction with a literal `true` operand is exempt from the check.
+
+A block or an `if` expression can return a reading through a tail expression. A `match` can return one through an arm body. The check tracks possible values after an `if`, a `match`, or a loop, including both elapsed and remaining time. A match with arms merges their outputs. The check tracks values across loop iterations and includes paths that skip a `for` or `while` body. Values at a trailing `break` contribute to the state after the loop. After the file-wide loop pass limit, the check scans each loop body once and merges its result with the entry state. It also tracks paths that skip the right operand of `&&` or `||` and classifies arithmetic operands in evaluation order. In a condition, a true `&&` result or a false `||` result requires the right operand to run. A `for`, `while let`, or `if let` pattern shadows outer locals in its body. A `let` chain also uses the new binding for later conditions. A `match` arm's pattern shadows outer locals in the guard and body of that arm. The check scans closures and async blocks and confines their assignments to their bodies.
+
+Test code is a test file (`tests.rs`, `*_test.rs`, `*_tests.rs`, a `tests_*` file or folder, anything under `tests/` or `benches/`, a `testing` folder below `src/`, `crates/testkit`), a file that test code declares with `mod`, a file with `#![cfg(test)]`, an item under `#[cfg(test)]`, or a function with a test attribute. The check also treats an explicit Cargo `[[test]]` target and the modules it declares as test code. Out-of-line module declarations may contain nested block comments. When a declaration loads a file using `#[path = "..."]`, the check looks for that file's child modules beside the file. For a plain declaration that loads `name.rs`, the check looks under `name/`. The check skips tests inside `proptest!` bodies.
+
+Replace a time bound with a deterministic check: count the work done or assert a cap on it, wait on a handshake (a channel, a barrier, a flag the code under test sets), or pass the code a clock the test controls. A test whose purpose is timing takes `// time-bound: allow(<reason>)` at the end of the flagged line, or alone on the line above it. A standalone marker skips blank lines, line comments, and block comments. It covers the whole test function when the next code line starts the function's first attribute other than a doc comment, its signature, or `fn`.
+
+`design/time-bounds.toml` lists the files that had time bounds when the check was added, with a count per file. The check fails when a file has more findings than its entry (a file that is not listed counts from zero) and prints the new findings. When a fix removes a site, the check passes and names the file: lower its count, or delete the file's table when the count reaches 0. Do not raise a count or regenerate the file to make room for a new bound. CI's Linux lint leg runs `cargo run --locked -q -p craft-design-lint -- time-bounds` on every pull request. The `--all` option lists every site without failing and counts the files sent to the parser. The library report also counts the markers it recognizes, including malformed and unused markers.
+
 ## Workspace check
 
 `craft-design-lint structure --config design-lint.toml` from the repository root runs the structure checks and, over the config's paths, every rule of the egui-ban and API tables. The layer map is the rules' scope: a file's layer comes from the map, "allowed in" locations from spec 24.1 (`runtime::egui` and its submodules), egui linkage from `cargo metadata` dependencies, and `harness = false` targets from the `[[test]]` tables. Exit code 1 on any error. `cargo test -p craft-design-lint --test workspace` runs the same check.

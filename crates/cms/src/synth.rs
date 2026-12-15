@@ -830,6 +830,149 @@ fn lut_profile<F: Forward + ?Sized>(model: &F, a2b: Clut, paper: [f64; 3], p: &C
         gray_trc: None,
         a2b: [Some(a2b.clone()), Some(a2b.clone()), Some(a2b)],
         b2a: [Some(b0), Some(b1), Some(b2)],
+        gamut: None,
+        bytes: None,
+        hash: Default::default(),
+    }
+    .with_encoded_bytes())
+}
+
+/// Grid points per input channel of [`cmyk_output_profile`]'s CMYK → Lab table.
+pub const OUTPUT_A2B_GRID: usize = 9;
+/// Grid points per Lab channel of [`cmyk_output_profile`]'s Lab → CMYK tables.
+pub const OUTPUT_B2A_GRID: usize = 17;
+/// Grid points per Lab channel of [`cmyk_output_profile`]'s gamut table.
+pub const OUTPUT_GAMUT_GRID: usize = 9;
+/// Largest CIEDE2000 difference at which [`cmyk_output_profile`]'s gamut tag counts a color as
+/// reproduced.
+pub const OUTPUT_GAMUT_DELTA_E: f64 = 3.0;
+/// The sample of the gamut tag's 4096-entry output curve that stands for
+/// [`OUTPUT_GAMUT_DELTA_E`].
+const GAMUT_CUTOFF_SAMPLE: usize = 100;
+/// The CIEDE2000 difference the gamut table's largest value stands for, chosen so that
+/// [`OUTPUT_GAMUT_DELTA_E`] falls exactly on [`GAMUT_CUTOFF_SAMPLE`].
+const GAMUT_ERROR_RANGE: f64 = OUTPUT_GAMUT_DELTA_E * 4095.0 / GAMUT_CUTOFF_SAMPLE as f64;
+
+/// A CMYK output profile sampled from conversions, with a Lab PCS in ICC v4 encoding:
+/// `to_lab` (CMYK → media-relative Lab) in a 9⁴ table for every intent, and Lab → CMYK in 17³
+/// tables: `mapped` (gamut-mapped) for the perceptual and saturation intents, `colorimetric`
+/// for the colorimetric intent. The gamut tag marks a Lab color as in gamut when it separates
+/// through `colorimetric` into the inks the table stores and comes back through `to_lab` within
+/// [`OUTPUT_GAMUT_DELTA_E`]. Colors are judged at the nodes of a 9³ grid, and a color between
+/// nodes by the interpolated error, so near the gamut boundary the tag is approximate.
+/// The tables sample Lab at the nodes of the ICC v4 encoding, which puts no node at a* = 0 or
+/// b* = 0; neutral colors between nodes are interpolated. The perceptual AToB table holds the
+/// same media-relative values as the colorimetric one.
+/// The media white point is `paper` (absolute XYZ, D50), which the ICC-absolute colorimetric
+/// intent reproduces. A `paper` that ICC fixed point can't store as a positive number, and a
+/// conversion that gives a value that is not finite, are refused with
+/// [`CmsError::InvalidArgument`].
+///
+/// The profile carries every tag ICC.1 requires of an output profile; Windows refuses a CMYK
+/// profile without the tables of all three intents and the gamut tag.
+pub fn cmyk_output_profile(
+    description: &str,
+    copyright: &str,
+    paper: [f64; 3],
+    to_lab: impl Fn([f32; 4]) -> [f32; 3],
+    mapped: impl Fn([f32; 3]) -> [f32; 4],
+    colorimetric: impl Fn([f32; 3]) -> [f32; 4],
+) -> Result<Profile, CmsError> {
+    if !paper.iter().all(|v| math::fits_s15f16(*v) && math::s15f16_round(*v) > 0.0) {
+        return Err(invalid_arg(format!("paper XYZ {paper:?} must stay positive in ICC fixed point")));
+    }
+    // Every value a conversion gives is checked before it is clipped or compared.
+    let not_finite = std::cell::Cell::new(false);
+    let checked = |v: &[f32]| not_finite.set(not_finite.get() || !v.iter().all(|x| x.is_finite()));
+    let to_lab = |c: [f32; 4]| {
+        let l = to_lab(c);
+        checked(&l);
+        l
+    };
+    let mapped = |l: [f32; 3]| {
+        let c = mapped(l);
+        checked(&c);
+        c
+    };
+    let colorimetric = |l: [f32; 3]| {
+        let c = colorimetric(l);
+        checked(&c);
+        c
+    };
+    let unit = |i: usize, n: usize| i as f32 / (n - 1) as f32;
+    // Values are stored as 16-bit numbers; quantize as the file will.
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() / 65535.0;
+    let encode = |l: [f32; 3]| [l[0] / 100.0, (l[1] + 128.0) / 255.0, (l[2] + 128.0) / 255.0].map(q);
+    let lab_node = |i: usize, n: usize| {
+        let [l, a, b] = [2, 1, 0].map(|d| unit(i / n.pow(d) % n, n));
+        [l * 100.0, a * 255.0 - 128.0, b * 255.0 - 128.0]
+    };
+    let mut a2b = Vec::with_capacity(OUTPUT_A2B_GRID.pow(4) * 3);
+    for i in 0..OUTPUT_A2B_GRID.pow(4) {
+        let cmyk = [3, 2, 1, 0].map(|d| unit(i / OUTPUT_A2B_GRID.pow(d) % OUTPUT_A2B_GRID, OUTPUT_A2B_GRID));
+        a2b.extend(encode(to_lab(cmyk)));
+    }
+    let b2a_of = |from_lab: &dyn Fn([f32; 3]) -> [f32; 4]| {
+        let mut b2a = Vec::with_capacity(OUTPUT_B2A_GRID.pow(3) * 4);
+        for i in 0..OUTPUT_B2A_GRID.pow(3) {
+            b2a.extend(from_lab(lab_node(i, OUTPUT_B2A_GRID)).map(q));
+        }
+        b2a
+    };
+    let (b2a_mapped, b2a) = (b2a_of(&mapped), b2a_of(&colorimetric));
+    if not_finite.get() {
+        return Err(invalid_arg("a conversion gave a value that is not a finite number"));
+    }
+    let a2b = Clut::new(vec![OUTPUT_A2B_GRID; 4], 3, a2b)?;
+    let b2a_mapped = Clut::new(vec![OUTPUT_B2A_GRID; 3], 4, b2a_mapped)?;
+    let b2a = Clut::new(vec![OUTPUT_B2A_GRID; 3], 4, b2a)?;
+    // The gamut table stores each node's round-trip error through the colorimetric tables, and
+    // its output curve turns the interpolated error into 0 (in gamut) or 1, so a color between
+    // nodes is judged by its own interpolated error. An error within the cutoff is rounded down
+    // and one past it is rounded up, so each node stays on its side of the cutoff.
+    let mut gamut = Vec::with_capacity(OUTPUT_GAMUT_GRID.pow(3));
+    let (mut inks, mut back) = ([0.0f32; 4], [0.0f32; 3]);
+    for i in 0..OUTPUT_GAMUT_GRID.pow(3) {
+        let want = lab_node(i, OUTPUT_GAMUT_GRID);
+        let node = [2, 1, 0].map(|d| unit(i / OUTPUT_GAMUT_GRID.pow(d) % OUTPUT_GAMUT_GRID, OUTPUT_GAMUT_GRID));
+        b2a.eval(&node, &mut inks)?;
+        a2b.eval(&inks, &mut back)?;
+        let back = [back[0] * 100.0, back[1] * 255.0 - 128.0, back[2] * 255.0 - 128.0];
+        let delta_e = math::delta_e2000(want.map(f64::from), back.map(f64::from));
+        let scaled = (delta_e / GAMUT_ERROR_RANGE).clamp(0.0, 1.0) * 65535.0;
+        let stored = if delta_e <= OUTPUT_GAMUT_DELTA_E { scaled.floor() } else { scaled.ceil() };
+        gamut.push((stored / 65535.0) as f32);
+    }
+    // The cutoff falls on sample GAMUT_CUTOFF_SAMPLE, which is still 0; the curve rises after it.
+    let step = Curve::Table((0..4096).map(|j| if j <= GAMUT_CUTOFF_SAMPLE { 0.0 } else { 1.0 }).collect());
+    // A curves sit on the device side (the gamut tag's is its one output), B curves on the PCS side.
+    let table = |inputs: usize, outputs: usize, clut: Clut, out: Curve| Lut {
+        kind: LutKind::Ab,
+        inputs,
+        outputs,
+        stages: vec![Stage::Curves(vec![Curve::Identity; inputs]), Stage::Clut(clut), Stage::Curves(vec![out; outputs])],
+    };
+    let a2b = table(4, 3, a2b, Curve::Identity);
+    let b2a_mapped = table(3, 4, b2a_mapped, Curve::Identity);
+    let b2a = table(3, 4, b2a, Curve::Identity);
+    let gamut = table(3, 1, Clut::new(vec![OUTPUT_GAMUT_GRID; 3], 1, gamut)?, step);
+    Ok(Profile {
+        version: (4, 0x30),
+        class: ProfileClass::Output,
+        color_space: ColorSpace::Cmyk,
+        pcs: Pcs::Lab,
+        rendering_intent: Intent::RelativeColorimetric,
+        description: description.into(),
+        copyright: copyright.into(),
+        white_point: paper.map(math::s15f16_round),
+        black_point: None,
+        chad: None,
+        matrix: None,
+        trc: None,
+        gray_trc: None,
+        a2b: [Some(a2b.clone()), Some(a2b.clone()), Some(a2b)],
+        b2a: [Some(b2a_mapped.clone()), Some(b2a), Some(b2a_mapped)],
+        gamut: Some(gamut),
         bytes: None,
         hash: Default::default(),
     }

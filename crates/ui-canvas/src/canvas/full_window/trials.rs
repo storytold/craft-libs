@@ -74,6 +74,61 @@ fn a_short_full_window_dialog_keeps_its_footer_layout() {
     assert!(preview.min.y < ok.max.y && preview.max.y > ok.min.y, "the control stays beside the buttons: {preview:?} {ok:?}");
 }
 
+/// A wide window for a full-window dialog with side columns.
+const WIDE_WINDOW: egui::Vec2 = egui::Vec2::new(1400.0, 700.0);
+/// How far two measured edges may differ: half a point of rounding.
+const HALF_POINT: f32 = 0.5;
+/// How much narrower the column gets at least when the footer narrows.
+const NARROWER: f32 = 1.0;
+
+/// The last side column, filling the rest, takes the room a footer wider than it leaves in the side region, so no
+/// empty strip stands between the column and the dialog's edge (photocraft#17127); with a narrower footer it goes back
+/// to its content's width.
+#[trial]
+fn a_last_side_column_fills_the_room_a_wider_footer_leaves() {
+    use crate::dialog::FullWindowSide;
+    let wide_footer = std::rc::Rc::new(Cell::new(true));
+    let column = std::rc::Rc::new(Cell::new(egui::Rect::NOTHING));
+    let (wide, seen) = (std::rc::Rc::clone(&wide_footer), std::rc::Rc::clone(&column));
+    let mut fixture = crate::testing::Fixture::new(move |ui| {
+        let mut open = true;
+        let mut buttons = vec![FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)];
+        if wide.get() {
+            buttons.push(FooterButton::new("Save Settings for Later Use", DialogRole::Other).stays_open(true));
+            buttons.push(FooterButton::new("Load Settings from a File", DialogRole::Other).stays_open(true));
+        }
+        let seen = std::rc::Rc::clone(&seen);
+        FullWindowDialog::new("Develop")
+            .opened(Bind::bound(&mut open))
+            .buttons(buttons)
+            .sides(move |ui, _| {
+                let shown = FullWindowSide::new("Settings").fill_rest().show(ui, |ui, _| {
+                    crate::display::Text::new("Exposure").show(ui);
+                });
+                seen.set(shown.output.response.rect);
+            })
+            .show(ui, |ui, _| {
+                crate::display::Text::new("Canvas").show(ui);
+            });
+    });
+    fixture.window(WIDE_WINDOW).settle();
+    let first = fixture.by_label("OK").expect("OK is shown").rect;
+    let last = fixture.by_label("Load Settings from a File").expect("the last button is shown").rect;
+    let canvas = fixture.by_label("Canvas").expect("the body is shown").rect;
+    let filled = column.get();
+    assert!(filled.min.x > canvas.max.x, "the column stays beside the body: {filled:?} {canvas:?}");
+    let row = first.union(last);
+    assert!(
+        filled.min.x <= row.min.x + HALF_POINT && filled.max.x >= row.max.x - HALF_POINT,
+        "the column spans the footer's button row: {filled:?} {row:?}"
+    );
+
+    wide_footer.set(false);
+    fixture.settle();
+    let narrow = column.get();
+    assert!(narrow.width() < filled.width() - NARROWER, "with a narrower footer the column narrows again: {narrow:?} was {filled:?}");
+}
+
 /// The sample workspace on a dialog host, run once per frame.
 pub(crate) mod hosting {
     use super::super::HostedWorkspace;

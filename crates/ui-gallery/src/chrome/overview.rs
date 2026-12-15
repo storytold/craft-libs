@@ -14,6 +14,7 @@ use craft_ui::contract::{
     Bind, BodyCx, Entry, Gap, Lazy, MemoProps, MemoView, Outbox, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, StoryLayout, Tracked,
 };
 use craft_ui::display::{Shade, Text};
+use craft_ui::layout::CellAlign;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::notices::Notice;
 use craft_ui::pickers::Select;
@@ -193,8 +194,9 @@ pub(super) fn grid(
             let keys: Vec<&str> = chunk.iter().map(|spec| spec.key.as_str()).collect();
             let estimate = chunk.iter().map(|spec| spec.estimate(&tokens)).fold(0.0, f32::max);
             let revealed = chunk.iter().any(|spec| reveal == Some(spec.type_name));
+            // The cards of a row start at its top.
             Lazy::new((generation, columns, keys), estimate).reveal(revealed).show(ui, |ui| {
-                Grid::new(if columns == 1 { ONE } else { TWO }).gap(Gap::CardColumn).fill_width().show(ui, |ui, _| {
+                Grid::new(if columns == 1 { ONE } else { TWO }).gap(Gap::CardColumn).cells(CellAlign::Top).fill_width().show(ui, |ui, _| {
                     for (at, spec) in chunk.iter().enumerate() {
                         // A card out of view does not run and reports nothing, as it took no press and ran no command.
                         Lazy::new((generation, spec.key.as_str()), spec.estimate(&tokens)).show(ui, |ui| {
