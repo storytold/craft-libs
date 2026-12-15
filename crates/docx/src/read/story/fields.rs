@@ -87,16 +87,13 @@ impl Reader<'_> {
         if f.spilled {
             return;
         }
-        if f.phase == Phase::Instr && !nested_in_instr && is_range_instr(&f.instr) {
-            // A range field with no result yet.
-            self.emit_obj(sc, pb, InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty }, &f.props);
-            self.emit_obj(sc, pb, InlineObject::FieldEnd, &f.props);
-            return;
-        }
         // A `HYPERLINK` field with no result has no characters to carry its link (LibreOffice writes a link to
-        // an anchor in another file this way, with the link's text after the field). Keep it as an empty range,
-        // so the field stays in the document and is saved again.
-        if !nested_in_instr && hyperlink_target(&f.instr).is_some() && f.buf.iter().all(|(it, _)| matches!(it, Item::Text(t) if t.is_empty())) {
+        // an anchor in another file this way, with the link's text after the field). Keep it as an empty range
+        // too, so the field stays in the document and is saved again.
+        let empty_link =
+            !nested_in_instr && hyperlink_target(&f.instr).is_some() && f.buf.iter().all(|(it, _)| matches!(it, Item::Text(t) if t.is_empty()));
+        if (f.phase == Phase::Instr && !nested_in_instr && is_range_instr(&f.instr)) || empty_link {
+            // A range field with no result yet.
             self.emit_obj(sc, pb, InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty }, &f.props);
             self.emit_obj(sc, pb, InlineObject::FieldEnd, &f.props);
             return;
