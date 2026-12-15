@@ -73,6 +73,10 @@ impl Reader {
                 // `\plain`, all of them; old paragraph formatting is complete from `\pard`.
                 Dest::OldProps(false) => {
                     self.st.old_words.clear();
+                    // Replay starts in a fresh state; preserve the inherited script selector.
+                    if self.st.ltrch {
+                        self.st.old_words.push(("ltrch".to_string(), None));
+                    }
                     self.st.old_rev = (None, None);
                 }
                 Dest::OldProps(true) => self.word("pard", None, false, false),
