@@ -366,6 +366,10 @@ impl<'r> CommandRow<'r> {
         if let (Line::Row(line), Some(rows)) = (line, env.rows_key.as_deref()) {
             row = row.automation_key(craft_ui::runtime::access::part_key(rows, &line.key));
         }
+        // An editable command's row, and its cell below, say how to record a shortcut, as LoopCraft's cells did.
+        if matches!(line, Line::Row(_)) && env.editable {
+            row = row.tooltip(words.record_hint.clone());
+        }
         if conflict { row.description(words.shares_a_shortcut.as_str().to_owned()).label(name) } else { row.label(name) }
     }
 
@@ -579,7 +583,7 @@ impl CommandRow<'_> {
             if *recording_here {
                 let label = words.label_press_keys.fill(&[("label", &line.label)]);
                 let start = self.env.start;
-                let recorder = ChordRecorder::new(label, true, shown).take_focus(self.env.focus);
+                let recorder = ChordRecorder::new(label, true, shown).take_focus(self.env.focus).tooltip(words.record_hint.clone());
                 let recorder = match cell_key.clone() {
                     Some(key) => recorder.automation_key(key),
                     None => recorder,
@@ -597,6 +601,9 @@ impl CommandRow<'_> {
             let Some(chip) = chip else { continue };
             let name = words.label_chord.fill(&[("label", &line.label), ("chord", &chip.text)]);
             let mut chip = ChordChip::new(chip.text.clone()).label(name).id_salt((salt, line.key.as_str(), n)).enabled(editable);
+            if editable {
+                chip = chip.tooltip(words.record_hint.clone());
+            }
             if let Some(key) = chip_key(n) {
                 chip = chip.automation_key(key);
             }
@@ -610,6 +617,9 @@ impl CommandRow<'_> {
             let rect = band(&flow, cell, 0.0, width);
             let name = words.label_chord.fill(&[("label", &line.label), ("chord", none)]);
             let mut chip = ChordChip::new(none.to_owned()).label(name).id_salt(("chip", line.key.as_str(), 0)).enabled(editable);
+            if editable {
+                chip = chip.tooltip(words.record_hint.clone());
+            }
             if let Some(key) = chip_key(0) {
                 chip = chip.automation_key(key);
             }
