@@ -537,13 +537,11 @@ fn painted_in(fixture: &Fixture, label: &str) -> Vec<String> {
 }
 
 /// storytold/photocraft#17900: several type layers that all use Auto leading at different sizes. The leading is not
-/// mixed, only the size is: the leading field reads "(Auto)" with no unit, the size field still reads Mixed, and Auto
-/// at one size still shows that size × 120 %.
+/// mixed, only the size is: the leading field reads "(Auto)" with no unit and the size field still reads Mixed. Auto at
+/// one size reads "(Auto)" too (storytold/photocraft#17960, `auto_leading_reads_auto_in_the_leading_field`).
 #[trial]
 fn auto_leading_over_several_sizes_reads_auto() {
-    let values = |size| CharacterValues { size, leading: Some(Leading::Auto), ..CharacterValues::default() };
-
-    let several = values(None);
+    let several = CharacterValues { size: None, leading: Some(Leading::Auto), ..CharacterValues::default() };
     let mut fixture = Fixture::new(move |ui| {
         CharacterControls::new("Character", &several, &[], &[]).show(ui);
     });
@@ -553,15 +551,6 @@ fn auto_leading_over_several_sizes_reads_auto() {
     assert!(!leading.iter().any(|text| text.contains("Mixed") || text == "pt"), "and neither Mixed nor a unit: {leading:?}");
     let size = painted_in(&fixture, "Font size");
     assert!(size.iter().any(|text| text == "Mixed"), "the sizes still differ: {size:?}");
-
-    let one = values(Some(36.0));
-    let mut fixture = Fixture::new(move |ui| {
-        CharacterControls::new("Character", &one, &[], &[]).show(ui);
-    });
-    fixture.room(vec2(402.0, 800.0)).settle();
-    let leading = painted_in(&fixture, "Leading");
-    assert!(leading.iter().any(|text| text == "43.2"), "Auto at one 36 pt size still shows 36 × 120 %: {leading:?}");
-    assert!(!leading.iter().any(|text| text.contains("Auto")), "and no Auto word: {leading:?}");
 }
 
 /// A number typed over the "(Auto)" of several sizes sets a fixed leading for the whole selection, and the edit's
