@@ -245,6 +245,8 @@ pub(crate) struct ToolRequests {
     pub(crate) autoscroll_at: Option<Pos2>,
     /// The pan's scroll-all-windows choice, from [`ToolContext::pan_view`].
     pub(crate) pan: Option<bool>,
+    /// An absolute angle produced by a Rotate View drag, from [`ToolContext::rotate_view`].
+    pub(crate) rotation: Option<f64>,
     /// A valid discrete Zoom click, including a source view that is already at its limit.
     pub(crate) zoom_step: Option<super::ViewZoomStep>,
     /// Rows the Show Transformation Values gate never silences, from [`ToolContext::hud`].
@@ -504,6 +506,7 @@ impl<'a> ToolContext<'a> {
     pub fn set_view(&mut self, view: CanvasView) {
         self.requests.view = Some(view);
         self.requests.ease = None;
+        self.requests.rotation = None;
         if let Some(space) = self.space.as_mut() {
             space.set_view(view);
         }
@@ -640,6 +643,13 @@ impl<'a> ToolContext<'a> {
     pub fn pan_view(&mut self, view: CanvasView, scroll_all: bool) {
         self.set_view(view);
         self.requests.pan = Some(scroll_all);
+    }
+
+    /// Sets the view during a Rotate View drag and reports its absolute angle to the app. Direct field edits,
+    /// Escape and view commands use [`set_view`](Self::set_view), so apps can synchronize only tool drags.
+    pub fn rotate_view(&mut self, view: CanvasView) {
+        self.set_view(view);
+        self.requests.rotation = Some(view.rotation);
     }
 
     /// A canvas control the tool shows asks the app to scroll: the host reports `past_edge` for `pointer` through the
@@ -1123,5 +1133,49 @@ impl CanvasTool for NoTool {
 
     fn command_form(&self) -> ToolPath {
         ToolPath::Freehand("the canvas has no tool, so there is nothing to do by keyboard")
+    }
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod rotation_request_trials {
+    use super::ToolContext;
+    use crate::testing::trial;
+    use craft_behavior::CanvasView;
+    use craft_behavior::kurbo::Point;
+    use egui::Rect;
+
+    #[trial]
+    fn a_local_view_supersedes_the_drag_angle_requested_in_the_same_call() {
+        let view = CanvasView::new(Rect::NOTHING, Point::ZERO, 1.0);
+        let mut cx = ToolContext::new(Rect::NOTHING, None);
+        cx.rotate_view(view.rotation(30.0));
+        cx.set_view(view);
+        let asked = cx.take_requests();
+        assert_eq!(asked.view.map(|view| view.rotation), Some(0.0));
+        assert_eq!(asked.rotation, None, "the local view supersedes the earlier shared drag angle");
+
+        cx.set_view(view);
+        cx.rotate_view(view.rotation(-45.0));
+        let asked = cx.take_requests();
+        assert_eq!(asked.view.map(|view| view.rotation), Some(-45.0));
+        assert_eq!(asked.rotation, Some(-45.0), "a later drag still reports its absolute angle");
+    }
+
+    #[trial]
+    fn local_rotation_overrides_and_zoom_click_receipts_remain_independent() {
+        let view = CanvasView::new(Rect::NOTHING, Point::ZERO, 1.0);
+        let mut cx = ToolContext::new(Rect::NOTHING, None);
+        cx.zoom_step(true);
+        cx.rotate_view(view.rotation(30.0));
+        cx.set_view(view);
+        let asked = cx.take_requests();
+        assert_eq!(asked.rotation, None, "the later local view replaces shared rotation");
+        assert_eq!(asked.zoom_step.map(|step| step.out), Some(true), "a valid discrete click stays a receipt");
+
+        cx.rotate_view(view.rotation(-45.0));
+        cx.zoom_step(false);
+        let asked = cx.take_requests();
+        assert_eq!(asked.rotation, Some(-45.0), "a receipt alone does not replace the view");
+        assert_eq!(asked.zoom_step.map(|step| step.out), Some(false));
     }
 }
