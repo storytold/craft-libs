@@ -151,7 +151,8 @@ impl<'a> ChannelStrip<'a> {
         self
     }
 
-    /// Sets the value region.
+    /// Sets the value region: on a desk its buttons stand in a rack (`ControlPlace::Rack`), and one that shows a level
+    /// is `Button::tight`, so its number fits a narrow strip.
     pub fn value(mut self, region: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.value = Some(Box::new(region));
         self
@@ -268,7 +269,15 @@ impl<'a> ChannelStrip<'a> {
                 section(ui, "switches", Some(&mut switches));
             }
             section(ui, "pan", self.pan.as_deref_mut());
-            section(ui, "value", self.value.as_deref_mut());
+            // The value is a caption line over the fader: a button there (a peak that a press resets) stands as dense as a
+            // rack's, so its number fits the narrowest strip.
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(ControlPlace::Rack);
+                },
+                |ui| section(ui, "value", self.value.as_deref_mut()),
+            );
             fader_section(ui, self.fader_meter.as_deref_mut(), track);
         });
     }
@@ -306,22 +315,34 @@ pub enum StripLayout {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StripWidth {
-    /// `size.length.strip`.
+    /// `size.length.strip`: a console's strip.
     #[default]
+    Console,
+    /// `size.length.strip_narrow`: a desk's narrow strip.
     Narrow,
-    /// `size.length.strip_wide`.
+    /// `size.length.strip_wide`: a desk's wide strip.
     Wide,
-    /// `size.length.strip_large`.
+    /// `size.length.strip_large`: a desk's large strip.
     Large,
+    /// `size.length.strip_master_narrow`: the master's strip on a desk of narrow strips, a little wider than they are.
+    MasterNarrow,
+    /// `size.length.strip_master_wide`: the master's strip on a desk of wide strips.
+    MasterWide,
+    /// `size.length.strip_master_large`: the master's strip on a desk of large strips.
+    MasterLarge,
 }
 
 impl StripWidth {
     /// The width role of a strip of this width.
     fn role(self) -> LeastWidth {
         match self {
-            StripWidth::Narrow => LeastWidth::Strip,
+            StripWidth::Console => LeastWidth::Strip,
+            StripWidth::Narrow => LeastWidth::StripNarrow,
             StripWidth::Wide => LeastWidth::StripWide,
             StripWidth::Large => LeastWidth::StripLarge,
+            StripWidth::MasterNarrow => LeastWidth::StripMasterNarrow,
+            StripWidth::MasterWide => LeastWidth::StripMasterWide,
+            StripWidth::MasterLarge => LeastWidth::StripMasterLarge,
         }
     }
 }

@@ -202,14 +202,31 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.plot.height", len(*height));
     out.line("size.plot.editor", len(*editor));
     out.line("size.plot.grown", len(*grown));
-    let LengthSizes { field, track, short, number, strip, strip_wide, strip_large, strip_name } = length;
+    let LengthSizes {
+        field,
+        track,
+        short,
+        number,
+        strip,
+        strip_narrow,
+        strip_wide,
+        strip_large,
+        strip_master_narrow,
+        strip_master_wide,
+        strip_master_large,
+        strip_name,
+    } = length;
     out.line("size.length.field.sm", len(field.sm));
     out.line("size.length.field.md", len(field.md));
     out.line("size.length.track", len(*track));
     out.line("size.length.short", len(*short));
     out.line("size.length.strip", len(*strip));
+    out.line("size.length.strip_narrow", len(*strip_narrow));
     out.line("size.length.strip_wide", len(*strip_wide));
     out.line("size.length.strip_large", len(*strip_large));
+    out.line("size.length.strip_master_narrow", len(*strip_master_narrow));
+    out.line("size.length.strip_master_wide", len(*strip_master_wide));
+    out.line("size.length.strip_master_large", len(*strip_master_large));
     out.line("size.length.strip_name", len(*strip_name));
     out.line("size.length.number.sm", len(number.sm));
     out.line("size.length.number.md", len(number.md));

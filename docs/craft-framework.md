@@ -1036,9 +1036,9 @@ A theme with its own shape replaces the radii or adds an offset to control, surf
 | `size.length.field.sm`, `size.length.field.md` | Text or value field, one width per control size: a field in a small options bar is narrower than one in a dialog |
 | `size.length.number.sm`, `size.length.number.md` | Number field and the number cell over a slider, one width per control size |
 | `size.length.track`, `size.length.short` | Value track, short field |
-| `size.length.strip` | A mixer's channel strip width |
-| `size.length.strip_wide` | A mixer's wide channel strip width |
-| `size.length.strip_large` | A mixer's large channel strip width |
+| `size.length.strip` | A mixer console's channel strip width |
+| `size.length.strip_narrow`, `size.length.strip_wide`, `size.length.strip_large` | A mixer desk's channel strip widths |
+| `size.length.strip_master_narrow`, `size.length.strip_master_wide`, `size.length.strip_master_large` | The width of the master's strip beside strips of each desk width |
 | `size.length.strip_name` | The most length of a channel strip's upward name (64 in the comfortable density) |
 | `size.row.text` | A row that shows text only: one body line and `space.gap.tight`; read-only display tables take it, lists the user picks from keep control-high rows |
 | `size.row.menu` | A menu row's height at the medium control size (`MenuItem`); follows an app's `size.control.md` unless the app sets it |

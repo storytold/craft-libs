@@ -139,8 +139,12 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.length.track" Num 48.0..=1024.0 => s.length.track;
         "base.size.length.short" Num 32.0..=512.0 => s.length.short;
         "base.size.length.strip" Num 48.0..=512.0 => s.length.strip;
-        "base.size.length.strip_wide" Num 48.0..=512.0 => s.length.strip_wide;
-        "base.size.length.strip_large" Num 48.0..=512.0 => s.length.strip_large;
+        "base.size.length.strip_narrow" Num 24.0..=512.0 => s.length.strip_narrow;
+        "base.size.length.strip_wide" Num 24.0..=512.0 => s.length.strip_wide;
+        "base.size.length.strip_large" Num 24.0..=512.0 => s.length.strip_large;
+        "base.size.length.strip_master_narrow" Num 24.0..=512.0 => s.length.strip_master_narrow;
+        "base.size.length.strip_master_wide" Num 24.0..=512.0 => s.length.strip_master_wide;
+        "base.size.length.strip_master_large" Num 24.0..=512.0 => s.length.strip_master_large;
         "base.size.length.strip_name" Num 32.0..=512.0 => s.length.strip_name;
         "base.size.length.number.sm" Num 32.0..=512.0 => s.length.number.sm;
         "base.size.length.number.md" Num 32.0..=512.0 => s.length.number.md;

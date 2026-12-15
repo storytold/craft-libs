@@ -3,14 +3,18 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_audio::ui::mixer::{ChannelStrip, NameTurn, RouteKind, StripKind, StripLayout, StripRoute, StripRow, StripWidth};
+use craft_audio::ui::controls::Fader;
+use craft_audio::ui::meter::{ChannelLevel, MeterBridge, MeterLook};
+use craft_audio::ui::mixer::{ChannelStrip, NameTurn, RouteKind, StripKind, StripLayout, StripRoute, StripRow, StripWidth, fader_meter};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Gap, Scroll, Show as _, ShowContainer as _};
+use craft_ui::choice::{Switch, SwitchLook};
+use craft_ui::contract::{Bind, Gap, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::env::{Env, with_env};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, is_measuring, pointer, trial};
+use craft_ui::value_drag::{AngleDial, DialSize};
 use egui::{Pos2, Rect, Shape, Vec2, pos2};
 
 /// The strips' rects in the last pass, shared with the fixture.
@@ -480,7 +484,7 @@ fn sideways_wheel(dx: f32) -> egui::Event {
 }
 
 /// The widths of a desk row's leading strips: the master, then one of each width; the rest are narrow.
-const DESK_WIDTHS: [StripWidth; 4] = [StripWidth::Large, StripWidth::Narrow, StripWidth::Wide, StripWidth::Large];
+const DESK_WIDTHS: [StripWidth; 4] = [StripWidth::MasterNarrow, StripWidth::Narrow, StripWidth::Wide, StripWidth::Large];
 
 /// A desk row keyed `mixer` with its master fixed, as the desk host shows it, and what the trials read of it.
 struct DeskRow {
@@ -528,8 +532,75 @@ fn desk_row(count: usize, routes: Vec<StripRoute>) -> DeskRow {
             offset.set(out.scroll);
         });
     });
-    fixture.room(Vec2::new(800.0, 300.0)).settle();
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
     DeskRow { fixture, rects, scroll, reveal }
+}
+
+/// Production LoopCraft's mixer showed its master and its first inserts whole in a narrow docked column
+/// (`mixer.rs:44-46`), each control inside its strip; strips as wide as a console's left the third one out of view.
+/// Guards the desk's width roles, and the controls' own least widths against the narrowest of them.
+#[trial]
+fn a_desks_narrow_strips_hold_their_controls_and_stand_whole_beside_the_master() {
+    const STRIPS: usize = 5;
+    let rects = Rc::new(RefCell::new(vec![Rect::NOTHING; STRIPS]));
+    let shown = Rc::clone(&rects);
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            StripRow::new("Mixer").automation_key("mixer").fixed(1).show(ui, &[0, 1, 2, 3, 4], |ui, index| {
+                let key = move |what: &str| format!("mixer.{index}.{what}");
+                let strip = ChannelStrip::new("Strip", "Insert")
+                    .layout(StripLayout::Desk)
+                    .width(if index == 0 { StripWidth::MasterNarrow } else { StripWidth::Narrow })
+                    .name_turn(NameTurn::Upward)
+                    .switches(move |ui, _| {
+                        let _ = Switch::new(Bind::given(true)).look(SwitchLook::Lamp).label("Audible").automation_key(key("mute")).show(ui);
+                    })
+                    .pan(move |ui, _| {
+                        let _ = with_env(
+                            ui,
+                            |overrides| {
+                                overrides.values.set(DialSize::Small);
+                            },
+                            |ui| AngleDial::new(Bind::given(0.0)).range(-1.0..=1.0).label("Panning").automation_key(key("pan")).show(ui),
+                        );
+                    })
+                    .value(move |ui, _| {
+                        let _ = Button::new("-36.5").tight().automation_key(key("peak")).show(ui);
+                    })
+                    .fader_meter(fader_meter(
+                        move |ui| {
+                            let _ = Fader::new("Volume", Bind::given(0.0), -60.0..=6.0).automation_key(key("volume")).show(ui);
+                        },
+                        |ui| {
+                            let levels = [ChannelLevel { level: -12.0, peak: None }; 2];
+                            let desk = |ui: &mut egui::Ui| MeterBridge::new("Level", &levels).show(ui);
+                            let _ = with_env(
+                                ui,
+                                |overrides| {
+                                    overrides.values.set(MeterLook::Desk);
+                                },
+                                desk,
+                            );
+                        },
+                    ))
+                    .show(ui);
+                if !is_measuring(ui.ctx()) {
+                    shown.borrow_mut()[index] = strip.response.rect;
+                }
+            });
+        });
+    });
+    fixture.room(Vec2::new(300.0, 400.0)).settle();
+    let strips = rects.borrow().clone();
+    assert!(strips[0].width() > strips[1].width(), "the master is wider than its strips: {strips:?}");
+    for (index, strip) in strips.iter().enumerate() {
+        assert!(strip.right() <= 300.0, "strip {index} stands whole in the column: {strip:?}");
+        for what in ["mute", "pan", "peak", "volume"] {
+            let control = keyed(&fixture, &format!("mixer.{index}.{what}")).unwrap_or_else(|| panic!("strip {index} shows its {what}"));
+            let inside = control.left() + 0.5 >= strip.left() && control.right() <= strip.right() + 0.5;
+            assert!(inside, "the {what} of strip {index} stands inside it: {control:?} in {strip:?}");
+        }
+    }
 }
 
 /// Production's mixer kept its master strip still while the tracks scrolled, and scrolled a newly selected track into

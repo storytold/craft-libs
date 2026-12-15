@@ -454,10 +454,18 @@ pub struct LengthSizes {
     pub number: ControlSizes,
     /// The width of a mixer's channel strip.
     pub strip: f32,
-    /// The width of a mixer's wide channel strip.
+    /// The width of a mixer desk's narrow channel strip.
+    pub strip_narrow: f32,
+    /// The width of a mixer desk's wide channel strip.
     pub strip_wide: f32,
-    /// The width of a mixer's large channel strip.
+    /// The width of a mixer desk's large channel strip.
     pub strip_large: f32,
+    /// The width of the master's strip beside narrow strips.
+    pub strip_master_narrow: f32,
+    /// The width of the master's strip beside wide strips.
+    pub strip_master_wide: f32,
+    /// The width of the master's strip beside large strips.
+    pub strip_master_large: f32,
     /// The longest run of a channel strip's name turned to read upward, before it elides.
     pub strip_name: f32,
 }

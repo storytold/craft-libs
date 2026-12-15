@@ -2,19 +2,29 @@
 
 use super::{ChannelStrip, NameTurn, RouteKind, StripKind, StripLayout, StripRoute, StripRow, StripWidth, fader_meter};
 use crate::ui::controls::Fader;
-use crate::ui::meter::{ChannelLevel, MeterBridge};
-use craft_ui::contract::{Bind, Gap, Scroll, Show as _, ShowContainer as _};
+use crate::ui::meter::{ChannelLevel, MeterBridge, MeterLook};
+use craft_ui::buttons::Button;
+use craft_ui::choice::{Switch, SwitchLook};
+use craft_ui::contract::{Bind, Gap, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
+use craft_ui::value_drag::{AngleDial, DialSize};
 use egui::Ui;
 
 const STEREO: [ChannelLevel; 2] = [ChannelLevel { level: -12.0, peak: Some(-6.0) }, ChannelLevel { level: -18.0, peak: Some(-9.0) }];
 const SURROUND: [ChannelLevel; 6] = [ChannelLevel { level: -12.0, peak: Some(-6.0) }; 6];
 
-/// A desk row: the master first, fixed, then a strip of each width.
-const DESK: [(&str, &str, StripWidth); 4] =
-    [("M", "Master", StripWidth::Large), ("1", "Drums", StripWidth::Narrow), ("2", "Bass", StripWidth::Wide), ("3", "Lead vocal", StripWidth::Large)];
+/// A desk row: the master of each width, the first fixed, then a strip of each.
+const DESK: [(&str, &str, StripWidth); 6] = [
+    ("M", "Master", StripWidth::MasterNarrow),
+    ("M", "Master", StripWidth::MasterWide),
+    ("M", "Master", StripWidth::MasterLarge),
+    ("1", "Drums", StripWidth::Narrow),
+    ("2", "Bass", StripWidth::Wide),
+    ("3", "Lead vocal", StripWidth::Large),
+];
 
 /// Long names, one per width, to show the upward name elided in a narrow head and the level one across a large strip.
 const NAMES: [(&str, &str, StripWidth); 3] = [
@@ -33,7 +43,7 @@ const ROUTES: [StripRoute; 3] = [
 
 /// The name turn the desk host gives a strip of `width`: upward in the narrow and wide strips, level in a large one.
 fn turn_for(width: StripWidth) -> NameTurn {
-    if width == StripWidth::Large { NameTurn::Level } else { NameTurn::Upward }
+    if matches!(width, StripWidth::Large | StripWidth::MasterLarge) { NameTurn::Level } else { NameTurn::Upward }
 }
 
 /// A desk strip numbered `number` with every desk region.
@@ -47,28 +57,36 @@ fn desk_strip(ui: &mut Ui, number: &'static str, name: &'static str, width: Stri
             Text::new(number).show(ui);
         })
         .switches(|ui, _| {
-            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                for label in ["M", "S", "R"] {
-                    Text::new(label).show(ui);
-                }
-            });
+            Switch::new(Bind::given(true)).look(SwitchLook::Lamp).label("Audible").show(ui);
         })
         .pan(|ui, _| {
-            Text::new("Pan").show(ui);
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(DialSize::Small);
+                },
+                |ui| AngleDial::new(Bind::given(0.0)).range(-1.0..=1.0).label("Panning").show(ui),
+            );
         })
         .value(|ui, _| {
-            Text::new("0 dB").show(ui);
+            Button::new("-6.0").tight().show(ui);
         })
         .fader_meter(fader_meter(
             |ui| {
                 Fader::new("Volume", Bind::given(0.0), -96.0..=12.0).show(ui);
             },
             |ui| {
-                MeterBridge::new("Meters", &STEREO).show(ui);
+                with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(MeterLook::Desk);
+                    },
+                    |ui| MeterBridge::new("Meters", &STEREO).show(ui),
+                );
             },
         ))
         .routing(|ui, _| {
-            Text::new("Out 1-2").show(ui);
+            Text::new("Out").show(ui);
         })
         .show(ui)
         .response
@@ -181,7 +199,7 @@ fn channel_strip_desk_widths(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .fill()
         .scroll(Scroll::vertical())
         .show(ui, |ui, _| {
-            StripRow::new("Mixer").fixed(1).show(ui, &[0, 1, 2, 3], |ui, index| {
+            StripRow::new("Mixer").fixed(1).show(ui, &[0, 1, 2, 3, 4, 5], |ui, index| {
                 let (number, name, width) = DESK[index];
                 desk_strip(ui, number, name, width, false);
             });
@@ -212,7 +230,7 @@ fn strip_row_routes(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .show(ui, |ui, _| {
             let ids: Vec<u64> = (0..NUMBERS.len() as u64).collect();
             StripRow::new("Mixer").fixed(1).routes(ROUTES.to_vec()).show(ui, &ids, |ui, index| {
-                let width = if index == 0 { StripWidth::Large } else { StripWidth::Narrow };
+                let width = if index == 0 { StripWidth::MasterNarrow } else { StripWidth::Narrow };
                 desk_strip(ui, NUMBERS[index], "Channel", width, false);
             });
         })

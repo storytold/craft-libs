@@ -267,10 +267,18 @@ pub enum LeastWidth {
     DockColumn,
     /// `size.length.strip`: a mixer's channel strip.
     Strip,
-    /// `size.length.strip_wide`: a mixer's wide channel strip.
+    /// `size.length.strip_narrow`: a mixer desk's narrow channel strip.
+    StripNarrow,
+    /// `size.length.strip_wide`: a mixer desk's wide channel strip.
     StripWide,
-    /// `size.length.strip_large`: a mixer's large channel strip.
+    /// `size.length.strip_large`: a mixer desk's large channel strip.
     StripLarge,
+    /// `size.length.strip_master_narrow`: the master's strip beside narrow strips.
+    StripMasterNarrow,
+    /// `size.length.strip_master_wide`: the master's strip beside wide strips.
+    StripMasterWide,
+    /// `size.length.strip_master_large`: the master's strip beside large strips.
+    StripMasterLarge,
     /// `size.palette.width`: a command palette's box, so it keeps one width while its results change instead of
     /// following its widest row.
     Palette,
@@ -299,8 +307,12 @@ impl LeastWidth {
             LeastWidth::SideMenu => tokens.size.rail.width * 5.0,
             LeastWidth::DockColumn => tokens.size.dock.column,
             LeastWidth::Strip => tokens.size.length.strip,
+            LeastWidth::StripNarrow => tokens.size.length.strip_narrow,
             LeastWidth::StripWide => tokens.size.length.strip_wide,
             LeastWidth::StripLarge => tokens.size.length.strip_large,
+            LeastWidth::StripMasterNarrow => tokens.size.length.strip_master_narrow,
+            LeastWidth::StripMasterWide => tokens.size.length.strip_master_wide,
+            LeastWidth::StripMasterLarge => tokens.size.length.strip_master_large,
             LeastWidth::Palette => tokens.size.palette.width,
             LeastWidth::Line => tokens.size.dialog.wrap,
             LeastWidth::Popover => tokens.size.popover_max,
