@@ -1202,15 +1202,6 @@ fn label_menu(
     (menu.inner.flatten(), menu.output.closed.is_some())
 }
 
-/// The edges of `clips` to snap to. They keep their clip, so a drag skips the edges of what it moves.
-fn clip_targets(clips: &[Vec<ClipInfo<'_>>]) -> SnapTargets {
-    let mut targets = SnapTargets::new();
-    for clip in clips.iter().flatten() {
-        targets.owned(clip.id, clip.range);
-    }
-    targets
-}
-
 impl<M: TimelineModel> Timeline<'_, M> {
     /// Shows the panel in the flow, filling the room it is given, and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> TimelineOutput {
