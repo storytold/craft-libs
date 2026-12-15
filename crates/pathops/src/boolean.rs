@@ -862,8 +862,11 @@ pub fn try_boolean(a: &PathData, a_rule: FillRule, b: &PathData, b_rule: FillRul
     try_boolean_with_check(a, a_rule, b, b_rule, op, precision, false)
 }
 
-/// The operation returns [`PathOpsError::Degenerate`] when winding checks cannot verify the result
-/// or precision cleanup removes a contour. Failed winding checks are retried with resolved operands.
+/// The operation returns [`PathOpsError::Degenerate`] when winding checks cannot verify the
+/// result or a contour disappears without explanation. Failed winding checks are retried with
+/// resolved operands. Precision cleanup that drops only slivers — each too thin to keep and
+/// carrying less area than `precision` — is routine debris removal between coincident curves
+/// and is accepted (#9038); any other dropped contour still fails.
 pub fn try_boolean_checked(
     a: &PathData,
     a_rule: FillRule,
