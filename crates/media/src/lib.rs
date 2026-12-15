@@ -20,6 +20,13 @@
 //!   the time order muxers take.
 //! - `timing` (no feature): back-to-back audio packet start positions from coarse container
 //!   timestamps.
+//! - `target_size` (no feature): a target file size solved into a video bitrate, with a
+//!   too-small-for-the-resolution warning.
+//! - `preflight` (no feature): export pre-flight checks (disk space, clipping, loudness target,
+//!   HDR/SDR and primaries, variable frame rate) as a report of leveled issues.
+//! - `export_preset` (no feature; sidecar I/O native): the export settings stored with an
+//!   exported file — a named metadata entry or a `.craft-export.json` sidecar — so its preset can
+//!   be recovered from the finished video.
 //! - [`Container`] and [`CodecId`] (no feature): the identifiers the codec crates report a file's
 //!   container and codec with.
 //! - `FileReader` (native): a pooled file `ByteSource` so many clips can be open without holding a
@@ -35,6 +42,7 @@ pub mod bink;
 #[cfg(feature = "bitstream")]
 pub mod bitstream;
 pub mod dolby_vision;
+pub mod export_preset;
 #[cfg(not(target_arch = "wasm32"))]
 mod file;
 mod id;
@@ -49,7 +57,9 @@ pub mod mpegts;
 pub mod mxf;
 #[cfg(feature = "ogg")]
 pub mod ogg;
+pub mod preflight;
 pub mod source;
+pub mod target_size;
 pub mod timing;
 #[cfg(feature = "vmd")]
 pub mod vmd;

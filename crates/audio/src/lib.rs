@@ -30,6 +30,8 @@
 //!   [`pcm_aiff_file`], [`pcm_aiff_header`] (feature `pcm-encode`): the integer PCM of a WAV or AIFF
 //!   file bit for bit, and minimal files around such PCM, for essence embedded in other containers.
 //! - [`peaks`] (feature `peaks`): min/max/RMS pyramid for waveform drawing.
+//! - [`preflight`]: a buffer's sample peak and RMS as `craft_media::preflight` input, so an export
+//!   dialog can run the shared clipping/disk/loudness checks on measured audio.
 //! - Codec modules for packet-level use, each with its own features: [`aac`] (`aac-decode`,
 //!   `aac-encode`), [`alac`] (`alac-decode`, `alac-encode`), [`opus`] (`opus-decode`, and
 //!   [`opus::encoder`] with `opus-encode`), [`ac3`] (`ac3-decode`), [`mpa`] (`mpa-decode`; `mpa-encode`: the Layer II encoder), [`mp3`]
@@ -91,6 +93,8 @@ mod pcm;
 pub mod peak_file;
 #[cfg(feature = "peaks")]
 pub mod peaks;
+/// Measured sample peak/RMS of a buffer as export pre-flight input (`craft_media::preflight`).
+pub mod preflight;
 #[cfg(any(feature = "qoa-decode", feature = "qoa-encode"))]
 pub mod qoa;
 #[cfg(feature = "decode-native")]

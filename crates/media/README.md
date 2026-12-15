@@ -26,6 +26,7 @@ that codec crates use to describe a file and configure a decoder.
 | `mpegts` | `craft_media::mpegts` | none |
 | `vmd` | `craft_media::vmd` | none |
 | (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave`, `craft_media::timing`, `craft_media::dolby_vision` | none |
+| (none) | `craft_media::target_size`, `craft_media::preflight`, `craft_media::export_preset` | none |
 | `serde` | `Serialize`/`Deserialize` on `Container`, `CodecId`, `CodecParams`, `PcmFormat` and `DolbyVisionSummary` | `serde` |
 
 `default = ["isobmff"]`, so `bitstream` and `isobmff` build. `matroska` is opt-in: it is about as
@@ -423,6 +424,32 @@ for b in BoxIter::new(&bytes) {
   read, and chapter-track samples are read as titles only (`styl`/`hlit` atoms and per-chapter URLs or
   images are ignored). ffprobe ends the last chapter early by the empty edit when the first chapter
   starts after zero.
+
+## Export planning: target size, pre-flight, preset metadata
+
+Three small modules support an export dialog:
+
+- `target_size::TargetSizeSolver` turns a target file size, duration, audio bitrate and container
+  into a video bitrate: it reserves a per-container overhead fraction (1% MP4/MOV, 0.5%
+  Matroska/WebM by default) and a safety margin (2% by default, so a VBR encode lands under the
+  target), subtracts the audio, and warns when what remains is below a minimum adequate bitrate
+  for the picture size (`width × height × fps × 0.07` bit/s by default) or under 100 kbit/s in
+  absolute terms. An audio bitrate that alone busts the target is an error, not a silent zero.
+- `preflight::PreflightCheck` runs measured facts (`PreflightInput`: estimated size, free disk
+  space, peak dBTP, integrated loudness vs target, source/target transfer and primaries, VFR,
+  duration) into a `PreflightReport` of `PreflightIssue`s (`Info`/`Warning`/`Error` with a stable
+  `PreflightCode`): insufficient disk space is an error, low headroom, near-ceiling peaks,
+  loudness off target, HDR/SDR or primaries mismatches and VFR sources warn, unknown disk space
+  is informational. `TransferKind::from_h273` / `PrimariesKind::from_h273` classify H.273 codes.
+  `craft-audio`'s `preflight` module feeds a buffer's sample peak/RMS in (sample peak, not
+  oversampled true peak — a caller with a true-peak meter overwrites the field).
+- `export_preset::ExportPresetMetadata` is the versioned JSON block recording what an export was
+  made with (container, codecs, size, frame rate, bitrates, target size, loudness target). It is
+  stored as a named metadata entry (`com.craft.export-preset`, read back from MP4/MOV by
+  `from_mp4_file`) or as a `<name>.craft-export.json` sidecar next to the video;
+  `read_for_video` tries the container entry first, then the sidecar. This crate's MP4 writer
+  stores only `©xxx` atoms, so it cannot embed the entry itself — the sidecar works with every
+  container. The reader is strict and bounded (unknown keys are skipped for forward compatibility).
 
 ## `matroska`
 
