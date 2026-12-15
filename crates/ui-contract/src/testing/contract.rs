@@ -21,7 +21,7 @@ pub fn canvas_controls(ctx: &Context) -> Vec<&'static str> {
 
 /// The reveal request addressed to the scroll owner `owner`, once.
 pub fn take_reveal(ctx: &Context, owner: Id) -> Option<egui::Rect> {
-    crate::contract::take_reveal(ctx, owner)
+    crate::contract::take_reveal(ctx, owner, None)
 }
 
 /// Queues a reveal of `rect` for the scroll owner `owner`, as a component that asked for it leaves it for the owner's
@@ -41,8 +41,8 @@ pub fn clicked(response: &egui::Response) -> bool {
 }
 
 /// Places a clickable egui widget in `rect` by hand, the way a bypass of the components does.
-pub fn raw_widget(ui: &mut egui::Ui, rect: egui::Rect) {
-    crate::runtime::egui::fixture::raw_widget(ui, rect);
+pub fn raw_widget(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Id {
+    crate::runtime::egui::fixture::raw_widget(ui, rect)
 }
 
 /// Allocates a widget of `size` in `ui`.

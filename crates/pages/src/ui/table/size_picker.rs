@@ -1,5 +1,5 @@
 //! `TableSizePicker`: Insert > Table's hover grid. Hover a rows-by-columns square to size the table, click to insert;
-//! the label above reads "rows × columns" or Insert Table, and the page shows a live preview of the hovered table
+//! the label above reads "columns x rows Table" or Insert Table, and the page shows a live preview of the hovered table
 //! (Word).
 
 use craft_behavior::{Metrics, NavShape, PartKey, PartRef, Roving, Sense};
@@ -24,8 +24,8 @@ craft_ui::words! {
     /// The picker's words.
     #[non_exhaustive]
     pub struct TableSizePickerWords {
-        /// The size under the pointer: rows, then columns.
-        size: template "tableSizePicker.size" = "{rows} × {columns}";
+        /// The size under the pointer: columns, then rows, and the word Table (Word and PowerPoint).
+        size: template "tableSizePicker.size" = "{columns}x{rows} Table";
     }
 }
 

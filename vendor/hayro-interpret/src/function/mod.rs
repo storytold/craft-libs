@@ -12,9 +12,9 @@ use crate::function::type0::Type0;
 use crate::function::type2::Type2;
 use crate::function::type3::Type3;
 use crate::function::type4::Type4;
-use hayro_syntax::object::Dict;
 use hayro_syntax::object::dict::keys::{DOMAIN, FUNCTION_TYPE, RANGE};
-use hayro_syntax::object::{Object, dict_or_stream};
+use hayro_syntax::object::{Array, Dict, MaybeRef, Number, Object, dict_or_stream};
+use hayro_syntax::reader::{Reader, ReaderExt};
 use smallvec::SmallVec;
 use std::sync::Arc;
 
@@ -103,6 +103,24 @@ impl Function {
         }
     }
 
+    /// Prove that a calculator function on two unit inputs returns four unit outputs,
+    /// each either zero (`None` in the array) or a copy of input 0 or 1.
+    /// Pass the borrowed bytes of the unencrypted, unfiltered stream described by `dict`.
+    /// This proof reads a small program directly, without constructing an ordinary function.
+    pub fn unit_2_to_4_projection(dict: &Dict<'_>, program: &[u8]) -> Option<[Option<usize>; 4]> {
+        if program.len() > 512
+            || dict.data().len() > 4096
+            || !matches!(dict.get_raw::<Number>(FUNCTION_TYPE), Some(MaybeRef::NotRef(kind)) if kind == Number::from_i32(4))
+            || dict.contains_key(b"Filter")
+            || dict.contains_key(b"F")
+            || !has_unit_intervals(dict, DOMAIN, 2)
+            || !has_unit_intervals(dict, RANGE, 4)
+        {
+            return None;
+        }
+        Type4::prove_projection(program)
+    }
+
     /// PdfCraft patch (backport of hayro 0.8): inputs where a stitching function switches
     /// sub-function, so a gradient approximation can place a stop exactly there.
     pub(crate) fn stitching_bounds(&self) -> StitchingBounds {
@@ -111,6 +129,21 @@ impl Function {
             _ => SmallVec::new(),
         }
     }
+}
+
+fn has_unit_intervals(dict: &Dict<'_>, key: &[u8], count: usize) -> bool {
+    let Some(MaybeRef::NotRef(array)) = dict.get_raw::<Array<'_>>(key) else {
+        return false;
+    };
+    let mut reader = Reader::new(array.data());
+    for expected in [0.0, 1.0].into_iter().cycle().take(count * 2) {
+        reader.skip_white_spaces_and_comments();
+        if reader.read_without_context::<Number>().map(|n| n.as_f64()) != Some(expected) {
+            return false;
+        }
+    }
+    reader.skip_white_spaces_and_comments();
+    reader.at_end()
 }
 
 #[derive(Debug, Clone)]

@@ -892,6 +892,10 @@ struct TilingCellKey {
     is_stroke: bool,
     pixels: (u16, u16),
     scale: (u64, u64),
+    /// PdfCraft patch (79): the pattern's paint-time opacity (`TilingPattern::opacity`,
+    /// `hayro-interpret` patch (107)), which the cell is drawn with, so a cached cell is never
+    /// reused at another `ca`/`CA`.
+    opacity: u64,
 }
 
 impl TilingCells {
@@ -1129,6 +1133,7 @@ impl Renderer {
                 width: alpha_data.width,
                 height: alpha_data.height,
                 interpolate: alpha_data.interpolate,
+                one_bit: alpha_data.one_bit,
                 scale_factors: alpha_data.scale_factors,
             });
             renderer.ctx.set_transform(transform);
@@ -1342,9 +1347,14 @@ impl Renderer {
         // resolution is shrunk by area averaging (`area_shrink`), not nearest-neighbour, which
         // broke up the text of scans shown at screen size. Type 3 glyph images keep the nearest
         // shrink of #624: they are drawn with a frame of their own and never snapped.
+        // PdfCraft patch (#1700): a 1-bit source (an `/ImageMask`, a `/BitsPerComponent 1` image or
+        // a Type 3 glyph's image mask) is line art, where picking the sample under the target
+        // pixel's centre drops a one-pixel stroke whenever the picking grid misses it. Such a
+        // source is area-averaged, Type 3 glyph images included, as poppler and Acrobat draw it.
+        let one_bit = image_data.one_bit() || alpha_data.as_ref().is_some_and(|a| a.one_bit);
         let area = !interpolate
             && requested_resize
-            && !self.in_type3_glyph
+            && (one_bit || !self.in_type3_glyph)
             // Wider sources keep #624's bounded nearest-neighbour shrink (`area_shrink` refuses
             // them): skipping them, as a refused shrink at source size would, loses the image.
             && source_width.max(source_height) <= MAX_RESAMPLING_SOURCE_SIDE;
@@ -1419,6 +1429,14 @@ impl Renderer {
         // that did not request interpolation, so only interpolated glyph images are promoted.
         if requested_resize && self.in_type3_glyph && interpolate {
             quality = ImageQuality::High;
+        }
+        // PdfCraft patch (#7936): a minified 1-bit Type 3 glyph (`area` is true, `!interpolate`)
+        // is drawn with an unsnapped, often fractional device transform; bilinear (`Medium`)
+        // sampling of the area-averaged raster preserves thin-stroke coverage instead of dropping
+        // it with nearest-neighbour (`Low`), while non-1-bit Type 3 glyphs (`area == false`) keep
+        // `Low`.
+        if self.in_type3_glyph && area {
+            quality = ImageQuality::Medium;
         }
         // PdfCraft patch: an image the size of a page scan is smoothed when drawn above its
         // resolution, even without `/Interpolate`: bilinearly, as images that ask for it are.
@@ -1668,6 +1686,9 @@ impl Renderer {
         renderer.ctx.flush();
         let mut resources = vello_cpu::Resources::default();
         renderer.ctx.render_to_pixmap(&mut resources, &mut pix);
+        // PdfCraft patch (79): the opacity belongs in the cell, and `TilingCellKey::opacity`
+        // keeps a cell drawn at one `ca`/`CA` from being reused at another.
+        apply_tiling_opacity(&mut pix, t.opacity);
         let pix = Arc::new(pix);
         if let Some(key) = key {
             self.tiling_cells.insert(key, pix.clone());
@@ -2035,6 +2056,7 @@ impl Renderer {
                                 is_stroke,
                                 pixels: (pix_width, pix_height),
                                 scale: (u64::from(xs.to_bits()), u64::from(ys.to_bits())),
+                                opacity: u64::from(t.opacity.to_bits()),
                             });
                             let pix = self.tiling_cell(&t, key, (pix_width, pix_height), initial_transform, is_stroke);
                             paint_transform = path_transform.inverse() * t.matrix * initial_transform.inverse();
@@ -2078,6 +2100,8 @@ impl Renderer {
                             is_stroke,
                             pixels: (pix_width, pix_height),
                             scale: (xs.to_bits(), ys.to_bits()),
+                            // PdfCraft patch (79): the cell carries the opacity it was drawn at.
+                            opacity: u64::from(t.opacity.to_bits()),
                         });
                         let pix = self.tiling_cell(&t, key, (pix_width, pix_height), initial_transform, is_stroke);
 
@@ -2323,6 +2347,7 @@ impl<'a> Device<'a> for Renderer {
                                     width: stencil.width,
                                     height: stencil.height,
                                     interpolate: stencil.interpolate,
+                                    one_bit: stencil.one_bit,
                                     scale_factors: stencil.scale_factors,
                                 });
                                 self.draw_image(rgb_data, Some(stencil));
@@ -2424,6 +2449,7 @@ impl<'a> Device<'a> for Renderer {
                                         width: stencil.width,
                                         height: stencil.height,
                                         interpolate: stencil.interpolate,
+                                        one_bit: stencil.one_bit,
                                         scale_factors: stencil.scale_factors,
                                     }),
                                     Some(stencil),
@@ -3042,6 +3068,22 @@ struct KnockoutPass {
     other_modes: Vec<BlendMode>,
 }
 
+/// PdfCraft patch (79): applies a tiling pattern's fill or stroke opacity (`ca`/`CA` when it is
+/// painted, ISO 32000-2 §11.6.4.4) to its rendered cell. vello_cpu 0.0.8 can't take it as the
+/// image sampler's alpha (`encode_into` refuses anything but 1), so the premultiplied pixels are
+/// scaled. A cell was drawn at full opacity whatever `ca` said. An opacity that is not a number
+/// leaves the cell as it is; one outside 0–1 is clamped, as for a solid colour.
+fn apply_tiling_opacity(pix: &mut Pixmap, opacity: f32) {
+    if opacity.is_nan() {
+        return;
+    }
+    // In 0..=255 after the clamp, so the cast is exact.
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if alpha != u8::MAX {
+        pix.multiply_alpha(alpha);
+    }
+}
+
 /// PdfCraft patch (26): `paint` at full opacity, for the shape it covers.
 fn shape_of<'a>(paint: &Paint<'a>) -> Paint<'a> {
     match paint {
@@ -3051,7 +3093,12 @@ fn shape_of<'a>(paint: &Paint<'a>) -> Paint<'a> {
                 s.opacity = 1.0;
                 Paint::Pattern(Box::new(Pattern::Shading(s)))
             }
-            Pattern::Tiling(_) => paint.clone(),
+            // PdfCraft patch (79): a tiling pattern's paint-time opacity too.
+            Pattern::Tiling(t) => {
+                let mut t = t.clone();
+                t.opacity = 1.0;
+                Paint::Pattern(Box::new(Pattern::Tiling(t)))
+            }
         },
         Paint::Color(_) => paint.clone(),
     }
@@ -3273,8 +3320,8 @@ mod area_shrink_tests {
             let gray = noise(pixels, i as u32 + 11);
             let rgb = noise(pixels * 3, i as u32 + 13);
             let colors = [
-                ImageData::Luma(LumaData { data: gray.clone(), width: w, height: h, interpolate: false, scale_factors: (1.0, 1.0) }),
-                ImageData::Rgb(RgbData { data: rgb.clone(), width: w, height: h, interpolate: false, scale_factors: (1.0, 1.0) }),
+                ImageData::Luma(LumaData { data: gray.clone(), width: w, height: h, interpolate: false, one_bit: false, scale_factors: (1.0, 1.0) }),
+                ImageData::Rgb(RgbData { data: rgb.clone(), width: w, height: h, interpolate: false, one_bit: false, scale_factors: (1.0, 1.0) }),
             ];
             for color in &colors {
                 let mut whole: Vec<u8> = match color {
@@ -3294,7 +3341,7 @@ mod area_shrink_tests {
     }
 
     fn mask(data: &[u8], width: u32, height: u32) -> LumaData {
-        LumaData { data: data.to_vec(), width, height, interpolate: false, scale_factors: (1.0, 1.0) }
+        LumaData { data: data.to_vec(), width, height, interpolate: false, one_bit: false, scale_factors: (1.0, 1.0) }
     }
 
     /// Each image sample takes the mask sample under its centre, at whole and fractional ratios.

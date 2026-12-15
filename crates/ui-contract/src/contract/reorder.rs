@@ -140,6 +140,31 @@ pub fn parent_of(outline: &dyn NavOutline, at: usize) -> Option<usize> {
     if depth == 0 { None } else { (0..at).rev().find(|&row| outline.depth(row) < depth) }
 }
 
+fn tree_line(row: Rect, rtl: bool, step: f32, depth: usize, y: f32) -> DropMark {
+    let reach = depth as f32 * step;
+    let (from, to) = if rtl { (row.min.x, row.max.x - reach) } else { (row.min.x + reach, row.max.x) };
+    DropMark::line(Pos2::new(from, y), Pos2::new(to, y))
+}
+
+/// The nearest legal gap between complete sibling subtrees of `grabbed`, clamped to its parent's run.
+/// Geometry comes from the layout so the preview and release resolve the same gap even outside the run.
+pub fn sibling_gap_at(outline: &dyn NavOutline, grabbed: usize, row_rect: impl Fn(usize) -> Rect, rtl: bool, step: f32, at: Pos2) -> Option<TreeGap> {
+    let parent = parent_of(outline, grabbed);
+    let depth = outline.depth(grabbed);
+    let start = parent.map_or(0, |row| row + 1);
+    let end =
+        parent.map_or(outline.len(), |row| (start..outline.len()).find(|&below| outline.depth(below) <= outline.depth(row)).unwrap_or(outline.len()));
+    let siblings: Vec<usize> = (start..end).filter(|&row| outline.depth(row) == depth && parent_of(outline, row) == parent).collect();
+    let first = *siblings.first()?;
+    let mut gaps = vec![(first, row_rect(first).top())];
+    for row in siblings {
+        let after = (row + 1..end).find(|&below| outline.depth(below) <= depth).unwrap_or(end);
+        gaps.push((after, row_rect(after - 1).bottom()));
+    }
+    let (insert, y) = gaps.into_iter().min_by(|a, b| (a.1 - at.y).abs().total_cmp(&(b.1 - at.y).abs()))?;
+    Some(TreeGap { insert, parent, mark: tree_line(row_rect(first), rtl, step, depth, y) })
+}
+
 /// The row that holds a row of `depth` placed right below row `above`: the nearest row from `above` upward that is
 /// shallower than `depth`.
 fn holder_below(outline: &dyn NavOutline, above: usize, depth: usize) -> Option<usize> {
@@ -147,33 +172,51 @@ fn holder_below(outline: &dyn NavOutline, above: usize, depth: usize) -> Option<
 }
 
 /// Where a drop at `at` over row `over` of a tree lands. `row` is the row's rect and `step` its indent step. A row that
-/// has children takes the drop into itself over its middle; over its top or bottom, and over any other row's top or
+/// allows a center drop takes the drop into itself over its middle; over its top or bottom, and over any other row's top or
 /// bottom half, the drop lands before or after the row at the row's depth. Below the last row of a group the pointer's
-/// indent picks the depth, between the row's own and the next row's.
+/// indent picks the depth, between the row's own and the next row's. The bottom of an open row whose children follow
+/// lands at its first child; the bottom of a closed or childless row that allows a center drop, with deeper rows under it
+/// (its own parts), lands inside it.
 pub fn tree_gap_at(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, step: f32, at: Pos2) -> TreeGap {
-    let holds = outline.has_children(over);
+    let allows_center_drop = outline.allows_center_drop(over);
     let depth = outline.depth(over);
-    let edge = if holds { GROUP_EDGE } else { 0.5 };
+    let edge = if allows_center_drop { GROUP_EDGE } else { 0.5 };
     let from_top = if row.height() > 0.0 { (at.y - row.min.y) / row.height() } else { 0.0 };
-    let line = |y: f32, depth: usize| {
-        let reach = depth as f32 * step;
-        let (from, to) = if rtl { (row.min.x, row.max.x - reach) } else { (row.min.x + reach, row.max.x) };
-        DropMark::line(Pos2::new(from, y), Pos2::new(to, y))
-    };
-    if holds && from_top >= edge && from_top < 1.0 - edge {
+    let line = |y: f32, depth: usize| tree_line(row, rtl, step, depth, y);
+    if allows_center_drop && from_top >= edge && from_top < 1.0 - edge {
         return TreeGap { insert: over + 1, parent: Some(over), mark: DropMark::Into(row) };
     }
     if from_top < edge {
         return TreeGap { insert: over, parent: parent_of(outline, over), mark: line(row.min.y, depth) };
     }
     let next = if over + 1 < outline.len() { outline.depth(over + 1) } else { 0 };
-    if holds && next > depth {
-        return TreeGap { insert: over + 1, parent: Some(over), mark: line(row.max.y, depth + 1) };
+    let shows_children = outline.has_children(over) && outline.open(over);
+    if next > depth && (outline.has_children(over) || allows_center_drop) {
+        // A closed row, or a row with no children, shows none of its children, so the deeper rows under it are its own
+        // parts (a layer's effects): the line would sit above them, and the drop goes into the row as over its middle.
+        let mark = if shows_children { line(row.max.y, depth + 1) } else { DropMark::Into(row) };
+        return TreeGap { insert: over + 1, parent: Some(over), mark };
     }
     let lead = if rtl { row.max.x - at.x } else { at.x - row.min.x };
     let picked = if step > 0.0 { (lead.max(0.0) / step).floor() as usize } else { depth };
     let landed = picked.clamp(next.min(depth), depth);
     TreeGap { insert: over + 1, parent: holder_below(outline, over, landed), mark: line(row.max.y, landed) }
+}
+
+/// [`tree_gap_at`] for items that cannot lie at the top level. Where `tree_gap_at` would land the drop beside a root
+/// row, it lands first inside that row, marked on the whole row, if the row allows a center drop; otherwise it returns
+/// `None`. Below the last row of a root's subtree the drop stays in that root. Every other place is the one
+/// `tree_gap_at` gives, the line above the first child of an open root included.
+pub fn tree_gap_below_top(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, step: f32, at: Pos2) -> Option<TreeGap> {
+    let gap = tree_gap_at(outline, over, row, rtl, step, at);
+    if gap.parent.is_some() {
+        return Some(gap);
+    }
+    match holder_below(outline, over, 1) {
+        Some(root) if root != over => Some(TreeGap { insert: gap.insert, parent: Some(root), mark: tree_line(row, rtl, step, 1, row.max.y) }),
+        _ if outline.allows_center_drop(over) => Some(TreeGap { insert: over + 1, parent: Some(over), mark: DropMark::Into(row) }),
+        _ => None,
+    }
 }
 
 /// Where a stacking-key move lands: the gap before position `insert` of the display order (`len` after the last), in
@@ -185,6 +228,17 @@ pub struct KeyGap {
     pub insert: usize,
     /// The group row the items land in.
     pub parent: Option<usize>,
+}
+
+/// `gap` for items that cannot lie at the top level: before a root row it is the first place inside that row, and after
+/// the last row the last place inside the last root. `None` where that root row does not allow a drop inside it.
+pub fn key_gap_below_top(outline: &dyn NavOutline, gap: KeyGap) -> Option<KeyGap> {
+    if gap.parent.is_some() {
+        return Some(gap);
+    }
+    let last = outline.len().checked_sub(1)?;
+    let (root, insert) = if gap.insert <= last { (gap.insert, gap.insert + 1) } else { (holder_below(outline, last, 1)?, gap.insert) };
+    outline.allows_center_drop(root).then_some(KeyGap { insert, parent: Some(root) })
 }
 
 /// Where a stacking key moves the items at `places` (display positions in order, none inside another) of an order of

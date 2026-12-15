@@ -9,7 +9,7 @@ use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui_test_kit::contract::PlainStyle;
-use egui::{Id, Rect, Vec2, pos2};
+use egui::{Id, Key, Modifiers, Rect, Vec2, pos2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -23,6 +23,7 @@ const TYPED: f64 = 9.0;
 /// What the owner saw this run.
 struct Seen {
     opened: Cell<usize>,
+    selected: RefCell<Vec<craft_keymap::Mods>>,
     knobs: RefCell<[f64; 2]>,
     root: Cell<Id>,
 }
@@ -33,6 +34,7 @@ struct Pair {
     #[common]
     common: Common,
     seen: Rc<Seen>,
+    selection: bool,
 }
 
 impl Component for Pair {
@@ -55,7 +57,7 @@ impl Component for Pair {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let third = rect.width() / 3.0;
         let cell = |at: f32| Rect::from_min_max(pos2(rect.min.x + third * at, rect.min.y), pos2(rect.min.x + third * (at + 1.0), rect.max.y));
-        cx.part(HEAD, cell(0.0)).sense(Sense::CLICK).focusable();
+        cx.part(HEAD, cell(0.0)).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).focusable();
         cx.part(KNOB.at(0), cell(1.0)).focusable();
         cx.part(KNOB.at(1), cell(2.0)).focusable();
     }
@@ -70,6 +72,17 @@ impl Component for Pair {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.selection {
+            assert!(cx.take_part_key_activation(PartKey::new("missing")).is_none(), "undeclared parts cannot take selection input");
+            assert!(cx.take_part_key_activation(KNOB.at(1)).is_none(), "an inactive part cannot steal the header's input");
+            if let Some(activation) = cx.take_part_key_activation(HEAD) {
+                self.seen.selected.borrow_mut().push(activation.mods);
+            }
+            assert!(cx.take_part_key_activation(HEAD).is_none(), "selection input is consumed once");
+        }
+        if cx.part_activated(HEAD).is_some() {
+            self.seen.opened.set(self.seen.opened.get() + 1);
+        }
         if cx.intents().take(craft_behavior::Intent::Open) {
             self.seen.opened.set(self.seen.opened.get() + 1);
         }
@@ -96,14 +109,36 @@ impl Component for Pair {
 }
 
 fn pair() -> (Fixture, Rc<Seen>) {
-    let seen = Rc::new(Seen { opened: Cell::new(0), knobs: RefCell::new(START), root: Cell::new(Id::NULL) });
+    pair_with_selection(false)
+}
+
+fn pair_with_selection(selection: bool) -> (Fixture, Rc<Seen>) {
+    let seen = Rc::new(Seen { opened: Cell::new(0), selected: RefCell::new(Vec::new()), knobs: RefCell::new(START), root: Cell::new(Id::NULL) });
     let shown = seen.clone();
     let mut fixture = Fixture::new(move |ui| {
-        let response = Pair { common: Common::new(), seen: shown.clone() }.label("Pair").show(ui);
+        let response = Pair { common: Common::new(), seen: shown.clone(), selection }.label("Pair").read_only(selection).show(ui);
         shown.root.set(response.id);
     });
     fixture.settle();
     (fixture, seen)
+}
+
+/// Selection consumes only the active part's key, preserves its modifiers, and leaves edit activation empty.
+#[trial]
+fn a_read_only_part_consumes_selection_input_once_without_activating() {
+    let (mut fixture, seen) = pair_with_selection(true);
+    for _ in 0..4 {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        if fixture.focused_stop().is_some_and(|(_, part)| part == Some(HEAD.into())) {
+            break;
+        }
+    }
+    assert_eq!(fixture.focused_stop().and_then(|(_, part)| part), Some(HEAD.into()));
+    fixture.key(Key::Enter, Modifiers::SHIFT).settle();
+    assert_eq!(seen.selected.borrow().as_slice(), [craft_keymap::Mods::SHIFT]);
+    assert_eq!(seen.opened.get(), 0, "selection is separate from edit activation");
+    fixture.key(Key::Tab, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(seen.selected.borrow().len(), 1, "input on a different part cannot select the header");
 }
 
 #[trial]
@@ -126,4 +161,23 @@ fn a_numeric_sub_node_serves_increment_decrement_and_set_value() {
     fixture.access(AccessActionKind::SetValue(TYPED), &first);
     fixture.settle();
     assert_eq!(*seen.knobs.borrow(), [TYPED, START[1]], "SetValue sets the knob it targets");
+}
+
+/// A focused part of a group accepts Enter with the command modifier as well as plain Enter.
+#[trial]
+fn a_focused_group_part_activates_on_plain_and_modified_enter() {
+    let (mut fixture, seen) = pair();
+    for _ in 0..4 {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        if fixture.focused_stop().is_some_and(|(_, part)| part == Some(HEAD.into())) {
+            break;
+        }
+    }
+    let focused = fixture.focused_stop().expect("a part is focused");
+    assert_eq!(focused.1, Some(HEAD.into()), "Tab enters the header part");
+    let before = seen.opened.get();
+    fixture.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(seen.opened.get(), before + 1, "plain Enter activates the focused part");
+    fixture.key(Key::Enter, Modifiers::CTRL | Modifiers::COMMAND);
+    assert_eq!(seen.opened.get(), before + 2, "modified Enter activates the same part");
 }
