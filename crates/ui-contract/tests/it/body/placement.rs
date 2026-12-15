@@ -512,11 +512,19 @@ fn keyboard_size_on_a_position_fitted_saved_float_starts_at_its_displayed_rect()
     frames.window(Vec2::new(1200.0, 900.0));
     frames.idle(4, &mut show);
     let opened = shown.get();
-    let move_to_right_edge = 1140.0 - opened.right();
-    pointer::drag(&mut frames, header_of(opened), Vec2::new(move_to_right_edge, 0.0), &mut show);
+    pointer::drag(&mut frames, opened.right_bottom() - Vec2::splat(1.0), Vec2::new(180.0, 0.0), &mut show);
+    frames.idle(3, &mut show);
+    let user_sized = shown.get();
+    assert!(user_sized.width() > opened.width() + 120.0, "a grip resize creates explicit width above natural sizing: {opened:?} -> {user_sized:?}");
+    assert!(user_sized.width() < 640.0, "the saved width remains below the narrower room: {user_sized:?}");
+    let move_to_right_edge = 1140.0 - user_sized.right();
+    pointer::drag(&mut frames, header_of(user_sized), Vec2::new(move_to_right_edge, 0.0), &mut show);
     frames.idle(3, &mut show);
     let remembered = shown.get();
-    assert!((remembered.size() - opened.size()).abs().max_elem() < SLACK, "moving keeps the saved size: {opened:?} -> {remembered:?}");
+    assert!(
+        (remembered.size() - user_sized.size()).abs().max_elem() < SLACK,
+        "moving keeps the user-sized placement: {user_sized:?} -> {remembered:?}"
+    );
     assert!(remembered.right() > 1100.0, "the saved float is near the room's right edge: {remembered:?}");
 
     frames.window(Vec2::new(640.0, 900.0));
