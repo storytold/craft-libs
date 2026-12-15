@@ -4,17 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-markdown: footnotes
+### craft-develop: a Highlights/Shadows detail radius that follows a wide source's pixel scale
 
-- `[^label]` with its `[^label]: …` definition reads as a footnote, and `export` writes the footnotes and endnotes of a
-  document, which it left out before (storytold/wordcraft#3238). Syntax that makes no note stays text, as it was.
-- `^[text]`, a note written where it belongs, reads as a footnote too (storytold/designcraft#77). `export` writes it as
-  `[^1]` with a definition.
-- `craft_flow::Dropped::Picture` is reported when a Markdown picture names a file or web address, so an app can tell the
-  user that only its alternative text came in. craft-markdown re-exports `Dropped`.
-- Breaking: `Dropped` has the new variant and is `#[non_exhaustive]`, so later ones do not break callers again. No app
-  matches on it.
-
+- New `local::base_detail_radius_capped(px_per_long, short_over_long)` and `local::BASE_DETAIL_ASPECT_MAX` (1.5):
+  the median radius of the Highlights/Shadows base with the long edge counted at most 1.5 short edges. A 14400 × 3600
+  panorama gets 8 px at full size instead of 22, as a 4:3 frame at the same pixel scale gets 7, so sky in dips of a
+  dark ridge narrower than about 45 px no longer takes the rock's base, which Highlights turned into light notches with
+  straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
+  `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
+  process.
 ### craft-ui-widgets
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
@@ -730,6 +728,17 @@ Breaking (migrate as shown):
 - `Mesh::validate` adds a submesh's start and count as `u64`, so on 32-bit targets such as
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
+
+### craft-markdown: footnotes
+
+- `[^label]` with its `[^label]: …` definition reads as a footnote, and `export` writes the footnotes and endnotes of a
+  document, which it left out before (storytold/wordcraft#3238). Syntax that makes no note stays text, as it was.
+- `^[text]`, a note written where it belongs, reads as a footnote too (storytold/designcraft#77). `export` writes it as
+  `[^1]` with a definition.
+- `craft_flow::Dropped::Picture` is reported when a Markdown picture names a file or web address, so an app can tell the
+  user that only its alternative text came in. craft-markdown re-exports `Dropped`.
+- Breaking: `Dropped` has the new variant and is `#[non_exhaustive]`, so later ones do not break callers again. No app
+  matches on it.
 
 ## v0.1.0 — 2026-10-12
 
