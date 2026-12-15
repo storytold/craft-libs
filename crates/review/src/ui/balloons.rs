@@ -334,7 +334,11 @@ fn card<'r, 't: 'r>(
         }
         BalloonItem::Revision { revision, color, .. } => {
             let details = revision.details.iter().take(DETAIL_LINES).cloned().collect();
-            (CommentRow::revision(revision.heading.clone(), details).accent(color).actions(CardActions::Buttons), None)
+            let mut row = CommentRow::revision(revision.heading.clone(), details).actions(CardActions::Buttons);
+            if let Some(color) = color {
+                row = row.note_color(color);
+            }
+            (row, None)
         }
     }
 }

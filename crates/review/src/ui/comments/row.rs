@@ -31,9 +31,8 @@ pub(crate) struct CommentRowStyle {
     muted: StyleColor,
     highlight: StyleColor,
     bar: StyleColor,
-    /// The surface of a balloon card, and its fill when selected.
-    card: StyleColor,
-    selected_card: StyleColor,
+    /// The surface of a balloon card, and its soft accent fill while selected.
+    card: Stateful<StyleColor>,
     /// The cast shadow under a balloon card and its vertical offset.
     shadow: StyleColor,
     shadow_offset: f32,
@@ -210,6 +209,7 @@ pub(crate) struct CommentRow<'r> {
     /// A revision card's text, which takes the row's own colours.
     note: Option<Note>,
     /// Optional author colour for a revision balloon's stripe and border.
+    #[prop(vis = "pub(crate)")]
     note_color: Option<[u8; 3]>,
     selected: bool,
     /// Whether the card is the selection's lead, which shows the reply box and the editing buttons.
@@ -294,12 +294,6 @@ impl<'r> CommentRow<'r> {
         let mut row = Self::bare(None, None, name);
         row.note = Some(Note { heading, details });
         row
-    }
-
-    /// Sets an author accent colour on a revision card.
-    pub(crate) fn accent(mut self, color: Option<[u8; 3]>) -> Self {
-        self.note_color = color;
-        self
     }
 
     /// The card of `thread`, named `name`.
@@ -1029,8 +1023,7 @@ impl Component for CommentRow<'_> {
             muted: cx.color(color.text.muted),
             highlight: cx.color(color.surface.raised),
             bar: cx.color(color.accent.solid),
-            card: cx.color(color.surface.raised),
-            selected_card: cx.color(color.accent.soft),
+            card: Stateful::new(cx.color(color.surface.raised)).when(Flags::SELECTED, cx.color(color.accent.soft)),
             shadow: cx.color(color.surface.shadow),
             shadow_offset: cx.tokens.stroke.thin,
             card_corners: UiTokens::corner(cx.tokens.shape.radius.control),
@@ -1108,7 +1101,9 @@ impl Component for CommentRow<'_> {
             let shape = PaintShape::Rect(rect, r);
             let draw = ui.draw();
             draw.fill(&PaintShape::Rect(rect.translate(vec2(0.0, st.shadow_offset)), r), st.shadow);
-            draw.fill(&shape, if self.selected { st.selected_card } else { st.card });
+            let mut flags = Flags::empty();
+            flags.set(Flags::SELECTED, self.selected);
+            draw.fill(&shape, StateSet::new(State::Rest, flags, StateMix::default()).resolve(&st.card));
             let stripe_corners =
                 if rtl { CornerRadius { nw: 0, sw: 0, ne: r.ne, se: r.se } } else { CornerRadius { nw: r.nw, sw: r.sw, ne: 0, se: 0 } };
             let stripe_shape = PaintShape::Rect(leading_bar(rect, st.stripe_width), stripe_corners);
