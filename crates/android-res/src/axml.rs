@@ -1112,7 +1112,7 @@ mod tests {
         let started = std::time::Instant::now();
         let xml = doc.to_xml(usize::MAX);
         assert!(xml.contains(" p19999:k0=\"v\" p19998:k1=\"v\""));
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5)); // time-bound: allow(regression guard for quadratic to_xml cost; the 5 s cap is orders of magnitude above the linear run)
     }
 
     #[test]
@@ -1131,7 +1131,7 @@ mod tests {
         let started = std::time::Instant::now();
         let xml = doc.to_xml(usize::MAX);
         assert_eq!(xml.matches("xmlns:android=").count(), 1);
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5)); // time-bound: allow(regression guard for quadratic to_xml cost; the 5 s cap is orders of magnitude above the linear run)
     }
 
     #[test]
