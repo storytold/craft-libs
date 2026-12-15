@@ -64,26 +64,28 @@ impl Clipboard {
         if !image.is_whole() {
             return Err(ClipboardError::BadImage);
         }
-        let written = self.write(&[Flavor::rgba8(image)])?;
-        if written == Written::Written {
-            self.ours = Some(Ours::Image(image_signature(image.width, image.height, &image.rgba)));
-        }
-        Ok(written)
+        self.write_remembering(&[Flavor::rgba8(image)], Some(image))
     }
 
     /// Replaces the clipboard with `flavors`, best first, unless fenced. What
     /// [`holds_ours`](Self::holds_ours) compares is the flavour the backend reports it wrote, or
     /// the bitmap's [`image_signature`] when the backend wrote pixels.
     pub fn write(&mut self, flavors: &[Flavor]) -> Result<Written, ClipboardError> {
+        self.write_remembering(flavors, None)
+    }
+
+    /// [`write`](Self::write); with `image`, a backend that reports no signature of its own
+    /// remembers `image`'s [`image_signature`] instead of a hash of the flavour, so the pixels are
+    /// hashed once.
+    fn write_remembering(&mut self, flavors: &[Flavor], image: Option<&ClipboardImage>) -> Result<Written, ClipboardError> {
         if self.synthetic {
             return Ok(Written::Fenced);
         }
         let wrote = self.backend.write(flavors)?;
-        self.ours = self
-            .backend
-            .written_image_signature()
-            .map(Ours::Image)
-            .or_else(|| flavors.get(wrote).map(|f| Ours::Flavor { mime: f.mime.to_string(), hash: hash_bytes(&f.data) }));
+        self.ours = self.backend.written_image_signature().map(Ours::Image).or_else(|| match image {
+            Some(image) => Some(Ours::Image(image_signature(image.width, image.height, &image.rgba))),
+            None => flavors.get(wrote).map(|f| Ours::Flavor { mime: f.mime.to_string(), hash: hash_bytes(&f.data) }),
+        });
         Ok(Written::Written)
     }
 
@@ -247,15 +249,17 @@ impl Clipboard {
     }
 }
 
-/// A cheap fingerprint of an image: its size and every 997th byte, rotated in (PhotoCraft
-/// `clip_signature`). Two images with the same signature are taken to be the same copy.
+/// A fingerprint of an image: a 64-bit hash of its size and every RGBA byte. It depends on the
+/// decoded pixels only, so the same pixels read back from another encoding match. Two images with
+/// the same signature are taken to be the same copy; as with any 64-bit hash, two different images
+/// can collide, though a change to any byte changes the signature with high probability.
 // pc: crates/ui-egui/src/app/clipboard.rs:3 clip_signature
 pub fn image_signature(width: u32, height: u32, rgba: &[u8]) -> u64 {
-    let mut signature = u64::from(width) << 32 | u64::from(height);
-    for byte in rgba.iter().step_by(997) {
-        signature = signature.rotate_left(5) ^ u64::from(*byte);
-    }
-    signature
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    width.hash(&mut hasher);
+    height.hash(&mut hasher);
+    rgba.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Text types read under [`ClipboardLimits::text_bytes`]: plain, HTML and RTF text and SVG markup.
