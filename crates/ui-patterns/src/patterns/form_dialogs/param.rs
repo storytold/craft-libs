@@ -614,6 +614,7 @@ pub(crate) struct RowOptions {
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
     pub(crate) popup_slider: bool,
+    pub(crate) popup_slider_under_thumb: bool,
     /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
     pub(crate) step_from_typed: bool,
     pub(crate) dialog_step_keys: bool,
@@ -1699,6 +1700,15 @@ impl Param {
     #[must_use]
     pub fn popup_slider(mut self) -> Self {
         self.options.get_or_insert_default().popup_slider = true;
+        self
+    }
+
+    /// Shows the popup slider as an unframed strip, with its opening thumb under the field's chevron.
+    #[must_use]
+    pub fn popup_slider_under_thumb(mut self) -> Self {
+        let options = self.options.get_or_insert_default();
+        options.popup_slider = true;
+        options.popup_slider_under_thumb = true;
         self
     }
 
