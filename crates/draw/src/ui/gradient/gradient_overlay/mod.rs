@@ -28,7 +28,7 @@ use egui::{Color32, Pos2, Rect, Response, Vec2, vec2};
 use super::gradient_line::{at_screen, midpoint_location};
 use super::{GradientStyle, LineGradient, LinePart};
 use craft_color_ui::ui::gradient::{GradientWords, Sampler, StopColor, StopRef, StopRow, StopRows, StopRules, marker_texts};
-use parts::{END, LINE, MIDPOINT, START, STOP, line_part, midpoint_diamond};
+use parts::{ASPECT_RATIO, END, LINE, MIDPOINT, START, STOP, line_part, midpoint_diamond};
 
 craft_ui::words! {
     /// The names a screen reader reads for the overlay's group and parts.
@@ -45,6 +45,15 @@ craft_ui::words! {
         point_value: template "gradient.pointValue" = "{x}, {y}";
         /// The group's value when the host gives none. `{n}` stands for the number of colour stops.
         stops: count "gradient.lineStops" = "{n} stop" | "{n} stops";
+    }
+}
+
+craft_ui::words! {
+    /// Additional words for the opt-in elliptical gradient controls. Kept separate so existing
+    /// exhaustive [`GradientLineWords`] literals retain their public shape.
+    pub struct EllipticalGradientWords {
+        /// The handle that changes the perpendicular radius.
+        aspect_ratio: "gradient.aspectRatio" = "Elliptical ratio";
     }
 }
 
@@ -162,6 +171,10 @@ pub struct GradientOverlay<'a> {
     /// with its own boundary, which it excludes; an invalid override never disables tear-off.
     #[prop(quantity = "the pointer travel threshold in screen points")]
     tear_off_distance: Option<f32>,
+    /// Whether Radial and Diamond have an elliptical outline and perpendicular radius handle.
+    /// Off by default, preserving the host's existing style outlines and parts.
+    #[prop(flag)]
+    elliptical: bool,
     /// Decimals of a stop's location in its accessible value.
     #[prop(quantity = "decimals")]
     location_decimals: u8,
@@ -191,6 +204,11 @@ struct Report {
 }
 
 impl<'a> GradientOverlay<'a> {
+    /// Elliptical geometry is an opt-in restricted to the two supported styles.
+    fn has_ellipse(&self) -> bool {
+        self.elliptical && matches!(self.style, GradientStyle::Radial | GradientStyle::Diamond)
+    }
+
     /// An overlay named `label` over `value`, the line and stops in document units.
     pub fn new(label: impl Into<Label>, value: Bind<'a, LineGradient>) -> Self {
         GradientOverlay {
@@ -206,6 +224,7 @@ impl<'a> GradientOverlay<'a> {
             shift_draws_line: false,
             arrows_turn: false,
             tear_off_distance: None,
+            elliptical: false,
             location_decimals: 0,
             shared_selection: None,
             value_text: None,
@@ -384,6 +403,11 @@ impl Component for GradientOverlay<'_> {
             node.name = Name::Text(name.as_str().to_owned());
             node.value(end_value(point));
         }
+        if self.has_ellipse() {
+            let node = access.node(ASPECT_RATIO, Role::BUTTON);
+            node.name = Name::Text(cx.words::<EllipticalGradientWords>().aspect_ratio.as_str().to_owned());
+            node.value(cx.format().number(f64::from(valid_ratio(value.aspect_ratio)), 4));
+        }
         let gradient_words = cx.words::<GradientWords>();
         let units = cx.env.units();
         let text =
@@ -439,14 +463,28 @@ impl GradientOverlay<'_> {
                 draw.stroke(shape, StrokeWidth::Medium, style.line);
             };
             let d = end - start;
-            match self.style {
-                GradientStyle::Linear => {}
-                GradientStyle::Radial | GradientStyle::Angle => outlined(&PaintShape::Circle(start, d.length())),
-                GradientStyle::Diamond => {
-                    let turned = vec2(-d.y, d.x);
-                    outlined(&PaintShape::Polygon(vec![start + d, start + turned, start - d, start - turned]));
+            if self.has_ellipse() {
+                // A bounded path follows the document axes through the view, including flips and stretching.
+                let axis = value.line.end - value.line.start;
+                let perpendicular = craft_behavior::kurbo::Vec2::new(axis.y, -axis.x) / f64::from(valid_ratio(value.aspect_ratio));
+                let mut outline = Vec::with_capacity(97);
+                for i in 0..=96 {
+                    let (sin, cos) = (f64::from(i) * std::f64::consts::TAU / 96.0).sin_cos();
+                    outline.push(view.to_screen(value.line.start + axis * cos + perpendicular * sin));
                 }
-                GradientStyle::Reflected => draw.dashed(&[start, start - d], Dashes::new(style.dash, style.gap), StrokeWidth::Medium, style.line),
+                outlined(&PaintShape::Path(outline));
+                let at = view.to_screen(ratio_handle(value));
+                draw.marker(&style.marker, &Marker::filled(at, style.line.egui()).selected(marked(ASPECT_RATIO, LinePart::AspectRatio)));
+            } else {
+                match self.style {
+                    GradientStyle::Linear => {}
+                    GradientStyle::Radial | GradientStyle::Angle => outlined(&PaintShape::Circle(start, d.length())),
+                    GradientStyle::Diamond => {
+                        let turned = vec2(-d.y, d.x);
+                        outlined(&PaintShape::Polygon(vec![start + d, start + turned, start - d, start - turned]));
+                    }
+                    GradientStyle::Reflected => draw.dashed(&[start, start - d], Dashes::new(style.dash, style.gap), StrokeWidth::Medium, style.line),
+                }
             }
             outlined(&PaintShape::Path(vec![start, end]));
             if self.midpoints {
@@ -484,4 +522,29 @@ impl GradientOverlay<'_> {
             }
         });
     }
+}
+
+/// Host input can be stale or non-finite; it must not make an unbounded or invalid outline.
+fn valid_ratio(ratio: f32) -> f32 {
+    if ratio.is_finite() { ratio.clamp(1.0, 20.0) } else { 1.0 }
+}
+
+fn ratio_handle(value: &LineGradient) -> Point {
+    let axis = value.line.end - value.line.start;
+    value.line.start + craft_behavior::kurbo::Vec2::new(axis.y, -axis.x) / f64::from(valid_ratio(value.aspect_ratio))
+}
+
+/// Radius divided by the pointer's distance along the perpendicular axis; crossing the centre clamps at 20.
+fn ratio_at(line: &super::GradientLine, pointer: Point) -> f32 {
+    let axis = line.end - line.start;
+    let radius = axis.hypot();
+    if !radius.is_finite() || radius <= f64::EPSILON {
+        return 1.0;
+    }
+    let perpendicular = craft_behavior::kurbo::Vec2::new(axis.y, -axis.x) / radius;
+    let distance = (pointer - line.start).dot(perpendicular);
+    if !distance.is_finite() {
+        return 1.0;
+    }
+    valid_ratio((radius / distance.max(radius / 20.0)) as f32)
 }
