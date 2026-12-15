@@ -279,7 +279,11 @@ pub(super) fn table_md(t: &FTable, out: &mut Vec<String>) {
         for b in &c.blocks {
             match b {
                 FBlock::Para(p) => parts.push(inlines_md_table(&p.inlines).replace("\\\n", "<br>")),
-                FBlock::Table(inner) => parts.push(escape(&inner.rows.iter().flat_map(|r| r.iter().map(Cell::text)).collect::<Vec<_>>().join(" "))),
+                FBlock::Table(inner) => {
+                    let cells =
+                        inner.rows.iter().flatten().map(|c| if c.covered { escape(&c.text()) } else { escape(&c.text()) + &note_labels(&c.blocks) });
+                    parts.push(cells.collect::<Vec<_>>().join(" "));
+                }
             }
         }
         parts.join("<br>").replace('\n', " ")
@@ -354,9 +358,27 @@ fn take_notes(blocks: &mut [FBlock], notes: &mut Vec<Vec<FBlock>>) {
                     }
                 }
             }
-            FBlock::Table(t) => t.rows.iter_mut().flatten().for_each(|c| take_notes(&mut c.blocks, notes)),
+            // A covered cell isn't written, so neither are its notes.
+            FBlock::Table(t) => t.rows.iter_mut().flatten().filter(|c| !c.covered).for_each(|c| take_notes(&mut c.blocks, notes)),
         }
     }
+}
+
+/// The labels of the notes in `blocks`, for text written without its inlines: a definition needs
+/// its reference, or it reads back as text.
+fn note_labels(blocks: &[FBlock]) -> String {
+    let mut labels = String::new();
+    for block in blocks {
+        match block {
+            FBlock::Para(p) => p.inlines.iter().for_each(|i| {
+                if let Inline::Note { custom, .. } = i {
+                    labels.push_str(&note_label(custom));
+                }
+            }),
+            FBlock::Table(t) => t.rows.iter().flatten().filter(|c| !c.covered).for_each(|c| labels.push_str(&note_labels(&c.blocks))),
+        }
+    }
+    labels
 }
 
 fn note_label(label: &str) -> String {
@@ -402,6 +424,7 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
             }
             FBlock::Para(p) if p.kind == Kind::Code && p.list.is_none() => {
                 let mut lines = Vec::new();
+                let first = i;
                 while let Some(FBlock::Para(q)) = blocks.get(i) {
                     if q.kind != Kind::Code || q.list.is_some() {
                         break;
@@ -417,6 +440,12 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                 out.extend(lines);
                 out.push(fence);
                 out.push(String::new());
+                // A reference can't stand in code: the notes' follow it.
+                let labels = note_labels(blocks.get(first..i).unwrap_or_default());
+                if !labels.is_empty() {
+                    out.push(labels);
+                    out.push(String::new());
+                }
                 prev_list = false;
                 continue;
             }
@@ -451,7 +480,7 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                         }
                         prev_level = lv;
                         let body = if p.kind == Kind::Code {
-                            code_span(&p.text())
+                            code_span(&p.text()) + &note_labels(std::slice::from_ref(b))
                         } else {
                             let body = escape_lines(body).replace("\\\n", &format!("\\\n{cont}"));
                             // The bullet marker can turn a short run of hyphens into a rule.

@@ -1047,6 +1047,8 @@ fn footnote_syntax_that_makes_no_note_stays_text() {
     // After a note's code block, only an indented line goes on with the note.
     keeps("a[^n]\n\n[^n]: ```\n    code\n    ```\nAfter\n", &["a", "After"], &["code"]);
     keeps("a[^n]\n\n[^n]: | A |\n    |---|\n    | x |\nAfter\n", &["a", "After"], &["<table>"]);
+    let heading = "a[^n]\n\n[^n]: | A |\n    |---|\n    # H | title\n    prose | x\nAfter\n";
+    keeps(heading, &["a"], &["<table>|H | title|prose | x After"]);
     keeps("a[^n]\n\n[^n]: B\n\n    <!--\n    hidden\n    -->\nAfter\n", &["a", "After"], &["B"]);
     // As GitHub reads them: a definition ends a list item's or a quote's paragraph.
     keeps("- item\n[^a]: note\n\nOutside[^a].\n", &["item", "Outside"], &["note"]);
@@ -1128,6 +1130,32 @@ fn footnotes_round_trip() {
     }
     let plain = "One[^1] and two[^2].\n\n[^1]: First\n\n[^2]: Second\n";
     assert_eq!(export(&import(plain)), plain);
+}
+
+/// Code and a table in a cell are written without formatting, and keep their notes; a covered
+/// cell is not written, and nor is its note.
+#[test]
+fn notes_are_exported_where_no_reference_can_stand() {
+    let para = |kind, text: &str, note: &str| {
+        let mut p = Para::new(kind);
+        p.push_text(text, &Fmt::default());
+        let blocks = vec![FBlock::Para(Para { inlines: vec![Inline::Text(note.into(), Fmt::default())], ..Default::default() })];
+        p.inlines.push(Inline::Note { endnote: false, custom: String::new(), blocks, fmt: Fmt::default() });
+        p
+    };
+    let cell = |block, covered| Cell { blocks: vec![block], covered, ..Default::default() };
+    let inner = FTable { rows: vec![vec![cell(FBlock::Para(para(Kind::Normal, "inner", "In a table")), false)]], ..Default::default() };
+    let covered = cell(FBlock::Para(para(Kind::Normal, "covered", "Covered")), true);
+    let item = Para { list: Some(ListInfo::default()), ..para(Kind::Code, "item", "In an item") };
+    let blocks = vec![
+        FBlock::Para(para(Kind::Code, "code", "In code")),
+        FBlock::Para(item),
+        FBlock::Table(FTable { rows: vec![vec![Cell { rowspan: 2, ..cell(FBlock::Table(inner), false) }], vec![covered]], ..Default::default() }),
+    ];
+    let md = export(&craft_flow::to_doc(&craft_flow::Flow { blocks, meta: Default::default() }));
+    let again = import(&md);
+    assert_eq!(note_texts(&again), ["In code", "In an item", "In a table"], "{md}");
+    assert!(!body_text(&again).contains("[^") && !md.contains("Covered"), "{md}");
 }
 
 /// Many references to one long note, and many definitions, stay within bounds.

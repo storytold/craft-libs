@@ -261,7 +261,7 @@ fn continuation(lines: &[String], mut i: usize, content: &mut Vec<String>) -> us
             let t = l.trim_start_matches(' ');
             let marker = (indent(l) < 4).then(|| fence(t)).flatten();
             table = !is_blank(l)
-                && (table && l.contains('|')
+                && (table && l.contains('|') && !interrupts(l)
                     || !lazy && paragraph && k.checked_sub(1).and_then(|k| content.get(k)).is_some_and(|head| table_starts(head, l)));
             if comment {
                 comment = !l.contains("-->");
