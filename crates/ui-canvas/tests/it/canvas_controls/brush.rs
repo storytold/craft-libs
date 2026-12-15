@@ -256,6 +256,17 @@ pub(crate) mod small_tip_rules {
     }
 
     #[track_caller]
+    fn assert_visible_dot(rings: &[Vec<Pos2>]) {
+        let (min_x, max_x, min_y, max_y) = rings
+            .iter()
+            .flatten()
+            .fold((f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY), |(min_x, max_x, min_y, max_y), point| {
+                (min_x.min(point.x), max_x.max(point.x), min_y.min(point.y), max_y.max(point.y))
+            });
+        assert!(max_x > min_x && max_y > min_y, "the fallback is a visible dot, not a coincident off-centre point");
+    }
+
+    #[track_caller]
     fn small_tip(cursor: &PaintedCursor) -> (f32, f32) {
         match cursor {
             PaintedCursor::SmallTip { rings, extent, .. } => {
@@ -396,13 +407,7 @@ pub(crate) mod small_tip_rules {
             PaintedCursor::Outline { rings, .. } => {
                 assert!(reach_of(&rings) >= PaintedCursor::SMALL_TIP_DOT - 0.01, "an off-centre zero-length ring becomes the visible minimum dot");
                 assert!(rings.iter().flatten().all(|point| point.x.is_finite() && point.y.is_finite()));
-                let (min_x, max_x, min_y, max_y) = rings
-                    .iter()
-                    .flatten()
-                    .fold((f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY), |(min_x, max_x, min_y, max_y), point| {
-                        (min_x.min(point.x), max_x.max(point.x), min_y.min(point.y), max_y.max(point.y))
-                    });
-                assert!(max_x > min_x && max_y > min_y, "the fallback is a visible dot, not a coincident off-centre point");
+                assert_visible_dot(&rings);
             }
             other => panic!("an off-centre zero-length outline keeps a visible dot, not {other:?}"),
         }
