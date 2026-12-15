@@ -443,10 +443,8 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     frames.window(SMALL_WINDOW);
     frames.idle(3, &mut show);
     let fitted = shown.get();
-    assert!(
-        fitted.width() < remembered.width() - SLACK && (fitted.height() - remembered.height()).abs() < SLACK,
-        "the saved width is fitted while its height remains available: {remembered:?} -> {fitted:?}"
-    );
+    assert!(fitted.width() < remembered.width() - SLACK, "the saved width is fitted: {remembered:?} -> {fitted:?}");
+    assert!((fitted.height() - remembered.height()).abs() < SLACK, "the saved height remains available: {remembered:?} -> {fitted:?}");
     log.borrow_mut().clear();
     pointer::click(&mut frames, probe_center(fitted), &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
