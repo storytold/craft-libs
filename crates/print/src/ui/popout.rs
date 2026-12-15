@@ -61,6 +61,8 @@ pub struct DetailRequest {
     pub width: u32,
     /// The picture's height in pixels.
     pub height: u32,
+    /// Which ask this is: a picture answers only the ask it was drawn for, even when a later ask names the same part.
+    pub generation: u64,
 }
 
 /// What the preview window asks the app for.
@@ -87,6 +89,8 @@ pub struct DetailPicture {
     pub sheet: usize,
     /// Its pixels per paper point.
     pub scale: f32,
+    /// The [`DetailRequest::generation`] it was drawn for.
+    pub generation: u64,
 }
 
 impl DetailPicture {
@@ -101,7 +105,7 @@ impl DetailPicture {
     /// `pieces` drawn for `request`: each a picture of part of a page, with its corners on the paper in paper
     /// points. Pieces without a picture draw nothing, and nothing draws outside the request's region.
     pub fn pages(request: &DetailRequest, pieces: Vec<SheetPage>) -> Self {
-        DetailPicture { pieces, region: request.region, sheet: request.sheet, scale: request.scale }
+        DetailPicture { pieces, region: request.region, sheet: request.sheet, scale: request.scale, generation: request.generation }
     }
 
     /// Whether it shows all of `region` of `sheet` at least `scale` pixels per point.
@@ -128,17 +132,32 @@ pub(super) struct PreviewWindow {
     seen: Option<(Option<Want>, f64)>,
     /// The want last asked for.
     asked: Option<Want>,
-    /// The sheet and region of the drawing last asked for: the want's region grown to whole pixels.
-    drawing: Option<(usize, Rect)>,
+    /// The generation of the drawing still outstanding.
+    drawing: Option<u64>,
+    /// The generation the next ask takes.
+    generation: u64,
     ask: Option<DetailAsk>,
     pub(super) detail: Option<DetailPicture>,
     /// The sheet and where its pages stood when the finer picture was asked for.
     layout: Option<(usize, u64)>,
+    /// The zoom last announced, so a zoom set by the app or automation is announced too.
+    announced: f32,
 }
 
 impl Default for PreviewWindow {
     fn default() -> Self {
-        PreviewWindow { open: false, zoom: 1.0, seen: None, asked: None, drawing: None, ask: None, detail: None, layout: None }
+        PreviewWindow {
+            open: false,
+            zoom: 1.0,
+            seen: None,
+            asked: None,
+            drawing: None,
+            generation: 0,
+            ask: None,
+            detail: None,
+            layout: None,
+            announced: 1.0,
+        }
     }
 }
 
@@ -159,19 +178,16 @@ impl PreviewWindow {
         self.ask.take()
     }
 
-    /// Takes `detail` when it is for the want last asked for; `None` drops the shown picture and asks again.
+    /// Takes `detail` when it answers the ask still outstanding; `None` drops the shown picture, stops the drawing and
+    /// asks again.
     pub(super) fn set_detail(&mut self, detail: Option<DetailPicture>) {
         match detail {
-            Some(detail) if self.drawing == Some((detail.sheet, detail.region)) => {
+            Some(detail) if self.drawing == Some(detail.generation) => {
+                self.drawing = None;
                 self.detail = Some(detail);
             }
             Some(_) => {}
-            None => {
-                self.detail = None;
-                self.asked = None;
-                self.drawing = None;
-                self.seen = None;
-            }
+            None => self.stop(),
         }
     }
 
@@ -184,7 +200,8 @@ impl PreviewWindow {
     fn stop(&mut self) {
         let asked = self.asked.take().is_some();
         let shown = self.detail.take().is_some();
-        if asked || shown {
+        // An untaken Draw is replaced, so it never reaches the app after the stop.
+        if asked || shown || matches!(self.ask, Some(DetailAsk::Draw(_))) {
             self.ask = Some(DetailAsk::Stop);
         }
         self.drawing = None;
@@ -220,7 +237,6 @@ impl PreviewWindow {
         let window = window.viewport_with(WindowSpec::document().chrome(WindowChrome::Native)).remember(WINDOW_KEY);
         let mut open = true;
         let out = window.opened(Bind::bound(&mut open)).show(ui, |ui, _| {
-            let before = self.zoom;
             // The zoom buttons stay enabled at their limits, where a press does nothing, so a press never drops focus.
             Row::new().show(ui, |ui, _| {
                 if clicked(&Button::new(words.zoom_out.clone()).show(ui)) {
@@ -233,7 +249,9 @@ impl PreviewWindow {
                     self.zoom = 1.0;
                 }
             });
-            if self.zoom != before {
+            // Also a zoom the app or automation set since the last pass.
+            if self.zoom != self.announced {
+                self.announced = self.zoom;
                 let percent = format!("{:.0}", self.zoom * 100.0);
                 announce(ui.ctx(), words.zoomed.fill(&[("percent", percent.as_str())]), Politeness::Polite);
             }
@@ -281,10 +299,11 @@ impl PreviewWindow {
                 if waited < SETTLE_SECONDS {
                     request_repaint_after(ui.ctx(), SETTLE_SECONDS - waited);
                 } else if let Some(want) = want.filter(|want| self.asked != Some(*want))
-                    && let Some(request) = request_for(want)
+                    && let Some(request) = request_for(want, self.generation)
                 {
+                    self.generation = self.generation.wrapping_add(1);
                     self.asked = Some(want);
-                    self.drawing = Some((request.sheet, request.region));
+                    self.drawing = Some(request.generation);
                     self.ask = Some(DetailAsk::Draw(request));
                 }
             }
@@ -350,13 +369,13 @@ fn view_want(shown: &WindowSheet<'_>, drawn: Rect, view: Rect, pixels: f32) -> O
 }
 
 /// The drawing `want` asks for, on a pixel grid inside [`DETAIL_LIMITS`].
-fn request_for(want: Want) -> Option<DetailRequest> {
+fn request_for(want: Want, generation: u64) -> Option<DetailRequest> {
     let size = want.region.size();
     let grid = raster_grid(f64::from(size.x), f64::from(size.y), f64::from(want.scale) * 72.0, DETAIL_LIMITS).ok()?;
     let (width, height) = grid.size();
     // The grid's area, rounded up to whole pixels: the picture spans it exactly.
     let region = Rect::from_min_size(want.region.min, egui::Vec2::new(width as f32, height as f32));
-    Some(DetailRequest { sheet: want.sheet, region, scale: grid.scale as f32, width: grid.width, height: grid.height })
+    Some(DetailRequest { sheet: want.sheet, region, scale: grid.scale as f32, width: grid.width, height: grid.height, generation })
 }
 
 /// The hosted dialog's preview window and what it draws with.

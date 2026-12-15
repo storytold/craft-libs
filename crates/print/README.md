@@ -359,8 +359,8 @@ shows the sheet in a window of its own, zoomed by Zoom In / Zoom Out / Fit or `s
 `preview_zoom`). With `set_match_printer(true)` and a printer resolution from `set_printer_resolution`, a view kept
 still for a moment asks for a finer picture of only the part in view: `take_detail_ask` returns
 `DetailAsk::Draw(DetailRequest)` (sheet, region in paper points, pixels per point, pixel size; never finer than the
-printer and never past 4096 pixels a side), and the app answers with `set_detail(DetailPicture::new(..))` for one
-picture of the region or `DetailPicture::pages(..)` for the visible part of each page. A picture for an older ask is
+printer and never past 4096 pixels a side), and the app answers with `set_detail(Some(DetailPicture::new(..)))` for one
+picture of the region or `Some(DetailPicture::pages(..))` for the visible part of each page. A picture for an older ask is
 ignored; moved pages drop it. Automation lists `preview_detail_dpi`, the dots per inch of the finer picture shown
 (`null` without one). `DetailAsk::Stop` means the drawing is no longer needed; when the dialog itself closes the
 app drops its drawing. The window says the resolution it shows and whether it is below the printer's.

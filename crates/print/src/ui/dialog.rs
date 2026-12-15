@@ -861,6 +861,7 @@ fn usable_name(name: &str, refused: Option<PresetError>) -> bool {
 }
 
 /// The preview with its readout and, for a document of several sheets, the step row; with no sheet, the host's message.
+/// Returns the page box the preview drew, in physical pixels.
 fn preview_room(
     ui: &mut Ui,
     words: &PrintDialogWords,
@@ -869,12 +870,12 @@ fn preview_room(
     index: &mut Bind<'_, usize>,
     moved: &mut EditEvents<Pos2>,
     stepped: &mut Option<usize>,
-) {
+) -> Option<[u32; 2]> {
     let Some(sheet) = sheet else {
         if let Some(message) = message {
             Text::new(message.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         }
-        return;
+        return None;
     };
     let position = sheet.image_box().map_or(Pos2::ZERO, |image| image.min);
     let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position)).show(ui);
@@ -883,6 +884,15 @@ fn preview_room(
     if sheet.count > 1 {
         step_row(ui, words, sheet.count, index, stepped);
     }
+    preview.paper_px
+}
+
+/// Open Preview Window, when the host offers the window (`open` is whether it is open): whether it was pressed to open
+/// it. Pressed again while open it only keeps the window open; disabling it would drop the focus it has.
+fn preview_window_button(ui: &mut Ui, open: Option<bool>) -> bool {
+    let Some(open) = open else { return false };
+    let label = Env::of(ui).words::<PreviewWindowWords>().open.clone();
+    clicked(&Button::new(label).show(ui)) && !open
 }
 
 /// Previous, "{n} of {count}" and Next. A step writes the index and reports it for this pass.
@@ -1313,11 +1323,7 @@ impl<'a> PrintDialog<'a> {
                             Row::new().align(RowAlign::Center).fill_width().show(ui, |ui, _| step = pager.clone().show(ui));
                         }
                         Text::new(sheet.readout.clone()).show(ui);
-                        if let Some(open) = preview_window {
-                            let label = Env::of(ui).words::<PreviewWindowWords>().open.clone();
-                            // Pressed again while open it only keeps the window open; disabling it would drop the focus it has.
-                            open_preview_window |= clicked(&Button::new(label).show(ui)) && !open;
-                        }
+                        open_preview_window |= preview_window_button(ui, preview_window);
                         for note in &sheet.notes {
                             Text::new(note.clone()).shade(Shade::Muted).show(ui);
                         }
@@ -1328,16 +1334,21 @@ impl<'a> PrintDialog<'a> {
                     };
                     match layout {
                         PrintLayout::Image => {
+                            // `sheet_column` holds `paper_px` and `open_preview_window`: the stepped preview reports here.
+                            let (mut room_px, mut room_open) = (None, false);
                             Row::new().show(ui, |ui, _| {
                                 Stack::new().show(ui, |ui, _| {
                                     if preview_pager.is_none() && sheet.is_some_and(|s| s.count > 1) {
-                                        preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, &mut moved, &mut stepped);
+                                        room_px = preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, &mut moved, &mut stepped);
+                                        room_open = preview_window_button(ui, preview_window);
                                     } else {
                                         preview_step = sheet_column(ui, &mut moved);
                                     }
                                 });
                                 Stack::new().show(ui, |ui, _| printer_setup(ui, values, form.requests()));
                             });
+                            paper_px = paper_px.or(room_px);
+                            open_preview_window |= room_open;
                         }
                         PrintLayout::Panes => {
                             // The group hands the preview's and the upper settings' heights to the folding region, in
@@ -1421,8 +1432,12 @@ impl<'a> PrintDialog<'a> {
                             });
                         }
                         PrintLayout::Sections => {
-                            let mut preview =
-                                |ui: &mut Ui| preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, &mut moved, &mut stepped);
+                            let mut preview = |ui: &mut Ui| {
+                                paper_px = preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, &mut moved, &mut stepped);
+                                if sheet.is_some() {
+                                    open_preview_window |= preview_window_button(ui, preview_window);
+                                }
+                            };
                             Stack::new().show(ui, |ui, _| {
                                 FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
                                     if let Some(presets) = &presets {

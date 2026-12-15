@@ -1,8 +1,9 @@
 //! The printer's resolution and the resolution a job is drawn at.
 //!
-//! [`printer_resolution`] reads what the queue's driver says it prints at; [`job_resolution`]
-//! takes the finer axis down to the coarser one and caps it, so an app can show a preview, or draw
-//! a raster, no finer than the paper gets. Both are claims of the driver, not measurements of the
+//! [`printer_resolution`](crate::resolution::printer_resolution) reads what the queue's driver
+//! says it prints at; [`job_resolution`](crate::resolution::job_resolution) takes the finer axis
+//! down to the coarser one and caps it, so an app can show a preview, or draw a raster, no finer
+//! than the paper gets. Both are claims of the driver, not measurements of the
 //! printer's dot size.
 
 /// A printer's resolution in dots per inch across (`x`) and down (`y`) the paper.

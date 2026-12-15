@@ -34,6 +34,11 @@ fn rig(matching: bool) -> (Fixture, Rc<RefCell<DialogHost>>) {
 
 /// [`rig`], with the page moved right by `shift` points.
 fn rig_shifted(matching: bool, shift: Rc<Cell<f32>>) -> (Fixture, Rc<RefCell<DialogHost>>) {
+    rig_of(matching, shift, 1)
+}
+
+/// [`rig_shifted`], for a document that prints on `sheets` sheets.
+fn rig_of(matching: bool, shift: Rc<Cell<f32>>, sheets: usize) -> (Fixture, Rc<RefCell<DialogHost>>) {
     let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), Vec::new());
     let printer = DeviceResolution::new(PRINTER_DPI, PRINTER_DPI).expect("positive");
     dialog.set_printer_resolution(Some(job_resolution(printer, 1200)));
@@ -42,7 +47,7 @@ fn rig_shifted(matching: bool, shift: Rc<Cell<f32>>) -> (Fixture, Rc<RefCell<Dia
     host.borrow_mut().open(dialog);
     let shared = host.clone();
     let mut fixture = Fixture::new(move |ui| {
-        let sheet = PrintSheet::pages(PAPER, vec![page(ui, shift.get())], "Letter".into());
+        let sheet = PrintSheet::pages(PAPER, vec![page(ui, shift.get())], "Letter".into()).count(sheets);
         let mut host = shared.borrow_mut();
         if let Some(dialog) = host.get_mut::<HostedPrint>() {
             dialog.set_sheet(Some(sheet));
@@ -210,4 +215,59 @@ fn a_drawing_grown_to_whole_pixels_is_shown() {
     assert!(request.region.width() > PAPER.x, "the drawing overhangs the paper: {request:?}");
     on_print(&host, |dialog| dialog.set_detail(Some(DetailPicture::new(DETAIL, &request))));
     assert!(detail_painted(&mut fixture));
+}
+
+/// A document of several sheets shows the preview with its step row; it offers the window there too, and the window
+/// asks for the part in view as it does for one sheet.
+#[trial]
+fn a_document_of_several_sheets_offers_the_window() {
+    let (mut fixture, host) = rig_of(true, Rc::new(Cell::new(0.0)), 3);
+    open_and_zoom(&mut fixture, &host);
+    fixture.advance(1.0).settle();
+    assert!(matches!(take(&host), Some(DetailAsk::Draw(_))), "the window knows the dialog's picture size and asks");
+}
+
+/// A picture drawn for an ask made before the pages moved is not shown, even when the view, unchanged, asks for the
+/// same part again.
+#[trial]
+fn a_picture_for_the_old_pages_does_not_answer_the_same_part_asked_again() {
+    let shift = Rc::new(Cell::new(0.0));
+    let (mut fixture, host) = rig_shifted(true, shift.clone());
+    open_and_zoom(&mut fixture, &host);
+    fixture.advance(1.0).settle();
+    let Some(DetailAsk::Draw(old)) = take(&host) else { panic!("a still view asks for a drawing") };
+    shift.set(36.0);
+    fixture.settle();
+    assert_eq!(take(&host), Some(DetailAsk::Stop));
+    fixture.advance(1.0).settle();
+    let Some(DetailAsk::Draw(new)) = take(&host) else { panic!("the moved pages are asked for afresh") };
+    assert_eq!((new.sheet, new.region), (old.sheet, old.region), "the unchanged view asks for the same part");
+    on_print(&host, |dialog| dialog.set_detail(Some(DetailPicture::new(DETAIL, &old))));
+    assert!(!detail_painted(&mut fixture), "the old pages' picture is not shown");
+    on_print(&host, |dialog| dialog.set_detail(Some(DetailPicture::new(DETAIL, &new))));
+    assert!(detail_painted(&mut fixture), "the new ask's picture is");
+}
+
+/// Clearing the picture stops the drawing still running for it, so closing the window later leaves none running.
+#[trial]
+fn clearing_the_picture_stops_its_drawing() {
+    let (mut fixture, host) = rig(true);
+    open_and_zoom(&mut fixture, &host);
+    fixture.advance(1.0).settle();
+    assert!(matches!(take(&host), Some(DetailAsk::Draw(_))));
+    on_print(&host, |dialog| dialog.set_detail(None));
+    on_print(&host, |dialog| dialog.set_preview_window(false));
+    assert_eq!(take(&host), Some(DetailAsk::Stop), "the drawing is stopped, not left running");
+}
+
+/// A zoom the app or automation sets is announced, as one made by the window's buttons is.
+#[trial]
+fn a_zoom_set_by_the_app_is_announced() {
+    let (mut fixture, host) = rig(true);
+    on_print(&host, |dialog| dialog.set_preview_window(true));
+    fixture.settle();
+    craft_ui::runtime::frame::take_output(fixture.ctx());
+    zoom(&mut fixture, &host, 3.0);
+    let said = craft_ui::runtime::frame::take_output(fixture.ctx()).announcements;
+    assert!(said.iter().any(|text| text.contains("300")), "the new zoom is announced: {said:?}");
 }
