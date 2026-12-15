@@ -83,8 +83,9 @@ struct SlotPlace {
     /// The floating options bar's top-left corner: the bar is a movable layer over the body, bounded by `room`.
     floating: Option<egui::Pos2>,
     label: Option<Label>,
-    /// The region the popups opened in a bottom slot stay inside: above the bottom slots outside it, so a status bar's
-    /// menu opens right above its control.
+    /// The region the popups opened in a top or bottom slot stay inside: for a bottom slot, above the bottom slots
+    /// outside it, so a status bar's menu opens right above its control; for a top slot, above every bottom slot, so
+    /// a title bar's menu drops over the slots below it. `None` keeps the body's region.
     popups: Option<Rect>,
 }
 
@@ -142,6 +143,7 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
         region = region.popups(popups);
     }
     if !by_content {
+        region.props = region.props.fixed_extent();
         let shown = region.show(ui, |ui, bcx| in_lights_flow(ui, mirrored, |ui| add(ui, bcx, app)));
         return (shown.output.response.rect, !ui.is_sizing_pass());
     }
@@ -897,6 +899,8 @@ impl<'a, S> AppShell<'a, S> {
         if let Some(room) = content_room {
             root.props = root.props.room_height(room);
             root = root.sizing(Sizing::FillWidth);
+        } else if !embedded {
+            root.props = root.props.fixed_extent();
         }
         let shell_body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             let ctx = ui.ctx().clone();
@@ -1059,10 +1063,24 @@ impl<'a, S> AppShell<'a, S> {
                     .fold(shell_rect.bottom(), f32::min);
                 Rect::from_min_max(shell_rect.min, pos2(shell_rect.right(), floor.max(shell_rect.top())))
             };
-            let popups = popups_above(&claims);
+            let above_bottom = popups_above(&claims);
+            // What the body, its docks and its side slots open also stays below every top slot the pass shows, so a
+            // tall menu stops under the title and options bars and scrolls there. A top slot's own popups keep the room
+            // above the bottom slots. When nothing is left below the top slots, the body's popups keep that room too.
+            let ceiling = claims
+                .iter()
+                .filter(|claim| claim.edge == PaneEdge::Top)
+                .filter_map(|claim| regions.slots.iter().find(|(key, _)| *key == claim.key).map(|(_, rect)| rect.bottom()))
+                .fold(above_bottom.top(), f32::max);
+            let below_top = Rect::from_min_max(pos2(above_bottom.left(), ceiling), above_bottom.max);
+            let popups = if below_top.is_positive() { below_top } else { above_bottom };
             let slot_popups = |key: SlotKey| {
-                let at = claims.iter().position(|claim| claim.key == key && claim.edge == PaneEdge::Bottom)?;
-                Some(popups_above(&claims[..at]))
+                let at = claims.iter().position(|claim| claim.key == key)?;
+                match claims[at].edge {
+                    PaneEdge::Bottom => Some(popups_above(&claims[..at])),
+                    PaneEdge::Top => Some(above_bottom),
+                    _ => None,
+                }
             };
             let bar_extent = slots.iter().find(|placed| placed.options).map(|placed| placed.extent(&tokens, &kept.measured));
             let mut landed = None;
@@ -1085,6 +1103,8 @@ impl<'a, S> AppShell<'a, S> {
             let mut scope_region = ShellRegion::scope(shell).with_mode_set(mode_set).id_salt("shell").popups(popups);
             if content_room.is_some() {
                 scope_region = scope_region.sizing(Sizing::FillWidth);
+            } else {
+                scope_region.props = scope_region.props.fixed_extent();
             }
             scope_region.show(ui, |ui, _| {
                 if unseen && !ui.is_sizing_pass() {
@@ -1163,6 +1183,9 @@ impl<'a, S> AppShell<'a, S> {
                 let pane = ShellPane::new("body");
                 let pane = if content_room.is_some() { pane.at_content_extent(regions.body) } else { pane.at(regions.body) };
                 let mut center = ShellRegion::pane(pane).label(body_label.clone());
+                if content_room.is_none() {
+                    center.props = center.props.fixed_extent();
+                }
                 let surround = if only && !host_only { Some(SurfaceKind::Scrim) } else { mode.surround() };
                 if let Some(surface) = surround {
                     center = center.surface(surface);

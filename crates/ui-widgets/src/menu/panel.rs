@@ -46,6 +46,10 @@ pub enum PanelRow {
     Submenu(Label, Vec<PanelRow>),
     /// A command row that runs its alternate's command while the alternate's modifiers are held, as the bar's rows do.
     Alternated(CommandRef, super::Alternate),
+    /// A command row that shows the caller's shortcut text in place of its command's chord: a row that runs one
+    /// command and shows the key of another that does the same, such as a dialog row showing the key of the command
+    /// it stands for.
+    Shortcut(CommandRef, Label),
     /// A separator.
     Separator,
     /// A row keyed `<menu key>.<part>` under the key of the menu that shows it ([`PanelRow::keyed`]).
@@ -57,6 +61,15 @@ impl PanelRow {
     /// the group's menu key); with no menu key the row takes none, as an unkeyed row does. A separator takes no key.
     pub fn keyed(part: impl Into<Arc<str>>, row: PanelRow) -> PanelRow {
         PanelRow::Keyed(part.into(), Box::new(row))
+    }
+
+    fn is_separator(&self) -> bool {
+        match self {
+            Self::Separator => true,
+            Self::Item(entry) => entry.is_separator(),
+            Self::Keyed(_, row) => row.is_separator(),
+            _ => false,
+        }
     }
 }
 
@@ -85,17 +98,25 @@ impl PanelMenu {
     /// Shows the rows in the menu body `ui` and reports the dock row that ran.
     pub fn show(self, ui: &mut Ui) -> PanelMenuOutput {
         let mut picked = None;
-        Self::rows(ui, &self.host, &mut picked);
-        if !self.host.is_empty() && !self.group.is_empty() {
-            Divider::horizontal().show(ui);
-        }
-        Self::rows(ui, &self.group, &mut picked);
+        let boundary = PanelRow::Separator;
+        Self::rows(ui, self.host.iter().chain([&boundary]).chain(&self.group), &mut picked);
         PanelMenuOutput { picked }
     }
 
-    fn rows(ui: &mut Ui, rows: &[PanelRow], picked: &mut Option<GroupItem>) {
+    fn rows<'a>(ui: &mut Ui, rows: impl IntoIterator<Item = &'a PanelRow>, picked: &mut Option<GroupItem>) {
+        let mut has_row = false;
+        let mut separator = false;
         for row in rows {
+            if row.is_separator() {
+                separator = has_row;
+                continue;
+            }
+            if separator {
+                Divider::horizontal().show(ui);
+                separator = false;
+            }
             Self::row(ui, row, None, picked);
+            has_row = true;
         }
     }
 
@@ -144,9 +165,14 @@ impl PanelMenu {
                 }
                 item.show(ui);
             }
-            PanelRow::Separator => {
-                Divider::horizontal().show(ui);
+            PanelRow::Shortcut(command, keys) => {
+                let mut item = MenuItem::command(command.clone()).shortcut(keys.clone());
+                if let Some(key) = key {
+                    item = item.automation_key(key);
+                }
+                item.show(ui);
             }
+            PanelRow::Separator => {}
             PanelRow::Keyed(part, row) => {
                 let owner = Env::of(ui).get::<MenuLevel>().owner_key();
                 let key = owner.map(|owner| part_key(&owner, part));

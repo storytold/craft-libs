@@ -11,6 +11,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{PresetFns, PresetSource};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
+use craft_ui::text::RangeAlert;
 use egui::{Response, Ui};
 
 use super::blending::{BlendingInput, blending_page};
@@ -63,6 +64,10 @@ pub struct LayerStyleOutput {
     /// first one): the instance, the parameter's key and the value. It is not an edit:
     /// [`apply_view`](LayerStyleOutput::apply_view) writes it into the draft without an undo step.
     pub fill_default: Option<(EffectId, String, StyleValue)>,
+    /// A typed Bevel & Emboss value or Opacity was clamped, with the editing stop the alert should return to.
+    pub range_alert: Option<(RangeAlert, egui::Id)>,
+    /// The Opacity field was emptied and keeps its previous value, with the editing stop the alert should return to.
+    pub invalid_entry: Option<(RangeAlert, egui::Id)>,
 }
 
 impl Outcome for LayerStyleOutput {
@@ -95,7 +100,9 @@ impl LayerStyleOutput {
 /// preview.
 ///
 /// - The list ([`LayerStyleCommand`] holds its `+` and `−` keys): Styles, Blending Options, the effects, with muted
-///   names for effects that are off and dimmed rows for absent ones.
+///   names for effects that are off and dimmed rows for absent ones. Under it its bar adds an effect through the fx
+///   menu, moves the effect the page shows among those of its kind and deletes it; [`LayerStyleOutput::edit`] carries
+///   what they did to the style, like any other list action.
 /// - A page change is reported in [`LayerStyleOutput::page`] and drawn once the host has applied it. The page drawn in
 ///   the pass of a click is the one the click left, so its fields see their focus loss and commit what was typed
 ///   before the page changes.
@@ -303,6 +310,8 @@ impl<'a> LayerStyleDialog<'a> {
             contour_action: extras.contour_action,
             edit_contour: extras.edit_contour,
             fill_default: extras.fill_default,
+            range_alert: extras.range_alert,
+            invalid_entry: extras.invalid_entry,
         }
     }
 
@@ -383,6 +392,8 @@ struct Extras {
     contour_action: Option<ContourAction>,
     edit_contour: Option<ContourRequest>,
     fill_default: Option<(EffectId, String, StyleValue)>,
+    range_alert: Option<(RangeAlert, egui::Id)>,
+    invalid_entry: Option<(RangeAlert, egui::Id)>,
 }
 
 /// The pass's working copy of the draft, for the view state the pass changes, and what the pass reported.
@@ -402,7 +413,16 @@ impl Work {
             self.next.style = style.clone();
         }
         let before = self.next.style.clone();
-        let defaults = |kind| specs.iter().find(|spec| spec.kind == kind).map(|spec| spec.defaults.clone()).unwrap_or_default();
+        // The dialog's add: the spec's defaults, refused at its `max_instances`; a kind without a spec adds with no
+        // defaults and no limit.
+        let add = |draft: &mut LayerStyleDraft, kind: EffectKind| match specs.iter().find(|spec| spec.kind == kind) {
+            Some(spec) => {
+                draft.try_add_instance(spec);
+            }
+            None => {
+                draft.add_instance(kind, &StyleParams::default());
+            }
+        };
         for action in actions {
             match action {
                 ListAction::Select(page) => self.next.page = page,
@@ -415,17 +435,32 @@ impl Work {
                     let present = self.next.style.instances(kind).next();
                     match (present, on) {
                         (None, true) => {
-                            self.next.add_instance(kind, &defaults(kind));
+                            add(&mut self.next, kind);
                         }
                         (Some(id), false) => self.next.remove_instance(id),
                         _ => {}
                     }
                 }
-                ListAction::Add(kind) => {
-                    self.next.add_instance(kind, &defaults(kind));
+                ListAction::Add(kind) => add(&mut self.next, kind),
+                ListAction::Copy(id) => {
+                    // A copy is one more instance of its kind, so it stops at the spec's `max_instances` too.
+                    let spec = self.next.style.effect(id).and_then(|effect| specs.iter().find(|spec| spec.kind == effect.kind));
+                    if spec.is_none_or(|spec| self.next.can_add(spec)) {
+                        self.next.copy_instance(id);
+                    }
                 }
-                ListAction::Copy(id) => self.next.copy_instance(id),
+                ListAction::AddCopy(id) => {
+                    // The same limit for a copy the `+` on a selected Drop Shadow adds.
+                    let spec = self.next.style.effect(id).and_then(|effect| specs.iter().find(|spec| spec.kind == effect.kind));
+                    if spec.is_none_or(|spec| self.next.can_add(spec)) {
+                        self.next.add_copy(id);
+                    }
+                }
                 ListAction::Remove(id) => self.next.remove_instance(id),
+                ListAction::Move(id, by) => {
+                    self.next.move_instance(id, by);
+                }
+                ListAction::OpenOn(kind) => self.next.open_on(kind),
             }
         }
         if self.next.style != before {
@@ -454,6 +489,8 @@ impl Work {
                 if let Some(channel) = out.blend_if_channel {
                     self.next.blend_if_channel = channel;
                 }
+                self.extras.range_alert = out.range_alert;
+                self.extras.invalid_entry = out.invalid_entry;
             }
             (LayerStylePage::Effect(id), Some(instance)) => {
                 Text::new(words.effect(instance.kind).clone()).role(TypeRole::Title).show(ui);
@@ -478,6 +515,9 @@ impl Work {
                 self.extras.make_default = out.make_default.map(|params| (instance.kind, params));
                 self.extras.reset_to_default = out.reset_to_default.then_some(id);
                 self.extras.fill_default = out.fill_default.map(|(key, value)| (id, key, value));
+                if instance.kind == EffectKind::BevelEmboss {
+                    self.extras.range_alert = out.range_alert;
+                }
             }
             (LayerStylePage::Effect(_), None) => {}
             (LayerStylePage::Styles, _) => {
