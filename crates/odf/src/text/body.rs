@@ -63,6 +63,13 @@ impl CopyCost {
     fn opt_text(self, s: Option<&str>) -> Self {
         s.map_or(self, |s| self.text(s))
     }
+
+    /// This cost and the bytes of `n` cloned values of type `T` (a vector's buffer or owned small
+    /// items), one weight per [`REPEAT_TEXT_BYTES`] bytes, rounded up.
+    fn sized<T>(self, n: usize) -> Self {
+        let bytes = std::mem::size_of::<T>().saturating_mul(n);
+        self.add(Self { weight: bytes.div_ceil(REPEAT_TEXT_BYTES) * usize::from(bytes > 0), cells: 0 })
+    }
 }
 
 /// What copying a cell costs: the cell, its paragraphs and inlines, the text they own and
@@ -74,9 +81,82 @@ fn cell_cost(c: &Cell) -> CopyCost {
 /// What copying a block costs.
 fn block_cost(b: &FBlock) -> CopyCost {
     match b {
-        FBlock::Para(p) => p.inlines.iter().fold(CopyCost::ITEM, |cost, i| cost.add(inline_cost(i))),
+        FBlock::Para(p) => para_cost(p),
         FBlock::Table(t) => table_cost(t),
     }
+}
+
+/// What copying a paragraph costs: the paragraph, its inlines and every owned field it carries
+/// (its style name and other paragraph properties, its mark's formatting and tracked-change
+/// marks, the section it ends and its kept group's keys). Shared `Arc` payloads (kept markup,
+/// index markup and wrapped section tags) are handles, not copies.
+fn para_cost(p: &Para) -> CopyCost {
+    let mut cost = p.inlines.iter().fold(CopyCost::ITEM, |cost, i| cost.add(inline_cost(i)));
+    for mark in [p.mark_ins.as_deref(), p.mark_del.as_deref()].into_iter().flatten() {
+        cost = cost.add(rev_mark_cost(mark));
+    }
+    if let Some(change) = &p.fmt_change {
+        cost = cost.add(rev_mark_cost(&change.mark)).add(para_cost(&change.old));
+    }
+    if let Some(extra) = &p.extra {
+        cost = cost.add(para_props_cost(extra));
+    }
+    if let Some(mark) = &p.mark {
+        cost = cost.add(char_props_cost(mark));
+    }
+    if let Some(group) = &p.group {
+        cost = cost.add(group_cost(group));
+    }
+    if let Some(section) = &p.section {
+        cost = cost.add(section_cost(section));
+    }
+    if let Some(wrap) = &p.wrap {
+        // The section tags are shared `Arc`s; the vector of handles is copied.
+        cost = cost.add(CopyCost::default().sized::<std::sync::Arc<str>>(wrap.0.len()));
+    }
+    cost
+}
+
+/// The author and date of a tracked-change mark (owned strings).
+fn rev_mark_cost(mark: &RevMark) -> CopyCost {
+    CopyCost::default().text(&mark.author).text(&mark.date)
+}
+
+/// The owned text and buffers of paragraph properties: the style name (a custom ODF paragraph
+/// style can be long until `custom_styles` renames it), drop-cap font, text frame strings,
+/// numbering change, tab-stop vector and nested formatting changes.
+fn para_props_cost(p: &craft_wordmodel::props::ParaProps) -> CopyCost {
+    let mut cost = CopyCost::default().opt_text(p.style.as_deref()).opt_text(p.drop_cap_font.as_deref());
+    if let Some(frame) = &p.frame {
+        cost =
+            cost.opt_text(frame.x_align.as_deref()).opt_text(frame.y_align.as_deref()).text(&frame.h_anchor).text(&frame.v_anchor).text(&frame.wrap);
+    }
+    if let Some(change) = &p.num_change {
+        cost = cost.text(&change.original);
+    }
+    if let Some(change) = &p.fmt_change {
+        cost = cost.add(para_props_cost(&change.old));
+    }
+    if let Some(tabs) = &p.tabs {
+        cost = cost.add(CopyCost::default().sized::<craft_wordmodel::props::TabStop>(tabs.len()));
+    }
+    cost
+}
+
+/// The keys of the kept group a paragraph belongs to.
+fn group_cost(group: &model::Group) -> CopyCost {
+    let cost = group.links.iter().fold(CopyCost::default(), |cost, (key, _)| cost.text(key));
+    cost.add(CopyCost::default().sized::<(String, bool)>(group.links.len()))
+}
+
+/// What copying the section a paragraph ends costs: its column widths and any nested tracked
+/// change of the section's properties.
+fn section_cost(section: &craft_wordmodel::SectionProps) -> CopyCost {
+    let mut cost = CopyCost::default().sized::<(f32, f32)>(section.columns.widths.len());
+    if let Some(change) = &section.fmt_change {
+        cost = cost.add(section_cost(&change.old));
+    }
+    cost
 }
 
 /// What copying a table costs: each of its cells, with what they hold.
@@ -159,10 +239,10 @@ fn char_props_cost(p: &craft_wordmodel::props::CharProps) -> CopyCost {
 fn fmt_cost(fmt: &Fmt) -> CopyCost {
     let mut cost = CopyCost::default();
     for mark in [fmt.ins.as_ref(), fmt.del.as_ref()].into_iter().flatten() {
-        cost = cost.text(&mark.author).text(&mark.date);
+        cost = cost.add(rev_mark_cost(mark));
     }
     if let Some(change) = &fmt.fmt_change {
-        cost = cost.text(&change.mark.author).text(&change.mark.date).add(fmt_cost(&change.old));
+        cost = cost.add(rev_mark_cost(&change.mark)).add(fmt_cost(&change.old));
     }
     fmt.extra.as_ref().map_or(cost, |extra| cost.add(char_props_cost(extra)))
 }

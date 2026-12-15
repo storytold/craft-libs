@@ -605,6 +605,26 @@ fn a_repeated_row_does_not_clone_a_large_text_box_without_bound() {
 }
 
 #[test]
+fn a_repeated_row_does_not_clone_a_long_paragraph_style_name() {
+    // A custom paragraph style with a 64 KiB ODF name: `Para.extra.style` holds the name until
+    // `custom_styles` renames it after the body is read, so a repeated cell's copies clone it
+    // first. Each retained cell holds one paragraph that carried the full name.
+    let long = "s".repeat(64 << 10);
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Standard" style:family="paragraph"/><style:style style:name="{long}" style:family="paragraph"/></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell table:number-columns-repeated="2"><text:p text:style-name="{long}">x</text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, Some(&styles))).unwrap();
+    let cells = all_cells(&f.blocks);
+    let cloned_style_bytes = cells.saturating_mul(long.len());
+    let limit = text_weight_limit() + 2 * long.len();
+    assert!(cloned_style_bytes <= limit, "the repeats cloned {cloned_style_bytes} bytes of style name (limit {limit})");
+    assert!(cells > 1, "the repeats still expand");
+}
+
+#[test]
 fn a_repeated_unstyled_cell_takes_each_columns_default_background() {
     // Two columns defaulting to green and to no background under a blue row: one unstyled cell
     // repeated twice lands in both columns, so its copies take green and blue. A cell with its
