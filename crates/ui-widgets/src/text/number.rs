@@ -105,6 +105,18 @@ pub enum PopupSliderEscape {
     Restore,
 }
 
+/// Where a number field's popup slider opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PopupSliderPlace {
+    /// Below the field, aligned to it, at the same position for every value.
+    #[default]
+    FieldAligned,
+    /// An unframed strip below the chevron, with the thumb under it at the value shown when the slider opened. The strip
+    /// stays there while the value changes.
+    UnderThumb,
+}
+
 /// How a number field sets its value and unit. An app sets it once at its root (`RootEnv::values`); the default is
 /// the centred number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -241,6 +253,8 @@ pub struct NumberStyle {
     handle: Stateful<StyleColor>,
     /// The width of one number cell at the control's size (`size.length.number`), padding included.
     cell: f32,
+    /// The popup slider track length between the centres of the end thumbs.
+    popup_slider_travel: f32,
 }
 
 /// What Enter does in a focused number field. An app sets it once at its root (`RootEnv::values`); the default goes
@@ -330,6 +344,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// value at once, as far as the slider would, and the release closes the slider.
     #[prop]
     popup_slider: Option<RangeInclusive<f64>>,
+    /// Where the popup slider opens: aligned to the field (the default) or as a strip with its opening thumb under
+    /// the chevron ([`PopupSliderPlace::UnderThumb`]).
+    #[prop]
+    popup_slider_place: PopupSliderPlace,
     /// Whether the popup slider snaps to the configured step; defaults to true.
     #[prop]
     snap_popup_slider: bool,
@@ -560,6 +578,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             presets: None,
             preset_click: PresetClick::Caret,
             popup_slider: None,
+            popup_slider_place: PopupSliderPlace::FieldAligned,
             snap_popup_slider: true,
             popup_slider_escape: PopupSliderEscape::KeepLast,
             snap_typed: false,
@@ -1322,6 +1341,15 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             ),
             handle: Stateful::new(handle).off(States::new(handle, handle, handle, cx.color(cx.tokens.color.text.disabled))),
             cell: cx.control().number,
+            popup_slider_travel: {
+                // Match the default Slider thumb, including the dot used over a picture.
+                let thumb_width = if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture {
+                    cx.tokens.size.handle.md
+                } else {
+                    crate::value_drag::track::knob_size(cx, craft_behavior::Axis::X).x
+                };
+                (cx.tokens.size.length.track - thumb_width).max(0.0)
+            },
             field,
         }
     }
