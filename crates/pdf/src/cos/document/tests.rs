@@ -902,6 +902,95 @@ fn a_member_of_an_undecodable_object_stream_is_decoded_once() {
     assert_eq!(OBJSTM_DECODES.with(std::cell::Cell::get), 1, "decodes an object stream that can't be decoded");
 }
 
+/// The open-time search for embedded file streams (`/EFF` other than `/StmF`) reads every object of
+/// the file. Two object streams too large to be kept together, holding alternate object numbers,
+/// are each decoded once a pass (one over the objects, one over the `/EF` dictionaries given by
+/// reference), not once for nearly every member, and the `/EF` given by reference still counts.
+#[test]
+fn the_embedded_file_search_decodes_interleaved_object_streams_once_a_pass() {
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02X}")).collect::<String>();
+    let id0 = [7u8; 16];
+    let params = crate::crypt::NewEncryption {
+        algorithm: crate::crypt::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -4,
+        encrypt_metadata: true,
+        seed: [3; 32],
+    };
+    let handler = crate::crypt::create(&params, &id0).unwrap();
+    let d = handler.dict();
+    let encrypt = format!(
+        "<< /Filter /Standard /V 5 /R 6 /O <{}> /U <{}> /OE <{}> /UE <{}> /Perms <{}> /P {} /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV3 /Length 32 >> >> /StmF /Identity /StrF /Identity /EFF /StdCF >>",
+        hex(&d.o),
+        hex(&d.u),
+        hex(&d.oe),
+        hex(&d.ue),
+        hex(&d.perms),
+        d.p
+    );
+    // Members 6.. alternate between object streams 4 (even) and 5 (odd); the last of each pads
+    // its stream past half the reader's budget. 6 is a file specification whose `/EF` is 7.
+    let members = 40u32;
+    let (first, xref) = (6, 6 + members);
+    let pad = "x".repeat(ObjectReader::STREAM_BYTES / 2 + 1024);
+    let member = |num: u32| match num {
+        6 => "<< /Type /Filespec /F (a) /EF 7 0 R >>".to_string(),
+        7 => "<< /F 8 0 R >>".to_string(),
+        n if n + 2 >= xref => format!("<< /Pad ({pad}) >>"),
+        n => format!("<< /K {n} >>"),
+    };
+    let mut entries = vec![(0u8, 0u32, 65535u16); xref as usize + 1];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let obj = |out: &mut Vec<u8>, entries: &mut Vec<(u8, u32, u16)>, n: u32, body: &[u8]| {
+        entries[n as usize] = (1, out.len() as u32, 0);
+        out.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    };
+    obj(&mut out, &mut entries, 1, b"<< /Type /Catalog /Pages 2 0 R /AF [6 0 R] >>");
+    obj(&mut out, &mut entries, 2, b"<< /Type /Pages /Kids [] /Count 0 >>");
+    obj(&mut out, &mut entries, 3, encrypt.as_bytes());
+    for (stream, parity) in [(4u32, 0u32), (5, 1)] {
+        let (mut header, mut body) = (String::new(), String::new());
+        for (index, num) in (first..xref).filter(|n| n % 2 == parity).enumerate() {
+            header.push_str(&format!("{num} {} ", body.len()));
+            body.push_str(&member(num));
+            body.push(' ');
+            entries[num as usize] = (2, stream, index as u16);
+        }
+        let mut stm =
+            format!("<< /Type /ObjStm /N {} /First {} /Length {} >>\nstream\n", members / 2, header.len(), header.len() + body.len()).into_bytes();
+        stm.extend_from_slice(header.as_bytes());
+        stm.extend_from_slice(body.as_bytes());
+        stm.extend_from_slice(b"\nendstream");
+        obj(&mut out, &mut entries, stream, &stm);
+    }
+    let at = out.len();
+    entries[xref as usize] = (1, at as u32, 0);
+    let data: Vec<u8> = entries.iter().flat_map(|&(t, f, g)| [t].into_iter().chain(f.to_be_bytes()).chain(g.to_be_bytes())).collect();
+    let mut xs = format!(
+        "{xref} 0 obj\n<< /Type /XRef /Size {} /W [1 4 2] /Root 1 0 R /Encrypt 3 0 R /ID [<{}> <{}>] /Length {} >>\nstream\n",
+        xref + 1,
+        hex(&id0),
+        hex(&id0),
+        data.len()
+    )
+    .into_bytes();
+    xs.extend_from_slice(&data);
+    xs.extend_from_slice(b"\nendstream\nendobj\n");
+    out.extend_from_slice(&xs);
+    out.extend_from_slice(format!("startxref\n{at}\n%%EOF\n").as_bytes());
+
+    OBJSTM_DECODES.with(|decodes| decodes.set(0));
+    let doc = Document::open(Arc::new(out)).unwrap();
+    let decodes = OBJSTM_DECODES.with(std::cell::Cell::get);
+    assert!(doc.security.is_some());
+    assert!(doc.is_embedded_file_stream(8), "the /EF given by reference names 8");
+    assert!(!doc.is_embedded_file_stream(9));
+    assert!(decodes <= 2 * 2, "{decodes} decodes of 2 object streams in 2 passes");
+}
+
 /// Clones share the cache, and an edit is one clone's alone: a member of an object stream that
 /// one clone freed or replaced still reads, in the others, from the file's stream.
 #[test]
@@ -2778,6 +2867,45 @@ fn a_spaced_key_is_listed_once_as_a_repair_of_its_object() {
     assert_eq!(lines, ["object 3 0 was repaired: a dictionary key written with spaces was read as one key"], "{lines:?}");
     assert_eq!(doc.clone().repaired_objects(), lines, "clones share the list");
     assert!(doc.unreadable_objects().is_empty());
+}
+
+/// A structure element whose `/K` array holds an `R` that lost its object number reads with the
+/// rest of its kids, is listed as repaired, and a full save keeps the element and its kids instead
+/// of writing `null` where the parent tree points at it.
+#[test]
+fn an_array_with_a_stray_keyword_keeps_its_object_through_a_full_save() {
+    let file = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>",
+            "<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            "<< /S /Link /P 6 0 R /K [ 5 0 R 0 R << /Obj 7 0 R /Pg 4 0 R /Type /OBJR >> ] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [7 0 R] /StructParents 0 >>",
+            "<< /S /Span /P 3 0 R >>",
+            "<< /Type /StructTreeRoot /K [3 0 R] /ParentTree << /Nums [1 3 0 R] >> /ParentTreeNextKey 2 >>",
+            "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /StructParent 1 >>",
+        ],
+        "/Root 1 0 R",
+    );
+    let doc = Document::open(Arc::new(file)).unwrap();
+    let kids = |d: &Document| d.get(ObjRef::new(3, 0)).as_dict().and_then(|e| e.get(b"K").cloned());
+    let Some(Object::Array(k)) = kids(&doc) else { panic!("the element did not read: {:?}", doc.unreadable_objects()) };
+    assert_eq!(k.len(), 3, "{k:?}");
+    assert_eq!(k[0], Object::Ref(ObjRef::new(5, 0)));
+    assert!(k[2].as_dict().is_some_and(|d| d.name(b"Type") == Some(&b"OBJR"[..])), "{k:?}");
+    assert!(doc.unreadable_objects().is_empty(), "{:?}", doc.unreadable_objects());
+    assert_eq!(doc.repaired_objects(), ["object 3 0 was repaired: a keyword in an array that is no object was left out"]);
+    let saved = Document::open(Arc::new(crate::cos::write_full(&doc, &crate::cos::SaveOptions::default()).unwrap())).unwrap();
+    let tree = saved.get(saved.root().unwrap());
+    let root = tree.as_dict().and_then(|c| c.reference(b"StructTreeRoot")).map(|r| saved.get(r)).unwrap();
+    let nums = root.as_dict().and_then(|r| r.get(b"ParentTree")).and_then(|p| p.as_dict()).and_then(|p| p.get(b"Nums")).cloned();
+    let Some(Object::Array(nums)) = nums else { panic!("no /Nums") };
+    let Some(Object::Ref(link)) = nums.get(1).cloned() else { panic!("the parent tree lost the element: {nums:?}") };
+    let element = saved.get(link);
+    let element = element.as_dict().unwrap();
+    assert_eq!(element.name(b"S"), Some(&b"Link"[..]));
+    let Some(Object::Array(k)) = element.get(b"K") else { panic!("{element:?}") };
+    assert_eq!(k.len(), 3, "{k:?}");
+    assert!(saved.repaired_objects().is_empty(), "what was saved needs no repair: {:?}", saved.repaired_objects());
 }
 
 /// A scan of a fresh document lists the repaired object as a read does, and once.

@@ -27,7 +27,7 @@ use crate::primitives::SurfaceSlot;
 use crate::runtime::access::scope;
 use crate::runtime::access::{self, Politeness};
 use crate::runtime::commands;
-use crate::runtime::egui::{alloc, areas, child, repaint, response, style};
+use crate::runtime::egui::{alloc, areas, child, repaint, response, sizing, style};
 use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, Env, FooterSlotOf, Installed, Label, Message, RowLine, ThemeScope};
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::memory::{MemoryStage, sub};
@@ -44,6 +44,25 @@ use egui::layers::ShapeIdx;
 use egui::{Context, CornerRadius, Id, Pos2, Rect, Shape, Ui, UiBuilder, Vec2};
 use std::any::Any;
 use std::sync::Arc;
+
+/// Whether `layout` has no wrapping, non-start row alignment, or grid measurements of its own.
+fn fixed_layout_ok(body_layout: &layout::BodyLayout) -> bool {
+    matches!(body_layout, layout::BodyLayout::Stack | layout::BodyLayout::Row { wrap: false, align: layout::RowAlign::Start })
+}
+
+/// Persists whether a `fixed_extent` container has been measured once and whether its body layout needs
+/// measuring records (`measure_sharing`, row line/shrink, content columns, first-line alignment, centered/end/spread/wrap rows, or grids).
+#[derive(Clone, Copy, Default)]
+struct FixedExtentProbe {
+    measured: bool,
+    needs_measure: bool,
+    is_row: bool,
+    least_height: Option<crate::contract::LeastHeight>,
+    /// Minimum room along the shared axis needed by a single filling child (`0.0` when unconstrained).
+    min_fill: f32,
+    /// Measured `(shared_height, (centre, height))` for an unwrapped `Start` `Row` when the shortcut skips `record_line`.
+    row_line: Option<(f32, Vec2)>,
+}
 
 /// The layout inputs and measured regions of a settled end-region footer.
 #[derive(Clone, PartialEq)]
@@ -319,7 +338,7 @@ impl BodyHooks<'_> {
 
     fn extent_in(&mut self, props: &ContainerProps, ui: &Ui, env: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
         self.room = self.mount_room(props, (ui, env), id, at, scx.tokens);
-        self.given = self.given_axes(props, env, at);
+        self.given = self.given_axes(props, env, at, None);
         self.fixed_height = self.fixed_height(props, at);
         self.scroll_room = self.passes_scroll_room(props, (ui, env), at);
         self.least_width = self.least_width_of(props, env, scx.tokens);
@@ -395,6 +414,72 @@ impl BodyHooks<'_> {
         self.shown_closed = fading;
         self.takes_room = false;
         self.flow_unbounded = false;
+        self.fixed_shortcut = false;
+        if props.fixed_extent
+            && !layer
+            && self.open
+            && props.header.is_none()
+            && props.footer.is_none()
+            && props.end.is_none()
+            && props.label.is_none()
+            && !props.label_column
+            && scroll_of(&props).is_none()
+            && fixed_layout_ok(&props.layout)
+            && !matches!(props.mount, Mount::Pane(crate::contract::ShellPane { content_extent: true, .. }))
+            && !at.place.content_column
+            && at.place.first_line.is_none()
+            && !(matches!(props.layout, layout::BodyLayout::Row { .. }) && at.place.row_line.is_some())
+        {
+            let probe = MemoryStage::peek_session::<FixedExtentProbe>(&ctx, sub(id, "fixed_probe"));
+            let is_row = matches!(props.layout, layout::BodyLayout::Row { .. });
+            if probe.measured && !probe.needs_measure && probe.is_row == is_row && probe.least_height == props.least_height {
+                let room = match &props.mount {
+                    Mount::Pane(crate::contract::ShellPane { at: Some(rect), .. }) => rect.size(),
+                    _ => self.mount_room(&props, (at.ui, at.place), id, at.at, at.scx.tokens),
+                };
+                let inline = matches!((at.at, &props.mount), (ShowAt::Flow, Mount::Inline));
+                let given = self.given_axes(&props, at.place, at.at, None);
+                let shared_axis = inline
+                    && [(craft_behavior::Axis::X, given.0), (craft_behavior::Axis::Y, given.1)]
+                        .into_iter()
+                        .any(|(axis, is_given)| is_given && crate::layout::fill_share(at.place, axis).is_some());
+                if given == (true, true) && !shared_axis && room.x.is_finite() && room.y.is_finite() {
+                    let (prev_room, prev_given, prev_fixed_height) = (self.room, self.given, self.fixed_height);
+                    self.room = room;
+                    self.given = given;
+                    self.fixed_height = self.fixed_height(&props, at.at);
+                    let pad = self.frame_size(&props, at.scx.tokens, top_band(&props, &ctx, id, at.scx.tokens));
+                    let body_room = (room - pad).max(Vec2::ZERO);
+                    let fill_room = match &props.layout {
+                        layout::BodyLayout::Stack => body_room.y,
+                        layout::BodyLayout::Row { .. } => body_room.x,
+                        _ => f32::INFINITY,
+                    };
+                    let line_ok = match &props.layout {
+                        layout::BodyLayout::Row { wrap: false, align: layout::RowAlign::Start } => {
+                            probe.row_line.is_some_and(|(shared, _)| (body_room.y - shared).abs() <= 0.5)
+                        }
+                        _ => true,
+                    };
+                    if line_ok && (probe.min_fill <= 0.0 || fill_room >= probe.min_fill) {
+                        if matches!(props.layout, layout::BodyLayout::Row { wrap: false, align: layout::RowAlign::Start })
+                            && let Some((shared, took)) = probe.row_line
+                        {
+                            layout_memory::emit_record(
+                                &ctx,
+                                sub(sub(id, "layout"), "line"),
+                                layout_memory::Measured::new(Vec2::new(0.0, shared), took),
+                            );
+                        }
+                        self.takes_room = true;
+                        self.fixed_shortcut = true;
+                        self.measured_body = Some(body_room);
+                        return self.extent_in(comp.view().container_props(), at.ui, at.place, at.at, id, at.scx);
+                    }
+                    (self.room, self.given, self.fixed_height) = (prev_room, prev_given, prev_fixed_height);
+                }
+            }
+        }
         let fit_id = sub(id, "footer fit");
         let reflow = footer_in_end(&props) && comp.view().reflow_labels().is_some();
         let mut cached = if reflow { MemoryStage::peek::<Option<FooterFit>>(&ctx, fit_id) } else { None };
@@ -528,6 +613,7 @@ impl BodyHooks<'_> {
                 let height = crate::layout::fill_size(ui, place, id, craft_behavior::Axis::Y, size.y, room.y, self.given.1, weight);
                 Vec2::new(size.x, at_least_line(self.least_line(props, place), ui, place, height))
             }
+            Sizing::Content if super::size::submenu_in_vertical_slot(props, ui.ctx(), id) => size.min(ui.available_size()),
             Sizing::Content => size,
             // The role's width, and the height as `Fill` takes it.
             Sizing::RoleWidth(role) => {
@@ -566,11 +652,8 @@ impl BodyHooks<'_> {
         let pad = self.pads(&props, tokens);
         let band = top_band(&props, ui.ctx(), id, tokens);
         let inner = self.inner_rect(&props, tokens, content, band);
-        let regions = self.regions(&props, inner, pad, self.room_size(rect, inner), rtl, self.measured_sizes(), !ui.is_sizing_pass()).below(
-            &props,
-            content.min.y,
-            band,
-        );
+        let room = self.room_size(&props, ui.ctx(), id, rect, inner);
+        let regions = self.regions(&props, inner, pad, room, rtl, self.measured_sizes(), !ui.is_sizing_pass()).below(&props, content.min.y, band);
         let mut slots =
             header.map_or_else(PartSlots::default, |(header, parts)| self.header_line(regions.header, pad_of(tokens, header.inset), parts, rtl).1);
         slots.footer = (self.footer_band > 0.0).then_some(regions.parts_footer);
@@ -586,7 +669,7 @@ impl BodyHooks<'_> {
         let pad = self.pads(&props, tokens);
         let band = top_band(&props, &ctx, here.id, tokens);
         let inner = self.inner_rect(&props, tokens, here.content_rect, band);
-        let room = self.room_size(rect, inner);
+        let room = self.room_size(&props, &ctx, here.id, rect, inner);
         let regions = self.regions(&props, inner, pad, room, rtl, self.measured_sizes(), !here.ui.is_sizing_pass()).below(
             &props,
             here.content_rect.min.y,
@@ -620,7 +703,9 @@ impl BodyHooks<'_> {
                 // A positive wheel moves the offset back on y, and on x in left-to-right flow.
                 let (positive, negative) = if rtl { (Vec2::new(after.x, before.y), Vec2::new(before.x, after.y)) } else { (before, after) };
                 if vertical || horizontal {
-                    wheel::register(
+                    let reset_extent = Vec2::new(max.x as f32, max.y as f32);
+                    let reset_positive = if rtl { Vec2::new(reset_extent.x, 0.0) } else { Vec2::ZERO };
+                    wheel::register_scroll_body(
                         &ctx,
                         WheelTaker::new(here.id, at)
                             .vertical(vertical)
@@ -629,6 +714,7 @@ impl BodyHooks<'_> {
                             .gated(here.scope.wheel == crate::runtime::env::WheelScope::Gated)
                             .notch(notch)
                             .room(WheelRoom::new(positive, negative)),
+                        WheelRoom::new(reset_positive, reset_extent - reset_positive),
                     );
                 }
             }
@@ -834,6 +920,50 @@ impl BodyHooks<'_> {
             let at_end = self.last.view.map(rect_of).is_some_and(|view| self.offset.y >= f64::from(self.last_extent.1 - view.height()) - 0.5);
             stage.session::<ScrollState>(sub(id, "scroll")).follow_end = Some(at_end);
         }
+        if !self.props.fixed_extent {
+            if MemoryStage::peek_session::<FixedExtentProbe>(ctx, sub(id, "fixed_probe")).measured {
+                stage.session::<FixedExtentProbe>(sub(id, "fixed_probe")).measured = false;
+            }
+        } else if self.open {
+            let layout_id = sub(id, "layout");
+            let unmeasured_share = crate::runtime::pass_state::with::<crate::layout::body::FillCounts, _>(ctx, |counts| {
+                counts.0.remove(&sub(layout_id, "needs_share")).is_some()
+            });
+            if !self.fixed_shortcut || unmeasured_share {
+                let layout_needs = !fixed_layout_ok(&self.props.layout);
+                let share_needs = layout_memory::measured(ctx, sub(layout_id, "share")).is_some_and(|found| found.took.y > 0.0 && found.took.x > 0.0)
+                    || layout_memory::measured(ctx, sub(layout_id, "share_hits")).is_some_and(|found| found.took.x >= 2.0);
+                let row_needs = layout_memory::measured(ctx, sub(layout_id, "row_deps")).is_some_and(|found| found.took.x >= 2.0)
+                    || layout_memory::measured(ctx, sub(layout_id, "row_shrink")).is_some_and(|found| found.took.x > 0.0);
+                let min_fill = layout_memory::measured(ctx, sub(layout_id, "share_least")).map_or(0.0, |found| found.took.x);
+                let is_row = matches!(self.props.layout, layout::BodyLayout::Row { .. });
+                let row_line = matches!(self.props.layout, layout::BodyLayout::Row { wrap: false, align: layout::RowAlign::Start })
+                    .then(|| layout_memory::measured(ctx, sub(layout_id, "line")))
+                    .flatten()
+                    .map(|found| (found.room.y, found.took));
+                let state = stage.session::<FixedExtentProbe>(sub(id, "fixed_probe"));
+                state.measured = true;
+                state.needs_measure = unmeasured_share || layout_needs || share_needs || row_needs;
+                state.is_row = is_row;
+                state.least_height = self.props.least_height;
+                state.min_fill = min_fill;
+                state.row_line = row_line;
+            }
+        }
+        // The body may have reset itself while this stage held its old scroll state. Apply that request after all
+        // ordinary writes, so neither its offset, content anchor nor glide can bring the old reading position back.
+        if !stage.is_peek() && MemoryStage::peek_session::<ScrollState>(ctx, sub(id, "scroll")).reset_pending {
+            pass_state::with::<Jumps, _>(ctx, |jumps| jumps.0.retain(|(owner, ..)| *owner != id));
+            let state = stage.session::<ScrollState>(sub(id, "scroll"));
+            let reset_pending = !self.open_at_read || crate::runtime::overlay::drawing_exiting(ctx);
+            *state = ScrollState { reset_pending, follow_end: Some(false), extent: state.extent, ..ScrollState::default() };
+            if !reset_pending {
+                sizing::request_discard(ctx, sizing::Rerun::HeldUpdate);
+                if !ctx.will_discard() {
+                    repaint::request(ctx);
+                }
+            }
+        }
     }
 }
 
@@ -923,20 +1053,23 @@ impl BodyHooks<'_> {
         self.strip = scroll_strip_height(&env.tokens);
         self.row = env.tokens.size.control.md;
         let Some(scroll) = scroll else { return };
-        // A scrolled body of a layer, or in one, starts at the top at every opening of the layer, as at its first.
+        // A layer opening resets saved scrolling unless the body already has an explicit reset.
         let opening = match props.mount {
             Mount::Layer(_) => crate::runtime::overlay::appears(&ctx, id, false),
             _ => crate::runtime::overlay::drawing_parent(&ctx).is_some_and(|layer| crate::runtime::overlay::opening(&ctx, layer)),
         };
-        if opening && bound_scroll.is_none() {
-            *stage.session::<ScrollState>(sub(id, "scroll")) = ScrollState::default();
+        let state = stage.session::<ScrollState>(sub(id, "scroll"));
+        if opening && bound_scroll.is_none() && !state.reset_pending {
+            *state = ScrollState::default();
         }
-        self.last_extent = stage.session::<ScrollState>(sub(id, "scroll")).extent;
+        if state.reset_pending && self.open && !crate::runtime::overlay::drawing_exiting(&ctx) {
+            state.reset_pending = false;
+        }
+        self.last_extent = state.extent;
         self.scroll_bound = bound_scroll.is_some();
         let held = match bound_scroll {
             Some(pos) => pos,
             None => {
-                let state = stage.session::<ScrollState>(sub(id, "scroll"));
                 self.anchor = state.anchor;
                 ScrollPos { x: state.offset.0, y: state.offset.1 }
             }
@@ -1467,7 +1600,7 @@ impl BodyHooks<'_> {
         let pad = self.pads(props, &env.tokens);
         let band = top_band(props, &ctx, id, &env.tokens);
         let inner = self.inner_rect(props, &env.tokens, core.content_rect, band);
-        let room = self.room_size(rect, inner);
+        let room = self.room_size(props, &ctx, id, rect, inner);
         // A measuring run lays out and measures: it registers no instance, focus body, scroll region or body layer,
         // and claims no room in a parent flow.
         let real = !ui.is_sizing_pass();
@@ -2350,7 +2483,7 @@ impl BodyHooks<'_> {
             Some(width) => Vec2::new(width, props.room_height.unwrap_or(f32::INFINITY)),
             None => self.mount_room(&props, (at.ui, at.place), id, at.at, at.scx.tokens),
         };
-        self.given = self.given_axes(&props, at.env, at.at);
+        self.given = self.given_axes(&props, at.env, at.at, at.width);
         self.content_capped = self.capped(&props, at.env, at.at);
         self.given.1 |= self.given_room(&props, at.env, at.at, at.ui.ctx(), id);
         self.fixed_height = self.fixed_height(&props, at.at);

@@ -19,6 +19,87 @@ All crates share the workspace version. See [the versioning policy](docs/version
   them need the new field. Affected app: SoundCraft (a `Group` literal in `crates/engine/src/cmd/track.rs`, and an
   exhaustive `Session` pattern in `crates/engine/src/dirty.rs`).
 
+### craft-ui-widgets
+
+- `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
+  pickers' "Mixed". A mixed select now reads that word as its accessible value instead of an empty one.
+
+### craft-text
+
+- `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
+  the selected text mixes languages; the other selects keep theirs.
+
+### craft-shx: the box AutoCAD lays a shape out by (breaking)
+
+- `Glyph::extent` is the box AutoCAD measures an SHX shape by when it wraps and justifies MTEXT, `None` for a shape that
+  draws nothing, and `Glyph::extent_points` the points it is the box of, so slanted text can be measured by those points
+  slanted. Line runs count as drawn and pen-up moves do not; an arc counts as the box of its chord and the chord moved by
+  the arc's sagitta, and an arc longer than a half turn is measured in equal pieces of at most a half turn
+  (storytold/cadcraft#3010). Strokes and advances do not change. A glyph whose extent points would pass the per-glyph
+  point budget is not drawn, as for its strokes.
+- Breaking: `Glyph` has the two new fields and is `#[non_exhaustive]`, so later fields do not break callers again.
+  Outside craft-shx, build one with `Glyph::default()` and set its fields, and destructure it with `..`. CADCraft only
+  reads the fields; no other crate here uses craft-shx.
+
+### craft-imaging, craft-ui-widgets: the Blend If black and white handles pass each other
+
+- `BlendIfBar` moves its black and white handles over 0 to 255 each, whatever the level of the other one
+  (storytold/photocraft#23998). Only the two halves of one handle stay ordered. `BlendIfRange::ordered` orders each
+  pair on its own, so a range may have its black handle above its white one.
+- A `ThumbRow` with several `Order::Free` split thumbs presses the one nearest the pointer. Where two share a place
+  they draw on one side of the tip each, and a press takes the one on its side.
+
+### craft-i18n: upper case that keeps Georgian as written
+
+- New `to_display_upper`, `str::to_uppercase` with Georgian left as written, and `Folder::to_upper` uses it. Unicode maps
+  Georgian Mkhedruli to Mtavruli, a display style that many Georgian fonts lack and draw as boxes. Section captions
+  (`TypeRole::SectionCaption`), overline and band section headings (`craft-ui-panels`, `craft-ui-contract`) and the
+  dock switcher's capitals use it, so a Georgian heading stays as written while other scripts become capitals.
+
+### craft-ui-contract: a layer that resizes by its corners only
+
+- New `Resize::corners_only` field and `Overlay::resize_corners_only`, off by default, so existing layers are
+  unchanged. With it on, only the corner grips of the resize edges stand: a popover with `RIGHT` and `BOTTOM` resizes
+  by its bottom right corner and not by either edge. Keyboard Size mode still moves the edges
+  (storytold/photocraft#19786).
+
+### craft-ui-widgets: semibold document tab titles can use the regular-width face
+
+- `TabTitleWidth`, an env value an app sets at its root, picks the face of a standard-size document tab's title under
+  `DocumentTabLook::Semibold`. The default, `Condensed`, keeps the tab-title family's condensed face where the font
+  stack has it. `Regular` draws the title and its `*` in the label's semibold face at the label's size, and the strip
+  widens the tabs to fit. An app can offer it as a preference. Large tabs and the other document tab looks are
+  unaffected.
+
+### A floating window answers a screenshot request
+
+- Repinned egui at `2bb73d8a200c75634e547460124e6ed1b280547f`, matching
+  `craft::egui_fork::REV`. With the wgpu renderer, a `ViewportCommand::Screenshot` sent to an immediate viewport is
+  answered, also when its window is minimized or covered, and a request that no paint could answer stays queued for the
+  next one (storytold/egui#121). Before, such a request could go unanswered, and a screenshot of a floating panel
+  waited until it timed out. The glow renderer is unchanged, and `ui.screenshot` in craft-automation still reports a
+  minimized window as an error. The winit pin does not change.
+
+### craft-color, craft-media-source: one reading of the H.273 matrix and primaries codes
+
+- `Matrix::nearest_from_code` and `Primaries::nearest_from_code` give the value to decode a picture's ITU-T H.273
+  code with, and whether it only approximates the code, so that every reader decodes a file alike. Matrix code 10
+  (BT.2020 constant luminance) reads as `Matrix::Bt2020Ncl` and primaries code 11 (DCI-P3) as `Primaries::P3D65`,
+  both marked approximated. Every other code reads as `from_code` reads it, exactly. `Matrix::from_code` and
+  `Primaries::from_code` are unchanged (storytold/craft-libs#8488).
+- `compositor_frame` reads a picture's matrix and primaries codes with them. A picture tagged matrix 10 decodes with
+  the BT.2020 matrix, and one tagged primaries 11 is P3 D65; both took the defaults for the picture's size.
+
+### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
+
+- A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole
+  physical pixels. No line of the ring's color shows inside the outline round the open middle, the band is as thick on
+  each side as on the others, and the color reaches the well's rounded corners. Each outline is the whole pixels
+  `stroke.thin` covers, so at scale 1.5 it is one pixel wide. Moving a well does not change the thickness of its band.
+- `RingWell::new(draw, well)` gives the well, the band and the open middle a ring is drawn with, and
+  `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
+  pixels, is deprecated: read `RingWell::new(draw, well).band`.
+
 ### craft-color-ui, craft-ui-panels: the Color panel keeps its size in a flyout
 
 - The Recent Colors of a `FillStroke` `ColorPanel` in a dock flyout take the panel's width. They took the width of one
@@ -88,6 +169,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   was left out. A number too long for its step stacks its characters closer, down to 0.8 of their size, and is left out
   only where it still does not fit. The top ruler shortens the tick that a long number reaches in the same way.
 - `TickRank::length` gives the length of a tick of a rank in a strip of a given depth.
+
+### craft-ui-contract, craft-window: a menu over a floating panel shows above it
+
+- A menu, list, flyout or other popup of the main window or a document window that a palette-level window (a floating
+  panel) would cover is also shown in an OS window above the palettes, at the same place. The palettes under it stay
+  shown: they no longer hide while the popup is open. The popup's input, focus and keys stay in its own window, which
+  gets the pointer events of the one above the palettes. A tooltip of such a popup shows above it too. Where the app
+  cannot place a window (Wayland), or the window does not open, the palettes under a popup of the main window hide
+  as before. They still hide under a modal layer of the main window. While the app does not have the focus, the popup
+  shows in its own window alone. On Windows it also does while it fades.
+- A dialog in a window of its own opens hidden while a palette stands above the ordinary windows, and shows once the
+  palettes are lowered. Its window also comes in front of a palette that opens or is lowered after it.
+- `craft_window::native::Hits::activates` says whether a press activates the window (`WM_MOUSEACTIVATE`). It answers
+  `true` unless an implementation overrides it.
 
 ### craft-ui-contract: redrawn Zoom, rotate and Hand pointers
 

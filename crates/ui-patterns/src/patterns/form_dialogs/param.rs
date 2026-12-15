@@ -611,12 +611,15 @@ pub(crate) struct RowOptions {
     /// The button after a read-only row's text, as its action id and label ([`Param::action`]).
     action: Option<(String, Label)>,
     range_decimals: Option<u32>,
+    pub(crate) truncated_range_display: Option<usize>,
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
     pub(crate) popup_slider: bool,
     /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
     pub(crate) step_from_typed: bool,
     randomize: bool,
+    /// The value an int row takes when its text is emptied ([`Param::empty_value`]).
+    empty_value: Option<i64>,
     eyedropper: bool,
     eyedropper_armed: bool,
     full_width: bool,
@@ -1646,6 +1649,15 @@ impl Param {
         self
     }
 
+    /// Cuts a range row's displayed decimals toward zero, leaving stored defaults, steps and typed-value rules unchanged.
+    #[must_use]
+    pub fn truncated_range_display(mut self, places: usize) -> Self {
+        if matches!(self.kind, ParamKind::Range { .. }) {
+            self.options.get_or_insert_default().truncated_range_display = Some(places.min(12));
+        }
+        self
+    }
+
     /// The step of a [`ParamKind::Range`] row, as `SliderField::step`: the slider and the field move by `step` on arrow
     /// keys, the wheel and a scrub, and drags, clicks on the track and typed values snap to it. It takes the place of
     /// the step [`decimals`](Param::decimals) implies; the stored value is still rounded to those decimals. A step that
@@ -1679,6 +1691,16 @@ impl Param {
     #[must_use]
     pub fn randomize(mut self) -> Self {
         self.options.get_or_insert_default().randomize = true;
+        self
+    }
+
+    /// The value a [`ParamKind::Int`] row takes when its text is emptied and the field is left, as a field whose empty
+    /// text counts as a number does (a starting serial number whose empty field is 0). A value past the row's range
+    /// is held to it, as a typed value is. Without it an emptied field keeps the row's value. Other kinds are
+    /// unchanged.
+    #[must_use]
+    pub fn empty_value(mut self, value: i64) -> Self {
+        self.options.get_or_insert_default().empty_value = Some(value);
         self
     }
 
@@ -2060,6 +2082,11 @@ impl RowOptions {
     /// Whether an int row has a Random button.
     pub(crate) fn randomize(&self) -> bool {
         self.randomize
+    }
+
+    /// The value an int row takes when its text is emptied ([`Param::empty_value`]).
+    pub(crate) fn empty_value(&self) -> Option<i64> {
+        self.empty_value
     }
 
     /// Whether a colour row has an eyedropper toggle.

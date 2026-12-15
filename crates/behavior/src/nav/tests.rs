@@ -120,6 +120,61 @@ fn notched(notches: f32, mods: craft_keymap::Mods) -> crate::wheel::Wheel {
     wheel
 }
 
+/// `WheelCarry` adds part notches until they make a whole one, counts a point share's scroll in notches of the
+/// control, hands a share of several notches on whole, and drops its part on a turn the other way and at a gesture's
+/// end.
+#[test]
+fn wheel_carry_adds_part_notches_into_whole_ones() {
+    use crate::wheel::{Wheel, WheelPhase, WheelUnit};
+    use craft_keymap::Mods;
+    use emath::Vec2;
+    let steps = ValueSteps::new(50.0, 0.0, 100.0, 1.0, 10.0);
+    let notch = Vec2::splat(40.0);
+    let points = |y: f32| Wheel::new(Vec2::new(0.0, y), Mods::NONE, WheelUnit::Point, WheelPhase::Move);
+    let mut carry = WheelCarry::default();
+    let mut step = |wheel: Wheel| wheel_step(&steps, ValueAxes::Both, &carry.carry(wheel, notch), false);
+    let quarters: Vec<_> = (0..4).map(|_| step(notched(0.25, Mods::NONE))).collect();
+    let (ignored, one_up) = (StepResult::Ignored, StepResult::Set(51.0));
+    assert_eq!(quarters, [ignored, ignored, ignored, one_up], "four quarter lines step one notch");
+    let thirds: Vec<_> = (0..3).map(|_| step(notched(0.333, Mods::NONE))).collect();
+    assert_eq!(thirds, [ignored, ignored, one_up], "three thirds rounded to a thousandth step one notch");
+    assert_eq!(step(points(80.0)), StepResult::Set(52.0), "a point share of two notches steps two");
+    assert_eq!(step(points(20.0)), ignored, "half a notch of points steps nothing");
+    assert_eq!(step(points(20.0)), one_up, "the other half completes the notch");
+    for _ in 0..49 {
+        assert_eq!(step(points(0.8)), ignored);
+    }
+    assert_eq!(step(points(0.8)), one_up, "the fiftieth point share completes one notch");
+    assert_eq!(step(notched(0.75, Mods::NONE)), ignored);
+    assert_eq!(step(notched(-0.5, Mods::NONE)), ignored, "a turn the other way drops the part up");
+    assert_eq!(step(notched(-0.5, Mods::NONE)), StepResult::Set(49.0), "and counts from where it turned");
+    assert_eq!(step(notched(0.75, Mods::NONE)), ignored);
+    let mut end = points(0.0);
+    end.phase = WheelPhase::End;
+    assert_eq!(step(end), ignored, "a gesture's end steps nothing");
+    assert_eq!(step(notched(0.25, Mods::NONE)), ignored, "and the next gesture starts from no part");
+    assert_eq!(step(notched(0.75, Mods::NONE)), one_up);
+    assert_eq!(step(notched(1.999, Mods::NONE)), StepResult::Set(52.0), "1.999 lines round up to two notches");
+    assert_eq!(step(notched(-0.998, Mods::NONE)), ignored, "the remainder from rounding does not add to a reverse turn");
+    let mut nan = notched(0.5, Mods::NONE);
+    nan.lines = Vec2::new(0.0, f32::NAN);
+    assert_eq!(step(nan), ignored, "lines that are not a number step nothing");
+    assert_eq!(step(notched(0.5, Mods::NONE)), ignored, "and drop the part");
+    assert!(!carry.is_empty(), "half a notch is kept");
+    let mut infinite = notched(0.5, Mods::NONE);
+    infinite.scroll.y = f32::INFINITY;
+    assert_eq!(carry.carry(infinite, notch), infinite, "infinite scroll is returned unchanged");
+    assert!(carry.is_empty(), "infinite scroll drops the part");
+    carry.carry(points(20.0), notch);
+    assert!(!carry.is_empty(), "half a notch is kept");
+    let mut nan = points(0.0);
+    nan.lines = Vec2::new(f32::NAN, 0.0);
+    carry.carry(nan, notch);
+    assert!(carry.is_empty(), "NaN lines with zero scroll drop the part");
+    carry.carry(points(0.02), notch);
+    assert!(!carry.is_empty(), "a tiny point share is kept");
+}
+
 /// `wheel_notches` reads a share as its direction, its whole notches and the modifiers' scale, and a scroll that is not
 /// a number as no notches; `wheel_step_by` steps by their product.
 #[test]

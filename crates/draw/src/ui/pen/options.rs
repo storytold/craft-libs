@@ -43,7 +43,8 @@ pub const PATH_OPTIONS_COLOR_KEY: &str = "pathOptions.color";
 #[non_exhaustive]
 pub struct PathOptionsSettings {
     /// The Pen's rubber band: the segment the next click adds, from the last anchor to where the click puts its
-    /// anchor. Off by default, as Photoshop. The Curvature mode always draws its preview curve.
+    /// anchor, and the Curvature mode's preview of the whole curve its next click would make. Off by default, as
+    /// Photoshop: with it off, neither mode previews anything.
     pub rubber_band: bool,
     /// The path colour as sRGB bytes; `None` uses the overlay line colour. Paths with a colour of their own (a layer
     /// colour) keep it.
