@@ -220,6 +220,8 @@ pub struct SliderField<'a> {
     out_of_range: Option<RangeAlert>,
     /// The field refused a typed entry that is not a number this pass, which `finish` reports.
     rejected: bool,
+    /// The number field's draft is no value this pass, which `finish` reports.
+    invalid: bool,
     /// The field's emptied entry of this pass, which `finish` reports.
     emptied: Option<RangeAlert>,
 }
@@ -234,6 +236,11 @@ pub struct SliderFieldOutput {
     pub out_of_range: Option<RangeAlert>,
     /// Enter committed text in the field that is not a number, in that pass; the value stays.
     pub rejected: bool,
+    /// The number field's codec cannot read the open draft, which applies no value. True from the input that makes
+    /// it unreadable and in every pass while it stays unreadable. Enter refuses it ([`Self::rejected`]). Hosts can
+    /// use this flag to drop a preview of typed numbers. False while no draft is open. See
+    /// [`NumberOutput::invalid`](crate::text::NumberOutput::invalid).
+    pub invalid: bool,
     /// The field's text was emptied and committed (Enter, Tab, focus loss), in that pass; the value stays. The alert
     /// words the field's range, with `typed` and `kept` the value kept.
     pub emptied: Option<RangeAlert>,
@@ -304,6 +311,7 @@ impl<'a> SliderField<'a> {
             field_size: Vec2::ZERO,
             out_of_range: None,
             rejected: false,
+            invalid: false,
             emptied: None,
         }
         .label(label)
@@ -765,6 +773,7 @@ impl Component for SliderField<'_> {
         };
         self.out_of_range = typed.out_of_range.clone();
         self.rejected = typed.rejected;
+        self.invalid = typed.invalid;
         self.emptied = typed.emptied.clone();
         let start = *self.range.start();
         cx.adopt(&typed, &start, |value, mine| {
@@ -785,7 +794,13 @@ impl Component for SliderField<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> SliderFieldOutput {
-        SliderFieldOutput { edit: cx.edit_response(), out_of_range: self.out_of_range, rejected: self.rejected, emptied: self.emptied }
+        SliderFieldOutput {
+            edit: cx.edit_response(),
+            out_of_range: self.out_of_range,
+            rejected: self.rejected,
+            invalid: self.invalid,
+            emptied: self.emptied,
+        }
     }
 }
 
