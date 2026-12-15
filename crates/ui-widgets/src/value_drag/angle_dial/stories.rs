@@ -1,6 +1,6 @@
 //! Stories of `AngleDial`.
 
-use super::{AngleDial, AngleOrientation, DialDrag, DialFill, DialLook, DialSize, FACE};
+use super::{AngleDial, AngleOrientation, DialDrag, DialFill, DialLook, DialSize, DialTravel, FACE};
 use crate::contract::{Props as _, Show as _, ShowContainer as _, Validity};
 use crate::layout_components::Row;
 use crate::runtime::env::{Message, with_env};
@@ -56,6 +56,19 @@ fn angle_dial_ring(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         ui,
         |overrides| {
             overrides.values.set(DialLook::Ring);
+        },
+        |ui| AngleDial::new(data.bind("angle", 0.0).reset(0.0)).label("Pan").range(-100.0..=100.0).drag(DialDrag::Relative).sweep(135.0).show(ui),
+    )
+    .into()
+}
+
+/// A pan dial in an app that sets `DialTravel::Points` at its root: a drag of that many points goes over the whole range.
+#[story(AngleDial<'static>, covers = [], drive = Drive::Drag(Grip::new(FACE)), group = "Variants", title = "Long travel")]
+fn angle_dial_travel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(DialTravel::Points(280));
         },
         |ui| AngleDial::new(data.bind("angle", 0.0).reset(0.0)).label("Pan").range(-100.0..=100.0).drag(DialDrag::Relative).sweep(135.0).show(ui),
     )

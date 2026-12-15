@@ -100,6 +100,19 @@ pub enum DialSize {
     Icon,
 }
 
+/// How far a [`DialDrag::Relative`] drag goes to take a dial (and a pan knob) over its whole range. An app sets it once
+/// at its root (`RootEnv::values`); the default is the length of a slider's track.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DialTravel {
+    /// The length of a slider's track (`size.length.track`), so a dial and a slider turn at one rate.
+    #[default]
+    Track,
+    /// This many points, whatever the density: an app whose users know its knobs' rate keeps it.
+    Points(u16),
+}
+
 /// Where the lit value arc of a swept [`AngleDial`] starts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -145,6 +158,7 @@ pub struct AngleDialStyle {
     hub: f32,
     /// The radius round the centre within which the pointer changes nothing.
     dead_zone: f32,
+    /// The points a relative drag takes over the whole range (`DialTravel`).
     travel: f32,
 }
 
@@ -200,7 +214,7 @@ pub enum DialDrag {
     /// The needle points at the pointer.
     #[default]
     Point,
-    /// A press does not move the value; a drag moves it by its travel over one control's length.
+    /// A press does not move the value; a drag moves it by its share of the dial's travel (`DialTravel`).
     Relative,
 }
 
@@ -453,7 +467,10 @@ impl Component for AngleDial<'_> {
             needle_inset: control.gap,
             hub,
             dead_zone: standard * DEAD_ZONE_IN_CONTROLS,
-            travel: cx.tokens.size.length.track,
+            travel: match cx.env::<DialTravel>() {
+                DialTravel::Track => cx.tokens.size.length.track,
+                DialTravel::Points(points) => f32::from(points),
+            },
         }
     }
 
