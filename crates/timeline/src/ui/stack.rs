@@ -38,9 +38,7 @@ use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{
-    ComponentStyle, DataColor, Flags, FocusLook, GlyphRole, Stateful, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens,
-};
+use craft_ui::style::{ComponentStyle, DataColor, Flags, FocusLook, GlyphRole, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Ui, Vec2};
 use std::sync::Arc;
 
@@ -1024,10 +1022,10 @@ fn divider_reach(cx: &StyleCx<'_>) -> f32 {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TrackRowStyle {
-    #[style(surface)]
-    surface: SurfaceLook,
     #[style(metrics)]
     metrics: Metrics,
+    /// The header cells' fill. The lane cell has none: the time area's well and its divisions show through it.
+    header_fill: StyleColor,
     /// The track name.
     #[style(text)]
     name: TextLook,
@@ -1254,7 +1252,7 @@ impl Component for TrackRow<'_> {
     fn style(cx: &StyleCx<'_>, _: TrackRowStyleKey) -> TrackRowStyle {
         let color = &cx.tokens.color;
         TrackRowStyle {
-            surface: SurfaceLook::new(Stateful::new(cx.color(color.surface.panel))),
+            header_fill: cx.color(color.surface.panel),
             metrics: Metrics::new(),
             name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
             detail: cx.color(color.text.muted),
@@ -1575,6 +1573,7 @@ impl Component for TrackRow<'_> {
         let style = cx.style;
         let draw = ui.draw();
         let headers = self.headers();
+        draw.fill(&PaintShape::Rect(headers, CornerRadius::ZERO), style.header_fill);
         if let Some(tint) = track_tint(self.track, &label_palette(&cx.env)) {
             draw.data_fill(&PaintShape::Rect(headers, CornerRadius::ZERO), DataColor::new(tint.gamma_multiply(Opacity::TINT)));
             if let Some(strip) = self.colour_strip(cx) {

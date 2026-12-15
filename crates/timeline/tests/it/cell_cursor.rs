@@ -25,7 +25,7 @@ const BASS: TrackId = TrackId(1);
 const DRUMS: TrackId = TrackId(2);
 const KEYS: TrackId = TrackId(3);
 
-/// The trial's grid: one-second beats, four to the bar. It draws no lines: the trial only steps through its cells.
+/// The trial's grid: one-second beats, four to the bar, a line at each bar.
 struct Meter;
 
 impl Meter {
@@ -43,8 +43,11 @@ impl Meter {
 }
 
 impl TimeDivisions for Meter {
-    fn lines(&self, _: TimeRange, _: f64, _: f32, _: f32) -> Vec<Division> {
-        Vec::new()
+    fn lines(&self, visible: TimeRange, _: f64, _: f32, _: f32) -> Vec<Division> {
+        let bar = Self::bar();
+        let first = visible.start.0.div_euclid(bar.0);
+        let last = visible.end().0.div_euclid(bar.0);
+        (first..=last).map(|n| Division::new(Tick(n * bar.0), 0)).collect()
     }
 
     fn cell_at(&self, t: Tick) -> TimeRange {
@@ -262,4 +265,37 @@ fn the_cell_cursor_steps_by_cell_and_by_bar_and_stays_inside_its_rows() {
     assert_eq!(at, cell.end(), "under right to left, Left steps forward in time");
     let (at, _) = rtl.press(Key::ArrowRight, Modifiers::NONE);
     assert_eq!(at, cell.start, "under right to left, Right steps back");
+}
+
+/// Regression (K10): each track row filled its whole width in the panel colour, lane included, so the bar lines the
+/// time area draws under the rows never showed. A bar line crosses a row's lane, and nothing filled after it covers
+/// it there.
+#[trial]
+fn the_time_areas_bar_lines_show_through_a_track_rows_lane() {
+    let mut rig = cursor_rig(false);
+    let row = rig.fixture.by_label("Keys").expect("the Keys row").rect;
+    let y = row.center().y;
+    let shapes = rig.fixture.frame_shapes();
+    let (at, x) = shapes
+        .iter()
+        .enumerate()
+        .find_map(|(at, shape)| match shape {
+            egui::Shape::LineSegment { points: [a, b], .. }
+                if (a.x - b.x).abs() < 0.01 && a.y.min(b.y) < y && a.y.max(b.y) > y && a.x > row.center().x && a.x < row.right() =>
+            {
+                Some((at, a.x))
+            }
+            _ => None,
+        })
+        .expect("a bar line crosses the row's lane");
+    let point = egui::pos2(x, y);
+    let covers = |shape: &egui::Shape| match shape {
+        egui::Shape::Rect(rect) => rect.fill.a() == u8::MAX && rect.rect.contains(point),
+        egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() => {
+            let opaque: Vec<egui::Pos2> = mesh.vertices.iter().filter(|vertex| vertex.color.a() == u8::MAX).map(|vertex| vertex.pos).collect();
+            !opaque.is_empty() && egui::Rect::from_points(&opaque).contains(point)
+        }
+        _ => false,
+    };
+    assert!(!shapes[at + 1..].iter().any(covers), "nothing opaque is filled over the bar line at {point:?} in the row {row:?}");
 }
