@@ -2054,17 +2054,15 @@ impl Lane<'_> {
             }
             Grab::Edge { clip, edge, kind, .. } => Some(ClipEdit::Trim { clip, edge, kind, delta: Tick::ZERO, linked: pressed.linked }),
             // The host fills the clips a Track Select drag moves from the press time it was told.
-            Grab::Track => {
-                Some(ClipEdit::Move {
-                    clips: Vec::new(),
-                    delta: Tick::ZERO,
-                    origin_track: pressed.track,
-                    track_delta: 0,
-                    new_track: false,
-                    copy: false,
-                    insert: false,
-                })
-            }
+            Grab::Track => Some(ClipEdit::Move {
+                clips: Vec::new(),
+                delta: Tick::ZERO,
+                origin_track: pressed.track,
+                track_delta: 0,
+                new_track: false,
+                copy: false,
+                insert: false,
+            }),
             Grab::Body(clip) => match self.tool {
                 TimelineTool::Slip => Some(ClipEdit::Slip { clip, delta: Tick::ZERO }),
                 TimelineTool::Slide => Some(ClipEdit::Slide { clip, delta: Tick::ZERO }),

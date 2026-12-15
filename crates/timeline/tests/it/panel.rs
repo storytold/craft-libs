@@ -2566,9 +2566,11 @@ fn assert_move_origin(panel: &Panel, expected: TrackId) {
         .collect();
     assert!(!updates.is_empty(), "the move has a preview");
     assert!(updates.iter().all(|origin| *origin == Some(expected)), "{updates:?}");
-    assert!(events.iter().any(|event| {
-        matches!(event, EditEvent::Commit { after: ClipEdit::Move { origin_track, .. }, .. } if *origin_track == Some(expected))
-    }));
+    assert!(
+        events.iter().any(|event| {
+            matches!(event, EditEvent::Commit { after: ClipEdit::Move { origin_track, .. }, .. } if *origin_track == Some(expected))
+        })
+    );
 }
 
 #[trial]
