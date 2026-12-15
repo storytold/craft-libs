@@ -165,9 +165,11 @@ struct Read {
     after: Option<Arc<str>>,
 }
 
+type Scene = (Fixture, Rc<Cell<Option<Shown>>>, Rc<RefCell<Read>>);
+
 /// The settled scene, with `root` as its root environment. The scene reads the hovered hint before its components
 /// show, as a hint well shown above them does, and again after them.
-fn scene(root: RootEnv) -> (Fixture, Rc<Cell<Option<Shown>>>, Rc<RefCell<Read>>) {
+fn scene(root: RootEnv) -> Scene {
     let shown = Rc::new(Cell::new(None));
     let read = Rc::new(RefCell::new(Read::default()));
     let (out, seen) = (Rc::clone(&shown), Rc::clone(&read));

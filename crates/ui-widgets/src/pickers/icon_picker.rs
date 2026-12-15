@@ -228,6 +228,18 @@ impl<K> DisplayOrder<usize> for Cells<'_, K> {
 
 impl<K> ItemSource<usize> for Cells<'_, K> {}
 
+type PickerBodyOptions<'a> = (
+    IconPickerGroups,
+    Option<&'a Label>,
+    IconPickerSearch,
+    bool,
+    Option<u16>,
+    bool,
+    usize,
+    PictureEdge,
+    Option<&'a Arc<str>>,
+);
+
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
     /// A picker named `label` over `value`, choosing among the cells of `groups`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, Option<K>>, groups: &'a [IconPickerGroup<K>]) -> Self {
@@ -288,17 +300,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         value: &mut Bind<'a, Option<K>>,
         query: &mut Bind<'a, String>,
         groups: &[IconPickerGroup<K>],
-        (group_display, empty, search, natural_height, max_rows, large_previews, columns, picture_edge, key): (
-            IconPickerGroups,
-            Option<&Label>,
-            IconPickerSearch,
-            bool,
-            Option<u16>,
-            bool,
-            usize,
-            PictureEdge,
-            Option<&Arc<str>>,
-        ),
+        (group_display, empty, search, natural_height, max_rows, large_previews, columns, picture_edge, key): PickerBodyOptions<'_>,
     ) -> IconPickerOutput<K> {
         let env = Env::of(ui);
         let words = env.words::<PickerWords>();

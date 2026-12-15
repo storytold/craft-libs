@@ -682,8 +682,8 @@ struct TakesRows(Rect);
 impl DropTarget<DraggedRows> for TakesRows {
     type Drop = ();
 
-    fn accept(&self, _: &DraggedRows, _: egui::Pos2, _: DropOperation) -> Option<()> {
-        Some(())
+    fn accept(&self, rows: &DraggedRows, _: egui::Pos2, _: DropOperation) -> Option<()> {
+        (!rows.0.is_empty()).then_some(())
     }
 
     fn mark(&self, _: &()) -> DropMark {

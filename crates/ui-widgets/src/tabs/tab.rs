@@ -547,12 +547,10 @@ impl Component for Tab<'_> {
         } else {
             size.bar.tab
         };
-        let even = text_only && !ribbon && key.width == super::TabWidth::Even;
-        // A fill text tab takes its share of the strip and centres its label in it, as an even tab does.
-        let fill_share = text_only && !ribbon && key.width == super::TabWidth::Fill;
-        let centred = even || fill_share || icon_tab;
+        let shared_width = text_only && !ribbon && matches!(key.width, super::TabWidth::Even | super::TabWidth::Fill);
+        let centred = shared_width || icon_tab;
         // An icon tab's face fills its height and stands in the middle of its pitch, so it takes no side padding.
-        let pad_x = if icon_tab { 0.0 } else { side_pad(tokens, ribbon, even || fill_share, text_only) };
+        let pad_x = if icon_tab { 0.0 } else { side_pad(tokens, ribbon, shared_width, text_only) };
         let panel = colors.surface.panel;
         let hover = c(colors.state.hover);
         // FilmCraft's panel and document tabs: bare labels, the shown one underlined.

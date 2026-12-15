@@ -1472,13 +1472,7 @@ impl Component for Tile<'_> {
         let Some(placed) = self.placed.take() else { return };
         let style = cx.style;
         let picture = placed.picture;
-        // Painted after the surface's fill and before the pipeline's focus ring, so the fill meets the divider and the
-        // ring stays whole. A band tile's selection outline is drawn with the surface, under this paint; it stands in for
-        // the divider while it shows.
-        let outlined = self.action_place == TileActionPlace::Band && cx.resolved.selected == Some(true);
-        if self.ruled_row && !outlined {
-            ui.draw().edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
-        }
+        self.paint_row_divider(ui, cx);
         if let Some(action) = self.summary_action.clone() {
             self.paint_summary_card(ui, cx, &placed, action.as_str());
             return;
@@ -1624,6 +1618,16 @@ fn stroke_frame(ui: &mut PaintUi<'_>, page: Option<Rect>, round: CornerRadius, s
 }
 
 impl Tile<'_> {
+    fn paint_row_divider(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        // Painted after the surface's fill and before the pipeline's focus ring, so the fill meets the divider and the
+        // ring stays whole. A band tile's selection outline is drawn with the surface, under this paint; it stands in for
+        // the divider while it shows.
+        let outlined = self.action_place == TileActionPlace::Band && cx.resolved.selected == Some(true);
+        if self.ruled_row && !outlined {
+            ui.draw().edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
+        }
+    }
+
     /// The rect a band tile's frame hugs: the page the picture shows (the picture fitted into its cell); any other tile's
     /// whole picture. `None` when that rect has no area (or is not finite), so nothing is framed.
     #[doc(hidden)]
