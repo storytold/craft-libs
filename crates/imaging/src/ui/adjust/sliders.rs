@@ -142,8 +142,11 @@ impl AdjustField {
             slider = slider.number_codec(codec);
         }
         if let Some(template) = &self.signed_unitless_range_tip {
-            let min = self.range.start().to_string();
-            let max = self.range.end().to_string();
+            // The bounds are written as the field writes its value: in the locale's digits and decimal mark.
+            let units = Env::of(ui).units();
+            let places = 0..=decimals_for_step(self.stride());
+            let min = units.number_ungrouped(*self.range.start(), places.clone());
+            let max = units.number_ungrouped(*self.range.end(), places);
             let tooltip = template.fill(&[("min", &min), ("max", &max)]);
             slider = slider.explicit_plus().unit_placement(UnitPlacement::After).controls_tooltip(tooltip);
         }
@@ -172,7 +175,9 @@ impl AdjustField {
     }
 
     /// Vibrance and Saturation for Properties: show signed values without a unit and put the range on the field and
-    /// slider tooltips. The values and the percent input syntax are the same as in [`Self::vibrance`].
+    /// slider tooltips. The values and the percent input syntax are the same as in [`Self::vibrance`], except that a
+    /// leading `+` is read as the sign of the typed number, so the `+21` the field shows can be typed back; in
+    /// [`Self::vibrance`] it adds the number to the value the edit started from.
     pub fn vibrance_properties(words: &AdjustWords) -> Vec<AdjustField> {
         let mut fields = Self::vibrance(words);
         for field in &mut fields {

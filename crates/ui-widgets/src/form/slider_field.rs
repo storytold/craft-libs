@@ -92,7 +92,8 @@ pub struct SliderField<'a> {
     /// share one line for a row labelled by an enclosing `Field`.
     #[prop]
     layout: SliderFieldLayout,
-    /// The tooltip of both enabled controls, without a tooltip on their caption.
+    /// The tooltip of both enabled controls, without a tooltip on their caption. While the row is enabled it takes
+    /// precedence over a tooltip set through `Common`, which is then not shown; a disabled row shows only its own.
     #[prop(into)]
     controls_tooltip: Option<crate::contract::Tooltip>,
     /// How positions along the slider's track map to values.
