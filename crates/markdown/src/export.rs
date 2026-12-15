@@ -128,8 +128,9 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
             // ASK and SET show nothing (see `model::shows_nothing`).
             Inline::Field { instr, .. } if model::shows_nothing(instr) => {}
             Inline::Field { result, fmt, .. } | Inline::Control { text: result, fmt, .. } => pieces.push((result.clone(), fmt.clone(), None)),
-            Inline::Note { .. }
-            | Inline::Comment { .. }
+            // Its label, put in `custom` by `take_notes`.
+            Inline::Note { custom, .. } => pieces.push((String::new(), Fmt::default(), Some(note_label(custom)))),
+            Inline::Comment { .. }
             | Inline::CommentEnd(_)
             | Inline::Shape { .. }
             | Inline::Group { .. }
@@ -143,6 +144,7 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
     let mut out = String::new();
     let mut stack: Vec<Mark> = Vec::new();
     let mut link: Option<Arc<str>> = None;
+    let mut after_note = false;
     let close_all = |out: &mut String, stack: &mut Vec<Mark>| {
         while let Some(m) = stack.pop() {
             out.push_str(marker(m));
@@ -158,6 +160,7 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
             }
             link = None;
             if let Some(r) = raw {
+                after_note = r.starts_with("[^");
                 out.push_str(&r);
                 continue;
             }
@@ -173,6 +176,8 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
         } else {
             escape(&text).replace('\n', "\\\n").replace('\t', "    ")
         };
+        // Straight after a note's label these would make it a definition or a link.
+        let body = if std::mem::take(&mut after_note) && body.starts_with([':', '(']) { format!("\\{body}") } else { body };
         // Close until the stack is a prefix of what we want.
         let mut close = String::new();
         while let Some(pos) = stack.iter().position(|m| !want.contains(m)) {
@@ -306,9 +311,14 @@ pub(super) fn table_md(t: &FTable, out: &mut Vec<String>) {
 
 /// Markdown text of a document.
 pub fn export(doc: &Document) -> String {
-    let flow = model::from_doc(doc);
+    let mut flow = model::from_doc_with(doc, model::FlowOpts { notes: true, ..Default::default() });
+    let mut notes = Vec::new();
+    take_notes(&mut flow.blocks, &mut notes);
     let mut out: Vec<String> = Vec::new();
     write_blocks(&flow.blocks, &mut out);
+    for (n, blocks) in notes.iter().enumerate() {
+        write_note(&(n + 1).to_string(), blocks, &mut out);
+    }
     let mut s = out.join("\n");
     while s.ends_with("\n\n") {
         s.pop();
@@ -317,6 +327,37 @@ pub fn export(doc: &Document) -> String {
         s.push('\n');
     }
     s
+}
+
+/// Take the content of every footnote and endnote in `blocks`, in order, and leave each its number
+/// (from 1, both kinds in one sequence) as its label.
+fn take_notes(blocks: &mut [FBlock], notes: &mut Vec<Vec<FBlock>>) {
+    for block in blocks {
+        match block {
+            FBlock::Para(p) => {
+                for i in &mut p.inlines {
+                    if let Inline::Note { custom, blocks, .. } = i {
+                        notes.push(std::mem::take(blocks));
+                        *custom = notes.len().to_string();
+                    }
+                }
+            }
+            FBlock::Table(t) => t.rows.iter_mut().flatten().for_each(|c| take_notes(&mut c.blocks, notes)),
+        }
+    }
+}
+
+fn note_label(label: &str) -> String {
+    format!("[^{label}]")
+}
+
+/// A note's definition: what follows its first line is indented, so it reads back as the note's.
+fn write_note(label: &str, blocks: &[FBlock], out: &mut Vec<String>) {
+    let mut lines = Vec::new();
+    write_blocks(blocks, &mut lines);
+    let text = lines.join("\n").trim_end_matches('\n').replace('\n', "\n    ").replace("\n    \n", "\n\n");
+    out.push(format!("{}: {text}", note_label(label)).trim_end().to_string());
+    out.push(String::new());
 }
 
 /// A heading's text on one line, with a trailing run of '#' escaped so a reader does not take it

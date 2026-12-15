@@ -9,7 +9,13 @@ from the [craft-flow](../flow/README.md) model and a craft-wordmodel `Document`.
   definitions; inlines by the CommonMark delimiter algorithm: emphasis and strong, `~~strike~~`,
   code spans, inline, reference and autolinks, images (`data:` URIs become pictures, others their
   alt text), backslash escapes, character references, HTML comments, `<br>` and `<a id>` anchors.
-- Write (`export`): the same constructs; pictures become `![alt](name)`.
+- Footnotes as GitHub reads them: `[^label]` with a `[^label]: …` definition is a footnote, whose
+  further paragraphs are indented by four spaces. Each reference to a label is a note of its own,
+  with the same text. A reference without a definition, a definition without a reference (or only
+  one in another note) and a second definition of a label stay text. Definitions are read at the
+  top level, not inside a quote or a list item.
+- Write (`export`): the same constructs; pictures become `![alt](name)`. Footnotes and endnotes
+  are numbered in one sequence and defined at the end.
 
 ```rust
 let doc = craft_markdown::import("# Title\n\nSome *emphasis* and a [link](https://example.com).\n");

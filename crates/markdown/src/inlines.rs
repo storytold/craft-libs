@@ -1,4 +1,5 @@
 use super::blocks::{MAX_NEST, Refs, ref_label};
+use super::footnotes::{self, Defs};
 use super::{Arc, Fmt, HashMap, Inline, decode_entity, make_img, model};
 
 // ---- inlines ----
@@ -43,7 +44,12 @@ pub(super) fn is_punct(c: char) -> bool {
 
 /// Parse inline Markdown into formatted spans (on top of `base`).
 pub fn parse_inlines(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Inline> {
-    let nodes = tokenize(s, base, depth, refs);
+    parse_inlines_with(s, base, depth, &Defs::new(refs))
+}
+
+/// [`parse_inlines`] with the document's footnotes as well as its link definitions.
+pub(super) fn parse_inlines_with(s: &str, base: &Fmt, depth: usize, defs: &Defs) -> Vec<Inline> {
+    let nodes = tokenize(s, base, depth, defs);
     emit(nodes)
 }
 
@@ -292,14 +298,15 @@ fn tag_attr(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
+fn tokenize(s: &str, base: &Fmt, depth: usize, defs: &Defs) -> Vec<Node> {
     let mut nodes: Vec<Node> = Vec::new();
     // Bytes the link/image scans and reference-label lookups may read in total. Unmatched
     // brackets and nested undefined references would otherwise rescan the rest of the text,
     // which is quadratic on hostile input. Once the budget is gone, further brackets are plain
     // text. A scan pays for what it reads; earlier bracket matches are looked up in `known`.
     let ticks = Backticks::new(s);
-    let mut links = LinkScan { text: s, refs, ticks: &ticks, known: HashMap::new(), budget: s.len().saturating_mul(8).saturating_add(8192) };
+    let mut links =
+        LinkScan { text: s, refs: defs.refs, ticks: &ticks, known: HashMap::new(), budget: s.len().saturating_mul(8).saturating_add(8192) };
     let b = s.as_bytes();
     let mut i = 0usize;
     let mut text_start = 0usize;
@@ -361,13 +368,17 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
                 match parsed {
                     Some((inner, dest, end)) if img => {
                         flush!();
-                        let alt: String = parse_inlines(inner, &Fmt::default(), depth + 1, refs)
+                        // Alternative text is plain text: it holds no notes.
+                        let alt: String = parse_inlines(inner, &Fmt::default(), depth + 1, defs.refs)
                             .iter()
                             .filter_map(|x| if let Inline::Text(t, _) = x { Some(t.as_str()) } else { None })
                             .collect();
                         match model::data_uri(&dest).and_then(|d| make_img(d, None, None, &alt)) {
                             Some(im) => nodes.push(Node::Inl(Inline::Image(im))),
-                            None => push_text(&mut nodes, &alt, base),
+                            None => {
+                                model::dropped(model::Dropped::Picture);
+                                push_text(&mut nodes, &alt, base);
+                            }
                         }
                         i = end;
                         text_start = i;
@@ -380,13 +391,22 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
                         if f.link.is_none() {
                             model::dropped(model::Dropped::Link);
                         }
-                        for x in parse_inlines(inner, &f, depth + 1, refs) {
+                        for x in parse_inlines_with(inner, &f, depth + 1, defs) {
                             nodes.push(Node::Inl(x));
                         }
                         i = end;
                         text_start = i;
                     }
-                    _ => i += 1,
+                    // A link comes first, as in GitHub's Markdown: `[^1](url)` is one.
+                    _ => match footnotes::reference(s.get(i..).unwrap_or("")).and_then(|(label, len)| Some((defs.note(label)?, len))) {
+                        Some((blocks, len)) => {
+                            flush!();
+                            nodes.push(Node::Inl(Inline::Note { endnote: false, custom: String::new(), blocks, fmt: base.clone() }));
+                            i += len;
+                            text_start = i;
+                        }
+                        None => i += 1,
+                    },
                 }
             }
             b'<' => {

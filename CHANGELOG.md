@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-markdown: footnotes
+
+- `[^label]` with its `[^label]: …` definition reads as a footnote, and `export` writes the footnotes and endnotes of a
+  document, which it left out before (storytold/wordcraft#3238). Syntax that makes no note stays text, as it was.
+- `craft_flow::Dropped::Picture` is reported when a Markdown picture names a file or web address, so an app can tell the
+  user that only its alternative text came in. craft-markdown re-exports `Dropped`.
+
 ### craft-shx: the box AutoCAD lays a shape out by (breaking)
 
 - `Glyph::extent` is the box AutoCAD measures an SHX shape by when it wraps and justifies MTEXT, `None` for a shape that

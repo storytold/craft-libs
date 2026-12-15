@@ -209,9 +209,10 @@ fn a_definition_shaped_line_that_is_not_a_definition_stays_in_the_document() {
     let starts = "[a]: /a\n[b]: /b\n\n# Head\n[c]: /c\n\nSee [a], [b], [c].\n";
     assert_eq!(body(starts), "Head\nSee a, b, c.", "{:?}", body(starts));
 
-    // A footnote definition is not a link definition: it stays in the body.
-    let footnote = "x[^1]\n\n[^1]: Note\n";
-    assert!(body(footnote).contains("[^1]: Note"), "{:?}", body(footnote));
+    // A footnote definition is not a link definition: `[^1]` is a note, not a link to "Note".
+    let footnote = import("x[^1]\n\n[^1]: Note\n");
+    assert_eq!(note_texts(&footnote), ["Note"]);
+    assert!(!export(&footnote).contains("(Note)"), "{}", export(&footnote));
 }
 
 #[test]
@@ -977,4 +978,109 @@ fn a_quoted_items_further_paragraph_keeps_the_list() {
     assert!(md.contains("> 2. Two") && !md.contains("> 1. Two"), "{md}");
     let html = craft_html::doc::export(&d);
     assert_eq!(html.matches("<ol").count(), 1, "one list: {html}");
+}
+
+/// The text of every footnote of `doc`, in the order of their references.
+fn note_texts(doc: &Document) -> Vec<String> {
+    craft_flow::from_doc_with(doc, craft_flow::FlowOpts { notes: true, ..Default::default() })
+        .blocks
+        .iter()
+        .flat_map(|b| match b {
+            FBlock::Para(p) => p.inlines.clone(),
+            FBlock::Table(t) => t
+                .rows
+                .iter()
+                .flatten()
+                .flat_map(|c| &c.blocks)
+                .flat_map(|b| if let FBlock::Para(p) = b { p.inlines.clone() } else { vec![] })
+                .collect(),
+        })
+        .filter_map(|i| if let Inline::Note { blocks, .. } = i { Some(blocks) } else { None })
+        .map(|blocks| blocks.iter().map(|b| if let FBlock::Para(p) = b { p.text() } else { "<table>".into() }).collect::<Vec<_>>().join("|"))
+        .collect()
+}
+
+fn body_text(doc: &Document) -> String {
+    doc.plain_text(craft_wordmodel::StoryRef::Body)
+}
+
+/// `[^label]` and its definition are a note (wordcraft#3238); the definition leaves the body.
+#[test]
+fn footnotes_are_notes() {
+    let md = "# Head[^h]\n\nOne[^1], two[^Long-Label].\n\n- item[^1]\n\n| a[^t] | b |\n|---|---|\n| 1 | 2 |\n\n[^1]: First *note*\ngoes on.\n\n    Second paragraph.\n[^long-label]: See [x].\n[^h]: H\n[^t]: T\n\nAfter.\n\n[x]: https://example.com\n";
+    let doc = import(md);
+    assert_eq!(note_texts(&doc), ["H", "First note goes on.|Second paragraph.", "See x.", "First note goes on.|Second paragraph.", "T"]);
+    let body = body_text(&doc);
+    assert!(!body.contains("[^") && !body.contains("goes on") && body.ends_with("After."), "{body:?}");
+    // The note's own formatting and links are read.
+    let out = export(&doc);
+    assert!(out.contains("First *note* goes on.") && out.contains("[x](https://example.com)"), "{out}");
+}
+
+/// Whatever doesn't make a note stays in the document, so no text is lost.
+#[test]
+fn footnote_syntax_that_makes_no_note_stays_text() {
+    let keeps = |md: &str, want: &[&str], notes: &[&str]| {
+        let doc = import(md);
+        let body = body_text(&doc);
+        assert!(want.iter().all(|w| body.contains(w)), "{md:?}: {body:?}");
+        assert_eq!(note_texts(&doc), notes, "{md:?}");
+    };
+    keeps("No definition[^1].\n", &["No definition[^1]."], &[]);
+    keeps("Text.\n\n[^1]: Unused\n", &["Text.", "[^1]: Unused"], &[]);
+    keeps("Only `[^1]` in code.\n\n[^1]: Kept\n", &["[^1] in code", "[^1]: Kept"], &[]);
+    keeps("a[^1]\n\n[^1]: First\n[^1]: Second\n", &["a", "[^1]: Second"], &["First"]);
+    // Notes hold no notes: the inner reference is text, and so is the definition only it names.
+    keeps("a[^1]\n\n[^1]: See[^2]\n\n[^2]: Inner\n", &["[^2]: Inner"], &["See[^2]"]);
+    keeps("a[^1] \\[^1]\n\n```\n[^1]: code\n```\n\n[^1]: Note\n", &[" [^1]", "[^1]: code"], &["Note"]);
+    keeps("a[^1]\n\n<!--\n[^1]: hidden\n-->\n\n[^1]: Shown\n", &["a"], &["Shown"]);
+    keeps("![alt[^1]](pic.png)\n\n[^1]: Note\n", &["alt[^1]", "[^1]: Note"], &[]);
+    // As in GitHub's Markdown, a link comes before a reference.
+    keeps("[^1](https://example.com)\n\n[^1]: Note\n", &["^1", "[^1]: Note"], &[]);
+    keeps("[^a b] [^] [^\n\n[^]: x\n", &["[^a b] [^] [^", "[^]: x"], &[]);
+}
+
+/// Saving an opened file keeps its notes.
+#[test]
+fn footnotes_round_trip() {
+    for md in [
+        "One[^1] and two[^2].\n\n[^1]: First\n\n[^2]: Second\n",
+        "a[^1]\n\n[^1]: Para\n\n    Next\n\n    - item\n    - item\n\n    ```\n    code\n\n    more\n    ```\n",
+        "a[^1]\n\n[^1]: > quoted\n",
+        "| a[^1] | b |\n| --- | --- |\n| 1 | 2 |\n\n[^1]: In a cell\n",
+        "a[^1]\n\n[^1]:\n",
+        "**bold[^1] on**[^2]\n\n[^1]: A\n\n[^2]: B\n",
+        "[^1]\\: not a definition\n\n[^1]: Note\n",
+        "a[^1]\\(not a link)\n\n[^1]: Note\n",
+    ] {
+        let doc = import(md);
+        let out = export(&doc);
+        assert!(!note_texts(&doc).is_empty(), "{md:?}");
+        assert_eq!(note_texts(&import(&out)), note_texts(&doc), "{md:?} -> {out:?}");
+        assert_eq!(body_text(&import(&out)), body_text(&doc), "{md:?} -> {out:?}");
+        assert_eq!(export(&import(&out)), out, "{md:?}");
+    }
+    let plain = "One[^1] and two[^2].\n\n[^1]: First\n\n[^2]: Second\n";
+    assert_eq!(export(&import(plain)), plain);
+}
+
+/// Many references to one long note, and many definitions, stay within bounds.
+#[test]
+fn hostile_footnotes_stay_bounded() {
+    let md = format!("{}\n\n[^1]: {}\n", "x[^1]".repeat(20_000), "long ".repeat(10_000));
+    let doc = import(&md);
+    assert!(note_texts(&doc).len() < 100, "copies of a note are limited");
+    assert!(body_text(&doc).contains("[^1]"), "references past the limit stay text");
+    let many: String = (0..20_000).map(|i| format!("a[^{i}]\n\n[^{i}]: n\n\n")).collect();
+    assert_eq!(note_texts(&import(&many)).len(), 20_000);
+    let (_, work) = with_work(|| import(&"[^".repeat(100_000)));
+    assert!(work < 100 * 200_000, "{work}");
+}
+
+#[test]
+fn a_picture_that_is_not_loaded_is_reported() {
+    import("![alt](pic.png)\n");
+    assert!(Dropped::Picture.reported());
+    import("text\n");
+    assert!(!Dropped::Picture.reported());
 }

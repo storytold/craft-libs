@@ -66,6 +66,8 @@ pub enum Dropped {
     Spaces,
     /// Markdown table rows and columns past the table limits or the document's cell budget.
     TableCells,
+    /// Markdown pictures named by a file or web address, which the importer doesn't load.
+    Picture,
 }
 
 impl Dropped {
@@ -86,6 +88,7 @@ impl Dropped {
                 craft_wordmodel::table::MAX_ROWS,
                 MAX_TABLE_CELLS
             ),
+            Dropped::Picture => "import: Markdown pictures named by a file or web address are not loaded; their alternative text is kept".to_string(),
         }
     }
 
