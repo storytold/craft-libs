@@ -145,21 +145,37 @@ pub fn import_theme(bytes: &[u8]) -> Result<(Theme, Vec<MediaItem>), Error> {
     read::import_theme(bytes)
 }
 
+/// Which comment parts to write in a presentation package.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommentExport {
+    /// Write threaded comments and a flattened copy for legacy readers.
+    #[default]
+    LegacyAndModern,
+    /// Write only threaded comments, for readers that support the modern format.
+    ModernOnly,
+}
+
 /// Writes a `.pptx` package that PowerPoint opens without repair. `defaults` fills in what the
 /// presentation leaves out (see [`Defaults`]).
 pub fn export(p: &Presentation, defaults: &dyn Defaults) -> Result<Vec<u8>, Error> {
-    write::export(p, defaults, write::CT_PRES)
+    export_as(p, defaults, "pptx")
 }
 
 /// Writes a package for `ext`: `potx` (template) and `ppsx` (slide show) differ from `pptx` only in
 /// the main part's content type.
 pub fn export_as(p: &Presentation, defaults: &dyn Defaults, ext: &str) -> Result<Vec<u8>, Error> {
+    export_as_with_comments(p, defaults, ext, CommentExport::default())
+}
+
+/// Writes a package as in [`export_as`], with an explicit choice of comment format.
+pub fn export_as_with_comments(p: &Presentation, defaults: &dyn Defaults, ext: &str, comments: CommentExport) -> Result<Vec<u8>, Error> {
     let ct = match ext {
         "potx" => write::CT_TEMPLATE,
         "ppsx" => write::CT_SHOW,
         _ => write::CT_PRES,
     };
-    write::export(p, defaults, ct)
+    write::export(p, defaults, ct, comments)
 }
 
 /// Content type for a file name's extension.
@@ -1083,6 +1099,8 @@ pub struct Presentation {
     pub next_id: u32,
     /// Embedded fonts. The face bytes live in [`Self::media`].
     pub embedded_fonts: Vec<EmbeddedFont>,
+    /// Whether the next save should keep only the characters used by embedded fonts.
+    pub save_subset_fonts: bool,
     /// Table styles defined in the file (`ppt/tableStyles.xml`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub table_styles: Vec<table::TableStyleDef>,
@@ -1131,6 +1149,7 @@ impl Default for Presentation {
             first_slide_number: 1,
             next_id: 0,
             embedded_fonts: vec![],
+            save_subset_fonts: false,
             table_styles: vec![],
             tags: vec![],
             kept_parts: vec![],

@@ -403,11 +403,11 @@ impl<T: Settings> SettingsStore<T> {
         match self.read_file(path) {
             Ok(Some(text)) => self.load_text(path, &text, damaged, report),
             Ok(None) => {
-                if let Some((value, errors, from)) = migrate::import_legacy(&*self.files, legacy) {
+                if let Some((value, errors, from)) = migrate::import_legacy(&*self.files, legacy, &mut report.section_errors) {
                     self.value = value;
                     self.dirty = true;
                     report.source = Source::Legacy(from);
-                    report.section_errors = errors;
+                    report.section_errors.extend(errors);
                 }
             }
             Err(e) => self.set_read_only(report, ReadOnlyReason::Unreadable(e)),

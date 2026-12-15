@@ -1,12 +1,11 @@
 //! The ghost layer's content (8.4, 8.5): the running drag's preview beside the pointer, the mark of the drop target that
-//! would take the payload (with the payload's name inside a region mark, for a drag that names it), and the painted
+//! would take the payload (with the payload's name on a chip in it or beside it, for a drag that names it), and the painted
 //! pointer the cursor service settled on, which goes to the window as its cursor image instead where the window takes
 //! one. They come from the drag session's data and the cursor record; the layer takes no input. Value readouts beside
 //! the pointer during a gesture paint here too, for the pass that asks.
 
-use crate::primitives::pointer_art::Art;
-use crate::primitives::pointer_art::pointer_art;
-use crate::primitives::{Draw, DrawEnv, PaintRecord, PaintShape, RuleKind, Span, TextRun, outline};
+use crate::primitives::pointer_art::{Art, is_compact, pointer_art, sized_art};
+use crate::primitives::{Draw, DrawEnv, IconSpec, PaintRecord, PaintShape, RuleKind, Span, TextRun, outline};
 use crate::runtime::drag::{self, DragPreview, DropMark};
 use crate::runtime::egui::areas;
 use crate::runtime::env::{Env, EnvView, Label};
@@ -32,7 +31,8 @@ pub fn paint(ctx: &Context) {
 /// direction: the env of the region that asks, for this pass only. It sits toward the lower end side of the pointer
 /// (the lower right, mirrored under right-to-left), flips to the other side where the window has no room and stays
 /// inside the window. Labels start at the reading start and values end at the reading end, the widest label and the
-/// widest value a section gap apart. Labels are in the muted ink and values in the normal one. No rows paint nothing.
+/// widest value a section gap apart. A row with an empty label reserves only its value's width, with no section gap.
+/// Labels are in the muted ink and values in the normal one. No rows paint nothing.
 pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)]) {
     if rows.is_empty() {
         return;
@@ -42,20 +42,25 @@ pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, Strin
     let direction = env.direction();
     let painter = painter(ctx);
     let record = RefCell::new(PaintRecord::default());
-    let draw = Draw::new(&painter, &record, DrawEnv { tokens, direction, ink: Ink::OnPanel });
+    let draw = Draw::new(&painter, &record, DrawEnv { tokens, direction, ink: Ink::OnPanel, mark: env.get::<crate::primitives::FlagMark>() });
     let runs: Vec<(String, String)> = rows.iter().map(|(label, value)| (env.resolve(label).as_str().to_owned(), value.clone())).collect();
     let layouts: Vec<_> = runs
         .iter()
         .map(|(label, value)| {
-            (draw.layout(&TextRun::spans(vec![Span::new(label.as_str()).muted()]), f32::INFINITY), draw.layout(&TextRun::new(value), f32::INFINITY))
+            let label = (!label.is_empty()).then(|| draw.layout(&TextRun::spans(vec![Span::new(label.as_str()).muted()]), f32::INFINITY));
+            (label, draw.layout(&TextRun::new(value), f32::INFINITY))
         })
         .collect();
     let space = &tokens.space;
     let pad = vec2(space.gap.stack, space.gap.row);
-    let label_width = layouts.iter().fold(0.0f32, |widest, (label, _)| widest.max(label.size().x));
-    let value_width = layouts.iter().fold(0.0f32, |widest, (_, value)| widest.max(value.size().x));
-    let width = 2.0 * pad.x + label_width + space.gap.section + value_width;
-    let heights: Vec<f32> = layouts.iter().map(|(label, value)| label.size().y.max(value.size().y)).collect();
+    let label_width = layouts.iter().filter_map(|(label, _)| label.as_ref()).fold(0.0f32, |widest, label| widest.max(label.size().x));
+    let content_width = layouts.iter().fold(0.0f32, |widest, (label, value)| {
+        let before = if label.is_some() { label_width + space.gap.section } else { 0.0 };
+        widest.max(before + value.size().x)
+    });
+    let width = 2.0 * pad.x + content_width;
+    let heights: Vec<f32> =
+        layouts.iter().map(|(label, value)| label.as_ref().map_or(value.size().y, |label| label.size().y.max(value.size().y))).collect();
     let height = 2.0 * pad.y + heights.iter().sum::<f32>() + tokens.stroke.thin * (heights.len() - 1) as f32;
     let tip = tokens.size.pointer_tip;
     let rtl = direction.is_rtl();
@@ -63,12 +68,11 @@ pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, Strin
     draw.surface(outer, SurfaceKind::Popup, Corners::All);
     let mut y = outer.min.y + pad.y;
     for ((label, value), row_height) in layouts.iter().zip(&heights) {
-        let (label_x, value_x) = if rtl {
-            (outer.max.x - pad.x - label.size().x, outer.min.x + pad.x)
-        } else {
-            (outer.min.x + pad.x, outer.max.x - pad.x - value.size().x)
-        };
-        draw.galley(Pos2::new(label_x, y), label);
+        if let Some(label) = label {
+            let label_x = if rtl { outer.max.x - pad.x - label.size().x } else { outer.min.x + pad.x };
+            draw.galley(Pos2::new(label_x, y), label);
+        }
+        let value_x = if rtl { outer.min.x + pad.x } else { outer.max.x - pad.x - value.size().x };
         draw.galley(Pos2::new(value_x, y), value);
         y += row_height + tokens.stroke.thin;
     }
@@ -107,21 +111,33 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
     use craft_behavior::{Cursor, PaintedCursor};
     let Some(at) = areas::pointer_pos(ctx) else { return };
     let Some(Cursor::Painted(cursor)) = cursor::current(ctx).filter(|_| cursor::paints(ctx)) else { return };
-    let closed = pointer::frame_raw(ctx).buttons.contains(craft_behavior::Buttons::PRIMARY);
-    let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. });
-    let whole = pointer_art(env, &cursor, closed, false);
+    // The hand closes while the primary or the middle button is down: a middle-button pan holds the view too.
+    let closed = pointer::frame_raw(ctx).buttons.intersects(craft_behavior::Buttons::PRIMARY | craft_behavior::Buttons::MIDDLE);
+    let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. } | PaintedCursor::SmallTip { .. });
+    let compact = is_compact(env, &cursor);
+    // The compact art is fitted to the pixels of the image it goes into: the window's, or on macOS one per point, as winit
+    // makes an `NSImage` as many points wide as the image has pixels.
+    let tool_scale = if tip || compact { cursor::WindowsToolCursorScale::Continuous } else { env.get() };
+    let target = cursor::image_target(ctx, tool_scale).filter(|_| !matches!(cursor, PaintedCursor::Badged { .. }));
     // A brush tip is canvas geometry at the canvas's zoom; any other pointer takes the interface zoom only where it
     // follows it.
-    let whole = if tip { whole } else { whole.scaled(cursor::art_scale(ctx)) };
+    let factor = if tip { 1.0 } else { cursor::art_scale(ctx) };
+    let pixels_per_point = ctx.pixels_per_point();
+    let whole = sized_art(env, &cursor, closed, factor, target.map_or(pixels_per_point, |target| target.scale));
     let confined = cursor::current_region(ctx).filter(|region| tip && !shows_whole(ctx, region, &whole, at));
     let ring = |painter: &egui::Painter| {
-        let art = pointer_art(env, &cursor.clone().marked(false, None), closed, false);
+        // The ring pass paints the rings alone: a small tip's arms, like a ring's centre cross and badge, stay with the
+        // marks.
+        let rings = match &cursor {
+            PaintedCursor::SmallTip { rings, weight, tone, .. } => PaintedCursor::outline(rings.clone()).weighted(*weight).toned(*tone),
+            other => other.clone().marked(false, None),
+        };
+        let art = pointer_art(env, &rings, closed, false);
         match confined {
             Some(region) => paint_in_region(ctx, region, &art, at),
             None => art.paint(painter, at),
         }
     };
-    let target = cursor::image_target(ctx).filter(|_| !matches!(cursor, PaintedCursor::Badged { .. }));
     if let Some(target) = target {
         if confined.is_none() && cursor::show_image(ctx, &whole, target) {
             return;
@@ -136,14 +152,29 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
             ring(painter);
             pointer_art(env, &cursor, closed, true).paint(painter, at);
         }
+        // A compact pointer lies on the window's pixels, as its image does.
+        None if compact => {
+            let whole = if target.is_some_and(|target| target.scale != pixels_per_point) {
+                sized_art(env, &cursor, closed, factor, pixels_per_point)
+            } else {
+                whole
+            };
+            whole.paint(painter, pixel_center(at, pixels_per_point));
+        }
         None => whole.paint(painter, at),
     }
+}
+
+/// The centre of the device pixel `at` lies in.
+fn pixel_center(at: Pos2, pixels_per_point: f32) -> Pos2 {
+    let center = |v: f32| ((v * pixels_per_point).floor() + 0.5) / pixels_per_point;
+    Pos2::new(center(at.x), center(at.y))
 }
 
 /// Whether `art` at the pointer `at` lies inside `region` with no layer above the region's layer over it.
 fn shows_whole(ctx: &Context, region: &cursor::CursorRegion, art: &Art, at: Pos2) -> bool {
     let Some(bounds) = art.bounds().map(|bounds| bounds.translate(at.to_vec2())) else { return true };
-    region.clip.contains_rect(bounds) && !areas::rects_over(ctx, region.layer, None).iter().any(|over| over.intersects(bounds))
+    region.clip.contains_rect(bounds) && !areas::rects_over(ctx, region.layer, &[]).iter().any(|over| over.intersects(bounds))
 }
 
 /// Paints `art` at the pointer `at` (screen space) on `region`'s layer, clipped to the region.
@@ -153,16 +184,38 @@ fn paint_in_region(ctx: &Context, region: cursor::CursorRegion, art: &Art, at: P
     art.paint(&painter, to_layer * at);
 }
 
-/// The drag preview, in `env`, the source's, and the drop mark of the running drag, with the payload's name in it.
+/// The drag preview, in `env`, the source's, and the drop mark of the running drag, with the payload's name in the mark
+/// or beside what the target keeps clear.
 fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag::Ghost) {
-    if let Some((mark, tokens)) = &session.mark {
+    if let Some((drag::Marked { mark, beside }, tokens)) = &session.mark {
         paint_mark(painter, tokens, *mark);
-        if let (DropMark::Region { area, .. }, DragPreview::Named(name)) = (*mark, &session.preview) {
-            paint_region_name(painter, tokens, env, area, name);
+        if let DragPreview::Named(name) = &session.preview {
+            let record = RefCell::new(PaintRecord::default());
+            let flag_mark = env.get::<crate::primitives::FlagMark>();
+            let draw = Draw::new(painter, &record, DrawEnv { tokens, direction: env.direction, ink: Ink::OnPanel, mark: flag_mark });
+            let name = env.view().resolve(name);
+            let icon = beside.as_ref().and_then(|beside| beside.icon_spec());
+            let chip = NameChip::new(ctx, &draw, (tokens, env.direction.is_rtl()), name.as_str(), icon);
+            match (beside, *mark) {
+                (Some(beside), mark) => {
+                    let line = match mark {
+                        DropMark::Line { from, to } => Some([from, to]),
+                        DropMark::Region { line, .. } => line,
+                        _ => None,
+                    };
+                    chip.show_beside(beside.clear, line);
+                }
+                (None, DropMark::Region { area, line }) => chip.show_in(area, line),
+                (None, _) => {}
+            }
         }
     }
     let record = RefCell::new(PaintRecord::default());
-    let draw = &Draw::new(painter, &record, DrawEnv { tokens: &env.tokens, direction: env.direction, ink: Ink::OnPanel });
+    let draw = &Draw::new(
+        painter,
+        &record,
+        DrawEnv { tokens: &env.tokens, direction: env.direction, ink: Ink::OnPanel, mark: env.get::<crate::primitives::FlagMark>() },
+    );
     let Some(at) = pointer::frame_raw(ctx).pos else { return };
     match &session.preview {
         DragPreview::Badge(label) => {
@@ -185,23 +238,165 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
     }
 }
 
-/// The payload's name inside the region `area` a drop would take: at the reading start of its top, inside the mark's
-/// band, on one line elided to the area's width. A region too small for the line shows no name. It paints in the mark's
-/// `tokens`, with the words and direction of `env`, the source's.
-fn paint_region_name(painter: &egui::Painter, tokens: &UiTokens, env: &Env, area: Rect, name: &Label) {
-    let name = env.view().resolve(name);
-    let inner = area.shrink(tokens.space.pad.control);
-    if inner.width() <= 0.0 {
-        return;
+/// The payload's name on one line of a solid chip, after its icon when it shows one. It paints in the mark's tokens,
+/// with the words and direction of the source's env.
+struct NameChip<'a> {
+    draw: &'a Draw<'a>,
+    tokens: &'a UiTokens,
+    rtl: bool,
+    ppp: f32,
+    /// The window's content rect, which the chip stays inside.
+    window: Rect,
+    /// The pointer's height, where the running window has the pointer.
+    level: Option<f32>,
+    run: TextRun<'a>,
+    icon: Option<&'a IconSpec<'static>>,
+    /// The size of the chip with its whole name.
+    whole: Vec2,
+    /// The least width of the chip, its name cut to its readable characters.
+    least: f32,
+}
+
+impl<'a> NameChip<'a> {
+    fn new(ctx: &Context, draw: &'a Draw<'a>, (tokens, rtl): (&'a UiTokens, bool), name: &'a str, icon: Option<&'a IconSpec<'static>>) -> Self {
+        let run = TextRun::new(name).elide();
+        let (text, least) = (draw.layout(&run, f32::INFINITY).size(), draw.least_width(&run));
+        let pad = 2.0 * tokens.space.pad.control;
+        // An icon is as large as in the collapsed column it comes from.
+        let side = icon.map_or(0.0, |_| tokens.size.icon.lg);
+        let frame = pad + icon.map_or(0.0, |_| side + tokens.space.gap.inline);
+        let (window, level) = (ctx.content_rect(), pointer::frame_raw(ctx).pos.map(|at| at.y));
+        let ppp = ctx.pixels_per_point();
+        NameChip { draw, tokens, rtl, ppp, window, level, run, icon, whole: vec2(frame + text.x, pad + text.y.max(side)), least: frame + least }
     }
-    let record = RefCell::new(PaintRecord::default());
-    let draw = Draw::new(painter, &record, DrawEnv { tokens, direction: env.direction, ink: Ink::OnPanel });
-    let layout = draw.layout(&TextRun::new(name.as_str()).elide(), inner.width());
-    if layout.size().y > inner.height() {
-        return;
+
+    /// Paints the chip over `outer`, its name elided to the room there.
+    fn paint(&self, outer: Rect) {
+        // A payload without a name or an icon has nothing to put on a chip.
+        if self.icon.is_none() && self.run.spans.iter().all(|span| span.text.trim().is_empty()) {
+            return;
+        }
+        self.draw.surface(outer, SurfaceKind::Popup, Corners::All);
+        let inner = outer.shrink(self.tokens.space.pad.control);
+        let mut room = Flow::new(inner, self.rtl);
+        if let Some(icon) = self.icon {
+            let (square, rest) = room.take_start(self.tokens.size.icon.lg);
+            self.draw.icon(square, icon);
+            room = rest.take_start(self.tokens.space.gap.inline).1;
+        }
+        let text = self.draw.layout(&self.run, room.rect().width());
+        let (at, _) = room.take_start(text.size().x);
+        self.draw.galley(Pos2::new(at.min.x, inner.center().y - text.size().y / 2.0), &text);
     }
-    let (at, _) = Flow::new(inner, env.direction.is_rtl()).take_start(layout.size().x.min(inner.width()));
-    draw.galley(at.min, &layout);
+
+    /// The line's painted band and halo, kept clear of the chip, with half an inline gap of spacing across the line.
+    fn line_rect(&self, [from, to]: [Pos2; 2]) -> Rect {
+        let spacing = self.tokens.space.gap.inline / 2.0;
+        let across = if (to.x - from.x).abs() >= (to.y - from.y).abs() { vec2(0.0, spacing) } else { vec2(spacing, 0.0) };
+        Rect::from_two_pos(from, to).expand(mark_half(self.tokens, self.ppp)).expand2(across)
+    }
+
+    /// Shows the chip inside the region `area` a drop would take: at the reading start of its top, inside the mark's
+    /// painted outline and the window, and under `line`, where the payload goes in. Only the outline's band and the
+    /// halo on both sides of it inset the region; the chip carries its own padding. If there is no room under the line and the
+    /// chip would cover it, it takes the roomier side of the line inside the region. It tries the whole name inside,
+    /// the whole name beside the area, the name cut inside, then cut beside it. No name shows where none has room for
+    /// its readable least without covering the line. Beside the area, it moves under the line or above it when needed.
+    fn show_in(&self, area: Rect, line: Option<[Pos2; 2]>) {
+        let gap = self.tokens.space.gap.inline;
+        // The outline's centerline lies one half reach inside the area, and its band and halo reach as far again.
+        let mut inner = area.shrink(2.0 * mark_half(self.tokens, self.ppp)).intersect(self.window);
+        let line = line.map(|line| self.line_rect(line));
+        if let Some(under) = line.map(|line| line.max.y + gap / 2.0)
+            && under > inner.min.y
+            && under + self.whole.y <= inner.max.y
+        {
+            inner.min.y = under;
+        }
+        // The chip at the reading start of the top of `room`.
+        let at_start = |room: Rect| {
+            let width = self.whole.x.min(room.width());
+            Rect::from_min_size(Flow::new(room, self.rtl).span(0.0, width).min, vec2(width, self.whole.y))
+        };
+        let covers_line = |chip: Rect| line.is_some_and(|line| line.intersects(chip));
+        if let Some(line) = line.filter(|_| covers_line(at_start(inner))) {
+            let left = inner.max.x.min(line.min.x - gap / 2.0);
+            let right = inner.min.x.max(line.max.x + gap / 2.0);
+            if left - inner.min.x > inner.max.x - right {
+                inner.max.x = left;
+            } else {
+                inner.min.x = right;
+            }
+        }
+        let chip = at_start(inner);
+        let inside = (inner.height() >= self.whole.y && chip.width() >= self.least && !covers_line(chip)).then_some(chip);
+        let whole = inside.filter(|chip| chip.width() >= self.whole.x);
+        if let Some(outer) =
+            whole.or_else(|| self.place_beside(area, line, self.whole.x)).or(inside).or_else(|| self.place_beside(area, line, self.least))
+        {
+            self.paint(outer);
+        }
+    }
+
+    /// Shows the chip beside `clear`, its name cut to the room there and off `line`; a window without room shows none.
+    fn show_beside(&self, clear: Rect, line: Option<[Pos2; 2]>) {
+        if let Some(outer) = self.place_beside(clear, line.map(|line| self.line_rect(line)), self.least) {
+            self.paint(outer);
+        }
+    }
+
+    /// The chip's rect beside `clear`, level with the pointer, trying the roomier side first, then the other side. Each
+    /// side needs at least `least` room and fits the whole name or cuts it to that room. If it covers `line`, it moves
+    /// just under it, or just above it when the window has no room under it. If neither side fits, it tries both sides
+    /// of `clear` joined with the line, then the gap between `clear`'s expanded edge and the line's near edge, cutting
+    /// the name to that room if it is at least `least`. Returns `None` when none fits off both.
+    fn place_beside(&self, clear: Rect, line: Option<Rect>, least: f32) -> Option<Rect> {
+        for clear in std::iter::once(clear).chain(line.map(|line| clear.union(line))) {
+            // The chip ends at `left` on one side and starts at `right` on the other, both inside the window: an area may
+            // reach past the window's edges.
+            let off = clear.expand(self.tokens.space.gap.inline);
+            let (left, right) = (off.min.x.min(self.window.max.x), off.max.x.max(self.window.min.x));
+            let (before, after) = (left - self.window.min.x, self.window.max.x - right);
+            let sides = if before > after { [(before, true), (after, false)] } else { [(after, false), (before, true)] };
+            for (room, before) in sides {
+                let size = vec2(self.whole.x.min(room), self.whole.y);
+                if room < least || size.y > self.window.height() {
+                    continue;
+                }
+                let x = if before { left - size.x } else { right };
+                let level = self.level.unwrap_or(clear.center().y);
+                let top = (level - size.y / 2.0).min(self.window.max.y - size.y).max(self.window.min.y);
+                let mut chip = Rect::from_min_size(Pos2::new(x, top), size);
+                if let Some(line) = line.filter(|line| line.intersects(chip)) {
+                    let gap = self.tokens.space.gap.inline / 2.0;
+                    let under = line.max.y + gap;
+                    let top = if under + size.y <= self.window.max.y { under } else { line.min.y - gap - size.y };
+                    chip = Rect::from_min_size(Pos2::new(x, top), size);
+                }
+                if chip.min.y >= self.window.min.y && !line.is_some_and(|line| line.intersects(chip)) {
+                    return Some(chip);
+                }
+            }
+        }
+        let line = line?;
+        let off = clear.expand(self.tokens.space.gap.inline);
+        let (left, right, before) = if line.max.x <= off.min.x {
+            (line.max.x.max(self.window.min.x), off.min.x.min(self.window.max.x), true)
+        } else if line.min.x >= off.max.x {
+            (off.max.x.max(self.window.min.x), line.min.x.min(self.window.max.x), false)
+        } else {
+            return None;
+        };
+        let room = right - left;
+        if room < least || self.whole.y > self.window.height() {
+            return None;
+        }
+        let size = vec2(self.whole.x.min(room), self.whole.y);
+        let x = if before { right - size.x } else { left };
+        let level = self.level.unwrap_or(clear.center().y);
+        let top = (level - size.y / 2.0).min(self.window.max.y - size.y).max(self.window.min.y);
+        Some(Rect::from_min_size(Pos2::new(x, top), size))
+    }
 }
 
 fn paint_drag_badge(draw: &Draw<'_>, env: &Env, at: Pos2, text: &str) {
@@ -214,16 +409,26 @@ fn paint_drag_badge(draw: &Draw<'_>, env: &Env, at: Pos2, text: &str) {
     draw.galley(outer.min + pad, &layout);
 }
 
+/// The drop mark's band width and halo in points at the window's scale.
+fn mark_reach(tokens: &UiTokens, ppp: f32) -> (f32, f32) {
+    (rule_look(tokens, RuleKind::DropMark).width.points(ppp), RuleWidth::Points(tokens.stroke.thin).points(ppp))
+}
+
+/// How far the drop mark's band and halo reach to each side of its centerline, in points at the window's scale.
+fn mark_half(tokens: &UiTokens, ppp: f32) -> f32 {
+    let (width, halo) = mark_reach(tokens, ppp);
+    width / 2.0 + halo
+}
+
 /// The drop mark: bands of the drop rule on a halo of the panel surface one thin stroke wide, so the mark reads over
 /// any content. An area mark is the same band along the inside of its rect; a region is also washed with the rule's
 /// colour, so the area the payload takes reads as one piece, and carries its line band.
 fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
     let look = rule_look(tokens, RuleKind::DropMark);
     let ppp = painter.ctx().pixels_per_point();
-    let width = look.width.points(ppp);
-    let halo = RuleWidth::Points(tokens.stroke.thin).points(ppp);
+    let (width, half) = (mark_reach(tokens, ppp).0, mark_half(tokens, ppp));
     let outline = |rect: Rect| {
-        let inside = rect.shrink(width / 2.0 + halo);
+        let inside = rect.shrink(half);
         let corners = [inside.left_top(), inside.right_top(), inside.right_bottom(), inside.left_bottom()];
         (0..corners.len()).map(move |at| (corners[at], corners[(at + 1) % corners.len()]))
     };
@@ -239,7 +444,7 @@ fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
     // Every halo before any band, so the halo of one side never covers the band of the side before it.
     let panel = crate::style::rgba_color(tokens.color.surface.panel);
     for &segment in &segments {
-        painter.rect_filled(band(segment, width / 2.0 + halo), CornerRadius::ZERO, panel);
+        painter.rect_filled(band(segment, half), CornerRadius::ZERO, panel);
     }
     for &segment in &segments {
         painter.rect_filled(band(segment, width / 2.0), CornerRadius::ZERO, look.color);

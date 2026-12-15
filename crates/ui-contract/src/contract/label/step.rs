@@ -1,6 +1,6 @@
 //! Running the label step: for a container's row or a leaf child, with its label scope.
 
-use super::leaf::{LabelLeaf, colon};
+use super::leaf::{LabelLeaf, colon, reset_cell, reset_slot};
 use super::place::{Placed, decide, hidden_control, label_gap};
 use super::props::{FieldLayout, LabelKind, SideLabel};
 use crate::contract::Props;
@@ -29,6 +29,9 @@ pub(crate) struct LabelIn<'a> {
     /// The width the mount offers the row. A content-sized row is as wide as its content took, so the choice between
     /// beside and above reads the room, not the row.
     pub room: f32,
+    /// The row is as wide as its content (a content-sized container): a beside label's column is part of its width, so
+    /// its measure holds only at the column it read.
+    pub content_width: bool,
     /// The row sits in a column that takes its width from its content: a beside label never stacks for want of room,
     /// since the column is as wide as the label, the gap and the control need.
     pub content_row: bool,
@@ -158,6 +161,7 @@ fn leaf_input<'a>(env: &Env, at: &LeafLabel<'a>, row: Rect, facts: LeafFacts, tr
         parent: at.parent,
         row,
         room: row.width(),
+        content_width: false,
         content_row: env.content.0,
         egui_cell: at.egui_cell,
         text: at.text,
@@ -232,16 +236,16 @@ impl Decided {
 fn decide_step(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Decided {
     let ctx = ui.ctx().clone();
     let rtl = env.direction.is_rtl();
-    let (gap, slot_side) = (label_gap(env), env.tokens.size.handle.sm);
+    let gap = label_gap(env);
     let reset = scope::last_reset(&ctx, input.scope);
     let flow = Flow::new(input.row, rtl);
     let content = input.trailing.x > 0.0;
     let facts = LeafFacts { control_min: input.control_min, in_column: input.in_column, claims: input.claims };
     if input.side.shows_no_leaf(content) {
-        let control = hidden_control(&ctx, input, flow, gap);
+        let control = hidden_control(&ctx, env, input, flow, gap);
         return Decided { placed: Placed { label: Rect::NOTHING, control, trailing: Rect::NOTHING, caption: 0.0 }, leaf: None, facts };
     }
-    let slot = if reset.is_some() && input.side.reset_dot { slot_side } else { 0.0 };
+    let slot = reset_slot(env, input.side, reset.is_some());
     let mut leaf = LabelLeaf::new(input.side.kind.shown(input.text).clone(), slot);
     leaf.scrub = input.enabled && (input.side.scrub || scope::last_scrub(&ctx, input.scope));
     leaf.resettable = reset.is_some();
@@ -251,7 +255,7 @@ fn decide_step(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Decided {
     if matches!(input.side.kind, LabelKind::Short(_)) {
         leaf.words = Some(input.text.as_str().to_owned());
     }
-    leaf.colon = colon(env, input).filter(|_| leaf.named);
+    leaf.colon = colon(env, input.side, input.text).filter(|_| leaf.named);
     leaf.after = input.side.layout == FieldLayout::After;
     let linked = input.side.press == super::props::LabelPress::Link;
     leaf.link = linked;
@@ -299,12 +303,13 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
     let Decided { placed, leaf, .. } = decided;
     let Some(DecidedLeaf { leaf, mut kids, installed, reset }) = leaf else {
         scope::begin(&ctx, input.scope, input.owner, scope::Kind::Label(field_label(env, input, label_id, Rect::NOTHING).shown(false)));
-        scope::place_controls(&ctx, input.scope, placed.control.top());
+        scope::place_controls(&ctx, input.scope, placed.control.top(), input.size);
         return placed;
     };
-    let slot = if reset.is_some() && input.side.reset_dot { env.tokens.size.handle.sm } else { 0.0 };
-    // The label without its reset dot, which keeps its own press.
-    let (_, unslotted) = Flow::new(placed.label, rtl).take_end(slot);
+    let slot = reset_slot(env, input.side, reset.is_some());
+    // The label without its reset dot, which keeps its own press. The gap before the dot stays with the label, so a
+    // control that claims the label takes a press there.
+    let (_, unslotted) = Flow::new(placed.label, rtl).take_end(reset_cell(env, slot));
     // A label shows with the control it names: where a bar's view shows the two only in part, neither shows.
     if crate::contract::run::cut_by_bar_view(env, placed.label.union(placed.control)) {
         kids.set_clip_rect(Rect::NOTHING);
@@ -326,7 +331,7 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
         .activated(shown.activated && !linked)
         .linked(shown.activated && linked);
     scope::begin(&ctx, input.scope, input.owner, scope::Kind::Label(label));
-    scope::place_controls(&ctx, input.scope, placed.control.top());
+    scope::place_controls(&ctx, input.scope, placed.control.top(), input.size);
     if input.claims {
         scope::offer_claim(&ctx, unslotted.rect());
     }
@@ -508,19 +513,34 @@ fn wrap_before(ui: &mut Ui, env: &Env, (label, side): (&Label, &SideLabel), cont
     }
 }
 
+/// Whether a leaf placed under `env` sits directly in the body of `container`, the container of the innermost label
+/// scope, or in no body's flow at all: that scope's label then names the leaf. A leaf in a row, a grid or any other
+/// container inside the labeled one is one of the controls the label groups.
+fn named_directly(env: &Env, container: Id) -> bool {
+    env.flow_body.is_none_or(|flow| flow == sub(container, "layout"))
+}
+
 /// Shows `child` in the flow of `ui`. A component whose `LABELLED_AFTER` is set and that carries a label shows it
 /// through the label step, after the control, unless a label scope already names the control (a `Field`, `labelled`;
 /// a member of a group, a radio, is named by the group and keeps its own text):
-/// that scope's label is the visible text, so the control's own is not shown twice. Every other leaf shows as it is.
+/// that scope's label is the visible text, so the control's own is not shown twice. A control in a row or grid inside
+/// the scope is part of the field's arrangement, as the accessibility tree has it (`ScopeNode::arranged`): the label
+/// names the group, and the control shows its own label. An inert control that is not the collection item the scope
+/// shows takes no space, so its label is not shown either. Every other leaf shows as it is.
 pub(crate) fn show_leaf_in_flow<C: Show>(mut child: C, ui: &mut Ui) -> C::Output {
     let env = Env::of(ui);
-    let named_by_scope = env.arena.is_none() && scope::in_label(ui.ctx());
+    let named_by_scope = env.arena.is_none() && scope::label_container(ui.ctx()).is_some_and(|container| named_directly(&env, container));
     let shows = C::LABELLED_AFTER && child.shows_label() && child.common(crate::contract::Internal::new()).label != Label::Empty && !named_by_scope;
-    if !shows {
+    let facts = crate::contract::run::TypeFacts::of::<C>();
+    // The run's room and measure steps drop an inert leaf unless it is the item the scope shows; the label goes with it.
+    let inert = || {
+        let item = steps_id(ui, &child, &facts);
+        !env.item_facts.as_ref().is_some_and(|facts| facts.item == item) && child.inert()
+    };
+    if !shows || inert() {
         return crate::contract::run::show_leaf(&mut Some(child), ui, (crate::contract::run::ShowAt::Flow, env), None);
     }
     let label = std::mem::take(&mut child.common_mut(crate::contract::Internal::new()).label);
-    let facts = crate::contract::run::TypeFacts::of::<C>();
     let id = crate::contract::steps::id(ui, &child.common(crate::contract::Internal::new()).id, false, true, facts.style_key, facts.name);
     let side = SideLabel::new().layout(FieldLayout::After);
     let side = match child.label_detail() {
@@ -529,4 +549,9 @@ pub(crate) fn show_leaf_in_flow<C: Show>(mut child: C, ui: &mut Ui) -> C::Output
     };
     let under = (env.enabled, env.size);
     flow_leaf((ui, env), (id, id), under, label, side, child, None)
+}
+
+/// The id the run's step 3 gives `child` when it compares it with the collection item the scope shows.
+fn steps_id<C: Show>(ui: &Ui, child: &C, facts: &crate::contract::run::TypeFacts) -> Id {
+    crate::contract::steps::id(ui, &child.common(crate::contract::Internal::new()).id, false, false, facts.style_key, facts.name)
 }
