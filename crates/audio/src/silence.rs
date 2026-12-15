@@ -1,6 +1,6 @@
 //! Silence detection: find the pauses in a buffer so they can be cut, ducked, or skipped.
 //!
-//! [`SilenceDetector`] measures each analysis window's RMS level across all channels (with a
+//! [`SilenceDetector`](crate::silence::SilenceDetector) measures each analysis window's RMS level across all channels (with a
 //! peak-level gate as a second condition), marks windows at or below the threshold as silent,
 //! and merges a run of silent windows into an interval once it lasts at least
 //! `min_silence_secs`. Reported intervals are shrunk by `padding_secs` on each side, so a cut

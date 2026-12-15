@@ -6,7 +6,7 @@
 //! false-trigger while a real cut (several times the local change) still does.
 //!
 //! A slow fade scores low at every step and is correctly *not* a cut. The detector works on
-//! packed 8-bit luma slices ([`LumaFrame`]) and adapts whole [`VideoFrame`](crate::frame::VideoFrame)s.
+//! packed 8-bit luma slices ([`LumaFrame`]) and adapts whole [`VideoFrame`]s.
 
 use crate::frame::{Samples, VideoFrame};
 use std::fmt;
