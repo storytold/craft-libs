@@ -288,7 +288,8 @@ pub struct StripLayout {
     tab_gap: f32,
     /// Every tab takes the widest tab's width ([`TabWidth::Even`](super::TabWidth::Even)).
     even: bool,
-    measured_height: bool,
+    /// The last measured height of each tab, including restored measurements.
+    heights: Vec<Option<f32>>,
     fitting: Fitting,
     shown: Vec<bool>,
     left: Vec<f32>,
@@ -311,7 +312,7 @@ impl StripLayout {
             height,
             tab_gap,
             even: false,
-            measured_height: false,
+            heights: vec![None; count],
             fitting,
             shown: Vec::new(),
             left: Vec::new(),
@@ -515,18 +516,20 @@ impl ItemLayout for StripLayout {
     }
 
     fn measured(&mut self, heights: &dyn Fn(usize) -> Option<f32>) {
-        let tallest =
-            (0..self.ideal.len()).filter_map(heights).fold(None, |most: Option<f32>, height| Some(most.map_or(height, |held| held.max(height))));
-        if let Some(height) = tallest {
+        for (at, height) in self.heights.iter_mut().enumerate() {
+            *height = heights(at);
+        }
+        if let Some(height) = self.heights.iter().flatten().copied().reduce(f32::max) {
             self.height = height;
-            self.measured_height = true;
             self.refit();
         }
     }
 
-    fn set_height(&mut self, _: usize, height: f32) {
-        self.height = if self.measured_height { self.height.max(height) } else { height };
-        self.measured_height = true;
+    fn set_height(&mut self, at: usize, height: f32) {
+        let Some(measured) = self.heights.get_mut(at) else { return };
+        *measured = Some(height);
+        // A newly measured tab replaces its restored height, which may have been taller.
+        self.height = self.heights.iter().flatten().copied().reduce(f32::max).unwrap_or(height);
         self.refit();
     }
 
@@ -1397,5 +1400,33 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
 
     fn accepts(&self, drag: &ListDrag<K>, over: Option<&K>, insert: usize) -> bool {
         self.accepts.as_ref().is_none_or(|test| test.passes(drag, over, insert))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacing_tab_heights_keeps_the_tallest_current_tab() {
+        let fitting = Fitting {
+            first: None,
+            selected: 0,
+            mode: FitMode::Whole,
+            align: TabAlign::Start,
+            kept: Vec::new(),
+            ends: Vec::new(),
+            gap: 0.0,
+            ghosts: Vec::new(),
+            departed: 0,
+        };
+        let mut layout = StripLayout::new(2, Vec2::new(500.0, 28.0), 0.0, 0.0, fitting, Arc::default(), false);
+        layout.measured(&|_| None);
+        assert_eq!(layout.height, 28.0, "unmeasured tabs keep the fallback height");
+        layout.measured(&|at| Some([40.0, 30.0][at]));
+        layout.set_height(0, 24.0);
+        assert_eq!(layout.height, 30.0, "the other tab is still taller");
+        layout.set_height(1, 22.0);
+        assert_eq!(layout.height, 24.0, "the old maximum no longer holds the strip open");
     }
 }
