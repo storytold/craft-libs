@@ -413,3 +413,23 @@ fn kept_build_entries_are_bounded_in_total() {
     assert!(!kept.is_empty() && kept.len() < copies, "{} kept", kept.len());
     assert!(held <= craft_pptx::MAX_KEPT_BUILD_BYTES, "{held} bytes of build entries kept");
 }
+
+/// Sequences that start on a click do not use up the room for kept ones: a bookmark sequence after
+/// a thousand of them is still kept. One more than a slide keeps is left out, not read as clicks.
+#[test]
+fn a_bookmark_sequence_after_many_others_is_not_read_as_clicks() {
+    let many = |clicks: usize, bookmarks: usize| {
+        reread_with_slide(&bookmark_deck(), |xml| {
+            let (from, to) = (xml.find("<p:seq ").unwrap(), xml.find("</p:seq>").unwrap() + "</p:seq>".len());
+            let seq = &xml[from..to];
+            format!("{}{}{}{}", &xml[..from], seq.repeat(clicks), bookmarked(seq.to_string()).repeat(bookmarks), &xml[to..])
+        })
+    };
+    let q = many(1000, 1);
+    assert_eq!(q.slides[0].kept_sequences.len(), 1, "the bookmark sequence is kept");
+    assert_eq!(q.slides[0].animations.len(), many(1000, 0).slides[0].animations.len(), "and adds no click effect");
+    let q = many(0, 1001);
+    assert!(q.slides[0].animations.is_empty(), "none is read as clicks: {:?}", q.slides[0].animations);
+    let kept = q.slides[0].kept_sequences.len();
+    assert!(kept > 0 && kept < 1001, "{kept} kept");
+}

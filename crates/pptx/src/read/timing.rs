@@ -60,16 +60,19 @@ fn other_start(ctn: &El) -> bool {
     ctn.child(Local("stCondLst")).is_some_and(|l| l.children(Local("cond")).any(|c| c.attr_local("evt").is_some_and(|evt| evt != "onClick")))
 }
 
-/// The interactive sequences [`kept_sequences`] keeps instead of modelling: those in the slide's
-/// main list that start at something other than a click. One anywhere else is read as the effects
-/// it holds, as every sequence was before any were kept.
+/// The interactive sequences that are not modelled: those in the slide's main list that start at
+/// something other than a click. [`kept_sequences`] keeps them, up to [`MAX_KEPT_SEQUENCES`]; one
+/// past that is left out, not read as clicks. One anywhere else is read as the effects it holds,
+/// as every sequence was before any were kept.
 fn kept_candidates(timing: &El) -> Vec<&El> {
     let Some(list) = timing.path(&[Local("tnLst"), Local("par"), Local("cTn"), Local("childTnLst")]) else { return vec![] };
     list.children(Local("seq"))
-        .take(1000)
         .filter(|seq| seq.child(Local("cTn")).is_some_and(|c| c.attr_local("nodeType") == Some("interactiveSeq") && other_start(c)))
         .collect()
 }
+
+/// The most sequences one slide keeps verbatim.
+const MAX_KEPT_SEQUENCES: usize = 1000;
 
 /// The shape and group (`grpId`) pairs of a sequence's effects, which name their `p:bldLst`
 /// entries. An effect's behaviours can act on several shapes; those of an effect nested in it,
@@ -98,10 +101,14 @@ fn build_groups(seq: &El) -> std::collections::HashSet<(u32, u32)> {
 /// bookmark (`onMediaBookmark`). The model has no trigger for them, so each is kept verbatim with
 /// its `p:bldLst` entries and its shape ids turned into model ids, for the writer to put back.
 /// One naming a shape the slide does not have is left out, and so is one whose build entries no
-/// longer fit [`super::MAX_KEPT_BUILD_BYTES`].
+/// longer fit [`super::MAX_KEPT_BUILD_BYTES`] or that comes after [`MAX_KEPT_SEQUENCES`] kept ones.
 pub fn kept_sequences(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El) -> Vec<KeptSequence> {
     let mut out = vec![];
     for seq in kept_candidates(timing) {
+        if out.len() >= MAX_KEPT_SEQUENCES {
+            imp.warn(format!("animation sequences were left out: a slide keeps at most {MAX_KEPT_SEQUENCES} that do not start on a click"));
+            break;
+        }
         let mut to_model = |id: u32| ctx.lookup(id).map(|s| s.0);
         let mut el = seq.clone();
         if !map_attr(&mut el, None, "spid", &mut to_model) {
@@ -165,7 +172,7 @@ struct At {
     offset: u32,
 }
 
-fn collect<'a>(e: &'a El, at: At, kept: &[&El], groups: &mut usize, out: &mut Vec<Found<'a>>, depth: usize) {
+fn collect<'a>(e: &'a El, at: At, kept: &std::collections::HashSet<*const El>, groups: &mut usize, out: &mut Vec<Found<'a>>, depth: usize) {
     if depth > 64 || out.len() > 10_000 {
         return;
     }
@@ -182,7 +189,7 @@ fn collect<'a>(e: &'a El, at: At, kept: &[&El], groups: &mut usize, out: &mut Ve
             // Only a click starts a button sequence the model has. A media bookmark
             // (`onMediaBookmark`) or other start in the main list is kept verbatim instead
             // ([`kept_sequences`]), not read as clicks on the media shape.
-            if kept.iter().any(|k| std::ptr::eq(*k, c)) {
+            if kept.contains(&std::ptr::from_ref(c)) {
                 continue;
             }
             at.trigger = ctn
@@ -345,7 +352,8 @@ pub fn animations(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El, shapes: 
     let _ = (imp, part);
     let Some(tn) = timing.child(Local("tnLst")) else { return vec![] };
     let mut found = vec![];
-    collect(tn, At { trigger: None, group: 0, offset: 0 }, &kept_candidates(timing), &mut 0, &mut found, 0);
+    let kept = kept_candidates(timing).into_iter().map(std::ptr::from_ref).collect();
+    collect(tn, At { trigger: None, group: 0, offset: 0 }, &kept, &mut 0, &mut found, 0);
     // Paragraph builds (`bldP build="p"`) by (spid, grpId).
     let by_para: Vec<(u32, String)> = timing
         .child(Local("bldLst"))
