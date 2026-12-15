@@ -192,10 +192,13 @@ pub enum PaintedCursor {
         weight: OutlineWeight,
         /// A crosshair of [`CENTRE_ARM`](PaintedCursor::CENTRE_ARM) arms on the pointer.
         centre: bool,
-        /// A mark centred on the pointer.
+        /// A mark centred on the pointer, or beside it when `badge_beside`.
         badge: Option<CursorBadge>,
         /// The colours of the rings and their centre mark.
         tone: RingTone,
+        /// The badge sits beside the pointer, as a [`SmallTip`](PaintedCursor::SmallTip)'s does, so it does not cover
+        /// a ring smaller than the badge.
+        badge_beside: bool,
     },
     /// A brush tip too small to read on its own (under [`SMALL_TIP`](PaintedCursor::SMALL_TIP) points across): its
     /// rings around the pointer, with four crosshair arms that start [`SMALL_TIP_GAP`](PaintedCursor::SMALL_TIP_GAP)
@@ -348,7 +351,7 @@ impl PaintedCursor {
 
     /// App shapes as closed rings, [`OutlineWeight::ExtraBold`], with no centre mark and no badge.
     pub fn outline(rings: Vec<Vec<Pos2>>) -> Self {
-        PaintedCursor::Outline { rings, weight: OutlineWeight::ExtraBold, centre: false, badge: None, tone: RingTone::Themed }
+        PaintedCursor::Outline { rings, weight: OutlineWeight::ExtraBold, centre: false, badge: None, tone: RingTone::Themed, badge_beside: false }
     }
 
     /// A tool's own pointer drawn as `strokes` ([`PaintedCursor::Strokes`]).
@@ -368,7 +371,9 @@ impl PaintedCursor {
     pub fn marked(self, centre: bool, badge: Option<CursorBadge>) -> Self {
         match self {
             PaintedCursor::Circle { radius, weight, tone, .. } => PaintedCursor::Circle { radius, weight, centre, badge, tone },
-            PaintedCursor::Outline { rings, weight, tone, .. } => PaintedCursor::Outline { rings, weight, centre, badge, tone },
+            PaintedCursor::Outline { rings, weight, tone, badge_beside, .. } => {
+                PaintedCursor::Outline { rings, weight, centre, badge, tone, badge_beside }
+            }
             PaintedCursor::SmallTip { rings, extent, weight, tone, .. } => PaintedCursor::SmallTip { rings, extent, weight, badge, tone },
             other => other,
         }
@@ -379,7 +384,9 @@ impl PaintedCursor {
     pub fn toned(self, tone: RingTone) -> Self {
         match self {
             PaintedCursor::Circle { radius, weight, centre, badge, .. } => PaintedCursor::Circle { radius, weight, centre, badge, tone },
-            PaintedCursor::Outline { rings, weight, centre, badge, .. } => PaintedCursor::Outline { rings, weight, centre, badge, tone },
+            PaintedCursor::Outline { rings, weight, centre, badge, badge_beside, .. } => {
+                PaintedCursor::Outline { rings, weight, centre, badge, tone, badge_beside }
+            }
             PaintedCursor::SmallTip { rings, extent, weight, badge, .. } => PaintedCursor::SmallTip { rings, extent, weight, badge, tone },
             other => other,
         }
@@ -390,8 +397,22 @@ impl PaintedCursor {
     pub fn weighted(self, weight: OutlineWeight) -> Self {
         match self {
             PaintedCursor::Circle { radius, centre, badge, tone, .. } => PaintedCursor::Circle { radius, weight, centre, badge, tone },
-            PaintedCursor::Outline { rings, centre, badge, tone, .. } => PaintedCursor::Outline { rings, weight, centre, badge, tone },
+            PaintedCursor::Outline { rings, centre, badge, tone, badge_beside, .. } => {
+                PaintedCursor::Outline { rings, weight, centre, badge, tone, badge_beside }
+            }
             PaintedCursor::SmallTip { rings, extent, badge, tone, .. } => PaintedCursor::SmallTip { rings, extent, weight, badge, tone },
+            other => other,
+        }
+    }
+
+    /// An outline's badge beside the pointer when `beside`, as a small tip has it, instead of centred on it; any other
+    /// cursor unchanged.
+    #[must_use]
+    pub fn badge_beside(self, beside: bool) -> Self {
+        match self {
+            PaintedCursor::Outline { rings, weight, centre, badge, tone, .. } => {
+                PaintedCursor::Outline { rings, weight, centre, badge, tone, badge_beside: beside }
+            }
             other => other,
         }
     }

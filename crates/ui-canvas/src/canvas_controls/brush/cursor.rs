@@ -335,7 +335,8 @@ impl<'a> BrushCursor<'a> {
         // the dot too: growing its duplicate off-centre vertices preserves a path that draws nothing.
         let has_segment = rings.iter().any(|ring| ring.windows(2).any(|pair| pair[0] != pair[1]));
         let rings = if has_segment { visible_small_tip(rings, extent).0 } else { visible_small_tip(Vec::new(), NO_LENGTH).0 };
-        PaintedCursor::outline(rings).weighted(options.outline_weight).marked(self.centre, self.badge).toned(self.tone)
+        // A badge sits beside the pointer, as a small tip's does: centred, it would cover a ring under 3 points.
+        PaintedCursor::outline(rings).weighted(options.outline_weight).marked(self.centre, self.badge).badge_beside(true).toned(self.tone)
     }
 
     /// The aliased tip's cell as a canvas control, for the tool to show beside the hidden pointer; `None` for another

@@ -115,12 +115,19 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
     let ink = if tone == RingTone::Themed && !monochrome { crate::style::ink_color(&env.tokens, Ink::OnDark) } else { fill };
     let edge = pen.thin;
     match cursor {
-        PaintedCursor::Outline { rings, weight, centre, badge, .. } => {
+        PaintedCursor::Outline { rings, weight, centre, badge, badge_beside: beside, .. } => {
             if !marks_only {
                 outline(&pen, rings, *weight);
             }
             tip_marks(&pen, *centre || marks_only, None, pen.thin, pen.fill);
-            themed_badge(&mut pen, themed, *badge);
+            match badge {
+                // Beside the pointer, as on a small tip: centred, it would cover a ring smaller than the badge.
+                Some(badge) if *beside => {
+                    (pen.fill, pen.halo) = themed;
+                    badge_beside(&pen, *badge);
+                }
+                _ => themed_badge(&mut pen, themed, *badge),
+            }
         }
         PaintedCursor::Strokes { strokes, .. } => outline(&pen, strokes, OutlineWeight::ExtraBold),
         PaintedCursor::Circle { radius, weight, centre, badge, .. } => {

@@ -398,6 +398,21 @@ pub(crate) mod small_tip_rules {
         }
         assert!(matches!(paint(BrushCursor::new(&traced(4.0)), &options, &view(1.0), false, None), PaintedCursor::Outline { .. }));
 
+        assert_eq!(
+            paint(BrushCursor::new(&round_tip), &options, &view(1.0), true, None),
+            PaintedCursor::PreciseCrosshair,
+            "Caps Lock still takes precedence"
+        );
+        assert_eq!(
+            paint(BrushCursor::new(&round_tip).painting(true), &options.show_only_crosshair_while_painting(true), &view(1.0), false, None),
+            PaintedCursor::PreciseCrosshair,
+            "the painting override still takes precedence"
+        );
+    }
+
+    #[trial]
+    fn outline_only_small_tips_with_no_drawable_ring_keep_a_visible_dot() {
+        let options = normal().small_tip_crosshair_arms(false);
         let empty = BrushTip::new(4.0, BrushTipOutline::traced(TipRings::new(vec![]), TipRings::new(vec![])));
         match paint(BrushCursor::new(&empty), &options, &view(1.0), false, None) {
             PaintedCursor::Outline { rings, .. } => {
@@ -416,17 +431,22 @@ pub(crate) mod small_tip_rules {
             }
             other => panic!("an off-centre zero-length outline keeps a visible dot, not {other:?}"),
         }
+    }
 
-        assert_eq!(
-            paint(BrushCursor::new(&round_tip), &options, &view(1.0), true, None),
-            PaintedCursor::PreciseCrosshair,
-            "Caps Lock still takes precedence"
-        );
-        assert_eq!(
-            paint(BrushCursor::new(&round_tip).painting(true), &options.show_only_crosshair_while_painting(true), &view(1.0), false, None),
-            PaintedCursor::PreciseCrosshair,
-            "the painting override still takes precedence"
-        );
+    #[trial]
+    fn an_outline_only_small_tip_puts_its_badge_beside_the_pointer_and_a_readable_one_centres_it() {
+        let options = normal().small_tip_crosshair_arms(false);
+        for badge in [CursorBadge::Add, CursorBadge::Subtract] {
+            for diameter in [1.0, 2.0] {
+                let small = paint(BrushCursor::new(&BrushTip::round(diameter, diameter / 2.0)).badge(Some(badge)), &options, &view(1.0), false, None);
+                match small {
+                    PaintedCursor::Outline { badge: b, badge_beside: true, .. } => assert_eq!(b, Some(badge)),
+                    other => panic!("a small outline keeps its badge beside the pointer, not {other:?}"),
+                }
+            }
+            let readable = paint(BrushCursor::new(&BrushTip::round(8.0, 4.0)).badge(Some(badge)), &options, &view(1.0), false, None);
+            assert!(matches!(readable, PaintedCursor::Circle { badge: Some(_), .. }), "a readable tip centres its badge: {readable:?}");
+        }
     }
 
     #[trial]
