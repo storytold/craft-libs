@@ -1338,13 +1338,14 @@ fn leading_parameter_sets(src: &(impl ByteSource + ?Sized), picture: &Sample) ->
     // AVC-Intra has 19 × 512 bytes before its first slice (RP 2027 §6).
     const HEAD: usize = 16 * 1024;
     let size = picture.size as usize;
-    let head = read_upto(src, picture.offset, size.min(HEAD))?;
-    let mut nals = crate::bitstream::annexb_nals(&head);
+    let mut head = read_upto(src, picture.offset, size.min(HEAD))?;
     if size > HEAD {
-        nals.pop(); // may be cut
+        // What follows the last start code may be cut; what ends at it is whole.
+        let last = head.windows(3).rposition(|w| w == [0, 0, 1]).unwrap_or(0);
+        head.truncate(last);
     }
     let (mut sets, mut sps, mut pps) = (Vec::new(), false, false);
-    for nal in nals {
+    for nal in crate::bitstream::annexb_nals(&head) {
         match nal.first().map(|b| b & 0x1F) {
             Some(1..=5) => break,
             Some(7) => sps = true,

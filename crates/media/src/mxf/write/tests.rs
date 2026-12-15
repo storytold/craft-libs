@@ -558,6 +558,9 @@ fn avc_parameter_sets_of_the_first_picture_only_are_in_the_configuration() {
     with_sets.extend_from_slice(&idr);
     // The second set goes on past what is read to find it.
     let cut = [nal(SPS), nal(&[0x68; 20_000]), idr.clone()].concat();
+    // The second set ends where the slice's start code takes the last 3 bytes that are read.
+    let long_pps = [&[0x68][..], &vec![0xEE; 16 * 1024 - 3 - 2 * 4 - SPS.len() - 1]].concat();
+    let at_the_limit = [nal(SPS), nal(&long_pps), vec![0, 0, 1, 0x65, 0x88], vec![0x55; 20_000]].concat();
 
     let configuration = |pattern, intra, pictures: &[(&[u8], CodedKind)]| {
         let mut cfg = WriterConfig::new(pattern, Rational::new(25, 1), PackageIds::from_seed("sets", "Sets"));
@@ -580,4 +583,5 @@ fn avc_parameter_sets_of_the_first_picture_only_are_in_the_configuration() {
     assert!(configuration(Pattern::Op1a, false, &[(&with_sets, i), (&inter, p), (&with_sets, i)]).is_empty());
     assert!(configuration(Pattern::Op1a, true, &[(&idr, i), (&idr, i)]).is_empty());
     assert!(configuration(Pattern::Op1a, true, &[(&cut, i), (&idr, i)]).is_empty());
+    assert_eq!(configuration(Pattern::Op1a, true, &[(&at_the_limit, i), (&idr, i)]), [nal(SPS), nal(&long_pps)].concat());
 }
