@@ -19,7 +19,8 @@ const C_KUL: u16 = 0x2A3E; // underline style (Kul)
 const C_ICO: u16 = 0x2A42; // palette colour
 const C_CR: u16 = 0x6870; // explicit COLORREF
 const C_HPS: u16 = 0x4A43; // half-points
-const C_HPS_POS: u16 = 0x4845; // super/subscript by half-points
+const C_HPS_POS: u16 = 0x4845; // raised/lowered by half-points (exact position)
+const C_ISS: u16 = 0x2A48; // sprmCIss: 0 baseline, 1 superscript, 2 subscript
 const C_DXA_SPACE: u16 = 0x8840; // character spacing, an XAS in twips
 const C_CHAR_SCALE: u16 = 0x4852; // horizontal scale, percent
 const C_HPS_KERN: u16 = 0x484B; // kerning threshold, half-points; 0 = no kerning
@@ -256,14 +257,19 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
             }
         }
         C_HPS_POS => {
+            // An exact raise or lower in half-points: the run's `w:position`, not a
+            // superscript — which would lose the amount (#7132). Superscript and subscript
+            // come from `iss` below.
             if let Some(pos) = s16_of(prl) {
-                p.vert_align = Some(match pos {
-                    pos if pos > 0 => VertAlign::Superscript,
-                    pos if pos < 0 => VertAlign::Subscript,
-                    _ => VertAlign::Baseline,
-                });
+                p.position = Some((f32::from(pos) / 2.0).clamp(-1584.0, 1584.0));
             }
         }
+        C_ISS => match prl.operand.first().copied() {
+            Some(1) => p.vert_align = Some(VertAlign::Superscript),
+            Some(2) => p.vert_align = Some(VertAlign::Subscript),
+            Some(_) => p.vert_align = Some(VertAlign::Baseline),
+            None => {}
+        },
         C_DXA_SPACE => {
             if let Some(tw) = s16_of(prl).filter(|tw| (-31_680..=31_680).contains(tw)) {
                 p.spacing = Some(tw as f32 / 20.0);
