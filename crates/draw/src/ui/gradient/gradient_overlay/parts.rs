@@ -20,6 +20,8 @@ pub(super) const START: PartKey = PartKey::new("start");
 pub(super) const END: PartKey = PartKey::new("end");
 /// The painted radial circle, an additional pointer target for the end.
 pub(super) const RADIUS: PartKey = PartKey::new("radius");
+/// The perpendicular radius handle.
+pub(super) const ASPECT_RATIO: PartKey = PartKey::new("aspect-ratio");
 /// Colour stop `i`: `STOP.at(i)`.
 pub(super) const STOP: PartKey = PartKey::new("stop");
 /// The diamond after colour stop `i`: `MIDPOINT.at(i)`.
@@ -82,6 +84,7 @@ pub(super) fn part_ref(part: LinePart) -> PartRef {
         LinePart::Line => LINE.into(),
         LinePart::Start => START.into(),
         LinePart::End => END.into(),
+        LinePart::AspectRatio => ASPECT_RATIO.into(),
         LinePart::Stop(i) => STOP.at(i as u64),
         LinePart::Midpoint(i) => MIDPOINT.at(i as u64),
     }
@@ -94,6 +97,7 @@ pub(super) fn line_part(part: PartRef) -> Option<LinePart> {
         (LINE, _) => Some(LinePart::Line),
         (START, _) => Some(LinePart::Start),
         (END, _) => Some(LinePart::End),
+        (ASPECT_RATIO, _) => Some(LinePart::AspectRatio),
         (STOP, Some(i)) => Some(LinePart::Stop(i)),
         (MIDPOINT, Some(i)) => Some(LinePart::Midpoint(i)),
         _ => None,
@@ -101,7 +105,7 @@ pub(super) fn line_part(part: PartRef) -> Option<LinePart> {
 }
 
 /// The parts of `value` in keyboard order: the line, the start, the stops and midpoints by location, the end.
-pub(super) fn keyboard_order(value: &LineGradient, midpoints: bool) -> Vec<LinePart> {
+pub(super) fn keyboard_order(value: &LineGradient, midpoints: bool, elliptical: bool) -> Vec<LinePart> {
     let mut order = vec![LinePart::Line, LinePart::Start];
     for i in 0..value.stops.color.len() {
         order.push(LinePart::Stop(i));
@@ -110,6 +114,9 @@ pub(super) fn keyboard_order(value: &LineGradient, midpoints: bool) -> Vec<LineP
         }
     }
     order.push(LinePart::End);
+    if elliptical {
+        order.push(LinePart::AspectRatio);
+    }
     order
 }
 
@@ -130,7 +137,7 @@ impl GradientOverlay<'_> {
             LinePart::Stop(i) => Some(StopRef::Color(i)),
             LinePart::Midpoint(i) => Some(StopRef::Midpoint(StopRow::Color, i)),
             LinePart::Start | LinePart::End => self.end_stop(value, part).map(StopRef::Color),
-            LinePart::Line => None,
+            LinePart::Line | LinePart::AspectRatio => None,
         }
     }
 
@@ -152,22 +159,25 @@ impl GradientOverlay<'_> {
                 let at = at_screen(start, end, value.stops.color[i].location, self.reverse);
                 if at == start || at == end { Marker::reach(&style.marker, MarkerSize::Regular) } else { STOP_REACH }
             }
+            LinePart::AspectRatio => Marker::reach(&style.marker, MarkerSize::Regular),
             LinePart::Line | LinePart::Midpoint(_) => 0.0,
         };
         let at = |part: LinePart| -> Pos2 {
             match part {
                 LinePart::Start => start,
                 LinePart::End => end,
+                LinePart::AspectRatio => space.view.to_screen(super::ratio_handle(value)),
                 LinePart::Stop(i) => at_screen(start, end, value.stops.color[i].location, self.reverse),
                 LinePart::Midpoint(i) => at_screen(start, end, midpoint_location(&value.stops, i).unwrap_or(0.0), self.reverse),
                 LinePart::Line => start,
             }
         };
-        for part in keyboard_order(value, self.midpoints) {
+        for part in keyboard_order(value, self.midpoints, self.has_ellipse()) {
             let (shape, level, sub, cursor) = match part {
                 LinePart::Line => (HitShape::polyline_within(vec![start, end], false, LINE_BAND), HitLevel::Edge, 0, CursorIcon::Move),
                 LinePart::End => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 4, CursorIcon::Move),
                 LinePart::Start => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 3, CursorIcon::Move),
+                LinePart::AspectRatio => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 3, CursorIcon::Grab),
                 LinePart::Stop(_) => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 2, CursorIcon::Grab),
                 LinePart::Midpoint(_) => (HitShape::Polygon(midpoint_diamond(start, end, at(part))), HitLevel::Handle, 1, CursorIcon::Grab),
             };

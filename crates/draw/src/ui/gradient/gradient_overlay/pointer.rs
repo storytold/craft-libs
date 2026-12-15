@@ -68,12 +68,13 @@ fn snapped(snap: Option<&Snap>, p: Point, mods: Mods) -> Point {
 impl GradientOverlay<'_> {
     /// The presses on the parts of `value`: select, drag, click, double click and the context request.
     pub(super) fn run_pointer(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, snap: Option<&Snap>, value: &LineGradient) {
-        let order = keyboard_order(value, self.midpoints);
+        let order = keyboard_order(value, self.midpoints, self.has_ellipse());
         let hovered = |cx: &Cx<'_, Self>, part: &LinePart| cx.part_if_declared(part_ref(*part)).is_some_and(|result| result.hovered);
         // The part a press would take: the end, the start, the nearest stop, the nearest midpoint, then the line.
         let by_priority = |kind: fn(&LinePart) -> bool| order.iter().rev().filter(move |part| kind(part)).copied().collect::<Vec<_>>();
         let ranked = [
             vec![LinePart::End, LinePart::Start],
+            by_priority(|p| matches!(p, LinePart::AspectRatio)),
             by_priority(|p| matches!(p, LinePart::Stop(_))),
             by_priority(|p| matches!(p, LinePart::Midpoint(_))),
             vec![LinePart::Line],
@@ -94,6 +95,8 @@ impl GradientOverlay<'_> {
                     }
                     if let Some(selected) = self.selection_of(value, part) {
                         self.select(cx, Some(selected));
+                    } else if part == LinePart::AspectRatio {
+                        self.select(cx, None);
                     }
                     if !on_radius && press.double_pressed() {
                         self.report.color_requested = self.color_request(value, part);
@@ -229,7 +232,7 @@ impl GradientOverlay<'_> {
             None => self.sampler.unwrap_or(&default),
         };
         if let Some((added, i)) = stops::add(&base.stops, StopRow::Color, round_location(t), sampler, &self.rules) {
-            cx.set(LineGradient { line: base.line, stops: added });
+            cx.set(LineGradient { stops: added, ..base.clone() });
             self.follow(cx, Some(Some(StopRef::Color(i))));
         }
     }
@@ -254,6 +257,10 @@ impl GradientOverlay<'_> {
         }
         let part = if self.style == GradientStyle::Radial && held.part == LinePart::Start { LinePart::Line } else { held.part };
         match part {
+            LinePart::AspectRatio => {
+                out.value.aspect_ratio = super::ratio_at(&base.line, view.to_doc(pointer));
+                out.selected = Some(None);
+            }
             LinePart::Start | LinePart::End => {
                 let (fixed, moved) = match held.part {
                     LinePart::Start => (base.line.end, &mut out.value.line.start),
