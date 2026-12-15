@@ -67,6 +67,7 @@ craft_ui::words! {
         kerning: "character.kerning" = "Kerning";
         metrics: "character.metrics" = "Metrics";
         optical: "character.optical" = "Optical";
+        other: "character.other" = "Other";
         tracking: "character.tracking" = "Tracking";
         leading_hint: "character.leadingHint" = "Leading (set to the font size × auto-leading when Auto)";
         kerning_hint: "character.kerningHint" = "Kerning: Metrics, Optical or a value in 1/1000 em (Alt+←/→ at the caret)";
@@ -226,6 +227,9 @@ const AUTO_LEADING: f32 = 1.2;
 
 /// The kerning menu's number rows.
 const KERNING_PRESETS: [f32; 14] = [0.0, -100.0, -75.0, -50.0, -25.0, -10.0, -5.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 200.0];
+/// The kerning menu's number rows with [`CharacterControls::grouped_menus`], in groups split by separators: the
+/// negative values, 0, then the positive values.
+const KERNING_GROUPS: [&[f32]; 3] = [&[-100.0, -75.0, -50.0, -25.0, -10.0, -5.0], &[0.0], &[5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 200.0]];
 
 /// The most decimals the menus' number rows show.
 const PRESET_DECIMALS: usize = 2;
@@ -236,6 +240,8 @@ const AUTO_ROW: u32 = 0;
 const METRICS_ROW: u32 = 0;
 /// The kerning menu's Optical row.
 const OPTICAL_ROW: u32 = 1;
+/// The size menu's Other row (with [`CharacterControls::grouped_menus`]), which is never picked.
+const OTHER_ROW: u32 = 0;
 
 /// The range of the size field, points.
 pub(crate) const SIZE_RANGE: RangeInclusive<f64> = 0.1..=1296.0;
@@ -936,6 +942,9 @@ impl Outcome for CharacterControlsOutput {
 ///   edit starts from the font size × 120 % (from the name "Auto" over a selection of several sizes). The kerning
 ///   menu starts with Metrics and Optical; while either is the kerning the field shows its name, and the name typed
 ///   sets it.
+///   [`grouped_menus`](Self::grouped_menus) heads the size menu with a disabled Other row and groups the kerning
+///   values around 0; [`editing_text`](Self::editing_text) disables the kerning values while the text is only
+///   selected.
 /// - Family: craft-font-manager's `FontPicker` with `font-picker` and `font_picker`, else a
 ///   `Select` of `families`.
 /// - Toggles are toggle buttons in one row, pressed while on; Tab reaches each.
@@ -987,6 +996,19 @@ pub struct CharacterControls<'a> {
     /// The row groups shown.
     #[prop]
     rows: CharacterRows,
+    /// Lays the size and kerning menus out in groups (PhotoCraft's measured reference): the size menu starts with a
+    /// disabled Other row and a separator before the sizes, and the kerning menu lists Metrics, Optical, then the
+    /// negative values, 0 and the positive values, each group set off by a separator. The leading and tracking menus
+    /// do not change. Default off: the size menu is the sizes alone and the kerning menu lists 0 before the other
+    /// values in one group.
+    #[prop]
+    grouped_menus: bool,
+    /// Whether the host's text is being edited (a caret or a range in the text) rather than only selected as a
+    /// whole. `false` disables the kerning menu's number rows, as the reference does while a text layer is only
+    /// selected; Metrics and Optical stay enabled, and the field still takes a typed value. Default `None`: the host
+    /// does not say, and every row stays enabled.
+    #[prop]
+    editing_text: Option<bool>,
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
@@ -1021,6 +1043,8 @@ impl<'a> CharacterControls<'a> {
             #[cfg(feature = "font-picker")]
             axes_layout: AxesLayout::default(),
             rows: CharacterRows::default(),
+            grouped_menus: false,
+            editing_text: None,
             anti_alias_methods: &TextAntiAlias::BAR,
             color_placeholder: None,
             edit_target: None,
@@ -1073,18 +1097,32 @@ impl<'a> CharacterControls<'a> {
         };
 
         let size_presets = size_menu(&units, unit);
+        // The Other row heads only the size field's own menu; the leading menu below reuses the bare sizes.
+        let size_field_presets: Vec<Entry<NumberPick>> = if self.grouped_menus {
+            let other = Entry::new(NumberPick::Choice(OTHER_ROW), words.other.clone()).enabled(false).stepped(false);
+            [other, Entry::separator()].into_iter().chain(size_presets.iter().cloned()).collect()
+        } else {
+            size_presets.clone()
+        };
         // The menus write in the shown unit, so a leading unit that differs only in its bare-number unit shares them.
         let leading_sizes =
             (leading_unit.kind != unit.kind || leading_unit.pixels_per_inch != unit.pixels_per_inch).then(|| size_menu(&units, leading_unit));
         let leading_presets = leading_menu(&words, values.leading, leading_sizes.as_deref().unwrap_or(&size_presets));
         let tracking_presets = number_presets(&units, TRACKING_PRESETS.iter().copied());
+        let kerning_numbers = if self.grouped_menus {
+            number_presets(&units, KERNING_GROUPS.iter().copied())
+        } else {
+            number_presets(&units, std::iter::once(&KERNING_PRESETS[..]))
+        };
+        // Only a host that says its text is not being edited disables the number rows; separators take no state.
+        let kerning_numbers_enabled = self.editing_text != Some(false);
         let kerning_presets: Vec<Entry<NumberPick>> = [
             Entry::new(NumberPick::Choice(METRICS_ROW), words.metrics.clone()).checked(values.kerning == Some(Kerning::Metrics)),
             Entry::new(NumberPick::Choice(OPTICAL_ROW), words.optical.clone()).checked(values.kerning == Some(Kerning::Optical)),
             Entry::separator(),
         ]
         .into_iter()
-        .chain(KERNING_PRESETS.iter().map(|&p| Entry::new(NumberPick::Number(f64::from(p)), units.number(f64::from(p), 0..=PRESET_DECIMALS))))
+        .chain(kerning_numbers.into_iter().map(|row| row.enabled(kerning_numbers_enabled)))
         .collect();
 
         let style_entries = string_entries(styles.iter().map(|name| (name.clone(), name.clone())));
@@ -1195,7 +1233,7 @@ impl<'a> CharacterControls<'a> {
                             side: mark(GlyphLabel::text("tT"), None, FieldLayout::Inside),
                             value: values.size,
                             range: size_range.clone(),
-                            presets: &size_presets,
+                            presets: &size_field_presets,
                             disabled: None,
                         };
                         let (event, _, alerts) = lengths.panel_row(ui, size, Some(keys::SIZE), size_decimals, strict_size);

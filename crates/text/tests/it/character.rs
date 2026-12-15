@@ -597,3 +597,144 @@ fn a_number_typed_over_auto_leading_of_several_sizes_sets_a_fixed_leading() {
     assert!(ended.iter().any(|(_, after)| *after == fixed), "the typed 30 sets a 30 pt leading: {ended:?}");
     assert!(ended.iter().all(|(before, _)| *before == auto), "the edit began from Auto: {ended:?}");
 }
+
+/// A row of an open presets list: its name (a minus sign read as a hyphen), whether it is disabled, and where it is.
+struct PresetRow {
+    name: String,
+    disabled: bool,
+    rect: Rect,
+}
+
+/// The size edits the controls made, shared with the fixture that shows them.
+type SizeEdits = std::rc::Rc<std::cell::RefCell<Vec<f32>>>;
+
+/// Shows the Properties rows with `grouped` menus and, when given, the host's `editing` state, opens the presets list
+/// of the field `field` from the keyboard, and returns the fixture, the list's rows from top to bottom and the size
+/// edits made so far.
+fn open_presets(grouped: bool, editing: Option<bool>, field: &str) -> (Fixture, Vec<PresetRow>, SizeEdits) {
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+
+    let sizes: SizeEdits = std::rc::Rc::default();
+    let sink = sizes.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values =
+            CharacterValues { size: Some(12.0), leading: Some(Leading::Auto), kerning: Some(Kerning::Metrics), ..CharacterValues::default() };
+        let controls = CharacterControls::new("Character", &values, &[], &[]).rows(CharacterRows::PROPERTIES).grouped_menus(grouped);
+        let controls = match editing {
+            Some(editing) => controls.editing_text(editing),
+            None => controls,
+        };
+        let out = controls.show(ui);
+        sink.borrow_mut().extend(out.edits.iter().filter_map(|edit| match edit.value() {
+            Some(CharacterChange::Size(points)) => Some(*points),
+            _ => None,
+        }));
+    });
+    fixture.room(vec2(402.0, 1600.0)).settle();
+    let target = fixture.by_label(field).unwrap_or_else(|| panic!("the {field} field is shown"));
+    fixture.click(&target).key(Key::ArrowDown, Modifiers::ALT).settle();
+    let rows = preset_rows(&fixture);
+    assert!(!rows.is_empty(), "Alt+Down opens the {field} presets");
+    (fixture, rows, sizes)
+}
+
+/// The options shown, from top to bottom.
+fn preset_rows(fixture: &Fixture) -> Vec<PresetRow> {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::access::name;
+
+    let tree = fixture.tree();
+    let mut rows: Vec<PresetRow> = fixture
+        .by_role(Role::LIST_BOX_OPTION)
+        .into_iter()
+        .map(|row| PresetRow {
+            name: name(tree, row.node).unwrap_or_default().replace('\u{2212}', "-"),
+            disabled: tree.is_disabled_key(row.node),
+            rect: row.rect,
+        })
+        .collect();
+    rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+    rows
+}
+
+/// The names of `rows` in the groups a separator sets apart: a separator's room makes the gap between two rows wider
+/// than the gap between rows next to each other, the narrowest gap of the list.
+fn groups(rows: &[PresetRow]) -> Vec<Vec<String>> {
+    let gaps: Vec<f32> = rows.windows(2).map(|pair| pair[1].rect.top() - pair[0].rect.bottom()).collect();
+    let tight = gaps.iter().copied().fold(f32::INFINITY, f32::min);
+    let mut groups: Vec<Vec<String>> = vec![Vec::new()];
+    for (at, row) in rows.iter().enumerate() {
+        if at > 0 && gaps[at - 1] > tight + EDGE {
+            groups.push(Vec::new());
+        }
+        groups.last_mut().expect("a group is open").push(row.name.clone());
+    }
+    groups
+}
+
+/// photocraft#17961: with grouped menus the size list starts with a disabled Other row and a separator, then the sizes
+/// of the flat list in their order; a click on Other sets no size, and the leading list, which also lists the sizes,
+/// gets no Other row.
+#[trial]
+fn the_grouped_size_menu_starts_with_an_other_row_that_sets_no_size() {
+    let (_, flat, _) = open_presets(false, None, "Font size");
+    let flat_names: Vec<String> = flat.iter().map(|row| row.name.clone()).collect();
+    assert!(!flat_names.iter().any(|name| name == "Other"), "the flat size list has no Other row: {flat_names:?}");
+
+    let (mut fixture, grouped, sizes) = open_presets(true, None, "Font size");
+    let grouped_groups = groups(&grouped);
+    assert_eq!(grouped_groups.first().map(Vec::as_slice), Some(&["Other".to_owned()][..]), "Other heads the list alone: {grouped_groups:?}");
+    let after: Vec<String> = grouped_groups.iter().skip(1).flatten().cloned().collect();
+    assert_eq!(after, flat_names, "the sizes follow Other as the flat list has them");
+    assert!(grouped[0].disabled, "the Other row is disabled");
+    assert!(grouped.iter().skip(1).all(|row| !row.disabled), "every size stays enabled");
+
+    let other = grouped[0].rect;
+    fixture.click_at(other.center()).settle();
+    assert!(sizes.borrow().is_empty(), "a click on Other sets no size: {:?}", sizes.borrow());
+
+    let (_, leading, _) = open_presets(true, None, "Leading");
+    assert!(leading.iter().all(|row| row.name != "Other"), "the leading list gets no Other row");
+}
+
+/// photocraft#17961: with grouped menus the kerning list is Metrics and Optical, the negative values, 0, then the
+/// positive values, each group set off by a separator (the reference's measured list). The flat list keeps 0 first in
+/// one group.
+#[trial]
+fn the_grouped_kerning_menu_sets_0_apart_between_the_negative_and_positive_values() {
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
+    }
+    let negative = ["-100", "-75", "-50", "-25", "-10", "-5"];
+    let positive = ["5", "10", "25", "50", "75", "100", "200"];
+
+    let (_, grouped, _) = open_presets(true, Some(true), "Kerning");
+    let expected = vec![names(&["Metrics", "Optical"]), names(&negative), names(&["0"]), names(&positive)];
+    assert_eq!(groups(&grouped), expected, "the grouped kerning list");
+
+    let (_, flat, _) = open_presets(false, Some(true), "Kerning");
+    let flat_numbers: Vec<&str> = ["0"].into_iter().chain(negative).chain(positive).collect();
+    assert_eq!(groups(&flat), vec![names(&["Metrics", "Optical"]), names(&flat_numbers)], "the flat kerning list is unchanged");
+}
+
+/// photocraft#17961: while the host says its text is only selected, not edited, the kerning list's number rows are
+/// disabled and Metrics and Optical stay enabled; while it is edited, or the host does not say, every row is enabled.
+#[trial]
+fn the_kerning_numbers_are_disabled_only_while_the_text_is_not_edited() {
+    fn named(row: &PresetRow) -> bool {
+        row.name == "Metrics" || row.name == "Optical"
+    }
+    for grouped in [true, false] {
+        let (_, selected, _) = open_presets(grouped, Some(false), "Kerning");
+        assert_eq!(selected.iter().filter(|row| named(row)).count(), 2, "Metrics and Optical are listed (grouped {grouped})");
+        for row in &selected {
+            assert_eq!(row.disabled, !named(row), "{} while the text is only selected (grouped {grouped})", row.name);
+        }
+        for editing in [Some(true), None] {
+            let (_, rows, _) = open_presets(grouped, editing, "Kerning");
+            let disabled: Vec<&str> = rows.iter().filter(|row| row.disabled).map(|row| row.name.as_str()).collect();
+            assert!(disabled.is_empty(), "every row is enabled with editing {editing:?} (grouped {grouped}): {disabled:?}");
+        }
+    }
+}
