@@ -565,6 +565,14 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         self
     }
 
+    /// Shows no header row: the lone group of a floating window whose title row names its one panel
+    /// (`FloatingGroup::titled`), so the window has one band. The window's title row moves it and opens its menu.
+    #[must_use]
+    pub fn headless(mut self) -> Self {
+        self.props.header = None;
+        self
+    }
+
     /// The shown panel's footer: the closure fills a footer bar pinned under the body, across the group, that stays in
     /// view while the body scrolls. A minimized group shows none.
     #[must_use]

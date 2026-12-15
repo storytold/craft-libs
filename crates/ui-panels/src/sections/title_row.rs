@@ -45,6 +45,9 @@ pub enum HeaderStrength {
     Quiet,
     /// A window's drag bar: one text row high (`size.row.text`), with label text; its action parts shrink to the row.
     Bar,
+    /// A window's drag bar that names the window: one text row high (`size.row.text`), as [`Bar`](Self::Bar), with its
+    /// title in emphasised body text.
+    TitledBar,
     /// A small overline over a group of controls: the caption role, faint, in capitals, with no rule. A document
     /// dialog's group names ("PAGES TO PRINT").
     Overline,
@@ -586,6 +589,7 @@ impl Component for TitleRow<'_> {
             HeaderStrength::Subheading => (quiet, TypeRole::Label, text.normal),
             HeaderStrength::Quiet => (quiet, TypeRole::Caption, text.muted),
             HeaderStrength::Bar => (cx.tokens.size.row.text, TypeRole::Label, text.normal),
+            HeaderStrength::TitledBar => (cx.tokens.size.row.text, TypeRole::BodyStrong, text.normal),
             HeaderStrength::Overline => (quiet, TypeRole::Caption, text.faint),
             HeaderStrength::Band => (cx.tokens.size.control.sm, TypeRole::Caption, text.normal),
         };

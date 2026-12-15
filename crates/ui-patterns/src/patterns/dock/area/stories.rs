@@ -179,6 +179,22 @@ fn a_floating_window_sized_to_its_content(ui: &mut Ui, data: &mut StoryData) -> 
     DockArea::new("Fitted dock", workspace_at.bind(&mut *workspace), &*SPECS, &mut demo, DockConfig::default()).show(ui).into()
 }
 
+/// Titled headers (`DockConfig::titled_headers`): each docked group's header row is its panel's title with its
+/// actions at the end, with no tab strip, and a floating plugin editor's window is its title band over its content: a
+/// music desk's browser, rack and editors.
+#[story(DockArea<'static, usize>, covers = [Default], drive = Drive::Never)]
+fn titled_headers_and_a_titled_editor_window(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (workspace, workspace_at) = data.value_at("titled workspace", {
+        let side = Column::new(vec![Group::new(vec![LAYERS], 0), Group::new(vec![PROPERTIES], 0)]).with_width(SIDE);
+        let root = Node::split(Axis::X, SplitSize::FixedFirst(SIDE), Node::dock(DockEdge::Start, vec![side]), Node::tabs(vec![CANVAS], 0));
+        let editor = Floating::single(1, vec![EDITOR], 0, WINDOW);
+        Arc::new(Workspace::new(Layout::new(Some(root), vec![editor])))
+    });
+    let mut demo = Demo { canvas_view: false, host_rows: false };
+    let config = DockConfig::default().titled_headers(true).panel_menu_always(true);
+    DockArea::new("Titled dock", workspace_at.bind(&mut *workspace), &*SPECS, &mut demo, config).show(ui).into()
+}
+
 #[story(DockArea<'static, usize>, covers = [Default], drive = Drive::Never, title = "Rail with fixed controls")]
 fn rail_with_fixed_controls(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (workspace, workspace_at) = data.value_at("rail workspace", {

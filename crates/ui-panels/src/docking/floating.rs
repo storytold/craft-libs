@@ -25,7 +25,7 @@ use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::sub;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{ResizeEdge, WindowSpec};
-use crate::sections::{HeaderAction, HeaderStrength, MenuRows, TitleRow};
+use crate::sections::{HeaderAction, HeaderStrength, MenuRows, TitleAlign, TitleRow};
 use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceKind, UiTokens};
 use craft_behavior::dock::DockEdge;
 use craft_behavior::{GesturePhase, IconId, Metrics, Sense};
@@ -318,6 +318,12 @@ pub struct FloatingGroup<'a> {
     /// edge is drawn again over the body, which covers it along the sides: the window reads as one rounded piece.
     #[prop]
     rounded_body: bool,
+    /// The title row names the window: its title (the group's label) stands centred in emphasised text between the
+    /// double arrow and the actions, for a window whose one panel shows no header of its own (`DockGroup::headless`).
+    #[prop(flag)]
+    titled: bool,
+    /// The window's title, shown by a [`titled`](Self::titled) title row.
+    title: Label,
     /// Always open: the caller shows the group while its window exists, and a close comes out as the Close action.
     open: Bind<'a, bool>,
     taken: Option<HeaderAction>,
@@ -374,6 +380,7 @@ type TakeDrop<'a> = Box<dyn for<'b, 'c> FnMut(&'b mut Cx<'c, FloatingGroup<'a>>)
 impl<'a> FloatingGroup<'a> {
     /// A floating group titled `title` at `rect`, with the Close action.
     pub fn new(title: impl Into<Label>, rect: Rect) -> Self {
+        let title: Label = title.into();
         let props = ContainerProps::new()
             .surface(SurfaceKind::Floating)
             .pad(Pad::None)
@@ -399,6 +406,8 @@ impl<'a> FloatingGroup<'a> {
             actions: ACTIONS.to_vec(),
             grip: false,
             rounded_body: false,
+            titled: false,
+            title: title.clone(),
             open: Bind::given(true),
             taken: None,
             menu_opener: None,
@@ -709,7 +718,7 @@ impl Container for FloatingGroup<'_> {
     }
 
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        // A drag bar with no title: the tabs below name the panels. A collapsed column's title row is its bar alone,
+        // A drag bar with no title, the tabs below naming the panels, unless the bar names the window. A collapsed column's title row is its bar alone,
         // the band and the double arrow; the menu, which a context request on the band opens, keeps its rows.
         let collapsed = self.column.is_some_and(|column| column.collapsed.is_some());
         if self.grip {
@@ -720,7 +729,12 @@ impl Container for FloatingGroup<'_> {
             return;
         }
         let actions = if collapsed { &[][..] } else { &self.actions[..] };
-        let shown = TitleRow::new("").strength(HeaderStrength::Bar).actions(actions.iter().copied()).show(ui);
+        let row = if self.titled {
+            TitleRow::new(self.title.clone()).strength(HeaderStrength::TitledBar).align(TitleAlign::Centre)
+        } else {
+            TitleRow::new("").strength(HeaderStrength::Bar)
+        };
+        let shown = row.actions(actions.iter().copied()).show(ui);
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
             self.menu_opener = rows.hang(ui, &shown, cx.words::<DockWords>().panel_menu.clone());

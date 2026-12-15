@@ -951,6 +951,15 @@ struct Look {
     in_window: bool,
     /// The group shows in an iconic column's flyout, a popup of its own: it draws there, never apart from the tree.
     flyout: bool,
+    /// The group is the lone one of a floating window whose title row names its panel ([`named_by_window`]): it shows
+    /// no header of its own.
+    named: bool,
+}
+
+/// Whether a floating window holding `column` names its panel in its title row, so its group shows no header: under
+/// `DockConfig::titled_headers`, an expanded column of one group of one panel.
+fn named_by_window<P>(config: &DockConfig, column: &Column<P>) -> bool {
+    config.titled_headers && !column.iconic && matches!(column.groups.as_slice(), [group] if group.panels.len() == 1)
 }
 
 /// How a group runs: shown or measured as [`GroupAt`] says, or measured at the size its content wants
@@ -1825,7 +1834,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     body,
                     members,
                     *active,
-                    Look { id: None, minimized: false, section: None, in_window: false, flyout: false },
+                    Look { id: None, minimized: false, section: None, in_window: false, flyout: false, named: false },
                     GroupAt::Show(rect),
                 );
             }
@@ -1843,7 +1852,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     for (entry, height) in entries.iter().zip(&heights) {
                         let section = Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), *height));
                         top += height;
-                        let look = Look { id: None, minimized: !entry.open, section: Some(entry.open), in_window: false, flyout: false };
+                        let look =
+                            Look { id: None, minimized: !entry.open, section: Some(entry.open), in_window: false, flyout: false, named: false };
                         self.group(ui, inner, std::slice::from_ref(&entry.panel), 0, look, GroupAt::Show(section));
                     }
                 });
@@ -2079,6 +2089,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             if scene.config.titled_headers {
                 group = group.titled();
+            }
+            if look.named {
+                group = group.headless();
             }
             if scene.config.wheel_selects_tabs {
                 group = group.wheel_selects_tabs();
@@ -2335,10 +2348,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         });
     }
 
-    /// A group of a column, docked or in a floating window (`in_window`), in its column or in an iconic column's
-    /// flyout (`flyout`).
-    fn group_of(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, group: &Group<P>, at: GroupAt, in_window: bool, flyout: bool) -> Option<f32> {
-        let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout };
+    /// A group of a column, docked or in a floating window (`in_window`, and `named` when the window's title row names
+    /// it), in its column or in an iconic column's flyout (`flyout`).
+    fn group_of(
+        &mut self,
+        ui: &mut Ui,
+        body: &mut BodyCx<'_>,
+        group: &Group<P>,
+        at: GroupAt,
+        (in_window, named): (bool, bool),
+        flyout: bool,
+    ) -> Option<f32> {
+        let look = Look { id: None, minimized: group.minimized, section: None, in_window, flyout, named };
         self.group(ui, body, &group.panels, group.active, look, at)
     }
 
@@ -2815,7 +2836,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
         let mut width = column.panels().map(|panel| scene.spec(panel).limits.min.x).fold(0.0_f32, f32::max);
         for group in &column.groups {
-            let look = Look { id: None, minimized: group.minimized, section: None, in_window: true, flyout: false };
+            let named = named_by_window(&scene.config, column);
+            let look = Look { id: None, minimized: group.minimized, section: None, in_window: true, flyout: false, named };
             width = width.max(self.group(ui, body, &group.panels, group.active, look, GroupRun::Ideal)?);
         }
         let room = scene.bounds.size() - Vec2::new(0.0, chrome);
@@ -2884,8 +2906,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// The sum of the heights of `column`'s groups measured at `width` ([`GroupAt::Measure`]).
     fn measure_groups(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, column: &Column<P>, width: f32, in_window: bool) -> f32 {
         let mut height = 0.0;
+        let named = in_window && named_by_window(&self.scene.config, column);
         for group in &column.groups {
-            height += self.group_of(ui, body, group, GroupAt::Measure(width), in_window, false).unwrap_or(0.0);
+            height += self.group_of(ui, body, group, GroupAt::Measure(width), (in_window, named), false).unwrap_or(0.0);
         }
         height
     }
@@ -2978,7 +3001,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     Some(place) => shown.card(place),
                     None => shown,
                 };
-                shown.show_flyouts_at(ui, rect, |group, at, ui, body| pass.borrow_mut().group_of(ui, body, group, at, in_window, true))
+                shown.show_flyouts_at(ui, rect, |group, at, ui, body| pass.borrow_mut().group_of(ui, body, group, at, (in_window, false), true))
             };
             let icons = IconicSizes::of(ui.ctx()).icons_height(column);
             let shown = match footer {
@@ -3057,6 +3080,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let source_hint = |kind: &SourceKind<P>| host.borrow().source_hint(kind);
             let arrow = self.arrow_of(column);
             let column_id = placement_id.with("expanded column");
+            let named = in_window && named_by_window(&scene.config, column);
             let show = |ui: &mut Ui, rect: Rect, scrolling: bool, pass: &mut Self| {
                 let shown = DockColumn::new(name.clone(), dock, column, &spec)
                     .id(column_id)
@@ -3076,8 +3100,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 shown.show_groups_at(ui, rect, |group, rect, ui, body| {
                     // Measuring and replay may invoke this callback again, so the position comes from the layout.
                     let index = column.groups.iter().position(|candidate| std::ptr::eq(candidate, group));
-                    let look =
-                        Look { id: Some(column_id.with(("group", index))), minimized: group.minimized, section: None, in_window, flyout: false };
+                    let look = Look {
+                        id: Some(column_id.with(("group", index))),
+                        minimized: group.minimized,
+                        section: None,
+                        in_window,
+                        flyout: false,
+                        named,
+                    };
                     pass.group(ui, body, &group.panels, group.active, look, GroupAt::Show(rect));
                 })
             };
@@ -3320,6 +3350,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .id(group_id);
             if let Some(scale) = scale {
                 group = group.scale(scale);
+            }
+            if named_by_window(&scene.config, &window.column) {
+                group = group.titled();
             }
             // The host's focus or raise request brings the window that holds its panel to the front.
             let holds = |asked: Option<&P>| asked.is_some_and(|asked| window.panels().any(|held| held == asked));
