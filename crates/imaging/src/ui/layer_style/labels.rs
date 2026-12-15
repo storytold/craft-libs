@@ -83,6 +83,10 @@ craft_ui::words! {
         shadow_color: "layerStyle.fieldShadowColor" = "Shadow Color";
         shadow_opacity: "layerStyle.fieldShadowOpacity" = "Shadow Opacity";
         invert: "layerStyle.fieldInvert" = "Invert";
+        structure: "layerStyle.groupStructure" = "Structure";
+        elements: "layerStyle.groupElements" = "Elements";
+        quality: "layerStyle.groupQuality" = "Quality";
+        group_gradient: "layerStyle.groupGradient" = "Gradient";
         softer: "layerStyle.choiceSofter" = "Softer";
         precise: "layerStyle.choicePrecise" = "Precise";
         edge: "layerStyle.choiceEdge" = "Edge";
@@ -147,7 +151,8 @@ impl LayerStyleWords {
     /// The label of a built-in field key (`"distance"` → "Distance"); `None` for a key the
     /// built-in tables don't have, so the page shows the spec's own label. Bevel & Emboss's
     /// `contour` check is "Contour", its `contourName` row has no label, `contourRange` is
-    /// "Range".
+    /// "Range". The group headings `structure`, `elements`, `quality` and `gradient` are
+    /// "Structure", "Elements", "Quality" and "Gradient".
     pub fn field(&self, key: &str) -> Option<&Label> {
         let label = match key {
             "blend" => &self.blend_mode,
@@ -187,6 +192,10 @@ impl LayerStyleWords {
             "shadowColor" => &self.shadow_color,
             "shadowOpacity" => &self.shadow_opacity,
             "invert" => &self.invert,
+            "structure" => &self.structure,
+            "elements" => &self.elements,
+            "quality" => &self.quality,
+            "gradient" => &self.group_gradient,
             _ => return None,
         };
         Some(label)

@@ -6,7 +6,8 @@ use crate::contract::{Component, Tooltip};
 use crate::primitives::sensing::PartDecl;
 use crate::runtime::focus::FocusShape;
 use crate::runtime::memory::{MemoryStage, Slot};
-use craft_behavior::{Axis, Cursor, CursorIcon, Flow, HitLevel, HitPriority, HitShape, PartKey, PartRef, Roving, ScrollSpan, Sense};
+use craft_behavior::{Axis, Cursor, CursorIcon, Flow, HitLevel, HitPriority, HitShape, KeyRole, PartKey, PartRef, Roving, ScrollSpan, Sense};
+use craft_keymap::Mods;
 use craft_theme::Flags;
 use egui::{Id, Rect};
 use std::fmt::Debug;
@@ -73,6 +74,7 @@ pub(crate) type PartKeys = smallvec::SmallVec<[(PartKey, Option<u64>); 2]>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PartExtras {
     pub focusable: bool,
+    pub key_role: Option<KeyRole>,
     pub focus_shape: Option<FocusShape>,
     pub drag_cursor: Option<CursorIcon>,
     pub tooltip: Option<Tooltip>,
@@ -97,6 +99,14 @@ pub(crate) struct PartExtras {
 }
 
 impl PartBuilder<'_> {
+    /// Takes only primary presses with exactly `mods` at button down; hover follows the held modifiers.
+    /// The rule is recorded with the shape, so a same-batch modifier release keeps its press route.
+    /// Other buttons and nonmatching primary presses reach the ordinary shapes underneath.
+    pub fn primary_modifiers(self, mods: Mods) -> Self {
+        self.decl.primary_modifiers = Some(mods);
+        self
+    }
+
     /// Send a passed drag to the enclosing arena root or one of its draggable parts, retaining clicks on this part.
     /// Declare `CLICK | PASSES_DRAG` as the part's sense.
     pub fn drag_to_root(self) -> Self {
@@ -137,6 +147,13 @@ impl PartBuilder<'_> {
     /// The part is a focus stop.
     pub fn focusable(self) -> Self {
         self.declared.focusable = true;
+        self
+    }
+
+    /// Overrides the component's key role for this focus stop. The part's [`deletes`](Self::deletes) and
+    /// [`nudges`](Self::nudges) declarations still apply.
+    pub fn key_role(self, role: KeyRole) -> Self {
+        self.declared.key_role = Some(role);
         self
     }
 
@@ -307,6 +324,8 @@ impl PartBuilder<'_> {
 /// Step 7's context: the step-5 read view plus the rect geometry and the part builders.
 #[non_exhaustive]
 pub struct PartsCx<'a, C: Component> {
+    /// Visible clip in layer coordinates before the collection's document transform.
+    pub clip: Rect,
     /// The rect minus padding, mirrored for right-to-left.
     pub content_rect: Rect,
     /// Start and end geometry of the rect.
@@ -467,8 +486,12 @@ impl<C: Component> PartsCx<'_, C> {
     /// (`Sense::CONTEXT_CLICK`), which pages nothing: a right-click on a bar is its component's, not the content's
     /// beneath it.
     pub fn scroll(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan) {
+        self.scroll_with(key, rect, axis, span, crate::style::min_thumb(self.measure.tokens));
+    }
+
+    /// [`scroll`](Self::scroll) for a bar whose look keeps its thumb at least `min_thumb` long.
+    pub(crate) fn scroll_with(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan, min_thumb: f32) {
         let rtl = self.flow.is_rtl();
-        let min_thumb = crate::style::min_thumb(self.measure.tokens);
         let thumb = crate::primitives::ScrollBar::thumb(min_thumb, rect, axis, rtl, &span);
         self.part(key, rect)
             .sense(Sense::CLICK | Sense::CONTEXT_CLICK)

@@ -711,7 +711,23 @@ impl Component for Notice<'_> {
         let text = &cx.tokens.color.text;
         let disabled = cx.color(text.disabled);
         let stateful = |color: StyleColor| Stateful::new(color).off(States::new(color, color, color, disabled));
-        let tone = cx.tone(key.tone);
+        // The tone's ink is tuned for the ordinary surfaces and washes out on a toast's inverse card. There the icon and
+        // edge take the tone's solid colour, which keeps its full chroma in both modes, with its lightness moved until
+        // it reads on the card as text does.
+        let tone = if key.layout == NoticeLayout::Toast {
+            let colors = &cx.tokens.color;
+            let solid = match key.tone {
+                Tone::Info => colors.status.info.solid,
+                Tone::Good => colors.status.good.solid,
+                Tone::Warn => colors.status.warn.solid,
+                Tone::Bad => colors.status.bad.solid,
+                Tone::Accent => colors.accent.solid,
+                _ => colors.text.on_inverse,
+            };
+            cx.color(craft_theme::ensure_contrast(solid, colors.surface.inverse, craft_theme::text_contrast_min(cx.contrast())))
+        } else {
+            cx.tone(key.tone)
+        };
         let (normal, muted) = (cx.color(text.normal), cx.color(text.muted));
         let control = cx.control();
         let faint = cx.color(text.faint);
@@ -780,11 +796,12 @@ impl Component for Notice<'_> {
             ),
         };
         let lead = if key.layout == NoticeLayout::Centred { cx.tokens.space.gap.section } else { 0.0 };
-        let bar_ink = if key.layout == NoticeLayout::Bar { Some(message.color.clone()) } else { None };
-        let brand = TextLook::new(TypeRole::Display, bar_ink.clone().unwrap_or_else(|| stateful(normal)));
-        let byline = TextLook::new(TypeRole::Label, bar_ink.clone().unwrap_or_else(|| stateful(faint)));
-        let line = TextLook::new(message.role, bar_ink.clone().unwrap_or_else(|| stateful(muted)));
-        let more = TextLook::new(message.role, bar_ink.unwrap_or_else(|| stateful(faint)));
+        // The muted and faint inks are tuned for the ordinary surfaces: a bar or a toast paints everything in its own ink.
+        let own_ink = matches!(key.layout, NoticeLayout::Bar | NoticeLayout::Toast).then(|| message.color.clone());
+        let brand = TextLook::new(TypeRole::Display, own_ink.clone().unwrap_or_else(|| stateful(normal)));
+        let byline = TextLook::new(TypeRole::Label, own_ink.clone().unwrap_or_else(|| stateful(faint)));
+        let line = TextLook::new(message.role, own_ink.clone().unwrap_or_else(|| stateful(muted)));
+        let more = TextLook::new(message.role, own_ink.unwrap_or_else(|| stateful(faint)));
         NoticeStyle {
             surface,
             metrics: Metrics::new().padding(padding).gap(if window { cx.tokens.space.gap.stack } else { control.gap }),
@@ -818,20 +835,27 @@ impl Component for Notice<'_> {
         let labels = self.action_labels(cx);
         let texts = self.texts(&cx.env, &cx.words::<NoticeWords>(), cx.format(), cx.resolved.label);
         let natural = self.plan(cx, &texts, &labels, f32::INFINITY).needs;
+        // The column's room is the width the notice takes with its padding; the room inside the padding is what the
+        // text wraps at.
+        let padding = cx.style.metrics.padding;
+        let column = cx.column_room().map(|column| (column - padding.start - padding.end).max(0.0));
         let width = match (self.layout, cx.room) {
             // The card is as wide as its text, up to the card width (padding included) where the room allows. A card
             // that hosts content (a progress bar) has no text width of its own and takes the card width.
             (NoticeLayout::Card | NoticeLayout::Toast, room) => {
-                let padding = cx.style.metrics.padding;
                 let cap = CARD_WIDTH - padding.start - padding.end;
                 let width = if self.content_sizes.is_empty() { natural.min(cap) } else { cap };
                 room.map_or(width, |room| width.min(room))
             }
-            (NoticeLayout::Centred, None) => natural.min(cx.style.reading_width),
             (_, Some(room)) => room,
-            // A row notice offered no room (a unit of a row, a column sized by its content) takes its line, at most
-            // the column's room: in a container that sets a line length, its paragraphs' wrap width.
-            (_, None) => cx.column_room().map_or(natural, |column| natural.min(column)),
+            // A notice offered no room (a unit of a row, a column sized by its content) takes its line, at most the
+            // column's room: in a container that sets a line length, its paragraphs' wrap width. A centred notice also
+            // stops at the reading width, and in a column narrower than that it wraps onto the lines it shows there.
+            (NoticeLayout::Centred, None) => {
+                let width = natural.min(cx.style.reading_width);
+                column.map_or(width, |column| width.min(column))
+            }
+            (_, None) => column.map_or(natural, |column| natural.min(column)),
         };
         Vec2::new(width, self.plan(cx, &texts, &labels, self.wrap_width(cx, width)).height)
     }

@@ -1,0 +1,303 @@
+//! A native offer serialized once, before claiming the selection.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use x11rb::connection::{Connection as _, RequestConnection as _};
+use x11rb::protocol::Event;
+use x11rb::protocol::xproto::{
+    AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property, SelectionNotifyEvent, WindowClass,
+};
+use x11rb::rust_connection::{PollMode, Stream as _};
+use x11rb::wrapper::ConnectionExt as _;
+
+use super::x11_wire::{Connection, connect};
+
+pub(super) struct NativeOffer {
+    stop: Arc<AtomicBool>,
+    save: std::sync::mpsc::Sender<std::sync::mpsc::SyncSender<()>>,
+}
+
+#[derive(Default)]
+struct Offers {
+    current: Option<NativeOffer>,
+    clients: usize,
+}
+
+static OFFERS: Mutex<Offers> = Mutex::new(Offers { current: None, clients: 0 });
+
+/// The last clipboard handle asks the manager to save while the offer can still serve requests.
+pub(super) struct Client;
+
+impl Client {
+    pub(super) fn new() -> Self {
+        OFFERS.lock().unwrap_or_else(PoisonError::into_inner).clients += 1;
+        Self
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let mut offers = OFFERS.lock().unwrap_or_else(PoisonError::into_inner);
+        offers.clients -= 1;
+        if offers.clients == 0
+            && let Some(offer) = &offers.current
+        {
+            offer.save();
+        }
+    }
+}
+
+impl Drop for NativeOffer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+/// Keeps the serialized bytes and the fingerprint's paths independent of later filesystem changes.
+pub(super) fn serialize(paths: &[std::path::PathBuf]) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut bytes = Vec::new();
+    for path in paths {
+        bytes.extend_from_slice(b"file://");
+        for &byte in path.as_os_str().as_bytes() {
+            if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+                bytes.push(byte);
+            } else {
+                bytes.extend_from_slice(format!("%{byte:02X}").as_bytes());
+            }
+        }
+        bytes.extend_from_slice(b"\r\n");
+    }
+    bytes
+}
+
+impl NativeOffer {
+    pub(super) fn publish(parts: Vec<(&'static str, Vec<u8>)>) -> Option<()> {
+        Self::publish_with(parts, || {})
+    }
+
+    pub(super) fn save(&self) {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self.save.send(send).is_ok() {
+            let _ = receive.recv_timeout(Duration::from_secs(2));
+        }
+    }
+
+    pub(super) fn publish_with(parts: Vec<(&'static str, Vec<u8>)>, acquired: impl FnOnce()) -> Option<()> {
+        // Cover ownership acquisition and publication with the same lock. Otherwise an older
+        // publisher can replace (and stop) the actual, newer selection owner.
+        let mut offers = OFFERS.lock().unwrap_or_else(PoisonError::into_inner);
+        let end = Instant::now() + super::x11::ANSWER_WAIT;
+        let (conn, screen, _) = connect(end)?;
+        let setup = conn.setup();
+        let window = conn.generate_id().ok()?;
+        conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            window,
+            setup.roots.get(screen)?.root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_ONLY,
+            x11rb::COPY_FROM_PARENT,
+            &CreateWindowAux::new(),
+        )
+        .ok()?
+        .check()
+        .ok()?;
+        let selection = conn.intern_atom(false, b"CLIPBOARD").ok()?.reply().ok()?.atom;
+        let targets = conn.intern_atom(false, b"TARGETS").ok()?.reply().ok()?.atom;
+        let mut data = Vec::new();
+        for (mime, bytes) in parts {
+            let target = conn.intern_atom(false, mime.as_bytes()).ok()?.reply().ok()?.atom;
+            data.push((target, bytes));
+        }
+        let incr = conn.intern_atom(false, b"INCR").ok()?.reply().ok()?.atom;
+        let manager = conn.intern_atom(false, b"CLIPBOARD_MANAGER").ok()?.reply().ok()?.atom;
+        let save_targets = conn.intern_atom(false, b"SAVE_TARGETS").ok()?.reply().ok()?.atom;
+        let (save, saves) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("craft-x11-offer".to_owned())
+            .spawn(move || {
+                let owned = conn.set_selection_owner(window, selection, x11rb::CURRENT_TIME).ok().and_then(|cookie| cookie.check().ok()).is_some()
+                    && conn.get_selection_owner(selection).ok().and_then(|cookie| cookie.reply().ok()).is_some_and(|reply| reply.owner == window);
+                if send.send(owned).is_ok() && owned {
+                    serve(conn, Names { window, selection, targets, incr, manager, save_targets }, &data, &stopped, saves);
+                }
+            })
+            .ok()?;
+        let offer = Self { stop, save };
+        if !receive.recv_timeout(end.saturating_duration_since(Instant::now())).ok()? || Instant::now() >= end {
+            return None;
+        }
+        // The current offer is shared so its data outlives the object that wrote it.
+        acquired();
+        offers.current = Some(offer);
+        Some(())
+    }
+}
+
+struct Names {
+    window: u32,
+    selection: u32,
+    targets: u32,
+    incr: u32,
+    manager: u32,
+    save_targets: u32,
+}
+
+#[derive(Default)]
+pub(super) struct Transfers(std::collections::HashMap<(u32, u32), (usize, usize, Instant)>);
+
+impl Transfers {
+    pub(super) fn expire(&mut self, now: Instant) {
+        self.0.retain(|_, (_, _, at)| now.saturating_duration_since(*at) < Duration::from_secs(2));
+    }
+
+    pub(super) fn start(&mut self, key: (u32, u32), index: usize, now: Instant) -> bool {
+        self.expire(now);
+        if self.0.len() >= 16 {
+            return false;
+        }
+        self.0.insert(key, (0, index, now));
+        true
+    }
+
+    pub(super) fn piece<'a>(&mut self, key: (u32, u32), data: &'a [(u32, Vec<u8>)], chunk: usize, now: Instant) -> Option<(u32, &'a [u8])> {
+        self.expire(now);
+        let (offset, index, at) = self.0.get_mut(&key)?;
+        let (target, bytes) = data.get(*index)?;
+        let start = *offset;
+        let end = start.saturating_add(chunk).min(bytes.len());
+        if start == bytes.len() {
+            self.0.remove(&key);
+        } else {
+            *offset = end;
+            *at = now;
+        }
+        Some((*target, &bytes[start..end]))
+    }
+}
+
+fn serve(
+    conn: Connection,
+    names: Names,
+    data: &[(u32, Vec<u8>)],
+    stop: &AtomicBool,
+    saves: std::sync::mpsc::Receiver<std::sync::mpsc::SyncSender<()>>,
+) {
+    let Names { window, selection, targets, incr, manager, save_targets } = names;
+    let mut saving: Option<(Instant, std::sync::mpsc::SyncSender<()>)> = None;
+    let chunk = conn.maximum_request_bytes().saturating_sub(64).min(64 * 1024);
+    let mut transfers = Transfers::default();
+    let mut owns = true;
+    loop {
+        transfers.expire(Instant::now());
+        if saving.as_ref().is_some_and(|(end, _)| Instant::now() >= *end) {
+            saving = None;
+        }
+        if let Ok(done) = saves.try_recv() {
+            conn.stream().deadline(Instant::now() + super::x11::ANSWER_WAIT);
+            // SelectionClear may still be queued. Check the server before asking a manager
+            // to save, so dropping an old handle never saves a foreign offer on its behalf.
+            let current = conn.get_selection_owner(selection).ok().and_then(|cookie| cookie.reply().ok());
+            let manager_owner = conn.get_selection_owner(manager).ok().and_then(|cookie| cookie.reply().ok());
+            if current.is_some_and(|reply| reply.owner == window)
+                && manager_owner.is_some_and(|reply| reply.owner != x11rb::NONE)
+                && conn.convert_selection(window, manager, save_targets, x11rb::NONE, x11rb::CURRENT_TIME).is_ok()
+                && conn.flush().is_ok()
+            {
+                saving = Some((Instant::now() + Duration::from_millis(1500), done));
+            }
+        }
+        if (stop.load(Ordering::Acquire) || !owns) && transfers.0.is_empty() && saving.is_none() {
+            break;
+        }
+        conn.stream().deadline(Instant::now() + Duration::from_millis(250));
+        let event = match conn.poll_for_event() {
+            Ok(Some(event)) => event,
+            Ok(None) => {
+                // Wait for socket input, but revisit saves, stop and expiry at the deadline.
+                if let Err(error) = conn.stream().poll(PollMode::Readable)
+                    && error.kind() != std::io::ErrorKind::TimedOut
+                {
+                    break;
+                }
+                continue;
+            }
+            Err(_) => break,
+        };
+        match event {
+            Event::SelectionClear(_) => owns = false,
+            Event::SelectionNotify(event) if event.requestor == window && event.selection == manager && event.target == save_targets => {
+                if let Some((_, done)) = saving.take() {
+                    let _ = done.send(());
+                }
+            }
+            Event::SelectionRequest(request)
+                if owns && !stop.load(Ordering::Acquire) && request.selection == selection && request.owner == window =>
+            {
+                let property = if request.property == x11rb::NONE { request.target } else { request.property };
+                let sent = if request.target == targets {
+                    let offered: Vec<_> = std::iter::once(targets).chain(data.iter().map(|(target, _)| *target)).collect();
+                    conn.change_property32(PropMode::REPLACE, request.requestor, property, AtomEnum::ATOM, &offered).map(drop).is_ok()
+                } else if let Some(index) = data.iter().position(|(target, _)| *target == request.target) {
+                    let (target, bytes) = &data[index];
+                    if bytes.len() <= chunk {
+                        conn.change_property8(PropMode::REPLACE, request.requestor, property, *target, bytes).map(drop).is_ok()
+                    } else if transfers.start((request.requestor, property), index, Instant::now()) {
+                        if let Ok(cookie) =
+                            conn.change_window_attributes(request.requestor, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE))
+                        {
+                            drop(cookie);
+                        }
+                        conn.change_property32(
+                            PropMode::REPLACE,
+                            request.requestor,
+                            property,
+                            incr,
+                            &[u32::try_from(bytes.len()).unwrap_or(u32::MAX)],
+                        )
+                        .map(drop)
+                        .is_ok()
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                let _ = conn.send_event(
+                    false,
+                    request.requestor,
+                    EventMask::NO_EVENT,
+                    SelectionNotifyEvent {
+                        response_type: 31,
+                        sequence: 0,
+                        time: request.time,
+                        requestor: request.requestor,
+                        selection,
+                        target: request.target,
+                        property: if sent { property } else { x11rb::NONE },
+                    },
+                );
+            }
+            Event::PropertyNotify(event) if event.state == Property::DELETE => {
+                let key = (event.window, event.atom);
+                if let Some((target, piece)) = transfers.piece(key, data, chunk, Instant::now()) {
+                    let _ = conn.change_property8(PropMode::REPLACE, event.window, event.atom, target, piece);
+                }
+            }
+            _ => {}
+        }
+        if conn.flush().is_err() {
+            break;
+        }
+    }
+}
