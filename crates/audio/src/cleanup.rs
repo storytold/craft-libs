@@ -30,7 +30,7 @@ impl Biquad {
     /// Nyquist (or a non-positive rate) yields the identity section, never NaNs.
     pub fn notch(sample_rate: u32, freq_hz: f64, q: f64) -> Self {
         let identity = Self { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, z1: 0.0, z2: 0.0 };
-        if sample_rate == 0 || !positive(freq_hz) || !positive(q) {
+        if sample_rate == 0 || !positive(freq_hz) || !positive(q) || !q.is_finite() {
             return identity;
         }
         let fs = f64::from(sample_rate);
@@ -41,7 +41,13 @@ impl Biquad {
         let alpha = w0.sin() / (2.0 * q);
         let cos = w0.cos();
         let a0 = 1.0 + alpha;
-        Self { b0: 1.0 / a0, b1: -2.0 * cos / a0, b2: 1.0 / a0, a1: -2.0 * cos / a0, a2: (1.0 - alpha) / a0, z1: 0.0, z2: 0.0 }
+        // A tiny (subnormal-scale) positive q can overflow alpha to infinity, which would
+        // store NaN coefficients; validate the derived section and fall back to identity.
+        if !alpha.is_finite() || !a0.is_finite() {
+            return identity;
+        }
+        let section = Self { b0: 1.0 / a0, b1: -2.0 * cos / a0, b2: 1.0 / a0, a1: -2.0 * cos / a0, a2: (1.0 - alpha) / a0, z1: 0.0, z2: 0.0 };
+        if [section.b0, section.b1, section.b2, section.a1, section.a2].iter().all(|v| v.is_finite()) { section } else { identity }
     }
 
     /// Run one sample through the section.
@@ -198,11 +204,14 @@ impl NoiseGate {
         for &x in samples {
             let level = self.env.process(x);
             let level_db = if level > 0.0 { 20.0 * level.log10() } else { f64::NEG_INFINITY };
-            if level_db >= self.cfg.threshold_dbfs {
+            let above = level_db >= self.cfg.threshold_dbfs;
+            if above {
                 self.hold_left = hold_frames;
             }
-            let target = if self.hold_left > 0 {
-                if level_db < self.cfg.threshold_dbfs {
+            // Hold only delays closing: the gate is open while above threshold even when
+            // hold_frames rounded to zero (zero/negative/NaN hold, or a zero sample rate).
+            let target = if above || self.hold_left > 0 {
+                if !above {
                     self.hold_left = self.hold_left.saturating_sub(1);
                 }
                 0.0
@@ -270,9 +279,12 @@ impl DeEsser {
         let alpha = if sample_rate == 0 {
             1.0
         } else {
+            // One-pole high-pass coefficient: y = alpha * (y_prev + x - x_prev) with
+            // alpha = RC / (RC + dt). (dt / (RC + dt) is the low-pass coefficient and would
+            // push the detector cutoff far above sidechain_hz.)
             let rc = 1.0 / (TAU * config.sidechain_hz.max(1.0));
             let dt = 1.0 / f64::from(sample_rate);
-            dt / (rc + dt)
+            rc / (rc + dt)
         };
         Self {
             cfg: config,
@@ -341,17 +353,51 @@ impl Default for DuckConfig {
 
 /// Duck `music` under `sidechain` (voice): while the sidechain envelope is over threshold the
 /// music gain drops by `duck_db`, with attack/release smoothing. Lengths follow the shorter
-/// buffer; extra music frames pass at unity gain.
+/// buffer in time; extra music frames pass at unity gain.
+///
+/// The buffers may have different sample rates: sidechain frames are time-aligned to the
+/// music timeline (per-frame levels are linearly interpolated at the music frame times)
+/// instead of being indexed sample-for-sample, which would drift. Equal rates keep the
+/// direct indexing. A zero sample rate on either side cannot be aligned, so the music is
+/// returned unchanged. Non-finite sidechain samples are discarded before the per-frame
+/// channel maximum, so one bad channel cannot suppress a valid one.
 pub fn duck_buffer(music: &AudioBuffer, sidechain: &AudioBuffer, config: DuckConfig) -> AudioBuffer {
     let rate = music.sample_rate;
-    let frames = music.frames().min(sidechain.frames());
+    if rate == 0 || sidechain.sample_rate == 0 {
+        return music.clone();
+    }
+    let equal_rates = sidechain.sample_rate == rate;
+    let frames = if equal_rates {
+        music.frames().min(sidechain.frames())
+    } else {
+        let side_at_music = (sidechain.frames() as u128 * u128::from(rate)) / u128::from(sidechain.sample_rate);
+        let side_at_music = usize::try_from(side_at_music).unwrap_or(usize::MAX);
+        music.frames().min(side_at_music)
+    };
+    // Precompute per-frame sidechain levels only when resampling between rates; the
+    // equal-rate path reads the channels directly exactly as before.
+    let side_levels: Vec<f32> = if equal_rates { Vec::new() } else { (0..sidechain.frames()).map(|j| sidechain_level(sidechain, j)).collect() };
+    let level_at = |i: usize| -> f32 {
+        if equal_rates {
+            sidechain_level(sidechain, i)
+        } else if side_levels.is_empty() {
+            0.0
+        } else {
+            let pos = i as f64 * f64::from(sidechain.sample_rate) / f64::from(rate);
+            let j = (pos.floor() as usize).min(side_levels.len() - 1);
+            let frac = (pos - j as f64).clamp(0.0, 1.0) as f32;
+            let a = side_levels[j];
+            let b = if j + 1 < side_levels.len() { side_levels[j + 1] } else { a };
+            a + (b - a) * frac
+        }
+    };
     let mut env = EnvelopeFollower::new(rate, 2.0, config.release_ms);
     let open_coeff = env_coeff(rate, config.attack_ms);
     let close_coeff = env_coeff(rate, config.release_ms);
     let mut gain_db = 0.0f64;
     let mut gains: Vec<f64> = Vec::with_capacity(frames);
     for i in 0..frames {
-        let level = sidechain.channels.iter().map(|c| c.get(i).copied().unwrap_or(0.0)).fold(0.0f32, |a, b| a.max(b.abs()));
+        let level = level_at(i);
         let env_level = env.process(level);
         let env_db = if env_level > 0.0 { 20.0 * env_level.log10() } else { f64::NEG_INFINITY };
         let target = if env_db >= config.threshold_dbfs { -config.duck_db.max(0.0) } else { 0.0 };
@@ -372,6 +418,11 @@ pub fn duck_buffer(music: &AudioBuffer, sidechain: &AudioBuffer, config: DuckCon
     out
 }
 
+/// Largest finite channel magnitude at `frame` (0.0 when no channel is finite there).
+fn sidechain_level(sidechain: &AudioBuffer, frame: usize) -> f32 {
+    sidechain.channels.iter().filter_map(|c| c.get(frame).copied()).filter(|s| s.is_finite()).fold(0.0f32, |a, b| a.max(b.abs()))
+}
+
 // --------------------------------------------------------------------------- phase & levels
 
 /// Pearson correlation of two sample slices over their shared finite prefix length.
@@ -381,30 +432,29 @@ pub fn channel_correlation(a: &[f32], b: &[f32]) -> f64 {
     if n == 0 {
         return 0.0;
     }
-    let (mut sa, mut sb, mut saa, mut sbb, mut sab, mut count) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0u64);
+    // Welford online covariance: centred accumulation avoids the cancellation of the
+    // raw-sum form (sum(x*x) - sum(x)^2/n) when both signals carry a large shared offset.
+    // A constant slice yields exactly zero variance (every delta after the first is 0).
+    let (mut count, mut mean_a, mut mean_b, mut m2a, mut m2b, mut cov) = (0u64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
     for i in 0..n {
         let (x, y) = (a[i], b[i]);
         if x.is_finite() && y.is_finite() {
             let (x, y) = (f64::from(x), f64::from(y));
-            sa += x;
-            sb += y;
-            saa += x * x;
-            sbb += y * y;
-            sab += x * y;
             count += 1;
+            let n = count as f64;
+            let dx = x - mean_a;
+            let dy = y - mean_b;
+            mean_a += dx / n;
+            mean_b += dy / n;
+            m2a += dx * (x - mean_a);
+            m2b += dy * (y - mean_b);
+            cov += dx * (y - mean_b);
         }
     }
-    if count == 0 {
+    if count == 0 || m2a <= 0.0 || m2b <= 0.0 {
         return 0.0;
     }
-    let n = count as f64;
-    let cov = sab - sa * sb / n;
-    let va = saa - sa * sa / n;
-    let vb = sbb - sb * sb / n;
-    if va <= 0.0 || vb <= 0.0 {
-        return 0.0;
-    }
-    (cov / (va.sqrt() * vb.sqrt())).clamp(-1.0, 1.0)
+    (cov / (m2a.sqrt() * m2b.sqrt())).clamp(-1.0, 1.0)
 }
 
 /// Phase relationship between two channels.
@@ -643,6 +693,87 @@ mod tests {
         for m in &matched {
             assert!((rms_dbfs(&m.channels[0]) + 20.0).abs() < 0.5, "{}", rms_dbfs(&m.channels[0]));
         }
+    }
+
+    #[test]
+    fn gate_with_zero_hold_still_opens_above_threshold() {
+        let signal = sine(440.0, 0.5, 1.0);
+        let cfg = NoiseGateConfig { hold_ms: 0.0, ..NoiseGateConfig::default() };
+        let out = noise_gate_buffer(&buffer(vec![signal.clone()]), cfg);
+        let rate = RATE as usize;
+        let before = rms_of(&signal[rate / 10..rate / 5]);
+        let after = rms_of(&out.channels[0][rate / 10..rate / 5]);
+        assert!(after > before * 0.7, "loud passage passes with zero hold: {before} -> {after}");
+    }
+
+    #[test]
+    fn deesser_one_khz_sidechain_detects_sibilance() {
+        // At a 1 kHz sidechain cutoff a 6 kHz burst sits well inside the detector band;
+        // with the low-pass coefficient in its place the detector heard almost none of it.
+        let burst = sine(6000.0, 0.2, 1.0);
+        let cfg = DeEsserConfig { sidechain_hz: 1000.0, threshold_dbfs: -20.0, ..DeEsserConfig::default() };
+        let out = deesse_buffer(&buffer(vec![burst.clone()]), cfg);
+        let rate = RATE as usize;
+        let before = rms_of(&burst[rate / 2..rate]);
+        let after = rms_of(&out.channels[0][rate / 2..rate]);
+        assert!(after < before * 0.7, "sibilance pulled down: {before} -> {after}");
+    }
+
+    #[test]
+    fn ducking_aligns_sidechain_by_time_across_sample_rates() {
+        // Music at 48 kHz, voice at 24 kHz sounding from 0.5 s to 1.0 s of its own timeline.
+        let music = buffer(vec![sine(220.0, 0.4, 2.0)]);
+        let mut voice = vec![0.0f32; 48_000];
+        for x in voice.iter_mut().skip(12_000).take(12_000) {
+            *x = 0.5;
+        }
+        let side = AudioBuffer { sample_rate: 24_000, channels: vec![voice] };
+        let ducked = duck_buffer(&music, &side, DuckConfig { threshold_dbfs: -20.0, duck_db: 10.0, ..DuckConfig::default() });
+        let rate = RATE as usize;
+        let head_before = rms_of(&music.channels[0][1000..rate / 4]);
+        let head_after = rms_of(&ducked.channels[0][1000..rate / 4]);
+        assert!(head_after > head_before * 0.8, "untouched before the voice starts: {head_before} -> {head_after}");
+        let during_in = rms_of(&music.channels[0][rate * 3 / 4..rate]);
+        let during_out = rms_of(&ducked.channels[0][rate * 3 / 4..rate]);
+        assert!(during_out < during_in * 0.45, "ducked at the voice's own time offset: {during_in} -> {during_out}");
+    }
+
+    #[test]
+    fn ducking_ignores_nonfinite_sidechain_channels() {
+        let music = buffer(vec![sine(220.0, 0.4, 2.0)]);
+        let mut voice = vec![0.0f32; RATE as usize * 2];
+        for x in voice.iter_mut().skip(RATE as usize / 2).take(RATE as usize / 2) {
+            *x = 0.5;
+        }
+        let broken = vec![f32::INFINITY; RATE as usize * 2];
+        let side = buffer(vec![broken, voice]);
+        let ducked = duck_buffer(&music, &side, DuckConfig { threshold_dbfs: -20.0, duck_db: 10.0, ..DuckConfig::default() });
+        let during_in = rms_of(&music.channels[0][RATE as usize * 3 / 4..RATE as usize]);
+        let during_out = rms_of(&ducked.channels[0][RATE as usize * 3 / 4..RATE as usize]);
+        assert!(during_out < during_in * 0.45, "finite channel still ducks: {during_in} -> {during_out}");
+    }
+
+    #[test]
+    fn notch_rejects_unusable_q_without_storing_nonfinite_coefficients() {
+        for q in [f64::MIN_POSITIVE / 1.0e10, f64::INFINITY, f64::NAN] {
+            let mut notch = Biquad::notch(RATE, 50.0, q);
+            let mut finite = true;
+            for _ in 0..100 {
+                finite &= notch.process(0.5).is_finite();
+            }
+            assert!(finite, "q={q} must not poison the section");
+        }
+    }
+
+    #[test]
+    fn correlation_survives_a_large_shared_offset() {
+        let offset = 10_000.0f32;
+        let pattern: Vec<f32> = (0..1000).map(|i| if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+        let a: Vec<f32> = pattern.iter().map(|&p| offset + p).collect();
+        let opposite: Vec<f32> = pattern.iter().map(|&p| offset - p).collect();
+        assert!(channel_correlation(&a, &opposite) < -0.99, "alternating opposites stay -1 under offset");
+        let constant = vec![offset; 1000];
+        assert_eq!(channel_correlation(&constant, &a), 0.0, "a constant slice has no variance");
     }
 
     #[test]
