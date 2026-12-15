@@ -797,7 +797,9 @@ impl Component for MenuBar<'_> {
         let words = cx.env.words::<MenuWords>();
         // A bar whose keyboard is off (a view's own bar) takes no Alt+letter or letter, so it marks none. A bar Alt does
         // not reach marks its letters only while it has focus.
-        let underlined = self.keyboard && ((self.alt_keys && cx.modifiers().alt) || cx.is_focused());
+        // An app whose menus show no letters (`MenuMnemonics::Hidden`) marks none here either.
+        let shows = cx.env.get::<super::item::MenuMnemonics>() == super::item::MenuMnemonics::Underlined;
+        let underlined = shows && self.keyboard && ((self.alt_keys && cx.modifiers().alt) || cx.is_focused());
         for slot in Self::slots(found) {
             let part = Self::slot_part(slot);
             let text = match slot {

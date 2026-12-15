@@ -471,6 +471,44 @@ fn menu_icons_hidden(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     )
 }
 
+/// A quiet text menu, as an app sets it at its root (LoopCraft's): no icons (`MenuIcons::Hidden`), shortcuts slanted in
+/// the label's type (`MenuShortcutType::Slanted`), no underlined letters (`MenuMnemonics::Hidden`), the submenu arrow a
+/// chevron (`SubmenuArrow::Chevron`) and the active row in the hover tint (`CommandHighlight::Hover`); exclusive choices
+/// show radio marks.
+#[story(Menu<'static>, covers = [], drive = Drive::Never, title = "Quiet text menu")]
+fn menu_quiet(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides
+                .values
+                .set(super::MenuIcons::Hidden)
+                .set(super::MenuShortcutType::Slanted)
+                .set(super::MenuMnemonics::Hidden)
+                .set(crate::controls::disclosure::SubmenuArrow::Chevron)
+                .set(crate::list::CommandHighlight::Hover);
+        },
+        |ui| {
+            in_row(ui, |ui| {
+                let opener = Button::new("Edit").show(ui);
+                let mut ran = false;
+                let shown = Menu::new("Edit").open(data.bind("open", true)).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    ran |= MenuItem::new("&Undo").icon(IconId::new("undo")).shortcut("Ctrl+Z").show(ui).ran;
+                    ran |= MenuItem::new("Redo").shortcut("Ctrl+Shift+Z").enabled(false).show(ui).ran;
+                    Divider::horizontal().show(ui);
+                    ran |= MenuItem::new("Noise & Tone").shortcut("Ctrl+C").show(ui).ran;
+                    ran |= MenuItem::new("Snap to bar").radio_mark(true).show(ui).ran;
+                    ran |= MenuItem::new("Snap to beat").radio_mark(false).show(ui).ran;
+                    MenuItem::submenu("Recent").show(ui);
+                });
+                let mut output = StoryOutput::from(shown.output);
+                output.clicked |= ran;
+                output
+            })
+        },
+    )
+}
+
 /// An open context menu with a row of alignment icons between two rows, its middle icon disabled.
 #[story(MenuIconRow<'static>, covers = [Default], drive = Drive::Never)]
 fn menu_icon_row(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
