@@ -1284,6 +1284,9 @@ impl<'p> Pass<'p> {
                 if option.step_from_typed {
                     field = field.step_from_typed();
                 }
+                if option.popup_slider_escape_undoes_step {
+                    field = field.popup_slider_escape_undoes_step();
+                }
                 // The row's codec reads typed text, as a number row's does.
                 if let Some(codec) = option.codec() {
                     field = field.codec(codec.clone());

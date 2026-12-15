@@ -616,6 +616,7 @@ pub(crate) struct RowOptions {
     pub(crate) popup_slider: bool,
     pub(crate) popup_slider_under_thumb: bool,
     pub(crate) popup_slider_close_on_enter: bool,
+    pub(crate) popup_slider_escape_undoes_step: bool,
     /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
     pub(crate) step_from_typed: bool,
     pub(crate) dialog_step_keys: bool,
@@ -1718,6 +1719,14 @@ impl Param {
     #[must_use]
     pub fn popup_slider_close_on_enter(mut self) -> Self {
         self.options.get_or_insert_default().popup_slider_close_on_enter = true;
+        self
+    }
+
+    /// Makes Escape in this row's open slider popup close it and put back only the value from before the slider's
+    /// last drag or arrow step; with no step since it opened the value stays. Use with [`Self::popup_slider`].
+    #[must_use]
+    pub fn popup_slider_escape_undoes_step(mut self) -> Self {
+        self.options.get_or_insert_default().popup_slider_escape_undoes_step = true;
         self
     }
 
