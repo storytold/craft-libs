@@ -108,3 +108,38 @@ fn only_stateful_footer_actions_announce_a_pressed_state() {
     fixture.access(AccessActionKind::Click, &filter).settle();
     assert_eq!(fixture.tree().toggled_of(filter.node), Some(Mixed::Same(false)), "the action is announced as off after the next activation");
 }
+
+#[trial]
+fn compact_footer_actions_keep_keyboard_order_between_surrounding_controls() {
+    use craft_behavior::IconId;
+    use craft_theme::Size;
+    use craft_ui::sections::FooterAction;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    for density in [Size::Compact, Size::Comfortable] {
+        let picked = Rc::new(Cell::new(None));
+        let out = Rc::clone(&picked);
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().show(ui, |ui, _| {
+                Button::new("Before").show(ui);
+                let actions = [FooterAction::new(IconId::new("trash"), "Delete"), FooterAction::new(IconId::new("plus"), "New")];
+                let result = FooterBar::actions(actions).compact_padding().show_footer(ui);
+                if result.picked.is_some() {
+                    out.set(result.picked);
+                }
+                Button::new("After").show(ui);
+            });
+        });
+        fixture.density(density).idle(4);
+        let labels = ["Before", "New", "Delete", "After"];
+        for label in labels {
+            fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+            assert_eq!(focused(&fixture, &labels), Some(label), "Tab follows the displayed order");
+            if label == "New" {
+                fixture.key(Key::Enter, Modifiers::NONE).idle(2);
+                assert_eq!(picked.get(), Some(1), "Enter activates the focused action");
+            }
+        }
+    }
+}

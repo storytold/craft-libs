@@ -104,7 +104,12 @@ pub(super) fn accepts_footer_drop<K>(button: LayersFooterButton, drag: &LayersDr
     }
 }
 
-pub(super) fn show_footer<T: LayerTree>(ui: &mut Ui, cx: &PanelContext<'_, T>, words: &LayersPanelWords) -> Vec<LayersEvent<T::Id>> {
+pub(super) fn show_footer<T: LayerTree>(
+    ui: &mut Ui,
+    cx: &PanelContext<'_, T>,
+    words: &LayersPanelWords,
+    compact_padding: bool,
+) -> Vec<LayersEvent<T::Id>> {
     let state = cx.tree.footer();
     let list = cx.list;
     let takes = |button: LayersFooterButton| move |drag: &LayersDrag<T::Id>| accepts_footer_drop(button, drag, list);
@@ -122,7 +127,9 @@ pub(super) fn show_footer<T: LayerTree>(ui: &mut Ui, cx: &PanelContext<'_, T>, w
         FooterAction::new(icon("fx"), words.add_style.clone()).popup(PopupKind::Menu),
         FooterAction::new(icon("link_layers"), words.link_layers.clone()).enabled(state.link_enabled),
     ];
-    let out = FooterBar::actions(actions).show_footer(ui);
+    let bar = FooterBar::actions(actions);
+    let bar = if compact_padding { bar.compact_padding() } else { bar };
+    let out = bar.show_footer(ui);
 
     let mut events = Vec::new();
     if let Some(at) = out.picked {

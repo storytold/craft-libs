@@ -70,6 +70,34 @@ fn split_at(direction: craft_ui::runtime::env::Direction, start: usize) -> Vec<R
 
 const WIDE: f32 = 400.0;
 
+// Compact padding changes only the space around the actions, leaving their square targets intact.
+#[trial]
+fn compact_footer_padding_preserves_action_targets_and_other_densities() {
+    use craft_theme::Size;
+
+    let shown = |density, compact| {
+        let seen = Rc::new(RefCell::new((Rect::NOTHING, Rect::NOTHING)));
+        let out = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let bar = FooterBar::actions([FooterAction::new(IconId::new("trash"), "Delete")]);
+            let bar = if compact { bar.compact_padding() } else { bar };
+            let result = bar.show_footer(ui);
+            *out.borrow_mut() = (result.response.rect, result.responses[0].rect);
+        });
+        fixture.density(density).room(Vec2::new(WIDE, 80.0)).settle();
+        let result = *seen.borrow();
+        result
+    };
+    let (normal, normal_button) = shown(Size::Compact, false);
+    let (tight, tight_button) = shown(Size::Compact, true);
+    assert!(tight.height() < normal.height(), "compact padding reduces the footer height");
+    assert_eq!(tight_button.size(), normal_button.size(), "the action target stays the same size");
+    let (comfortable, comfortable_button) = shown(Size::Comfortable, false);
+    let (unchanged, unchanged_button) = shown(Size::Comfortable, true);
+    assert_eq!(unchanged.size(), comfortable.size(), "comfortable padding is unchanged");
+    assert_eq!(unchanged_button.size(), comfortable_button.size(), "comfortable targets are unchanged");
+}
+
 /// A bar whose start group leaves an end group with an action that takes drops measures that group on one line and
 /// shows it inside the bar.
 #[trial]

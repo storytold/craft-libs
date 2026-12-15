@@ -215,6 +215,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     look: LayerRowLook,
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
     footer: Option<FooterFn<'a>>,
+    compact_footer_padding: bool,
     deletable: bool,
     focus_rows_on_press: bool,
 }
@@ -301,6 +302,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             look: LayerRowLook::default(),
             drops: None,
             footer: None,
+            compact_footer_padding: false,
             deletable: false,
             focus_rows_on_press: true,
         }
@@ -432,6 +434,12 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Use tighter outer padding for the built-in footer in compact density (off by default).
+    pub fn compact_footer_padding(mut self, enabled: bool) -> Self {
+        self.compact_footer_padding = enabled;
+        self
+    }
+
     /// The host's footer, in the panel's footer slot in place of the panel's own buttons: the panel then reports no
     /// `Footer` or `FooterDrop` and never calls `LayerTree::footer`.
     pub fn footer(mut self, footer: impl FnMut(&mut Ui) + 'a) -> Self {
@@ -511,6 +519,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             look,
             drops,
             footer: mut host_footer,
+            compact_footer_padding,
             deletable,
             focus_rows_on_press,
         } = self;
@@ -631,7 +640,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             .footer(|ui, _| match host_footer.as_mut() {
                 Some(footer) => footer(ui),
                 None => {
-                    let out = show_footer(ui, &cx, &words);
+                    let out = show_footer(ui, &cx, &words, compact_footer_padding);
                     events.borrow_mut().extend(out);
                 }
             })
