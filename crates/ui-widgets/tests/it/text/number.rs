@@ -829,7 +829,6 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
         diagnostic: String,
     }
 
-    let room = Vec2::new(480.0, 400.0);
     let popup_observation = |in_status_bar, leading_space| {
         let mut fixture = Fixture::new(move |ui| {
             let field = |ui: &mut Ui| {
@@ -872,7 +871,7 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
             thumb.left() >= track.left() - 1.0 && thumb.right() <= track.right() + 1.0,
             "the opening thumb stays inside its registered track after viewport fitting: {diagnostic}"
         );
-        let viewport = Rect::from_min_size(Pos2::ZERO, room);
+        let viewport = fixture.ctx().viewport_rect();
         assert!(
             slider.rect.left() >= viewport.left() && slider.rect.right() <= viewport.right(),
             "the fitted popup stays within the viewport's horizontal bounds: {diagnostic}"
