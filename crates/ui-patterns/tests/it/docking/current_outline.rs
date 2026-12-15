@@ -90,7 +90,9 @@ fn tabbed_group(config: DockConfig) -> Fixture {
 }
 
 fn stacked_groups(config: DockConfig) -> Fixture {
-    let root = Node::stack(vec![StackEntry::new(0), StackEntry { panel: 1, open: false, height: None }]);
+    let mut closed = StackEntry::new(1);
+    closed.open = false;
+    let root = Node::stack(vec![StackEntry::new(0), closed]);
     let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
     let specs = Tracked::new(Numbered);
     let mut fixture = Fixture::new(move |ui| {
