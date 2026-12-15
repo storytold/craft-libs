@@ -733,6 +733,50 @@ fn a_drag_from_the_slider_chevron_moves_the_value_and_its_release_closes_the_sli
     assert!(fixture.by_role(Role::SLIDER).is_empty(), "the release closed the slider");
 }
 
+/// Enter commits the chevron-owned scrub while its pointer is still down; later movement and release cannot edit it again.
+#[trial]
+fn enter_closing_a_popup_slider_commits_its_held_chevron_scrub_once() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let value = Rc::new(Cell::new(Some(50.0)));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown, seen) = (value.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let out = NumberField::new("Opacity", Bind::bound(&mut now))
+            .range(0.0..=100.0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_close_on_enter(true)
+            .show(ui);
+        shown.set(now);
+        seen.borrow_mut().extend(out.edit.events.iter().map(step_name));
+    });
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the slider chevron");
+    let by = Vec2::new(30.0, 0.0);
+    fixture.drag_hold_at(chevron.center(), by).settle();
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the held chevron drag opened the slider");
+    let held = value.get().expect("the number remains set");
+    assert_ne!(held, 50.0, "the chevron scrub changed the number before Enter");
+
+    events.borrow_mut().clear();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_role(Role::SLIDER).is_empty(), "Enter closed the popup slider");
+    assert!(fixture.focused().is_some(), "the field's text receives focus after Enter");
+    assert_eq!(value.get(), Some(held), "Enter kept the current scrub value");
+    assert_eq!(events.borrow().iter().filter(|event| **event == "commit").count(), 1, "the active scrub committed once");
+    assert_eq!(events.borrow().last().copied(), Some("commit"), "the commit is the gesture's terminal event");
+
+    events.borrow_mut().clear();
+    let after = chevron.center() + by + Vec2::new(40.0, 16.0);
+    fixture.frame(vec![Event::PointerMoved(after)]).settle();
+    fixture.release_at(after);
+    assert!(events.borrow().is_empty(), "later pointer movement and release did not edit a committed scrub");
+    assert_eq!(value.get(), Some(held), "later pointer movement and release kept the committed value");
+}
+
 /// How the popup slider is closed after a click near its track's end raised the value.
 #[derive(Clone, Copy, Debug)]
 enum SliderClose {
