@@ -11,7 +11,7 @@ use craft_ui::bars::{
     path_crumbs,
 };
 use craft_ui::buttons::{Button, IconButton, Link};
-use craft_ui::choice::Checkbox;
+use craft_ui::choice::{Checkbox, Segmented};
 use craft_ui::contract::{Bind, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::Field;
@@ -34,6 +34,41 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const SLACK: f32 = 0.5;
+
+/// A click on a segment of a tool bar, by the pointer or by its accessibility action, picks the tool and leaves the
+/// keyboard where it was, as production's buttons did, so Space after a tool pick still plays (L-205); a segment in an
+/// options bar takes the focus on its accessibility click.
+#[trial]
+fn a_click_on_a_tool_bar_segment_leaves_the_focus_where_it_was() {
+    let run = |kind: BarKind| {
+        let picked = Rc::new(Cell::new(0u8));
+        let seen = picked.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            Button::new("Play").show(ui);
+            Bar::new("Tools", kind).show(ui, |ui, _| {
+                let entries = [Entry::new(0u8, "Draw"), Entry::new(1u8, "Paint")];
+                let mut tool = seen.get();
+                Segmented::new("Tool", Bind::bound(&mut tool), &entries).show(ui);
+                seen.set(tool);
+            });
+        });
+        fixture.settle();
+        let play = fixture.by_label("Play").expect("the Play button");
+        fixture.access(AccessActionKind::Focus, &play).settle();
+        let before = fixture.focused_stop().map(|(id, _)| id);
+        assert!(before.is_some(), "Play holds the focus");
+        let paint = fixture.by_label("Paint").expect("the Paint segment");
+        fixture.click(&paint).settle();
+        assert_eq!(picked.get(), 1, "the click picks the tool");
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), before, "a pointer click leaves the focus on Play");
+        let draw = fixture.by_label("Draw").expect("the Draw segment");
+        fixture.access(AccessActionKind::Click, &draw).settle();
+        assert_eq!(picked.get(), 0, "the accessibility click picks the tool");
+        fixture.focused_stop().map(|(id, _)| id) == before
+    };
+    assert!(run(BarKind::Tool), "an accessibility click on a tool bar's segment leaves the focus on Play");
+    assert!(!run(BarKind::Options), "an options bar's segment takes it");
+}
 
 /// The picker shares one focus and anchor across both glyphs, while the same response still opens Reset on right-click.
 #[trial]

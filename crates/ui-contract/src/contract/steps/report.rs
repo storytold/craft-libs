@@ -1,5 +1,6 @@
 //! Step 16, report: the AccessKit node and its sub-nodes.
 
+use super::ShapeKind;
 use super::stops::takes_focus;
 use crate::contract::cx::{CxCore, Decls, PartExtras};
 use crate::contract::run::{ErasedPass, TypeFacts};
@@ -44,6 +45,11 @@ fn command_facts<'a>(ctx: &egui::Context, command: &'a ResolvedCommand) -> (Opti
     #[cfg(not(feature = "testing"))]
     let _ = ctx;
     (command.hint.as_deref(), text)
+}
+
+/// Whether a press on a shape that senses `sense` leaves key focus where it is (`PressFocus::Keep`).
+fn keeps_focus(sense: Sense) -> bool {
+    sense.contains(Sense::KEEP_FOCUS) && !sense.contains(Sense::TAKE_FOCUS)
 }
 
 /// The message of a validity that warns, refuses or errs, and whether it warns.
@@ -266,6 +272,10 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         }
     } else {
         access::report(ctx, &own);
+        // A collection's own Click asks for the focus, its lead row's with it; a row's click is the row node's.
+        if keeps_focus(input.sense) && p.shape() != ShapeKind::Item {
+            keys::register_keeps_focus(ctx, id);
+        }
         if let Some(group) = group_place {
             focus::takes_group_position(ctx, id, group);
         }
@@ -451,6 +461,9 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face
         parent: node.under.map_or(parent, |under| access::sub_node_id(core.id, under)),
     };
     access::report_sub(&core.ctx, &decl);
+    if declared.is_some_and(|(decl, _)| keeps_focus(decl.sense)) {
+        keys::register_keeps_focus(&core.ctx, access::sub_node_id(core.id, node.part));
+    }
     // A part with a tooltip (`PartBuilder::tooltip`) has a hint, as a component with one does: the flag rides beside
     // the node, as the component's does.
     let own = declared.is_some_and(|(_, extras)| extras.tooltip.as_ref().is_some_and(|tip| !tip.spec().text.as_str().is_empty()));

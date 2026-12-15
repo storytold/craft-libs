@@ -1181,6 +1181,9 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let (holder_widget, text_keys) = text_holder(id, &parts, keys, drafting);
     let keeps = env.values.get::<crate::contract::PressKeepsFocus>().0 && !focus::takes_letters(&keys);
     let own = own_sense(e, resolved, inert, keeps);
+    if keeps {
+        parts.decls.keep_focus();
+    }
     // The collection handles a row's click, but its access node must still offer the redirected action.
     let unnarrowed = own;
     // An item never senses the whole row for a press: the collection's root takes the click and the focus (17.2). It

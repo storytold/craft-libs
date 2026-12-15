@@ -49,6 +49,17 @@ pub(crate) fn register_disabled(ctx: &Context, node: Id) {
     });
 }
 
+/// Marks the node registered by `register_node` as one a press on which leaves key focus where it is
+/// (`Sense::KEEP_FOCUS`): a Click request acts on it and leaves the focus too, as a pointer click does.
+pub(crate) fn register_keeps_focus(ctx: &Context, node: Id) {
+    crate::runtime::replay::journal(ctx, || node, |ctx, &node| register_keeps_focus(ctx, node));
+    current(ctx, |stage| {
+        if let Some(entry) = stage.nodes.get_mut(&node_key(node)) {
+            entry.keeps_focus = true;
+        }
+    });
+}
+
 /// Registers an AccessKit node so a request that targets it reaches `owner`.
 pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<PartRef>, focusable: bool, numeric: bool) {
     crate::runtime::replay::journal(
@@ -58,6 +69,9 @@ pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<Par
     );
     crate::runtime::replay::note_node_owner(ctx, owner);
     current(ctx, |stage| {
-        stage.nodes.insert(node_key(node), Node { owner, part, focusable, numeric, enabled: true, expanded: None, toggle: None, item: None });
+        stage.nodes.insert(
+            node_key(node),
+            Node { owner, part, focusable, numeric, enabled: true, keeps_focus: false, expanded: None, toggle: None, item: None },
+        );
     });
 }
