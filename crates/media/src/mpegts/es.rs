@@ -980,6 +980,11 @@ impl Splitter {
                 }
                 _ => {
                     // lost sync: look for the next header from the following byte
+                    if self.next_frame == Some(at) {
+                        // the open frame ended where its own header said it would: close
+                        // it there, not at the next sync found past the damage
+                        self.close(at);
+                    }
                     self.next_frame = None;
                     self.skipped += 1;
                     let next = self.buf[i + 1..].iter().position(|&b| {
@@ -1119,8 +1124,30 @@ impl Splitter {
 
     /// End of stream: close the open unit.
     pub fn finish(&mut self) {
+        self.finish_inner(false);
+    }
+
+    /// End of stream known to cut the last PES packet short (a truncated or damaged
+    /// tail): a unit whose end no frame header describes was only partly received,
+    /// so it is dropped rather than closed short. Framed audio already drops a
+    /// truncated last frame in [`Splitter::finish`] by its frame length, and Opus
+    /// drops a unit whose payload overruns; an Opus unit that runs to the PES end
+    /// has no known end and goes too.
+    pub fn finish_truncated(&mut self) {
+        self.finish_inner(true);
+    }
+
+    fn finish_inner(&mut self, drop_open: bool) {
         if self.mode == Mode::Opus {
-            self.close_opus(self.es_pos);
+            if drop_open
+                && self.next_frame.is_none()
+                && let Some(o) = self.open.take()
+            {
+                self.skipped += self.es_pos.saturating_sub(o.start);
+                self.open_trim = (0, 0);
+            } else {
+                self.close_opus(self.es_pos);
+            }
             return;
         }
         self.settle_pending();
@@ -1134,6 +1161,14 @@ impl Splitter {
                 self.skipped += self.es_pos - o.start;
                 self.open = None;
             }
+        }
+        if drop_open
+            && !matches!(self.mode, Mode::Audio(_))
+            && let Some(o) = self.open.take()
+        {
+            self.skipped += self.es_pos.saturating_sub(o.start);
+            self.open_trim = (0, 0);
+            return;
         }
         self.close(end);
     }

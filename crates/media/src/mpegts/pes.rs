@@ -5,6 +5,9 @@
 pub(crate) struct PesHeader {
     /// Bytes from the packet start code to the first payload byte.
     pub header_len: usize,
+    /// `PES_packet_length`: bytes after the length field, so the whole packet is
+    /// `6 + packet_len` bytes; 0 means unbounded (the packet ends at the next unit start).
+    pub packet_len: usize,
     /// Raw 33-bit timestamps.
     pub pts: Option<i64>,
     pub dts: Option<i64>,
@@ -25,8 +28,9 @@ pub(crate) fn parse(b: &[u8]) -> Option<PesHeader> {
     if b.len() < 6 || b[0] != 0 || b[1] != 0 || b[2] != 1 {
         return None;
     }
+    let packet_len = usize::from(u16::from_be_bytes([b[4], b[5]]));
     if plain_stream(b[3]) {
-        return Some(PesHeader { header_len: 6, pts: None, dts: None });
+        return Some(PesHeader { header_len: 6, packet_len, pts: None, dts: None });
     }
     if b.len() >= 9 && b[6] & 0xC0 == 0x80 {
         // ISO/IEC 13818-1 syntax
@@ -42,7 +46,7 @@ pub(crate) fn parse(b: &[u8]) -> Option<PesHeader> {
                 dts = Some(timestamp(&b[14..19]));
             }
         }
-        return Some(PesHeader { header_len, pts, dts });
+        return Some(PesHeader { header_len, packet_len, pts, dts });
     }
     // ISO/IEC 11172-1 syntax: stuffing, STD buffer, timestamps
     let mut p = 6;
@@ -73,7 +77,7 @@ pub(crate) fn parse(b: &[u8]) -> Option<PesHeader> {
         0 if c == 0x0F => p += 1,
         _ => return None,
     }
-    Some(PesHeader { header_len: p, pts, dts })
+    Some(PesHeader { header_len: p, packet_len, pts, dts })
 }
 
 #[cfg(test)]
