@@ -2009,7 +2009,14 @@ impl Component for BezierOverlay<'_> {
                 marks.push(handle_mark(path, shown.knot, shown.at, other_fill));
             }
         }
-        let looks = MarkLooks { anchor: anchor_look.clone(), control: control_look.clone(), line: style.line, halo: Halo::of(style), circles, solid_ends: !hollow };
+        let looks = MarkLooks {
+            anchor: anchor_look.clone(),
+            control: control_look.clone(),
+            line: style.line,
+            halo: Halo::of(style),
+            circles,
+            solid_ends: !hollow,
+        };
         let key = (looks, marks);
         draw.kept_mesh(cx.id.with("marks"), &key, |shapes| {
             let (looks, marks) = &key;
