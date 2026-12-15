@@ -402,6 +402,10 @@ impl Default for PressState {
 /// The longest gap between presses that still count as one multi-click, in seconds.
 pub const MULTI_CLICK_TIME: f64 = 0.3;
 
+/// The longest a press may stay down within slop and still be a click, in seconds (egui's longest click): a press
+/// held longer on a part that senses a drag starts the drag where the pointer is.
+pub const MAX_CLICK_TIME: f64 = 0.8;
+
 /// The longest the fingers of a multi-finger tap may stay down, in seconds.
 pub const MULTI_TAP_TIME: f64 = 0.5;
 
@@ -499,12 +503,21 @@ pub struct PassInput<'a> {
     pub held: bool,
     /// A reason the captured press ends now.
     pub cancel: Option<PressCancel>,
+    /// The pass time, in seconds, on the clock of [`PressStart::time`]: a press held past [`MAX_CLICK_TIME`] by then
+    /// starts its drag. `None` leaves a press within slop held however long it stays down.
+    pub time: Option<f64>,
 }
 
 impl<'a> PassInput<'a> {
-    /// A pass with these events, no movement and no cancel.
+    /// A pass with these events, no movement, no cancel and no time.
     pub const fn new(events: &'a [PointerEvent], slop: f32, pos: Pos2, held: bool) -> Self {
-        PassInput { events, slop, pos, delta: Vec2::ZERO, held, cancel: None }
+        PassInput { events, slop, pos, delta: Vec2::ZERO, held, cancel: None, time: None }
+    }
+
+    /// The pass time, on the clock of the presses' [`PressStart::time`].
+    pub const fn time(mut self, time: f64) -> Self {
+        self.time = Some(time);
+        self
     }
 
     /// The pointer movement of the pass.
@@ -638,6 +651,21 @@ impl<T> Open<T> {
         }
     }
 
+    /// The press has stayed down until `now`: past [`MAX_CLICK_TIME`], a target that senses a drag starts one within
+    /// slop, as egui's drag does. A silent press leaves its click to the shape above, which passes it on only by a move.
+    fn hold(&mut self, now: f64) {
+        if self.released_at.is_none()
+            && !self.dragging
+            && !self.abandoned
+            && !self.silent
+            && self.passing.is_none()
+            && self.sense.contains(Sense::DRAG)
+            && now - self.start.time > MAX_CLICK_TIME
+        {
+            self.dragging = true;
+        }
+    }
+
     /// A release now is a click.
     fn clicks(&self) -> bool {
         !self.dragging && !self.abandoned && !self.left && self.passing.is_none() && self.sense.contains(Sense::CLICK)
@@ -763,6 +791,11 @@ impl<T: Copy> PressMachine<T> {
         } else if let (Some(reason), Some(open)) = (input.cancel, self.open) {
             cancelled = Some((open.target, open.start, reason, open.silent, open.dragging));
             self.open = None;
+        }
+        // The press was held through to this pass: judged before its events, so a release in this pass after the hold
+        // ends a drag, not a click.
+        if let (Some(open), Some(now)) = (&mut self.open, input.time) {
+            open.hold(now);
         }
         for event in input.events {
             match *event {
@@ -1108,6 +1141,33 @@ mod tests {
             "coming back does not bring the click back"
         );
         assert_eq!(phases(&[&[press(0.0, 1.0)], &[moved(0.0)], &[up(0.0)]], Sense::CLICK), "D H R!", "a press that stays in still clicks");
+    }
+
+    /// A press held past the longest click within slop starts the drag of a part that senses one, as egui's did, so a
+    /// slow small drag of a fader moves it (L-204); its release is no click. A part that only clicks keeps its click.
+    #[test]
+    fn a_press_held_past_the_longest_click_starts_its_drag_within_slop() {
+        let near = SLOP / 2.0;
+        let run = |sense: Sense, wait: f64| {
+            let mut machine = PressMachine::new();
+            let mut timed = |events: &[PointerEvent], time: f64| {
+                machine.step(PassInput::new(events, SLOP, pos2(near, 0.0), true).time(time), |_, _| Some(PressPick::new(1u8, sense)))
+            };
+            timed(&[press(0.0, 1.0)], 1.0);
+            let held = timed(&[moved(near)], 1.0 + wait);
+            let up = timed(&[up(near)], 1.0 + wait);
+            (held.phase, up)
+        };
+        let late = MAX_CLICK_TIME * 2.0;
+        let (held, up) = run(Sense::CLICK | Sense::DRAG, late);
+        assert!(matches!(held, Some(PressPhase::DragStart { pos, .. }) if pos == pos2(near, 0.0)), "{held:?}");
+        assert!(up.dragging && up.activated.is_none(), "the release ends the drag with no click: {up:?}");
+        let (held, up) = run(Sense::CLICK | Sense::DRAG, MAX_CLICK_TIME / 2.0);
+        assert!(matches!(held, Some(PressPhase::Held { .. })), "a short press within slop is still held: {held:?}");
+        assert_eq!(up.activated, Some(1), "and clicks");
+        let (held, up) = run(Sense::CLICK, late);
+        assert!(matches!(held, Some(PressPhase::Held { .. })), "a click-only part never drags: {held:?}");
+        assert_eq!(up.activated, Some(1));
     }
 
     #[test]

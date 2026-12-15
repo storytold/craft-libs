@@ -1227,6 +1227,7 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         .frame
         .as_ref()
         .map_or((0.0, egui::Vec2::ZERO, None, craft_behavior::Buttons::empty()), |frame| (frame.slop, frame.delta, frame.pos, frame.buttons));
+    let time = pass_pointer.frame.as_ref().map(|frame| frame.time);
     let (body_layer, host_cancel) = with_arena(ctx, arena, pass_nr, |state| (state.layer, std::mem::take(&mut state.host_cancel)));
     let cancel = if enabled { pointer::cancel_of_pass(ctx).or(host_cancel) } else { Some(craft_behavior::PressCancel::Disabled) };
     let xf = body_layer.and_then(|layer| areas::layer_map(ctx, layer));
@@ -1244,7 +1245,7 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         // A press open when the pass began, on another arena, takes the hover from this one.
         let others_press = captured && state.machine.target().is_none();
         let pos = pos.unwrap_or(Pos2::ZERO);
-        let input = PassInput::new(
+        let mut input = PassInput::new(
             &pass_pointer.events,
             slop,
             pos,
@@ -1252,6 +1253,9 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         )
         .delta(delta)
         .cancel(cancel);
+        if let Some(time) = time {
+            input = input.time(time);
+        }
         let mut machine = std::mem::take(&mut state.machine);
         let step = machine.step(input, |at, button| {
             // The press-target rule (8.3): a press's click and its drag each start on one root, the one whose shape
