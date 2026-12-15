@@ -33,6 +33,9 @@
 //! is still readable. [`write_v12`] and [`write_v6`] produce files in the same layouts (used by
 //! the tests and fuzz seeds; exporting brushes reuses them).
 
+mod source;
+pub use source::{AbrVisitEvent, AbrVisitLimits, AbrVisitSummary, visit_source};
+
 use crate::compression::{Compression, PlaneLayout, decode_planes, encode_planes};
 use crate::descriptor::{Descriptor, Value, VersionedDescriptor};
 use crate::error::{PsdError, Result};
