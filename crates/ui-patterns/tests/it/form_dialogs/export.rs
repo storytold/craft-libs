@@ -334,10 +334,7 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     assert_eq!(viewport.size(), smaller_window, "the fixture applies the requested smaller viewport");
     let fitted_dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog fitted to the smaller window").rect;
     assert!(
-        fitted_dialog.min.x >= viewport.min.x
-            && fitted_dialog.min.y >= viewport.min.y
-            && fitted_dialog.max.x <= viewport.max.x
-            && fitted_dialog.max.y <= viewport.max.y,
+        viewport.contains_rect(fitted_dialog),
         "the resizable saved dialog fits inside the actual viewport {viewport:?}: {sized_dialog:?} -> {fitted_dialog:?}"
     );
     assert!(
