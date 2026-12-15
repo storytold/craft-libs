@@ -406,6 +406,8 @@ pub struct TimelineRuler<'a> {
     /// Scrubbing snaps to these targets (Premiere with Snap on).
     #[prop]
     snap: Option<&'a SnapTargets>,
+    /// What the playhead alone snaps to, and whether it does so without Shift ([`scrub_snap`](Self::scrub_snap)).
+    scrub_snap: Option<(&'a SnapTargets, bool)>,
     /// The tooltip of the work-area parts.
     #[prop(into)]
     work_area_tooltip: Option<Label>,
@@ -460,6 +462,7 @@ impl<'a> TimelineRuler<'a> {
             render_bar: &[],
             split_marks: SplitMarks::default(),
             snap: None,
+            scrub_snap: None,
             work_area_tooltip: None,
             work_area_key: None,
             playhead_key: None,
@@ -476,6 +479,15 @@ impl<'a> TimelineRuler<'a> {
         .ltr_axis()
     }
 
+    /// Snaps the playhead to `targets`, in place of [`snap`](Self::snap)'s: `always`, or else only while Shift is held,
+    /// so it scrubs freely and stops at a cut on demand. They are what the playhead snaps to, so the playhead itself is
+    /// not among them: every one of them counts, also one at the time the playhead is on.
+    #[must_use]
+    pub fn scrub_snap(mut self, targets: &'a SnapTargets, always: bool) -> Self {
+        self.scrub_snap = Some((targets, always));
+        self
+    }
+
     /// Names the In and Out ends of the monitor look's marked range for automation with `start` and `end`, whole keys
     /// the host supplies, in place of `<key>.inEnd` and `<key>.outEnd`.
     #[must_use]
@@ -489,9 +501,17 @@ impl<'a> TimelineRuler<'a> {
         marked_range(self.in_out, axis.format.rate, axis.end)
     }
 
-    /// The times a drag of `moving` on `axis` snaps to: the app's targets, else with Shift what the ruler itself shows
-    /// (the marked span's edges, the work area's ends and the playhead), less the dragged range's own times.
+    /// The times a drag of `moving` on `axis` snaps to: the app's targets (the playhead's own, when it has them), else
+    /// with Shift what the ruler itself shows (the marked span's edges, the work area's ends and the playhead), less the
+    /// dragged range's own times.
     fn targets(&self, shift: bool, playhead: Tick, moving: Moving, axis: &TimeAxis) -> Option<Vec<Tick>> {
+        let scrubbed = self.scrub_snap.filter(|_| moving == Moving::Playhead);
+        if scrubbed.is_some_and(|(_, always)| !always && !shift) {
+            return None;
+        }
+        if let Some((targets, _)) = scrubbed {
+            return Some(targets.times().collect());
+        }
         if let Some(targets) = self.snap {
             let mut times: Vec<Tick> = targets.times().collect();
             // The playhead is one of the app's targets for everything else; dragging it, it would snap onto its own

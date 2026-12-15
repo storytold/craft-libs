@@ -745,10 +745,17 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
             (f.ins, f.del) = rev_marks(doc, props);
             f.fmt_change = props.fmt_change.as_deref().map(|c| {
                 let mut old = fmt_of(&doc.styles, &c.old, in_code);
-                // Like the run itself: a monospaced font stays a font of its name, not the code flag.
-                if opts.chars && old.code {
-                    old.code = false;
-                    old.font = effective(&doc.styles, &c.old).shown_font().map(Arc::from);
+                if opts.chars {
+                    // Like the run itself: a monospaced font stays a font of its name, not the code flag.
+                    if old.code {
+                        old.code = false;
+                        old.font = effective(&doc.styles, &c.old).shown_font().map(Arc::from);
+                    }
+                    // Hidden is carried in extra for the run itself; the old formatting needs it
+                    // too, or a hidden run changed while hidden reports its old state as visible.
+                    if effective(&doc.styles, &c.old).hidden == Some(true) {
+                        old.extra.get_or_insert_with(Default::default).hidden = Some(true);
+                    }
                 }
                 Box::new(FmtChange { mark: rev_mark(doc, c.rev), old })
             });

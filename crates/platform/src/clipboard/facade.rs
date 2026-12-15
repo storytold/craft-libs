@@ -96,9 +96,14 @@ impl Clipboard {
     /// The first of `mimes` the clipboard holds, within [`ClipboardLimits::text_bytes`] for text
     /// types and [`ClipboardLimits::image_bytes`] for the rest.
     ///
-    /// Runs synchronously on the calling thread; prefer [`try_read_later`](Self::try_read_later)
-    /// on the UI thread for large or encoded formats (on X11 an incremental transfer is capped at a
-    /// short synchronous wait and returns `Ok(None)` if it does not finish in time).
+    /// Runs synchronously on the calling thread. Prefer [`try_read_later`](Self::try_read_later)
+    /// on the UI thread for large or encoded formats. With `SystemClipboard` on X11, RTF, encoded
+    /// formats (SVG, PDF, PNG, EMF, EPS), and file lists share a short wait for X11 selection
+    /// requests. The wait starts before the backend tries any type in `mimes`, and earlier arboard
+    /// reads of text, HTML or bitmaps can use it up. When the wait expires, unfinished incremental
+    /// transfers count as absent and the backend skips new requests for the covered formats.
+    /// Arboard reads can still run after it expires. The wait does not bound the filesystem checks
+    /// made after a file list arrives.
     pub fn read(&mut self, mimes: &[&str]) -> Result<Option<Flavor>, ClipboardError> {
         let Some(flavor) = self.backend.read(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
         let cap = read_limit(&self.limits, &[&*flavor.mime]);
@@ -196,8 +201,12 @@ impl Clipboard {
     /// it with what was written (an image by [`image_signature`]); for a pasted image the app
     /// already read, [`is_ours`](Self::is_ours) answers without another read.
     ///
-    /// When ownership cannot be told from a marker, the fallback content read is synchronous (on
-    /// X11, capped at the same short wait for incremental transfers as [`read`](Self::read)).
+    /// The check runs synchronously. After an X11 write, `SystemClipboard` reads back the text,
+    /// HTML, file list or PNG it wrote with one read capped at the short wait for incremental
+    /// transfers, and compares a PNG by its decoded size and pixels. If that read times out or
+    /// fails, this method returns `false` without another read. The fallback read runs only when
+    /// the backend cannot tell ownership itself ([`ClipboardBackend::owns`] returns `None`), and it
+    /// reads the flavor written last through the backend's normal read path.
     // vectorcraft: crates/ui-egui/src/sysclip.rs:25 SystemClipboard::holds_ours
     pub fn holds_ours(&mut self) -> bool {
         if self.ours.is_none() {
