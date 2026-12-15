@@ -906,6 +906,14 @@ pub enum CharacterChange {
     CharSpacing(f32),
 }
 
+impl CharacterChange {
+    /// The OpenType feature `tag` switched `on`: what a host's [`OpenTypeRow`] reports, since the
+    /// non-exhaustive [`CharacterChange::OpenType`] variant cannot be built outside this crate.
+    pub fn opentype(tag: &'static str, on: bool) -> Self {
+        CharacterChange::OpenType { tag, on }
+    }
+}
+
 /// What the Character controls did this pass.
 #[non_exhaustive]
 pub struct CharacterControlsOutput {

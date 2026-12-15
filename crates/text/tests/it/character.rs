@@ -533,7 +533,7 @@ fn a_host_adds_opentype_rows_after_the_framework_eight() {
             OpenTypeRow::new("Kana", "text", Some(false), |on| {
                 CharacterChange::Digits(if on { "devanagari".to_owned() } else { "western".to_owned() })
             }),
-            OpenTypeRow::new("Roman Italics", "text_italic", Some(true), |on| CharacterChange::OpenType { tag: "ital", on }),
+            OpenTypeRow::new("Roman Italics", "text_italic", Some(true), |on| CharacterChange::opentype("ital", on)),
         ];
         let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(rows).show(ui);
         sink.borrow_mut().extend(out.edits.into_iter().filter_map(|event| event.value().cloned()));
@@ -612,9 +612,8 @@ fn a_disabled_host_opentype_row_takes_no_keyboard_or_access_action() {
     let mut fixture = Fixture::new(move |ui| {
         let values = CharacterValues::default();
         let rows = vec![
-            OpenTypeRow::new("Kana", "text", Some(false), |on| CharacterChange::OpenType { tag: "hkna", on }),
-            OpenTypeRow::new("Proportional Metrics", "text", Some(true), |on| CharacterChange::OpenType { tag: "palt", on })
-                .disabled("Not available"),
+            OpenTypeRow::new("Kana", "text", Some(false), |on| CharacterChange::opentype("hkna", on)),
+            OpenTypeRow::new("Proportional Metrics", "text", Some(true), |on| CharacterChange::opentype("palt", on)).disabled("Not available"),
         ];
         let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(rows).show(ui);
         sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()));
@@ -634,7 +633,7 @@ fn a_disabled_host_opentype_row_takes_no_keyboard_or_access_action() {
 
     let kana = fixture.by_label("Kana").expect("the enabled host row is drawn");
     fixture.access(AccessActionKind::Click, &kana).settle();
-    assert_eq!(*edits.borrow(), vec![CharacterChange::OpenType { tag: "hkna", on: true }], "the enabled host row takes the same access action");
+    assert_eq!(*edits.borrow(), vec![CharacterChange::opentype("hkna", true)], "the enabled host row takes the same access action");
 }
 
 /// A host's row that is unavailable draws greyed with its own checked state and reports nothing when
@@ -648,10 +647,8 @@ fn a_disabled_host_opentype_row_shows_its_state_and_reports_nothing() {
     let sink = edits.clone();
     let mut fixture = Fixture::new(move |ui| {
         let values = CharacterValues::default();
-        let rows = vec![
-            OpenTypeRow::new("Proportional Metrics", "text", Some(true), |on| CharacterChange::OpenType { tag: "palt", on })
-                .disabled("Not available"),
-        ];
+        let rows =
+            vec![OpenTypeRow::new("Proportional Metrics", "text", Some(true), |on| CharacterChange::opentype("palt", on)).disabled("Not available")];
         let out = CharacterControls::new("Character", &values, &[], &[]).opentype_rows(rows).show(ui);
         sink.borrow_mut().extend(out.edits.into_iter().filter_map(|event| event.value().cloned()));
     });
