@@ -10,7 +10,7 @@ use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{DataColor, TypeRole};
-use craft_ui::value_drag::{Neighbours, OffThumbs, Order, Thumb, ThumbRow, TrackFace};
+use craft_ui::value_drag::{Neighbours, OffThumbs, Thumb, ThumbRow, TrackFace};
 use egui::{Color32, Ui};
 
 use crate::layer_style::BlendIfRange;
@@ -63,9 +63,13 @@ impl BlendIfRange {
 /// triangle. The readout ("0 / 20    255": a split side as "low / high") sits above the bar at the trailing end. The
 /// bar never mirrors: it is a tone scale.
 ///
+/// The black and the white handles move over the whole scale and pass each other; only the two halves of one handle
+/// keep their order.
+///
 /// - Pointer: a press picks the nearest handle, and on a triangle of coinciding halves the half on its side of the
-///   tip. A drag moves the handle's pair to the pointer, keeping the spread; while Alt is held, the half alone. A
-///   handle pushes the handles it runs into along, so the order holds. One gesture per drag; Esc cancels. A tap
+///   tip. Where the black and the white handle share a level, a press takes the one drawn on its side of the tip (two
+///   whole triangles: black left, white right). A drag moves the handle's pair to the pointer, keeping the spread;
+///   while Alt is held, the half alone, which pushes the other half along. One gesture per drag; Esc cancels. A tap
 ///   focuses the nearest handle and moves nothing.
 /// - Keys: the four handles are Tab stops in order. Arrows, Page keys, Home, End and the wheel move the focused
 ///   handle's pair, Shift by ten levels; with Alt the focused half alone.
@@ -111,12 +115,11 @@ impl<'a> BlendIfBar<'a> {
                 });
             }
             let named = |handle: &str| Label::from(craft_i18n::fmt(words.handle.as_str(), &[("handle", handle), ("layer", label.as_str())]));
-            let ordered = |below, above| Order::between(below, above, 0.0);
             let thumbs = [
-                Thumb::new(named(words.black_low.as_str())).face(gray(BLACK_FACE)).split().order(ordered(None, Some(2))),
-                Thumb::new(named(words.black_high.as_str())).face(gray(BLACK_FACE)).order(ordered(Some(0), Some(2))),
-                Thumb::new(named(words.white_low.as_str())).face(gray(WHITE_FACE)).split().order(ordered(Some(1), None)),
-                Thumb::new(named(words.white_high.as_str())).face(gray(WHITE_FACE)).order(ordered(Some(1), None)),
+                Thumb::new(named(words.black_low.as_str())).face(gray(BLACK_FACE)).split(),
+                Thumb::new(named(words.black_high.as_str())).face(gray(BLACK_FACE)),
+                Thumb::new(named(words.white_low.as_str())).face(gray(WHITE_FACE)).split(),
+                Thumb::new(named(words.white_high.as_str())).face(gray(WHITE_FACE)),
             ];
             let ramp = [gray(0), gray(255)];
             let shown = ThumbRow::new(Bind::bound(&mut row), LEVELS)

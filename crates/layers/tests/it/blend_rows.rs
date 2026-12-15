@@ -304,3 +304,26 @@ fn locks_grey_out_and_send_nothing_where_the_document_takes_none() {
         assert!(edits.is_empty(), "{width} pt dock sends nothing on a disabled lock: {edits:?}");
     }
 }
+
+/// A group, or a layer with a lock on, keeps the panel's Tab order: Tab in Opacity does not jump to Fill
+/// (photocraft#19889).
+#[trial]
+fn tab_in_opacity_keeps_the_panels_order_for_a_group_or_a_locked_layer() {
+    for locked in [false, true] {
+        let modes = FakeLayers::sample().blend_modes(locked, "normal");
+        let mut properties = LayerProperties::new("normal");
+        properties.editable = true;
+        properties.group = !locked;
+        properties.locks.position = locked;
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_width(320.0);
+            let _ = BlendRows::new(Some(&properties), &modes).show(ui);
+        });
+        fixture.settle();
+        let opacity = fixture.by_label("Opacity").expect("the Opacity field shows");
+        fixture.click(&opacity).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let fill = fixture.by_label("Fill").expect("the Fill field shows").node;
+        assert!(fixture.tree().focused_key() != fill, "Tab in Opacity keeps the panel's order (locked: {locked})");
+    }
+}
