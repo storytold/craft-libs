@@ -387,6 +387,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// whichever codec the field reads with: a rotation angle or an offset from a neutral value.
     #[prop(flag)]
     explicit_plus: bool,
+    /// [`explicit_plus`](Self::explicit_plus) only for a value of at least this as written (`NumberCodec::plus_from`):
+    /// Exposure's fields write "+1" and "+1.23" but "0.5". Off by default.
+    #[prop(quantity = "value")]
+    plus_from: Option<f64>,
     /// A leading `+` sets an absolute number without changing the displayed sign. Off by default.
     #[prop]
     leading_plus_absolute: bool,
@@ -516,6 +520,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             truncate_display: None,
             fixed_decimals: None,
             explicit_plus: false,
+            plus_from: None,
             leading_plus_absolute: false,
             whole_percent_typing: false,
             name_number: None,
@@ -819,7 +824,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let codec = if self.numeric_only { codec.numeric_only() } else { codec };
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
-        if self.explicit_plus { codec.explicit_plus() } else { codec }
+        match self.plus_from {
+            Some(least) => codec.plus_from(least),
+            None if self.explicit_plus => codec.explicit_plus(),
+            None => codec,
+        }
     }
 
     /// [`number_codec`](Self::number_codec) before the field's sign rule.

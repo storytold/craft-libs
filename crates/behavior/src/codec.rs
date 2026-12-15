@@ -229,6 +229,9 @@ pub struct NumberCodec {
     round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
+    /// The least value written with its `+` while `plus` is on ([`NumberCodec::plus_from`]); every positive value when
+    /// `None`.
+    plus_from: Option<f64>,
     /// The value empty text reads as ([`NumberCodec::empty_as`]); `None` reads it as no value.
     empty: Option<f64>,
     /// Only decimal digits, the locale decimal mark and a minus may be inserted.
@@ -254,6 +257,7 @@ impl fmt::Debug for NumberCodec {
             .field("round_trip_f32", &self.round_trip_f32)
             .field("numeric_only", &self.numeric_only)
             .field("plus", &self.plus)
+            .field("plus_from", &self.plus_from)
             .field("absolute_plus", &self.absolute_plus)
             .field("whole_percent", &self.whole_percent)
             .field("custom", &self.custom.is_some())
@@ -348,6 +352,7 @@ impl NumberCodec {
             colon_ratio: false,
             round_trip_f32: false,
             plus: false,
+            plus_from: None,
             empty: None,
             numeric_only: false,
             absolute_plus: false,
@@ -369,6 +374,15 @@ impl NumberCodec {
     /// input, including the sign.
     pub fn explicit_plus(mut self) -> Self {
         self.plus = true;
+        self
+    }
+
+    /// [`explicit_plus`](Self::explicit_plus) for the values of at least `least` as written ("+1", "+1.23"); a smaller
+    /// positive value is written unsigned ("0.5"), as is zero, and a negative value keeps its minus. Typed text reads
+    /// as with `explicit_plus`: a leading `+` is the number's sign.
+    pub fn plus_from(mut self, least: f64) -> Self {
+        self.plus = true;
+        self.plus_from = Some(least);
         self
     }
 
@@ -584,6 +598,11 @@ impl NumberCodec {
     pub fn writes_sign(&self) -> bool {
         self.plus
     }
+
+    /// Whether the positive value `written` (as the codec writes it) is written with its `+`.
+    fn signs(&self, written: f64) -> bool {
+        self.plus && written > 0.0 && self.plus_from.is_none_or(|least| written >= least)
+    }
 }
 
 impl Default for NumberCodec {
@@ -603,7 +622,7 @@ impl Codec for NumberCodec {
                 return String::new();
             }
             let shown = number.to_string().replace('.', &self.reader.decimal_separator().to_string());
-            return if self.plus && number > 0.0 { format!("+{shown}") } else { shown };
+            return if self.signs(f64::from(number)) { format!("+{shown}") } else { shown };
         }
         let truncate = self.truncate_display.filter(|_| number.is_finite());
         let places = truncate.unwrap_or(self.decimals);
@@ -639,7 +658,8 @@ impl Codec for NumberCodec {
         };
         let shown = trimmed.replace('.', &self.reader.decimal_separator().to_string());
         let zero = trimmed.bytes().all(|byte| matches!(byte, b'0' | b'.'));
-        if self.plus && !trimmed.starts_with('-') && !zero { format!("+{shown}") } else { shown }
+        let signed = !trimmed.starts_with('-') && !zero && trimmed.parse::<f64>().is_ok_and(|written| self.signs(written));
+        if signed { format!("+{shown}") } else { shown }
     }
 
     fn parse(&self, text: &str, start: &Option<f64>) -> Result<Option<f64>, NotAValue> {
@@ -818,6 +838,21 @@ mod tests {
         assert_eq!(angle.format(&None), "");
         assert_eq!(NumberCodec::new(Reader::new(), 2).explicit_plus().format(&Some(1.5)), "+1.5", "trimmed decimals keep the sign");
         assert_eq!(NumberCodec::new(Reader::new(), 2).fixed().format(&Some(2.5)), "2.50", "without it a positive value has no sign");
+    }
+
+    #[test]
+    fn a_plus_from_codec_signs_only_the_values_written_at_least_its_threshold() {
+        let exposure = NumberCodec::new(Reader::new(), 2).plus_from(1.0);
+        for (value, shown) in
+            [(1.0, "+1"), (1.23456, "+1.23"), (20.0, "+20"), (0.999, "+1"), (0.12, "0.12"), (0.5, "0.5"), (0.0, "0"), (-1.0, "-1"), (-0.5, "-0.5")]
+        {
+            assert_eq!(exposure.format(&Some(value)), shown, "{value}");
+        }
+        assert_eq!(exposure.parse("+1.23", &Some(5.0)), Ok(Some(1.23)), "a typed plus is the sign");
+        assert_eq!(exposure.parse("0.5", &Some(5.0)), Ok(Some(0.5)));
+        assert!(exposure.writes_sign());
+        let exact = NumberCodec::new(Reader::new(), 2).round_trip_f32(true).plus_from(1.0);
+        assert_eq!((exact.format(&Some(1.5)), exact.format(&Some(0.5))), ("+1.5".to_owned(), "0.5".to_owned()));
     }
 
     #[test]

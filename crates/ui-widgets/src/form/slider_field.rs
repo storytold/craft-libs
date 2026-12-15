@@ -201,6 +201,10 @@ pub struct SliderField<'a> {
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
     explicit_plus: bool,
+    /// The number field writes a value of at least this with its sign and a smaller one without
+    /// ([`NumberField::plus_from`]). Off by default.
+    #[prop(quantity = "value")]
+    plus_from: Option<f64>,
     /// A typed value is cut toward zero to the typed decimals instead of rounded ([`NumberField::truncate_typed`]): 2.5
     /// in a whole-number field is 2. A slider drag or a step is unchanged.
     #[prop(flag)]
@@ -295,6 +299,7 @@ impl<'a> SliderField<'a> {
             typed_range: None,
             select_on_focus: false,
             explicit_plus: false,
+            plus_from: None,
             truncate_typed: false,
             edit_target: None,
             blank_when_disabled: false,
@@ -365,6 +370,7 @@ impl<'a> SliderField<'a> {
             short: self.short,
             select_on_focus: self.select_on_focus,
             explicit_plus: self.explicit_plus,
+            plus_from: self.plus_from,
             truncate_typed: self.truncate_typed,
             edit_target: self.edit_target,
             blank: false,
@@ -416,6 +422,7 @@ struct Look {
     short: bool,
     select_on_focus: bool,
     explicit_plus: bool,
+    plus_from: Option<f64>,
     truncate_typed: bool,
     edit_target: Option<egui::IdSalt>,
     blank: bool,
@@ -591,6 +598,7 @@ impl Look {
         let field = if self.whole_steps { field.whole_steps() } else { field };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
+        let field = if let Some(least) = self.plus_from { field.plus_from(least) } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };
         let field = field.look(self.field_look);
         let field = match self.edit_target {

@@ -55,12 +55,15 @@ pub struct AdjustField {
     pub track: AdjustTrack,
     /// The value typed text that holds a letter and no digit ("abc") commits as; such text is refused when `None`.
     pub unreadable: Option<f64>,
+    /// In a dialog the number field writes a value of at least this with its `+` ("+1.23") and a smaller one without
+    /// ("0.5"); `None` writes no `+`, nor does the Properties panel.
+    pub plus_from: Option<f64>,
 }
 
 impl AdjustField {
     /// A row with a plain track, no unit and the range's own step.
     pub fn new(key: &'static str, label: impl Into<Label>, range: RangeInclusive<f64>, default: f64) -> Self {
-        Self { key, label: label.into(), range, default, unit_kind: None, step: None, track: AdjustTrack::Plain, unreadable: None }
+        Self { key, label: label.into(), range, default, unit_kind: None, step: None, track: AdjustTrack::Plain, unreadable: None, plus_from: None }
     }
 
     /// What the number counts.
@@ -88,6 +91,13 @@ impl AdjustField {
     #[must_use]
     pub fn unreadable_as(mut self, x: f64) -> Self {
         self.unreadable = Some(x);
+        self
+    }
+
+    /// In a dialog, a value of at least `least` is written with its `+`.
+    #[must_use]
+    pub fn plus_from(mut self, least: f64) -> Self {
+        self.plus_from = Some(least);
         self
     }
 
@@ -121,6 +131,9 @@ impl AdjustField {
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
         }
+        if let Some(least) = self.plus_from.filter(|_| context.is_dialog()) {
+            slider = slider.plus_from(least);
+        }
         if let Some(unreadable) = self.unreadable {
             // The locale's reader, as the field's own codec has it, with words that are not numbers read as `unreadable`.
             let reader = Env::of(ui).units().reader(self.unit_kind);
@@ -135,12 +148,12 @@ impl AdjustField {
     }
 
     /// Exposure's rows: Exposure −20..20 (2 places), Offset −0.5..0.5 (4 places), Gamma Correction 0.01..9.99
-    /// (default 1); keys `exposure`, `offset`, `gamma`.
+    /// (default 1); keys `exposure`, `offset`, `gamma`. In a dialog each writes a value of 1 and above with its `+`.
     pub fn exposure(words: &AdjustWords) -> Vec<AdjustField> {
         vec![
-            AdjustField::new("exposure", words.exposure.clone(), -20.0..=20.0, 0.0).step(0.01),
-            AdjustField::new("offset", words.offset.clone(), -0.5..=0.5, 0.0).step(0.0001),
-            AdjustField::new("gamma", words.gamma_correction.clone(), 0.01..=9.99, 1.0),
+            AdjustField::new("exposure", words.exposure.clone(), -20.0..=20.0, 0.0).step(0.01).plus_from(1.0),
+            AdjustField::new("offset", words.offset.clone(), -0.5..=0.5, 0.0).step(0.0001).plus_from(1.0),
+            AdjustField::new("gamma", words.gamma_correction.clone(), 0.01..=9.99, 1.0).plus_from(1.0),
         ]
     }
 
