@@ -142,12 +142,15 @@ impl AdjustField {
             slider = slider.number_codec(codec);
         }
         if let Some(template) = &self.signed_unitless_range_tip {
-            // The bounds are written in the locale's digits and decimal mark, as the field writes its value, but with
-            // the places each bound needs as well as the step's: a coarser step would round a fractional bound to a
+            // The bounds are written in the locale's digits and decimal mark, as the field writes its value, with at
+            // least the places each bound needs (`bound_decimals`): a coarser step would round a fractional bound to a
             // number outside the range. A whole bound keeps no decimals.
             let units = Env::of(ui).units();
             let step_places = decimals_for_step(self.stride());
-            let bound = |n: f64| units.number_ungrouped(n, 0..=step_places.max(decimals_for_step(n)));
+            let bound = |n: f64| {
+                let places = bound_decimals(n);
+                units.number_ungrouped(n, places..=step_places.max(places))
+            };
             let (min, max) = (bound(*self.range.start()), bound(*self.range.end()));
             let tooltip = template.fill(&[("min", &min), ("max", &max)]);
             slider = slider.explicit_plus().unit_placement(UnitPlacement::After).controls_tooltip(tooltip);
@@ -192,6 +195,23 @@ impl AdjustField {
     pub fn posterize(words: &AdjustWords) -> Vec<AdjustField> {
         vec![AdjustField::new("levels", words.levels.clone(), 2.0..=255.0, 4.0)]
     }
+}
+
+/// The places after the decimal mark a range bound is written with: those of the shortest decimal that reads back as
+/// exactly `n`, so the tooltip never names a limit other than the row's own (written with fewer places, a bound can
+/// round to a number outside the range). Unlike `decimals_for_step` there is no tolerance relative to the size of the
+/// number, so a large bound keeps its fraction too.
+///
+/// Extreme values: a whole bound, however large, gets no places; a bound very near zero keeps every place its shortest
+/// form needs, leading zeros included, because rounding it to fewer would write a different number, possibly zero or
+/// one outside the range. That form has at most 17 significant digits, so the text stays finite and exact. An infinite
+/// or NaN bound gets none; the formatter writes it as `∞` or `NaN`.
+fn bound_decimals(n: f64) -> usize {
+    if !n.is_finite() {
+        return 0;
+    }
+    // `Display` for `f64` writes the shortest round-trip decimal and never uses an exponent.
+    n.to_string().split_once('.').map_or(0, |(_, fraction)| fraction.len())
 }
 
 /// What an editor keeps between passes: the value its running gesture began with.

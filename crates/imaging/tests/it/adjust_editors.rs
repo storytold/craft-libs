@@ -296,20 +296,22 @@ fn vibrance_properties_range_tip_uses_the_controls_configured_bounds() {
     }
 }
 
-/// A fractional range over the whole-unit step a range wider than ten gets keeps its bounds' decimals, written with
-/// the locale's decimal comma, while a whole range stays without decimals.
+/// A fractional range over the whole-unit step a range wider than ten gets keeps all its bounds' decimals, six
+/// included, written with the locale's decimal comma, while a whole range stays without decimals.
 #[trial]
 fn vibrance_properties_range_tip_keeps_fractional_bounds_in_a_decimal_comma_locale() {
-    let (mut fixture, _) = vibrance(true, Some(-50.5..=60.25));
-    let (i18n, problems) = craft_i18n::I18n::from_owned(std::iter::empty(), &[]);
-    assert!(problems.is_empty(), "{problems:?}");
-    i18n.set_format(craft_i18n::Format::from_tag("de-DE"));
-    fixture.host(Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build())).settle();
-    for (name, tip) in [("Vibrance", "Minimum: -50,5, Maximum: 60,25"), ("Saturation", VIBRANCE_RANGE_TIP)] {
-        for role in [Role::SLIDER, Role::SPIN_BUTTON] {
-            let part = control(&fixture, role, name);
-            assert_eq!(fixture.tree().description_of(part.node), Some(tip), "{name} {role:?}");
-            assert!(shows_range_tip(&mut fixture, part.rect.center(), tip), "{name} {role:?}");
+    for (range, vibrance_tip) in [(-50.5..=60.25, "Minimum: -50,5, Maximum: 60,25"), (-50.123456..=60.25, "Minimum: -50,123456, Maximum: 60,25")] {
+        let (mut fixture, _) = vibrance(true, Some(range));
+        let (i18n, problems) = craft_i18n::I18n::from_owned(std::iter::empty(), &[]);
+        assert!(problems.is_empty(), "{problems:?}");
+        i18n.set_format(craft_i18n::Format::from_tag("de-DE"));
+        fixture.host(Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build())).settle();
+        for (name, tip) in [("Vibrance", vibrance_tip), ("Saturation", VIBRANCE_RANGE_TIP)] {
+            for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+                let part = control(&fixture, role, name);
+                assert_eq!(fixture.tree().description_of(part.node), Some(tip), "{name} {role:?}");
+                assert!(shows_range_tip(&mut fixture, part.rect.center(), tip), "{name} {role:?}");
+            }
         }
     }
 }
