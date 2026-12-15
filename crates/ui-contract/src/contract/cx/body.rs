@@ -3,9 +3,9 @@
 use crate::contract::label;
 use crate::contract::{Container, Resolved, Show, SideLabel};
 use crate::runtime::env::{Env, EnvView, Label, Message};
-use crate::runtime::memory::{MemoryStage, StageAccess, sealed};
+use crate::runtime::memory::{self, MemoryStage, Slot, StageAccess, sealed};
 use crate::runtime::overlay::CloseReason;
-use egui::{Id, Rect, Ui};
+use egui::{Context, Id, Rect, Ui};
 use std::any::Any;
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -31,6 +31,7 @@ pub struct BodyCx<'a> {
     exiting: bool,
     footer_across: bool,
     footer_retry: bool,
+    header_room: Option<f32>,
     field_message: Option<(Message, craft_theme::variant::Tone)>,
     owner: Option<BodyOwner<'a>>,
     /// The base id `Remember` reads memory under, when it is not `id` (`read_memory_of`).
@@ -65,6 +66,7 @@ impl<'a> BodyCx<'a> {
             exiting: false,
             footer_across: false,
             footer_retry: false,
+            header_room: None,
             field_message,
             owner,
             memory_base: None,
@@ -84,10 +86,17 @@ impl<'a> BodyCx<'a> {
         std::mem::replace(&mut self.memory_base, base)
     }
 
+    /// Sets a shown slot and calls `on_change` before the next frame if this pass supplies the presented output.
+    /// Call once per slot per pass.
+    #[doc(hidden)]
+    pub fn remember_when_shown<T: Slot + PartialEq>(&mut self, part: impl Hash + Debug, value: T, on_change: impl FnOnce(&Context) + Send + 'static) {
+        memory::remember_when_shown(self, part, value, on_change);
+    }
+
     /// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set: the opener
     /// `Link` uses. The footer's closure gets this context too.
     pub fn open_url(&mut self, url: &str, new_tab: bool) {
-        crate::runtime::egui::output::open_url(self.memory.ctx(), url, new_tab);
+        crate::runtime::open::request_open(self.memory.ctx(), crate::runtime::open::OpenRequest::url(url, new_tab));
     }
 
     /// The host file service's answer to the picker `ticket`, taken once. A measuring run gets none and leaves
@@ -108,6 +117,18 @@ impl<'a> BodyCx<'a> {
         self.footer_across = across;
         self.footer_retry = retry;
         self
+    }
+
+    pub(crate) fn with_header_room(mut self, room: Option<f32>) -> Self {
+        self.header_room = room;
+        self
+    }
+
+    /// In the header hook and the header's trailing controls hook, the room a ruled stacked header keeps above its row
+    /// and again under it this pass, in points: its `HeaderRoom` share of the padding, less where the container's room
+    /// is too short for it. `None` for any other header, and outside those two hooks.
+    pub fn header_room(&self) -> Option<f32> {
+        self.header_room
     }
 
     /// Whether a footer placed in the end region lays its buttons out in a row this pass, because the end region's

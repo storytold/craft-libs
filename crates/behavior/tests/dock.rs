@@ -110,6 +110,32 @@ fn a_flyout_width_is_validated_restored_and_saved_only_when_set() {
     assert_eq!(layout, original);
 }
 
+/// Flyout height is independent of docked height and survives a close and restore.
+#[test]
+fn flyout_height_is_separate_and_persisted() {
+    let mut iconic = Column::new(vec![g(&[1], 0)]);
+    iconic.iconic = true;
+    let mut layout = with_column(iconic);
+    layout.apply(Action::resize_group(1, Some(40.0))).unwrap();
+    let docked = layout.group(&layout.place(&1).unwrap()).unwrap().height;
+    let original = layout.clone();
+    for height in [-1.0, f32::NAN, f32::INFINITY, 2.0e6] {
+        assert_eq!(layout.apply(Action::resize_flyout_height(1, Some(height))), Err(DockError::InvalidGeometry), "{height}");
+        assert_eq!(layout, original);
+    }
+
+    layout.apply(Action::resize_flyout_height(1, Some(180.0))).unwrap();
+    assert_eq!(layout.group(&layout.place(&1).unwrap()).unwrap().height, docked);
+    let location = layout.location(&1).unwrap();
+    layout.apply(Action::close(1)).unwrap();
+    layout.restore(1, &location).unwrap();
+    let group = layout.group(&layout.place(&1).unwrap()).unwrap();
+    assert_eq!(group.flyout_height, Some(180.0));
+    assert_eq!(group.height, docked);
+    layout.apply(Action::resize_flyout_height(1, None)).unwrap();
+    assert_eq!(layout, original);
+}
+
 /// A flyout's top offset is validated, survives a close and restore (a restore refuses an invalid one), and
 /// clearing it gives back the untouched layout.
 #[test]

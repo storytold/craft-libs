@@ -6,17 +6,18 @@ Extracted from the storage engine in **PhotoCraft** (refs #2, #14), it guarantee
 
 ## Core Guarantees: Atomicity vs. Durability
  
-1. **Atomicity (All-or-Nothing Replacement)**: `atomic_write` never truncates or overwrites the destination in place. It stages content in a hidden temporary file beside the destination (`.{stem}.{pid}-{n}.craft_tmp`), guaranteeing same-volume rename semantics (`EXDEV`-free). An external reader never sees a partial write. If an error occurs during staging or rename, the destination retains its prior bytes and the staging file is unlinked in user space. An abnormal process exit (e.g. `SIGKILL`, crash, or power loss) bypasses user-space cleanup and leaves the staging file on disk; the application removes orphaned staging files by calling `sweep_temp_files` for the folder (see "Removing Orphaned Staging Files" below). The destination file itself is never corrupted.
+1. **Atomicity (All-or-Nothing Replacement)**: This item describes strict staged replacement, the default. With the opt-in copy of item 7, a reader can see a partial write and a failed copy can leave the destination incomplete; item 7 describes what is kept for recovery then. `atomic_write` never truncates or overwrites the destination in place. It stages content in a hidden temporary file beside the destination (`.{stem}.{pid}-{n}.craft_tmp`), guaranteeing same-volume rename semantics (`EXDEV`-free). An external reader never sees a partial write. If an error occurs during staging or rename, the destination retains its prior bytes and the staging file is unlinked in user space. An abnormal process exit (e.g. `SIGKILL`, crash, or power loss) bypasses user-space cleanup and leaves the staging file on disk; the application removes orphaned staging files by calling `sweep_temp_files` for the folder (see "Removing Orphaned Staging Files" below). The destination file itself is never corrupted.
 2. **Durability & Ordering Boundaries**:
    - **Content Flush**: Before rename, staging file bytes are flushed to physical storage media (`sync_file`, issuing `F_FULLFSYNC` on macOS/APFS with SMB `fsync` fallback).
-   - **Directory Flush (Unix)**: After rename, syncing the parent directory table (`sync_dir`) is attempted on a best-effort basis. If directory sync fails, the error is ignored because the rename has already committed and the destination has already been replaced.
+   - **Directory Flush (Unix)**: After rename, syncing the parent directory table (`sync_dir`) follows. If directory sync fails, the call returns an error that says the file was saved but may not survive a power loss; the destination has already been replaced. A file system that can't sync directories (`Unsupported` or `InvalidInput`) counts as success, and so does a folder that can't be opened because it lacks read permission.
    - **Hardware Durability Limits**: The sequence `sync_file < rename < sync_dir` proves ordering and kernel dispatch. Software tests do not prove survival across physical power interruption or unbuffered drive controller write caches.
 3. **Transient Lock Backoff (Windows)**: Antivirus scanners and search indexers hold newly written files momentarily. `RenameRetry` automatically retries renames encountering `PermissionDenied`, sharing violations (32), or lock violations (33) with exponential backoff capped at 200ms.
 4. **Permission & Symlink Invariants**: On Unix, new documents and exports use normal creation permissions (`0666`, subject to umask/default ACL), including their staging files. Private data must explicitly select `NewFilePermissions::Private` to create staging files with mode `0600`. Replacements always stage privately and restore the existing destination mode after the streaming callback. New files keep callback-selected modes with both hard links and the exclusive-copy fallback. Symlink chains are resolved with a hop limit, writing through the symlink to the ultimate target without replacing the link itself.
 5. **Safe Exclusive Creation (`write_new`)**: Uses hard links where supported, or exclusive create (`O_EXCL`), guaranteeing that an existing file is never replaced under race conditions.
 6. **Fault-Injection Testability**: The `AtomicFs` trait enables unit and integration test suites to simulate disk-full, locked files, and permission failures without physical disk I/O.
+7. **Folders That Refuse the Stage or the Rename (opt-in)**: Some network shares refuse a new hidden file or the rename, and another program can hold the destination open. With `WriteOptions::default().with_copy_when_refused(true)`, a staging file the destination's folder refuses is created in the system's temporary folder instead (owner-only), and when the folder refuses the staging file or the rename, the content is copied into the destination itself. That copy is not atomic, so a non-empty destination is first copied and flushed beside the staging file, with the extension `old` (on Windows, in the system's temporary folder, which by default admits only the user). If that copy cannot be made, the destination is left as it was, the new content stays, and the error names it. Before creating or truncating the destination, the new content gets the extension `new` through a hard link or a flushed copy into a newly created file, and on Unix its folder is flushed (Windows has no folder flush). A volume that does not support folder flushes (`Unsupported` or `InvalidInput`) is not an error, but then the name of the recovery file may not survive a power loss. For an existing destination on Unix, a copy of the new content made because the hard link failed is owner-only, and a staging file in the system's temporary folder is made owner-only again if the write callback widened its mode. Neither replaces a file that already has that name. If neither succeeds, the destination is left unchanged and the error names the stage. A stage beside the destination keeps its `.craft_tmp` name, which `sweep_temp_files` removes once it is old enough: copy it to a name the sweep does not match before the sweep runs, or the new content is lost. On a volume that cannot lock files, the copy is not made and an existing destination is left unchanged; a missing destination is still created, stays at its name (empty, or as another writer left it), and the error says so. A destination that was missing when the save started and has a file when the copy starts is left as it is, and so (on Unix) is a destination that is a different file from the one there when the save started; the new content stays with the extension `new` and the error names it. If another file has the destination's name once the copy is flushed (on Windows, only a name that no longer holds a regular file is detected), the save fails and the recovery files stay, and a failed copy into a newly created destination is removed only while that file still has the name. A destination that is no longer the file at its name when the copy starts is left unchanged (on Windows only a name that no longer holds a regular file is detected, not another regular file), and a newly created destination is locked before the copy, as an existing one is. When another file takes the name of a missing destination first, or another writer writes into the newly created one first, that file is left as it is and the error names the kept new content, which also stays until the destination's folder is flushed. If the copy into the destination fails, the recovery files stay and the error names them; `sweep_temp_files` does not remove them. A missing destination is created privately when the stage is in the system's temporary folder. A stage beside the destination keeps the requested creation permissions. On Unix, files with more than one hard link are left unchanged. A missing folder or a full volume is still an error. `read_only_location(&error)` reports whether a failed save means the location cannot be written; it is false for an error that names kept copies and for an error the write callback returned.
 
-A replaced file is a new file (a new inode), so its owner and group, extended attributes and ACLs, Finder tags, alternate data streams and hard links are not kept; a crash between the write and the rename can leave a `.<name>.<pid>-<n>.craft_tmp` file beside the destination.
+A replaced file is a new file (a new inode). On Linux, a replacement keeps the replaced file's POSIX access ACL, except when the replacement cannot be given the replaced file's group: then the ACL's owning-group and mask entries are cleared, so the owning group and the named users and groups lose their access. If the replaced file's mode differs, when its ACL is read after the write, from the mode it had when the save started, or if that ACL cannot be read or set, the save fails and leaves the old file in place. Other ACLs, owner and group, extended attributes, Finder tags, alternate data streams and hard links are not kept. A crash between the write and the rename can leave a `.<name>.<pid>-<n>.craft_tmp` file beside the destination.
 
 ## Usage
 
@@ -62,6 +63,40 @@ let path = Path::new("export.png");
 // without modifying existing content.
 write_new(path, b"png bytes...").expect("exclusive write");
 ```
+
+### Checking Before the File Is Put in Place
+
+`atomic_write_checked` and `write_new_checked` call the check before creating the temporary
+file. After writing and flushing it, `atomic_write_checked` checks right before each rename
+attempt, and `write_new_checked` checks right before creating the hard link. On volumes without
+hard links, `write_new_checked` checks again right before creating the destination for the copy;
+once the copy starts, the check does not stop it. The check is given the destination a symbolic
+link names, in its folder with the folder's links resolved once, before the first call. The
+temporary file, the rename or link, the cleanup and the folder flush all use that resolved path,
+so a folder link pointed elsewhere while the file is written does not move the write. For
+`write_new_checked`, and for `atomic_write_checked` outside the platforms named in the next
+paragraph, a resolved folder that no longer resolves to itself at a later check (a part of it was
+moved, removed or replaced by a link) makes the write fail with "the folder moved". A folder that
+can no longer be searched returns that error with its kind (for example `PermissionDenied`). On
+Unix, each check also compares the folder's device and inode with those recorded when it was
+resolved, so replacing the folder at the same path fails with the same error. On Windows the
+write holds the folder open without delete sharing until it returns, so the folder cannot be
+renamed, moved or removed meanwhile. On Unix, a folder moved after the file was put in place is
+flushed through a handle opened when the folder was resolved. A folder that
+cannot be resolved, a path written as a folder (`name/` or `name/.`) and, on Windows, a file name
+that ends with a dot or a space, contains `:`, or is a reserved device name such as `NUL`, `CON`,
+`COM1` or `LPT9` are returned as errors. Device names are matched without regard to letter case,
+also with an extension or with spaces before the extension. A check error leaves the destination unchanged and
+is returned unchanged. The temporary file is removed on a best-effort basis: if the removal
+fails, the file stays in the staging folder until `sweep_temp_files` removes it.
+
+On Linux, Android, FreeBSD and Apple platforms, `atomic_write_checked` opens the destination's
+folder once and creates, renames and flushes through that open folder. A folder replaced after it
+is opened does not receive the file. When the folder moved while the file was written, the check
+is called with its new path and its result decides the write: when it accepts the new path, the
+file is written in the moved folder, and a check error is returned as a "the folder moved" error
+instead of unchanged. Where the system does not report a moved folder's new path (FreeBSD, or
+Linux without `/proc`), the check is not called again and the save fails with that error.
 
 ### Removing Orphaned Staging Files
 

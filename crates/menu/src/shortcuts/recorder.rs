@@ -9,13 +9,13 @@ use craft_behavior::{Metrics, Proposal, Sense};
 use craft_keymap::{Chord, Key};
 use craft_theme::Stateful;
 use craft_ui::contract::{
-    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, Pointer as _, Props as _, Role, Show as _, Styled as _,
+    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, Pointer as _, Props as _, Role, Styled as _,
 };
 use craft_ui::primitives::{TextRun, Wrap};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{self, FocusTarget, KeepKeys, KeyUse};
 use craft_ui::style::{ComponentStyle, FocusLook, Ink, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
-use egui::{Rect, Response, Ui, Vec2};
+use egui::{Rect, Response, Vec2};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -27,7 +27,7 @@ const ESCAPE: &[Chord] = &[Chord::plain(Key::Escape)];
 /// What the recorder reports in one pass.
 #[derive(Debug)]
 #[non_exhaustive]
-pub(crate) struct RecorderOutput {
+pub struct RecorderOutput {
     /// The field's response.
     pub response: Response,
     /// The chords pressed this pass while recording, in order.
@@ -47,7 +47,7 @@ impl Outcome for RecorderOutput {
 /// The style of the field: a well, the text in the normal ink and an accent well while recording.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct FieldStyle {
+pub struct FieldStyle {
     #[style(metrics)]
     metrics: Metrics,
     #[style(surface)]
@@ -75,9 +75,10 @@ fn field_style(cx: &StyleCx<'_>, recording: bool) -> FieldStyle {
     }
 }
 
-/// The field that records. `shown` is the recording prompt or the chord.
-#[derive(craft_ui::contract::Component)]
-struct Recorder {
+/// The field that records: its accessible name, whether it records now and the text it shows (the recording
+/// prompt, or the chord).
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+pub struct ChordRecorder {
     #[common]
     common: Common,
     #[style_key]
@@ -85,10 +86,12 @@ struct Recorder {
     shown: Label,
     chords: Vec<Chord>,
     started: bool,
+    /// Whether a recording may take focus when the field does not have it.
+    #[prop(vis = "pub(crate)")]
     take_focus: bool,
 }
 
-impl Component for Recorder {
+impl Component for ChordRecorder {
     const ROLE: Role = Role::BUTTON;
     const OVERLAYS: bool = false;
     const KEYS: KeyUse = KeyUse::of(craft_behavior::Input::Pointer);
@@ -99,7 +102,7 @@ impl Component for Recorder {
         if self.recording { KeyUse::RECORDER.with_keep(KeepKeys::Tab).with_claims(ESCAPE) } else { Self::KEYS }
     }
 
-    fn style(cx: &StyleCx<'_>, key: RecorderStyleKey) -> FieldStyle {
+    fn style(cx: &StyleCx<'_>, key: ChordRecorderStyleKey) -> FieldStyle {
         field_style(cx, key.recording)
     }
 
@@ -144,57 +147,20 @@ impl Component for Recorder {
     }
 }
 
-/// The field that records: its accessible name, whether it records now and the text it shows (the recording
-/// prompt, or the chord).
-pub(crate) struct ChordRecorder {
-    label: Label,
-    recording: bool,
-    shown: Label,
-    salt: Option<&'static str>,
-    take_focus: bool,
-}
-
 impl ChordRecorder {
     /// A recorder named `label` showing `shown`.
-    pub(crate) fn new(label: impl Into<Label>, recording: bool, shown: impl Into<Label>) -> Self {
-        ChordRecorder { label: label.into(), recording, shown: shown.into(), salt: None, take_focus: true }
-    }
-
-    /// Salts the field's id.
-    #[must_use]
-    pub(crate) fn id_salt(mut self, salt: &'static str) -> Self {
-        self.salt = Some(salt);
-        self
-    }
-
-    /// Whether a recording may take focus when the field does not have it.
-    pub(crate) fn take_focus(mut self, take_focus: bool) -> Self {
-        self.take_focus = take_focus;
-        self
-    }
-
-    fn component(self) -> (Recorder, Option<&'static str>) {
-        let ChordRecorder { label, recording, shown, salt, take_focus } = self;
-        (Recorder { common: Common::new(), recording, shown, chords: Vec::new(), started: false, take_focus }.label(label), salt)
-    }
-
-    /// Shows the field.
-    pub(crate) fn show(self, ui: &mut Ui) -> RecorderOutput {
-        let (mut field, salt) = self.component();
-        if let Some(salt) = salt {
-            field = field.id_salt(salt);
-        }
-        field.show(ui)
+    pub fn new(label: impl Into<Label>, recording: bool, shown: impl Into<Label>) -> Self {
+        ChordRecorder { common: Common::new(), recording, shown: shown.into(), chords: Vec::new(), started: false, take_focus: true }.label(label)
     }
 
     /// The width the field has under a component's measure, as [`ChordRecorder::child`] will show it.
-    pub(crate) fn width<C: Component>(self, cx: &MeasureCx<'_, C>, key: impl std::hash::Hash + std::fmt::Debug) -> f32 {
-        cx.child(key, &mut self.component().0, Proposal::Ideal).x
+    pub(crate) fn width<C: Component>(mut self, cx: &MeasureCx<'_, C>, key: impl std::hash::Hash + std::fmt::Debug) -> f32 {
+        cx.child(key, &mut self, Proposal::Ideal).x
     }
 
     /// Shows the field as a child of a component's paint at `rect`. Idle and recording share `key`, so focus
     /// stays on the field when recording starts.
     pub(crate) fn child(self, ui: &mut PaintUi<'_>, key: impl std::hash::Hash + std::fmt::Debug, rect: Rect) -> RecorderOutput {
-        ui.child(key, rect, self.component().0)
+        ui.child(key, rect, self)
     }
 }

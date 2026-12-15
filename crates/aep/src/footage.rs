@@ -1,12 +1,13 @@
 //! Item ids and labels, footage items (solids and files), precomp linkage, and the name and size
 //! of a layer's source.
 
-use crate::bytes::{be_f32, be_f64, be_i32, be_u32, cstr, le_u32, text, until_nul};
+use crate::bytes::{be_f32, be_f64, be_i32, be_u32, cstr, le_u16, le_u32, text, until_nul};
 use crate::header::Rational;
 use crate::index::Node;
 use crate::typed::{Item, ItemKind, Layer, Project};
 
-/// The footage data of an item (`LIST Pin ` with `sspc`, `opti` and, for files, `Als2/alas`).
+/// The footage data of an item (`LIST Pin ` with `sspc`, `opti` and, for files, `Als2/alas` or, in
+/// older files, `Alas/alas`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Footage {
     /// The 4-character file type tag at byte 22 of `sspc` (`Soli` for a solid, `png!` for a png).
@@ -23,7 +24,8 @@ pub struct Footage {
     /// The colour of a solid as ARGB floats 0..1 (`opti` bytes 10, 14, 18, 22); a red solid is
     /// `[1, 1, 0, 0]`.
     pub solid_argb: Option<[f32; 4]>,
-    /// The file path from the alias JSON (`Als2/alas`, key `fullpath`); none for solids. For an
+    /// The file path from the alias JSON (`Als2/alas`, key `fullpath`), or from the older binary
+    /// alias (`Alas/alas`, bytes 12 and on) when there is no `Als2`; none for solids. For an
     /// image sequence it is the sequence **folder**.
     pub path: Option<String>,
     /// The duration in seconds as stored (`sspc` `u32` at byte 38 over `u32` at byte 42; unreduced):
@@ -42,8 +44,9 @@ pub struct Footage {
     /// The audio sample rate (`sspc` `f64` at byte 160, 48000.0 for the WAV and for an mp4 with
     /// 48 kHz sound); `None` for footage without audio.
     pub audio_sample_rate: Option<f64>,
-    /// True when the alias points at a folder (`"target_is_folder":true`): an image sequence is ONE
-    /// item whose alias is its folder and whose `opti` holds the first file name.
+    /// True when the alias points at a folder (`"target_is_folder":true`, or the file type
+    /// `ff ff ff fe` in the older binary alias): an image sequence is ONE item whose alias is its
+    /// folder and whose `opti` holds the first file name.
     pub is_sequence: bool,
     /// The one layer of a Photoshop file the item shows; `None` for the merged image and for
     /// any other footage.
@@ -198,14 +201,48 @@ fn json_string_at(json: &[u8], mut i: usize) -> Option<String> {
     }
 }
 
+/// Header of the Windows legacy alias layout described in EffectCraft #4503.
+const OLD_ALIAS_HEADER: [u8; 4] = [0x01, 0x00, 0x00, 0x0d];
+
+/// The file type an older binary alias (`Pin /LIST Alas/alas`) stores at byte 4 for an image
+/// sequence, whose path is the folder.
+const OLD_ALIAS_SEQUENCE: [u8; 4] = [0xff, 0xff, 0xff, 0xfe];
+
+/// The path of the older binary alias `Pin /LIST Alas/alas` that files without `Als2` store:
+/// `01 00 00 0d`, the file type (`PNGf`, `JPEG`, `WAVE`, `ff ff ff fe` for a sequence), a `u32` 0,
+/// the length of the path with its NUL as a little-endian `u16` at byte 12, then the NUL-terminated
+/// path from byte 14 and `01 1d`. A file saved on Windows has a backslash before the drive letter
+/// (`\E:\dir\f.png`); it is dropped so the path has the shape of the JSON `fullpath`.
+fn old_alias_path(alias: &[u8]) -> Option<String> {
+    let len = usize::from(le_u16(alias, 12)?);
+    let path = alias.get(14..14 + len)?.strip_suffix(&[0])?;
+    if path.contains(&0) {
+        return None;
+    }
+    let path = text(path);
+    let drive = |p: &str| matches!(p.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
+    let path = match path.strip_prefix('\\') {
+        Some(rest) if drive(rest) => rest.to_string(),
+        _ => path,
+    };
+    Some(path).filter(|p| !p.is_empty())
+}
+
+/// Whether an older binary alias names a folder (an image sequence).
+fn old_alias_is_sequence(alias: &[u8]) -> bool {
+    alias.get(4..8) == Some(&OLD_ALIAS_SEQUENCE[..])
+}
+
 /// The numbering of an image sequence item (353, 603), or its file list when it was imported with
 /// Force alphabetical order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SequenceInfo {
-    /// The file name before the frame number (`seq_`, `shot_`): the first `Utf8` after the alias.
-    /// An empty prefix is not stored (`0001.png`): the one `Utf8` is then the suffix.
+    /// The file name before the frame number (`seq_`, `shot_`): the first `Utf8` after the alias, or
+    /// `pfix` in the older files. An empty prefix is not stored (`0001.png`): the one `Utf8` is then
+    /// the suffix.
     pub prefix: String,
-    /// The file name after the frame number (`.png`, `.exr`): the second `Utf8` after the alias.
+    /// The file name after the frame number (`.png`, `.exr`): the second `Utf8` after the alias, or
+    /// `sfix` in the older files.
     pub suffix: String,
     /// The first and last frame number (`sspc` `u32` at 172 and 176: 1 and 3 in 353, 101 and 103
     /// in 603; both `0xFFFFFFFF` for a sequence with a file list).
@@ -293,8 +330,10 @@ impl<'f, 'a> Item<'f, 'a> {
         }
         let pin = self.chunk.child_list(b"Pin ")?;
         let sspc = pin.child(b"sspc")?.bytes()?;
-        let after = pin.children().position(|c| c.is_list(b"Als2"))?;
-        let naming = || pin.children().skip(after.saturating_add(1)).take_while(|c| !c.is(b"opti"));
+        // `Als2` wins over the older `Alas` when a file holds both, as in `footage()`.
+        let als2 = pin.children().position(|c| c.is_list(b"Als2"));
+        let after = als2.or_else(|| pin.children().position(|c| c.is_list(b"Alas")))?;
+        let naming = || pin.children().skip(after.saturating_add(1)).take_while(|c| !c.is(b"opti") && !c.is_list(b"Als2") && !c.is_list(b"Alas"));
         let (start, end, digits) = (be_u32(sspc, 172)?, be_u32(sspc, 176)?, be_u32(sspc, 180)?);
         // Force alphabetical order: the file list replaces the numbering.
         if let Some(list) = naming().find(|c| c.is_list(b"StVc")) {
@@ -303,6 +342,13 @@ impl<'f, 'a> Item<'f, 'a> {
                 return None;
             }
             return Some(SequenceInfo { prefix: String::new(), suffix: String::new(), start, end, digits, files });
+        }
+        // The older files hold the text around the number in `pfix` and `sfix` (NUL-terminated);
+        // they belong to `Alas`, so they are not read when `Als2` is the anchor.
+        let affix = |id: &[u8; 4]| als2.is_none().then(|| naming().find(|c| c.is(id)).and_then(Node::bytes).map(|b| text(until_nul(b)))).flatten();
+        let (pfix, sfix) = (affix(b"pfix"), affix(b"sfix"));
+        if pfix.is_some() || sfix.is_some() {
+            return Some(SequenceInfo { prefix: pfix.unwrap_or_default(), suffix: sfix.unwrap_or_default(), start, end, digits, files: Vec::new() });
         }
         let names: Vec<String> = naming().filter(|c| c.is(b"Utf8")).filter_map(Node::bytes).map(text).take(2).collect();
         let (prefix, suffix) = match names.as_slice() {
@@ -343,9 +389,15 @@ impl<'f, 'a> Item<'f, 'a> {
         let sspc = pin.child(b"sspc")?.bytes()?;
         let opti = pin.child(b"opti")?.bytes()?;
         let is_solid = opti.get(..4) == Some(&b"Soli"[..]);
-        let alias = pin.child_list(b"Als2").and_then(|als| als.child(b"alas")).and_then(|alas| alas.bytes());
-        let path = alias.and_then(|json| json_string(json, "fullpath"));
-        let is_sequence = alias.and_then(|json| json_bool(json, "target_is_folder")).unwrap_or(false);
+        // `sequence_info` uses the same alias choice. A partial `Als2` must not pick up a
+        // different file's path or folder flag from `Alas`.
+        let (path, is_sequence) = if let Some(als2) = pin.child_list(b"Als2") {
+            let alias = als2.child(b"alas").and_then(Node::bytes);
+            (alias.and_then(|json| json_string(json, "fullpath")), alias.and_then(|json| json_bool(json, "target_is_folder")).unwrap_or(false))
+        } else {
+            let alias = pin.child_list(b"Alas").and_then(|als| als.child(b"alas")).and_then(Node::bytes).filter(|b| b.starts_with(&OLD_ALIAS_HEADER));
+            (alias.and_then(old_alias_path), alias.is_some_and(old_alias_is_sequence))
+        };
         let solid_argb = if is_solid { Some([be_f32(opti, 10)?, be_f32(opti, 14)?, be_f32(opti, 18)?, be_f32(opti, 22)?]) } else { None };
         Some(Footage {
             file_type: cstr(sspc, 22, 4)?,
