@@ -28,6 +28,9 @@ pub(crate) fn probe(bytes: &[u8], limits: &Limits) -> Result<(u32, u32, u16), Co
 /// carries the page's metadata, a [`DecodeWarning::MorePages`] when the file holds more
 /// full-resolution pages, and a [`DecodeWarning::Truncated`] when image data is cut off.
 pub(crate) fn decode_page(bytes: &[u8], page: Option<usize>, limits: &Limits) -> Result<Image, CodecError> {
+    if !cfg!(feature = "tiff") {
+        return Err(CodecError::feature_missing(F, "tiff"));
+    }
     let (file, dir, more) = open_page(bytes, page)?;
     let mut img = decode_ifd(&file, &dir, limits)?;
     let extra_samples = std::mem::take(&mut img.meta.extra_samples);
@@ -107,6 +110,9 @@ impl<'a> TiffBands<'a> {
     /// against `limits`; on 64-bit targets its `max_alloc` bounds each group of bands, not the
     /// whole image.
     pub fn open(bytes: &'a [u8], page: Option<usize>, limits: &Limits) -> Result<Self, CodecError> {
+        if !cfg!(feature = "tiff") {
+            return Err(CodecError::feature_missing(F, "tiff"));
+        }
         let (file, dir, more) = open_page(bytes, page)?;
         // On 32-bit targets the whole image must still fit `max_alloc`, as it did before: the
         // document holding it shares the same small address space (wasm32: 4 GiB).
@@ -911,7 +917,7 @@ fn prepare(f: &File<'_>, dir: &Ifd, limits: &Limits, whole: bool) -> Result<Prep
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tiff"))]
 mod tests {
     use super::*;
     use crate::{EncodeOptions, ExtraSample, Format};

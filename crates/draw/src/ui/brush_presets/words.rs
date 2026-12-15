@@ -33,6 +33,10 @@ craft_ui::words! {
         part_tip: "brushPresets.partTip" = "Brush Tip";
         /// Gear menu: the search field box.
         search_bar: "brushPresets.searchBar" = "Show Search Bar";
+        /// Gear menu: the recent row box.
+        recent_row: "brushPresets.recentRow" = "Show Recent Brushes";
+        /// The row of recently used presets under the search field, for AccessKit.
+        recent: "brushPresets.recent" = "Recent brushes";
         /// Gear menu: Import Brushes….
         menu_import: "brushPresets.menuImport" = "Import Brushes…";
         /// A preset's accessible name: "{name}, {size}".

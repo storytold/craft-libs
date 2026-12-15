@@ -4,7 +4,8 @@
 use super::support;
 
 use craft_timeline::interchange::{
-    ClipId, Generator, ItemId, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaRef, Param, ParamValue, Project, TrackKind, TransitionAlign,
+    AudioChannels, ClipId, Generator, ItemId, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaRef, Param, ParamValue, Project, TrackKind,
+    TransitionAlign,
 };
 use craft_timeline::{ExportOptions, Format, detect_text as detect};
 use craft_timeline::{FrameRate, TICKS_PER_SECOND, Tick};
@@ -201,6 +202,7 @@ fn project() -> (Project, ItemId) {
         n.speed = 1.5;
         q.video_tracks[1].locked = true;
         q.audio_tracks[1].ext = Some(r#"{"volume_db":-3.0}"#.into());
+        q.audio_tracks[1].channels = AudioChannels::Surround71;
         q.markers.push(Marker {
             url: String::new(),
             author: "Editor 日本語".into(),
@@ -240,6 +242,7 @@ fn lossless_roundtrip_with_application_metadata() {
     );
     assert!(qs.video_tracks[1].locked);
     assert_eq!(qs.audio_tracks[1].ext.as_deref(), Some(r#"{"volume_db":-3.0}"#));
+    assert_eq!(qs.audio_tracks[1].channels, AudioChannels::Surround71);
     // clip-level fields restored exactly
     let (qa, pa) = (&qs.video_tracks[0].items[0], &ps.video_tracks[0].items[0]);
     assert_eq!(format!("{:?}", qa.effects), format!("{:?}", pa.effects)); // NaN auto points compare unequal
@@ -268,6 +271,66 @@ fn lossless_roundtrip_with_application_metadata() {
     assert!(t.contains("\"target_url\": \"../a.mov\""), "{t}");
     let (imp2, _) = import(&bytes, Format::Otio, Some("/m/otio")).unwrap();
     assert_eq!(structure(&imp2.project, imp2.sequences[0], TrackKind::Video), structure(&p, s, TrackKind::Video));
+}
+
+// Ported from vbasky's FilmCraft #947, which fixed FilmCraft #901.
+#[trial]
+fn nested_sequence_markers_stay_separate_from_clip_instance_markers() {
+    let rate = FrameRate::FPS_24;
+    let mut project = Project::new("Marker ownership");
+    let source = media(&mut project, "/m/a.mov", true, false, rate);
+    let nested = sequence(&mut project, "Nested", rate, false);
+    clip(&mut project, nested, TrackKind::Video, 0, source, 0..48, 0);
+
+    let marker = |id, name: &str, frame| Marker {
+        id: MarkerId(id),
+        start: rate.tick_of(frame),
+        duration: Tick::ZERO,
+        name: name.into(),
+        comment: String::new(),
+        kind: MarkerKind::Comment,
+        color: Label::Yellow,
+        url: String::new(),
+        author: String::new(),
+        ext: None,
+    };
+    let sequence_marker = marker(project.alloc_id(), "Sequence marker", 12);
+    project.sequence_mut(nested).unwrap().markers.push(sequence_marker.clone());
+
+    let outer = sequence(&mut project, "Outer", rate, false);
+    clip(&mut project, outer, TrackKind::Video, 0, nested, 0..24, 0);
+    let marked = clip(&mut project, outer, TrackKind::Video, 0, nested, 24..48, 0);
+    let instance_marker = marker(project.alloc_id(), "Clip marker", 6);
+    let (_, item) = project.sequence_mut(outer).unwrap().find_item_mut(marked).unwrap();
+    item.markers.push(instance_marker.clone());
+
+    let (imported, text, _) = roundtrip(&project, outer, Format::Otio, &xopts());
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let stacks = json["tracks"]["children"][0]["children"].as_array().unwrap();
+    assert_eq!(stacks.len(), 2);
+    for stack in stacks {
+        let markers = stack["markers"].as_array().unwrap();
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0]["name"], sequence_marker.name);
+    }
+    assert!(stacks[0]["metadata"][NS]["clip"]["markers"].as_array().unwrap().is_empty());
+    let markers = stacks[1]["metadata"][NS]["clip"]["markers"].as_array().unwrap();
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers[0]["name"], instance_marker.name);
+
+    let outer = imported.project.sequence(only_seq(&imported)).unwrap();
+    let instances = &outer.video_tracks[0].items;
+    assert_eq!(instances.len(), 2);
+    assert!(instances[0].markers.is_empty());
+    assert_eq!(instances[1].markers.len(), 1);
+    assert_eq!(instances[1].markers[0].name, instance_marker.name);
+    assert_eq!(instances[1].markers[0].start, instance_marker.start);
+    for instance in instances {
+        let markers = &imported.project.sequence(instance.item).unwrap().markers;
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].name, sequence_marker.name);
+        assert_eq!(markers[0].start, sequence_marker.start);
+    }
 }
 
 #[trial]

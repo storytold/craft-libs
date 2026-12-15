@@ -1,6 +1,7 @@
 //! Stories of the in-ribbon gallery.
 
-use craft_ui::contract::Show as _;
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Show as _, clicked};
 use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::primitives::textures::Revision;
 use craft_ui::primitives::{FakeThumbSource, ThumbnailOptions, Thumbnails};
@@ -12,6 +13,31 @@ use egui::Ui;
 
 use super::{Gallery, GalleryFace, GalleryItem, GalleryMore};
 use crate::ribbon::GroupLevel;
+
+#[story(Gallery<'static, usize>, covers = [Open], drive = Drive::Custom(open_more))]
+fn gallery_more_body(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let images: Vec<Box<dyn Fn() -> egui::ColorImage>> =
+        (0..COUNT).map(|at| Box::new(move || sample_picture(at as u64, [48, 48])) as Box<dyn Fn() -> egui::ColorImage>).collect();
+    let items: Vec<GalleryItem<'_, usize>> = images
+        .iter()
+        .enumerate()
+        .map(|(at, image)| GalleryItem {
+            key: at,
+            label: name(at),
+            face: GalleryFace::Image { key: at as u64, revision: Revision::default(), image: &**image },
+        })
+        .collect();
+    let current = 2;
+    Gallery::new("Styles", &items, Some(&current))
+        .tiles(6, 3)
+        .more(GalleryMore::Body(&mut |ui, cx| {
+            if clicked(&Button::new("Apply style").show(ui)) {
+                cx.request_close();
+            }
+        }))
+        .show(ui)
+        .into()
+}
 
 type Paint = Box<dyn Fn(&craft_ui::primitives::ContentPainterCx, egui::Rect)>;
 
