@@ -1,18 +1,27 @@
 //! Trials of the bare-Tab chrome toggle: when a Tab press toggles a window's panels and when it moves focus.
 
-use crate::runtime::commands::{ChromeCommand, CommandInput, CommandSet as _, EditCommands};
+use crate::contract::overlay::{Anchor, Place};
+use crate::contract::{
+    Common, Component, Container, ContainerProps, Cx, Focus as _, MeasureCx, Mount, Overlay, Pointer as _, Props as _, Role, Show as _,
+    ShowContainer as _, Tracked,
+};
+use crate::runtime::commands::{
+    AppCatalog, Binding, ChromeCommand, CommandDef, CommandInput, CommandScope, CommandSet as _, CommandState, CommandStates, EditCommands, Scope,
+};
 use crate::runtime::env::RootEnv;
 use crate::runtime::focus::{FocusTarget, KeyUse, request};
 use crate::runtime::frame::{ChromeToggle, take_output};
 use crate::runtime::keys::{focus_holds, intents_of, take_shortcuts};
+use crate::style::{ComponentStyle, StyleCx};
 use crate::testing::focus::{Stop, egui_focused, key_release, named_id, press_shape, register_stop, widget};
 use crate::testing::input::{key_press, key_repeat};
 use crate::testing::pointer::click;
 use crate::testing::{Frames, trial};
-use craft_behavior::{Input, Intent, Sense};
+use craft_behavior::overlay::{Align, Side};
+use craft_behavior::{Input, Intent, Metrics, Sense};
 use craft_keymap::{Chord, Overrides};
-use egui::{Id, Key, Modifiers, Rect, Ui, ViewportId};
-use std::cell::Cell;
+use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2, ViewportId};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -327,7 +336,6 @@ fn a_dialog_opened_in_a_pass_takes_its_escape_after_focus_moved() {
 /// against a Tab gate that only took chrome commands, so an app command bound to Tab never ran.
 #[trial]
 fn tab_runs_the_app_command_bound_to_it_where_it_would_toggle_the_panels() {
-    use crate::runtime::commands::{AppCatalog, Binding, CommandDef, Scope};
     let catalog = Binding::parse("Tab")
         .ok()
         .and_then(|binding| AppCatalog::new(vec![CommandDef::new("trialTab.dock", "Dock", Scope::app()).with_default(binding)], 1).ok());
@@ -382,4 +390,336 @@ fn tab_in_an_editor_that_keeps_tab_toggles_nothing() {
         assert_eq!(tabs.get(), 1, "{case}: the editor took the Tab");
         assert_eq!(egui_focused(&frames.ctx), Some(id("editor")), "{case}: the editor kept the focus");
     }
+}
+
+/// Pressing Space after clicking a pointer control leaves Space to an enabled app command (such as playback toggle)
+/// while focusing the control by keyboard or request still activates it on Space. Without a bound Space command,
+/// clicking the control still activates it on Space.
+#[trial]
+fn space_runs_app_command_from_pressed_control_and_activates_from_requested_one() {
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let intents = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&intents);
+    let mut show = move |ui: &mut Ui| {
+        let rect = widget(ui, id("control"));
+        register_stop(ui.ctx(), Stop::new(id("control"), KeyUse::of(Input::Pointer)));
+        press_shape(ui, rect, Sense::CLICK | Sense::TAKE_FOCUS, id("control"));
+        seen.set(rect);
+        let mut routed = intents_of(ui.ctx(), Some(id("control")), false);
+        while let Some(intent) = routed.take_where(|intent| !matches!(intent, Intent::Release { .. })) {
+            sink.borrow_mut().push(intent);
+        }
+    };
+    let catalog = Binding::parse("Space")
+        .ok()
+        .and_then(|binding| AppCatalog::new(vec![CommandDef::new("trialSpace.play", "Play", Scope::app()).with_default(binding)], 1).ok());
+    assert!(catalog.is_some(), "the trial's catalog is valid");
+    let space = Chord::plain(craft_keymap::Key::Space);
+
+    let mut frames = Frames::new();
+    if let Some(catalog) = catalog {
+        frames.commands(CommandInput::new().catalog(catalog));
+    }
+    frames.frame(Vec::new(), &mut show);
+    take_output(&frames.ctx);
+
+    click(&mut frames, at.get().center(), &mut show);
+    take_output(&frames.ctx);
+    intents.borrow_mut().clear();
+    assert_eq!(egui_focused(&frames.ctx), Some(id("control")), "the press focused the control");
+    assert!(!focus_holds(&frames.ctx, space), "a pressed control leaves Space to the app command");
+    frames.frame(vec![key_press(Key::Space, Modifiers::NONE), key_release(Key::Space, Modifiers::NONE)], &mut show);
+    let fired: Vec<String> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+    assert_eq!(fired, vec!["trialSpace.play".to_owned()], "Space fires the app command once");
+    assert!(intents.borrow().is_empty(), "a pressed control gets no Activate intent on Space");
+
+    crate::runtime::egui::focus::surrender(&frames.ctx, id("control"));
+    frames.frame(Vec::new(), &mut show);
+    focus_on(&mut frames, &mut show, "control");
+    take_output(&frames.ctx);
+    intents.borrow_mut().clear();
+    assert!(focus_holds(&frames.ctx, space), "a requested control holds Space for activation");
+    frames.frame(vec![key_press(Key::Space, Modifiers::NONE), key_release(Key::Space, Modifiers::NONE)], &mut show);
+    let fired = take_output(&frames.ctx).fired;
+    assert!(fired.is_empty(), "a requested control fires no app command on Space");
+    assert_eq!(*intents.borrow(), vec![Intent::Activate], "a requested control activates on Space");
+
+    let mut frames = Frames::new();
+    frames.frame(Vec::new(), &mut show);
+    take_output(&frames.ctx);
+    click(&mut frames, at.get().center(), &mut show);
+    take_output(&frames.ctx);
+    intents.borrow_mut().clear();
+    assert_eq!(egui_focused(&frames.ctx), Some(id("control")), "the press focused the control");
+    assert!(focus_holds(&frames.ctx, space), "without a Space command, a pressed control holds Space");
+    frames.frame(vec![key_press(Key::Space, Modifiers::NONE), key_release(Key::Space, Modifiers::NONE)], &mut show);
+    let fired = take_output(&frames.ctx).fired;
+    assert!(fired.is_empty(), "no Space command fires without a binding");
+    assert_eq!(*intents.borrow(), vec![Intent::Activate], "without a Space command, a pressed control activates on Space");
+}
+
+/// Pressing Space after clicking into a text field types the space rather than firing an app command bound to Space.
+#[trial]
+fn space_types_in_pressed_text_field_even_when_app_binds_space() {
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let typed = Rc::new(RefCell::new(String::new()));
+    let sink = Rc::clone(&typed);
+    let mut show = move |ui: &mut Ui| {
+        let rect = widget(ui, id("field"));
+        register_stop(ui.ctx(), Stop::new(id("field"), KeyUse::of(Input::Text)));
+        press_shape(ui, rect, Sense::CLICK | Sense::TAKE_FOCUS, id("field"));
+        seen.set(rect);
+        let mut intents = intents_of(ui.ctx(), Some(id("field")), false);
+        while let Some(text) = intents.take_text() {
+            sink.borrow_mut().push_str(&text);
+        }
+    };
+    let catalog = Binding::parse("Space")
+        .ok()
+        .and_then(|binding| AppCatalog::new(vec![CommandDef::new("trialSpace.play", "Play", Scope::app()).with_default(binding)], 1).ok());
+    assert!(catalog.is_some(), "the trial's catalog is valid");
+    let mut frames = Frames::new();
+    if let Some(catalog) = catalog {
+        frames.commands(CommandInput::new().catalog(catalog));
+    }
+    frames.frame(Vec::new(), &mut show);
+    take_output(&frames.ctx);
+
+    click(&mut frames, at.get().center(), &mut show);
+    take_output(&frames.ctx);
+    typed.borrow_mut().clear();
+    assert_eq!(egui_focused(&frames.ctx), Some(id("field")), "the press focused the text field");
+    frames.frame(vec![key_press(Key::Space, Modifiers::NONE), Event::Text(" ".into()), key_release(Key::Space, Modifiers::NONE)], &mut show);
+    assert!(take_output(&frames.ctx).fired.is_empty(), "a pressed text field runs no app Space command");
+    assert_eq!(typed.borrow().as_str(), " ", "Space types a space in the pressed text field");
+}
+
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+struct TrialLayerStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+#[derive(Component)]
+#[component(container, unregistered)]
+struct TrialLayer {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl Component for TrialLayer {
+    const ROLE: Role = Role::GROUP;
+    type Style = TrialLayerStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: TrialLayerStyleKey) -> TrialLayerStyle {
+        TrialLayerStyle { metrics: Metrics::new() }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for TrialLayer {}
+
+#[derive(Component)]
+#[component(unregistered)]
+struct TrialButton<'a> {
+    #[common]
+    common: Common,
+    seen: &'a Cell<(Id, Rect)>,
+    intents: &'a RefCell<Vec<Intent>>,
+}
+
+impl Component for TrialButton<'_> {
+    const ROLE: Role = Role::BUTTON;
+    type Style = TrialLayerStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: TrialButtonStyleKey) -> TrialLayerStyle {
+        TrialLayerStyle { metrics: Metrics::new() }
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(60.0, 24.0)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        self.seen.set((cx.id, cx.rect));
+        if cx.activation().is_some_and(|activation| activation.by_key) {
+            self.intents.borrow_mut().push(Intent::Activate);
+        }
+        let routed = cx.intents();
+        while let Some(intent) = routed.take_where(|intent| !matches!(intent, Intent::Release { .. })) {
+            self.intents.borrow_mut().push(intent);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// Asserts that a clicked control inside `overlay` keeps plain Space for activation rather than firing a `Scope::app()`
+/// command bound to Space.
+fn assert_overlay_keeps_space_on_click(name: &str, overlay: Overlay) {
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let intents = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&intents);
+    let mut show = move |ui: &mut Ui| {
+        let props = ContainerProps::new().mount(Mount::Layer(overlay.clone()));
+        TrialLayer { common: Common::new(), props }.id_salt(name).show(ui, |ui, _| {
+            stop(ui, "first", KeyUse::of(Input::Pointer));
+            let rect = widget(ui, id("target"));
+            register_stop(ui.ctx(), Stop::new(id("target"), KeyUse::of(Input::Pointer)));
+            press_shape(ui, rect, Sense::CLICK | Sense::TAKE_FOCUS, id("target"));
+            seen.set(rect);
+            let mut routed = intents_of(ui.ctx(), Some(id("target")), false);
+            while let Some(intent) = routed.take_where(|intent| !matches!(intent, Intent::Release { .. })) {
+                sink.borrow_mut().push(intent);
+            }
+        });
+    };
+    let catalog = Binding::parse("Space")
+        .ok()
+        .and_then(|binding| AppCatalog::new(vec![CommandDef::new("trialSpace.play", "Play", Scope::app()).with_default(binding)], 1).ok());
+    assert!(catalog.is_some(), "{name}: catalog is valid");
+    let mut frames = Frames::new();
+    if let Some(catalog) = catalog {
+        frames.commands(CommandInput::new().catalog(catalog));
+    }
+    frames.idle(2, &mut show);
+    click(&mut frames, at.get().center(), &mut show);
+    take_output(&frames.ctx);
+    intents.borrow_mut().clear();
+    assert_eq!(egui_focused(&frames.ctx), Some(id("target")), "{name}: the press focused the control");
+    let space = Chord::plain(craft_keymap::Key::Space);
+    assert!(focus_holds(&frames.ctx, space), "{name}: a pressed control in an overlay holds Space");
+    frames.frame(vec![key_press(Key::Space, Modifiers::NONE), key_release(Key::Space, Modifiers::NONE)], &mut show);
+    assert!(take_output(&frames.ctx).fired.is_empty(), "{name}: Space fires no app command");
+    assert_eq!(*intents.borrow(), vec![Intent::Activate], "{name}: Space activates the control");
+}
+
+/// Clicking a control inside a modal or modeless dialog leaves Space with the control's activation immediately after
+/// the click, even when `Scope::app()` binds Space.
+#[trial]
+fn space_activates_clicked_control_inside_modal_and_modeless_dialogs() {
+    assert_overlay_keeps_space_on_click("modal dialog", Overlay::dialog());
+    assert_overlay_keeps_space_on_click("modeless dialog", Overlay::dialog().modeless());
+}
+
+/// Clicking a control inside a popover or menu leaves Space with the control's activation rather than firing an app
+/// Space command.
+#[trial]
+fn space_activates_clicked_control_inside_popup_and_menu() {
+    let anchor = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(80.0, 24.0));
+    assert_overlay_keeps_space_on_click("popover", Overlay::popover().place(Place::anchored(Anchor::Rect(anchor), Side::Below, Align::Start)));
+    assert_overlay_keeps_space_on_click("menu", Overlay::menu().place(Place::anchored(Anchor::Rect(anchor), Side::Below, Align::Start)));
+}
+
+/// A disabled scoped Space command does not shadow an enabled `Scope::app()` Space command from a clicked control, and
+/// when both commands are disabled Space falls back to activating the clicked control.
+#[trial]
+fn disabled_scoped_space_command_falls_through_to_app_and_disabled_app_activates() {
+    const PANEL_SCOPE: CommandScope = CommandScope::new("trialSpace.panel");
+    let run_case = |panel_enabled: bool, app_enabled: bool| -> (bool, Vec<String>, Vec<Intent>) {
+        let seen = Rc::new(Cell::new((Id::NULL, Rect::NOTHING)));
+        let intents = Rc::new(RefCell::new(Vec::new()));
+        let mut show = |ui: &mut Ui| {
+            let props = ContainerProps::new().command_scope(PANEL_SCOPE);
+            TrialLayer { common: Common::new(), props }.id_salt("scoped panel").show(ui, |ui, _| {
+                TrialButton { common: Common::new(), seen: &seen, intents: &intents }.id_salt("control").show(ui);
+            });
+        };
+        let panel_scope = PANEL_SCOPE.scope();
+        let binding = Binding::parse("Space").ok();
+        let catalog = panel_scope.zip(binding).and_then(|(scope, binding)| {
+            AppCatalog::new(
+                vec![
+                    CommandDef::new("trialSpace.panelPlay", "Panel Play", scope).with_default(binding.clone()),
+                    CommandDef::new("trialSpace.appPlay", "App Play", Scope::app()).with_default(binding),
+                ],
+                1,
+            )
+            .ok()
+        });
+        assert!(catalog.is_some(), "the trial's catalog is valid");
+        let mut states = CommandStates::new();
+        states.set("trialSpace.panelPlay", CommandState::new().enabled(panel_enabled));
+        states.set("trialSpace.appPlay", CommandState::new().enabled(app_enabled));
+        let tracked = Tracked::new(states);
+        let mut frames = Frames::new();
+        if let Some(catalog) = catalog {
+            frames.commands(CommandInput::new().catalog(catalog).states(&tracked));
+        }
+        frames.idle(4, &mut show);
+        take_output(&frames.ctx);
+
+        let (control_id, control_rect) = seen.get();
+        click(&mut frames, control_rect.center(), &mut show);
+        frames.idle(1, &mut show);
+        take_output(&frames.ctx);
+        intents.borrow_mut().clear();
+        assert_eq!(egui_focused(&frames.ctx), Some(control_id), "the press focused the control");
+        let holds = focus_holds(&frames.ctx, Chord::plain(craft_keymap::Key::Space));
+        frames.frame(vec![key_press(Key::Space, Modifiers::NONE), key_release(Key::Space, Modifiers::NONE)], &mut show);
+        let fired = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+        let taken = intents.borrow().clone();
+        (holds, fired, taken)
+    };
+
+    assert_eq!(run_case(true, true), (false, vec!["trialSpace.panelPlay".to_owned()], Vec::new()), "enabled scoped wins");
+    assert_eq!(run_case(false, true), (false, vec!["trialSpace.appPlay".to_owned()], Vec::new()), "disabled scoped falls through to enabled app");
+    assert_eq!(run_case(false, false), (true, Vec::new(), vec![Intent::Activate]), "disabled app falls back to activating the control");
+}
+
+/// A control focused via keyboard Tab activates on Space even when `Scope::app()` binds Space.
+#[trial]
+fn space_activates_tab_focused_control_even_when_app_binds_space() {
+    let intents = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&intents);
+    let mut show = move |ui: &mut Ui| {
+        stop(ui, "first", KeyUse::of(Input::Pointer));
+        stop(ui, "control", KeyUse::of(Input::Pointer));
+        let mut routed = intents_of(ui.ctx(), Some(id("control")), false);
+        while let Some(intent) = routed.take_where(|intent| !matches!(intent, Intent::Release { .. })) {
+            sink.borrow_mut().push(intent);
+        }
+    };
+    let catalog = Binding::parse("Space")
+        .ok()
+        .and_then(|binding| AppCatalog::new(vec![CommandDef::new("trialSpace.play", "Play", Scope::app()).with_default(binding)], 1).ok());
+    assert!(catalog.is_some(), "the trial's catalog is valid");
+    let mut frames = Frames::new();
+    frames.root({
+        let mut root = RootEnv::default();
+        root.tab_all_controls = true;
+        root
+    });
+    if let Some(catalog) = catalog {
+        frames.commands(CommandInput::new().catalog(catalog));
+    }
+    frames.frame(Vec::new(), &mut show);
+    take_output(&frames.ctx);
+
+    focus_on(&mut frames, &mut show, "first");
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE), key_release(Key::Tab, Modifiers::NONE)], &mut show);
+    take_output(&frames.ctx);
+    intents.borrow_mut().clear();
+    assert_eq!(egui_focused(&frames.ctx), Some(id("control")), "Tab moved focus to control");
+    let space = Chord::plain(craft_keymap::Key::Space);
+    assert!(focus_holds(&frames.ctx, space), "a Tab-focused control holds Space for activation");
+    frames.frame(vec![key_press(Key::Space, Modifiers::NONE), key_release(Key::Space, Modifiers::NONE)], &mut show);
+    assert!(take_output(&frames.ctx).fired.is_empty(), "a Tab-focused control fires no app command on Space");
+    assert_eq!(*intents.borrow(), vec![Intent::Activate], "a Tab-focused control activates on Space");
 }
