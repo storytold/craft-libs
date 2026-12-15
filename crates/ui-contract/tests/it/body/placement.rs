@@ -449,6 +449,22 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     pointer::click(&mut frames, fitted.center(), &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "the floating layer accepts keyboard Size");
     frames.idle(2, &mut show);
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    frames.window(Vec2::new(1200.0, 900.0));
+    frames.idle(3, &mut show);
+    assert!(
+        near(shown.get(), remembered),
+        "entering and leaving Size without an arrow preserves the remembered placement: {remembered:?} -> {:?}",
+        shown.get()
+    );
+
+    frames.window(SMALL_WINDOW);
+    frames.idle(3, &mut show);
+    let fitted = shown.get();
+    pointer::click(&mut frames, fitted.center(), &mut show);
+    assert!(commands::fire(&frames.ctx, WindowCommand::Size, FireSource::Menu), "keyboard Size restarts on the fitted float");
+    frames.idle(2, &mut show);
     frames.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE)], &mut show);
     frames.idle(2, &mut show);
     let resized = shown.get();
