@@ -2,7 +2,7 @@
 
 use super::value::NumberValue;
 use super::{DEFAULT_STEP, ON_GRID};
-use craft_behavior::nav::{LARGE_STEPS, snap_to_step};
+use craft_behavior::nav::{LARGE_STEPS, ValueSteps, snap_to_step};
 use craft_behavior::{Codec, MoveMods, NotAValue, NumberCodec, ParseNote, decimals_for_step};
 use std::borrow::Cow;
 use std::marker::PhantomData;
@@ -30,6 +30,11 @@ impl<'a> NumberStepper<'a> {
     pub(crate) fn next(&self, from: f64, direction: i32, scale: f64) -> f64 {
         (self.0)(from, direction, scale)
     }
+}
+
+/// Keys and the wheel read in steps from zero, independently of a control's scale or grid, for a stepper.
+pub(crate) fn ladder_steps() -> ValueSteps {
+    ValueSteps::new(0.0, f64::NEG_INFINITY, f64::INFINITY, 1.0, LARGE_STEPS)
 }
 
 /// The most notches one wheel share steps a stepper by; a share that carries more steps this many.

@@ -183,6 +183,8 @@ pub struct Overlay {
     pub size: Option<Vec2>,
     /// The least an `OverlayFit::Resizable` layer and the most a movable or resizable layer may be resized to.
     pub size_limits: SizeLimits,
+    /// Whether a remembered resizable layer shrinks to the current room for this pass, without replacing its saved size.
+    pub(crate) fit_saved_layer_size_to_room: bool,
     /// The rect the caller places the layer at, in the layer's parent space. The container reports the user's moves
     /// and resizes as `PlacementChange`s and keeps no placement of its own.
     pub placed: Option<Rect>,
@@ -274,6 +276,7 @@ impl Overlay {
             popup: PopupKind::Dialog,
             size: None,
             size_limits: SizeLimits::default(),
+            fit_saved_layer_size_to_room: false,
             placed: None,
             placed_at: None,
             bounds: None,
@@ -532,6 +535,13 @@ impl Overlay {
     /// Sets the least and the most a resizable layer may be resized to.
     pub fn size_limits(mut self, limits: SizeLimits) -> Overlay {
         self.size_limits = limits;
+        self
+    }
+
+    /// Fits a remembered resizable float to its current limits and room for this pass, preserving the saved size so
+    /// the layer returns to its user-sized dimensions when the room grows again.
+    pub fn fit_saved_layer_size_to_room(mut self, on: bool) -> Overlay {
+        self.fit_saved_layer_size_to_room = on;
         self
     }
 

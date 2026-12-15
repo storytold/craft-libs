@@ -443,6 +443,7 @@ fn blank_core<'a>(
         selections: Vec::new(),
         faded: false,
         node: false,
+        in_scope: false,
         fade: None,
         focus_shapes: Vec::new(),
         focus_shape: None,
@@ -938,19 +939,18 @@ fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), en
     (rect, held)
 }
 
-/// Creates the component's accessibility node, and its label scope, before any child `Ui` runs.
-fn create_node(ctx: &Context, ui: &Ui, id: Id, member: bool, role: Role) -> bool {
-    matches!(role, Role::Node(_)) && {
-        if member {
-            access::register_parent(ctx, id, ui.unique_id());
-        }
-        // Inside an inspected region the node is reported whether or not AccessKit runs, so its facts are recorded.
-        let created = access::create_node(ctx, id) || inspect::records_nodes(ui);
-        if created {
-            scope::enter(ctx, id);
-        }
-        created
+/// Creates the component's accessibility node and enters its enclosing scope before any child `Ui` runs. Returns
+/// whether it created the node and whether it entered a scope.
+fn create_node(ctx: &Context, ui: &Ui, id: Id, member: bool, role: Role, inert: bool) -> (bool, bool) {
+    if !matches!(role, Role::Node(_)) {
+        return (false, false);
     }
+    if member {
+        access::register_parent(ctx, id, ui.unique_id());
+    }
+    // An inspected region also records visible nodes when AccessKit is off.
+    let created = access::create_node(ctx, id) || (ui.is_visible() && inspect::records_nodes(ui));
+    (created, (created || (!inert && ui.is_visible())) && scope::enter(ctx, id, created))
 }
 
 /// Steps 6 to 16, in the `Ui` the host gives, inside the component's focus scope. Children run inside the overlay
@@ -1234,7 +1234,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // The node exists before any child `Ui` runs, so the children find their parent (12.2). A member has no egui
     // widget, so it first registers the `Ui` it sits in as its parent.
     let role = facts.role.keyed(resolved.automation_key.is_some());
-    let node = !silent && create_node(&ctx, ui, id, member.is_some(), role);
+    let (node, in_scope) = if silent { (false, false) } else { create_node(&ctx, ui, id, member.is_some(), role, inert) };
     // A root with no node whose egui widget senses still gets a node from egui, with actions nobody writes.
     if role == Role::None && !root_sense.is_empty() {
         access::hide(&ctx, id);
@@ -1243,6 +1243,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let outset = e.paint_outset(&env.tokens);
     let core = e.core();
     core.node = node;
+    core.in_scope = in_scope;
     // A hovered part's declared cursor, else the role's over the root's own shape.
     let own_hovered = enabled && response.hovered() && !results.values().any(|result| result.hovered);
     core.part_cursors =
@@ -1566,6 +1567,7 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
         &steps::ReportIn {
             decls: &h.parts.decls,
             sense: h.report_sense,
+            text_enabled: h.parts.text.decl.as_ref().is_none_or(|decl| decl.part.options.enabled),
             live: e.live(),
             scrolls: e.scrolls(),
             expanded: e.expanded(),

@@ -110,6 +110,28 @@ fn a_value_menu_shortcut_is_announced_and_selects_the_original_value() {
     assert_eq!(picked.get(), Some(7));
 }
 
+#[trial]
+fn emphasized_separator_stays_out_of_the_menu_keyboard_order() {
+    let picked = Rc::new(Cell::new(None));
+    let seen = picked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open preset actions").show(ui);
+        let entries = [Entry::new(1, "First action"), Entry::emphasized_separator(), Entry::new(2, "Second action")];
+        if let Some(value) = Menu::new("Preset actions").opened_by(&opener, Trigger::Click).pick(ui, &entries).picked {
+            seen.set(Some(value));
+        }
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open preset actions").unwrap();
+    fixture.click(&opener).settle();
+    assert!(fixture.by_label("First action").is_some());
+    assert!(fixture.by_label("Second action").is_some());
+    fixture.key(egui::Key::Home, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::ArrowDown, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(picked.get(), Some(2));
+}
+
 /// Where the label, the sample and the shortcut of a row with all three lie under `direction`, and, for a
 /// `sample_only` row: whether its label text is painted, whether its name is in the access tree, and its sample.
 struct SampleRows {
@@ -775,6 +797,62 @@ fn a_menu_row_stands_a_menu_row_high() {
     let (standard, menu, control) = (row(&[]), row(&[("size.row.menu", 44.0)]), row(&[("size.control.md", 44.0)]));
     assert!(menu > standard + 10.0, "a taller menu row raises the row: {standard} then {menu}");
     assert!((control - menu).abs() < 0.5, "a row follows the control height when the app sets no menu row: {control} and {menu}");
+}
+
+/// The pointer resting on a disabled row closes the submenu another row opened, as it does on an enabled row (#4136).
+#[trial]
+fn resting_on_a_disabled_row_closes_another_rows_open_submenu() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Edit").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            Menu::submenu_row(ui, "Transform", |ui, _| {
+                MenuItem::new("Rotate").show(ui);
+            });
+            MenuItem::new("Paste Special").enabled(false).show(ui);
+        });
+    });
+    fixture.os(Os::Windows).room(egui::vec2(660.0, 460.0)).motion(MotionMode::Off).settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let parent = fixture.by_label("Transform").expect("the submenu row").rect;
+    let disabled = fixture.by_label("Paste Special").expect("the disabled row").rect;
+
+    fixture.frame(vec![pointer::moved(parent.center())]);
+    fixture.settle();
+    assert!(fixture.by_label("Rotate").is_some(), "resting on the submenu row opens its submenu");
+
+    fixture.frame(vec![pointer::moved(disabled.center())]);
+    fixture.settle();
+    assert!(fixture.by_label("Rotate").is_none(), "resting on the disabled row closes the submenu");
+}
+
+#[trial]
+fn resting_on_a_disabled_submenu_row_closes_another_rows_open_submenu() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Edit").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            Menu::submenu_row(ui, "Transform", |ui, _| {
+                MenuItem::new("Rotate").show(ui);
+            });
+            Menu::submenu_row_enabled(ui, "Arrange", false, |ui, _| {
+                MenuItem::new("Bring Forward").show(ui);
+            });
+        });
+    });
+    fixture.os(Os::Windows).room(egui::vec2(660.0, 460.0)).motion(MotionMode::Off).settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let parent = fixture.by_label("Transform").expect("the submenu row").rect;
+    let disabled = fixture.by_label("Arrange").expect("the disabled submenu row").rect;
+
+    fixture.frame(vec![pointer::moved(parent.center())]);
+    fixture.settle();
+    assert!(fixture.by_label("Rotate").is_some(), "resting on the submenu row opens its submenu");
+
+    fixture.frame(vec![pointer::moved(disabled.center())]);
+    fixture.settle();
+    assert!(fixture.by_label("Rotate").is_none(), "resting on the disabled submenu row closes the other submenu");
+    assert!(fixture.by_label("Bring Forward").is_none(), "the disabled submenu row opens nothing");
 }
 
 /// The stroke inside `row` that is a flat two-point line: the mixed dash, when the row paints one. Its left edge
