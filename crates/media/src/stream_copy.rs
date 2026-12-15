@@ -169,23 +169,24 @@ impl StreamCopyPlan {
 /// The planner is stateless; one instance can plan any number of files. GOP boundaries are the
 /// presentation times of video keyframes. A verbatim range is a maximal run of whole GOPs fully
 /// inside a request: from the first keyframe at or after the request start up to the last keyframe
-/// at or before the request end. The head before that keyframe and the tail after the last whole
-/// GOP are re-encode ranges. Audio-only material (no video packets) copies verbatim throughout.
+/// at or before the request end. With several video tracks the range must be whole GOPs for every
+/// track contributing packets to it — a keyframe of one track never certifies another track's
+/// partial GOP. The head before that keyframe and the tail after the last whole GOP are re-encode
+/// ranges. Audio-only material (no video packets at all) copies verbatim throughout; video with
+/// no keyframe in the request is planned for re-encoding, never mistaken for audio-only.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StreamCopyPlanner;
 
 impl StreamCopyPlanner {
     /// Plan `requests` over `packets`. Requests must be sorted, non-overlapping on the input, and
     /// non-overlapping on the output; their output ranges may have gaps or tile contiguously.
+    /// A request whose output end cannot be represented in `i64` nanoseconds is refused.
     pub fn plan(&self, packets: &[PacketTiming], requests: &[StreamCopyRequest]) -> Result<StreamCopyPlan> {
         validate_requests(requests)?;
-        let boundaries = gop_boundaries(packets);
-        // End of the last video packet: the sentinel boundary that makes the final GOP whole when
-        // a request reaches the end of the media (it has no following keyframe to close it).
-        let media_end_ns = packets.iter().filter(|p| p.video).map(|p| p.pts_ns.saturating_add(p.duration_ns.max(0))).max().unwrap_or(0);
+        let tracks = video_tracks(packets);
         let mut segments = Vec::new();
         for r in requests {
-            plan_request(&mut segments, &boundaries, media_end_ns, *r);
+            plan_request(&mut segments, packets, &tracks, *r)?;
         }
         Ok(StreamCopyPlan { segments })
     }
@@ -202,63 +203,125 @@ fn validate_requests(requests: &[StreamCopyRequest]) -> Result<()> {
         if r.out_start_ns < 0 {
             return invalid("stream-copy output time must not be negative".to_string());
         }
+        // Wide arithmetic: a duration or output end that does not fit `i64` is unrepresentable,
+        // never saturated into an empty or overlapping interval.
+        let duration = i128::from(r.in_end_ns) - i128::from(r.in_start_ns);
+        if i128::from(r.out_start_ns) + duration > i128::from(i64::MAX) {
+            return invalid("stream-copy output interval ends past the last representable time".to_string());
+        }
     }
     for w in requests.windows(2) {
         let (a, b) = (w[0], w[1]);
         if b.in_start_ns < a.in_end_ns {
             return invalid("stream-copy intervals overlap or are out of order on the input".to_string());
         }
-        if b.out_start_ns < a.out_start_ns.saturating_add(a.in_end_ns - a.in_start_ns) {
+        let a_duration = i128::from(a.in_end_ns) - i128::from(a.in_start_ns);
+        if i128::from(b.out_start_ns) < i128::from(a.out_start_ns) + a_duration {
             return invalid("stream-copy intervals overlap or are out of order on the output".to_string());
         }
     }
     Ok(())
 }
 
-fn gop_boundaries(packets: &[PacketTiming]) -> Vec<i64> {
-    let mut pts: Vec<i64> = packets.iter().filter(|p| p.video && p.keyframe).map(|p| p.pts_ns).collect();
-    pts.sort_unstable();
-    pts.dedup();
-    pts
+/// One video track's GOP structure, for planning: its keyframe presentation times and the end
+/// of its last packet (the sentinel that makes the final GOP whole when a request reaches it).
+struct VideoTrackPlan {
+    track: usize,
+    boundaries: Vec<i64>,
+    media_end_ns: i64,
 }
 
-fn push_segment(out: &mut Vec<PlannedSegment>, kind: PlannedKind, req: &StreamCopyRequest, in_start: i64, in_end: i64) {
-    if in_end <= in_start {
-        return;
-    }
-    let offset = req.out_start_ns - req.in_start_ns;
-    out.push(PlannedSegment {
-        kind,
-        in_start_ns: in_start,
-        in_end_ns: in_end,
-        out_start_ns: in_start.saturating_add(offset),
-        out_end_ns: in_end.saturating_add(offset),
-    });
-}
-
-fn plan_request(out: &mut Vec<PlannedSegment>, boundaries: &[i64], media_end_ns: i64, req: StreamCopyRequest) {
-    if boundaries.is_empty() {
-        push_segment(out, PlannedKind::CopyVerbatim, &req, req.in_start_ns, req.in_end_ns);
-        return;
-    }
-    // First keyframe at or after the start: verbatim copying begins there. It ends at the last
-    // keyframe at or before the request end that follows it — or at the end of the media, when
-    // the request reaches it and the last GOP needs no following keyframe to be whole. The whole
-    // GOPs in between are copyable; the edges are not.
-    let first = boundaries.iter().copied().find(|&k| k >= req.in_start_ns);
-    let verbatim_end = first.and_then(|vs| {
-        let next_keyframe = boundaries.iter().copied().filter(|&k| k > vs && k <= req.in_end_ns).max();
-        let at_media_end = (media_end_ns > vs && media_end_ns <= req.in_end_ns).then_some(media_end_ns);
-        next_keyframe.max(at_media_end)
-    });
-    match (first, verbatim_end) {
-        (Some(v_start), Some(v_end)) if v_end > v_start => {
-            push_segment(out, PlannedKind::Reencode, &req, req.in_start_ns, v_start);
-            push_segment(out, PlannedKind::CopyVerbatim, &req, v_start, v_end);
-            push_segment(out, PlannedKind::Reencode, &req, v_end, req.in_end_ns);
+fn video_tracks(packets: &[PacketTiming]) -> Vec<VideoTrackPlan> {
+    let mut tracks: Vec<VideoTrackPlan> = Vec::new();
+    for p in packets.iter().filter(|p| p.video) {
+        let end = (i128::from(p.pts_ns) + i128::from(p.duration_ns.max(0))).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+        match tracks.iter_mut().find(|t| t.track == p.track) {
+            Some(t) => {
+                if p.keyframe {
+                    t.boundaries.push(p.pts_ns);
+                }
+                t.media_end_ns = t.media_end_ns.max(end);
+            }
+            None => {
+                tracks.push(VideoTrackPlan { track: p.track, boundaries: if p.keyframe { vec![p.pts_ns] } else { Vec::new() }, media_end_ns: end })
+            }
         }
-        _ => push_segment(out, PlannedKind::Reencode, &req, req.in_start_ns, req.in_end_ns),
     }
+    for t in &mut tracks {
+        t.boundaries.sort_unstable();
+        t.boundaries.dedup();
+    }
+    tracks
+}
+
+/// This track's verbatim end for a request: the last keyframe at or before the request end that
+/// follows its first keyframe at or after the request start — or the end of its media, when the
+/// request reaches it and the last GOP needs no following keyframe to be whole.
+fn track_verbatim_end(track: &VideoTrackPlan, req: &StreamCopyRequest) -> Option<i64> {
+    let first = track.boundaries.iter().copied().find(|&k| k >= req.in_start_ns)?;
+    let next_keyframe = track.boundaries.iter().copied().filter(|&k| k > first && k <= req.in_end_ns).max();
+    let at_media_end = (track.media_end_ns > first && track.media_end_ns <= req.in_end_ns).then_some(track.media_end_ns);
+    next_keyframe.max(at_media_end)
+}
+
+/// Whether copying this track's packets from `start` is decode-safe: `start` is one of its
+/// keyframes, or no packet of the track lies between `start` and its next keyframe (so the
+/// first copied packet is that keyframe).
+fn track_start_is_safe(packets: &[PacketTiming], track: &VideoTrackPlan, start: i64, req_end: i64) -> bool {
+    if track.boundaries.contains(&start) {
+        return true;
+    }
+    let upto = track.boundaries.iter().copied().find(|&k| k >= start).unwrap_or(req_end);
+    !packets.iter().any(|p| p.track == track.track && p.pts_ns >= start && p.pts_ns < upto)
+}
+
+fn push_segment(out: &mut Vec<PlannedSegment>, kind: PlannedKind, req: &StreamCopyRequest, in_start: i64, in_end: i64) -> Result<()> {
+    if in_end <= in_start {
+        return Ok(());
+    }
+    // Wide arithmetic: mapping `[i64::MIN, i64::MIN + 1)` onto `[0, 1)` is representable even
+    // though the naive offset overflows `i64`; anything landing outside `i64` is refused.
+    let offset = i128::from(req.out_start_ns) - i128::from(req.in_start_ns);
+    let out_start = i128::from(in_start) + offset;
+    let out_end = i128::from(in_end) + offset;
+    let (Ok(out_start), Ok(out_end)) = (i64::try_from(out_start), i64::try_from(out_end)) else {
+        return invalid("planned output time is not representable".to_string());
+    };
+    out.push(PlannedSegment { kind, in_start_ns: in_start, in_end_ns: in_end, out_start_ns: out_start, out_end_ns: out_end });
+    Ok(())
+}
+
+fn plan_request(out: &mut Vec<PlannedSegment>, packets: &[PacketTiming], tracks: &[VideoTrackPlan], req: StreamCopyRequest) -> Result<()> {
+    // Only video tracks with packets inside the request constrain its verbatim range; a track
+    // whose packets all lie outside contributes nothing to copy.
+    let constraining: Vec<&VideoTrackPlan> =
+        tracks.iter().filter(|t| packets.iter().any(|p| p.track == t.track && p.pts_ns >= req.in_start_ns && p.pts_ns < req.in_end_ns)).collect();
+    if constraining.is_empty() {
+        // No video packets in the request. Audio-only material (no video packets at all) copies
+        // verbatim; video with no usable keyframe boundary in range is never called audio-only.
+        let kind = if tracks.is_empty() { PlannedKind::CopyVerbatim } else { PlannedKind::Reencode };
+        return push_segment(out, kind, &req, req.in_start_ns, req.in_end_ns);
+    }
+    // Every constraining track must certify the verbatim range on its own GOPs: one track's
+    // keyframe must not certify another track's partial GOP. The verbatim end is the earliest
+    // track end, and the start must be decode-safe for every constraining track.
+    let verbatim_end = constraining.iter().try_fold(i64::MAX, |end, t| track_verbatim_end(t, &req).map(|e| end.min(e)));
+    let mut candidates: Vec<i64> =
+        constraining.iter().flat_map(|t| t.boundaries.iter().copied()).filter(|&k| k >= req.in_start_ns && k < req.in_end_ns).collect();
+    candidates.sort_unstable();
+    candidates.dedup();
+    let verbatim_start = verbatim_end.and_then(|end| {
+        candidates.iter().copied().find(|&start| start < end && constraining.iter().all(|t| track_start_is_safe(packets, t, start, req.in_end_ns)))
+    });
+    match (verbatim_start, verbatim_end) {
+        (Some(v_start), Some(v_end)) if v_end > v_start => {
+            push_segment(out, PlannedKind::Reencode, &req, req.in_start_ns, v_start)?;
+            push_segment(out, PlannedKind::CopyVerbatim, &req, v_start, v_end)?;
+            push_segment(out, PlannedKind::Reencode, &req, v_end, req.in_end_ns)?;
+        }
+        _ => push_segment(out, PlannedKind::Reencode, &req, req.in_start_ns, req.in_end_ns)?,
+    }
+    Ok(())
 }
 
 /// One packet handed to a re-encode callback: the original encoded bytes, and where they land.
@@ -309,8 +372,72 @@ fn clamp_duration_ns(pts_ns: i64, duration_ns: i64, seg_end_ns: i64) -> i64 {
     if duration_ns <= 0 {
         return duration_ns.max(0);
     }
-    let until_end = seg_end_ns.saturating_sub(pts_ns);
-    duration_ns.min(until_end.max(0))
+    let until_end = i128::from(seg_end_ns) - i128::from(pts_ns);
+    if until_end <= 0 {
+        return 0;
+    }
+    let until_end = until_end.min(i128::from(i64::MAX)) as i64;
+    duration_ns.min(until_end)
+}
+
+/// Where a source presentation time lands on the output timeline under `seg`, computed wide and
+/// refused when it is not representable in `i64` nanoseconds.
+#[cfg(any(feature = "isobmff", feature = "matroska"))]
+fn planned_out_ns_wide(seg: &PlannedSegment, pres_ns: i64) -> Result<i128> {
+    Ok(i128::from(seg.out_start_ns) + i128::from(pres_ns) - i128::from(seg.in_start_ns))
+}
+
+#[cfg(any(feature = "isobmff", feature = "matroska"))]
+fn planned_out_ns(seg: &PlannedSegment, pres_ns: i64) -> Result<i64> {
+    i64::try_from(planned_out_ns_wide(seg, pres_ns)?).map_err(|_| Error::Invalid("planned output time is not representable".into()))
+}
+
+/// Nanoseconds to track ticks, rounded to nearest, computed wide without clamping so callers can
+/// range-check the result themselves. Timescale 0 yields 0 (the writers refuse such tracks).
+#[cfg(feature = "isobmff")]
+fn ns_to_ticks_wide(ns: i128, timescale: u32) -> i128 {
+    if timescale == 0 {
+        return 0;
+    }
+    // Callers pass non-negative values (output times), where adding half a unit rounds to nearest.
+    (ns * i128::from(timescale) + 500_000_000) / 1_000_000_000
+}
+
+/// The `[first, last)` audio frames of a PCM chunk whose frame presentation times lie in
+/// `[in_start_ns, in_end_ns)`, for a chunk of `total_frames` frames starting at `pres_ns` and
+/// lasting `duration_ns`. Frame `i` starts at `pres_ns + duration_ns * i / total_frames`.
+#[cfg(any(feature = "isobmff", feature = "matroska"))]
+fn pcm_frame_range(pres_ns: i64, duration_ns: i64, total_frames: usize, in_start_ns: i64, in_end_ns: i64) -> (usize, usize) {
+    if total_frames == 0 || duration_ns <= 0 {
+        return (0, 0);
+    }
+    let total = total_frames as i128;
+    let dur = i128::from(duration_ns);
+    let ceil_div = |num: i128| -> i128 { num.div_euclid(dur) + i128::from(num.rem_euclid(dur) != 0) };
+    let first = if i128::from(in_start_ns) <= i128::from(pres_ns) {
+        0
+    } else {
+        // Smallest i with dur * i >= (in_start - pres) * total.
+        ceil_div((i128::from(in_start_ns) - i128::from(pres_ns)) * total)
+    };
+    let last = if i128::from(in_end_ns) <= i128::from(pres_ns) {
+        0
+    } else {
+        // First i whose frame starts at or after in_end.
+        ceil_div((i128::from(in_end_ns) - i128::from(pres_ns)) * total)
+    };
+    let first = first.clamp(0, total).max(0) as usize;
+    let last = last.clamp(0, total).max(first as i128) as usize;
+    (first, last.min(total_frames))
+}
+
+/// Presentation time of PCM frame `index` within its chunk, wide.
+#[cfg(any(feature = "isobmff", feature = "matroska"))]
+fn pcm_frame_pres_ns(pres_ns: i64, duration_ns: i64, total_frames: usize, index: usize) -> i128 {
+    if total_frames == 0 {
+        return i128::from(pres_ns);
+    }
+    i128::from(pres_ns) + i128::from(duration_ns) * index as i128 / total_frames as i128
 }
 
 impl SmartRemuxer {
@@ -365,7 +492,10 @@ impl SmartRemuxer {
     /// The output timeline must tile contiguously from 0: the progressive writer has no way to
     /// write a gap between two output ranges, so a plan with one is refused instead of silently
     /// squeezed. Tracks with mixed sample descriptions, and tracks contributing no packets, are
-    /// refused/excluded rather than copied wrong.
+    /// refused/excluded rather than copied wrong. Planned packet positions are carried by the
+    /// composition offsets the writer records; a position they cannot represent is refused.
+    /// PCM chunks crossing a cut are sliced to whole audio frames (the writer derives PCM
+    /// durations from frame counts), with silence padding any gap before a sliced chunk.
     #[cfg(feature = "isobmff")]
     pub fn remux_mp4<S: crate::ByteSource + ?Sized, W: Write + Seek>(
         &self,
@@ -400,31 +530,131 @@ impl SmartRemuxer {
                 )));
             }
             let mut mine: Vec<(i64, u32, i32, bool, Vec<u8>)> = Vec::new();
-            for (i, s) in track.samples.iter().enumerate() {
-                let pres_ns = ticks_to_ns(s.pts.saturating_add(track.edit_offset), track.timescale);
-                let Some(seg) = plan.segment_at(pres_ns) else { continue };
-                let dur_ns = ticks_to_ns(i64::from(s.duration), track.timescale);
-                let clamped = clamp_duration_ns(pres_ns, dur_ns, seg.in_end_ns);
-                let mut dur_ticks = ns_to_ticks_round(clamped, track.timescale);
-                if s.duration > 0 && dur_ticks <= 0 {
-                    dur_ticks = 1;
+            let pcm_frame_bytes: Option<u32> = track.entries.first().and_then(|entry| match &entry.codec {
+                crate::isobmff::CodecConfig::Pcm(p) => Some(p.bytes_per_frame()),
+                _ => None,
+            });
+            if let Some(frame_bytes) = pcm_frame_bytes {
+                // PCM: the writer derives each sample's duration from its frame count and
+                // ignores the duration handed to it, so a chunk crossing a cut must be sliced
+                // to whole audio frames inside the segment, never written whole with a clamped
+                // duration. Silence pads any gap before the first sliced frame so its planned
+                // output position is preserved (one frame is one timescale tick here; the
+                // writer refuses a PCM track whose timescale is not the sample rate).
+                if frame_bytes == 0 || track.timescale == 0 {
+                    return Err(Error::Unsupported(format!("track {} is PCM with no usable frame size or timescale", track.id)));
                 }
-                if track.timescale > 0 && dur_ticks > i64::from(u32::MAX) {
-                    dur_ticks = i64::from(u32::MAX);
-                }
-                let data = file.read_sample(src, ti, i)?;
-                let data = match seg.kind {
-                    PlannedKind::CopyVerbatim => data,
-                    PlannedKind::Reencode => {
-                        let out_ns = seg.out_start_ns.saturating_add(pres_ns - seg.in_start_ns);
-                        run_reencode(
-                            &mut reencode,
-                            ReencodePacket { track: ti, index: i, pts_ns: out_ns, duration_ns: clamped, keyframe: s.is_sync, data: &data },
-                        )?
+                let fb = frame_bytes as usize;
+                let mut cum_frames: i128 = 0;
+                for (i, s) in track.samples.iter().enumerate() {
+                    let pres_ns = ticks_to_ns(s.pts.saturating_add(track.edit_offset), track.timescale);
+                    let dur_ns = ticks_to_ns(i64::from(s.duration), track.timescale);
+                    let chunk_end = i128::from(pres_ns) + i128::from(dur_ns.max(0));
+                    let overlapping: Vec<&PlannedSegment> = plan
+                        .segments
+                        .iter()
+                        .filter(|seg| i128::from(pres_ns) < i128::from(seg.in_end_ns) && chunk_end > i128::from(seg.in_start_ns))
+                        .collect();
+                    if overlapping.is_empty() {
+                        continue;
                     }
-                };
-                let cto = (s.pts - s.dts).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-                mine.push((s.dts, dur_ticks.max(0) as u32, cto, s.is_sync, data));
+                    if dur_ns <= 0 {
+                        return Err(Error::Unsupported(format!(
+                            "track {} has a PCM sample of unknown duration inside the plan, so it cannot be trimmed to frames",
+                            track.id
+                        )));
+                    }
+                    let data = file.read_sample(src, ti, i)?;
+                    if !data.len().is_multiple_of(fb) {
+                        return Err(Error::Source(format!("track {} PCM sample is not a whole number of frames", track.id)));
+                    }
+                    let total_frames = data.len() / fb;
+                    for seg in overlapping {
+                        let (first, last) = pcm_frame_range(pres_ns, dur_ns, total_frames, seg.in_start_ns, seg.in_end_ns);
+                        if last <= first {
+                            continue;
+                        }
+                        let slice = &data[first * fb..last * fb];
+                        let first_pres = pcm_frame_pres_ns(pres_ns, dur_ns, total_frames, first);
+                        let first_out = i128::from(seg.out_start_ns) + (first_pres - i128::from(seg.in_start_ns));
+                        let first_out_ns = i64::try_from(first_out).map_err(|_| Error::Invalid("planned output time is not representable".into()))?;
+                        let sliced_dur_ns = (i128::from(dur_ns) * (last - first) as i128 / total_frames.max(1) as i128) as i64;
+                        let mut data_out = match seg.kind {
+                            PlannedKind::CopyVerbatim => slice.to_vec(),
+                            PlannedKind::Reencode => run_reencode(
+                                &mut reencode,
+                                ReencodePacket {
+                                    track: ti,
+                                    index: i,
+                                    pts_ns: first_out_ns,
+                                    duration_ns: sliced_dur_ns,
+                                    keyframe: s.is_sync,
+                                    data: slice,
+                                },
+                            )?,
+                        };
+                        if !data_out.len().is_multiple_of(fb) {
+                            return Err(Error::Source(format!("track {} re-encoded PCM is not a whole number of frames", track.id)));
+                        }
+                        let target_ticks = ns_to_ticks_wide(first_out, track.timescale);
+                        let silence = target_ticks - cum_frames;
+                        if silence < 0 {
+                            return Err(Error::Unsupported(format!("track {} planned position cannot be represented on its PCM timeline", track.id)));
+                        }
+                        if silence > 0 {
+                            let silence_frames = usize::try_from(silence).map_err(|_| {
+                                Error::Unsupported(format!("track {} planned position cannot be represented on its PCM timeline", track.id))
+                            })?;
+                            let mut padded = vec![0u8; silence_frames * fb];
+                            padded.extend_from_slice(&data_out);
+                            data_out = padded;
+                        }
+                        // `data_out` now includes any silence padding, so its frame count is
+                        // exactly the media-time advance of this sample.
+                        cum_frames += (data_out.len() / fb) as i128;
+                        let dur_ticks = u32::try_from(data_out.len() / fb)
+                            .map_err(|_| Error::Unsupported(format!("track {} PCM slice has too many frames", track.id)))?;
+                        mine.push((s.dts, dur_ticks, 0, s.is_sync, data_out));
+                    }
+                }
+            } else {
+                // The progressive writer accumulates decode times from zero, so each sample's
+                // composition offset is set from its planned output position instead of the
+                // source offset: planned gaps and segment starts land where the plan puts
+                // them. A position needing a negative or oversized offset (a partial reordered
+                // GOP head, say) cannot be represented this way and is refused.
+                let mut cum_dts_ticks: i128 = 0;
+                for (i, s) in track.samples.iter().enumerate() {
+                    let pres_ns = ticks_to_ns(s.pts.saturating_add(track.edit_offset), track.timescale);
+                    let Some(seg) = plan.segment_at(pres_ns) else { continue };
+                    let dur_ns = ticks_to_ns(i64::from(s.duration), track.timescale);
+                    let clamped = clamp_duration_ns(pres_ns, dur_ns, seg.in_end_ns);
+                    let mut dur_ticks = ns_to_ticks_round(clamped, track.timescale);
+                    if s.duration > 0 && dur_ticks <= 0 {
+                        dur_ticks = 1;
+                    }
+                    if track.timescale > 0 && dur_ticks > i64::from(u32::MAX) {
+                        dur_ticks = i64::from(u32::MAX);
+                    }
+                    let target_ticks = ns_to_ticks_wide(planned_out_ns_wide(seg, pres_ns)?, track.timescale);
+                    let cto_wide = target_ticks - cum_dts_ticks;
+                    let cto = i32::try_from(cto_wide).ok().filter(|cto| *cto >= 0).ok_or_else(|| {
+                        Error::Unsupported(format!("track {} planned packet position cannot be represented as a composition offset", track.id))
+                    })?;
+                    cum_dts_ticks += i128::from(dur_ticks.max(0));
+                    let data = file.read_sample(src, ti, i)?;
+                    let data = match seg.kind {
+                        PlannedKind::CopyVerbatim => data,
+                        PlannedKind::Reencode => {
+                            let out_ns = planned_out_ns(seg, pres_ns)?;
+                            run_reencode(
+                                &mut reencode,
+                                ReencodePacket { track: ti, index: i, pts_ns: out_ns, duration_ns: clamped, keyframe: s.is_sync, data: &data },
+                            )?
+                        }
+                    };
+                    mine.push((s.dts, dur_ticks.max(0) as u32, cto, s.is_sync, data));
+                }
             }
             per_track.push(mine);
         }
@@ -453,7 +683,12 @@ impl SmartRemuxer {
     /// Copy `plan` out of a Matroska/WebM source into `out`, which must be seekable (the Matroska
     /// writer back-patches Cues and the segment size). Timestamps are rebased as presentation
     /// nanoseconds; output gaps are allowed. See [`remux_mp4`](Self::remux_mp4) for the callback
-    /// contract.
+    /// contract. Frames are interleaved across tracks without reordering any track's own
+    /// (decode) order. A contributing Dolby Vision track is refused: only its decoded summary
+    /// survives demuxing, not the raw configuration record a block addition mapping would need.
+    /// A selected sample carrying a `BlockAdditional` payload (such as a VP9 alpha picture) is
+    /// likewise refused rather than copied without its addition. PCM chunks crossing a cut are
+    /// sliced to whole audio frames.
     #[cfg(feature = "matroska")]
     pub fn remux_matroska<S: crate::ByteSource + ?Sized, W: Write + Seek>(
         &self,
@@ -474,20 +709,122 @@ impl SmartRemuxer {
             data: Vec<u8>,
         }
         let mut specs: Vec<TrackSpec> = Vec::new();
-        let mut frames: Vec<Frame> = Vec::new();
+        let mut frames_per_track: Vec<Vec<Frame>> = Vec::new();
         let mut reencode = reencode;
         for (ti, track) in file.tracks.iter().enumerate() {
+            // A Dolby Vision track that contributes packets is refused before anything is read
+            // or written: demuxing keeps only the decoded summary of its configuration, and
+            // copying codec-private bytes alone would silently drop that configuration.
+            if track.dolby_vision.is_some() && track.samples.iter().any(|s| plan.segment_at(track.ticks_to_ns(s.pts)).is_some()) {
+                return Err(Error::Unsupported(format!(
+                    "track {} carries a Dolby Vision configuration that stream copy cannot preserve",
+                    track.number
+                )));
+            }
+            let is_pcm = track.codec_id.starts_with("A_PCM");
+            let pcm_frame_bytes: Option<usize> = if is_pcm {
+                track.audio.as_ref().and_then(|a| {
+                    let bits = a.bit_depth.unwrap_or(16);
+                    (a.channels > 0 && bits > 0).then(|| (a.channels * bits.div_ceil(8)) as usize)
+                })
+            } else {
+                None
+            };
             let mut mine: Vec<Frame> = Vec::new();
             for (i, s) in track.samples.iter().enumerate() {
                 let pres_ns = track.ticks_to_ns(s.pts);
-                let Some(seg) = plan.segment_at(pres_ns) else { continue };
                 let dur_ns = if s.duration > 0 {
                     track.ticks_to_ns(s.pts.saturating_add(s.duration as i64)).saturating_sub(pres_ns)
                 } else {
                     track.default_duration_ns.map_or(0, |d| d.min(i64::MAX as u64) as i64)
                 };
+                let chunk_end = i128::from(pres_ns) + i128::from(dur_ns.max(0));
+                // The writer cannot carry a per-frame BlockAdditional payload, so a selected
+                // sample that has one is refused instead of remuxed without it (an alpha
+                // picture would silently vanish).
+                if s.addition.is_some() {
+                    let selected = plan.segment_at(pres_ns).is_some()
+                        || (is_pcm
+                            && plan
+                                .segments
+                                .iter()
+                                .any(|seg| i128::from(pres_ns) < i128::from(seg.in_end_ns) && chunk_end > i128::from(seg.in_start_ns)));
+                    if selected {
+                        return Err(Error::Unsupported(format!(
+                            "track {} sample {} carries a BlockAdditional payload that stream copy cannot preserve",
+                            track.number, i
+                        )));
+                    }
+                }
+                if is_pcm {
+                    let overlapping: Vec<&PlannedSegment> = plan
+                        .segments
+                        .iter()
+                        .filter(|seg| i128::from(pres_ns) < i128::from(seg.in_end_ns) && chunk_end > i128::from(seg.in_start_ns))
+                        .collect();
+                    if overlapping.is_empty() {
+                        continue;
+                    }
+                    if let (Some(fb), true) = (pcm_frame_bytes, dur_ns > 0) {
+                        if fb == 0 {
+                            return Err(Error::Unsupported(format!("track {} is PCM with no usable frame size", track.number)));
+                        }
+                        let data = file.read_sample(src, ti, i)?;
+                        if !data.len().is_multiple_of(fb) {
+                            return Err(Error::Source(format!("track {} PCM sample is not a whole number of frames", track.number)));
+                        }
+                        let total_frames = data.len() / fb;
+                        for seg in overlapping {
+                            let (first, last) = pcm_frame_range(pres_ns, dur_ns, total_frames, seg.in_start_ns, seg.in_end_ns);
+                            if last <= first {
+                                continue;
+                            }
+                            let slice = &data[first * fb..last * fb];
+                            let first_pres = i64::try_from(pcm_frame_pres_ns(pres_ns, dur_ns, total_frames, first))
+                                .map_err(|_| Error::Invalid("planned output time is not representable".into()))?;
+                            let out_ns = planned_out_ns(seg, first_pres)?;
+                            let sliced_dur_ns = (i128::from(dur_ns) * (last - first) as i128 / total_frames.max(1) as i128) as i64;
+                            let data_out = match seg.kind {
+                                PlannedKind::CopyVerbatim => slice.to_vec(),
+                                PlannedKind::Reencode => run_reencode(
+                                    &mut reencode,
+                                    ReencodePacket {
+                                        track: ti,
+                                        index: i,
+                                        pts_ns: out_ns,
+                                        duration_ns: sliced_dur_ns,
+                                        keyframe: s.keyframe,
+                                        data: slice,
+                                    },
+                                )?,
+                            };
+                            mine.push(Frame {
+                                out_track: usize::MAX,
+                                pts_ns: out_ns,
+                                duration_ns: (sliced_dur_ns > 0).then_some(sliced_dur_ns as u64),
+                                keyframe: s.keyframe,
+                                data: data_out,
+                            });
+                        }
+                        continue;
+                    }
+                    // Without a frame size (or a known duration) a chunk can only be copied
+                    // whole when it lies entirely inside one segment; a partial chunk is
+                    // refused rather than written with a duration its payload contradicts.
+                    let contained = dur_ns > 0
+                        && overlapping.len() == 1
+                        && i128::from(pres_ns) >= i128::from(overlapping[0].in_start_ns)
+                        && chunk_end <= i128::from(overlapping[0].in_end_ns);
+                    if !contained {
+                        return Err(Error::Unsupported(format!(
+                            "track {} has a PCM chunk crossing a cut whose frame size or duration is unknown",
+                            track.number
+                        )));
+                    }
+                }
+                let Some(seg) = plan.segment_at(pres_ns) else { continue };
                 let clamped = clamp_duration_ns(pres_ns, dur_ns, seg.in_end_ns);
-                let out_ns = seg.out_start_ns.saturating_add(pres_ns - seg.in_start_ns);
+                let out_ns = planned_out_ns(seg, pres_ns)?;
                 let data = file.read_sample(src, ti, i)?;
                 let data = match seg.kind {
                     PlannedKind::CopyVerbatim => data,
@@ -531,18 +868,40 @@ impl SmartRemuxer {
             spec.codec_delay_ns = track.codec_delay_ns;
             spec.seek_pre_roll_ns = track.seek_pre_roll_ns;
             specs.push(spec);
-            frames.extend(mine);
+            frames_per_track.push(mine);
         }
         if specs.is_empty() {
             return invalid("the plan selects no packets from the source".to_string());
         }
-        frames.sort_by_key(|f| (f.pts_ns, f.out_track));
+        // Interleave the tracks by presentation time without ever reordering a track's own
+        // frames: within a track the frames stay in source (decode) order, so B-pictures are
+        // never written ahead of the reference pictures they depend on. Only the head frame
+        // of each track competes at every step.
+        let total: usize = frames_per_track.iter().map(Vec::len).sum();
+        let mut heads = vec![0usize; frames_per_track.len()];
+        let mut order: Vec<(usize, usize)> = Vec::with_capacity(total);
+        for _ in 0..total {
+            let mut best: Option<usize> = None;
+            for ti in 0..frames_per_track.len() {
+                if heads[ti] < frames_per_track[ti].len() {
+                    match best {
+                        None => best = Some(ti),
+                        Some(b) if frames_per_track[ti][heads[ti]].pts_ns < frames_per_track[b][heads[b]].pts_ns => best = Some(ti),
+                        Some(_) => {}
+                    }
+                }
+            }
+            let Some(ti) = best else { break };
+            order.push((ti, heads[ti]));
+            heads[ti] += 1;
+        }
         let mut opts = MuxOptions { doc_type: file.doc_type.clone(), ..MuxOptions::default() };
         if file.info.timestamp_scale > 0 {
             opts.timestamp_scale = file.info.timestamp_scale;
         }
         let mut writer = MkvWriter::new(out, specs, opts)?;
-        for f in &frames {
+        for (ti, index) in order {
+            let f = &frames_per_track[ti][index];
             writer.write_frame(f.out_track, f.pts_ns, f.keyframe, &f.data, f.duration_ns)?;
         }
         Ok(writer.finish()?)
@@ -566,7 +925,12 @@ fn validate_plan(plan: &StreamCopyPlan) -> Result<()> {
         if s.in_end_ns <= s.in_start_ns || s.out_end_ns <= s.out_start_ns {
             return invalid("planned segment ends before it starts".to_string());
         }
-        if s.out_end_ns - s.out_start_ns != s.in_end_ns - s.in_start_ns {
+        if s.out_start_ns < 0 {
+            return invalid("planned segment output time must not be negative".to_string());
+        }
+        // Wide arithmetic: durations spanning the whole `i64` range cannot overflow into a
+        // false match.
+        if i128::from(s.out_end_ns) - i128::from(s.out_start_ns) != i128::from(s.in_end_ns) - i128::from(s.in_start_ns) {
             return invalid("planned segment changes duration between input and output".to_string());
         }
     }
@@ -672,6 +1036,77 @@ mod tests {
         assert!(StreamCopyPlanner.plan(&p, &[req(0, 400, 0), req(400, 800, 0)]).is_err(), "output out of order");
     }
 
+    #[test]
+    fn planner_checks_gop_boundaries_for_every_video_track() {
+        // Track A keys at 0/400/800, track B at 0/500/1000 (100-unit packets throughout).
+        let mut packets: Vec<PacketTiming> = Vec::new();
+        for i in 0..9i64 {
+            packets.push(packet(0, i as usize, i * 100, true, i % 4 == 0));
+        }
+        for i in 0..11i64 {
+            packets.push(packet(1, i as usize, i * 100, true, i % 5 == 0));
+        }
+        // [400,800) is a whole GOP for A but cuts B's GOP [0,500..1000) in half: no verbatim part.
+        let plan = StreamCopyPlanner.plan(&packets, &[req(400, 800, 0)]).unwrap();
+        assert!(
+            plan.segments.iter().all(|s| s.kind == PlannedKind::Reencode),
+            "one track's keyframe must not certify another's GOP: {:?}",
+            plan.segments
+        );
+        // From a common keyframe the ranges both tracks certify whole do copy verbatim.
+        let plan = StreamCopyPlanner.plan(&packets, &[req(0, 1000, 0)]).unwrap();
+        assert!(
+            plan.segments.iter().any(|s| s.kind == PlannedKind::CopyVerbatim && s.in_start_ns == 0 && s.in_end_ns == 900),
+            "the jointly whole-GOP prefix copies: {:?}",
+            plan.segments
+        );
+    }
+
+    #[test]
+    fn planner_does_not_mistake_video_without_keyframes_for_audio_only() {
+        let packets: Vec<PacketTiming> = (0..6i64).map(|i| packet(0, i as usize, i * 100, true, false)).collect();
+        let plan = StreamCopyPlanner.plan(&packets, &[req(100, 400, 0)]).unwrap();
+        assert_eq!(plan.segments.len(), 1);
+        assert_eq!(plan.segments[0].kind, PlannedKind::Reencode);
+        assert!(plan.needs_reencode());
+    }
+
+    #[test]
+    fn planner_uses_wide_arithmetic_for_output_times() {
+        assert!(StreamCopyPlanner.plan(&[], &[req(0, 1, i64::MAX)]).is_err(), "output end past i64::MAX is refused, not saturated empty");
+        assert!(StreamCopyPlanner.plan(&[], &[req(i64::MIN, i64::MIN + 1, i64::MAX)]).is_err());
+        // Offset subtraction that overflows i64 still maps onto a representable output.
+        let plan = StreamCopyPlanner.plan(&[], &[req(i64::MIN, i64::MIN + 1, 0)]).unwrap();
+        assert_eq!(
+            plan.segments,
+            vec![PlannedSegment { kind: PlannedKind::CopyVerbatim, in_start_ns: i64::MIN, in_end_ns: i64::MIN + 1, out_start_ns: 0, out_end_ns: 1 }]
+        );
+    }
+
+    #[cfg(any(feature = "isobmff", feature = "matroska"))]
+    #[test]
+    fn validate_plan_compares_durations_wide() {
+        let plan = StreamCopyPlan {
+            segments: vec![PlannedSegment {
+                kind: PlannedKind::CopyVerbatim,
+                in_start_ns: i64::MIN,
+                in_end_ns: i64::MAX,
+                out_start_ns: 0,
+                out_end_ns: 1,
+            }],
+        };
+        assert!(validate_plan(&plan).is_err(), "a duration spanning i64 is a mismatch, not an overflow");
+    }
+
+    #[cfg(any(feature = "isobmff", feature = "matroska"))]
+    #[test]
+    fn pcm_slicing_selects_frames_at_both_cut_boundaries() {
+        // One-second 48 kHz chunk, cut to [0,500ms) and to [200ms,800ms).
+        assert_eq!(pcm_frame_range(0, 1_000_000_000, 48_000, 0, 500_000_000), (0, 24_000));
+        assert_eq!(pcm_frame_range(0, 1_000_000_000, 48_000, 200_000_000, 800_000_000), (9_600, 38_400));
+        assert_eq!(pcm_frame_pres_ns(0, 1_000_000_000, 48_000, 9_600), 200_000_000);
+    }
+
     #[cfg(feature = "isobmff")]
     mod mp4 {
         use super::*;
@@ -738,7 +1173,9 @@ mod tests {
             let want: Vec<Vec<u8>> = (2..10u8).map(|i| vec![i; 8]).collect();
             assert_eq!(payloads(&got, &out, 0), want);
             let pts: Vec<i64> = got.tracks[0].samples.iter().map(|s| s.pts).collect();
-            assert_eq!(pts, (0..8).map(|i| i * 100).collect::<Vec<_>>());
+            // The planned positions, not a squeeze from zero: source frame 200 ms lands at
+            // 50 ms (the request starts at 150 ms), and the verbatim GOP keeps its offset.
+            assert_eq!(pts, (0..8).map(|i| 50 + i * 100).collect::<Vec<_>>(), "planned packet positions are preserved");
             // The callback saw exactly the video frames outside the verbatim GOP, no more.
             let video_seen: Vec<usize> = seen.iter().filter(|(t, _)| *t == 0).map(|(_, i)| *i).collect();
             assert_eq!(video_seen, vec![2, 3, 8, 9]);
@@ -775,6 +1212,38 @@ mod tests {
             };
             let err = SmartRemuxer.remux_mp4(bytes.as_slice(), &file, &plan, Cursor::new(Vec::new()), None);
             assert!(matches!(err, Err(Error::Unsupported(_))), "{err:?}");
+        }
+
+        #[test]
+        fn pcm_audio_is_sliced_at_the_requested_sample_frames() {
+            use crate::isobmff::PcmConfig;
+            // One second of 48 kHz stereo 16-bit PCM in a single sample: frame i is its index.
+            let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+            let entry = SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 2, sample_rate: 48_000.0 });
+            let a = w.add_track(TrackConfig::new(entry, 48_000)).unwrap();
+            let mut pcm: Vec<u8> = Vec::with_capacity(48_000 * 4);
+            for i in 0..48_000u32 {
+                pcm.extend_from_slice(&i.to_le_bytes());
+            }
+            w.write_sample(a, WriteSample { data: &pcm, duration: 48_000, composition_offset: 0, is_sync: true }).unwrap();
+            let bytes = w.finish().unwrap().into_inner();
+            let file = crate::isobmff::open(bytes.as_slice()).unwrap();
+
+            for (in_start, in_end, first_frame) in [(0i64, 500_000_000i64, 0usize), (200_000_000, 800_000_000, 9_600usize)] {
+                let plan = StreamCopyPlanner.plan(&SmartRemuxer::mp4_packets(&file), &[req(in_start, in_end, 0)]).unwrap();
+                assert_eq!(plan.segments[0].kind, PlannedKind::CopyVerbatim);
+                let out = SmartRemuxer.remux_mp4(bytes.as_slice(), &file, &plan, Cursor::new(Vec::new()), None).unwrap().into_inner();
+                drop(plan);
+                let got = crate::isobmff::open(out.as_slice()).unwrap();
+                let mut audio: Vec<u8> = Vec::new();
+                for i in 0..got.tracks[0].samples.len() {
+                    audio.extend_from_slice(&got.read_sample(out.as_slice(), 0, i).unwrap());
+                }
+                let frames = ((in_end - in_start) / 1_000_000 * 48) as usize;
+                assert_eq!(audio.len(), frames * 4, "only the requested frames were written");
+                assert_eq!(&audio[..4], &(first_frame as u32).to_le_bytes(), "the first frame is the one at the cut");
+                assert_eq!(&audio[audio.len() - 4..], &((first_frame + frames - 1) as u32).to_le_bytes());
+            }
         }
     }
 
@@ -838,6 +1307,70 @@ mod tests {
             let got = crate::matroska::open(out.as_slice()).unwrap();
             let video: Vec<Vec<u8>> = (0..got.tracks[0].samples.len()).map(|i| got.read_sample(out.as_slice(), 0, i).unwrap()).collect();
             assert_eq!(video, (2..10u8).map(|i| vec![i; 8]).collect::<Vec<_>>());
+        }
+
+        #[test]
+        fn remux_preserves_each_tracks_decode_order() {
+            // B-frame GOPs written in decode order: I(0), P(300), B(100), B(200), then repeat.
+            // A presentation-time sort would write the B-pictures ahead of their P reference.
+            let mut v = TrackSpec::new(MkvKind::Video, "V_MPEG4/ISO/AVC");
+            v.codec_private = vec![1, 0x64, 0, 0x1F];
+            v.video_size = Some((64, 48));
+            v.default_duration_ns = Some(100_000_000);
+            let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![v], MuxOptions::default()).unwrap();
+            let decode_pts_ms: [i64; 8] = [0, 300, 100, 200, 400, 700, 500, 600];
+            for (i, pts_ms) in decode_pts_ms.iter().enumerate() {
+                w.write_frame(0, *pts_ms * 1_000_000, i % 4 == 0, &[i as u8; 8], Some(100_000_000)).unwrap();
+            }
+            let bytes = w.finish().unwrap().into_inner();
+            let file = crate::matroska::open(bytes.as_slice()).unwrap();
+            let plan = StreamCopyPlanner.plan(&SmartRemuxer::matroska_packets(&file), &[req(0, 800_000_000, 0)]).unwrap();
+            assert!(!plan.needs_reencode(), "{:?}", plan.segments);
+            let out = SmartRemuxer.remux_matroska(bytes.as_slice(), &file, &plan, Cursor::new(Vec::new()), None).unwrap().into_inner();
+            let got = crate::matroska::open(out.as_slice()).unwrap();
+            let video: Vec<Vec<u8>> = (0..got.tracks[0].samples.len()).map(|i| got.read_sample(out.as_slice(), 0, i).unwrap()).collect();
+            assert_eq!(video, (0..8u8).map(|i| vec![i; 8]).collect::<Vec<_>>(), "file order stays decode order");
+        }
+
+        #[test]
+        fn dolby_vision_and_block_additional_tracks_are_refused_not_silently_dropped() {
+            let (bytes, mut file) = source();
+            let plan = StreamCopyPlanner
+                .plan(&SmartRemuxer::matroska_packets(&file), &[req(0, 400_000_000, 0), req(800_000_000, 1_200_000_000, 400_000_000)])
+                .unwrap();
+            file.tracks[0].dolby_vision = crate::dolby_vision::DolbyVisionSummary::from_record(&[1, 0, 0x10, 0x25, 0x40]);
+            let err = SmartRemuxer.remux_matroska(bytes.as_slice(), &file, &plan, Cursor::new(Vec::new()), None);
+            assert!(matches!(err, Err(Error::Unsupported(_))), "Dolby Vision configuration cannot be preserved: {err:?}");
+
+            let (bytes, mut file) = source();
+            let plan = StreamCopyPlanner.plan(&SmartRemuxer::matroska_packets(&file), &[req(0, 400_000_000, 0)]).unwrap();
+            file.tracks[0].samples[0].addition = Some((0, 4));
+            let err = SmartRemuxer.remux_matroska(bytes.as_slice(), &file, &plan, Cursor::new(Vec::new()), None);
+            assert!(matches!(err, Err(Error::Unsupported(_))), "a BlockAdditional payload cannot be preserved: {err:?}");
+        }
+
+        #[test]
+        fn pcm_audio_is_sliced_at_the_requested_sample_frames() {
+            let mut a = TrackSpec::new(MkvKind::Audio, "A_PCM/INT/LIT");
+            a.audio = Some((48_000.0, 2, Some(16)));
+            let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![a], MuxOptions::default()).unwrap();
+            let mut pcm: Vec<u8> = Vec::with_capacity(48_000 * 4);
+            for i in 0..48_000u32 {
+                pcm.extend_from_slice(&i.to_le_bytes());
+            }
+            w.write_frame(0, 0, true, &pcm, Some(1_000_000_000)).unwrap();
+            let bytes = w.finish().unwrap().into_inner();
+            let file = crate::matroska::open(bytes.as_slice()).unwrap();
+            let plan = StreamCopyPlanner.plan(&SmartRemuxer::matroska_packets(&file), &[req(200_000_000, 800_000_000, 0)]).unwrap();
+            let out = SmartRemuxer.remux_matroska(bytes.as_slice(), &file, &plan, Cursor::new(Vec::new()), None).unwrap().into_inner();
+            drop(plan);
+            let got = crate::matroska::open(out.as_slice()).unwrap();
+            let mut audio: Vec<u8> = Vec::new();
+            for i in 0..got.tracks[0].samples.len() {
+                audio.extend_from_slice(&got.read_sample(out.as_slice(), 0, i).unwrap());
+            }
+            assert_eq!(audio.len(), 28_800 * 4, "only the requested frames were written");
+            assert_eq!(&audio[..4], &9_600u32.to_le_bytes(), "the first frame is the one at the cut");
         }
     }
 }
