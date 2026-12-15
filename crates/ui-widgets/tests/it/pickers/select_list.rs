@@ -81,6 +81,46 @@ fn enter_on_the_field_right_after_escape_opens_the_list_again_during_its_exit_fa
     assert_eq!(value(&mut fixture), 1, "and picks no row of the list that was leaving");
 }
 
+/// A select over two short options in a field as wide as the room, its list `width` wide.
+fn wide_select(ui: &mut Ui, data: &mut StoryData, width: craft_ui::pickers::PickListWidth) -> StoryOutput {
+    use craft_ui::contract::Props as _;
+    let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two")];
+    let mut output = StoryOutput::default();
+    craft_ui::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(width);
+        },
+        |ui| {
+            output = Select::new("Pick", data.bind("value", 1u8), &entries).sizing(craft_ui::contract::Sizing::FillWidth).show(ui).into();
+        },
+    );
+    output
+}
+
+/// The open list's width beside its field's, for the field of `story`.
+fn list_and_field_widths(story: Story) -> (f32, f32) {
+    let mut fixture = Fixture::story(&story);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the select's field");
+    let list = fixture.by_role(Role::LIST_BOX).first().copied().expect("Alt+Down opens the list");
+    (list.rect.width(), field.rect.width())
+}
+
+/// A list of short options under a wide field is as wide as its rows under `PickListWidth::Content`, and at least as
+/// wide as its field under the default.
+#[trial]
+fn a_content_wide_pick_list_is_narrower_than_its_wide_field() {
+    use craft_ui::pickers::PickListWidth;
+    let (content, field) = list_and_field_widths(Story::new("select_content_wide", |ui, data| wide_select(ui, data, PickListWidth::Content)));
+    assert!(content < field / 2.0, "the list ({content}) is far narrower than its field ({field})");
+    let (default, _) = list_and_field_widths(Story::new("select_field_wide", |ui, data| wide_select(ui, data, PickListWidth::Field)));
+    assert!(default > field / 2.0, "by default the list ({default}) spans its field ({field})");
+}
+
 #[trial]
 fn typing_on_the_closed_select_opens_the_list_on_the_first_match() {
     let mut fixture = focused();

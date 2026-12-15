@@ -166,6 +166,8 @@ pub struct MenuItemStyle {
     submenu_gap: f32,
     /// The shortcut reads in the label's type, not the `Kbd`'s own caption: [`MenuShortcutType::Label`].
     shortcut_in_label_type: bool,
+    /// The shortcut is slanted: [`MenuShortcutType::Slanted`].
+    shortcut_slanted: bool,
 }
 
 /// What a row reports.
@@ -298,6 +300,34 @@ pub enum MenuShortcutType {
     Caption,
     /// In the row label's type, as a native menu's shortcut reads. FilmCraft's.
     Label,
+    /// In the row label's type, slanted, so it reads apart from the label without being smaller. LoopCraft's.
+    Slanted,
+}
+
+impl MenuShortcutType {
+    /// The shortcut reads in the row label's type.
+    fn in_label_type(self) -> bool {
+        matches!(self, MenuShortcutType::Label | MenuShortcutType::Slanted)
+    }
+}
+
+/// Whether menu rows and menu bar titles underline their mnemonic letters while the keyboard drives the menus or Alt is
+/// held. An app sets it once at its root (`RootEnv::values`). The letters run their rows either way, and AccessKit still
+/// reports each row's access key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum MenuMnemonics {
+    /// The letter is underlined while it is in use, never on macOS.
+    #[default]
+    Underlined,
+    /// No letter is underlined: menus whose rows carry no marks but their text. LoopCraft's.
+    Hidden,
+}
+
+impl crate::runtime::env::EnvValue for MenuMnemonics {
+    fn root() -> Self {
+        MenuMnemonics::Underlined
+    }
 }
 
 /// A row of a menu: a label, an optional icon, a check or radio mark, shortcut text and a detail line under the label.
@@ -511,7 +541,8 @@ impl<'a> MenuItem<'a> {
                 _ => None,
             },
         };
-        if style.shortcut_in_label_type { keys.map(|keys| keys.text_role(style.text.role)) } else { keys }
+        let keys = if style.shortcut_in_label_type { keys.map(|keys| keys.text_role(style.text.role)) } else { keys };
+        keys.map(|keys| keys.slanted(style.shortcut_slanted))
     }
 
     /// The shortcut text the caller set.
@@ -650,7 +681,8 @@ impl Component for MenuItem<'_> {
             detail: TextLook::new(TypeRole::Caption, ink(muted)),
             shortcut_gap: tokens.space.gap.section,
             submenu_gap: tokens.space.gap.tight,
-            shortcut_in_label_type: cx.env::<MenuShortcutType>() == MenuShortcutType::Label,
+            shortcut_in_label_type: cx.env::<MenuShortcutType>().in_label_type(),
+            shortcut_slanted: cx.env::<MenuShortcutType>() == MenuShortcutType::Slanted,
         }
     }
 
@@ -857,7 +889,12 @@ impl Component for MenuItem<'_> {
             // One mark per row: a checked row's check wins over its swatch, which the swatch painter every icon swatch
             // uses draws otherwise.
             match (mark, self.swatch) {
-                (Some(Mark::Radio(true)), _) => draw.fill(&glyph::dot(square.center(), side), ink),
+                // A menu's radio pair is ● and ○: the chosen row's disc fills the ring the others show, so the two are
+                // one size and the mark column stays even.
+                (Some(Mark::Radio(true)), _) => {
+                    draw.fill(&glyph::ring(square.center(), side), ink);
+                    draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink);
+                }
                 (Some(Mark::Check(MarkState::On)), _) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
                 (Some(Mark::Check(MarkState::Mixed)), _) => draw.stroke(&glyph::dash(square), StrokeWidth::Medium, ink),
                 (_, Some(color)) => draw.icon(square, &IconSpec::swatch(color)),
@@ -873,7 +910,8 @@ impl Component for MenuItem<'_> {
             let icon = if icon.color.is_some() { icon } else { icon.color(ink) };
             draw.icon(centred(slot), &icon);
         }
-        let mnemonic = if level.keyboard() || cx.modifiers().alt { level.mnemonic_of(cx.id).and_then(|(_, at)| at) } else { None };
+        let underlines = cx.env.get::<MenuMnemonics>() == MenuMnemonics::Underlined;
+        let mnemonic = if underlines && (level.keyboard() || cx.modifiers().alt) { level.mnemonic_of(cx.id).and_then(|(_, at)| at) } else { None };
         let look = self.label_look(cx.style);
         let run = TextRun::mnemonic(text.as_str(), mnemonic).elide().role(look.role).color(cx.resolve(&look.color));
         // A sample-only row draws no label: the label stays its accessible name and its mnemonic source.
@@ -903,7 +941,8 @@ impl Component for MenuItem<'_> {
         }
         if self.submenu {
             let slot = Flow::new(placed.trail, rtl).take_end(side).0;
-            draw.icon(centred(slot), &crate::controls::disclosure::DisclosureGlyph::submenu().color(ink));
+            let arrow = cx.env.get::<crate::controls::disclosure::SubmenuArrow>();
+            draw.icon(centred(slot), &crate::controls::disclosure::DisclosureGlyph::submenu_of(arrow).color(ink));
         } else if cx.part_if_declared(SHORTCUT).is_some()
             && let Some(keys) = self.keys(command, &level, cx.style, &cx.env)
         {

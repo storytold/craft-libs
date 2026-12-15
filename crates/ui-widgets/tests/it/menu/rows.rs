@@ -324,6 +324,24 @@ fn a_command_rows_label_shows_its_ampersand_and_marks_no_letter() {
     }
 }
 
+/// A row given a name from data ("Noise & Tone") shows its `&`: an `&` before a space marks no letter and is not
+/// dropped, while `&` before a letter still marks it.
+#[trial]
+fn an_ampersand_before_a_space_shows_as_written() {
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("m").show(ui, |ui, _| {
+            MenuItem::new("Noise & Tone").show(ui);
+            MenuItem::new("&Bass").show(ui);
+        });
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    assert!(run(&fixture, "Noise & Tone").is_some(), "the row paints its `&`: {:?}", fixture.texts());
+    assert!(fixture.by_label("Noise & Tone").is_some(), "and is named with it");
+    let bass = fixture.by_label("Bass").expect("a marker before a letter is dropped");
+    assert_eq!(fixture.tree().access_key_of(bass.node), Some('B'), "and marks its letter");
+}
+
 #[trial]
 fn a_detail_shows_as_a_second_line_under_the_label() {
     let mut fixture = Fixture::new(|ui| {
