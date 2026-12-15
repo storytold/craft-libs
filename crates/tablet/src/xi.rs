@@ -8,7 +8,7 @@
 //! A tablet tool is a slave pointer device with an "Abs Pressure" valuator (xf86-input-wacom,
 //! xf86-input-libinput and Xwayland all label their axes with the standard atom names), normalised
 //! from its advertised `min..max`. Raw events only carry the valuators that changed, so the last
-//! pressure is kept per device.
+//! pressure is kept per device. [`crate::pen`] maps the other pen axes as well.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -134,11 +134,22 @@ impl Rediscovery {
 
     /// Installs a query's devices. A failed query leaves `state` as it was and the refresh pending.
     pub fn apply<E>(&mut self, state: &mut State, now: Instant, result: Result<Vec<Device>, E>) {
+        self.apply_with(now, result, |devices| state.set_devices(devices));
+    }
+
+    /// Like [`Rediscovery::apply`], for any device list: `install` runs with a successful query's
+    /// devices, and a failed query leaves the refresh pending.
+    pub fn apply_with<T, E>(&mut self, now: Instant, result: Result<T, E>, install: impl FnOnce(T)) {
         self.last_try = Some(now);
         if let Ok(devices) = result {
-            state.set_devices(devices);
+            install(devices);
             self.pending = false;
         }
+    }
+
+    /// The query just applied left something unread: query again at the next retry, not at once.
+    pub fn retry(&mut self) {
+        self.pending = true;
     }
 }
 
@@ -147,9 +158,97 @@ pub fn fp3232(integral: i32, frac: u32) -> f64 {
     f64::from(integral) + f64::from(frac) / 4_294_967_296.0
 }
 
+/// Tells the copies of one raw event apart. Selected on `XIAllDevices`, the X server sends a pen's raw event from the
+/// pen (a slave device) and again from its master, with the pen as the `sourceid` of both; keyed by `sourceid`, the
+/// second is the same reading twice. Xwayland may send only the master's, which is then the one read.
+#[derive(Debug, Default)]
+pub struct RawCopies {
+    /// The device, source, server time and event type (motion, press, release) of the last raw event read.
+    last: Option<(u16, u16, u32, u8)>,
+}
+
+impl RawCopies {
+    /// Whether this raw event is another device's copy of the last one read: same source, time and type, another
+    /// device. A copy is not read; any other event is, and becomes the last one.
+    pub fn is_copy(&mut self, device: u16, source: u16, time: u32, kind: u8) -> bool {
+        if let Some((last_device, last_source, last_time, last_kind)) = self.last
+            && last_device != device
+            && (last_source, last_time, last_kind) == (source, time, kind)
+        {
+            return true;
+        }
+        self.last = Some((device, source, time, kind));
+        false
+    }
+}
+
+/// Keeps Xwayland's virtual mouse from ending the pen. Xwayland sends a raw event from its pointer device beside each
+/// raw event of a pen, at the same server time; read as another pointer moving, it would clear the pen's reading right
+/// after every sample. Found by Alexander Kirilov (@sashokbg) in storytold/texturecraft#1015.
+///
+/// Only an event from one of Xwayland's own devices is held back, so on X11 a mouse that moves in the same server
+/// millisecond as the pen still ends it. Under Xwayland every mouse comes through Xwayland's pointer, so there a
+/// mouse moving in that millisecond ends the pen at its next event instead.
+#[derive(Debug, Default)]
+pub struct PenCompanions {
+    /// The server time and event type of the last raw event that read as a pen.
+    last_pen: Option<(u32, u8)>,
+}
+
+impl PenCompanions {
+    /// Passes `update`, the reading of a raw event at server time `time` with event type `kind`, on, except that
+    /// another pointer of Xwayland's (`from_xwayland`) at the time and type of the last pen event is kept rather than
+    /// ending the pen.
+    pub fn filter(&mut self, time: u32, kind: u8, from_xwayland: bool, update: crate::pen::Update) -> crate::pen::Update {
+        use crate::pen::Update;
+        match update {
+            Update::Set(Some(_)) => self.last_pen = Some((time, kind)),
+            Update::Set(None) if from_xwayland && self.last_pen == Some((time, kind)) => return Update::Keep,
+            Update::Set(None) => self.last_pen = None,
+            Update::Keep => {}
+        }
+        update
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xwaylands_mouse_beside_a_pen_event_does_not_end_the_pen() {
+        use crate::pen::{Sample, Update};
+        let pen = Update::Set(Some(Sample { pressure: 0.5, ..Default::default() }));
+        let mut companions = PenCompanions::default();
+        assert_eq!(companions.filter(100, 0, true, pen), pen);
+        assert_eq!(companions.filter(100, 0, true, Update::Set(None)), Update::Keep, "the virtual mouse's event beside it");
+        assert_eq!(companions.filter(101, 0, true, pen), pen);
+        assert_eq!(companions.filter(101, 1, true, Update::Set(None)), Update::Set(None), "another event type is a mouse");
+        assert_eq!(companions.filter(101, 1, true, Update::Set(None)), Update::Set(None), "and stays one");
+        assert_eq!(companions.filter(102, 0, true, pen), pen);
+        assert_eq!(companions.filter(103, 0, true, Update::Set(None)), Update::Set(None), "a mouse moving later ends the pen");
+        assert_eq!(companions.filter(103, 0, true, Update::Keep), Update::Keep, "an unknown device changes nothing");
+        assert_eq!(companions.filter(104, 0, true, pen), pen);
+        assert_eq!(companions.filter(104, 0, false, Update::Set(None)), Update::Set(None), "on X11 a mouse at the same time ends the pen");
+    }
+
+    /// The pen (19) and its master (2) each send the same event; only one is read, whichever comes first.
+    #[test]
+    fn a_masters_copy_of_a_raw_event_is_read_once() {
+        const MOTION: u8 = 0;
+        const PRESS: u8 = 1;
+        let mut copies = RawCopies::default();
+        assert!(!copies.is_copy(19, 19, 100, MOTION), "the pen's event");
+        assert!(copies.is_copy(2, 19, 100, MOTION), "the master's copy");
+        assert!(!copies.is_copy(2, 19, 101, MOTION), "the master first, at the next time");
+        assert!(copies.is_copy(19, 19, 101, MOTION), "then the pen's copy");
+        assert!(!copies.is_copy(19, 19, 101, PRESS), "another event type at the same time");
+        assert!(!copies.is_copy(19, 19, 101, PRESS), "the same device twice is two events");
+        assert!(!copies.is_copy(2, 20, 101, PRESS), "another source");
+        // Xwayland: the master's events alone, all read.
+        let mut copies = RawCopies::default();
+        assert!((200..205).all(|t| !copies.is_copy(2, 19, t, MOTION)));
+    }
 
     fn wacom(id: u16, max: f64) -> Device {
         Device::new(
@@ -236,6 +335,14 @@ mod tests {
         rediscovery.request();
         assert!(!rediscovery.due(start + RETRY_EVERY / 2), "nor on every further device change");
         assert!(rediscovery.due(start + RETRY_EVERY), "but another one later");
+
+        // A query that left something unread is retried later, not on every event
+        let mut partial = Rediscovery::default();
+        partial.request();
+        partial.apply(&mut state, start, Ok::<_, &str>(vec![wacom(10, 2047.0)]));
+        partial.retry();
+        assert!(!partial.due(start + RETRY_EVERY / 2));
+        assert!(partial.due(start + RETRY_EVERY));
 
         // A successful empty reply does remove the pen
         rediscovery.apply(&mut state, start + RETRY_EVERY, Ok::<_, &str>(Vec::new()));

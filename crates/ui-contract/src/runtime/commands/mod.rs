@@ -9,7 +9,7 @@ pub use clipboard::{ClipContent, ClipError, ClipItem, ClipboardHandle};
 pub use craft_behavior::EditCommand;
 pub use craft_keymap::{Binding, CommandDef, CommandKind, CommandRef, CommandScope, Dispatch, ModalRule, Platform, Scope, Trigger, TypingRule};
 pub use library::ChromeCommand;
-pub use library::{EditCommands, NavCommand, QuitCommand, WindowCommand};
+pub use library::{EditCommands, NavCommand, QuitCommand, ToolWindowCommand, WindowCommand};
 pub(crate) use library::{WindowShortcut, yields_default};
 pub use registry::CommandDefError;
 #[doc(hidden)]
@@ -32,15 +32,15 @@ pub use board::note_unfocused_keys_layer;
 #[cfg(feature = "testing")]
 pub(crate) use board::observe_fired;
 pub(crate) use board::publish as publish_for;
-pub(crate) use board::runs_now;
 pub(crate) use board::take as take_for_instance;
 pub use board::take_key_fired;
+pub(crate) use board::{app_runs_now, hold_runs_now, runs_now};
 pub(crate) use board::{
     begin, binds_scoped, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,
 };
 #[doc(hidden)]
-pub use board::{bound_around, held_down, keymap_generation, take_around};
+pub use board::{bound_around, held_down, keymap_generation, publish_around, take_around};
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use board::{chord_text_builds, keymap_builds};
@@ -282,7 +282,7 @@ pub enum FireSource {
 pub enum FirePhase {
     /// The press.
     Press,
-    /// A repeat of a held key, with `RootEnv::shortcuts_repeat` on.
+    /// A repeat of a held key allowed by the receiving viewport's command repeat policy.
     Repeat,
     /// The release of a momentary command's or a tool's key: a momentary command ends here, and a spring-loaded tool
     /// gives back the previous one.
@@ -397,7 +397,7 @@ impl CommandState {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ResolvedCommand {
-    /// The state's title, else the command's label, else its id.
+    /// The state's title, else the command's label in the host's language (the label is the English key), else its id.
     pub label: Arc<str>,
     /// The command's catalogue label (the registry's), whatever title the state sets; `None` for a command the
     /// registry does not define.
@@ -429,29 +429,66 @@ pub struct ResolvedCommand {
     /// focused component whose edit does nothing now. A key whose app-scope command its state alone disables is
     /// declined (`FrameOutput::declined`); a refused one is not.
     pub(crate) refused: bool,
+    /// A modal layer or the app's modal gate alone refuses the command. Under
+    /// [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear) the control keeps its look; it still does not fire.
+    pub(crate) behind_modal: bool,
     #[doc(hidden)]
     pub instance: Option<Id>,
 }
 
+impl ResolvedCommand {
+    /// Whether a control bound to the command shows enabled under the app's `backdrop`: its enabled state, or, under
+    /// [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear), the state before the modal rule or a modal gate
+    /// refuses it. Whether the command fires is `enabled`.
+    pub fn shows_enabled(&self, backdrop: crate::style::ModalBackdrop) -> bool {
+        self.enabled || (self.behind_modal && backdrop == crate::style::ModalBackdrop::Clear)
+    }
+}
+
+/// What the app's gate allows a command to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GateDecision {
+    /// The command follows its ordinary state and routing rules.
+    Allow,
+    /// The command resolves disabled and does not fire.
+    Block,
+    /// The command does not fire while a modal surface has input. Under a clear backdrop its control keeps its look.
+    Modal,
+}
+
 /// The app's one gate over commands: a dialog is open, a workspace is not ready, a recorder has the keys or an
-/// operation is pending. A command the gate refuses resolves disabled and does not fire.
+/// operation is pending. A command the gate refuses does not fire.
 ///
 /// The gate is a `fn` of its props, as a memoized view's `show` is: the props hold everything the gate reads, so the
 /// runtime asks it once per command while the props' key stays the same, and again only when it changes.
 #[derive(Clone)]
 pub struct CommandGate {
     key: u128,
-    allows: Arc<dyn Fn(&CommandRef) -> bool + Send + Sync>,
+    decide: Arc<dyn Fn(&CommandRef) -> GateDecision + Send + Sync>,
 }
 
 impl CommandGate {
     /// A gate that lets through the commands `allows` accepts under `props`.
     pub fn new<P: MemoProps + Send + Sync + 'static>(props: P, allows: fn(&P, &CommandRef) -> bool) -> Self {
+        Self::with_rule(props, allows, |allowed| if allowed { GateDecision::Allow } else { GateDecision::Block })
+    }
+
+    /// A gate that can distinguish modal input blocking from commands that should also appear disabled.
+    pub fn with_decision<P: MemoProps + Send + Sync + 'static>(props: P, decide: fn(&P, &CommandRef) -> GateDecision) -> Self {
+        Self::with_rule(props, decide, |decision| decision)
+    }
+
+    fn with_rule<P, R>(props: P, rule: fn(&P, &CommandRef) -> R, decision: fn(R) -> GateDecision) -> Self
+    where
+        P: MemoProps + Send + Sync + 'static,
+        R: 'static,
+    {
         let mut key = MemoKey::new();
-        key.feed_hash(&std::any::TypeId::of::<P>());
-        key.write(&(allows as usize).to_le_bytes());
+        key.feed_hash(&std::any::TypeId::of::<(P, R)>());
+        key.write(&(rule as usize).to_le_bytes());
         props.key(&mut key);
-        CommandGate { key: key.finish(), allows: Arc::new(move |command| allows(&props, command)) }
+        CommandGate { key: key.finish(), decide: Arc::new(move |command| decision(rule(&props, command))) }
     }
 
     /// The key of the gate's props and `fn`: equal keys give equal answers.
@@ -459,8 +496,8 @@ impl CommandGate {
         self.key
     }
 
-    pub(crate) fn allows(&self, command: &CommandRef) -> bool {
-        (self.allows)(command)
+    pub(crate) fn decision(&self, command: &CommandRef) -> GateDecision {
+        (self.decide)(command)
     }
 }
 
@@ -564,6 +601,7 @@ pub struct CommandInput {
     pub(crate) gate: Option<CommandGate>,
     pub(crate) catalog: Option<AppCatalog>,
     pub(crate) holds: Option<f64>,
+    pub(crate) shortcut_repeats: Option<(ViewportId, Arc<[String]>)>,
     pub(crate) paste_reads_clipboard: bool,
 }
 
@@ -593,6 +631,18 @@ impl CommandInput {
     #[must_use]
     pub fn holds(mut self, delay: Option<f64>) -> Self {
         self.holds = delay;
+        self
+    }
+
+    /// Overrides the root shortcut-repeat setting for one viewport for the coming frame.
+    ///
+    /// A non-empty list enables repeats of the winning command when its id is listed, even when
+    /// the root setting is off. An empty list disables repeats in that viewport. A viewport with
+    /// no override uses the root setting. Calling this method again replaces the prior viewport
+    /// and list on this input.
+    #[must_use]
+    pub fn shortcut_repeats(mut self, viewport: ViewportId, command_ids: Arc<[String]>) -> Self {
+        self.shortcut_repeats = Some((viewport, command_ids));
         self
     }
 
@@ -793,6 +843,9 @@ struct ShownFact {
     layer: LayerKey,
     rect: egui::Rect,
     label: Label,
+    /// The clip a bound component must lie wholly inside.
+    /// A holder retains its existing unconditional registration.
+    clip: Option<crate::runtime::Clip>,
 }
 
 /// What a [`ShownFact`] shows: a bound component's command, or the commands a container holds.
@@ -803,6 +856,29 @@ enum ShownCommands {
 }
 
 impl ShownFact {
+    /// Whether this registration is shown at its current place.
+    fn is_shown(&self) -> bool {
+        self.clip.is_none_or(|clip| clip.rect().contains_rect(self.rect))
+    }
+
+    /// Keep the visibility condition in the journal even when the
+    /// component is clipped. A replay evaluates it at the new place.
+    fn register(self, ctx: &Context) {
+        crate::runtime::replay::journal(
+            ctx,
+            || self.clone(),
+            |ctx, fact| {
+                if fact.is_shown() {
+                    Facts::register_unjournaled(ctx, fact.clone());
+                }
+            },
+        );
+
+        if self.is_shown() {
+            Facts::register_unjournaled(ctx, self);
+        }
+    }
+
     /// Whether the fact shows `command`.
     fn shows(&self, command: &CommandRef) -> bool {
         match &self.commands {
@@ -812,35 +888,35 @@ impl ShownFact {
     }
 }
 
-/// A replay moves the rect; the rest stays.
+/// A replay moves the rect and its clipping condition.
 impl Shift for ShownFact {
     fn shifted(&self, by: &RecordShift) -> Self {
-        ShownFact { rect: self.rect.shifted(by), ..self.clone() }
+        ShownFact { rect: self.rect.shifted(by), clip: self.clip.shifted(by), ..self.clone() }
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
-        ShownFact { rect: self.rect.snapped(&to.rect, within), ..self.clone() }
+        ShownFact { rect: self.rect.snapped(&to.rect, within), clip: self.clip.snapped(&to.clip, within), ..self.clone() }
     }
 }
 
 /// Registers `commands` as shown for the next pass of the running viewport.
-fn register_shown(ctx: &Context, layer: LayerKey, rect: egui::Rect, label: Label, commands: ShownCommands) {
-    Facts::register(ctx, ShownFact { commands, layer, rect, label });
+fn register_shown(ctx: &Context, layer: LayerKey, rect: egui::Rect, label: Label, commands: ShownCommands, clip: Option<crate::runtime::Clip>) {
+    ShownFact { commands, layer, rect, label, clip }.register(ctx);
 }
 
 /// Records that a container at `rect` holds `commands`, for this pass and viewport. Not [`CommandInput::holds`], which
 /// turns hold bindings on.
 pub fn holds(ctx: &Context, layer: LayerKey, rect: egui::Rect, commands: &Arc<[CommandRef]>, label: Label) {
     if !commands.is_empty() {
-        register_shown(ctx, layer, rect, label, ShownCommands::Held(Arc::clone(commands)));
+        register_shown(ctx, layer, rect, label, ShownCommands::Held(Arc::clone(commands)), None);
     }
 }
 
-/// Records that the bound component of `command` was shown at `rect` in `layer`, with `label`, for this pass and
-/// viewport: the report step calls it for a component wholly inside its clip.
-// PLAN: the caller is the report step (menus-w3); until it lands nothing in this crate calls it.
-pub(crate) fn note_shown(ctx: &Context, layer: LayerKey, rect: egui::Rect, label: Label, command: &Arc<CommandRef>) {
-    register_shown(ctx, layer, rect, label, ShownCommands::Bound(Arc::clone(command)));
+/// Records a bound component and the clip it must lie wholly inside.
+/// A replay reevaluates that condition before registering the command
+/// as shown for the pass and viewport.
+pub(crate) fn note_shown(ctx: &Context, layer: LayerKey, rect: egui::Rect, label: Label, command: &Arc<CommandRef>, clip: egui::Rect) {
+    register_shown(ctx, layer, rect, label, ShownCommands::Bound(Arc::clone(command)), Some(crate::runtime::Clip::new(clip)));
 }
 
 /// How many shown-command registrations the running viewport's last pass made: one per bound component and one per

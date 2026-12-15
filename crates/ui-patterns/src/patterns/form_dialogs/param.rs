@@ -6,8 +6,9 @@ mod parse;
 
 use super::fields::{DialogFields, FieldValue};
 use crate::contract::Tooltip;
+use crate::list::ThumbAspect;
 use crate::patterns::blend_keys::BlendKeyEntry;
-use crate::primitives::IconSpec;
+use crate::primitives::{ContentPainterCx, IconSpec};
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, ListingRequest, PathKind};
 use crate::text::StepArrows;
@@ -15,7 +16,7 @@ use crate::value_drag::SliderScale;
 use craft_behavior::{CancelReason, EditEvent, EditEvents, GestureId, GesturePhase, IconId, NumberCodec};
 use craft_host::PickRequest;
 use craft_theme::Srgba;
-use egui::{Response, Ui};
+use egui::{Rect, Response, Ui};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -348,6 +349,8 @@ impl ParamKind {
                 number(v).is_some_and(|n| n.is_finite() && min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m))
             }
             (ParamKind::Bool { .. }, FieldValue::Bool(_)) => true,
+            // A host's current value that the list lacks still shows, marked missing (the rows add it), but a saved or
+            // set value fits only where the row offers it.
             (ParamKind::Choice { options, .. } | ParamKind::Radio { options, .. }, FieldValue::Text(id)) => {
                 options.iter().any(|(option, _)| option == id)
             }
@@ -433,6 +436,7 @@ impl PartialEq for CustomRow {
 #[non_exhaustive]
 pub struct CustomContext {
     title: Label,
+    prefix: Option<Arc<str>>,
     request: Option<ColorRequest>,
     canvas: Option<egui::Id>,
     eyedropper: Option<EyedropperRequest>,
@@ -459,10 +463,16 @@ pub(crate) struct Lifted {
 }
 
 impl CustomContext {
+    /// The automation key `<prefix>.<field>` for a custom row's own control `field`; `None` when the dialog has no prefix.
+    pub fn part_key(&self, field: &str) -> Option<Arc<str>> {
+        self.prefix.as_deref().map(|prefix| crate::runtime::access::part_key(prefix, field))
+    }
+
     /// The context of a row labelled `title`; `sampling_ended` says an Escape ended sampling in the previous pass.
-    pub(crate) fn new(title: Label, canvas: Option<egui::Id>, sampling_ended: bool) -> Self {
+    pub(crate) fn new(title: Label, canvas: Option<egui::Id>, sampling_ended: bool, prefix: Option<Arc<str>>) -> Self {
         CustomContext {
             title,
+            prefix,
             request: None,
             canvas,
             eyedropper: None,
@@ -598,16 +608,27 @@ pub(crate) struct PicksColor {
 /// Options a row may carry beyond its kind.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct RowOptions {
+    /// The button after a read-only row's text, as its action id and label ([`Param::action`]).
+    action: Option<(String, Label)>,
     range_decimals: Option<u32>,
+    pub(crate) truncated_range_display: Option<usize>,
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
     pub(crate) popup_slider: bool,
+    /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
+    pub(crate) step_from_typed: bool,
     randomize: bool,
+    /// The value an int row takes when its text is emptied ([`Param::empty_value`]).
+    empty_value: Option<i64>,
     eyedropper: bool,
     eyedropper_armed: bool,
     full_width: bool,
     hide_caption: bool,
     pub(crate) caption_icon: Option<IconId>,
+    /// The caption is hidden only while each of these fields holds one of its values ([`Param::hide_caption_when`]).
+    hide_caption_when: Vec<(String, Vec<FieldValue>)>,
+    /// A radio row's options past this many scroll in a view this many options high ([`Param::options_scroll_after`]).
+    options_scroll_after: Option<u32>,
     /// The row or section stands beside the one before it ([`Param::beside`]).
     beside: bool,
     /// The field pairs with the next one in its section ([`Param::beside_next`]).
@@ -616,11 +637,23 @@ pub(crate) struct RowOptions {
     short_slider: bool,
     /// A radio row's options stand in one row with no caption ([`Param::options_in_row`]).
     options_in_row: bool,
+    /// A radio row's options stand in one row after its caption ([`Param::options_after_caption`]).
+    options_after_caption: bool,
+    /// A radio row's options stand in one row under its title ([`Param::options_under_caption`]).
+    options_under_caption: bool,
+    /// A check row's caption, before the box that keeps its own text ([`Param::check_caption`]).
+    check_caption: Option<Label>,
     /// A radio row's options stand in a column with no caption, in a document dialog too ([`Param::stacked_options`]).
     stacked_options: bool,
+    /// A radio row's options are keyed under the dialog's key, not the row's ([`Param::options_keyed_by_dialog`]).
+    options_keyed_by_dialog: bool,
     /// The radio option or Bool row this row stands under ([`Param::under_option`], [`Param::under_row`]).
     under_option: Option<String>,
     not_remembered: bool,
+    /// A free-text row's text is remembered ([`Param::remember_text`]).
+    remember_text: bool,
+    /// Whether a Browse button takes input ([`Param::browse_enabled`]); `None` takes it.
+    browse_enabled: Option<bool>,
     /// The lines a multi-line text row shows.
     lines: Option<usize>,
     /// The most characters a text row takes ([`Param::max_chars`]).
@@ -640,8 +673,12 @@ pub(crate) struct RowOptions {
     option_descriptions: Vec<(String, Label)>,
     /// The icon of a choice row's option, by option id ([`Param::option_icon`]).
     option_icons: Vec<(String, IconSpec<'static>)>,
+    /// The painter of a choice row's option pictures and their shape ([`Param::option_pictures`]).
+    option_pictures: Option<OptionPictures>,
     /// The row's select has a search field.
     searchable: bool,
+    /// The row's open list shows every option down to the screen's edge (`Select::lists_every_option`).
+    lists_every_option: bool,
     /// A choice row leaves closed-field Enter to the enclosing form.
     choice_submits_on_enter: bool,
     /// The indexes of the options a choice row draws a separator before ([`Param::separated_at`]).
@@ -673,6 +710,15 @@ pub(crate) struct RowOptions {
     step_arrows: Option<StepArrows>,
     /// A number row takes whole numbers only ([`Param::whole_only`]).
     whole_only: bool,
+    /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
+    refuse_typed_decimal: bool,
+    numeric_only: bool,
+    clamp_display: bool,
+    alert_decimals: Option<usize>,
+    /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
+    keep_decimals: bool,
+    /// An uncaptioned read-only row is the dialog's content, not a note ([`Param::content_line`]).
+    content_line: bool,
     /// The labelled marks of a range row's slider.
     marks: Vec<(f64, Label)>,
     /// The link the row's help button reports ([`Param::help_link`]).
@@ -692,12 +738,25 @@ pub(crate) enum Head {
     },
     /// A check box over the rows, which take input only while it is checked.
     Check,
+    /// A divider line over the rows, with no title.
+    Rule,
+    /// The rows in a frame (the frame surface's border and corners), the title at the frame's top inside it.
+    Frame,
+    /// Nothing: the rows stand as the form's own, after the section before them ends.
+    End,
 }
 
 impl RowOptions {
-    /// Whether the field's label names it without drawing a caption.
-    pub(crate) fn hides_caption(&self) -> bool {
+    /// Whether the field's label names it without drawing a caption, with `fields` as they are.
+    pub(crate) fn hides_caption(&self, fields: &DialogFields) -> bool {
         self.hide_caption
+            || (!self.hide_caption_when.is_empty()
+                && self.hide_caption_when.iter().all(|(key, values)| fields.get(key).is_some_and(|held| values.contains(held))))
+    }
+
+    /// How many of a radio row's options show before the rest scroll ([`Param::options_scroll_after`]).
+    pub(crate) fn options_scroll_after(&self) -> Option<u32> {
+        self.options_scroll_after
     }
 
     /// Whether the row or section stands beside the one before it.
@@ -733,6 +792,21 @@ impl RowOptions {
     /// Whether a number row takes whole numbers only.
     pub(crate) fn whole_only(&self) -> bool {
         self.whole_only
+    }
+
+    /// Whether a number row ignores a typed decimal separator.
+    pub(crate) fn refuses_typed_decimal(&self) -> bool {
+        self.refuse_typed_decimal
+    }
+
+    /// Whether a number row writes every decimal of its step, zeros included.
+    pub(crate) fn keeps_decimals(&self) -> bool {
+        self.keep_decimals
+    }
+
+    /// Whether an uncaptioned read-only row is the dialog's content rather than a note.
+    pub(crate) fn is_content_line(&self) -> bool {
+        self.content_line
     }
 
     /// The labelled marks of a range row's slider.
@@ -831,6 +905,29 @@ struct ChangeHook(ChangeRule);
 impl PartialEq for ChangeHook {
     fn eq(&self, other: &Self) -> bool {
         std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+type PaintOption = dyn Fn(&str, &ContentPainterCx, Rect) + Send + Sync;
+
+/// The pictures of a choice row's options ([`Param::option_pictures`]). Equal only to a clone of itself.
+#[derive(Clone)]
+pub(crate) struct OptionPictures {
+    /// The width of each picture as a multiple of its height.
+    pub(crate) aspect: ThumbAspect,
+    /// Paints the picture of the option with the id into the rect.
+    pub(crate) paint: Arc<PaintOption>,
+}
+
+impl fmt::Debug for OptionPictures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OptionPictures").field("aspect", &self.aspect).finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for OptionPictures {
+    fn eq(&self, other: &Self) -> bool {
+        self.aspect == other.aspect && Arc::ptr_eq(&self.paint, &other.paint)
     }
 }
 
@@ -958,10 +1055,23 @@ impl Param {
         self
     }
 
-    /// Shows `icon` before the label of the choice option `id`. The icon does not change the option's stored value.
+    /// Shows `icon` before the label of the choice option `id`. The icon does not change the option's stored value. A row
+    /// with [pictures](Param::option_pictures) shows them instead.
     #[must_use]
     pub fn option_icon(mut self, id: impl Into<String>, icon: impl Into<IconSpec<'static>>) -> Self {
         keyed_value(&mut self.options.get_or_insert_default().option_icons, id.into(), icon.into());
+        self
+    }
+
+    /// Draws a picture before the label of every option of a choice row, in the open list and on the closed field, as
+    /// wide as `aspect` makes it. `paint` gets the option's id and the rect to paint into, and leaves the rect empty for
+    /// an id it has no picture for (the row also asks for a current value the list lacks). It runs in every pass that
+    /// shows the picture, so a costly one is kept in a texture store. The pictures change neither the options' names nor
+    /// the stored value. They take the place of the row's [option icons](Param::option_icon). A second call replaces the
+    /// first.
+    #[must_use]
+    pub fn option_pictures(mut self, aspect: ThumbAspect, paint: impl Fn(&str, &ContentPainterCx, Rect) + Send + Sync + 'static) -> Self {
+        self.options.get_or_insert_default().option_pictures = Some(OptionPictures { aspect, paint: Arc::new(paint) });
         self
     }
 
@@ -1005,8 +1115,11 @@ impl Param {
         self.options.as_deref()?.option_descriptions.iter().find(|(held, _)| held == id).map(|(_, text)| text)
     }
 
+    /// The icon of the option `id` of a choice row ([`option_icon`](Param::option_icon)); a row with
+    /// [pictures](Param::option_pictures) shows them instead.
     pub(crate) fn icon_of_option(&self, id: &str) -> Option<&IconSpec<'static>> {
-        self.options.as_deref()?.option_icons.iter().find(|(held, _)| held == id).map(|(_, icon)| icon)
+        let options = self.options.as_deref().filter(|options| options.option_pictures.is_none())?;
+        options.option_icons.iter().find(|(held, _)| held == id).map(|(_, icon)| icon)
     }
 
     /// Why the option `id` is disabled, while it is ([`disabled_option`](Param::disabled_option)).
@@ -1028,6 +1141,14 @@ impl Param {
     #[must_use]
     pub fn searchable(mut self) -> Self {
         self.options.get_or_insert_default().searchable = true;
+        self
+    }
+
+    /// A choice row's open list shows every option down to the screen's edge, past the dropdown's share of the window
+    /// (`Select::lists_every_option`): a short list of standard values that reads as a whole (FilmCraft's Timebase).
+    #[must_use]
+    pub fn lists_every_option(mut self) -> Self {
+        self.options.get_or_insert_default().lists_every_option = true;
         self
     }
 
@@ -1166,6 +1287,15 @@ impl Param {
         Self::new(key, label, ParamKind::ReadOnlyText { text: text.into() })
     }
 
+    /// An uncaptioned line of read-only `text` that is the dialog's content (a question, a report's line, a detected
+    /// value): body text across the form from the row's start, where an uncaptioned [`read_only_text`](Param::read_only_text)
+    /// under `FormLook::Plain` is a note, muted and in the caption role.
+    pub fn content_line(key: impl Into<String>, text: impl Into<Label>) -> Self {
+        let mut param = Self::read_only_text(key, "", text);
+        param.options.get_or_insert_default().content_line = true;
+        param
+    }
+
     /// A section heading: the label as the title of a section whose body is the rows that follow, up to the next
     /// section. It has no value and no control.
     pub fn section(label: impl Into<Label>) -> Self {
@@ -1178,6 +1308,32 @@ impl Param {
     pub fn section_check(key: impl Into<String>, label: impl Into<Label>, default: bool) -> Self {
         let mut head = Self::new(key, label, ParamKind::Bool { default });
         head.options.get_or_insert_default().head = Head::Check;
+        head
+    }
+
+    /// A section head that is a divider line with no title: it sets the rows that follow, up to the next section, apart
+    /// from those before it (production's line over Paste Attributes' Scale Attribute Times). `key` tells two of them
+    /// in one form apart.
+    pub fn separator(key: impl Into<String>) -> Self {
+        let mut head = Self::new(key, "", ParamKind::Section);
+        head.options.get_or_insert_default().head = Head::Rule;
+        head
+    }
+
+    /// A framed group: the rows that follow, up to the next section, stand in a frame drawn from the frame surface's
+    /// border and corner tokens, with `label` as the frame's title inside its top (production's group boxes in
+    /// FilmCraft's multi-camera dialogs). An empty `label` draws the frame with no title.
+    pub fn framed(label: impl Into<Label>) -> Self {
+        let mut head = Self::section(label);
+        head.options.get_or_insert_default().head = Head::Frame;
+        head
+    }
+
+    /// Ends the section before it: the rows that follow, up to the next section, stand as the form's own rows, with
+    /// no title, line or frame (the rows after a [`Param::framed`] group). `key` tells two of them in one form apart.
+    pub fn section_end(key: impl Into<String>) -> Self {
+        let mut head = Self::new(key, "", ParamKind::Section);
+        head.options.get_or_insert_default().head = Head::End;
         head
     }
 
@@ -1233,7 +1389,7 @@ impl Param {
         self
     }
 
-    /// Sets the `Number` row's codec.
+    /// Sets the codec of a `Number` row, or of a `Range` row with a popup slider.
     #[must_use]
     pub fn codec(mut self, codec: NumberCodec) -> Self {
         self.options.get_or_insert_default().codec = Some(codec);
@@ -1247,6 +1403,27 @@ impl Param {
         self
     }
 
+    /// Limits plain number-row insertions to decimal digits, the locale decimal mark and minus. The parser is unchanged.
+    #[must_use]
+    pub fn numeric_only(mut self) -> Self {
+        self.options.get_or_insert_default().numeric_only = true;
+        self
+    }
+
+    /// Shows a plain number row held to its bounds, retaining an untouched stored value in the result.
+    #[must_use]
+    pub fn clamp_display(mut self) -> Self {
+        self.options.get_or_insert_default().clamp_display = true;
+        self
+    }
+
+    /// Writes a plain number row's range-alert bounds with exactly these decimal places (at most twelve).
+    #[must_use]
+    pub fn alert_decimals(mut self, places: usize) -> Self {
+        self.options.get_or_insert_default().alert_decimals = Some(places.min(12));
+        self
+    }
+
     /// The `Number` row takes whole numbers only (`NumberField::whole_only`): a typed number with a fraction commits
     /// rounded to the nearest whole number with the range alert ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)), and the
     /// Enter that commits it leaves the dialog open, as one past the range does in such a row. It applies to a plain
@@ -1255,6 +1432,31 @@ impl Param {
     #[must_use]
     pub fn whole_only(mut self) -> Self {
         self.options.get_or_insert_default().whole_only = true;
+        self
+    }
+
+    /// A number row (and a range row with a popup slider) ignores a typed ".", "," or the Arabic decimal separator
+    /// (`NumberField::refuse_typed_decimal`).
+    /// A pasted fraction keeps its separator, so with [`Param::whole_only`] it still rounds on commit with the range
+    /// alert. Not implied by `whole_only`: a whole-only row without this takes the typed separator and rounds it. It
+    /// applies to a plain number row, one shown in a shared unit ([`Param::number_in_units`]), a row with a unit
+    /// menu of its own ([`Param::number_with_units`], through `UnitSelect::refuse_typed_decimal`) and a range row with a
+    /// popup slider; a range row without a popup slider (a `SliderField`) does not take it. A unit-menu row refuses the
+    /// typed separator but still ignores [`Param::whole_only`], so a pasted fraction there is not rounded, and a popup
+    /// range row does not wire `whole_only` either, so the rounding of a pasted fraction above holds for plain and
+    /// shared-unit number rows only.
+    #[must_use]
+    pub fn refuse_typed_decimal(mut self) -> Self {
+        self.options.get_or_insert_default().refuse_typed_decimal = true;
+        self
+    }
+
+    /// For a [`ParamKind::Number`] row: in an app whose fields write their step's decimals
+    /// ([`NumberPrecision::Stepped`](crate::text::NumberPrecision::Stepped)), the row writes each of them, zeros
+    /// included ("0.0 dB" by tenths), where a form's number rows otherwise trim their trailing zeros ("0 dB").
+    #[must_use]
+    pub fn keep_decimals(mut self) -> Self {
+        self.options.get_or_insert_default().keep_decimals = true;
         self
     }
 
@@ -1373,6 +1575,21 @@ impl Param {
         self
     }
 
+    /// A button labelled `label` after the text of a [`ParamKind::ReadOnlyText`] row, which asks the host to run the
+    /// action `id` (`ParamRowsOutput::action`, `HostedParamDialog::take_action`), as a custom row's
+    /// `request_action` does: the button that computes the text the row shows (a Calculate beside a size). Other
+    /// kinds are unchanged.
+    #[must_use]
+    pub fn action(mut self, id: impl Into<String>, label: impl Into<Label>) -> Self {
+        self.options.get_or_insert_default().action = Some((id.into(), label.into()));
+        self
+    }
+
+    /// The action button after a read-only row's text ([`Param::action`]).
+    pub(crate) fn row_action(&self) -> Option<&(String, Label)> {
+        self.options.as_deref().and_then(|options| options.action.as_ref())
+    }
+
     /// The text shown while a [`ParamKind::Text`] field is empty; other kinds are unchanged.
     #[must_use]
     pub fn hint(mut self, text: impl Into<Label>) -> Self {
@@ -1432,6 +1649,15 @@ impl Param {
         self
     }
 
+    /// Cuts a range row's displayed decimals toward zero, leaving stored defaults, steps and typed-value rules unchanged.
+    #[must_use]
+    pub fn truncated_range_display(mut self, places: usize) -> Self {
+        if matches!(self.kind, ParamKind::Range { .. }) {
+            self.options.get_or_insert_default().truncated_range_display = Some(places.min(12));
+        }
+        self
+    }
+
     /// The step of a [`ParamKind::Range`] row, as `SliderField::step`: the slider and the field move by `step` on arrow
     /// keys, the wheel and a scrub, and drags, clicks on the track and typed values snap to it. It takes the place of
     /// the step [`decimals`](Param::decimals) implies; the stored value is still rounded to those decimals. A step that
@@ -1451,11 +1677,30 @@ impl Param {
         self
     }
 
+    /// On a [`popup_slider`](Param::popup_slider) row, Up and Down pressed over typed, uncommitted text step from the
+    /// typed number (from blank for an empty field, from the applied value for text that is no number), and the whole
+    /// text is selected after each step, as `NumberField::step_from_typed`; other rows are unchanged.
+    #[must_use]
+    pub fn step_from_typed(mut self) -> Self {
+        self.options.get_or_insert_default().step_from_typed = true;
+        self
+    }
+
     /// A Random button after the field of a [`ParamKind::Int`] row (a seed): it sets a random value within the row's
     /// bounds (an open side is `0` or `i32::MAX`); other kinds are unchanged.
     #[must_use]
     pub fn randomize(mut self) -> Self {
         self.options.get_or_insert_default().randomize = true;
+        self
+    }
+
+    /// The value a [`ParamKind::Int`] row takes when its text is emptied and the field is left, as a field whose empty
+    /// text counts as a number does (a starting serial number whose empty field is 0). A value past the row's range
+    /// is held to it, as a typed value is. Without it an emptied field keeps the row's value. Other kinds are
+    /// unchanged.
+    #[must_use]
+    pub fn empty_value(mut self, value: i64) -> Self {
+        self.options.get_or_insert_default().empty_value = Some(value);
         self
     }
 
@@ -1494,6 +1739,25 @@ impl Param {
         self
     }
 
+    /// For a [`ParamKind::Radio`] row of options in a column: the options stand in a view `rows` options high and the
+    /// rest scroll in it, so a long list (production's Interpret Footage colour spaces) keeps the dialog its size
+    /// instead of growing it down the window. Other kinds and options in a row are unchanged.
+    #[must_use]
+    pub fn options_scroll_after(mut self, rows: u32) -> Self {
+        self.options.get_or_insert_default().options_scroll_after = Some(rows);
+        self
+    }
+
+    /// [`hide_caption`](Param::hide_caption) only while `fields[key]` equals `value`, as
+    /// [`visible_when`](Param::visible_when) shows a row: one field that is a bare criterion in one mode of a form and a
+    /// captioned field in another (production's Find, whose text has no caption beside the project's criteria and
+    /// "Find:" in the timeline's).
+    #[must_use]
+    pub fn hide_caption_when(mut self, key: impl Into<String>, value: impl Into<FieldValue>) -> Self {
+        self.options.get_or_insert_default().hide_caption_when.push((key.into(), vec![value.into()]));
+        self
+    }
+
     /// For a [`ParamKind::Range`] row: the slider asks for a short field's length and the number field is as wide as
     /// its widest value, so the row takes its content's width rather than the form's (production's Opacity). Other
     /// kinds and a popup slider are unchanged.
@@ -1512,6 +1776,33 @@ impl Param {
         self
     }
 
+    /// For a [`ParamKind::Radio`] row: the options stand side by side in one row after the row's caption, as a field's
+    /// control does; where the rows share a label column, the caption stands in it and the options in the control
+    /// column (production's AAF export Audio: and Sample Rate:). Other kinds are unchanged.
+    #[must_use]
+    pub fn options_after_caption(mut self) -> Self {
+        self.options.get_or_insert_default().options_after_caption = true;
+        self
+    }
+
+    /// For a [`ParamKind::Radio`] row: the options stand side by side in one row under the row's title, as a group
+    /// title stands over its options (production's Create Multi-Camera Source Sequence: Audio and Camera Names). Other
+    /// kinds are unchanged.
+    #[must_use]
+    pub fn options_under_caption(mut self) -> Self {
+        self.options.get_or_insert_default().options_under_caption = true;
+        self
+    }
+
+    /// For a [`ParamKind::Bool`] row: `caption` names the row as a field's caption does, and the check box after it
+    /// keeps the row's label as its own text; where the rows share a label column, the caption stands in it
+    /// (production's AAF export Rendering: before Trim audio files). Other kinds are unchanged.
+    #[must_use]
+    pub fn check_caption(mut self, caption: impl Into<Label>) -> Self {
+        self.options.get_or_insert_default().check_caption = Some(caption.into());
+        self
+    }
+
     /// For a [`ParamKind::Radio`] row: the options stand in a column with no caption over or beside them, in a document
     /// dialog too (production's Split); the label still names the group for assistive technology. Other kinds are
     /// unchanged.
@@ -1521,10 +1812,21 @@ impl Param {
         self
     }
 
+    /// For a [`ParamKind::Radio`] row: each option is keyed `<dialog key>.<option id>` instead of
+    /// `<dialog key>.<row id>.<option id>`, for a dialog whose options name the rows under them (production's Audio
+    /// Gain: `audioGain.normalizeMax` beside its field `audioGain.normalizeMax.value`). Other kinds are unchanged.
+    #[must_use]
+    pub fn options_keyed_by_dialog(mut self) -> Self {
+        self.options.get_or_insert_default().options_keyed_by_dialog = true;
+        self
+    }
+
     /// The row belongs to the option `id` of the radio row it follows: it stands under that option, one indent step in
     /// (production's Pages per file under Number of pages), or right after the option, with no caption of its own,
     /// when the radio row's options stand in a row ([`options_in_row`](Param::options_in_row); production's colour
-    /// well after From colour). Only the rows that directly follow a radio row nest; elsewhere the mark is ignored.
+    /// well after From colour). With [`beside_previous`](Param::beside_previous) it stands right after its option's
+    /// label in stacked options too (production's Audio Gain amounts). Only the rows that directly follow a radio row
+    /// nest; elsewhere the mark is ignored.
     #[must_use]
     pub fn under_option(mut self, id: impl Into<String>) -> Self {
         self.options.get_or_insert_default().under_option = Some(id.into());
@@ -1553,12 +1855,43 @@ impl Param {
         self
     }
 
+    /// Includes a text row in this form's remembered values. Text is otherwise excluded, so document-specific
+    /// names and paths do not leak into unrelated openings. `not_remembered` still takes precedence.
+    #[must_use]
+    pub fn remember_text(mut self) -> Self {
+        self.options.get_or_insert_default().remember_text = true;
+        self
+    }
+
+    pub(crate) fn remembers_text(&self) -> bool {
+        self.option().remember_text && matches!(self.kind, ParamKind::Text { .. })
+    }
+
     /// Leaves the row out of the remembered values: a choice that refers to something in the document (a depth
     /// channel, a menu of open documents) opens from its default every time.
     #[must_use]
     pub fn not_remembered(mut self) -> Self {
         self.options.get_or_insert_default().not_remembered = true;
         self
+    }
+
+    /// [`Param::remember_text`] under the name the port's callers use: a name the user types again each time (a file
+    /// name pattern) opens with the last one.
+    #[must_use]
+    pub fn remembered_text(self) -> Self {
+        self.remember_text()
+    }
+
+    /// Whether the row's Browse button ([`Param::browse`]) takes input: off, it shows disabled, as when the host has no
+    /// file picker to open.
+    #[must_use]
+    pub fn browse_enabled(mut self, enabled: bool) -> Self {
+        self.options.get_or_insert_default().browse_enabled = Some(enabled);
+        self
+    }
+
+    pub(super) fn browse_takes_input(&self) -> bool {
+        self.options.as_deref().and_then(|options| options.browse_enabled).unwrap_or(true)
     }
 
     /// Pairs this field with the next one in its section, wrapping when they cannot fit together.
@@ -1734,9 +2067,26 @@ impl RowOptions {
         self.range_step.or_else(|| self.range_decimals.map(|places| 10f64.powi(-(places as i32))))
     }
 
+    pub(crate) fn numeric_only(&self) -> bool {
+        self.numeric_only
+    }
+
+    pub(crate) fn clamp_display(&self) -> bool {
+        self.clamp_display
+    }
+
+    pub(crate) fn alert_decimals(&self) -> Option<usize> {
+        self.alert_decimals
+    }
+
     /// Whether an int row has a Random button.
     pub(crate) fn randomize(&self) -> bool {
         self.randomize
+    }
+
+    /// The value an int row takes when its text is emptied ([`Param::empty_value`]).
+    pub(crate) fn empty_value(&self) -> Option<i64> {
+        self.empty_value
     }
 
     /// Whether a colour row has an eyedropper toggle.
@@ -1764,9 +2114,29 @@ impl RowOptions {
         self.options_in_row
     }
 
+    /// Whether a radio row's options stand in one row under its title.
+    pub(crate) fn options_under_caption(&self) -> bool {
+        self.options_under_caption
+    }
+
+    /// Whether a radio row's options stand in one row after its caption.
+    pub(crate) fn options_after_caption(&self) -> bool {
+        self.options_after_caption
+    }
+
+    /// A check row's caption before its box.
+    pub(crate) fn check_caption(&self) -> Option<&Label> {
+        self.check_caption.as_ref()
+    }
+
     /// Whether a radio row's options stand in a column with no caption.
     pub(crate) fn stacked_options(&self) -> bool {
         self.stacked_options
+    }
+
+    /// Whether a radio row's options are keyed under the dialog's key.
+    pub(crate) fn options_keyed_by_dialog(&self) -> bool {
+        self.options_keyed_by_dialog
     }
 
     /// The lines of a multi-line text row; `None` for a single line.
@@ -1797,6 +2167,16 @@ impl RowOptions {
     /// Whether a choice row's select has a search field.
     pub(crate) fn searchable(&self) -> bool {
         self.searchable
+    }
+
+    /// The pictures of a choice row's options, if it has them.
+    pub(crate) fn option_pictures(&self) -> Option<&OptionPictures> {
+        self.option_pictures.as_ref()
+    }
+
+    /// Whether a choice row's open list shows every option.
+    pub(crate) fn lists_every_option(&self) -> bool {
+        self.lists_every_option
     }
 
     /// Whether closed-field Enter belongs to the enclosing form.

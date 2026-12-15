@@ -13,6 +13,12 @@ pub fn marked(label: &str, folder: &Folder) -> (String, Option<char>) {
     (text, mark.map(|(letter, _)| letter))
 }
 
+/// `text` as a label that shows it as it is: each `&` doubled, so [`marked`] reads none as a marker. A label built
+/// from data (a name, a value's display text) passes through this, since its `&` is never a mnemonic marker.
+pub fn literal(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
 /// [`marked`] with the character index of the marked letter in the returned text.
 pub fn marked_at(label: &str, folder: &Folder) -> (String, Option<(char, usize)>) {
     let turkic = folder.turkic();

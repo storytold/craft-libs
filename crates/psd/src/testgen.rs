@@ -6,6 +6,8 @@
 //! blend modes, Unicode names, empty (0×0) layers, large-ish bounds,
 //! negative offsets, many tagged blocks, descriptors and image resources.
 
+use std::num::NonZeroUsize;
+
 use crate::blend::BlendMode;
 use crate::compression::Compression;
 use crate::descriptor::{Descriptor, Id, UnicodeString, Value, VersionedDescriptor};
@@ -381,26 +383,49 @@ pub fn small(version: Version, compression: Compression) -> PsdFile {
 
 /// Every generated case.
 pub fn all_cases() -> Vec<Case> {
+    cases_for_partition(0, NonZeroUsize::MIN)
+}
+
+/// Generates the cases at indices `part`, `part + parts`, and so on in [`all_cases`] order.
+/// Only cases in the selected zero-based partition are built. An out-of-range part is empty.
+pub fn cases_for_partition(part: usize, parts: NonZeroUsize) -> Vec<Case> {
+    let mut index = 0;
+    let mut includes_next = || {
+        let included = index % parts == part;
+        index += 1;
+        included
+    };
     let mut v = Vec::new();
     for version in [Version::Psd, Version::Psb] {
         for mode in MODES {
             for &depth in mode_depths(mode) {
                 for c in Compression::ALL {
-                    v.push(Case { name: format!("merged {version:?} {mode:?} {depth}bit {c:?}"), file: merged_only(version, mode, depth, c, 13, 7) });
+                    if includes_next() {
+                        v.push(Case {
+                            name: format!("merged {version:?} {mode:?} {depth}bit {c:?}"),
+                            file: merged_only(version, mode, depth, c, 13, 7),
+                        });
+                    }
                 }
             }
         }
         for mode in [ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
             for &depth in mode_depths(mode).iter().filter(|&&d| d >= 8) {
                 for c in Compression::ALL {
-                    v.push(Case { name: format!("layered {version:?} {mode:?} {depth}bit {c:?}"), file: layered(version, mode, depth, c) });
+                    if includes_next() {
+                        v.push(Case { name: format!("layered {version:?} {mode:?} {depth}bit {c:?}"), file: layered(version, mode, depth, c) });
+                    }
                 }
             }
         }
         for c in Compression::ALL {
-            v.push(Case { name: format!("small {version:?} {c:?}"), file: small(version, c) });
+            if includes_next() {
+                v.push(Case { name: format!("small {version:?} {c:?}"), file: small(version, c) });
+            }
         }
-        v.push(Case { name: format!("1x1 canvas {version:?}"), file: merged_only(version, ColorMode::Rgb, 8, Compression::Rle, 1, 1) });
+        if includes_next() {
+            v.push(Case { name: format!("1x1 canvas {version:?}"), file: merged_only(version, ColorMode::Rgb, 8, Compression::Rle, 1, 1) });
+        }
     }
     v
 }

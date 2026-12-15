@@ -46,13 +46,21 @@ impl StyleChoice {
     }
 }
 
-/// The unit of the Fixed Size fields and what converts it.
+/// The units of the Fixed Size fields and what converts them.
 #[derive(Clone, Copy)]
 struct SizeUnits<'a> {
     unit: UnitKind,
+    height_unit: UnitKind,
     units: &'a [Entry<UnitKind>],
     pixels_per_inch: f64,
     document: PixelSize,
+}
+
+impl SizeUnits<'_> {
+    /// The unit of Width (`first`) or Height.
+    fn unit_of(&self, first: bool) -> UnitKind {
+        if first { self.unit } else { self.height_unit }
+    }
 }
 
 /// What the cells report.
@@ -65,8 +73,13 @@ pub struct ConstraintFieldsOutput {
     /// caption. The binding holds the new value when it writes through; a given one applies it. It is a tool setting,
     /// not a document edit: no undo step.
     pub changed: bool,
-    /// A unit picked from a Fixed Size field's units menu; the host stores it with its settings.
+    /// A unit picked from a Fixed Size field's units menu, Width's or Height's, or named by the text typed into the
+    /// field ("3 in") when the menu lists it; the host stores it with its settings.
     pub unit_picked: Option<UnitKind>,
+    /// A unit picked from the Width field's units menu.
+    pub width_unit_picked: Option<UnitKind>,
+    /// A unit picked from the Height field's units menu.
+    pub height_unit_picked: Option<UnitKind>,
 }
 
 impl Outcome for ConstraintFieldsOutput {
@@ -83,9 +96,11 @@ impl Outcome for ConstraintFieldsOutput {
 /// - Cells, in the bar's reading order: "Style:" with a `Select` of Normal, Fixed Ratio and Fixed Size; "Width:"
 ///   with a number field; a swap icon button; "Height:" with a number field. Each caption scrubs its field.
 /// - Normal ([`Constraint::Free`]): Width, swap and Height are greyed and show 1 and 1. Fixed Ratio
-///   ([`Constraint::Ratio`]): plain numbers in [`RATIO_RANGE`](Self::RATIO_RANGE). Fixed Size ([`Constraint::Size`],
+///   ([`Constraint::Ratio`]): plain numbers in [`RATIO_RANGE`](Self::RATIO_RANGE), kept to 3 decimals
+///   ([`ratio`](Self::ratio)). Fixed Size ([`Constraint::Size`],
 ///   pixels): lengths in the [size unit](Self::size_units) (pixels by default), typed text may carry another
-///   unit's spelling (`2in`), a secondary click opens the units menu, values stay in 1..=[`SIZE_MAX`](Self::SIZE_MAX)
+///   unit's spelling (`2in`), which becomes the size unit when the units menu lists it, a secondary click opens the
+///   units menu, values stay in 1..=[`SIZE_MAX`](Self::SIZE_MAX)
 ///   pixels, and leaving a field that shows a rounded value is no change.
 /// - Picking a style resets the numbers (Fixed Ratio 1 : 1, Fixed Size 64 × 64 px). The swap button exchanges Width
 ///   and Height.
@@ -106,13 +121,20 @@ pub struct ConstraintFields<'a> {
 
 impl<'a> ConstraintFields<'a> {
     /// The range of the Fixed Ratio fields.
-    pub const RATIO_RANGE: RangeInclusive<f64> = 0.001..=999.0;
+    pub const RATIO_RANGE: RangeInclusive<f64> = 0.001..=999.999;
     /// The largest Fixed Size side in pixels.
     pub const SIZE_MAX: f64 = 300_000.0;
     /// The ratio a switch to Fixed Ratio starts with.
     pub const RATIO_START: (f64, f64) = (1.0, 1.0);
     /// The size in pixels a switch to Fixed Size starts with.
     pub const SIZE_START: (f64, f64) = (64.0, 64.0);
+
+    /// A Fixed Ratio side as the fields keep it: rounded to 3 decimals and clamped to
+    /// [`RATIO_RANGE`](Self::RATIO_RANGE) (the reference application stores thousandths). A host that sets a ratio
+    /// from elsewhere (automation, saved settings) passes it through here so the drag uses what the field shows.
+    pub fn ratio(value: f64) -> f64 {
+        ((value * 1000.0).round() / 1000.0).clamp(*Self::RATIO_RANGE.start(), *Self::RATIO_RANGE.end())
+    }
 
     /// The cells over the host's `constraint`.
     pub fn new(constraint: Bind<'a, Constraint>) -> Self {
@@ -135,7 +157,17 @@ impl<'a> ConstraintFields<'a> {
     /// document's resolution `pixels_per_inch` and, for a percentage, its width and height `document`. Without it
     /// Fixed Size is in pixels with no menu.
     pub fn size_units(mut self, unit: UnitKind, units: &'a [Entry<UnitKind>], pixels_per_inch: f64, document: PixelSize) -> Self {
-        self.size_units = Some(SizeUnits { unit, units, pixels_per_inch, document });
+        self.size_units = Some(SizeUnits { unit, height_unit: unit, units, pixels_per_inch, document });
+        self
+    }
+
+    /// Shows the Fixed Size Height field in its own `unit`, so Width keeps the [size unit](Self::size_units) and each
+    /// field's menu checks and reports its own (Photoshop's marquee). Call it after `size_units`; without them it does
+    /// nothing.
+    pub fn height_unit(mut self, unit: UnitKind) -> Self {
+        if let Some(units) = self.size_units.as_mut() {
+            units.height_unit = unit;
+        }
         self
     }
 
@@ -148,7 +180,7 @@ impl<'a> ConstraintFields<'a> {
         let points_per_inch = env.units().points_per_inch();
         let name: Arc<str> = words.constraint_style.as_str().into();
         let mut next = None;
-        let mut unit_picked = None;
+        let (mut width_unit_picked, mut height_unit_picked) = (None, None);
         let shown = Row::new().gap(Gap::Item).enabled(enabled).show(ui, |ui, cx| {
             let before = if unavailable {
                 Constraint::Free
@@ -181,7 +213,7 @@ impl<'a> ConstraintFields<'a> {
             };
             let cells = Cells { size_units, points_per_inch };
             let width_cell = Cell { key: "width", caption: &words.constraint_width, first: true, enabled: enabled && !free };
-            if let Some(edit) = cells.number(ui, &width_cell, before, width, &mut unit_picked) {
+            if let Some(edit) = cells.number(ui, &width_cell, before, width, &mut width_unit_picked) {
                 now = with_side(before, edit, true);
             }
             let swap = IconButton::new(IconId::new("swap_horizontal")).label(words.constraint_swap.clone()).enabled(enabled && !free).show(ui);
@@ -193,7 +225,7 @@ impl<'a> ConstraintFields<'a> {
                 };
             }
             let height_cell = Cell { key: "height", caption: &words.constraint_height, first: false, enabled: enabled && !free };
-            if let Some(edit) = cells.number(ui, &height_cell, before, height, &mut unit_picked) {
+            if let Some(edit) = cells.number(ui, &height_cell, before, height, &mut height_unit_picked) {
                 now = with_side(before, edit, false);
             }
             if !unavailable && now != before {
@@ -201,7 +233,13 @@ impl<'a> ConstraintFields<'a> {
                 next = Some(now);
             }
         });
-        ConstraintFieldsOutput { response: shown.output, changed: next.is_some(), unit_picked }
+        ConstraintFieldsOutput {
+            response: shown.output,
+            changed: next.is_some(),
+            unit_picked: width_unit_picked.or(height_unit_picked),
+            width_unit_picked,
+            height_unit_picked,
+        }
     }
 }
 
@@ -215,6 +253,11 @@ struct Conversion {
 }
 
 impl Conversion {
+    /// Fixed Size inches show four places; the other units keep their existing precision.
+    fn decimals(self) -> usize {
+        if self.unit == UnitKind::Inches { 4 } else { *self.unit.decimals().end() }
+    }
+
     /// `pixels` in the field's unit.
     fn shown(&self, pixels: f64) -> f64 {
         self.unit.from_pixels(pixels, self.extent, self.pixels_per_inch, self.points_per_inch).unwrap_or(pixels)
@@ -272,7 +315,7 @@ impl Cells<'_> {
         let conversion = sized.then(|| {
             let (unit, pixels_per_inch, extent) = units.map_or((UnitKind::Pixels, 1.0, 1.0), |s| {
                 let side = if cell.first { s.document.width } else { s.document.height };
-                (s.unit, s.pixels_per_inch, f64::from(side))
+                (s.unit_of(cell.first), s.pixels_per_inch, f64::from(side))
             });
             Conversion { unit, extent, pixels_per_inch, points_per_inch: self.points_per_inch }
         });
@@ -282,6 +325,7 @@ impl Cells<'_> {
             low.min(high)..=low.max(high)
         });
         let mut edited = None;
+        let mut unit_typed = false;
         cell_field.show(ui, |ui, _| {
             let mut field = NumberField::new(cell.caption.clone(), Bind::given(Some(shown))).range(range.clone()).scrub_by_label();
             if let Some(c) = conversion {
@@ -289,7 +333,7 @@ impl Cells<'_> {
                     // Fixed Size with the host's units: typed text may carry any unit, read through the document.
                     // Its right-click is the unit menu, so the field opens no edit menu of its own.
                     let reader = Env::of(ui).units().document_reader(c.unit, c.extent, c.pixels_per_inch, c.points_per_inch);
-                    field.codec(NumberCodec::new(reader, *c.unit.decimals().end())).own_context_menu()
+                    field.codec(NumberCodec::new(reader, c.decimals())).unit_kind(c.unit).own_context_menu()
                 } else {
                     field.unit_kind(c.unit)
                 };
@@ -297,16 +341,24 @@ impl Cells<'_> {
             let out = field.show(ui);
             edited = out.value().copied().flatten();
             if let Some(s) = units {
-                let entries: Vec<Entry<UnitKind>> = s.units.iter().map(|entry| entry.clone().checked(entry.value() == Some(&s.unit))).collect();
+                let unit = s.unit_of(cell.first);
+                // Text that names a unit of the menu ("3 in", "50%") switches the field to it, as a pick does.
+                let typed = out.typed_unit.filter(|typed| *typed != unit && s.units.iter().any(|entry| entry.value() == Some(typed)));
+                unit_typed = typed.is_some();
+                *unit_picked = unit_picked.or(typed);
+                let entries: Vec<Entry<UnitKind>> = s.units.iter().map(|entry| entry.clone().checked(entry.value() == Some(&unit))).collect();
                 let menu = Menu::context(cell.caption.clone(), &out.response).values().pick(ui, &entries);
                 *unit_picked = unit_picked.or(menu.picked);
             }
         });
         let edited = edited?;
-        let Some(c) = conversion else { return Some(edited) };
-        // A field that shows a rounded value commits the rounded value when it is left: that is no change.
-        let places = i32::try_from(*c.unit.decimals().end()).unwrap_or(0);
-        if (edited - shown).abs() < 0.5 * 10f64.powi(-places) {
+        let Some(c) = conversion else { return Some(ConstraintFields::ratio(edited)) };
+        // Compare the same fixed-precision formatting NumberCodec uses before trimming/localizing it.
+        // A half-unit tolerance can lose exact pixels at a binary floating-point rounding midpoint.
+        // Text naming another unit always commits: the host switches the field to that unit, and the value must be the
+        // one typed in it, even where both read the same in the old unit.
+        let places = c.decimals();
+        if !unit_typed && format!("{edited:.places$}") == format!("{shown:.places$}") {
             return None;
         }
         Some(c.pixels(edited).clamp(1.0, ConstraintFields::SIZE_MAX))

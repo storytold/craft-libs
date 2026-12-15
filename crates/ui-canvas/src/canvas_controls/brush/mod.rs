@@ -20,7 +20,7 @@
 //!
 //! A brush tool returns [`BrushCursor::cursor`] from `CanvasTool::cursor`. The app shows [`BrushResize::preview`] or
 //! [`BrushCursor::tip_cell`] at the canvas rect in the canvas body, and the tool hands
-//! [`BrushResize::readout_rows`] to `ToolContext::readout`.
+//! [`BrushResize::readout_rows`] to [`BrushResize::show_readout`], which places them beside the circle's centre.
 
 pub(crate) mod cursor;
 pub(crate) mod falloff;
@@ -30,7 +30,7 @@ pub(crate) mod source_marker;
 pub(crate) mod stories;
 mod tip;
 pub(crate) mod trail;
-#[cfg(feature = "testing")]
+#[cfg(feature = "suite")]
 pub(crate) mod trials;
 
 pub use cursor::{BrushCursor, BrushCursorOptions, PaintingCursor, TipCell, TipCellStyle};

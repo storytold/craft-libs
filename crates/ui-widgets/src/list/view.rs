@@ -3,17 +3,17 @@
 //! drag with drop marks, rename lifecycle and the context-menu request. The list adds the item layout and the editor
 //! the rename lifecycle shows.
 
-use super::predicate::{DropTest, RowTest, RowText};
+use super::predicate::{DragTest, DropTest, MoveTest, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
-    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowState,
-    SelectMode, Show as _, Sizing,
+    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, ReorderMove, Role,
+    RowHeight, RowState, SelectMode, Show as _, Sizing,
 };
 use crate::fonts::FontRef;
 use crate::primitives::HAlign;
 use crate::runtime::env::{Env, Label};
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, StyleCx};
 use crate::tile_grid::GroupHeads;
 use craft_behavior::{ColumnKey, DisplayOrder, ItemSource, Metrics, Selection, SizeHint, SpanLayout};
 use craft_i18n::matcher::{Matcher, Rank};
@@ -41,12 +41,14 @@ impl DocumentRows {
     }
 }
 
-/// The style of the list: it has no look of its own beyond its container's surface.
-#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+/// The style of the list: the focus ring around the whole list, and no other look beyond its container's surface.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ListStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
 }
 
 /// A list of rows: one Tab stop, the selection rules of the collection contract, type-ahead on the rows' text (off
@@ -100,6 +102,15 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// dragged rows would go. A refused spot shows no drop mark.
     #[prop(func = "Fn(&ListDrag<K>, Option<&K>, usize) -> bool")]
     accepts: Option<DropTest<'a, K>>,
+    /// Which moves of the list's own rows it takes, by drag or by stacking key: the test gets the move as the list would
+    /// report it, with the group row it lands in. A refused move shows no drop mark.
+    #[prop(func = "Fn(&ReorderMove<K>) -> bool")]
+    accepts_move: Option<MoveTest<'a, K>>,
+    /// Which drags of the list's own rows may land at the top level of a tree that lands them into groups. Any other
+    /// drag lands inside the top-level row under the pointer, over its edges too, only if it allows a center drop;
+    /// otherwise it shows no mark and takes no drop.
+    #[prop(func = "Fn(&ListDrag<K>) -> bool")]
+    top_level_takes: Option<DragTest<'a, K>>,
     /// The list is a listbox of options: the popup of a value picker.
     #[prop(flag)]
     listbox: bool,
@@ -145,6 +156,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         List {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::Fill),
+            // A plain list's rows take the item row height, as a table's; a tree's take the tree row height (`rows`).
             items: CollectionProps::new().select(SelectMode::Multi),
             selection: None,
             keyboard_lead: None,
@@ -158,6 +170,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             drops: Vec::new(),
             edge_press: None,
             accepts: None,
+            accepts_move: None,
+            top_level_takes: None,
             listbox: false,
             row_menu: false,
             filter: None,
@@ -166,6 +180,15 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             document: None,
         }
         .label(label)
+    }
+
+    /// The height role of this list's rows: a tree's control-high rows take the tree row height (`size.row.tree`); a
+    /// plain list's, as a table's, keep the item row height, unless the caller names `RowHeight::Tree` itself.
+    fn rows(&self) -> RowHeight {
+        match self.items.row_height {
+            RowHeight::Control if self.tree => RowHeight::Tree,
+            height => height,
+        }
     }
 
     /// The options list of a value picker's popup (completions, number presets, `PopupList`): one selection, a click
@@ -224,6 +247,20 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         self
     }
 
+    /// Which end of the view rows shorter than it sit against: `End` sets them against the view's end.
+    #[must_use]
+    pub fn content_align(mut self, align: crate::contract::ContentAlign) -> Self {
+        self.items.content_align = align;
+        self
+    }
+
+    /// Starts the list at its scroll origin when its containing overlay opens, keeping its normal keyboard lead.
+    #[must_use]
+    pub fn reset_scroll_on_open(mut self, on: bool) -> Self {
+        self.items.reset_scroll_on_open = on;
+        self
+    }
+
     /// A row drag carries `map` of it, for the drop targets of type `P`; a row the map gives `None` for does not drag
     /// unless a reorder rule is set. The drag stays one session with one ghost.
     #[must_use]
@@ -264,8 +301,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for List<'_, K> {
     type Style = ListStyle;
     type Output = CollectionResponse<K, RowEvent>;
 
-    fn style(_: &StyleCx<'_>, _: ListStyleKey<K>) -> ListStyle {
-        ListStyle::default()
+    fn style(cx: &StyleCx<'_>, _: ListStyleKey<K>) -> ListStyle {
+        ListStyle { metrics: Metrics::default(), focus: cx.focus_look() }
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
@@ -299,10 +336,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn items(&self) -> &CollectionProps {
         &self.items
-    }
-
-    fn shows_row_focus(&self) -> bool {
-        true
     }
 
     fn filtered<'s>(&self, source: &'s dyn ItemSource<K>, env: &Env, kept: Option<&K>) -> Option<Box<dyn ItemSource<K> + 's>> {
@@ -347,14 +380,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
     }
 
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
-        let layout = SpanLayout::sized(source, width, self.items.row_height.of(cx));
+        let layout = SpanLayout::sized(source, width, self.rows().of(cx));
         if self.tree { layout.tree() } else { layout }
     }
 
     fn dress<'r>(&self, row: Self::Item<'r>, state: &RowState) -> Self::Item<'r> {
         // Under `Rule` every top-level group after the first is a divider row, not a titled one.
         let rule = self.group_heads == GroupHeads::Rule && row.group.is_some() && row.depth == Some(0) && !state.first;
-        let row = row.rows(self.items.row_height).sub_row(state).leaves(self.tree_leaves);
+        let row = row.rows(self.rows()).sub_row(state).leaves(self.tree_leaves);
         let row = if rule { row.rule_head() } else { row };
         let row = match self.document.clone() {
             Some(document) => row.document(document),
@@ -399,8 +432,18 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         self.accepts.as_ref().is_none_or(|test| test.passes(drag, over, insert))
     }
 
+    fn accepts_move(&self, mv: &ReorderMove<K>) -> bool {
+        self.accepts_move.as_ref().is_none_or(|test| test.passes(mv))
+    }
+
+    fn top_level_takes(&self, drag: &ListDrag<K>) -> bool {
+        self.top_level_takes.as_ref().is_none_or(|test| test.passes(drag))
+    }
+
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        Some(crate::text::rename_field(draft, name).show_at(ui, label))
+        let field = crate::text::rename_field(draft, name);
+        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        Some(field.show_at(ui, label))
     }
 }
 

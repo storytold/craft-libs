@@ -358,7 +358,10 @@ pub(crate) fn stroke(r: &mut Reader, pen: ObjId, ldsc: ObjId, local: Affine, beh
             r.warn("dash patterns of more than 64 lengths (imported as solid lines)");
             None
         }
-        Some(Value::Array(a)) if data.get(10) == Some(&2) || !a.is_empty() => {
+        // Solid and brush strokes can carry a pattern too (the public corpus has solid ones with
+        // [2, 2, 0, 0, 0, 0] that the file's own preview draws solid): only style 2 dashes.
+        // Without a style byte, a pattern of any length means dashes.
+        Some(Value::Array(a)) if data.get(10).map_or(!a.is_empty(), |style| *style == 2) => {
             let mut v: Vec<f64> = a.iter().filter_map(|x| if let Value::Float(f) = x { Some(*f) } else { None }).collect();
             while v.len() >= 2 && v.iter().rev().take(2).all(|x| *x == 0.0) {
                 v.truncate(v.len() - 2);

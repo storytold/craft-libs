@@ -138,6 +138,8 @@ pub enum FieldArrangement {
     /// X and W on the first row, Y and H on the second, the link beside them centred across the two rows: Tab runs X,
     /// W, Y, H.
     PositionFirst,
+    /// The same two rows, with focus moving down the position column before the size column.
+    PositionFirstColumnOrder,
 }
 
 /// What the row edits and reports: the box and the V skew it reads with.
@@ -255,6 +257,8 @@ pub struct TransformFields<'a> {
     document: Option<craft_behavior::kurbo::Size>,
     /// The target of the number fields' edits, set by [`edit_target`](Self::edit_target).
     edit_target: Option<egui::IdSalt>,
+    /// The decimals of the length fields, set by [`length_decimals`](Self::length_decimals).
+    length_decimals: Option<fn(UnitKind) -> usize>,
 }
 
 impl<'a> TransformFields<'a> {
@@ -278,6 +282,7 @@ impl<'a> TransformFields<'a> {
             relative: None,
             document: None,
             edit_target: None,
+            length_decimals: None,
         }
     }
 
@@ -363,6 +368,14 @@ impl<'a> TransformFields<'a> {
         self
     }
 
+    /// The most decimals X, Y and a length W or H show for their unit, in place of the unit's own
+    /// ([`UnitKind::decimals`]): `rule(UnitKind::Millimetres)` returning 4 shows a 100 pt side as 35.2778 mm. A
+    /// one-step value within half the last decimal shown of the current one is no change.
+    pub fn length_decimals(mut self, rule: fn(UnitKind) -> usize) -> Self {
+        self.length_decimals = Some(rule);
+        self
+    }
+
     /// Shows the fields.
     pub fn show(self, ui: &mut Ui) -> TransformFieldsOutput {
         let TransformFields {
@@ -383,6 +396,7 @@ impl<'a> TransformFields<'a> {
             relative,
             document,
             edit_target,
+            length_decimals,
         } = self;
         let env = Env::of(ui);
         let mut cells = Cells {
@@ -405,6 +419,7 @@ impl<'a> TransformFields<'a> {
             relative,
             document,
             edit_target,
+            length_decimals,
             out: Out::default(),
         };
         let response = if bar {
@@ -451,6 +466,7 @@ struct Cells<'a> {
     relative: Option<Bind<'a, bool>>,
     document: Option<craft_behavior::kurbo::Size>,
     edit_target: Option<egui::IdSalt>,
+    length_decimals: Option<fn(UnitKind) -> usize>,
     out: Out,
 }
 
@@ -507,8 +523,15 @@ impl Cells<'_> {
         };
         let linked = matches!(self.linked.reborrow().read(cx), Some(Mixed::Same(true)));
         let relative = self.relative.as_mut().is_some_and(|on| matches!(on.reborrow().read(cx), Some(Mixed::Same(true))));
-        let conversion =
-            Conversion { rect: self.start, rulers: self.rulers, size: self.size_unit.clone(), linked, document: self.document, relative };
+        let conversion = Conversion {
+            rect: self.start,
+            rulers: self.rulers,
+            size: self.size_unit.clone(),
+            linked,
+            document: self.document,
+            relative,
+            length_decimals: self.length_decimals,
+        };
         // A new edit target's fields read its own row and start box: the gestures begun for the old target are forgotten.
         let shown = cx.memory::<ShownTarget>();
         let target_changed = shown.0 != self.edit_target;
@@ -683,7 +706,8 @@ impl Cells<'_> {
     fn rows(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let mut pass = self.pass(cx);
         match self.arrangement {
-            FieldArrangement::PositionFirst => self.position_first(ui, cx, &mut pass),
+            FieldArrangement::PositionFirst => self.position_first(ui, cx, &mut pass, false),
+            FieldArrangement::PositionFirstColumnOrder => self.position_first(ui, cx, &mut pass, true),
             _ => self.size_first(ui, cx, &mut pass),
         }
         *cx.memory::<Bases>() = pass.bases;
@@ -729,7 +753,7 @@ impl Cells<'_> {
     /// The position-first form of [`rows`](Self::rows): X and W, then Y and H, in a grid beside the link, which stands
     /// centred across their two rows; the reference point, when shown, leads the grid's first row in a column of its
     /// own. The angle and the skews follow in a grid of their own.
-    fn position_first(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass) {
+    fn position_first(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass, column_order: bool) {
         let groups = self.groups;
         if groups.position || groups.size || groups.reference {
             let columns: &'static [ColumnWidth] = if groups.reference { &REFERENCE_PAIR_COLUMNS } else { &PAIR_COLUMNS };
@@ -737,9 +761,20 @@ impl Cells<'_> {
                 Grid::new(columns).id_salt("fields").fill_width().show(ui, |ui, _| {
                     let mut first = true;
                     let rows = if groups.position || groups.size { 2 } else { 1 };
-                    for row in [[TransformField::X, TransformField::W], [TransformField::Y, TransformField::H]].into_iter().take(rows) {
+                    let focus_slot = cx.key("position-first-y-focus");
+                    let ctx = ui.ctx().clone();
+                    for (index, row) in
+                        [[TransformField::X, TransformField::W], [TransformField::Y, TransformField::H]].into_iter().take(rows).enumerate()
+                    {
                         self.lead(ui, cx, pass, &mut first);
-                        self.field_or_empty(ui, cx, pass, groups.position, row[0]);
+                        if column_order && groups.position && index == 1 {
+                            craft_ui::runtime::focus::fill_slot(&ctx, focus_slot, || self.field(ui, cx, pass, row[0], Form::Panel));
+                        } else {
+                            self.field_or_empty(ui, cx, pass, groups.position, row[0]);
+                        }
+                        if column_order && groups.position && index == 0 {
+                            craft_ui::runtime::focus::reserve_slot(&ctx, focus_slot);
+                        }
                         self.field_or_empty(ui, cx, pass, groups.size, row[1]);
                     }
                 });

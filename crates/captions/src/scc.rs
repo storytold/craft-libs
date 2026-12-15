@@ -15,7 +15,9 @@
 //! same text stay separate cues. **Writing** produces pop-on captions: for each cue the
 //! load (RCL, ENM, PAC + tab offset per row, text) is scheduled into free frames before the cue so
 //! its End of Caption lands exactly on the cue start; an Erase Displayed Memory clears it at the
-//! cue end (omitted when the next caption replaces it). Rows are bottom-aligned (row 15 last),
+//! cue end (omitted when the next caption replaces it). A caption that cannot be loaded before it
+//! starts shows once loaded; an MCC with a packet on every frame paints such a first caption on
+//! instead. Text painted on reads as one caption from its first characters. Rows are bottom-aligned (row 15 last),
 //! centred, wrapped at 32 columns; characters outside the 608 sets are dropped (see
 //! [`crate::charset_warnings`]).
 
@@ -110,11 +112,21 @@ impl Decoder {
         self.col = (self.col + 1).min(COLS - 1);
     }
 
-    /// Displayed memory may have changed at frame `f`: close/open cues.
+    /// Displayed memory may have changed at frame `f`: close/open cues. Text painted on after
+    /// the text already shown is the same caption arriving, so it stays one cue from its first
+    /// characters.
     fn sync(&mut self, f: i64) {
         let now = memory_text(&self.displayed);
         let cur = self.open.as_ref().map(|o| o.1.clone()).unwrap_or_default();
         if now == cur {
+            return;
+        }
+        if self.mode == Mode::PaintOn
+            && !cur.is_empty()
+            && now.starts_with(&cur)
+            && let Some(open) = self.open.as_mut()
+        {
+            open.1 = now;
             return;
         }
         self.close(f);
@@ -226,9 +238,18 @@ impl Decoder {
         }
         if (b1 == 0x12 || b1 == 0x13) && (0x20..=0x3f).contains(&b2) {
             // extended characters replace the preceding (fallback) character
+            let before = memory_text(&self.displayed);
             self.col = self.col.saturating_sub(1);
             let set = if b1 == 0x12 { &cea608::EXT_12 } else { &cea608::EXT_13 };
             self.put(set[(b2 - 0x20) as usize]);
+            if self.mode == Mode::PaintOn
+                && let Some(open) = self.open.as_mut()
+                && open.1 == before
+            {
+                // the same character painted on, not a correction: the caption goes on
+                open.1 = memory_text(&self.displayed);
+                return;
+            }
             if self.mode != Mode::PopOn {
                 self.sync(f);
             }
@@ -426,6 +447,15 @@ fn word((a, b): (u8, u8)) -> u16 {
 /// Schedule pop-on CEA-608 byte pairs (without parity) for `doc`, one pair per 29.97 fps frame,
 /// so each caption's End of Caption lands on its start frame (see the module docs).
 pub fn schedule(doc: &Document) -> BTreeMap<i64, (u8, u8)> {
+    schedule_with(doc, false)
+}
+
+/// [`schedule`], and with `paint_at_start` a first caption that starts too soon after frame 0 to
+/// be loaded before it is painted on from its start frame (Resume Direct Captioning), when that
+/// shows its first characters sooner than loading it and showing it whole. For a stream with no
+/// frames before frame 0, such as an MCC with a packet on every frame of a range: a pop-on
+/// caption there shows only once its load (two characters a frame) is done.
+pub(crate) fn schedule_with(doc: &Document, paint_at_start: bool) -> BTreeMap<i64, (u8, u8)> {
     let mut occ: BTreeMap<i64, (u8, u8)> = BTreeMap::new();
     let mut cursor = 0i64; // first frame this cue's load may use
     let mut prev_end: Option<i64> = None;
@@ -454,6 +484,23 @@ pub fn schedule(doc: &Document) -> BTreeMap<i64, (u8, u8)> {
         }
         let load = load_pairs(&c.text);
         let n = load.len() as i64;
+        if paint_at_start && cursor == 0 && occ.is_empty() && s < n {
+            // RDC, EDM (whatever a decoder still shows), then the load's rows and text
+            let mut paint = vec![(0x14, misc::RDC), (0x14, misc::RDC), edm, edm];
+            paint.extend_from_slice(&load[4..]);
+            // the first pair that puts a character on screen: a basic one, or a special one (♪)
+            let shows = |&(b1, b2): &(u8, u8)| !(0x10..=0x1f).contains(&b1) || (b1 == 0x11 && (0x30..=0x3f).contains(&b2));
+            let first_text = paint.iter().position(shows).map_or(n, |k| k as i64);
+            // the pop-on load from frame 0 shows the caption on its last frame's End of Caption
+            if s + first_text < n {
+                for (k, p) in paint.iter().enumerate() {
+                    occ.insert(s + k as i64, *p);
+                }
+                cursor = s + paint.len() as i64;
+                prev_end = Some(e.max(cursor));
+                continue;
+            }
+        }
         // Erasing displayed memory can interrupt loading non-displayed memory. Keep each
         // doubled control/character code adjacent, but allow pauses between those groups.
         let plan_load = |mut f: i64| {
@@ -621,6 +668,37 @@ mod tests {
         let d = parse(scc).unwrap();
         let texts: Vec<&str> = d.cues.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, vec!["AB", "AB\nCD"]);
+    }
+
+    /// Paint-on text arrives two characters a frame: text added after the text shown reads as one
+    /// caption from its first characters. A correction (backspace, delete to end of row) still
+    /// starts a new caption, and roll-up captions read as before, one per line added.
+    #[test]
+    fn decode_paint_on_and_roll_up() {
+        // (what, code words from 00:00:00, its cues as (first frame, end frame, text)); each is
+        // cleared at 00:00:02 (frame 60)
+        type Cues<'a> = &'a [(i64, i64, &'a str)];
+        let rows: [(&str, &str, Cues); 5] = [
+            // RDC, PAC row 15, "AB", "CD"
+            ("paint-on", "9429 9429 94d0 94d0 c1c2 43c4", &[(4, 60, "ABCD")]),
+            // RDC, PAC, "AB", "X", backspace, "C"
+            ("paint-on, backspace", "9429 9429 94d0 94d0 c1c2 5880 94a1 94a1 4380", &[(4, 6, "ABX"), (6, 60, "ABC")]),
+            // RDC, PAC, "AB", "CD", PAC back to column 0, delete to end of row, "XY"
+            ("paint-on, delete to end of row", "9429 9429 94d0 94d0 c1c2 43c4 94d0 94d0 94a4 94a4 58d9", &[(4, 8, "ABCD"), (10, 60, "XY")]),
+            // RDC, PAC, "A", "Á" (replaces its fallback "A"), "B"
+            ("paint-on, extended character", "9429 9429 94d0 94d0 c180 9220 9220 c280", &[(4, 60, "ÁB")]),
+            // RU2, CR, "AB", CR, "CD"
+            ("roll-up", "9425 9425 94ad 94ad c1c2 94ad 94ad 4344", &[(4, 7, "AB"), (7, 60, "AB\nCD")]),
+        ];
+        let mut wrong = Vec::new();
+        for (what, words, want) in rows {
+            let d = parse(&format!("Scenarist_SCC V1.0\n\n00:00:00:00\t{words}\n\n00:00:02:00\t942c 942c\n")).unwrap();
+            let got: Vec<(i64, i64, &str)> = d.cues.iter().map(|c| (RATE.frame_at(c.start), RATE.frame_at(c.end), c.text.as_str())).collect();
+            if got != want {
+                wrong.push(format!("{what}: {got:?}, want {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
