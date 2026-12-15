@@ -164,8 +164,8 @@ pub enum StartLayout {
     Greeting,
     /// One centred column, at most `size.page.column` wide and a page margin from every edge: the title and subtitle,
     /// New and Open, the recent files as rows when there are any, the app's section, the templates as cards that keep
-    /// their size and wrap, then the links, the call to action as a pill. It shows neither Pinned, the drop card nor
-    /// the recent files' view switch and sort.
+    /// their size and wrap, then the links, the call to action as a pill. It shows neither Pinned nor the drop card.
+    /// Use [`StartScreen::column_with_recent_views`] to offer both recent file views.
     Column,
 }
 
@@ -370,6 +370,8 @@ pub struct StartScreen<'a> {
     /// How the page is laid out.
     #[prop]
     layout: StartLayout,
+    /// Shows the List and Grid switch for recent files in [`StartLayout::Column`].
+    column_recent_view_switch: bool,
     /// The page's heading.
     #[prop(into)]
     title: Option<Label>,
@@ -519,6 +521,7 @@ impl<'a> StartScreen<'a> {
             section: None,
             home: None,
             layout: StartLayout::default(),
+            column_recent_view_switch: false,
             title: None,
             subtitle: None,
             templates_title: None,
@@ -540,6 +543,14 @@ impl<'a> StartScreen<'a> {
             pinned_first: false,
             sections: Vec::new(),
         }
+    }
+
+    /// A [`StartLayout::Column`] screen with a List and Grid switch. The screen keeps the app's recent-file order
+    /// and writes the selected view to `view`.
+    pub fn column_with_recent_views(view: &'a mut RecentView, recent: &'a [RecentFile]) -> Self {
+        let mut screen = Self::new(Bind::bound(view), Bind::given(RecentSort::Opened), recent).layout(StartLayout::Column);
+        screen.column_recent_view_switch = true;
+        screen
     }
 
     /// The shape of the pictures of cards and rows, wide to high (default 16:9). A zero part keeps the default.
@@ -765,6 +776,7 @@ impl StartScreen<'_> {
             drop_hint,
             section,
             layout,
+            column_recent_view_switch,
             title,
             subtitle,
             templates_title,
@@ -922,7 +934,7 @@ impl StartScreen<'_> {
             // stands beside the column; `size.page.margin` above it and below it.
             let page_stack = Stack::new().fill().pad(Pad::Page).pad_edges(PadEdges::Inline).scroll(Scroll::vertical()).senses_surface();
             // The page pads only its sides, so its view is as high as its room.
-            let view = room.height();
+            let view_height = room.height();
             let shown = page_stack.show(ui, |ui, cx| {
                 if cx.surface_double_pressed() {
                     page.push(StartAction::Open);
@@ -934,12 +946,26 @@ impl StartScreen<'_> {
                     let _ = Stack::new().id_salt("start-column").gap(Gap::PageSection).fill_width().show(ui, |ui, _| {
                         column_heading(&page, ui, title.as_ref(), subtitle.as_ref());
                         host_sections(ui, StartPlace::BeforeRecent);
-                        // The recent files as rows in the app's order, only when there are any.
+                        // The recent files stay in the app's order.
                         let files: Vec<RecentFile> = recent.iter().take(max_recent).cloned().collect();
                         if !files.is_empty() {
-                            let _ = column_section(page.recent_title())
-                                .command_scope(StartRecentCommands::SCOPE)
-                                .show(ui, |ui, cx| recent_body(&page, ui, cx, &files, (RecentView::List, None), &words.no_recent, false));
+                            let section = column_section(page.recent_title());
+                            let section = if column_recent_view_switch {
+                                section.controls(|ui, _| recent_view_switch(ui, &words, &view))
+                            } else {
+                                section.command_scope(StartRecentCommands::SCOPE)
+                            };
+                            let _ = section.show(ui, |ui, cx| {
+                                if column_recent_view_switch {
+                                    let current = view.borrow().value().copied().unwrap_or(RecentView::List);
+                                    let recent = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+                                        recent_body(&page, ui, cx, &files, (current, None, true), &words.no_recent, false);
+                                    };
+                                    let _ = Stack::new().fill_width().command_scope(StartRecentCommands::SCOPE).show(ui, recent);
+                                } else {
+                                    recent_body(&page, ui, cx, &files, (RecentView::List, None, false), &words.no_recent, false);
+                                }
+                            });
                         }
                         app_section(ui, column_section);
                         if !templates.is_empty() {
@@ -954,7 +980,7 @@ impl StartScreen<'_> {
                 // Under a column that fits the view, the margin takes only the room left under it, so the page does not
                 // scroll to show empty room; under a column taller than the view it takes the whole margin. The room is
                 // measured from the column's bottom edge: the cursor stands an item gap below it.
-                let left = view - (column_rect.bottom() - room.top());
+                let left = view_height - (column_rect.bottom() - room.top());
                 let below = if left >= 0.0 { margin.min(left) } else { margin };
                 ui.expand_to_include_y(column_rect.bottom() + below);
             });
@@ -1438,6 +1464,14 @@ fn link_rows(ui: &mut Ui, links: &[StartLink], home: bool) {
     }
 }
 
+fn recent_view_switch(ui: &mut Ui, words: &ShellWords, view: &RefCell<Bind<'_, RecentView>>) {
+    let modes = [
+        Entry::new(RecentView::Grid, words.grid_view.clone()).icon(IconId::new("layout_grid")),
+        Entry::new(RecentView::List, words.list_view.clone()).icon(IconId::new("list")),
+    ];
+    let _ = Segmented::new(words.view.clone(), view.borrow_mut().reborrowed(), &modes).show(ui);
+}
+
 fn recent_section(
     page: &Page<'_>,
     ui: &mut Ui,
@@ -1448,10 +1482,6 @@ fn recent_section(
     desktop_home: bool,
 ) {
     let words = page.words;
-    let modes = [
-        Entry::new(RecentView::Grid, words.grid_view.clone()).icon(IconId::new("layout_grid")),
-        Entry::new(RecentView::List, words.list_view.clone()).icon(IconId::new("list")),
-    ];
     let orders = [
         Entry::new(RecentSort::Opened, words.sort_opened.clone()),
         Entry::new(RecentSort::Name, words.sort_name.clone()),
@@ -1462,7 +1492,7 @@ fn recent_section(
         .header_gap(Gap::Section)
         .command_scope(StartRecentCommands::SCOPE)
         .controls(|ui, _| {
-            let _ = Segmented::new(words.view.clone(), view.borrow_mut().reborrowed(), &modes).show(ui);
+            recent_view_switch(ui, words, view);
             let _ = Select::new(words.sort.clone(), sort.borrow_mut().reborrowed(), &orders).show(ui);
             // Clear empties the list, as the menu's Clear Recent Files does; with no files there is nothing to clear.
             if page.heading_sections {
@@ -1472,7 +1502,7 @@ fn recent_section(
                 }
             }
         })
-        .show(ui, |ui, cx| recent_body(page, ui, cx, files, (current, Some(current_sort)), &words.no_recent, desktop_home));
+        .show(ui, |ui, cx| recent_body(page, ui, cx, files, (current, Some(current_sort), false), &words.no_recent, desktop_home));
 }
 
 /// A row of the pinned folders' list.

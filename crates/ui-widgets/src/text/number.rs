@@ -25,7 +25,7 @@ use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, 
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
 use craft_behavior::{
     Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
-    PressPhase, Sense, ValueDrag, decimals_for_step,
+    PressPhase, Preview, Sense, ValueDrag, decimals_for_step,
 };
 use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
@@ -41,7 +41,7 @@ pub use rule::NumberStepper;
 #[derive(Clone, Default)]
 struct RestoreSliderFocus(bool);
 
-pub(crate) use rule::{MOST_WHEEL_NOTCHES, walk_notches};
+pub(crate) use rule::{MOST_WHEEL_NOTCHES, ladder_steps, walk_notches};
 use rule::{Rule, Ruled, in_f32_range, key_scale, round_to, truncate_toward};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
@@ -341,6 +341,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The rows of the list a chevron after the field opens; Alt+Down opens it too.
     #[prop]
     presets: Option<&'a [Entry<NumberPick>]>,
+    /// Report a reversible preview of the preset under the pointer. Hover leaves the bound value alone.
+    #[prop]
+    preview_presets: bool,
     /// What a click on the text of a field with presets does: place the caret (the default), or open the list.
     #[prop]
     preset_click: PresetClick,
@@ -391,6 +394,12 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and -2.5 is -2. The range alert still reports the number as typed.
     #[prop(flag)]
     truncate_typed: bool,
+    /// A scrubbed value is cut toward the value the scrub started from, to the scrub's decimals, instead of rounded, so a
+    /// fine (Alt) scrub that moved half a step leaves the value where it was rather than moving it a step, whichever
+    /// way it was dragged and whatever the sign of the values. Applies to the field, label and popup-slider scrubs;
+    /// the default rounds.
+    #[prop(flag)]
+    truncate_scrubbed: bool,
     /// An arrow key, a Page key, a step button or an assistive step adds or takes away the step from the value as it
     /// is, keeping its decimals (2.5 up by 1 is 3.5), instead of first going to the next multiple of the step. The
     /// range still holds: a step past an end stops there. A custom stepper takes precedence over this flag. The sum is
@@ -415,12 +424,6 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// the wheel, AccessKit steps and the step halves are unchanged.
     #[prop(flag)]
     step_from_typed: bool,
-    /// A scrubbed value is cut toward the value the scrub started from, to the scrub's decimals, instead of rounded, so a
-    /// fine (Alt) scrub that moved half a step leaves the value where it was rather than moving it a step, whichever
-    /// way it was dragged and whatever the sign of the values. Applies to the field, label and popup-slider scrubs;
-    /// the default rounds.
-    #[prop(flag)]
-    truncate_scrubbed: bool,
     /// The decimals a committed value is rounded to, and a scrubbed one where the field would scrub finer; the display
     /// keeps the codec's, except that a percent field with no decimals of its own shows none when this is 0 ("10%").
     #[prop]
@@ -455,6 +458,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// nearest end, rounded or not.
     #[prop]
     keeps_on_rounding: bool,
+    /// The decimals shown with truncation. The field's edit precision and step stay as configured.
+    #[prop]
+    truncate_display: Option<usize>,
     /// An empty field means automatic: it shows the "Auto" word as its placeholder.
     #[prop]
     automatic: bool,
@@ -507,6 +513,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The most decimals shown without trailing zeroes when the field has no codec or fixed precision, capped at 12.
     #[prop]
     max_decimals: Option<usize>,
+    /// The most decimals shown without trailing zeros, capped at 12. Steps keep using the field's regular precision.
+    #[prop]
+    display_max_decimals: Option<usize>,
     /// The lengths a length field keeps and shows (`NumberField::length`).
     lengths: Option<LengthUnits>,
     /// How many shown units make one stored unit, read from the env in measure and parts; 1 for a plain field.
@@ -532,6 +541,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     bar_steps: bool,
     /// Only the side label scrubs ([`label_scrub_only`](Self::label_scrub_only)).
     label_scrub_only: bool,
+    preset_preview: Preview<NumberPick>,
     /// An arrow, the wheel or an AccessKit step or set proposed this pass's value, not the text: a draft the field
     /// still holds open is no keystroke of this pass, so it reports no live range alert.
     stepped: bool,
@@ -604,6 +614,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             field_look: super::FieldLook::default(),
             handle_ink: TextInk::Muted,
             presets: None,
+            preview_presets: false,
             preset_click: PresetClick::Caret,
             popup_slider: None,
             popup_slider_place: PopupSliderPlace::FieldAligned,
@@ -617,11 +628,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             applies_on_commit: false,
             round_trip_f32: false,
             truncate_typed: false,
+            truncate_scrubbed: false,
             step_keeps_decimals: false,
             dialog_step_keys: false,
             whole_steps: false,
             step_from_typed: false,
-            truncate_scrubbed: false,
             automatic: false,
             mixed_word: false,
             derived: false,
@@ -633,6 +644,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             refuse_letters: false,
             clamp_display: false,
             keeps_on_rounding: false,
+            truncate_display: None,
             fixed_decimals: None,
             explicit_plus: false,
             strict_decimal: false,
@@ -640,6 +652,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             whole_percent_typing: false,
             name_number: None,
             max_decimals: None,
+            display_max_decimals: None,
             lengths: None,
             scale: 1.0,
             look: NumberLook::Centred,
@@ -654,6 +667,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             picked: None,
             bar_steps: false,
             label_scrub_only: false,
+            preset_preview: Preview::Unchanged,
             stepped: false,
             drafted: None,
             leading: Vec::new(),
@@ -944,8 +958,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The decimals a percent field writes in full when the caller sets none of its own: one at the standard precision
     /// ("100.0%"), none at the measured and hundredths precisions ("100%") or for a field whose committed values carry
     /// none (`commit_decimals(0)`).
-    fn percent_decimals(&self) -> Option<usize> {
-        (self.is_percent() && self.fixed_decimals.is_none() && self.max_decimals.is_none()).then(|| match self.precision {
+    fn percent_decimals(&self, max_decimals: Option<usize>) -> Option<usize> {
+        (self.is_percent() && self.fixed_decimals.is_none() && max_decimals.is_none()).then(|| match self.precision {
             NumberPrecision::Standard | NumberPrecision::Stepped => self.commit_places().unwrap_or(1).min(1),
             NumberPrecision::Measured | NumberPrecision::Hundredths => 0,
         })
@@ -953,8 +967,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The decimals a field writes in full at the stepped precision: its step's, when it has a step and no codec, fixed
     /// or maximum decimals of its own.
-    fn step_decimals(&self) -> Option<usize> {
-        let own = self.codec.is_some() || self.fixed_decimals.is_some() || self.max_decimals.is_some();
+    fn step_decimals(&self, max_decimals: Option<usize>) -> Option<usize> {
+        let own = self.codec.is_some() || self.fixed_decimals.is_some() || max_decimals.is_some();
         match (self.precision, self.step) {
             (NumberPrecision::Stepped, Some(step)) if !own => Some(decimals_for_step(step).min(12)),
             _ => None,
@@ -970,6 +984,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// reads every length spelling).
     fn number_codec(&self, units: &Units) -> NumberCodec {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
+        let codec = if let Some(places) = self.truncate_display { codec.truncate_display(places) } else { codec };
         let codec = if self.numeric_only { codec.numeric_only() } else { codec };
         let codec = if self.refuse_letters { codec.refuse_letters() } else { codec };
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
@@ -990,21 +1005,26 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 Some(lengths) => units.length_reader(lengths),
                 None => units.reader(self.unit_kind),
             };
-            let codec = NumberCodec::new(reader, self.decimals());
-            if self.fixed_decimals.is_some() || self.step_decimals().is_some() || self.percent_decimals().is_some() { codec.fixed() } else { codec }
+            let max_decimals = self.display_max_decimals.or(self.max_decimals);
+            let codec = NumberCodec::new(reader, *self.shown_decimals(max_decimals).end());
+            if self.fixed_decimals.is_some() || self.step_decimals(max_decimals).is_some() || self.percent_decimals(max_decimals).is_some() {
+                codec.fixed()
+            } else {
+                codec
+            }
         })
     }
 
     /// The decimals the field shows: its codec's (all of them at the stepped precision), fixed or maximum precision,
     /// its step's at the stepped precision, a percent field's own, else its unit kind's.
-    fn shown_decimals(&self) -> RangeInclusive<usize> {
-        if let Some(step) = self.step_decimals() {
+    fn shown_decimals(&self, max_decimals: Option<usize>) -> RangeInclusive<usize> {
+        if let Some(step) = self.step_decimals(max_decimals) {
             return step..=step;
         }
-        if let Some(percent) = self.percent_decimals() {
+        if let Some(percent) = self.percent_decimals(max_decimals) {
             return percent..=percent;
         }
-        match (&self.codec, self.fixed_decimals, self.max_decimals, self.unit_kind) {
+        match (&self.codec, self.fixed_decimals, max_decimals, self.unit_kind) {
             (Some(codec), _, _, _) if self.precision == NumberPrecision::Stepped => codec.least().unwrap_or(codec.decimals())..=codec.decimals(),
             (Some(codec), _, _, _) => 0..=codec.decimals(),
             (None, Some(fixed), _, _) => fixed..=fixed,
@@ -1020,9 +1040,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
     }
 
-    /// The most decimals the field writes.
+    /// The field's precision for steps, scrubs and write-back comparisons.
     fn decimals(&self) -> usize {
-        *self.shown_decimals().end()
+        *self.shown_decimals(self.max_decimals).end()
     }
 
     /// The names the presets list holds that a value of this type can be: the labels of its `Choice` rows.
@@ -1332,14 +1352,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// value, in shown units too.
     fn range_alert(&self, typed: f64, kept: Option<f64>) -> RangeAlert {
         let rule = self.rule();
+        let decimals = self.shown_decimals(self.display_max_decimals.or(self.max_decimals));
         RangeAlert {
             typed,
             kept: kept.unwrap_or_else(|| rule.settle(typed)),
             range: rule.bounds(),
-            whole: self.commit_places() == Some(0) || self.decimals() == 0,
+            // A whole number is asked for only when the field neither keeps nor shows a fraction: a display cap of
+            // its own (`display_max_decimals`) changes what the field shows, not the values it takes.
+            whole: self.commit_places() == Some(0) || (self.decimals() == 0 && *decimals.end() == 0),
             unit: self.unit.clone(),
             unit_kind: self.unit_kind,
-            decimals: self.shown_decimals(),
+            decimals,
         }
     }
 }
@@ -1786,6 +1809,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         crate::menu::text_menu(ui, cx, &self.options);
         if let Some(rows) = self.presets {
             self.show_presets(ui, cx, rows);
+        } else {
+            self.end_preset_preview(cx);
         }
         if let Some(range) = self.popup_slider.clone() {
             self.show_slider(ui, cx, &range);
@@ -1870,6 +1895,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         NumberOutput {
             edit,
             preset: self.picked,
+            preset_preview: self.preset_preview,
             typed_unit: committed.and_then(|note| note.unit).and_then(UnitKind::from_tag),
             out_of_range,
             invalid_entry,

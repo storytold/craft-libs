@@ -28,6 +28,8 @@ pub struct NavigationOptions {
     pub scroll_all_windows: bool,
     /// Rotate View, Rotate All Windows: a rotation drag turns every open document to the same absolute angle. Off.
     pub rotate_all_windows: bool,
+    /// Holding H below Fit shows a temporary fitted view with no overview frame. Off.
+    pub birds_eye_below_fit: bool,
     /// Enhanced Controls, Zoom with Trackpad Pinch. On.
     pub pinch_zooms: bool,
     /// Enhanced Controls, Rotate View with Trackpad. Off.
@@ -114,6 +116,7 @@ impl Default for NavigationOptions {
             scrubby_zoom: true,
             scroll_all_windows: false,
             rotate_all_windows: false,
+            birds_eye_below_fit: false,
             pinch_zooms: true,
             trackpad_rotate: false,
             touch_gestures: true,

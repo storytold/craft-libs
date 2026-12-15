@@ -13,7 +13,7 @@ use craft_ui::pickers::Select;
 use craft_ui::primitives::{Glyph, IconSpec};
 use craft_ui::runtime::env::{Label, UnitKind, Units};
 use craft_ui::style::UiTokens;
-use craft_ui::text::{NamedOr, NumberField, NumberPick, NumberValue, RangeAlert};
+use craft_ui::text::{NamedOr, NumberField, NumberOutput, NumberPick, NumberValue, RangeAlert};
 use egui::{Color32, IdSalt, Painter, Rect, Shape, Stroke, Ui, vec2};
 
 #[cfg(feature = "font-picker")]
@@ -165,11 +165,29 @@ impl Lengths<'_> {
         decimals: Option<usize>,
         mode: RowMode,
     ) -> (EditEvents<Option<f64>>, Option<NumberPick>, RowAlerts) {
+        let Some(out) = self.row_output(ui, spec, key, decimals, mode, false) else { return Default::default() };
+        let alerts = RowAlerts { out_of_range: at_decimals(out.out_of_range, decimals), invalid_entry: at_decimals(out.invalid_entry, decimals) };
+        (out.edit.events, out.preset, alerts)
+    }
+
+    /// Shows a length field whose host also needs its preview and identity, besides the edit: the field as
+    /// [`row_keyed_alert`](Self::row_keyed_alert) draws it for `key`, `decimals` and `mode`, its presets previewing
+    /// on hover with `preview`. Its reports keep the unit's ends; [`at_decimals`] words them at `decimals`.
+    pub(super) fn row_output(
+        &self,
+        ui: &mut Ui,
+        spec: LengthRow<'_>,
+        key: Option<DocKey>,
+        decimals: Option<usize>,
+        mode: RowMode,
+        preview: bool,
+    ) -> Option<NumberOutput> {
         let LengthRow { label, side, value, range, presets, disabled } = spec;
         let points = value.map_or(Mixed::Mixed, |value| Mixed::Same(Some(f64::from(value))));
         let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
             let field = length_field(self.unit, label.clone(), points, range.clone())
                 .presets(presets)
+                .preview_presets(preview)
                 .scrub_by_label()
                 .mixed_word(true)
                 .sizing(Sizing::FillWidth);
@@ -187,17 +205,9 @@ impl Lengths<'_> {
                 Some(decimals) => field.max_decimals(decimals),
                 None => field,
             };
-            let out = disabled_for(field, &label, disabled.as_ref()).show(ui);
-            let at_decimals = |mut alert: RangeAlert| {
-                if let Some(decimals) = decimals {
-                    alert.decimals = decimals..=decimals;
-                }
-                alert
-            };
-            let alerts = RowAlerts { out_of_range: out.out_of_range.map(at_decimals), invalid_entry: out.invalid_entry.map(at_decimals) };
-            (out.edit.events, out.preset, alerts)
+            disabled_for(field, &label, disabled.as_ref()).show(ui)
         });
-        field.inner.unwrap_or_default()
+        field.inner
     }
 
     /// [`Lengths::row_with_alert`] without the out-of-range report and at the unit's own display decimals: the row
@@ -424,9 +434,22 @@ pub(crate) fn select_row<V: Value + 'static, C>(
     sizing: Option<Sizing>,
     change: impl Fn(V) -> C,
 ) -> EditEvents<C> {
+    dressed_select_row(ui, label, side, value, entries, change, |select| sized(select, sizing))
+}
+
+/// A row with a select over `entries`, which `dress` sets up further (its sizing, its mixed word); its pick as a change.
+pub(crate) fn dressed_select_row<V: Value + 'static, C>(
+    ui: &mut Ui,
+    label: &Label,
+    side: SideLabel,
+    value: Mixed<V>,
+    entries: &[Entry<V>],
+    change: impl Fn(V) -> C,
+    dress: impl for<'s> Fn(Select<'s, V>) -> Select<'s, V>,
+) -> EditEvents<C> {
     let shown = Field::new(label.clone())
         .side(side)
-        .show(ui, |ui, _| sized(Select::new(label.clone(), Bind::given(value.clone()), entries).placeholder("—"), sizing).show(ui).events);
+        .show(ui, |ui, _| dress(Select::new(label.clone(), Bind::given(value.clone()), entries).placeholder("—")).show(ui).events);
     shown.inner.unwrap_or_default().map(&change)
 }
 

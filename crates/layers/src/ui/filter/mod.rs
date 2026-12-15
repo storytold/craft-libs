@@ -957,10 +957,8 @@ impl<'a> LayerFilterBar<'a> {
             if offered.len() > 1 {
                 let types: Vec<Entry<FilterBy>> = offered.iter().copied().map(|by| Entry::new(by, type_label(by, &words).clone())).collect();
                 // The type select fits its widest type, so the controls after it keep their room.
-                // A pick leaves the reference look's focus edge (photocraft#18650); keyboard focus keeps the focus line.
                 let picked = Select::new(words.filter_type.clone(), Bind::given(next.by), &types)
                     .sizing(Sizing::Content)
-                    .pick_focus_edge()
                     .enabled(live)
                     .show(ui);
                 if let Some(by) = picked.value() {

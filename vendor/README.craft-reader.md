@@ -598,3 +598,15 @@ SIMD-capable decoders. `craft-pdf/read` depends on it with `default-features = f
 features = ["std"]`, so the feature stays off; a review of the resolved graph should keep it
 that way. The CI check for that resolved feature set is a CI change under AGENTS.md rule 11 and
 is proposed separately rather than in a fix pull request.
+
+## Overdeep dictionary entries (PdfCraft #5320)
+
+Content-stream operands pass a nesting refusal back to the tokenizer so callers can detect incomplete content. The recovery described below applies to document dictionaries.
+
+Ported PdfCraft hayro-syntax patch 29 from approved head `656e07aeedd9a215740b9f08f930c8a2d456b8a4` of #5320 (MIT OR Apache-2.0). Only an object’s outermost dictionary can omit a wholly unparsed value after a nesting refusal; malformed or unclosed values still fail. The shared 64-level cap, reader cancellation checkpoints and decode limits stay in effect. The iterative skip records delimiter kinds in a bit vector bounded by the input length and continues to read through the cancellable reader. Unit regressions cover arrays, dictionaries and mixed containers at 10,000 levels, whole direct-resource omission versus independently parsed resource objects, rotation/appearance omission, matching parse/skip acceptance, malformed values, strings/comments and the existing cap. Synthetic data only. Recovery rejects unmatched closing delimiters. Duplicate keys follow last-entry semantics in eager and lazy indexes, including when the last value is omitted.
+
+Related open #2538 separately repairs content arrays and tracks nesting refusal for that purpose. Neither PR depends on the other; when combining, reconcile the refusal flag/accessors so both recovery paths see depth failures without accepting malformed content.
+
+## Paint-time tiling opacity (PdfCraft #5318)
+
+Ported from approved PdfCraft head `8b1d5f96a8f293e7280169b2d57fbbc8d93c7e41` (MIT OR Apache-2.0). `hayro-interpret` patch 107 stores `ca`/`CA` at paint time; `hayro` patch 79 fades the rendered cell and keys its cache by opacity, including the single-cell path. Stencil and knockout shape paints clear the opacity. Two synthetic renderer regressions in `hayro/src/lib.rs` preserve the original fill/stroke, differing `ca`/`CA`, ordering and single-cell checks; no external fixture was added.

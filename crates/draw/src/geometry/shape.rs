@@ -200,7 +200,7 @@ pub enum BoxPixels {
     /// Transforms to Pixel Grid). A square, fixed-size or ratio box rounds as [`Nearest`](Self::Nearest), which keeps
     /// its proportion.
     Outward,
-    /// The box keeps its fractions.
+    /// The box keeps the drag's fractions (Photoshop's Align Edges off).
     Exact,
 }
 
@@ -215,7 +215,8 @@ pub const ON_PIXEL: f64 = 1e-3;
 /// - `square`: both sides take the drag's shorter extent, each keeping its direction.
 /// - `ratio` (both parts finite and above 0): the largest box of that ratio inside the (squared) drag.
 /// - `from_centre`: `start` is the centre; the box is twice the extent.
-/// - `pixels`: the top left and the size round to whole pixels, as PhotoCraft rounds `[x, y, w, h]` ([`BoxPixels`]).
+/// - `pixels`: the top left and the size round to whole pixels, as PhotoCraft rounds `[x, y, w, h]` ([`BoxPixels`]);
+///   with [`BoxPixels::Exact`] they stay as dragged, and a side under [`MIN_SIDE`] still draws nothing.
 pub fn box_drag(start: Point, end: Point, rule: BoxRule) -> Option<Rect> {
     // pc: crates/ui-egui/src/tools/vector_ui/shapes.rs `drag_box` (⇧: `m = w.abs().min(h.abs())` with the
     // signs kept, #13222; ⌥: origin `start - (w, h)`, size doubled; the Rectangle gear's Fixed Size and

@@ -1158,11 +1158,9 @@ impl<'a> ClipLane<'a> {
             }
         }
         if !self.locked {
-            if !self.transitions.is_empty() {
-                events.transitions = self.spans().update(Self::transition_row(lane, look), axis, look, cx);
-                // A span's own secondary click (`TransitionSpanEvents::context`) opens the transition's menu.
-                events.context = events.transitions.context.map(|(id, rect, pointer)| (ContextTarget::Transition(id), rect, pointer));
-            }
+            events.transitions = self.spans().update(Self::transition_row(lane, look), axis, look, cx);
+            // A span's own secondary click (`TransitionSpanEvents::context`) opens the transition's menu.
+            events.context = events.transitions.context.map(|(id, rect, pointer)| (ContextTarget::Transition(id), rect, pointer));
             self.run_lines(cx, axis, look, &geometry, &mut events);
         }
         self.run_picks(cx, &geometry, &mut events);
@@ -1301,7 +1299,9 @@ impl<'a> ClipLane<'a> {
                 if matches!(rest, ClipEdit::Move { .. }) {
                     events.move_start = Some(MoveStart { pressed: pressed.clone(), origin: start.origin, tool: self.tool });
                 }
+                // With Shift held a drag leaves the selection alone: only a click changes it.
                 if let Grab::Body(clip) = pressed.grab
+                    && !mods.shift
                     && !self.selection.contains(&clip)
                 {
                     events.select = Some(SelectionChange::Set(vec![clip]));
@@ -2124,7 +2124,8 @@ impl Lane<'_> {
                         let (end, end_hit) = self.snapped(last + raw, &pressed.moving);
                         (end - last, end_hit)
                     };
-                    let delta = offset.max(-first);
+                    // Shift moves to another track only: the clips keep their time, and nothing snaps.
+                    let (delta, hit) = if mods.shift { (Tick::ZERO, None) } else { (offset.max(-first), hit) };
                     let edit =
                         ClipEdit::Move { clips: pressed.moving.clone(), delta, track_delta: 0, new_track: false, copy: mods.alt, insert: mods.cmd };
                     Some((edit, hit))

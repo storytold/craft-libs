@@ -250,6 +250,9 @@ pub struct CollectionProps {
     /// A plain click on the label of the only selected item, with no second click within the double-click interval,
     /// opens its rename editor (Finder and Bridge on a tile's caption).
     pub slow_click_rename: bool,
+    /// The rename editor selects the name without its extension, the text before its last dot, as a file browser
+    /// renames a file; off, it selects the whole name.
+    pub rename_selects_name: bool,
     /// A double click on the label of a renamable item opens its rename editor instead of activating it; a double
     /// click elsewhere on the row activates it, on the release.
     pub label_double_click_rename: bool,
@@ -450,6 +453,7 @@ impl CollectionProps {
             rename: false,
             rename_column: None,
             slow_click_rename: false,
+            rename_selects_name: false,
             label_double_click_rename: false,
             rename_on_name_only: false,
             columns: Vec::new(),
@@ -610,6 +614,13 @@ impl CollectionProps {
     #[must_use]
     pub const fn slow_click_rename(mut self, on: bool) -> Self {
         self.slow_click_rename = on;
+        self
+    }
+
+    /// The rename editor selects the name without its extension: the text before its last dot.
+    #[must_use]
+    pub const fn rename_selects_name(mut self, on: bool) -> Self {
+        self.rename_selects_name = on;
         self
     }
 

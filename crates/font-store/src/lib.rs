@@ -23,8 +23,10 @@
 //! the HTTP client, the preview service's client ([`preview`]) and Language packs (the store's
 //! second item kind, `language-pack`: see [`FontStore::install_language_pack`]) are native only.
 
+mod collection;
 mod index;
 mod pin;
+mod preflight;
 mod service;
 mod source;
 mod sources;
@@ -40,11 +42,13 @@ pub mod preview;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
 
+pub use collection::{FontCollectionError, encode_font_collection};
 pub use index::{
     Axis, Face, Family, FontFile, FontSource, GOOGLE_FONTS, Index, IndexError, Instance, LICENSES, Language, LicenseFile, MAJOR_VERSION,
     MAX_FILE_BYTES, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, Sample, Script, SourceProblem, Unavailable, parse_style,
 };
 pub use pin::{IndexPin, PINNED_INDEX};
+pub use preflight::{FontBinaryFormat, FontPreflight, FontPreflightError, preflight_font};
 pub use service::{Conflict, LegalText, PREVIEW_SERVICE_ENV, PreviewServiceSource, PreviewStore};
 pub use sources::{SourceEntry, SourcesFile};
 pub use verify::{VerifyError, is_font, sha256_hex, verify_face, verify_font};

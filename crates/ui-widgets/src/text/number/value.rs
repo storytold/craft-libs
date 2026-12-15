@@ -2,7 +2,7 @@
 
 use crate::contract::{EditResponse, Outcome};
 use crate::runtime::env::{Label, UnitKind};
-use craft_behavior::Value;
+use craft_behavior::{Preview, Value};
 use egui::Response;
 use std::ops::{Deref, RangeInclusive};
 
@@ -148,6 +148,10 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     pub edit: EditResponse<V>,
     /// The presets row the user picked this pass.
     pub preset: Option<NumberPick>,
+    /// The hovered preset's preview, when enabled. A number uses the value a pick would store after rounding,
+    /// clamping and validation. An end can come alongside a picked preset; clear the preview before applying the edit. If the field
+    /// stops showing while a preview is active, `FrameOutput::ended_previews` carries `edit.response.id`.
+    pub preset_preview: Preview<NumberPick>,
     /// The unit the committed text named ("50 mm"), in the pass the text commits; `None` for a bare number, for
     /// text that named no unit, and in every other pass. The value still holds the number in the field's stored
     /// unit.

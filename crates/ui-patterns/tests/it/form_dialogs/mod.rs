@@ -6,6 +6,7 @@ pub(crate) mod access_keys;
 pub(crate) mod bug_report;
 pub(crate) mod canvas_current_unit;
 pub(crate) mod canvas_field_clamp;
+pub(crate) mod canvas_relative_label;
 pub(crate) mod custom_row_list;
 pub(crate) mod dialog;
 pub(crate) mod document_layout;

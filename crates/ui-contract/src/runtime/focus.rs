@@ -1171,6 +1171,17 @@ pub fn stops_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, RegionStop
     (out, RegionStops { first: first_stop_in(ctx, from..to), focused: focus_in(ctx, from..to) })
 }
 
+/// Runs `content` and returns its result and the focus ring state. The state is `Some(ring)` if focus is on a stop
+/// `content` registered in this pass, with `ring` true when the ring shows. Otherwise, it is `None`.
+pub fn focus_in_run<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, Option<bool>) {
+    let from = stop_count(ctx);
+    let out = content();
+    let to = stop_count(ctx);
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Focus);
+    let held = focus_in(ctx, from..to).then(|| with(ctx, |state| state.visible));
+    (out, held)
+}
+
 /// Takes the one-shot request of the component `id` (`Props::request_focus`) right after its stops registered in the
 /// running pass: its own stop, else its first part stop, takes the focus as a layer's initial stop does, so the press
 /// of the pass does not take it back. A component with no stop this pass (a disabled one) takes none, and a
@@ -1478,10 +1489,16 @@ pub(crate) fn menu_bar(ctx: &Context, viewport: ViewportId) -> Option<Id> {
     with_viewport(ctx, viewport, |state| state.record.menu_bar)
 }
 
-/// Whether a text field has the keys in `viewport`, as its last end hook recorded: the focused stop types text, or
-/// egui focus is on a text edit the app drew itself.
+/// Whether the focused owner in `viewport` takes text editing keys, including a document editor.
 pub(crate) fn typing(ctx: &Context, viewport: ViewportId) -> bool {
     with_viewport(ctx, viewport, |state| state.record.host_text || state.record.keys.is_some_and(|keys| keys.owner == OwnerClass::Text))
+}
+
+/// Whether native menu shortcuts should go to a text field in `viewport`.
+pub(crate) fn typing_in_field(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| {
+        state.record.host_text || state.record.keys.is_some_and(|keys| keys.owner == OwnerClass::Text && !keys.is_document_editor())
+    })
 }
 
 /// Whether the last `request` or move of focus landed on component `id`, once, and on which of its parts: the

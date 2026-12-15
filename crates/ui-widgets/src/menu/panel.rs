@@ -95,6 +95,17 @@ impl PanelRow {
             _ => false,
         }
     }
+
+    /// Whether the row is a separator, also under a key, a tint or a hiding.
+    fn is_separator(&self) -> bool {
+        match self {
+            Self::Separator => true,
+            Self::Item(entry) => entry.is_separator(),
+            Self::Keyed(_, row) | Self::Tinted(_, row) => row.is_separator(),
+            Self::Hidden(row) => row.is_separator(),
+            _ => false,
+        }
+    }
 }
 
 /// The rows of one menu level as shown, and whether any row was left out. With `show_hidden`, or with no hidden row,
@@ -106,12 +117,12 @@ fn shown_rows(rows: &[&PanelRow], show_hidden: bool) -> (Vec<PanelRow>, bool) {
     }
     let mut shown: Vec<PanelRow> = Vec::with_capacity(rows.len());
     for row in rows.iter().filter(|row| !row.is_hidden()) {
-        if matches!(row, PanelRow::Separator) && shown.last().is_none_or(|last| matches!(last, PanelRow::Separator)) {
+        if row.is_separator() && shown.last().is_none_or(PanelRow::is_separator) {
             continue;
         }
         shown.push((*row).clone());
     }
-    while shown.last().is_some_and(|last| matches!(last, PanelRow::Separator)) {
+    while shown.last().is_some_and(PanelRow::is_separator) {
         shown.pop();
     }
     (shown, true)
@@ -170,21 +181,32 @@ impl PanelMenu {
     /// Shows the rows in the menu body `ui` and reports the dock row that ran.
     pub fn show(self, ui: &mut Ui) -> PanelMenuOutput {
         let mut ran = Ran::default();
-        // The host's rows and the dock's are one level: hiding every host row leaves no divider before the dock's.
+        // The host's rows and the dock's are one level, a separator between them; the level drops a separator at an
+        // end, so hiding every host row, or a side with no rows, leaves no divider before the dock's.
         let mut level: Vec<&PanelRow> = self.host.iter().collect();
-        if !self.host.is_empty() && !self.group.is_empty() {
-            level.push(&PanelRow::Separator);
-        }
+        level.push(&PanelRow::Separator);
         level.extend(self.group.iter());
         Self::level(ui, &level, self.show_hidden, &mut ran);
         PanelMenuOutput { picked: ran.picked, show_all: ran.show_all }
     }
 
-    /// One level's rows, then, when some of them are hidden, a separator and Show All Menu Items.
+    /// One level's rows, then, when some of them are hidden, a separator and Show All Menu Items. A separator shows
+    /// only between two rows, once however many stand there.
     fn level(ui: &mut Ui, rows: &[&PanelRow], show_hidden: bool, ran: &mut Ran) {
         let (shown, hid) = shown_rows(rows, show_hidden);
+        let mut has_row = false;
+        let mut separator = false;
         for row in &shown {
+            if row.is_separator() {
+                separator = has_row;
+                continue;
+            }
+            if separator {
+                Divider::horizontal().show(ui);
+                separator = false;
+            }
             Self::row(ui, row, None, None, show_hidden, ran);
+            has_row = true;
         }
         if hid {
             Divider::horizontal().show(ui);
@@ -254,9 +276,7 @@ impl PanelMenu {
                 }
                 item.show(ui);
             }
-            PanelRow::Separator => {
-                Divider::horizontal().show(ui);
-            }
+            PanelRow::Separator => {}
             PanelRow::Keyed(part, row) => {
                 let owner = Env::of(ui).get::<MenuLevel>().owner_key();
                 let key = owner.map(|owner| part_key(&owner, part));

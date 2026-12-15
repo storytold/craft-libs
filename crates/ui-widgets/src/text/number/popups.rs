@@ -8,6 +8,7 @@ use crate::contract::{
     WordSetCx as _,
 };
 use crate::list::{List, ListRow};
+use crate::pickers::hover_preview;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
 use crate::value_drag::{Slider, SliderScale};
@@ -41,27 +42,35 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let name = cx.label();
         let list = cx.id.with("presets");
         let heading = cx.env.get::<crate::pickers::PickListHeading>();
-        let events = ui.show(popup, Overlay::dropdown().list(list), |ui, _| {
+        let reports_hover = self.preview_presets && cx.resolved.enabled && !cx.resolved.read_only;
+        let shown = ui.show(popup, Overlay::dropdown().list(list), |ui, _| {
             let selection = marked.map_or_else(Selection::default, |at| Selection::new(vec![at], Some(at), Some(at)));
             let source = Presets { rows, labels: &labels };
-            List::<usize>::options(name.clone())
-                .id(list)
-                .selection(Bind::given(selection))
-                .show_items(ui, &source, &mut |at, _| {
-                    if rows[*at].is_separator() {
-                        ListRow::separator()
-                    } else if rows[*at].is_heading() {
-                        heading.row(labels[*at].clone())
-                    } else {
-                        ListRow::new(labels[*at].clone()).enabled(rows[*at].is_enabled()).option().check(marked == Some(*at))
-                    }
-                })
-                .events
+            let shown = List::<usize>::options(name.clone()).id(list).selection(Bind::given(selection)).show_items(ui, &source, &mut |at, _| {
+                if rows[*at].is_separator() {
+                    ListRow::separator()
+                } else if rows[*at].is_heading() {
+                    heading.row(labels[*at].clone())
+                } else {
+                    ListRow::new(labels[*at].clone()).enabled(rows[*at].is_enabled()).option().check(marked == Some(*at))
+                }
+            });
+            let hovered = reports_hover.then(|| shown.shown.iter().find(|row| row.hovered).map(|row| row.key)).flatten();
+            (shown.events, hovered)
         });
-        let picked = events.into_iter().flatten().find_map(|event| match event {
-            CollectionEvent::Activate(at) => rows[at].value().copied(),
+        let (events, hovered) = shown.unwrap_or_default();
+        let picked = events.into_iter().find_map(|event| match event {
+            CollectionEvent::Activate(at) => rows.get(at).and_then(Entry::value).copied(),
             _ => None,
         });
+        let preview = hovered
+            .filter(|_| picked.is_none() && ui.closing(popup).is_none() && popup.is_open(cx))
+            .and_then(|at| rows.get(at))
+            .filter(|row| row.is_item() && row.is_enabled())
+            .and_then(Entry::value)
+            .copied()
+            .and_then(|pick| self.checked_preset_preview(pick));
+        self.preset_preview = hover_preview::follow(cx, preview);
         if let Some(pick) = picked {
             match pick {
                 NumberPick::Number(value) => cx.set(V::of_number(self.settle_stored(value))),
@@ -73,6 +82,22 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             }
             self.picked = Some(pick);
         }
+    }
+
+    pub(super) fn end_preset_preview(&mut self, cx: &mut Cx<'_, Self>) {
+        self.preset_preview = hover_preview::follow(cx, None::<NumberPick>);
+    }
+
+    fn checked_preset_preview(&mut self, pick: NumberPick) -> Option<NumberPick> {
+        let value = match pick {
+            NumberPick::Number(value) => V::of_number(self.settle_stored(value)),
+            NumberPick::Choice(id) => match V::from_name(id) {
+                Some(value) => value,
+                None => return Some(pick),
+            },
+        };
+        let value = hover_preview::accepted(&mut self.value, value)?;
+        value.named().map(NumberPick::Choice).or_else(|| value.number().filter(|value| value.is_finite()).map(NumberPick::Number))
     }
 
     pub(super) fn show_slider(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>, range: &RangeInclusive<f64>) {
@@ -97,6 +122,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let name = cx.label();
         let step = self.step.filter(|_| self.snap_popup_slider).map(|step| self.to_stored(step));
         let (rule, scale) = (self.rule(), self.scale);
+        let tooltip = self.popup_slider_tooltip.clone();
         let places = self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only);
         let restores = self.popup_slider_escape == PopupSliderEscape::Restore;
         // With `PopupSliderEscape::Restore`, Enter closes the slider as a press outside does, keeping the value.
@@ -112,13 +138,19 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             .filter(|_| restores)
             .map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))))
             .filter(|grid| step.is_none_or(|step| !stops_on_grid(step, range, *grid)));
-        let tooltip = self.popup_slider_tooltip.clone();
         let slider = |ui: &mut egui::Ui, _: &mut crate::contract::BodyCx<'_>| {
-            let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone()).page_keys(!self.dialog_step_keys);
-            let slider = match &tooltip {
-                Some(tooltip) => slider.thumb_tooltip(tooltip.clone()),
-                None => slider,
-            };
+            let mut slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone()).page_keys(!self.dialog_step_keys);
+            if let Some(tooltip) = &tooltip {
+                slider = slider.thumb_tooltip(tooltip.clone());
+            }
+            let shows_decimals = self.codec.is_none()
+                && self.fixed_decimals.is_none()
+                && self.truncate_display.is_none()
+                && self.lengths.is_none()
+                && !self.round_trip_f32;
+            if let Some(decimals) = self.display_max_decimals.filter(|_| shows_decimals) {
+                slider = slider.text_decimals(decimals.min(12));
+            }
             let slider = match grid {
                 Some(grid) => slider.pointer_model_step(grid),
                 None => slider,

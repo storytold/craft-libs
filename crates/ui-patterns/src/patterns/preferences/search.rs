@@ -10,10 +10,11 @@ pub fn matches(matcher: &Matcher, label: &str, keywords: &str, key: &str) -> boo
     matcher.is_empty() || [label, keywords, key].iter().any(|text| matcher.score(text).is_some())
 }
 
-/// Whether `row` matches the matcher's query: its label, keywords, key, help line or hover text.
+/// Whether `row` matches the matcher's query: its label, keywords, key, help line, description or hover text.
 pub fn row_matches(matcher: &Matcher, row: &RowSpec<'_>) -> bool {
     matches(matcher, row.label, row.keywords, row.key)
         || row.help.is_some_and(|help| matches(matcher, help, "", ""))
+        || row.description.is_some_and(|description| matches(matcher, description, "", ""))
         || row.tooltip.is_some_and(|tooltip| matches(matcher, tooltip, "", ""))
 }
 

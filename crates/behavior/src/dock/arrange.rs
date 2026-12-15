@@ -68,8 +68,8 @@ impl Arrangement {
     }
 
     /// Whether the entry is enabled with `documents` documents open, `groups` docked document groups and
-    /// `floating` floating document windows, one document window per document. A host that can show a document
-    /// in more than one window (New Window for Document) passes its window count to
+    /// `floating` floating document windows, with one document window per document. A host that can show a
+    /// document in more than one window (New Window for Document) passes its window count to
     /// [`enabled_with_windows`](Self::enabled_with_windows) instead.
     pub fn enabled(self, documents: usize, groups: usize, floating: usize) -> bool {
         self.enabled_with_windows(documents, documents, groups, floating)
@@ -77,9 +77,11 @@ impl Arrangement {
 
     /// Whether the entry is enabled with `documents` documents open in `windows` document windows (every tab of a
     /// docked group and of a floating window, so a second window of a document counts again), `groups` docked
-    /// groups and `floating` floating windows: 2-up needs two documents and 3-up three, 4-up needs four document
-    /// windows and 6-up six, Consolidate All to Tabs and every Match entry work from one document, Cascade needs a
-    /// floating document window, Float in Window a docked one. `groups` decides nothing.
+    /// document groups and `floating` floating document windows: 2-up needs two documents and 3-up three, 4-up needs
+    /// four document windows and 6-up six, Consolidate All to Tabs and the Match entries work from one
+    /// document, Cascade needs a floating document window, Float in Window a docked one. No entry greys because of
+    /// how the documents are split up, so `groups` decides nothing: Consolidate All to Tabs is also enabled with a
+    /// single tab group.
     pub fn enabled_with_windows(self, documents: usize, windows: usize, _groups: usize, floating: usize) -> bool {
         match self {
             Self::ConsolidateAllToTabs => documents > 0,
@@ -90,11 +92,11 @@ impl Arrangement {
             Self::Cascade => floating > 0,
             Self::TwoUpVertical | Self::TwoUpHorizontal => documents >= 2,
             Self::ThreeUpVertical | Self::ThreeUpHorizontal | Self::ThreeUpStacked => documents >= 3,
-            // Measured by document windows, not documents: greyed with three, 4-up enabled from four and 6-up
-            // from six; three documents plus a second window of one of them enable 4-up only.
+            // Measured by document windows, not documents: greyed with three, 4-up enabled from four and
+            // 6-up from six; three documents plus a second window of one of them enable 4-up only.
             Self::FourUp => windows >= 4,
             Self::SixUp => windows >= 6,
-            // Match Rotation with one document is enabled and changes nothing (measured, photocraft#19791).
+            // Match Rotation is enabled from one document too, where it changes nothing.
             Self::MatchRotation | Self::MatchZoom | Self::MatchLocation | Self::MatchAll => documents > 0,
         }
     }
