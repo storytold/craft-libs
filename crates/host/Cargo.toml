@@ -15,12 +15,20 @@ bitflags = { workspace = true }
 craft-i18n = { workspace = true }
 egui = { workspace = true, optional = true }
 serde = { workspace = true }
-web-time = "1.1"
 toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }
+
+# `time` reads the page's clock on wasm32-unknown-unknown, with the feature `js` only.
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+web-time = { version = "1.1", optional = true }
 
 [features]
 # `Host::install` and `Host::of`: the Host as an egui context plugin. Never craft-ui.
 ui = ["dep:egui"]
+# The page's JavaScript on wasm32-unknown-unknown: `time` reads its clock, and craft-i18n its locale
+# and time zone. The binary turns it on (a browser build); without it a wasm32 module imports no
+# JavaScript and its clock stands still (`time`). Nothing changes on other targets.
+js = ["dep:web-time", "craft-i18n/js"]
+
 # Native event-loop platform configuration for UI shells.
 winit-adapter = ["dep:winit"]
 

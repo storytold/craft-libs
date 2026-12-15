@@ -323,6 +323,7 @@ suite = [
     "craft-timeline?/suite",
     "craft-update?/suite",
 ]
+js = ["craft-host/js", "craft-i18n/js", "craft-platform?/js"]
 aaf = ["dep:craft-aaf"]
 
 aep = ["dep:craft-aep"]

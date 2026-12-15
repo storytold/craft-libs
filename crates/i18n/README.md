@@ -104,6 +104,12 @@ The app keeps its `tl!` macro, its language setting (`"auto"` → `I18N.system_l
   `pt-PT` → `pt-br` when that is the only Portuguese, `C`/`POSIX` → English. A script is never
   crossed: `sr_RS@latin` and `sr-Latn-RS` pick `sr-latn`, never `sr`, while `sr-Cyrl-RS` picks `sr`.
   A region that implies a script counts as that script: `pa-PK` picks `pa-arab`, not Gurmukhi `pa`.
+- **The browser (feature `js`):** on wasm32-unknown-unknown the system language and region are the
+  browser's, and `TimeZone::Local` its `Date`'s offset, only with the feature `js`, which the binary
+  turns on (a browser build; craft-host's and craft-platform's `js` and craft-platform's `browser`
+  turn it on too). Without it a wasm32 module imports no JavaScript: `system_lang` is English,
+  `Region::system()` is the one an empty tag gives, and `TimeZone::Local` is UTC. Nothing changes
+  on other targets.
 - **Sizes and units:** `file_size(lang, bytes, style)` writes `1.5 MB` or `512 bytes`; `FileSize`
   picks steps of 1024 named KB (`BINARY`), 1024 named KiB (`IEC`) or 1000 named KB (`DECIMAL`),
   the decimals per unit, no decimals from a given value up, the smallest and largest unit (below

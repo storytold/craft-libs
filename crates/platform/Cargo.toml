@@ -16,7 +16,11 @@ default = ["watch-events"]
 # `appearance`: also Windows' UI settings and macOS' accessibility display setting (reduced motion).
 appearance = ["dep:craft-theme", "dep:zbus", "dep:futures-lite", "dep:async-channel", "dep:async-io", "dep:async-process", "dep:web-sys", "dep:windows", "dep:objc2-app-kit"]
 # `browser`: downloads, and the file picker and save through `rfd`.
-browser = ["dep:wasm-bindgen", "dep:js-sys", "dep:web-sys", "dep:rfd", "dep:wasm-bindgen-futures"]
+browser = ["js", "dep:wasm-bindgen", "dep:js-sys", "dep:web-sys", "dep:rfd", "dep:wasm-bindgen-futures"]
+# `js`: the page's JavaScript on wasm32-unknown-unknown, for `clock` and the log's time (craft-host's
+# `js`, which also gives craft-i18n the page's locale and time zone). The binary turns it on, or
+# `browser` does; without it a wasm32 module imports no JavaScript and its clock stands still.
+js = ["craft-host/js"]
 # `SystemReader::report_contrast` and `report_reduced_motion`: preferences a test sets in place of an OS source.
 testing = ["appearance"]
 # Moving the system pointer (a scrub's screen-edge wrap).
@@ -44,7 +48,6 @@ trash = ["dep:trash"]
 [dependencies]
 craft-theme = { workspace = true, optional = true }
 log = "0.4"
-web-time = "1.1"
 craft-atomic = { workspace = true }
 craft-docpath = { workspace = true }
 craft-host = { workspace = true }

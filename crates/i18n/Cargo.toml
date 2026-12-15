@@ -35,9 +35,6 @@ unicode-bidi = "0.3"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
-sys-locale = { version = "0.3", features = ["js"] }
-# The browser's `Date` supplies the local offset.
-chrono = { workspace = true, features = ["clock", "wasmbind"] }
 
 [build-dependencies]
 brotli = { version = "9", default-features = false, features = ["std"] }
@@ -56,6 +53,11 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 [features]
 # Locale sorting (`collate`), with ICU4X collation data for the suite's locales embedded.
 collate = ["dep:icu_collator", "icu_provider/serde", "icu_provider_blob/alloc"]
+# The page's JavaScript on wasm32-unknown-unknown: the browser's languages (sys-locale) and its
+# `Date` for the local offset (chrono). The binary turns it on (a browser build); without it a wasm32
+# module imports no JavaScript, the system language is English and the local time zone is UTC.
+# Nothing changes on other targets.
+js = ["chrono/wasmbind", "sys-locale/js"]
 
 [lints]
 workspace = true

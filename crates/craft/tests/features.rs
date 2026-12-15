@@ -8,7 +8,7 @@ use common::{Member, members};
 use std::collections::BTreeMap;
 
 /// Crate features forwarded by their own rule, not as `<crate>-<feature>`.
-const SHARED: &[&str] = &["ui", "screen-testing", "suite"];
+const SHARED: &[&str] = &["ui", "screen-testing", "suite", "js"];
 
 /// Facade features that do not build for `wasm32-unknown-unknown`, noted on their line.
 const NATIVE_ONLY: &[(&str, &str)] = &[
@@ -69,6 +69,10 @@ fn expected(members: &[Member]) -> String {
     let mut suite = vec!["screen-testing".to_owned(), "craft-ui/suite".to_owned()];
     suite.extend(forwarded_to_all(members, "suite").into_iter().filter(|entry| entry != "craft-ui?/suite"));
     out += &line("suite", &suite, None);
+    out += "\n";
+
+    // The page's JavaScript on wasm32-unknown-unknown, which only the binary turns on.
+    out += &line("js", &forwarded_to_all(members, "js"), None);
     out += "\n";
 
     let mut seen: BTreeMap<String, String> = BTreeMap::new();

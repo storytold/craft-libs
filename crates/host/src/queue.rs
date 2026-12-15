@@ -25,8 +25,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
-use web_time::Instant;
 
+use crate::time::Instant;
 use crate::{Jobs, Wake};
 
 /// How urgent a queued job is: higher runs first. Widgets ask with the three named values; an app

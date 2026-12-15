@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### JavaScript services in Wasm builds
+
+- The `craft` facade, `craft-host`, `craft-platform` and `craft-i18n` now offer a `js` feature
+  for the browser clock, languages and local time zone. Browser apps using `craft-platform/browser`
+  already enable it. Other browser embedders using these services should enable `js` explicitly.
+  Without it, on `wasm32-unknown-unknown` the clock stays at the Unix epoch, elapsed time is zero
+  and the defaults are English and UTC. Native and WASI builds keep their system services.
+
 ### craft-i18n: upper case that keeps Georgian as written
 
 - New `to_display_upper`, `str::to_uppercase` with Georgian left as written, and `Folder::to_upper` uses it. Unicode maps
