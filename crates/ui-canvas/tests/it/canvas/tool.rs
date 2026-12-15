@@ -563,6 +563,41 @@ fn pointer_autoscroll_uses_the_tool_area_inside_the_canvas_and_respects_document
 }
 
 #[trial]
+fn pointer_autoscroll_still_steps_a_turned_view_with_overscroll_on() {
+    let tool = Rc::new(RefCell::new(PointerScroller::default()));
+    let view = Rc::new(Cell::new(None::<CanvasView>));
+    let (shown_tool, shown_view) = (Rc::clone(&tool), Rc::clone(&view));
+    let mut navigation = NavigationOptions::default();
+    navigation.overscroll = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let current = shown_view.get().unwrap_or_else(|| {
+            let mut start = CanvasView::new(room, Point::new(600.0, 450.0), 4.0);
+            start.rotation = 90.0;
+            start
+        });
+        let mut reply = None;
+        let shown = Canvas::new("Document").document(DOCUMENT).navigation(navigation).view(current).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut()));
+            }
+        });
+        shown_view.set(Some(reply.unwrap_or_default().view.or(shown.output.view).unwrap_or(current)));
+    });
+    fixture.pixels_per_point(1.0).settle();
+    let initial = view.get().expect("the canvas ran");
+    let center = initial.rect.center();
+    let outside = Pos2::new(initial.rect.right() + 24.0, center.y);
+    fixture.frame(vec![pointer::moved(center), pointer::press(center)]);
+    fixture.frame(vec![pointer::moved(outside)]);
+    let moved = view.get().unwrap();
+    let step = moved.map_vec(moved.center - initial.center);
+    assert!(step.x > 0.0 && step.y.abs() < 0.01, "the view steps toward the pointer on screen: {step:?}");
+    let sampled = *tool.borrow().sampled.last().expect("the move reached the tool");
+    assert!((sampled - moved.to_doc(outside)).hypot() < 0.3, "sampling uses the scrolled view");
+}
+
+#[trial]
 fn a_pointer_autoscroll_release_replaces_the_move_snap_lines_in_the_same_pass() {
     let tool = Rc::new(RefCell::new(PointerScroller { snaps: true, ..Default::default() }));
     let committed_lines = Rc::new(Cell::new(None));

@@ -357,9 +357,6 @@ impl Autoscroll {
         if target.is_unbounded() || !image_area.is_positive() || !pointer.is_finite() || !scale.is_finite() || scale <= 0.0 {
             return None;
         }
-        if navigation.overscroll && view.rotation.abs() >= 1e-8 {
-            return None;
-        }
         let past = pointer - image_area.clamp(pointer);
         if past == Vec2::ZERO {
             return None;
@@ -367,7 +364,12 @@ impl Autoscroll {
         let axis = |distance: f32| {
             if distance == 0.0 { 0.0 } else { distance.signum() * (distance.abs() * scale / 2.0).clamp(1.0, 32.0) / scale }
         };
-        let delta = view.unmap_vec(Vec2::new(axis(past.x), axis(past.y)));
+        let step = Vec2::new(axis(past.x), axis(past.y));
+        // The scroll bars have no pasteboard range for a turned view: stop at the image's edge, as the edge scroll does.
+        if navigation.overscroll && view.rotation.abs() >= 1e-8 {
+            return Self::scroll_in(&mut view, step, target.bounds()).map(|_| view);
+        }
+        let delta = view.unmap_vec(step);
         if !delta.x.is_finite() || !delta.y.is_finite() {
             return None;
         }
