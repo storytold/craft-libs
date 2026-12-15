@@ -1787,6 +1787,7 @@ dependencies = [
  "craft-flags",
  "craft-flow",
  "craft-font-catalog",
+ "craft-font-features",
  "craft-font-manager",
  "craft-font-os-windows",
  "craft-font-store",
