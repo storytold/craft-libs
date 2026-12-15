@@ -603,6 +603,31 @@ fn a_desks_narrow_strips_hold_their_controls_and_stand_whole_beside_the_master()
     }
 }
 
+/// A one-shot forward reveal reaches a distant strip before a wheel has built it.
+#[trial]
+fn a_forward_reveal_reaches_the_last_unbuilt_mixer_strip() {
+    assert_forward_reveal(43);
+}
+
+/// With strips past it, a revealed interior strip aligns without the row's end clamping it.
+#[trial]
+fn a_forward_reveal_reaches_an_unbuilt_interior_mixer_strip() {
+    assert_forward_reveal(61);
+}
+
+fn assert_forward_reveal(count: usize) {
+    let DeskRow { mut fixture, rects, scroll, reveal } = desk_row(count, Vec::new());
+    let master = rects.borrow()[0];
+    assert_eq!(rects.borrow()[42], Rect::NOTHING);
+    reveal.set(Some(42));
+    fixture.frame(Vec::new()).idle(120).settle();
+    let view = keyed(&fixture, "mixer.scroll").expect("strip viewport");
+    let target = rects.borrow()[42];
+    assert!(scroll.get() > 0.5, "forward reveal offset {}", scroll.get());
+    assert!(target != Rect::NOTHING && target.left() + 0.5 >= view.left() && target.right() <= view.right() + 0.5, "strip 42 {target:?} in {view:?}");
+    assert!((rects.borrow()[0].left() - master.left()).abs() < 0.5);
+}
+
 /// Production's mixer kept its master strip still while the tracks scrolled, and scrolled a newly selected track into
 /// view; a row in the caller's scroll body would scroll the master away, and a reveal that missed left the track
 /// unseen.
