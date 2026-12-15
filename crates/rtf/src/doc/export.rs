@@ -525,11 +525,15 @@ impl Writer {
         let bold_cs = |f: &Fmt| f.extra.as_ref().and_then(|x| x.bold_cs);
         // `char_ctl` omits `\ab0` when the current run is not bold; match what it actually writes.
         let cur_ab_serialized = bold_cs(cur).filter(|&b| b || cur.bold);
-        let explicit = bold_cs(old).is_some() || cur_ab_serialized.is_some();
-        let (old_ab, cur_ab) = if explicit { (bold_cs(old).unwrap_or(old.bold), cur_ab_serialized.unwrap_or(old.bold)) } else { (false, false) };
+        // The reader replays these words on the current run: its complex-script bold is the
+        // current run's explicit `\ab`/`\ab0` if its RTF has one, else it follows the bold the
+        // words leave (the old run's). Write `\ab`/`\ab0` whenever that differs from the old
+        // resolved value, so a change of `\b` alone cannot flip the old complex-script bold.
+        let old_ab = bold_cs(old).unwrap_or(old.bold);
+        let replayed_ab = cur_ab_serialized.unwrap_or(old.bold);
         let flags = [
             (old.bold, cur.bold, "\\b", "\\b0"),
-            (old_ab, cur_ab, "\\ab", "\\ab0"),
+            (old_ab, replayed_ab, "\\ab", "\\ab0"),
             (old.italic, cur.italic, "\\i", "\\i0"),
             (underline(old), underline(cur), "\\ul", "\\ulnone"),
             (old.strike, cur.strike, "\\strike", "\\strike0"),

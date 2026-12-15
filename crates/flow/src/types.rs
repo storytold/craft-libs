@@ -138,7 +138,7 @@ pub struct Fmt {
     /// Formatting beyond the fields above, for formats that keep it (ODT): underline style and
     /// colour, double strike, caps, small caps, hidden, spacing, scale, position, outline,
     /// shadow, emboss, engrave and language, as character properties. Only flows asked for it
-    /// ([`FlowOpts::chars`]) hold it, except [`crate::from_doc_tracked`] also keeps complex-script bold
+    /// ([`FlowOpts::chars`]) hold it, except `from_doc_tracked` also keeps complex-script bold
     /// (`bold_cs`) here for RTF.
     pub extra: Option<Box<craft_wordmodel::props::CharProps>>,
 }
