@@ -331,7 +331,10 @@ impl<'a> BrushCursor<'a> {
         if options.small_tip_crosshair_arms {
             return small_tip(rings, extent).weighted(options.outline_weight).marked(false, self.badge).toned(self.tone);
         }
-        let rings = visible_small_tip(rings, extent).0;
+        // A traced ring can have positive reach from the hotspot while every segment has zero length. It then needs
+        // the dot too: growing its duplicate off-centre vertices preserves a path that draws nothing.
+        let has_segment = rings.iter().any(|ring| ring.windows(2).any(|pair| pair[0] != pair[1]));
+        let rings = if has_segment { visible_small_tip(rings, extent).0 } else { visible_small_tip(Vec::new(), NO_LENGTH).0 };
         PaintedCursor::outline(rings).weighted(options.outline_weight).marked(self.centre, self.badge).toned(self.tone)
     }
 

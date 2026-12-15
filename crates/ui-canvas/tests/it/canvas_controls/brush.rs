@@ -390,6 +390,16 @@ pub(crate) mod small_tip_rules {
             other => panic!("an empty traced outline keeps a visible mark, not {other:?}"),
         }
 
+        let collapsed = TipRings::new(vec![vec![[0.25, 0.0], [0.25, 0.0]]]);
+        let collapsed_tip = BrushTip::new(2.0, BrushTipOutline::traced(collapsed.clone(), collapsed));
+        match paint(BrushCursor::new(&collapsed_tip), &options, &view(1.0), false, None) {
+            PaintedCursor::Outline { rings, .. } => {
+                assert!(reach_of(&rings) >= PaintedCursor::SMALL_TIP_DOT - 0.01, "an off-centre zero-length ring becomes the visible minimum dot");
+                assert!(rings.iter().flatten().all(|point| point.x.is_finite() && point.y.is_finite()));
+            }
+            other => panic!("an off-centre zero-length outline keeps a visible dot, not {other:?}"),
+        }
+
         assert_eq!(
             paint(BrushCursor::new(&round_tip), &options, &view(1.0), true, None),
             PaintedCursor::PreciseCrosshair,
