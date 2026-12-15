@@ -12,14 +12,15 @@ use craft_pages::ui::{
 };
 use craft_theme::ComponentSet;
 use craft_ui::canvas::{
-    CanvasTool, CropOverlay, HandTool, Momentary, NavigationOptions, ToolAction, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, WheelScheme,
+    CanvasTool, CropOverlay, HandTool, Momentary, MomentaryCommands, NavigationOptions, ToolAction, ToolContext, ToolHost, ToolKey, ToolPath,
+    ToolPointer, WheelScheme,
 };
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::primitives::textures::{Revision, TextureState, ThumbRender, ThumbRequest, ThumbSource};
 
 use craft_ui::primitives::textures::TextureStoreOptions;
 use craft_ui::primitives::{Draw, EditorPurpose};
-use craft_ui::runtime::commands::{CommandState, EditCommands, resolve};
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandInput, CommandSet as _, CommandState, EditCommands, resolve};
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::focus::EditSet;
 use craft_ui::testing::focus::key_release;
@@ -2991,9 +2992,10 @@ fn full_screen_shows_no_scroll_bars() {
 }
 
 /// With the app's momentary tools reporting taps of the Hand's key (`Momentary::taps`), a tap of Space moves a
-/// continuous view about a screen on, as Page Down does, and Shift+Space as far back. Space held over a drag pans with
-/// the Hand and its release moves no screen; nor does the release of a hold that began with the key's repeats, whose
-/// press went to something else, one held over a middle-button pan, or a tap while the host is disabled.
+/// continuous view about a screen on, as Page Down does, and Shift+Space, which the app binds to the Hand, as far back.
+/// Space held over a drag pans with the Hand and its release moves no screen; nor does the release of a hold that began
+/// with the key's repeats, whose press went to something else, one held over a middle-button pan, or a tap while the
+/// host is disabled.
 #[trial]
 fn a_tap_of_space_moves_a_screen_and_shift_space_a_screen_back() {
     let state = Rc::new(RefCell::new(state_with(|s| s.continuous = true)));
@@ -3020,6 +3022,9 @@ fn a_tap_of_space_moves_a_screen_and_shift_space_a_screen_back() {
         *kept.borrow_mut() = now;
     });
     fixture.room(vec2(900.0, 600.0));
+    let chord = |text| Binding::parse(text).expect("the trial's chord parses");
+    let catalog = AppCatalog::new(Vec::new(), 1).expect("an empty catalog is valid");
+    fixture.commands(CommandInput::new().catalog(catalog.replace_defaults(MomentaryCommands::Hand.id(), vec![chord("Space"), chord("Shift+Space")])));
     fixture.settle();
     focus_canvas(&mut fixture);
     let offset = |state: &Rc<RefCell<PageViewState>>| state.borrow().offset.1;

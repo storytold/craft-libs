@@ -27,9 +27,9 @@ use craft_keymap::{Key, Mods};
 #[non_exhaustive]
 pub enum MomentaryCommands {
     /// The Hand tool while the key is held. While it is held, the keys of the `canvasHand` scope come before every
-    /// other scope's: an app binds there what a key does with the Hand held (Photoshop's Space+F). Shift+Space holds it
-    /// too, so Shift pressed first is the Hand with Shift, as Shift added to a held Space is.
-    #[command(label = "Hand (Hold)", kind = "momentary", modal = "in_dialogs", default = "Space", default = "Shift+Space", holds = "canvasHand")]
+    /// other scope's: an app binds there what a key does with the Hand held (Photoshop's Space+F). An app that turns
+    /// [`Momentary::taps`] on and wants a tap back gives this command Shift+Space as well.
+    #[command(label = "Hand (Hold)", kind = "momentary", modal = "in_dialogs", default = "Space", holds = "canvasHand")]
     Hand,
     /// The Zoom tool, zooming in, while the keys are held.
     #[command(label = "Zoom In (Hold)", kind = "momentary", modal = "in_dialogs", default = "Cmd+Space")]
@@ -178,6 +178,10 @@ impl Momentary {
     /// with the key's repeats (its press went to something else) is none, nor is one that a pointer press, a drag, the
     /// host's navigation or Cmd, Ctrl or Alt joins, nor Shift when it turns the Hand into Rotate View. Turning taps off
     /// ends the tap in progress and drops one not yet taken.
+    ///
+    /// A tap back is a tap whose press carries Shift, so it needs Shift+Space to hold the Hand. The Hand's only default
+    /// is Space, so that apps that leave taps off keep Shift+Space for their own commands: an app that turns taps on
+    /// gives the Hand both chords with `AppCatalog::replace_defaults`.
     #[must_use]
     pub fn taps(mut self, taps: bool) -> Self {
         self.taps = taps;

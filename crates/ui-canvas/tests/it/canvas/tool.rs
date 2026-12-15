@@ -21,7 +21,7 @@ use craft_ui::display::Text;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
-use craft_ui::runtime::commands::{self, CommandGate, CommandInput, CommandSet as _, FirePhase, FireSource};
+use craft_ui::runtime::commands::{self, AppCatalog, Binding, CommandGate, CommandInput, CommandSet as _, FirePhase, FireSource};
 use craft_ui::runtime::drag;
 use craft_ui::runtime::frame;
 use craft_ui::runtime::windows::WindowHost;
@@ -1454,9 +1454,21 @@ fn a_click_under_alt_space_zooms_out() {
 /// The fixture, the app's view, the taps each pass reported and the canvas's centre.
 type TapRig = (Fixture, Rc<Cell<Option<CanvasView>>>, Rc<RefCell<Vec<HandTap>>>, Pos2);
 
-/// A canvas whose host's momentary set reports taps of the Hand's key, Shift doing `shift`: returns the fixture, the
-/// app's view, the taps each pass reported and the canvas's centre, with the pointer over it.
+/// A canvas whose host's momentary set reports taps of the Hand's key, Shift doing `shift`, with Shift+Space bound to
+/// the Hand as an app that turns taps on binds it: returns the fixture, the app's view, the taps each pass reported and
+/// the canvas's centre, with the pointer over it.
 fn tapping_canvas(shift: MomentaryShift) -> TapRig {
+    let (mut fixture, view, taps, at) = tapping_canvas_without_shift_space(shift);
+    // The Hand's default is Space alone: an app that turns taps on binds Shift+Space for a tap back.
+    let chord = |text| Binding::parse(text).expect("the trial's chord parses");
+    let catalog = AppCatalog::new(Vec::new(), 1).expect("an empty catalog is valid");
+    fixture.commands(CommandInput::new().catalog(catalog.replace_defaults(MomentaryCommands::Hand.id(), vec![chord("Space"), chord("Shift+Space")])));
+    fixture.settle();
+    (fixture, view, taps, at)
+}
+
+/// `tapping_canvas` with the Hand's default chords only, as in an app that gives it no Shift+Space.
+fn tapping_canvas_without_shift_space(shift: MomentaryShift) -> TapRig {
     let log = Log::default();
     let main = RefCell::new(Probe::new("main", &log));
     let view = Rc::new(Cell::new(None::<CanvasView>));
@@ -1553,6 +1565,17 @@ fn a_tap_of_space_ends_with_alt_a_canvas_press_a_lost_focus_or_a_rotating_shift(
     fixture.frame(vec![key_release(Key::Space, Modifiers::SHIFT)]);
     fixture.settle();
     assert!(taps.borrow().is_empty(), "a release that carries Shift is Rotate View: {:?}", taps.borrow());
+
+    // Without the app's Shift+Space binding, Shift+Space holds no Hand and is no tap, and Space alone still is one.
+    let (mut fixture, _, taps, _) = tapping_canvas_without_shift_space(MomentaryShift::default());
+    fixture.hold(Modifiers::SHIFT).frame(vec![key_press(Key::Space, Modifiers::SHIFT)]);
+    fixture.frame(vec![key_release(Key::Space, Modifiers::SHIFT)]);
+    fixture.hold(none).settle();
+    assert!(taps.borrow().is_empty(), "Shift+Space with only the Hand's default chord: {:?}", taps.borrow());
+    fixture.frame(vec![key_press(Key::Space, none)]);
+    fixture.frame(vec![key_release(Key::Space, none)]);
+    fixture.settle();
+    assert_eq!(taps.borrow_mut().drain(..).collect::<Vec<_>>(), [HandTap::Forward], "Space alone");
 }
 
 /// A held Space pans over a session member on the canvas's body: a drag on a crop corner pans the view with the Hand

@@ -329,6 +329,7 @@ impl CanvasSpace {
     ///
     /// [`ToolHostResponse::hand_tap`]: super::ToolHostResponse::hand_tap
     /// [`Momentary::taps`]: super::Momentary::taps
+    /// [`HandTap::Back`]: super::HandTap::Back
     pub fn take_hand_tap(&self, ctx: &egui::Context) -> Option<super::HandTap> {
         super::tool_host::hand_tap::take(ctx, self.canvas?)
     }
