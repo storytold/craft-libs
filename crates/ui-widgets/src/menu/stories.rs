@@ -1,6 +1,6 @@
 //! Stories of the menu rows and the menu.
 
-use super::{Alternate, Menu, MenuIcon, MenuIconRow, MenuItem, PanelMenu, PanelRow, ValueMark};
+use super::{Alternate, Menu, MenuDetailPlace, MenuIcon, MenuIconRow, MenuItem, PanelMenu, PanelRow, ValueMark};
 use crate::buttons::{Button, IconButton};
 use crate::choice::SwatchTable;
 use crate::contract::{ActivateOn, Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -84,6 +84,21 @@ fn menu_item_with_reason(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn menu_item_long_text(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Stack::new()
         .show(ui, |ui, _| MenuItem::new("Export the selected layers as separate files in the folder of the document").detail("PNG").show(ui))
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
+}
+
+/// Recent-file rows with the detail after the label on one line ([`MenuDetailPlace::After`]), muted, beside a row with
+/// the detail under its label.
+#[story(MenuItem<'static>, covers = [], drive = Drive::Never)]
+fn menu_item_detail_after(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .show(ui, |ui, _| {
+            MenuItem::new("Drum machine.loop").detail("~/Music/Sketches").detail_place(MenuDetailPlace::After).show(ui);
+            MenuItem::new("Night bus.loop").detail("no longer there").detail_place(MenuDetailPlace::After).show(ui);
+            MenuItem::new("Export Audio…").detail("WAV, 48 kHz").show(ui)
+        })
         .inner
         .map(StoryOutput::from)
         .unwrap_or_default()

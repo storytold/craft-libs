@@ -157,6 +157,20 @@ pub enum AboutColumn {
     Start,
 }
 
+/// Which pages the dialog has ([`AboutDialog::pages`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AboutPages {
+    /// About, Contributors and Models, Licenses with licenses, then the app's tabs, under a tab strip; OK or Close
+    /// closes.
+    #[default]
+    Tabbed,
+    /// The About page alone, with no tab strip and no closing footer button: the title row's close x and Escape close
+    /// it, and the app's button ([`AboutDialog::action`]) is the footer's only one. LoopCraft's About, as production
+    /// drew it.
+    Single,
+}
+
 /// A tab the app adds after Models and Licenses: a name for the hosted dialog's `tab` field, a title and a body.
 ///
 /// The body is `Send` because a [`HostedAbout`] lives on the dialog stack, which needs its dialogs `Send`.
@@ -317,6 +331,9 @@ pub struct AboutDialog<'a> {
     /// How the column layout's lines stand ([`AboutLayout::Column`]).
     #[prop]
     column: AboutColumn,
+    /// Which pages the dialog has: the tabbed pages by default, or the About page alone ([`AboutPages::Single`]).
+    #[prop]
+    pages: AboutPages,
     /// Whether the dialog opens an activated link itself (`request_open`); off by default, when the app opens the
     /// link it reads from [`AboutOutput::link`]. A link is reported either way.
     #[prop]
@@ -330,9 +347,6 @@ pub struct AboutDialog<'a> {
     modeless: bool,
 }
 
-/// The place of the app's button ([`AboutDialog::action`]) among the footer buttons the dialog gives, after OK or Close.
-const ACTION_BUTTON: usize = 1;
-
 impl<'a> AboutDialog<'a> {
     /// The dialog over `info` and `credits`, opening on the About tab.
     pub fn new(info: &'a AboutInfo, credits: &'a Credits) -> Self {
@@ -345,6 +359,7 @@ impl<'a> AboutDialog<'a> {
             app_tabs: None,
             layout: AboutLayout::default(),
             column: AboutColumn::default(),
+            pages: AboutPages::default(),
             open_links: false,
             action: None,
             modeless: false,
@@ -353,7 +368,8 @@ impl<'a> AboutDialog<'a> {
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> AboutOutput {
-        let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout, column, open_links, action, modeless } = self;
+        let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout, column, pages, open_links, action, modeless } = self;
+        let single = pages == AboutPages::Single;
         // The app's button reports and leaves the dialog open; it stands with the other outcomes in the footer's order.
         let action = action.map(|button| button.stays_open(true));
         let licenses = licenses.unwrap_or_default();
@@ -375,8 +391,11 @@ impl<'a> AboutDialog<'a> {
             AboutLayout::Centred => common.ok.clone(),
             AboutLayout::Listed | AboutLayout::Column => words.close.clone(),
         };
-        // OK or Close is the first button given, the app's button the second (`DialogOutput::picked` counts in this order).
-        let buttons = std::iter::once(FooterButton::new(button, DialogRole::Accept)).chain(action);
+        // OK or Close is the first button given, the app's button the second (`DialogOutput::picked` counts in this order);
+        // the single page gives no closing button, so the app's is the first.
+        let closing = (!single).then(|| FooterButton::new(button, DialogRole::Accept));
+        let action_at = usize::from(closing.is_some());
+        let buttons = closing.into_iter().chain(action);
         let mut dialog = Dialog::new(title.clone()).automation_key("about").collection_body().close_on_enter(true).buttons(buttons);
         if let Some(open) = open {
             dialog = dialog.opened(open);
@@ -398,14 +417,18 @@ impl<'a> AboutDialog<'a> {
             {
                 kept.tab = held;
             }
+            if single {
+                kept.tab = AboutTab::About;
+            }
             let before = kept.tab;
             // The column layout is as narrow as its About tab, as DeckCraft's; its credit tables open as wide as the
             // listed layout's, so their toolbars and columns show whole.
             let credits = layout == AboutLayout::Column && matches!(kept.tab, AboutTab::Contributors | AboutTab::Models | AboutTab::Licenses);
             let shown = Shown { wide: layout == AboutLayout::Listed || credits, ..shown_at };
             *view.borrow_mut() = kept;
-            // The section gap sets the tab strip apart from the shown tab's content.
-            let body = Stack::new().gap(Gap::Section).header(|ui, _| shown.tabs(ui, &title, &app_titles, &view)).fill_width();
+            // The section gap sets the tab strip apart from the shown tab's content; the single page has no strip.
+            let body = Stack::new().gap(Gap::Section).fill_width();
+            let body = if single { body } else { body.header(|ui, _| shown.tabs(ui, &title, &app_titles, &view)) };
             let body = if credits { body.least_width(LeastWidth::WideDialog) } else { body };
             body.show(ui, |ui, _| {
                 let tab = view.borrow().tab;
@@ -434,7 +457,7 @@ impl<'a> AboutDialog<'a> {
             *cx.memory::<View>() = view.borrow().clone();
         });
         let DialogOutput { response, closed, picked, .. } = shown_dialog.output;
-        AboutOutput { response, closed, link: link.into_inner(), action: picked == Some(ACTION_BUTTON) }
+        AboutOutput { response, closed, link: link.into_inner(), action: picked == Some(action_at) }
     }
 }
 
@@ -878,6 +901,7 @@ pub struct HostedAbout {
     app_tabs: Vec<AboutAppTab>,
     layout: AboutLayout,
     column: AboutColumn,
+    pages: AboutPages,
     open_links: bool,
     /// The app's footer button ([`AboutDialog::action`]).
     action: Option<FooterButton>,
@@ -903,6 +927,7 @@ impl HostedAbout {
             app_tabs: Vec::new(),
             layout: AboutLayout::default(),
             column: AboutColumn::default(),
+            pages: AboutPages::default(),
             open_links: false,
             action: None,
             acted: false,
@@ -968,6 +993,13 @@ impl HostedAbout {
         self
     }
 
+    /// Which pages the dialog has ([`AboutDialog::pages`]).
+    #[must_use]
+    pub fn pages(mut self, pages: AboutPages) -> Self {
+        self.pages = pages;
+        self
+    }
+
     /// Whether the dialog opens an activated link itself ([`AboutDialog::open_links`]); off by default, when the app
     /// opens what [`take_link`](Self::take_link) gives.
     #[must_use]
@@ -995,6 +1027,7 @@ impl HostedAbout {
     /// past the given ones, and Licenses without licenses, show About, so they are named so.
     fn tab_name(&self, tab: AboutTab) -> &str {
         if let AboutTab::App(at) = tab
+            && self.pages == AboutPages::Tabbed
             && let Some(app) = self.app_tabs.get(usize::from(at))
         {
             return app.name;
@@ -1008,13 +1041,20 @@ impl HostedAbout {
         if let Some((tab, _)) = TAB_NAMES.iter().find(|(tab, known)| *known == name && self.has(*tab)) {
             return Some(*tab);
         }
+        if self.pages == AboutPages::Single {
+            return None;
+        }
         let at = self.app_tabs.iter().position(|app| app.name == name)?;
         u8::try_from(at).ok().map(AboutTab::App)
     }
 
-    /// Whether the dialog shows the built-in `tab`: Licenses only with licenses, the others always.
+    /// Whether the dialog shows the built-in `tab`: the single page only About; else Licenses only with licenses, the
+    /// others always.
     fn has(&self, tab: AboutTab) -> bool {
-        tab != AboutTab::Licenses || !self.licenses.is_empty()
+        match self.pages {
+            AboutPages::Single => tab == AboutTab::About,
+            _ => tab != AboutTab::Licenses || !self.licenses.is_empty(),
+        }
     }
 }
 
@@ -1057,6 +1097,7 @@ impl StackDialog for HostedAbout {
             app_tabs: Some(&mut self.app_tabs[..]),
             layout: self.layout,
             column: self.column,
+            pages: self.pages,
             open_links: self.open_links,
             action: self.action.clone(),
             modeless: self.modeless,

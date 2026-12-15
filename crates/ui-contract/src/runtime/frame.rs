@@ -1101,6 +1101,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     access::end_live_pass(&ctx);
     let written = crate::runtime::egui::access::order_children(&ctx);
     toast::end_pass(&ctx);
+    crate::contract::tooltip::end_pass(&ctx);
     // Every taker of the pass has run, and the layers and the focus are the pass's still.
     keys::hand_on_cancel(&ctx);
     overlay::end_pass(&ctx);
