@@ -30,11 +30,21 @@ use egui::{Response, Ui};
 use super::panel::LayerSelect;
 use super::tree::{LayerInfo, LayerKind, LayerPart, LayerTree};
 
-/// Only the theme's resolved mode chooses the Smart Object silhouette, never interaction state.
+/// The Smart Object glyph of a theme's mode: in a light theme its front square is hollow, with a second page behind
+/// it. Only the mode chooses it, never the button's hover, press or dimmed state (photocraft#18649).
 pub(crate) fn smart_object_icon(mode: Mode) -> &'static str {
     match mode {
         Mode::Light => "layer_kind_smart_object_light",
         Mode::Dark => "layer_kind_smart_object",
+    }
+}
+
+/// The linked-in-library button's glyph of a theme's mode: a light theme adds the same second-page cue as
+/// [`smart_object_icon`] (photocraft#18649).
+fn smart_library_icon(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Light => "layer_kind_smart_object_library_light",
+        Mode::Dark => "layer_kind_smart_object_library",
     }
 }
 
@@ -923,7 +933,7 @@ impl<'a> LayerFilterBar<'a> {
         }
         let env = Env::of(ui);
         let words = env.words::<LayerFilterWords>();
-        let smart_icon = smart_object_icon(env.view().mode());
+        let (smart_icon, library_icon) = (smart_object_icon(env.view().mode()), smart_library_icon(env.view().mode()));
         let mut edit = None;
         let mut search_focused = false;
         let mut switched = None;
@@ -1016,7 +1026,7 @@ impl<'a> LayerFilterBar<'a> {
                 }
                 FilterBy::SmartObject => {
                     let kinds = [
-                        (SmartKind::Library, "cloud", &words.smart_library),
+                        (SmartKind::Library, library_icon, &words.smart_library),
                         (SmartKind::Linked, "link", &words.smart_linked),
                         (SmartKind::OutOfDate, "warning", &words.smart_out_of_date),
                         (SmartKind::Missing, "unlink", &words.smart_missing),
