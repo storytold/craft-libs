@@ -680,7 +680,16 @@ impl Codec for NumberCodec {
                     Err(crate::quantity::StrictReadError::WrongDecimalSeparator { leading }) => {
                         Some((Some(leading), ParseNote { wrong_decimal_separator: Some(leading), ..ParseNote::default() }))
                     }
-                    Err(crate::quantity::StrictReadError::Invalid) => return Err(NotAValue),
+                    Err(crate::quantity::StrictReadError::Invalid) => {
+                        let numeric_start = trimmed
+                            .chars()
+                            .next()
+                            .is_some_and(|c| crate::quantity::digit(c).is_some() || matches!(c, '+' | '-' | '.' | ',' | '(' | '*' | '/' | '×' | '÷'));
+                        if numeric_start {
+                            return Err(NotAValue);
+                        }
+                        None
+                    }
                     Ok(_) => None,
                 }
             } else {
@@ -920,6 +929,16 @@ mod review_tests {
         let beyond_f32 = format!("{:.0},5", f64::from(f32::MAX) * 2.0);
         let float = NumberCodec::new(Reader::new(), 2).strict_decimal_input(true).round_trip_f32(true);
         assert!(float.parse(&beyond_f32, &None).is_err(), "recovered values must still fit in finite f32");
+    }
+
+    #[test]
+    fn strict_decimal_input_keeps_custom_words_without_accepting_malformed_numbers() {
+        let custom = |text: &str| (text == "v,2").then_some(42.0);
+        let codec = NumberCodec::new(Reader::new(), 2).strict_decimal_input(true).or_parse(custom);
+        assert_eq!(codec.parse("v,2", &None), Ok(Some(42.0)), "a nonnumeric word still reaches the second reader");
+
+        let malformed = NumberCodec::new(Reader::new(), 2).strict_decimal_input(true).or_parse(|text| (text == "12x,5").then_some(42.0));
+        assert_eq!(malformed.parse("12x,5", &None), Err(NotAValue), "malformed numeric text cannot bypass strict parsing");
     }
 
     /// A share field's signed percentage is that number, not a share of the start value again.
