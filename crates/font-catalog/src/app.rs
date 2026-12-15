@@ -32,7 +32,8 @@
 //! - CLI: [`configure`] instead of [`start`]: the first lookup scans and waits for it, and nothing
 //!   polls.
 //! - wasm: there are no folders, no font service and no threads. Fonts come in through
-//!   [`Catalog::add_bytes`]; [`start`] polls nothing and [`on_activated`] does nothing.
+//!   [`Catalog::add_bytes`]; [`start`] scans on the calling thread and polls nothing, and
+//!   [`on_activated`] does nothing.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};

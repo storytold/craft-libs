@@ -908,24 +908,41 @@ impl Catalog {
     }
 
     /// Start the first scan on a background thread, so the first lookup doesn't wait for all of
-    /// it. Does nothing once it has started or run, or when no thread can be started (the first
-    /// lookup then scans).
+    /// it. Does nothing once it has started or run. On a target without threads (wasm32) it scans
+    /// on this thread instead, so the catalog becomes ready: there are no font folders there, so
+    /// that scan finds only the added faces. When a thread could not be started for another
+    /// reason, the next call tries again (or the first lookup scans).
     pub fn scan_in_background(self: &Arc<Self>) {
         drop(self.start_background_scan());
     }
 
     /// [`Catalog::scan_in_background`], returning the thread it started, if it started one.
     pub(crate) fn start_background_scan(self: &Arc<Self>) -> Option<std::thread::JoinHandle<()>> {
+        self.start_scan_with(|scan| std::thread::Builder::new().name("font-catalog-scan".into()).spawn(scan))
+    }
+
+    /// [`Catalog::start_background_scan`] with `spawn` starting the scan's thread.
+    pub(crate) fn start_scan_with(
+        self: &Arc<Self>,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
+    ) -> Option<std::thread::JoinHandle<()>> {
         if self.ready.get().is_some() || self.scanning.swap(true, Ordering::AcqRel) {
             return None;
         }
         let me = Arc::clone(self);
-        let thread = std::thread::Builder::new().name("font-catalog-scan".into()).spawn(move || me.background_scan());
-        if thread.is_err() {
-            self.scanning.store(false, Ordering::Release);
-            self.drain_on_scan_failure();
+        match spawn(Box::new(move || me.background_scan())) {
+            Ok(thread) => Some(thread),
+            // No thread will ever start here, so waiting for one would leave the catalog unready for good.
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                self.background_scan();
+                None
+            }
+            Err(_) => {
+                self.scanning.store(false, Ordering::Release);
+                self.drain_on_scan_failure();
+                None
+            }
         }
-        thread.ok()
     }
 
     /// Runs `f` once the initial background scan is ready (immediately if already ready).
