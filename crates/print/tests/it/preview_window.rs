@@ -271,3 +271,16 @@ fn a_zoom_set_by_the_app_is_announced() {
     let said = craft_ui::runtime::frame::take_output(fixture.ctx()).announcements;
     assert!(said.iter().any(|text| text.contains("300")), "the new zoom is announced: {said:?}");
 }
+
+/// A zoom set before the window first shows is announced too: the measuring pass that precedes the real one does not
+/// use it up.
+#[trial]
+fn a_zoom_set_before_the_window_shows_is_announced() {
+    let (mut fixture, host) = rig(true);
+    craft_ui::runtime::frame::take_output(fixture.ctx());
+    on_print(&host, |dialog| dialog.set_preview_window(true));
+    on_print(&host, |dialog| dialog.set_preview_zoom(3.0)).expect("a zoom the window takes");
+    fixture.settle();
+    let said = craft_ui::runtime::frame::take_output(fixture.ctx()).announcements;
+    assert!(said.iter().any(|text| text.contains("300")), "the zoom is announced: {said:?}");
+}

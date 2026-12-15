@@ -248,8 +248,8 @@ impl PreviewWindow {
                     self.zoom = 1.0;
                 }
             });
-            // Also a zoom the app or automation set since the last pass.
-            if self.zoom != self.announced {
+            // Also a zoom the app or automation set since the last pass; a measuring pass leaves it to the real one.
+            if self.zoom != self.announced && !craft_ui::runtime::measure::active(ui.ctx()) {
                 self.announced = self.zoom;
                 let percent = format!("{:.0}", self.zoom * 100.0);
                 announce(ui.ctx(), words.zoomed.fill(&[("percent", percent.as_str())]), Politeness::Polite);
