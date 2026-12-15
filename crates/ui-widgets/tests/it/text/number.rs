@@ -848,7 +848,15 @@ fn a_root_layer_popup_slider_accounts_for_the_medium_thumb() {
             .first()
             .unwrap_or_else(|| panic!("the popup slider, in_status_bar={in_status_bar}; {}", popup_slider_access_snapshot(&fixture, &button)))
             .rect;
-        arrow.x - slider.center().x
+        let offset = arrow.x - slider.center().x;
+        let outside = if in_status_bar { Pos2::new(10.0, 10.0) } else { Pos2::new(470.0, 390.0) };
+        fixture.click_at(outside).settle();
+        assert!(fixture.by_role(Role::SLIDER).is_empty(), "a later outside press closes the UnderThumb popup (in_status_bar={in_status_bar})");
+        fixture.click(&button).settle();
+        assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the owner button opens the UnderThumb popup again");
+        fixture.click(&button).settle();
+        assert!(fixture.by_role(Role::SLIDER).is_empty(), "the owner button toggles the UnderThumb popup closed");
+        offset
     };
     let plain_offset = popup_offset(false);
     let status_bar_offset = popup_offset(true);

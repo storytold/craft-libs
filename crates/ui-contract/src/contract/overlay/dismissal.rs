@@ -126,13 +126,13 @@ fn hangs_from_opener(opener: &Opener, opening: Opening, place: &Place) -> bool {
 /// window of a layer in its family (a popup a host's dialog showed from it, which the opener's window opened) is
 /// inside it.
 pub(super) fn popup_dismissal(ctx: &Context, layer: &Layer<'_>, rect: Rect, anchor: Rect, popup: egui::ViewportId) -> Option<CloseReason> {
+    let appeared = overlay::appeared_this_frame(ctx, layer.id);
     let here = match layer.overlay.dismiss.outside {
         Outside::Keep => return None,
         Outside::Absorb => overlay::absorbed_press_outside(ctx, layer.id),
-        Outside::Close => press_outside(ctx, layer, rect, anchor),
+        Outside::Close => !appeared && press_outside(ctx, layer, rect, anchor),
     };
     let away = layer.overlay.rank == Rank::Popup && crate::runtime::windows::app_away(ctx);
-    let appeared = overlay::appeared_this_frame(ctx, layer.id);
     let members =
         overlay::family(ctx, layer.id).into_iter().filter(|id| *id != layer.id && overlay::entry(ctx, *id).is_some_and(|entry| entry.window));
     let family: SmallVec<[egui::ViewportId; 4]> = std::iter::once(popup).chain(members.map(viewports::viewport_id)).collect();
