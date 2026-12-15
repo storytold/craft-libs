@@ -224,9 +224,8 @@ fn progressive_frame_coefficients(sof: &[u8]) -> Option<u64> {
 /// the identifier: what [`crate::Metadata::photoshop_resources`] holds after a decode, read from
 /// the marker segments alone. `Ok(None)` for a file with none, or one that isn't a JPEG. APP13
 /// segments are joined only while the blocks read so far are under 16 MiB; a file with more
-/// returns [`CodecError::LimitExceeded`] rather than a list cut short. Only segments that carry
-/// the identifier are read, so a block Photoshop continues in segments without it comes back cut
-/// short (its parse then fails at that block).
+/// returns [`CodecError::LimitExceeded`] rather than a list cut short. A block continued in the
+/// APP13 segments right after it without the identifier is joined whole, as the decoder joins it.
 pub fn jpeg_photoshop_resources(b: &[u8]) -> Result<Option<Vec<u8>>, CodecError> {
     if !b.starts_with(&[0xFF, 0xD8]) {
         return Ok(None);
@@ -238,13 +237,41 @@ pub fn jpeg_photoshop_resources(b: &[u8]) -> Result<Option<Vec<u8>>, CodecError>
     Ok(m.photoshop)
 }
 
+/// Whether `resources` ends partway through an `8BIM` image resource block. `walked` is where the
+/// first block not yet seen whole starts; it moves past every block that is, so joining many
+/// segments walks each block once.
+fn photoshop_ends_mid_block(resources: &[u8], walked: &mut usize) -> bool {
+    loop {
+        let Some(rest) = resources.get(*walked..).filter(|r| !r.is_empty()) else {
+            return false;
+        };
+        let block_end = (|| {
+            let name_len = usize::from(*rest.get(6)?);
+            let size_at = 6 + (name_len + 1).next_multiple_of(2);
+            let size = usize::try_from(u32::from_be_bytes(rest.get(size_at..size_at + 4)?.try_into().ok()?)).ok()?;
+            // Padding included: left in the next segment, it would shift every block after it.
+            let end = (size_at + 4).checked_add(size)?.checked_add(size % 2)?;
+            rest.get(..end)?;
+            Some(end)
+        })();
+        match block_end {
+            Some(end) => *walked = walked.saturating_add(end),
+            None => return b"8BIM".starts_with(&rest[..rest.len().min(4)]),
+        }
+    }
+}
+
 /// Walk the marker segments up to SOS and collect metadata.
 pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
     let mut m = JpegMeta::default();
     let mut icc_parts: Vec<(u8, u8, &[u8])> = Vec::new();
-    // One resource block can be spread over consecutive APP13 segments, each carrying the
-    // identifier; join them back.
+    // One resource block can be spread over consecutive APP13 segments; join them back. The
+    // segments after the first may repeat the identifier, or carry only the rest of the block.
     let mut photoshop: Vec<u8> = Vec::new();
+    // Where in `photoshop` the first block not yet seen whole starts.
+    let mut photoshop_walked = 0usize;
+    // Whether the previous marker segment was a Photoshop APP13 one.
+    let mut after_photoshop = false;
     let mut jfif_dpi = None;
     // The first frame header and the number of components in the first scan.
     let mut sof: Option<(u8, &[u8])> = None;
@@ -272,6 +299,20 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
             break;
         }
         let seg = &b[i + 4..i + 2 + len];
+        let photoshop_part = match marker {
+            0xED if seg.starts_with(PHOTOSHOP_HEADER) => Some(&seg[PHOTOSHOP_HEADER.len()..]),
+            // Without the identifier, only the rest of a block cut short by the segment before.
+            0xED if after_photoshop && photoshop_ends_mid_block(&photoshop, &mut photoshop_walked) => Some(seg),
+            _ => None,
+        };
+        after_photoshop = photoshop_part.is_some();
+        if let Some(part) = photoshop_part {
+            if photoshop.len() < 1 << 24 {
+                photoshop.extend_from_slice(part);
+            } else if !part.is_empty() {
+                m.photoshop_cut = true;
+            }
+        }
         match marker {
             0xE0 if seg.len() >= 12 && seg.starts_with(b"JFIF\0") && jfif_dpi.is_none() => {
                 let unit = seg[7];
@@ -290,13 +331,6 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
             }
             0xE1 if seg.starts_with(XMP_HEADER) && m.xmp.is_none() => {
                 m.xmp = std::str::from_utf8(&seg[XMP_HEADER.len()..]).ok().map(|s| s.trim_end_matches('\0').to_owned());
-            }
-            0xED if seg.starts_with(PHOTOSHOP_HEADER) => {
-                if photoshop.len() < 1 << 24 {
-                    photoshop.extend_from_slice(&seg[PHOTOSHOP_HEADER.len()..]);
-                } else if seg.len() > PHOTOSHOP_HEADER.len() {
-                    m.photoshop_cut = true;
-                }
             }
             0xE2 if seg.len() >= 14 && seg.starts_with(ICC_HEADER) => {
                 icc_parts.push((seg[12], seg[13], &seg[14..]));
