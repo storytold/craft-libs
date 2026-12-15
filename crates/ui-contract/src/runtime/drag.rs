@@ -1202,7 +1202,12 @@ pub(crate) fn target_of<T: DropTarget<dyn Any + Send + Sync>>(
 /// caller's stable id; it registers in every pass a drag may reach the zone. The mark paints in the tokens of `ui`, the
 /// `Ui` that draws the zone. While the target's mark shows (it won the pass before and accepts in this one), a
 /// [`DropTarget::mark_node`] of the drop is reported as a read-only access node at the mark's rect, under `ui`.
+/// A sizing run of `ui` registers nothing: only the real run's registration takes the owner's place among its zones,
+/// however many sizing runs draw the zone first.
 pub fn zone_target<P: Send + Sync + 'static, T: DropTarget<P>>(ui: &egui::Ui, owner: Id, zone: DropZone, target: &T) -> Option<T::Drop> {
+    if ui.is_sizing_pass() {
+        return None;
+    }
     let noted = Noted { target: Typed::new(target), seen: std::cell::RefCell::new(None) };
     let ordinal = next_ordinal(ui.ctx(), owner);
     let drop = target_of(ui.ctx(), owner, zone, Env::of(ui).tokens.clone(), TypeId::of::<P>(), &noted);

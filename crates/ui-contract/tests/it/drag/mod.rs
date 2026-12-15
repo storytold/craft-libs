@@ -2298,3 +2298,36 @@ fn a_zone_targets_shown_mark_is_a_keyed_read_only_node_at_the_mark() {
     assert!(frames.tree().find_key(MARK_KEY).is_empty(), "away from the zone the mark node goes");
     frames.frame(vec![release(open)], &mut show);
 }
+
+/// A zone target that sizing runs also draw takes its drop in the real run, however many sizing runs come before it in
+/// each pass (LoopCraft: a mixer strip drawn first in a row's sizing runs never received the effect dropped on it).
+#[trial]
+fn a_zone_target_drawn_in_sizing_runs_too_takes_its_drop() {
+    let seen = RefCell::new(Seen::default());
+    let (runs, dropped) = (std::cell::Cell::new(0usize), std::cell::Cell::new(None));
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        let owner = egui::Id::unique("measured zone");
+        runs.set(runs.get() + 1);
+        for _ in 0..runs.get() % 3 {
+            ui.scope_builder(egui::UiBuilder::new().sizing_pass().invisible(), |ui| {
+                let zone = craft_ui::contract::DropZone::new(ui.layer_id(), Rect::from_min_size(SLOT.min, egui::Vec2::ZERO));
+                let _ = drag::zone_target(ui, owner, zone, &NamedMark);
+            });
+        }
+        let zone = craft_ui::contract::DropZone::new(ui.layer_id(), SLOT);
+        if let Some(drop) = drag::zone_target(ui, owner, zone, &NamedMark) {
+            dropped.set(Some(drop));
+        }
+    };
+    let mut frames = Frames::new();
+    let from = CHIP.center();
+    frames.frame(vec![moved(from)], &mut show);
+    frames.frame(vec![press(from)], &mut show);
+    for step in 1..=4 {
+        frames.frame(vec![moved(from + (SLOT.center() - from) * (step as f32 / 4.0))], &mut show);
+    }
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    frames.idle(2, &mut show);
+    assert!(dropped.get().is_some(), "the real run takes the drop");
+}
