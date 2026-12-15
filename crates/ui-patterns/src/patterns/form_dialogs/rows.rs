@@ -8,7 +8,7 @@ use crate::patterns::presets::{PresetFns, PresetKind, PresetPicker, PresetSource
 use crate::runtime::commands::{CommandState, Commands as _};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, ListingRequest, PathRequest};
 
-use super::param::{CustomContext, Head, Lifted, Param, ParamKind, edited_rows, fill_defaults, path_list, rounded};
+use super::param::{CustomContext, Head, Lifted, Param, ParamKind, RowOptions, edited_rows, fill_defaults, path_list, rounded};
 use super::path_row::PathRow;
 use super::words::ParamWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
@@ -1096,6 +1096,10 @@ impl<'p> Pass<'p> {
             if let Some(step) = step {
                 slider = slider.step(step);
             }
+            // An arrow step leaves typed values at the row's decimals; they commit when the field does, as snapped ones do.
+            if let Some(typed) = typed_places(&option, places, step) {
+                slider = slider.typed_decimals(typed).commit_typed(true);
+            }
             if !option.marks().is_empty() {
                 slider = slider.marks_labelled(option.marks().iter().cloned());
             }
@@ -1152,6 +1156,8 @@ impl<'p> Pass<'p> {
         let kind = lengths.map(|lengths| lengths.shown).or(line.param.unit);
         let symbol: Option<Label> = line.param.unit_label_text().cloned().or_else(|| kind.map(|kind| self.units.symbol(kind).into()));
         let default = line.param.default_value().and_then(number_of).map(Some);
+        // An arrow step leaves typed values at the row's decimals instead of snapping them to it.
+        let typed = typed_places(&line.param.option(), places, set_step);
         line.show(ui, |ui| {
             Row::new().show(ui, |ui, _| {
                 let bind = line.bind(Some(value), default);
@@ -1161,11 +1167,11 @@ impl<'p> Pass<'p> {
                     Some(lengths) => {
                         let field = NumberField::length(line.name.clone(), bind, lengths);
                         match (set_step, self.units.length_scale(lengths)) {
-                            (Some(step), Some(scale)) => field.step(step * scale).snap_typed(true),
+                            (Some(step), Some(scale)) => field.step(step * scale).snap_typed(typed.is_none()),
                             _ => field,
                         }
                     }
-                    None => NumberField::new(line.name.clone(), bind).commit_decimals(decimals_for_step(step)),
+                    None => NumberField::new(line.name.clone(), bind).commit_decimals(typed.unwrap_or_else(|| decimals_for_step(step))),
                 }
                 .range(range.clone())
                 .popup_slider(range.clone())
@@ -1173,7 +1179,7 @@ impl<'p> Pass<'p> {
                 .scrub_by_label();
                 if let Some(places) = line.param.option().truncated_range_display {
                     field = field.truncate_display(places);
-                } else if let Some(places) = row_places(ui, places, kind, Some(step)).filter(|_| lengths.is_none()) {
+                } else if let Some(places) = row_places(ui, places, kind, Some(step)).or(typed).filter(|_| lengths.is_none()) {
                     field = field.display_max_decimals(places);
                 }
                 if let Some(key) = &line.automation_key {
@@ -1183,7 +1189,15 @@ impl<'p> Pass<'p> {
                     field = field.refuse_typed_decimal(true);
                 }
                 if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
-                    field = field.step(step).snap_typed(set_step.is_some());
+                    field = field.step(step).snap_typed(set_step.is_some() && typed.is_none());
+                }
+                // Typed values commit when the field does, as snapped ones do, and the field shows the decimals they
+                // keep, as a slider row's does.
+                if let Some(typed) = typed {
+                    field = field.commit_typed(true);
+                    if lengths.is_none() {
+                        field = field.max_decimals(typed);
+                    }
                 }
                 if line.param.option().step_from_typed {
                     field = field.step_from_typed();
@@ -2180,6 +2194,16 @@ fn row_places(ui: &Ui, places: Option<u32>, unit: Option<UnitKind>, step: Option
     };
     let places = usize::try_from(places?).ok()?.min(12);
     (places > shown).then_some(places)
+}
+
+/// The decimals a range row with an [`arrow_step`](Param::arrow_step) keeps typed values at: its own `places`, else its
+/// `step`'s. `None` for a row whose typed values snap to its step.
+fn typed_places(option: &RowOptions, places: Option<u32>, step: Option<f64>) -> Option<usize> {
+    if !option.arrow_step {
+        return None;
+    }
+    let places = places.and_then(|places| usize::try_from(places).ok()).or_else(|| step.map(decimals_for_step))?;
+    Some(places.min(12))
 }
 
 /// A number field named `name` that reads and writes `decimals` digits and the spellings of `unit`.

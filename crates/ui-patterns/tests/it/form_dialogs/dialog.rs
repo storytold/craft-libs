@@ -2440,3 +2440,104 @@ fn a_range_row_shows_the_decimals_it_keeps_where_its_unit_shows_fewer() {
         assert_eq!(number(key), Some(expected), "Alt+Up moves {label} by a full step");
     }
 }
+
+/// Degree rows over -180 to 180 that keep three decimals: Rotation and Popup (in a popup slider) with an arrow step of a
+/// tenth, Stepped with a set step of a tenth and Plain with neither; and unitless rows over 0 to 100 that keep five
+/// decimals with an arrow step of a tenth: Exact and Exact popup (in a popup slider).
+fn arrow_step_rows(fields: Rc<RefCell<DialogFields>>) -> Fixture {
+    use craft_ui::value_drag::SliderScale;
+    let row = |key: &'static str, name: &'static str| {
+        Param::new(key, name, ParamKind::range(-180.0, 180.0, 35.264, SliderScale::Linear)).decimals(3).unit(UnitKind::Degrees)
+    };
+    let exact = |key: &'static str, name: &'static str| {
+        Param::new(key, name, ParamKind::range(0.0, 100.0, 1.0, SliderScale::Linear)).decimals(5).arrow_step(0.1)
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = vec![
+            row("rotation", "Rotation").arrow_step(0.1),
+            row("popup", "Popup").arrow_step(0.1).popup_slider(),
+            row("stepped", "Stepped").step(0.1),
+            row("plain", "Plain"),
+            exact("exact", "Exact"),
+            exact("exact_popup", "Exact popup").popup_slider(),
+        ];
+        let mut held = fields.borrow_mut();
+        ParamDialog::new("arrow-steps", "Arrow steps", rows).values(Bind::bound(&mut *held)).show(ui);
+    });
+    fixture.room(Vec2::new(1440.0, 900.0));
+    fixture.settle();
+    fixture
+}
+
+/// Presses `key` with `modifiers` in the number field named `label`.
+fn press_in(fixture: &mut Fixture, label: &str, key: Key, modifiers: Modifiers) {
+    let field = fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some(label))
+        .unwrap_or_else(|| panic!("the {label} field"));
+    fixture.click(&field).settle();
+    fixture.key(key, modifiers).settle();
+}
+
+/// A range row with an arrow step keeps a typed value at its decimals and moves by the arrow step on the arrow keys,
+/// in a slider row and in a popup slider row, and Alt with an arrow key moves the slider row by a tenth of it
+/// (vectorcraft#12264). A row with a set step still snaps a typed value to it, and a row with neither still moves by
+/// its last decimal.
+#[trial]
+fn a_range_rows_arrow_step_leaves_typed_values_at_its_decimals() {
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = arrow_step_rows(fields.clone());
+    let number = |key: &str| fields.borrow().number(key).unwrap_or(f64::NAN);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+    for (label, key) in [("Rotation", "rotation"), ("Popup", "popup")] {
+        type_into(&mut fixture, label, "12.345");
+        assert!(near(number(key), 12.345), "{label} keeps a typed 12.345: {}", number(key));
+        let shown = spin_text(&fixture, label);
+        assert!(shown.starts_with("12.345"), "{label} shows it: {shown:?}");
+        type_into(&mut fixture, label, "10");
+        press_in(&mut fixture, label, Key::ArrowUp, Modifiers::NONE);
+        assert!(near(number(key), 10.1), "Up moves {label} by the arrow step: {}", number(key));
+        type_into(&mut fixture, label, "35.264");
+        press_in(&mut fixture, label, Key::ArrowUp, Modifiers::NONE);
+        assert!(near(number(key), 35.3), "Up moves {label} from 35.264 to the next tenth: {}", number(key));
+    }
+    for (label, key) in [("Exact", "exact"), ("Exact popup", "exact_popup")] {
+        type_into(&mut fixture, label, "12.34567");
+        assert!(near(number(key), 12.34567), "{label} keeps five typed decimals: {}", number(key));
+        let shown = spin_text(&fixture, label);
+        assert!(shown.starts_with("12.34567"), "{label} shows them: {shown:?}");
+    }
+
+    let field = fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Exact popup"))
+        .expect("the Exact popup field");
+    let distance = |y: f32| (y - field.center().y).abs();
+    let chevron = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .filter(|target| fixture.tree().name_of(target.node) == Some("Slider"))
+        .min_by(|a, b| distance(a.center().y).total_cmp(&distance(b.center().y)))
+        .expect("the Exact popup slider arrow");
+    fixture.click(&chevron).settle();
+    let slider = fixture
+        .by_role(Role::SLIDER)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Exact popup"))
+        .expect("the Exact popup slider");
+    assert_eq!(fixture.tree().value_of(slider.node), Some("12.34567"), "the popup slider reports what its field shows");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+
+    type_into(&mut fixture, "Rotation", "10.1");
+    press_in(&mut fixture, "Rotation", Key::ArrowUp, Modifiers::ALT);
+    assert!(near(number("rotation"), 10.11), "Alt+Up moves Rotation by a tenth of the step: {}", number("rotation"));
+
+    type_into(&mut fixture, "Stepped", "12.345");
+    assert!(near(number("stepped"), 12.3), "a row with a set step snaps a typed value to it: {}", number("stepped"));
+    type_into(&mut fixture, "Plain", "10");
+    press_in(&mut fixture, "Plain", Key::ArrowUp, Modifiers::NONE);
+    assert!(near(number("plain"), 10.001), "a row with neither moves by its last decimal: {}", number("plain"));
+}

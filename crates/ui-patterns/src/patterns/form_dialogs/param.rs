@@ -614,6 +614,8 @@ pub(crate) struct RowOptions {
     pub(crate) truncated_range_display: Option<usize>,
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
+    /// Typed values keep the range row's decimals instead of snapping to its step ([`Param::arrow_step`]).
+    pub(crate) arrow_step: bool,
     pub(crate) popup_slider: bool,
     /// A popup-slider row's Up and Down keys step from the typed text ([`Param::step_from_typed`]).
     pub(crate) step_from_typed: bool,
@@ -1665,7 +1667,30 @@ impl Param {
     #[must_use]
     pub fn step(mut self, step: f64) -> Self {
         if matches!(self.kind, ParamKind::Range { .. }) && step.is_finite() && step > 0.0 {
-            self.options.get_or_insert_default().range_step = Some(step);
+            let options = self.options.get_or_insert_default();
+            options.range_step = Some(step);
+            options.arrow_step = false;
+        }
+        self
+    }
+
+    /// The step of a [`ParamKind::Range`] row's arrow keys, wheel and scrub, as [`step`](Param::step), without snapping
+    /// typed values to it: a typed value keeps the row's [`decimals`](Param::decimals), or the step's when the row sets
+    /// none, and the field shows them; on a [`length`](Param::length) row a typed value is converted to the stored unit
+    /// and rounded to the row's decimals when it sets them. A row that keeps three decimals with an arrow step of 0.1
+    /// takes a typed 35.264 as it is, and Up moves it to the next tenth, 35.3, then on by 0.1. On a slider row Alt with
+    /// an arrow key moves by a tenth of the step where the field shows it; on a
+    /// [`popup_slider`](Param::popup_slider) row Alt with an arrow key opens or closes the slider, and Alt with the
+    /// wheel takes the fine step. Drags and clicks on the slider's track still snap to the step, and typed values
+    /// commit when the field does, as they do on a row with a step. It replaces a step that [`step`](Param::step) set,
+    /// and a later `step` replaces it. A step that is not finite and positive leaves the row as it was; other kinds are
+    /// unchanged.
+    #[must_use]
+    pub fn arrow_step(mut self, step: f64) -> Self {
+        if matches!(self.kind, ParamKind::Range { .. }) && step.is_finite() && step > 0.0 {
+            let options = self.options.get_or_insert_default();
+            options.range_step = Some(step);
+            options.arrow_step = true;
         }
         self
     }
