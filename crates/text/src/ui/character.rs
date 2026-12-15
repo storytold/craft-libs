@@ -897,8 +897,8 @@ pub struct CharacterControlsOutput {
     pub out_of_range: Option<RangeAlert>,
     /// Text committed into the size field that is not a valid number, in that pass: under a decimal-comma locale the
     /// field reads the comma only, so "12.345" and "0.004" (a dot) and "abc" (no number) are reported here instead of
-    /// read with the dot as a digit group. The size stays as it was and [`Self::edits`] carries no size change; a
-    /// value applied while the entry was typed is put back. The host words it as its invalid-entry alert over the
+    /// read with the dot as a digit group. The size stays as it was and [`Self::edits`] carries no size change: under
+    /// a decimal comma typed text applies when it commits, so no part of the entry changed it first. The host words it as its invalid-entry alert over the
     /// range, in the unit the field shows (PhotoCraft #17865). A decimal-point locale keeps the field's reading.
     pub invalid_size: Option<RangeAlert>,
 }
@@ -1200,7 +1200,7 @@ impl<'a> CharacterControls<'a> {
                         let (event, _, alerts) = lengths.panel_row(ui, size, Some(keys::SIZE), size_decimals, strict_size);
                         out_of_range = out_of_range.take().or(alerts.out_of_range);
                         // An invalid entry keeps the size the field had: what it committed (the number in front
-                        // of the other decimal mark) is refused, also a part applied while it was typed.
+                        // of the other decimal mark) is refused.
                         let event = match alerts.invalid_entry {
                             Some(alert) => {
                                 invalid_size = Some(alert);

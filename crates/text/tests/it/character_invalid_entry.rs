@@ -1,8 +1,8 @@
 //! The Character panel's size field under a region's number format (PhotoCraft #17865). Under a decimal comma a dot is
 //! no digit group, so "12.345" and "0.004" are invalid entries as "abc" is: Enter reports
 //! `CharacterControlsOutput::invalid_size` once, with the field's range, and the size stays as it was, so the host adds
-//! no history state; a part of the entry applied while it was typed is put back. The comma and typed units still set
-//! the size, and a decimal point keeps its reading. First written by Dylan M. Taylor (craft-libs#8906).
+//! no history state; under a decimal comma typed text applies when it commits, so no part of the entry changes it
+//! first. The comma and typed units still set the size, and a decimal point keeps its reading. First written by Dylan M. Taylor (craft-libs#8906).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -67,13 +67,14 @@ fn a_dot_under_a_decimal_comma_is_an_invalid_size_and_keeps_the_size() {
     }
 }
 
-/// Typed a key at a time, "12" applies as it is typed; the invalid entry then puts the size back as it was.
+/// Typed a key at a time, no part of the entry ("12" of "12.345") changes the size before the invalid entry is
+/// reported, so the size stays as it was.
 #[trial]
-fn an_invalid_entry_typed_key_by_key_puts_back_the_size_it_began_with() {
+fn an_invalid_entry_typed_key_by_key_never_changes_the_size() {
     for typed in [&["1", "2", ".", "3", "4", "5"][..], &["0", ".", "0", "0", "4"][..]] {
         let (sizes, reports) = size_entered("de", typed);
         assert_eq!(reports.len(), 1, "{typed:?}: one invalid-entry report: {reports:?}");
-        assert_eq!(sizes.last(), Some(&START), "{typed:?}: the size ends where it began: {sizes:?}");
+        assert!(sizes.iter().all(|size| *size == START), "{typed:?}: the size stays where it began: {sizes:?}");
     }
 }
 

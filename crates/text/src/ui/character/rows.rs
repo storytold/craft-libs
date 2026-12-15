@@ -98,7 +98,9 @@ pub(crate) enum RowMode {
     Panel,
     /// A panel's field that reads the locale's decimal mark only ([`NumberField::strict_decimal`]): text with the
     /// other mark, and Enter over text that is no number ([`NumberField::cancel_rejected_submit`]), are reported in
-    /// [`RowAlerts::invalid_entry`]. The host decides what the entry changes.
+    /// [`RowAlerts::invalid_entry`]. Typed text applies when it commits ([`NumberField::commit_typed`]), so no part
+    /// of an entry that turns out invalid ("12" of "12.345") has changed the value; the scrub and the steps still
+    /// apply as they move. The host decides what the entry changes.
     StrictPanel,
     /// An options bar's field: only its side label scrubs, the value changes when the text commits, and it reads the
     /// locale's decimal mark only.
@@ -174,7 +176,7 @@ impl Lengths<'_> {
             let field = self.targeted(field);
             let field = match mode {
                 RowMode::Panel => field,
-                RowMode::StrictPanel => field.strict_decimal().cancel_rejected_submit(),
+                RowMode::StrictPanel => field.strict_decimal().cancel_rejected_submit().commit_typed(true),
                 RowMode::Bar => field.label_scrub_only().applies_on_commit().strict_decimal(),
             };
             let field = match key {
