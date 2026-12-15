@@ -3,7 +3,7 @@
 
 use craft_geom::{Anchor, FillRule, PathData, SubPath};
 use craft_pathops::*;
-use kurbo::{BezPath, Shape as _};
+use kurbo::{BezPath, Circle, Shape as _};
 
 const NZ: FillRule = FillRule::NonZero;
 
@@ -50,6 +50,25 @@ fn checked_boolean_refuses_a_lost_sliver_beside_a_retained_region() {
     assert!(!usual.subpaths.is_empty());
     let strict = try_boolean_checked(&left, NZ, &right, NZ, BoolOp::Intersect, DEFAULT_PRECISION);
     assert_eq!(strict.unwrap_err(), PathOpsError::Degenerate);
+}
+
+/// #9038: a curve combined with an identical copy of itself leaves thin lens-shaped debris
+/// between the coincident curves, which `contours_to_path` drops as slivers. The strict count
+/// check read that cleanup as lost geometry, so importers keeping their input on error could
+/// never combine duplicated or stacked curved shapes. A dropped sliver that still carries real
+/// area must keep being refused — that is the case above.
+#[test]
+fn checked_boolean_accepts_coincident_curves() {
+    let circle = PathData::from_bezpath(&Circle::new((0.0, 0.0), 10.0).to_path(1e-3));
+    let want = area(&circle, NZ);
+    let unioned = try_boolean_checked(&circle, NZ, &circle, NZ, BoolOp::Union, DEFAULT_PRECISION).unwrap();
+    assert_eq!(unioned.subpaths.len(), 1, "union of a curve with itself is the full area");
+    assert!(close(area(&unioned, NZ), want, 1e-9), "union area {}, want {want}", area(&unioned, NZ));
+    for op in [BoolOp::Difference, BoolOp::Xor] {
+        let empty = try_boolean_checked(&circle, NZ, &circle, NZ, op, DEFAULT_PRECISION)
+            .unwrap_or_else(|e| panic!("{op:?} of a curve with itself must not be degenerate: {e}"));
+        assert!(empty.subpaths.is_empty(), "{op:?} of a curve with itself is empty");
+    }
 }
 
 fn poly(pts: &[(f64, f64)]) -> PathData {

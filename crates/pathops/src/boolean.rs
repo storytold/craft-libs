@@ -902,7 +902,23 @@ fn try_boolean_with_check(
 fn boolean_contours(contours: &Contours, tidy: &Tidy, strict: bool) -> Result<PathData, PathOpsError> {
     let path = all_contours_to_path(contours, tidy);
     if strict && path.subpaths.len() != contours.contours().count() {
-        return Err(PathOpsError::Degenerate);
+        // `contours_to_path` drops each contour that is debris at this precision — too thin to
+        // keep — or that cannot be tidied into a subpath. A drop is only lost geometry when the
+        // contour carried area above the tolerance: a sweep leaves thin lens-shaped debris
+        // between coincident curves, and dropping that is normal cleanup, not a lost region
+        // (#9038). A sliver that still holds real area stays refused, so the lost-sliver check
+        // keeps its teeth. This pass re-derives only what `contours_to_path` decided, and only
+        // on the already-suspect count mismatch.
+        let debris = (0..contours.contours().count())
+            .map(ContourIdx)
+            .filter(|&i| {
+                let dropped = tidy.repair(&contours[i].path);
+                is_sliver(&dropped, tidy.precision) && dropped.area().abs() < tidy.precision
+            })
+            .count();
+        if path.subpaths.len() + debris != contours.contours().count() {
+            return Err(PathOpsError::Degenerate);
+        }
     }
     Ok(path)
 }
