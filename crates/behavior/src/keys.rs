@@ -342,6 +342,8 @@ pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
     {
         return Some(reorder);
     }
+    // Rows that keep no arrow for their lead open and close nothing with one: Alt+arrow is the app's there.
+    let opens = !(role.owner_arrows || role.cursor_arrows);
     match key {
         Key::Delete | Key::Backspace if plain && role.resettable => return Some(Intent::Reset),
         Key::Space if plain && role.space => return Some(Intent::Space),
@@ -350,8 +352,8 @@ pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
         Key::F10 if only(Mods::SHIFT) => return Some(Intent::ContextMenu),
         Key::F2 if plain && role.rename => return Some(Intent::Rename),
         Key::Enter if only(Mods::CMD) => return Some(Intent::SubmitForce),
-        Key::Down if only(Mods::ALT) => return Some(Intent::Open),
-        Key::Up if only(Mods::ALT) => return Some(Intent::Close),
+        Key::Down if opens && only(Mods::ALT) => return Some(Intent::Open),
+        Key::Up if opens && only(Mods::ALT) => return Some(Intent::Close),
         Key::PageUp if !mac && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(false)),
         Key::PageDown if !mac && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(true)),
         Key::OpenBracket | Key::OpenCurlyBracket if mac && shifted(Mods::CMD) => return Some(Intent::switch_page(false)),

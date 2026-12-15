@@ -386,8 +386,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         // A secondary release on a row asks for its menu (9.2 rule 3); the row joins the selection unless it is in it.
         // Something over the collection, or a part of a row or of the collection that takes the secondary click itself
-        // (its own menu, L-198) and is under the pointer, keeps the request away; a part that picks its item (a thumbnail) is the row's, and the request names
-        // it.
+        // (its own menu, L-198) keeps the request away, also under a part on top that leaves it the secondary click (a
+        // clip's body under its value line): what the secondary press goes to decides, not what hovers. A part that picks
+        // its item (a thumbnail) is the row's, and the request names it.
         let released = crate::runtime::pointer::frame_raw(&ctx);
         let hover = crate::primitives::sensing::read_outcome(&ctx, ArenaId::new(cx.core.id)).hover;
         if let Some(start) = released.press.filter(|start| start.button == PointerButton::Secondary) {
@@ -400,21 +401,17 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         let secondary_click =
             if released.release == Some(PointerButton::Secondary) { self.drags.secondary_origin.take().and(released.pos) } else { None };
-        let menu_at = if cx.core.response.hovered()
-            && hover
-                .find(|hit| {
-                    hit.part.is_some()
-                        && hit.sense.contains(Sense::CONTEXT_CLICK)
-                        && !hit.sense.contains(Sense::PICKS_ITEM)
-                        && !(hit.owner == cx.core.id && hit.part.is_some_and(|part| part.key == SECTION))
-                })
-                .is_none()
-        {
-            // On screen, as `in_rows`: under a body transform a shown row's layer point can lie outside `rect`.
-            secondary_click.filter(|pos| rect.contains(*pos))
-        } else {
-            None
-        };
+        // On screen, as `in_rows`: under a body transform a shown row's layer point can lie outside `rect`.
+        let menu_at = secondary_click.filter(|pos| rect.contains(*pos) && cx.core.response.hovered()).filter(|pos| {
+            let targets = crate::runtime::pointer::pass_pointer(&ctx).press_targets;
+            let taker = crate::runtime::pointer::press_winners(&ctx, *pos, targets, PointerButton::Secondary).click;
+            !taker.is_some_and(|(hit, _)| {
+                hit.part.is_some()
+                    && hit.sense.contains(Sense::CONTEXT_CLICK)
+                    && !hit.sense.contains(Sense::PICKS_ITEM)
+                    && !(hit.owner == cx.core.id && hit.part.is_some_and(|part| part.key == SECTION))
+            })
+        });
         let menu_row = menu_at.map(|pos| (pos, layout.hit(local(pos), offset)));
         // A secondary release on the empty space asks for the collection's own menu, which no item's menu is.
         if let Some((pos, None)) = menu_row {

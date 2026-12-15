@@ -47,6 +47,21 @@ fn shift_left_and_right_are_no_moves_in_stacked_rows() {
     }
 }
 
+/// Alt+Down and Alt+Up open and close nothing in rows whose arrows are the owner's or move a cursor of their own (a track
+/// stack, whose host nudges its clips with Alt+arrow); elsewhere they open and close.
+#[test]
+fn alt_up_and_down_are_the_apps_in_rows_without_lead_arrows() {
+    let rows = KeyRole::new().space(true).moves(true).stacked(true);
+    for os in [Os::Mac, Os::Windows] {
+        for (key, opens) in [(Key::Down, Intent::Open), (Key::Up, Intent::Close)] {
+            assert_eq!(intent(os, key, Mods::ALT, rows), Some(opens), "{os:?} {key:?}: plain rows");
+            for role in [rows.owner_arrows(true), rows.cursor_arrows(true)] {
+                assert_eq!(intent(os, key, Mods::ALT, role), None, "{os:?} {key:?}: the app's");
+            }
+        }
+    }
+}
+
 /// Off macOS Ctrl+Page Up and Page Down switch pages, except on a document canvas, where Cmd or Ctrl turns the page
 /// moves sideways on every platform.
 #[test]
