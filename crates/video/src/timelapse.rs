@@ -11,10 +11,13 @@
 //! jittering when it stands still. Output is one [`CropPosition`] per frame; cropping the pixels
 //! is left to the caller's pipeline.
 
-use crate::frame::{Plane, Samples, VideoFrame};
+use crate::frame::{ColorFamily, Plane, Samples, VideoFrame};
 use std::fmt;
 
 /// Packed 8-bit luma frame: `data` is `width × height` samples, row-major.
+///
+/// `#[non_exhaustive]`: build it with [`LumaFrame::new`].
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LumaFrame<'a> {
     /// Picture width in pixels.
@@ -25,7 +28,15 @@ pub struct LumaFrame<'a> {
     pub data: &'a [u8],
 }
 
+impl<'a> LumaFrame<'a> {
+    /// A luma view of `width × height` row-major samples in `data`.
+    pub fn new(width: u32, height: u32, data: &'a [u8]) -> Self {
+        Self { width, height, data }
+    }
+}
+
 /// Timelapse/autoframe errors.
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum Error {
     /// Frame sizes disagree, a frame is unusable, or a setting is out of range.
@@ -58,6 +69,9 @@ fn invalid<T>(msg: impl Into<String>) -> Result<T> {
 // --------------------------------------------------------------------------- deflicker
 
 /// Luma deflicker settings.
+///
+/// `#[non_exhaustive]`: start from `Deflicker::default()` and assign fields.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Deflicker {
     /// Sliding-window length in frames over which the intended brightness is averaged.
@@ -77,21 +91,73 @@ impl Deflicker {
     /// A zero mean (black frame) gets unity gain — there is nothing to recover.
     pub fn gains(&self, mean_lumas: &[f64]) -> Vec<f64> {
         let n = mean_lumas.len();
-        let half = (self.window_frames.max(1) / 2) as i64;
+        if n == 0 {
+            return Vec::new();
+        }
         let max_gain = if self.max_gain > 1.0 { self.max_gain } else { 1.0 };
-        (0..n)
-            .map(|i| {
-                let lo = (i as i64 - half).max(0) as usize;
-                let hi = (i as i64 + half + 1).max(0).min(n as i64) as usize;
-                let smoothed: f64 = mean_lumas[lo..hi].iter().sum::<f64>() / (hi - lo).max(1) as f64;
-                let mean = mean_lumas[i];
-                if mean > 0.0 && smoothed > 0.0 && mean.is_finite() && smoothed.is_finite() {
-                    (smoothed / mean).clamp(1.0 / max_gain, max_gain)
+        // Exactly `window_frames` frames per interior window, including frame `i`: the
+        // window extends `left` frames back and `window - left` frames forward (exclusive),
+        // so odd windows are centred as before and even windows are not expanded by one.
+        // Bounds use saturating `usize` arithmetic, so a window larger than the sequence
+        // (or than the index space) simply clamps to the available frames.
+        let window = self.window_frames.max(1);
+        let left = window / 2;
+        let forward = window - left;
+        // Running window sum (entering/leaving samples only) instead of resumming each
+        // window. Non-finite samples are counted separately and excluded from the sum, so
+        // a window containing one still yields a non-finite smoothed value (unity gain),
+        // and the sum recovers once the sample leaves the window.
+        let (mut sum, mut nan_count, mut pos_inf_count, mut neg_inf_count) = (0.0f64, 0u64, 0u64, 0u64);
+        let add = |v: f64, sum: &mut f64, nan_count: &mut u64, pos_inf_count: &mut u64, neg_inf_count: &mut u64| {
+            if v.is_nan() {
+                *nan_count += 1;
+            } else if v == f64::INFINITY {
+                *pos_inf_count += 1;
+            } else if v == f64::NEG_INFINITY {
+                *neg_inf_count += 1;
+            } else {
+                *sum += v;
+            }
+        };
+        let (mut cur_lo, mut cur_hi) = (0usize, 0usize);
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let lo = i.saturating_sub(left);
+            let hi = i.saturating_add(forward).min(n);
+            for &v in &mean_lumas[cur_lo..lo] {
+                if v.is_nan() {
+                    nan_count -= 1;
+                } else if v == f64::INFINITY {
+                    pos_inf_count -= 1;
+                } else if v == f64::NEG_INFINITY {
+                    neg_inf_count -= 1;
                 } else {
-                    1.0
+                    sum -= v;
                 }
-            })
-            .collect()
+            }
+            for &v in &mean_lumas[cur_hi..hi] {
+                add(v, &mut sum, &mut nan_count, &mut pos_inf_count, &mut neg_inf_count);
+            }
+            cur_lo = lo;
+            cur_hi = hi;
+            let smoothed = if nan_count > 0 || (pos_inf_count > 0 && neg_inf_count > 0) {
+                f64::NAN
+            } else if pos_inf_count > 0 {
+                f64::INFINITY
+            } else if neg_inf_count > 0 {
+                f64::NEG_INFINITY
+            } else {
+                sum / (hi - lo).max(1) as f64
+            };
+            let mean = mean_lumas[i];
+            let gain = if mean > 0.0 && smoothed > 0.0 && mean.is_finite() && smoothed.is_finite() {
+                (smoothed / mean).clamp(1.0 / max_gain, max_gain)
+            } else {
+                1.0
+            };
+            out.push(gain);
+        }
+        out
     }
 
     /// Deflicker a whole sequence of luma frames in place (gains from their measured means).
@@ -107,12 +173,19 @@ impl Deflicker {
     /// A copy of `frame` with its luma plane scaled by `gain` (saturating, bit-depth aware).
     /// Chroma/alpha planes and all frame metadata are carried over unchanged.
     pub fn scaled_frame(&self, frame: &VideoFrame, gain: f64) -> Result<VideoFrame> {
+        // For RGB frames plane 0 is red, not luma; scaling it alone would corrupt colour.
+        // Reject them: convert to a luma family first (Gray/YCbCr plane 0 is luma).
+        if frame.family() == ColorFamily::Rgb {
+            return Err(Error::Invalid("RGB frames have no luma plane to scale".into()));
+        }
         let plane = frame.plane(0).ok_or_else(|| Error::Invalid("frame has no luma plane".into()))?;
         let depth = u32::from(plane.bit_depth());
         let max_val: u32 = if depth >= 32 { u32::MAX } else { (1u32 << depth) - 1 };
         let scale =
             |v: u32| -> u32 { if gain.is_finite() && gain > 0.0 { ((v as f64 * gain).round() as u64).min(u64::from(max_val)) as u32 } else { v } };
-        let mut scaled: Vec<u32> = Vec::with_capacity((plane.width() * plane.height()) as usize);
+        let capacity =
+            (plane.width() as usize).checked_mul(plane.height() as usize).ok_or_else(|| Error::Invalid("luma plane size overflows".into()))?;
+        let mut scaled: Vec<u32> = Vec::with_capacity(capacity);
         for y in 0..plane.height() {
             match plane.samples() {
                 Samples::U8(_) => {
@@ -159,6 +232,7 @@ fn apply_gain_luma(data: &mut [u8], gain: f64) {
 // --------------------------------------------------------------------------- auto-reframe
 
 /// One frame's crop window.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CropPosition {
     /// Left edge in pixels.
@@ -172,6 +246,9 @@ pub struct CropPosition {
 }
 
 /// Auto-reframe settings.
+///
+/// `#[non_exhaustive]`: start from `AutoReframer::default()` and assign fields.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AutoReframer {
     /// Target aspect ratio as `(width, height)` parts, e.g. `(9, 16)`.
@@ -215,12 +292,15 @@ impl AutoReframer {
             return Ok(Vec::new());
         }
         let (w, h) = (frames[0].width, frames[0].height);
+        // Area in `usize` with checked multiplication: `w * h` in `u32` overflows (and
+        // wraps to a small length that passes the check) on huge claimed dimensions.
+        let expected = (w as usize).checked_mul(h as usize);
         for f in frames {
             if (f.width, f.height) != (w, h) {
                 return invalid(format!("frame sizes differ: {}x{} vs {w}x{h}", f.width, f.height));
             }
-            if f.data.len() < (w * h) as usize {
-                return invalid("luma buffer is shorter than the frame".to_string());
+            if expected.is_none_or(|n| f.data.len() < n) {
+                return invalid("luma buffer is shorter than the frame or its size overflows".to_string());
             }
         }
         let (crop_w, crop_h) = self.crop_size(w, h)?;
@@ -300,6 +380,11 @@ fn motion_centroid(a: &LumaFrame<'_>, b: &LumaFrame<'_>, cols: u32, rows: u32) -
 }
 
 fn packed_luma_u8(frame: &VideoFrame) -> Option<Vec<u8>> {
+    // Plane 0 of an RGB frame is red, not luma; motion tracking on it alone would follow
+    // the wrong signal, so RGB frames are rejected (the caller gets an error).
+    if frame.family() == ColorFamily::Rgb {
+        return None;
+    }
     let plane = frame.plane(0)?;
     let depth = u32::from(plane.bit_depth());
     let mut out = Vec::with_capacity((plane.width() as usize).checked_mul(plane.height() as usize)?);
@@ -313,10 +398,16 @@ fn packed_luma_u8(frame: &VideoFrame) -> Option<Vec<u8>> {
 }
 
 fn scale_sample(value: u32, bit_depth: u32) -> u8 {
+    // Same normalization as the thumbnail scorer: sub-8-bit white maps to 255, not to
+    // `1 << (8 - bit_depth)`, so block-difference weights keep their endpoints.
     let scaled = match bit_depth {
-        0..=8 => value << (8 - bit_depth),
+        1..=7 => {
+            let max = (1u32 << bit_depth) - 1;
+            (value.min(max) * 255 + max / 2) / max
+        }
+        8 => value.min(255),
         9..=16 => value >> (bit_depth - 8),
-        _ => value,
+        _ => value.min(255),
     };
     scaled.min(255) as u8
 }
@@ -418,6 +509,52 @@ mod tests {
         let four_five = AutoReframer { target_ratio: (4, 5), ..AutoReframer::default() };
         assert_eq!(four_five.crop_size(1920, 1080).unwrap(), (864, 1080));
         assert!(r.crop_size(0, 100).is_err());
+    }
+
+    #[test]
+    fn even_window_uses_exactly_the_configured_length() {
+        // Window 4 at frame 3 covers frames 1..5 (two back, two forward counting frame 3):
+        // corrected values equal the window mean when the gain clamp cannot bind.
+        let means = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0];
+        let d = Deflicker { window_frames: 4, max_gain: 100.0 };
+        let corrected: Vec<f64> = means.iter().zip(d.gains(&means)).map(|(m, g)| m * g).collect();
+        assert!((corrected[3] - 35.0).abs() < 1e-9, "window of 4 at frame 3 averages 20,30,40,50: {}", corrected[3]);
+    }
+
+    #[test]
+    fn huge_window_clamps_to_the_sequence_without_overflow() {
+        let means = [100.0, 120.0, 110.0];
+        let d = Deflicker { window_frames: usize::MAX, max_gain: 100.0 };
+        let gains = d.gains(&means);
+        assert!(gains.iter().all(|g| g.is_finite()), "{gains:?}");
+        let corrected: Vec<f64> = means.iter().zip(&gains).map(|(m, g)| m * g).collect();
+        assert!(corrected.iter().all(|c| (c - 110.0).abs() < 1e-9), "whole-sequence mean everywhere: {corrected:?}");
+    }
+
+    #[test]
+    fn sliding_sum_recovers_after_a_nonfinite_sample_leaves() {
+        let means = [10.0, 20.0, 30.0, 40.0, f64::NAN, 60.0, 70.0, 80.0, 90.0, 100.0];
+        let d = Deflicker { window_frames: 5, max_gain: 100.0 };
+        let gains = d.gains(&means);
+        assert_eq!(gains[4], 1.0, "the NaN frame itself keeps unity gain");
+        assert_eq!(gains[5], 1.0, "windows still containing the NaN keep unity gain");
+        // Frame 8's window (6..10) no longer contains it: mean of 70,80,90,100 over 90.
+        assert!((gains[8] - 85.0 / 90.0).abs() < 1e-9, "gain recovers after the NaN leaves: {}", gains[8]);
+    }
+
+    #[test]
+    fn rgb_frames_are_rejected_instead_of_treated_as_luma() {
+        let mk = |v: u8| Plane::packed(4, 4, 8, Samples::U8(vec![v; 16])).unwrap();
+        let rgb = VideoFrame::new(4, 4, ColorFamily::Rgb, Subsampling::S444, vec![mk(200), mk(10), mk(10)], None).unwrap();
+        assert!(Deflicker::default().scaled_frame(&rgb, 2.0).is_err(), "scaling RGB plane 0 would scale only red");
+        assert!(AutoReframer::default().track_video_frames(std::slice::from_ref(&rgb)).is_err(), "tracking RGB plane 0 would track red");
+    }
+
+    #[test]
+    fn track_rejects_huge_claimed_dimensions_instead_of_wrapping() {
+        let data = [0u8; 16];
+        let frames = [LumaFrame { width: 65536, height: 65536, data: &data }];
+        assert!(AutoReframer::default().track(&frames).is_err());
     }
 
     #[test]
