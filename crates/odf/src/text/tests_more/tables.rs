@@ -630,6 +630,56 @@ fn a_repeated_row_does_not_clone_a_large_text_box_without_bound() {
     assert!(bytes > shape_text.len(), "the text box repeats still expand");
 }
 
+/// Cells in `blocks`, the tables nested in them and in the notes, comments, text boxes and groups
+/// they hold counted too.
+fn deep_cells(blocks: &[FBlock]) -> usize {
+    fn inline_cells(i: &Inline) -> usize {
+        match i {
+            Inline::Note { blocks, .. } | Inline::Shape { blocks, .. } => deep_cells(blocks),
+            Inline::Comment { comment, .. } => deep_cells(&comment.blocks),
+            Inline::Group { members, .. } => members.iter().map(|m| inline_cells(&m.inline)).sum(),
+            _ => 0,
+        }
+    }
+    blocks
+        .iter()
+        .map(|b| match b {
+            FBlock::Table(t) => t.rows.iter().flatten().map(|c| 1 + deep_cells(&c.blocks)).sum::<usize>(),
+            FBlock::Para(p) => p.inlines.iter().map(inline_cells).sum::<usize>(),
+        })
+        .sum()
+}
+
+/// A table of 1000 rows of 63 cells (by repeat counts), the shape of the probe that built
+/// 3,780,060 cells when the repeat weight ignored what a text box or footnote held.
+const BIG_INNER_TABLE: &str = r#"<table:table><table:table-row table:number-rows-repeated="1000"><table:table-cell table:number-columns-repeated="63"><text:p>i</text:p></table:table-cell></table:table-row></table:table>"#;
+
+#[test]
+fn a_repeated_row_does_not_clone_a_table_in_a_text_box_without_bound() {
+    let ns = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0""#;
+    let content = format!(
+        r#"<office:document-content {NS_T} {ns}><office:body><office:text><table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell><text:p><draw:frame draw:name="Box" text:anchor-type="paragraph" svg:width="2in" svg:height="1in"><draw:text-box>{BIG_INNER_TABLE}<text:p>after</text:p></draw:text-box></draw:frame></text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let cells = deep_cells(&f.blocks);
+    let max = super::super::limits::MAX_REPEAT_CELLS;
+    // The budget, plus the one copy of the row and cell that is always kept.
+    assert!(cells <= max + 2, "the repeats built {cells} cells (limit {})", max + 2);
+    assert!(cells > 1000, "the nested table still expands");
+}
+
+#[test]
+fn a_repeated_row_does_not_clone_a_table_in_a_footnote_without_bound() {
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell><text:p><text:note text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body>{BIG_INNER_TABLE}<text:p>after</text:p></text:note-body></text:note></text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let cells = deep_cells(&f.blocks);
+    let max = super::super::limits::MAX_REPEAT_CELLS;
+    assert!(cells <= max + 2, "the repeats built {cells} cells (limit {})", max + 2);
+    assert!(cells > 1000, "the nested table still expands");
+}
+
 #[test]
 fn a_repeated_row_does_not_clone_a_long_paragraph_style_name() {
     // A custom paragraph style with a 64 KiB ODF name: `Para.extra.style` holds the name until
