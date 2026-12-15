@@ -169,8 +169,9 @@ let bytes = mp4.read_sample(&file, v, key)?;    // raw sample (AVCC/HVCC length-
   `fragment_count`, `chpl_chapters` (Nero `udta/chpl`). `read_chapters(src)` returns the chapter list:
   the QuickTime chapter track (`tref/chap`) when there is one, else `chpl`. `read_creation_time(src)`
   returns the movie's creation time (`mvhd`) in seconds since 1904, as stored; `None` for 0.
+  `read_track_creation_time(src, track_id)` returns that of the track with this `id` (`mdhd`, else `tkhd`).
 - `Track`: `id`, `kind` (Video/Audio/Timecode/Subtitle/Other), `handler`, `timescale`, `duration`,
-  `creation_time` (`mdhd`, else `tkhd`), `language`, `tkhd` fields (size, matrix, volume, enabled), `entries: Vec<SampleEntry>`, `samples`,
+  `language`, `tkhd` fields (size, matrix, volume, enabled), `entries: Vec<SampleEntry>`, `samples`,
   `edits`, `edit_offset`, `references` (`tref`), `sdtp`, `sample_groups` (`sbgp`+`sgpd`, raw), `pcm_chunked`.
   Helpers: `codec()`, `video()`, `audio()`, `presentation_pts(i)`, `sample_at_pts(pts)`,
   `sample_at_presentation_time(t)`, `sync_sample_before(i)`, `sync_samples()`.

@@ -460,7 +460,8 @@ mod tests {
             for out in [whole.finish().unwrap().into_inner(), fragmented.finish().unwrap()] {
                 let f = crate::isobmff::open(out.as_slice()).unwrap();
                 let t = &f.tracks[0];
-                assert_eq!((f.read_creation_time(out.as_slice()).unwrap(), t.creation_time), (created, created));
+                assert_eq!(f.read_creation_time(out.as_slice()).unwrap(), created);
+                assert_eq!(f.read_track_creation_time(out.as_slice(), t.id).unwrap(), created);
                 assert_eq!((f.timescale, t.id, t.timescale, t.duration, t.width), (1000, 1, 12800, 512, 64));
             }
         }
