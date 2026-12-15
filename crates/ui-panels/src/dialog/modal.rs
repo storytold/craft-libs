@@ -632,7 +632,7 @@ impl Container for Dialog<'_> {
             outer::keep(ui.ctx(), cx);
         }
         // The control in the title row's room is the body's, but its stop stands here, before the close action's.
-        let slot = ui.id().with("title room");
+        let slot = ui.scope_id().with("title room");
         if self.title_room > 0.0 {
             crate::runtime::focus::reserve_slot(ui.ctx(), slot);
         }
