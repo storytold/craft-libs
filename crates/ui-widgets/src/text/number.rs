@@ -36,7 +36,7 @@ mod rule;
 mod value;
 
 pub use rule::NumberStepper;
-pub(crate) use rule::{MOST_WHEEL_NOTCHES, walk_notches};
+pub(crate) use rule::{MOST_WHEEL_NOTCHES, ladder_steps, walk_notches};
 use rule::{Rule, Ruled, in_f32_range, key_scale, round_to, truncate_toward};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
