@@ -202,6 +202,11 @@ impl ValueDrag {
     /// `segments` carries the drag's segments from pass to pass; start each drag with a fresh one.
     pub fn value_segmented(&self, start: f64, press: &PressState, rtl: bool, shift: Vec2, segments: &mut DragSegments) -> Option<f64> {
         let (travel, factor) = self.travel(press, rtl, shift)?;
+        Some(self.fit(self.segment(start, press, rtl, travel, factor, segments)))
+    }
+
+    /// Moves `segments` on to `travel` at `factor` and gives the value there, before it is kept in the range.
+    fn segment(&self, start: f64, press: &PressState, rtl: bool, travel: f64, factor: f64, segments: &mut DragSegments) -> f64 {
         let segment = match segments.segment {
             Some(segment) if segment.factor == factor => segment,
             // The factor changed since the last pass: the travel up to that pass keeps its factor.
@@ -209,13 +214,29 @@ impl ValueDrag {
             None => Segment::first(self, start, factor, rtl, press),
         };
         *segments = DragSegments { segment: Some(segment), last: travel };
-        Some(self.fit(segment.value_at(travel)))
+        segment.value_at(travel)
     }
 
     /// The segments a drag begins with when it starts ([`PressPhase::DragStart`]): the travel up to there at the
     /// factor of the modifiers held then, so a modifier pressed on a later pass scales only the travel after it.
     pub fn begin_segments(&self, start: f64, press: &PressState, rtl: bool) -> DragSegments {
-        let mut segments = DragSegments::default();
+        self.begin_held_segments(start, press, rtl, DragSegments::default())
+    }
+
+    /// Records a pass of a press still within slop ([`PressPhase::Held`]): the travel so far at the factor of the
+    /// modifiers held now, so a fine or coarse modifier pressed or released before the drag starts scales only the
+    /// travel made while it was down. It gives no value, the press is no drag yet; hand `segments` to
+    /// [`ValueDrag::begin_held_segments`] when the drag starts. Start each press with fresh segments.
+    pub fn hold_segments(&self, start: f64, press: &PressState, rtl: bool, segments: &mut DragSegments) {
+        let PressPhase::Held { start: from, pos } = press.phase else { return };
+        let (travel, factor) = self.travel_between(from.origin, pos, press, rtl);
+        let _ = self.segment(start, press, rtl, travel, factor, segments);
+    }
+
+    /// [`ValueDrag::begin_segments`] for a press whose passes within slop went to [`ValueDrag::hold_segments`]: the
+    /// travel made before the drag started keeps the factors held while it was made.
+    pub fn begin_held_segments(&self, start: f64, press: &PressState, rtl: bool, held: DragSegments) -> DragSegments {
+        let mut segments = held;
         let _ = self.value_segmented(start, press, rtl, Vec2::ZERO, &mut segments);
         segments
     }
@@ -225,7 +246,11 @@ impl ValueDrag {
     /// gives no value.
     fn travel(&self, press: &PressState, rtl: bool, shift: Vec2) -> Option<(f64, f64)> {
         let (origin, pos) = Self::points(press)?;
-        let pos = pos - shift;
+        Some(self.travel_between(origin, pos - shift, press, rtl))
+    }
+
+    /// [`ValueDrag::travel`] from `origin`, where the press began, to the pointer at `pos`.
+    fn travel_between(&self, origin: Pos2, pos: Pos2, press: &PressState, rtl: bool) -> (f64, f64) {
         let factor = if self.modifiers.fine.is_some_and(|binding| binding.held(press)) {
             self.fine
         } else if self.modifiers.coarse.is_some_and(|binding| binding.held(press)) {
@@ -245,7 +270,7 @@ impl ValueDrag {
                 f64::from(travel) * rate
             }
         };
-        Some((travel, factor))
+        (travel, factor)
     }
 
     /// Where the press began and where the pointer is, `None` while the press gives no value.
@@ -305,9 +330,9 @@ impl Segment {
     /// The segment a drag begins with. An absolute drag at its plain factor follows the pointer on the track; at
     /// another factor it moves `start` by the travel from the press, as a relative drag does.
     fn first(drag: &ValueDrag, start: f64, factor: f64, rtl: bool, press: &PressState) -> Self {
-        match (&drag.mapping, ValueDrag::points(press)) {
+        match (&drag.mapping, press.phase.start().map(|from| from.origin)) {
             (Mapping::Absolute { .. }, _) if factor == 1.0 => Segment { factor, travel: 0.0, value: 0.0 },
-            (Mapping::Absolute { track }, Some((origin, _))) => Segment { factor, travel: drag.on_track(origin, track, rtl), value: start },
+            (Mapping::Absolute { track }, Some(origin)) => Segment { factor, travel: drag.on_track(origin, track, rtl), value: start },
             _ => Segment { factor, travel: 0.0, value: start },
         }
     }
@@ -425,6 +450,22 @@ mod tests {
         let alt = at(27.0, Mods::ALT);
         assert!((alt - shifted - 20.0 * fine).abs() < 1e-9, "Alt slows only the travel after it");
         assert_eq!(at(28.0, Mods::NONE) - alt, 1.0, "plain travel after Alt moves at the plain rate");
+    }
+
+    #[test]
+    fn a_modifier_released_within_slop_keeps_the_travel_made_while_it_was_down() {
+        let scrub = ValueDrag::relative(1.0, 0.0..=1000.0).coarse(10.0);
+        let start = PressStart::new(pos2(0.0, 0.0), PointerButton::Primary, 0.0, 1);
+        let mut segments = DragSegments::default();
+        let held = PressState::new(PressPhase::Held { start, pos: pos2(2.0, 0.0) }).mods(Mods::SHIFT);
+        scrub.hold_segments(20.0, &held, false, &mut segments);
+        scrub.hold_segments(20.0, &held.mods(Mods::NONE), false, &mut segments);
+        let begun = PressState::new(PressPhase::DragStart { start, pos: pos2(4.0, 0.0) }).mods(Mods::NONE);
+        let mut segments = scrub.begin_held_segments(20.0, &begun, false, segments);
+        let at = scrub.value_segmented(20.0, &drag(pos2(0.0, 0.0), pos2(7.0, 0.0), Mods::NONE), false, Vec2::ZERO, &mut segments);
+        assert_eq!(at, Some(45.0), "Shift +2 within slop, Shift up, +5: 20 + 20 + 5");
+        let fresh = scrub.begin_segments(20.0, &begun, false);
+        assert_eq!(fresh, scrub.begin_held_segments(20.0, &begun, false, DragSegments::default()), "no held passes: as before");
     }
 
     #[test]
