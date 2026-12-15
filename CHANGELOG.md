@@ -20,7 +20,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `probe_header_with(source, ProbeOptions::integer_pcm_only())` refuses at the first `fmt ` chunk that is not integer
   PCM, instead of walking on to `data`.
 
-
 ### craft-flow and craft-html
 
 - A text highlight is now a highlight rather than a background colour. `craft_flow::Fmt` gains a
