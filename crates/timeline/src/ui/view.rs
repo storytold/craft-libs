@@ -834,7 +834,14 @@ impl Component for TimelineView<'_> {
     fn style(cx: &StyleCx<'_>, _: TimelineViewStyleKey) -> TimelineViewStyle {
         let video = cx.env::<TimelineLook>() == TimelineLook::Video;
         // A video editor's zoom bar is docked in its own row; the standard one floats over the time area's bottom.
-        let bar = if video { cx.scroll_bar_of(ScrollBarKind::Docked) } else { cx.scroll_bar() };
+        let mut bar = if video { cx.scroll_bar_of(ScrollBarKind::Docked) } else { cx.scroll_bar() };
+        if video {
+            // FilmCraft's zoom bar was a full icon-tall row under the panes and its row took clicks meant for the
+            // lanes; a thin docked bar (the handle token) keeps the thumb reachable without stealing that edge.
+            let thin = cx.tokens.size.handle.md;
+            bar.thickness = thin;
+            bar.thumb_width = craft_theme::Stateful::new(thin);
+        }
         let playhead = if video { cx.tokens.color.line.focus } else { cx.tokens.color.accent.solid };
         let fit_gutter = if video { bar.thickness } else { 0.0 };
         TimelineViewStyle {
