@@ -1,5 +1,6 @@
 #![allow(clippy::type_complexity)] // The tests came from an app whose lints allow this.
 use super::*;
+use craft_wordmodel::props::CharProps;
 
 fn texts(f: &Flow) -> Vec<String> {
     f.blocks
@@ -315,6 +316,42 @@ fn paragraph_borders() {
     let first = back.body.iter().find_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p) } else { None }).unwrap();
     let b = first.props.borders.unwrap().bottom.unwrap();
     assert_eq!((b.style, b.width, b.color), (craft_wordmodel::props::BorderStyle::Single, 0.5, Some(Rgb(216, 216, 216))));
+}
+
+/// A header or footer belongs to a section, not to a note or comment: inside one it is skipped,
+/// as a note inside a header is. The body keeps its text and the note or comment's reference,
+/// whether the header word shares the note's group or sits in a group of its own
+/// (storytold/wordcraft#6304).
+#[test]
+fn a_header_inside_a_note_or_comment_is_skipped() {
+    use craft_wordmodel::PartKind;
+    let cases: [(&[u8], &str, &str); 4] = [
+        (br"{\rtf1 Body{\footnote\header X}More}", "Footnote:", ""),
+        (br"{\rtf1 Body{\footnote \pard Note{\footerl X}\par}More}", "Footnote:Note", ""),
+        (br"{\rtf1 Body{\*\annotation\header X}More}", "", ""),
+        (br"{\rtf1 Body{\*\annotation \pard Remark{\headerf X}\par}More}", "", "Remark"),
+    ];
+    let story = |bl: &Blocks| bl.iter().filter_map(|b| b.as_para()).map(|p| p.plain_text().trim().to_string()).collect::<Vec<_>>().join("|");
+    for (rtf, note, comment) in cases {
+        let src = String::from_utf8_lossy(rtf);
+        let d = import(rtf).unwrap();
+        let body: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
+        assert_eq!(body.len(), 1, "{src}");
+        assert_eq!(body[0].plain_text().trim(), "BodyMore", "{src}");
+        let refs = body[0].objects.iter().filter(|o| matches!(o, InlineObject::NoteRef { .. } | InlineObject::CommentStart { .. })).count();
+        assert_eq!(refs, 1, "{src}");
+        let notes: Vec<String> = d
+            .parts
+            .values()
+            .filter(|p| matches!(p.kind, PartKind::Footnote | PartKind::Endnote))
+            .map(|p| format!("{:?}:{}", p.kind, story(&p.blocks)))
+            .collect();
+        let comments: Vec<String> = d.comments.values().filter_map(|c| d.parts.get(&c.part)).map(|p| story(&p.blocks)).collect();
+        assert_eq!(notes, if note.is_empty() { vec![] } else { vec![note.to_string()] }, "{src}");
+        assert_eq!(comments, if note.is_empty() { vec![comment.to_string()] } else { vec![] }, "{src}");
+        assert!(!d.parts.values().any(|p| matches!(p.kind, PartKind::Header | PartKind::Footer)), "{src}");
+        assert_eq!((d.last_section.headers, d.last_section.footers), Default::default(), "{src}");
+    }
 }
 
 #[test]
@@ -1469,6 +1506,7 @@ fn old_formatting_in_a_code_paragraph_has_the_code_font() {
         marks: Vec::new(),
         notes_written: [false; 2],
         t: Tables::new("Aptos".into()),
+        styles: std::sync::Arc::new(craft_wordmodel::styles::StyleSheet::empty()),
         lists: Vec::new(),
         authors: None,
         base: Fmt::default(),
@@ -1500,6 +1538,7 @@ fn many_distinct_fonts_colours_and_authors_take_constant_steps_each() {
         marks: Vec::new(),
         notes_written: [false; 2],
         t: Tables::new("Aptos".into()),
+        styles: std::sync::Arc::new(craft_wordmodel::styles::StyleSheet::empty()),
         lists: Vec::new(),
         authors: None,
         base: Fmt::default(),
@@ -2529,6 +2568,308 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
             .unwrap();
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
+}
+
+/// Hidden body text keeps as hidden (the run's character props carry it, a save writes
+/// `w:vanish`) instead of vanishing from the import; a hidden field result still drops with
+/// the field (#7116).
+#[test]
+fn hidden_text_is_kept_as_hidden() {
+    let d = import(br"{\rtf1\ansi Visible {\v Hidden} {\b Bold}\par}").unwrap();
+    let p = d.body[0].as_para().unwrap();
+    assert!(p.text.contains("Hidden"), "the hidden run's text is in the paragraph: {:?}", p.text);
+    assert!(p.runs.iter().any(|r| r.props.hidden == Some(true)), "the hidden run's props carry hidden, none do: {:#?}", p.runs);
+    // A field result hidden by `\v` still drops with the field: nothing of it shows.
+    let fh = import(br"{\rtf1\ansi\pard {\field{\*\fldinst{ PAGE }}{\fldrslt{\v hidden result}}}\par}").unwrap();
+    let fp = fh.body[0].as_para().unwrap();
+    assert_eq!(fp.text, "", "a hidden field result leaves no text: {:?}", fp.text);
+    assert!(fh.body[0].as_para().unwrap().runs.is_empty(), "and no field object");
+}
+
+/// The character properties of the run holding byte `at` of the paragraph's text.
+fn props_at(p: &craft_wordmodel::Paragraph, at: usize) -> CharProps {
+    let mut from = 0;
+    for r in &p.runs {
+        if at < from + r.len {
+            return r.props.clone();
+        }
+        from += r.len;
+    }
+    CharProps::default()
+}
+
+/// The first paragraph of the body.
+fn first_para(d: &Document) -> &craft_wordmodel::Paragraph {
+    d.body.iter().find_map(|b| b.as_para()).expect("a paragraph")
+}
+
+#[test]
+fn hidden_text_stays_in_the_paragraph_marked_hidden_through_a_save() {
+    let d = import(br"{\rtf1\ansi Alpha {\v Beta }Gamma\par}").unwrap();
+    for d in [d.clone(), import(export(&d).as_bytes()).unwrap()] {
+        let p = first_para(&d);
+        assert_eq!(p.text, "Alpha Beta Gamma");
+        assert_eq!(props_at(p, 7).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 1).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 12).hidden, Some(true), "{:?}", p.runs);
+    }
+}
+
+/// The hidden state ends with the hidden run, even when the visible run after it has the same
+/// formatting.
+#[test]
+fn hidden_state_ends_before_a_visible_run_with_the_same_formatting() {
+    let d = import(br"{\rtf1\ansi\pard {\v Beta }Gamma\par}").unwrap();
+    for d in [d.clone(), import(export(&d).as_bytes()).unwrap()] {
+        let p = first_para(&d);
+        assert_eq!(p.text, "Beta Gamma");
+        assert_eq!(props_at(p, 1).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 7).hidden, Some(true), "{:?}", p.runs);
+    }
+}
+
+/// Turning `\v` on for an italic run inside bold text turns it off again before the visible
+/// text that follows.
+/// A run carrying a character style of the document exports the style's formatting (the writer
+/// has no character stylesheet, so it is written as the run's own).
+#[test]
+fn a_run_with_a_custom_character_style_keeps_its_formatting() {
+    use craft_wordmodel::props::CharProps;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let mut doc = doc_with(
+        vec![craft_wordmodel::Paragraph::with_text(
+            "Emphasised",
+            CharProps { style: Some("Emphasis".into()), bold: Some(true), italic: Some(false), ..Default::default() },
+        )],
+        Vec::new(),
+    );
+    let mut styles = (*doc.styles).clone();
+    // The style is italic and red; the run is bold and says not italic.
+    styles.upsert(Style {
+        id: "Emphasis".into(),
+        name: "Emphasis".into(),
+        kind: StyleKind::Character,
+        chr: CharProps {
+            italic: Some(true),
+            color: Some(craft_wordmodel::props::TextColor::Rgb(craft_wordmodel::Rgb(0xC0, 0x00, 0x00))),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    doc.styles = std::sync::Arc::new(styles);
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\ql\\widctlpar {\\b\\cf1 Emphasised}"), "bold and the style's colour, not italic: {rtf}");
+    assert!(rtf.contains("\\red192\\green0\\blue0;"), "the style's colour is in the table: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = first_para(&back);
+    assert_eq!(props_at(p, 1).bold, Some(true), "{:?}", p.runs);
+    assert_ne!(props_at(p, 1).italic, Some(true), "{:?}", p.runs);
+    assert_eq!(props_at(p, 1).color, Some(craft_wordmodel::props::TextColor::Rgb(craft_wordmodel::Rgb(0xC0, 0x00, 0x00))), "{:?}", p.runs);
+}
+
+/// A run in a monospaced font keeps its font.
+#[test]
+fn a_run_in_a_monospaced_font_keeps_its_font() {
+    use craft_wordmodel::props::CharProps;
+    let doc = doc_with(
+        vec![craft_wordmodel::Paragraph::with_text("code", CharProps { font: Some("Courier New".into()), ..Default::default() })],
+        Vec::new(),
+    );
+    let rtf = export(&doc);
+    assert!(rtf.contains("Courier New"), "{rtf}");
+}
+
+/// A document with one run of `text` in the character style `id` (`style`) and the direct
+/// formatting `direct`.
+fn styled_run_doc(id: &str, style: CharProps, direct: CharProps) -> Document {
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let mut doc = doc_with(vec![craft_wordmodel::Paragraph::with_text("text", CharProps { style: Some(id.into()), ..direct })], Vec::new());
+    let mut styles = (*doc.styles).clone();
+    styles.upsert(Style { id: id.into(), name: id.into(), kind: StyleKind::Character, chr: style, ..Default::default() });
+    doc.styles = std::sync::Arc::new(styles);
+    doc
+}
+
+/// A picture in hidden text stays out of the saved file, as it did before the hidden text was
+/// kept: the writer has no hidden state for a picture, so it would show.
+#[test]
+fn a_picture_in_hidden_text_is_not_exported() -> Result<(), String> {
+    let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba([40, 80, 160, 255]));
+    let mut png = Vec::new();
+    pixels.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
+    let src = format!("{{\\rtf1\\ansi Vis A {{\\pict\\pngblip\\picwgoal1440\\pichgoal720 {hex}}} B End\\par}}");
+    let d = import(src.as_bytes())?;
+    assert!(export(&d).contains("\\pict"), "a visible picture is written");
+    let mut p = first_para(&d).clone();
+    for r in &mut p.runs {
+        r.props.hidden = Some(true);
+    }
+    let rtf = export(&doc_with(vec![p], Vec::new()));
+    assert!(rtf.contains("\\v "), "the hidden text is written as hidden: {rtf}");
+    assert!(!rtf.contains("\\pict"), "the hidden picture is not written: {rtf}");
+    Ok(())
+}
+
+/// A run hidden by its character style exports as hidden text, as one hidden directly does: the
+/// writer has no character stylesheet, so the style's hidden is written as the run's own.
+#[test]
+fn a_run_hidden_by_its_character_style_exports_hidden() {
+    let doc = styled_run_doc("Hidden", CharProps { hidden: Some(true), ..Default::default() }, CharProps::default());
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\v "), "the style's hidden text is written as hidden: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    assert_eq!(props_at(first_para(&back), 1).hidden, Some(true), "{:?}", first_para(&back).runs);
+}
+
+/// A picture in a run hidden by its character style stays out of the saved file, as one in
+/// directly hidden text does: the writer has no hidden state for a picture, so it would show.
+#[test]
+fn a_picture_in_a_style_hidden_run_is_not_exported() -> Result<(), String> {
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba([40, 80, 160, 255]));
+    let mut png = Vec::new();
+    pixels.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
+    let src = format!("{{\\rtf1\\ansi Vis A {{\\pict\\pngblip\\picwgoal1440\\pichgoal720 {hex}}} B End\\par}}");
+    let d = import(src.as_bytes())?;
+    assert!(export(&d).contains("\\pict"), "a visible picture is written");
+    let mut p = first_para(&d).clone();
+    for r in &mut p.runs {
+        r.props.style = Some("Hidden".into());
+    }
+    let mut styles = (*d.styles).clone();
+    styles.upsert(Style {
+        id: "Hidden".into(),
+        name: "Hidden".into(),
+        kind: StyleKind::Character,
+        chr: CharProps { hidden: Some(true), ..Default::default() },
+        ..Default::default()
+    });
+    let mut doc = d.clone();
+    doc.body = vec![craft_wordmodel::para_block(p)];
+    doc.styles = std::sync::Arc::new(styles);
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\v "), "the hidden text is written as hidden: {rtf}");
+    assert!(!rtf.contains("\\pict"), "the hidden picture is not written: {rtf}");
+    Ok(())
+}
+
+/// A direct subscript stands over a superscript character style.
+#[test]
+fn a_direct_subscript_stands_over_a_superscript_style() {
+    use craft_wordmodel::props::VertAlign;
+    let doc = styled_run_doc(
+        "Sup",
+        CharProps { vert_align: Some(VertAlign::Superscript), ..Default::default() },
+        CharProps { vert_align: Some(VertAlign::Subscript), ..Default::default() },
+    );
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\sub") && !rtf.contains("\\super"), "{rtf}");
+    let styled = styled_run_doc("Sup", CharProps { vert_align: Some(VertAlign::Superscript), ..Default::default() }, CharProps::default());
+    assert!(export(&styled).contains("\\super"), "the style's superscript stays where the run says none");
+}
+
+/// A direct font stands over a monospaced character style's.
+#[test]
+fn a_direct_font_stands_over_a_monospaced_style() {
+    let doc = styled_run_doc(
+        "Mono",
+        CharProps { font: Some("Courier New".into()), ..Default::default() },
+        CharProps { font: Some("Arial".into()), ..Default::default() },
+    );
+    let rtf = export(&doc);
+    assert!(!rtf.contains("Courier New"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = first_para(&back);
+    assert_eq!(props_at(p, 1).font.as_deref(), Some("Arial"), "{:?}", p.runs);
+    let styled = styled_run_doc("Mono", CharProps { font: Some("Courier New".into()), ..Default::default() }, CharProps::default());
+    assert!(export(&styled).contains("Courier New"), "the style's font stays where the run says none");
+}
+
+/// A direct automatic colour stands over a character style's colour.
+#[test]
+fn a_direct_automatic_colour_stands_over_a_style_colour() {
+    use craft_wordmodel::props::TextColor;
+    let red = TextColor::Rgb(craft_wordmodel::Rgb(0xC0, 0, 0));
+    let doc =
+        styled_run_doc("Red", CharProps { color: Some(red), ..Default::default() }, CharProps { color: Some(TextColor::Auto), ..Default::default() });
+    let rtf = export(&doc);
+    assert!(!rtf.contains("\\red192"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    assert_ne!(props_at(first_para(&back), 1).color, Some(red));
+}
+
+#[test]
+fn hidden_text_does_not_leak_into_following_mixed_formatting() {
+    let d = import(br"{\rtf1\ansi\pard {\b Alpha }{\v\i Beta }{\b Gamma }Delta\par}").unwrap();
+    for d in [d.clone(), import(export(&d).as_bytes()).unwrap()] {
+        let p = first_para(&d);
+        assert_eq!(p.text, "Alpha Beta Gamma Delta");
+        assert_eq!(props_at(p, 7).hidden, Some(true), "{:?}", p.runs);
+        assert_eq!(props_at(p, 7).italic, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 1).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 12).hidden, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 12).italic, Some(true), "{:?}", p.runs);
+        assert_ne!(props_at(p, 18).hidden, Some(true), "{:?}", p.runs);
+    }
+}
+
+/// A direct baseline, no highlight and no double strike stand over a character style's
+/// superscript, highlight and double strike.
+#[test]
+fn a_direct_off_value_stands_over_a_character_style() {
+    use craft_wordmodel::props::{Highlight, VertAlign};
+    let sup = CharProps { vert_align: Some(VertAlign::Superscript), ..Default::default() };
+    let rtf = export(&styled_run_doc("Sup", sup, CharProps { vert_align: Some(VertAlign::Baseline), ..Default::default() }));
+    assert!(!rtf.contains("\\super"), "{rtf}");
+    let sub = CharProps { vert_align: Some(VertAlign::Subscript), ..Default::default() };
+    let rtf = export(&styled_run_doc("Sub", sub, CharProps { vert_align: Some(VertAlign::Baseline), ..Default::default() }));
+    assert!(!rtf.contains("\\sub"), "{rtf}");
+    let lit = CharProps { highlight: Some(Highlight::Yellow), ..Default::default() };
+    let rtf = export(&styled_run_doc("Lit", lit.clone(), CharProps { highlight: Some(Highlight::None), ..Default::default() }));
+    assert!(!rtf.contains("\\chcbpat"), "{rtf}");
+    assert!(export(&styled_run_doc("Lit", lit, CharProps::default())).contains("\\chcbpat"), "the style's highlight stays where the run says none");
+    let dbl = CharProps { double_strike: Some(true), ..Default::default() };
+    let rtf = export(&styled_run_doc("Dbl", dbl.clone(), CharProps { double_strike: Some(false), ..Default::default() }));
+    assert!(!rtf.contains("\\strike"), "{rtf}");
+    assert!(
+        export(&styled_run_doc("Dbl", dbl, CharProps::default())).contains("\\strike"),
+        "the style's double strike stays where the run says none"
+    );
+}
+
+/// A tracked change that is not a font change does not record one on a monospaced run.
+#[test]
+fn a_tracked_change_on_a_monospaced_run_records_no_font_change() {
+    use craft_wordmodel::props::PropChange;
+    use craft_wordmodel::{Revision, RevisionKind};
+    let rev = vec![Revision::new(RevisionKind::Format, "Alice", "2024-03-15T10:30:00Z")];
+    let cp = CharProps {
+        bold: Some(true),
+        font: Some("Consolas".into()),
+        fmt_change: PropChange::boxed(0, CharProps { font: Some("Consolas".into()), ..Default::default() }),
+        ..Default::default()
+    };
+    let rtf = export(&doc_with(vec![craft_wordmodel::Paragraph::with_text("mono", cp)], rev));
+    let start = rtf.find("\\oldcprops").expect("old properties");
+    let old = &rtf[start..start + rtf[start..].find('}').expect("group end")];
+    assert!(!old.contains("\\f"), "the old properties say nothing of the font: {rtf}");
+    assert!(!rtf.contains("Courier New"), "{rtf}");
+}
+
+/// A note reference in hidden text is not exported with its note.
+#[test]
+fn a_footnote_in_hidden_text_is_not_exported() {
+    let mut d = import(br"{\rtf1\ansi A{\super\chftn}{\footnote\pard\plain\fs20 {\super\chftn} SECRET\par} B\par}").unwrap();
+    assert!(export(&d).contains("SECRET"), "a visible note is written");
+    let mut p = first_para(&d).clone();
+    for r in &mut p.runs {
+        r.props.hidden = Some(true);
+    }
+    d.body = vec![craft_wordmodel::para_block(p)];
+    let rtf = export(&d);
+    assert!(!rtf.contains("SECRET") && !rtf.contains("\\footnote"), "{rtf}");
 }
 
 /// Widow control is off unless the file asks for it: `\widowctrl` or `\widctlpar` turn it on
