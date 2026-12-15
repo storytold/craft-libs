@@ -208,7 +208,8 @@ pub struct Item {
     pub enabled: bool,
     /// Plain, check or radio.
     pub kind: ItemKind,
-    /// Whether activating the command leaves the in-window menu open.
+    /// Whether activating an app-dispatched command leaves the in-window menu open. Built-in window
+    /// actions ignore this setting.
     pub keep_open: bool,
     /// The fixed place a layout gives the item, if any.
     pub role: Option<ItemRole>,
@@ -449,7 +450,8 @@ impl Item {
         self
     }
 
-    /// Leaves the in-window menu open when this command runs. Native menus ignore this.
+    /// Keeps the in-window menu open when an app-dispatched command runs. Built-in window actions
+    /// and native menus ignore this.
     pub fn keep_open(mut self, keep_open: bool) -> Item {
         self.keep_open = keep_open;
         self
@@ -756,7 +758,8 @@ pub struct Row {
     pub enabled: bool,
     /// Plain, check or radio.
     pub kind: ItemKind,
-    /// Whether activating the command leaves the in-window menu open.
+    /// Whether activating an app-dispatched command leaves the in-window menu open. Built-in window
+    /// actions ignore this setting.
     pub keep_open: bool,
     /// A label colour for the row.
     pub tint: Option<Srgba>,
@@ -811,7 +814,8 @@ impl Row {
         self
     }
 
-    /// Leaves the in-window menu open when this command runs. Native menus ignore this.
+    /// Keeps the in-window menu open when an app-dispatched command runs. Built-in window actions
+    /// and native menus ignore this.
     pub fn keep_open(mut self, keep_open: bool) -> Row {
         self.keep_open = keep_open;
         self
