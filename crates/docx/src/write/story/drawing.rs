@@ -69,8 +69,19 @@ impl Writer<'_> {
         w.close("pic:blipFill");
         w.open("pic:spPr", &[("bwMode", "auto")]);
         xfrm(w, member.off, *iw, *ih, float.spin());
-        w.open("a:prstGeom", &[("prst", "rect")]);
-        w.empty("a:avLst", &[]);
+        // The shape the picture is cut to (a rectangle unless the file said otherwise).
+        let shape = float.picture_shape.as_deref();
+        w.open("a:prstGeom", &[("prst", shape.map_or("rect", |s| s.preset.as_str()))]);
+        match shape.filter(|s| !s.adjust.is_empty()) {
+            Some(s) => {
+                w.open("a:avLst", &[]);
+                for (name, v) in &s.adjust {
+                    w.empty("a:gd", &[("name", name), ("fmla", &format!("val {v}"))]);
+                }
+                w.close("a:avLst");
+            }
+            None => w.empty("a:avLst", &[]),
+        }
         w.close("a:prstGeom");
         if let Some(radius) = fx.soft_edge_emu {
             w.open("a:effectLst", &[]);
