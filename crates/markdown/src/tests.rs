@@ -1046,6 +1046,11 @@ fn footnote_syntax_that_makes_no_note_stays_text() {
     keeps("- item\n\n  [^a]: Note\n- item[^b]\n\n  [^b]: Item\n\n [^b]: Note\n", &["[^a]: Note", "[^b]: Item"], &["Note"]);
     // After a note's code block, only an indented line goes on with the note.
     keeps("a[^n]\n\n[^n]: ```\n    code\n    ```\nAfter\n", &["a", "After"], &["code"]);
+    keeps("a[^n]\n\n[^n]: | A |\n    |---|\n    | x |\nAfter\n", &["a", "After"], &["<table>"]);
+    keeps("a[^n]\n\n[^n]: B\n\n    <!--\n    hidden\n    -->\nAfter\n", &["a", "After"], &["B"]);
+    // As GitHub reads them: a definition ends a list item's or a quote's paragraph.
+    keeps("- item\n[^a]: note\n\nOutside[^a].\n", &["item", "Outside"], &["note"]);
+    keeps("> quoted\n[^a]: note\n\nOutside[^a].\n", &["quoted", "Outside"], &["note"]);
     // The order of definitions that make no note doesn't matter.
     for unused in ["[^a]: See[^b]\n\n[^b]: B\n", "[^b]: B\n\n[^a]: See[^b]\n"] {
         keeps(&format!("Only `[^a]`.\n\n{unused}"), &["[^a]: See[^b]", "[^b]: B"], &[]);

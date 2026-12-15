@@ -5,7 +5,8 @@
 //! reference and a second definition of a label all stay in the document as text.
 
 use super::blocks::{
-    Refs, atx_heading, fence, indent, interrupts, is_blank, item_start, list_marker, parse_blocks, ref_label, strip_indent, thematic_break,
+    Refs, atx_heading, fence, indent, interrupts, is_blank, item_start, list_marker, parse_blocks, ref_label, strip_indent, table_starts,
+    thematic_break,
 };
 use super::{Arc, FBlock, HashMap};
 use std::cell::{Cell, OnceCell};
@@ -57,18 +58,13 @@ pub(super) enum Piece {
 
 struct Note<'a> {
     content: &'a [String],
+    /// About what a copy costs.
+    size: usize,
     /// The content and its table cells, read when the first reference places the note: one that
     /// nothing places takes no cells from the document's tables.
     placed: OnceCell<(Vec<FBlock>, usize)>,
     /// Written in the document as text, so references to it are text as well.
     closed: Cell<bool>,
-}
-
-impl Note<'_> {
-    /// About what a copy costs.
-    fn size(&self) -> usize {
-        64 + self.content.iter().map(|l| l.len() + 64).sum::<usize>()
-    }
 }
 
 pub(super) struct Notes<'a> {
@@ -85,7 +81,10 @@ impl<'a> Notes<'a> {
             .iter()
             .filter_map(|piece| match piece {
                 Piece::Text(_) => None,
-                Piece::Note { label, content, .. } => Some((label.clone(), Note { content, placed: OnceCell::new(), closed: Cell::new(false) })),
+                Piece::Note { label, content, .. } => {
+                    let size = 64 + content.iter().map(|l| l.len() + 64).sum::<usize>();
+                    Some((label.clone(), Note { content, size, placed: OnceCell::new(), closed: Cell::new(false) }))
+                }
             })
             .collect();
         Self { by_label, refs, cells, repeats: Cell::new(MAX_REPEATED) }
@@ -97,7 +96,7 @@ impl<'a> Notes<'a> {
             return None;
         }
         if let Some((blocks, cells)) = note.placed.get() {
-            let repeats = self.repeats.get().checked_sub(note.size())?;
+            let repeats = self.repeats.get().checked_sub(note.size)?;
             self.cells.set(self.cells.get().checked_sub(*cells)?);
             self.repeats.set(repeats);
             return Some(blocks.clone());
@@ -253,19 +252,28 @@ fn continuation(lines: &[String], mut i: usize, content: &mut Vec<String>) -> us
     let mut open: Option<(char, usize)> = None;
     // Whether the content ends in a paragraph, which a line without the indent goes on with.
     let mut paragraph = false;
+    let (mut comment, mut table) = (false, false);
+    // Whether the last line came without the indent, which starts no table.
+    let mut lazy = false;
     let mut read = 0;
     while let Some(line) = lines.get(i) {
-        for l in content.iter().skip(read) {
+        for (k, l) in content.iter().enumerate().skip(read) {
             let t = l.trim_start_matches(' ');
             let marker = (indent(l) < 4).then(|| fence(t)).flatten();
-            if open.is_some() {
+            table = !is_blank(l)
+                && (table && l.contains('|')
+                    || !lazy && paragraph && k.checked_sub(1).and_then(|k| content.get(k)).is_some_and(|head| table_starts(head, l)));
+            if comment {
+                comment = !l.contains("-->");
+            } else if open.is_some() {
                 paragraph = false;
                 if closes(open, marker, t) {
                     open = None;
                 }
             } else {
                 open = marker;
-                let block = marker.is_some() || atx_heading(t).is_some() || thematic_break(t) || t.starts_with("<!--");
+                comment = indent(l) < 4 && t.starts_with("<!--") && !l.contains("-->");
+                let block = table || marker.is_some() || atx_heading(t).is_some() || thematic_break(t) || t.starts_with("<!--");
                 paragraph = !is_blank(l) && !block && (paragraph || indent(l) < 4);
             }
         }
@@ -280,8 +288,10 @@ fn continuation(lines: &[String], mut i: usize, content: &mut Vec<String>) -> us
         }
         if indent(line) >= 4 {
             content.push(strip_indent(line, 4).to_string());
+            lazy = false;
         } else if paragraph && !interrupts(line) && list_marker(line.trim_start_matches(' ')).is_none() && definition(line).is_none() {
             content.push(line.trim_start_matches(' ').to_string());
+            lazy = true;
         } else {
             break;
         }

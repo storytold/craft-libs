@@ -394,6 +394,11 @@ fn delimiter_row(l: &str, keep: usize) -> Option<(Vec<Option<Align>>, usize)> {
     Some((out, count))
 }
 
+/// Whether `head` and the line after it, `delimiters`, start a table.
+pub(super) fn table_starts(head: &str, delimiters: &str) -> bool {
+    head.contains('|') && delimiter_row(delimiters, 0).is_some_and(|(_, width)| split_row(head, 0).1 == width)
+}
+
 /// Does this line start a block that interrupts a paragraph?
 pub(super) fn interrupts(l: &str) -> bool {
     if indent(l) >= 4 {
