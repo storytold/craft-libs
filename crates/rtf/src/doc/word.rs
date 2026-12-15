@@ -161,14 +161,7 @@ impl Reader {
             // An omitted parameter defaults to six half-points for both controls.
             "up" => self.baseline_shift(true, p),
             "dn" => self.baseline_shift(false, p),
-            "nosupersub" => {
-                self.st.fmt.sup = false;
-                self.st.fmt.sub = false;
-                // An exact `\up`/`\dn` shift is part of the script state the word turns off.
-                if let Some(extra) = self.st.fmt.extra.as_mut() {
-                    extra.position = None;
-                }
-            }
+            "nosupersub" => self.clear_script(),
             "fs" => self.st.fmt.size = if pv > 0 { Some((pv as f32 / 2.0).clamp(1.0, 1638.0)) } else { None },
             "ansicpg" => {
                 if let Some(cp) = u16::try_from(pv).ok().filter(|cp| crate::codepage::is_text_code_page(*cp)) {
@@ -325,6 +318,16 @@ impl Reader {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// `\nosupersub`: turn off superscript/subscript and the exact `\up`/`\dn` position shift,
+    /// which is part of the script state the word turns off.
+    fn clear_script(&mut self) {
+        self.st.fmt.sup = false;
+        self.st.fmt.sub = false;
+        if let Some(extra) = self.st.fmt.extra.as_mut() {
+            extra.position = None;
         }
     }
 
