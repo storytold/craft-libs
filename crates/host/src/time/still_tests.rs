@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use super::still::{Instant, SystemTime, UNIX_EPOCH};
 
+// time-bound: allow(the no-JS clock always returns a fixed instant and the Unix epoch)
 #[test]
 fn the_clock_does_not_move_between_readings() {
     let first = Instant::now();
@@ -14,6 +15,7 @@ fn the_clock_does_not_move_between_readings() {
     assert_eq!(UNIX_EPOCH.elapsed(), Ok(Duration::ZERO));
 }
 
+// time-bound: allow(the deadline is an offset from the fixed no-JS clock)
 #[test]
 fn a_deadline_ahead_stays_ahead() {
     let wait = Duration::from_secs(5);
@@ -24,6 +26,7 @@ fn a_deadline_ahead_stays_ahead() {
     assert_eq!(deadline - Instant::now(), wait);
 }
 
+// time-bound: allow(only arithmetic on fixed no-JS instants is measured)
 #[test]
 fn moved_instants_keep_their_distance() {
     let now = Instant::now();
@@ -41,6 +44,7 @@ fn moved_instants_keep_their_distance() {
     assert!(later.elapsed().is_zero());
 }
 
+// time-bound: allow(the no-JS clock is fixed and the test subtracts exactly one hour)
 #[test]
 fn an_instant_earlier_than_now_is_earlier() {
     // A clock that started long ago, as a running system's: "an hour ago" is before now, an hour
@@ -69,6 +73,7 @@ fn the_ends_of_the_range_refuse_or_saturate_without_a_panic() {
     assert_eq!(latest.checked_add(Duration::from_nanos(1)), None);
 }
 
+// time-bound: allow(both times are fixed offsets from the Unix epoch)
 #[test]
 fn a_wall_time_after_the_epoch_is_ahead_of_now() {
     let ahead = UNIX_EPOCH.checked_add(Duration::from_secs(60)).expect("in range");
