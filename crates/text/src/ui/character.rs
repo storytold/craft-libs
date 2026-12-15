@@ -452,6 +452,8 @@ pub struct FontPickerSource<'a> {
     pub current_host: Option<String>,
     /// Whether a typed query can match and pick individual font styles.
     pub search_styles: bool,
+    /// Whether the emoji families get their own section after the recents (the picker's `emoji_section`).
+    pub emoji_section: bool,
 }
 
 #[cfg(feature = "font-picker")]
@@ -470,6 +472,7 @@ impl<'a> FontPickerSource<'a> {
             host: &[],
             current_host: None,
             search_styles: false,
+            emoji_section: false,
         }
     }
 
@@ -530,6 +533,12 @@ impl<'a> FontPickerSource<'a> {
     /// Search the family and style names and show the matching faces for a typed query.
     pub fn search_styles(mut self, search_styles: bool) -> Self {
         self.search_styles = search_styles;
+        self
+    }
+
+    /// List the emoji families in their own section after the recents while nothing is typed and no filter is on.
+    pub fn emoji_section(mut self, emoji_section: bool) -> Self {
+        self.emoji_section = emoji_section;
         self
     }
 }

@@ -4,10 +4,12 @@ use std::sync::Arc;
 
 use craft_font_catalog::{Catalog, FontEnv, Os};
 use craft_i18n::{Collator, Folder};
-use craft_ui::testing::trial;
+use craft_ui::contract::{Bind, Show as _};
+use craft_ui::testing::{Fixture, Room, trial};
+use egui::{Key, Modifiers};
 
 use super::rank::{Language, Listing, list};
-use super::{FamilyInfos, FamilyRow, FamilySet, FontFilters, FontPickerSettings};
+use super::{FamilyInfos, FamilyRow, FamilySet, FontFilters, FontPicker, FontPickerSettings};
 
 /// Families served by name, so the list holds exactly these, alphabetical without a section.
 const SERVED: [&str; 5] = ["Arial", "Noto Color Emoji", "Segoe UI Emoji", "Times", "Zapfino"];
@@ -61,4 +63,41 @@ fn a_search_or_a_filter_lists_the_emoji_families_like_any_other() {
     assert_eq!(filtered.len(), SERVED.len(), "the filter keeps every family: {:?}", names(&filtered));
     assert!(filtered.iter().all(|row| !row.emoji), "a filter shows no emoji section: {:?}", names(&filtered));
     assert!(!is_emoji(&filtered[0].family), "a filter keeps the emoji families in their alphabetical place: {:?}", names(&filtered));
+}
+
+/// The top of each named row in the open list, in the order given; `None` for a row the list does not show.
+fn row_tops(fixture: &Fixture, families: &[&str]) -> Vec<Option<f32>> {
+    families.iter().map(|family| fixture.by_label(family).map(|row| row.rect.top())).collect()
+}
+
+#[trial]
+fn the_open_list_sets_the_emoji_section_apart_from_the_recents_and_the_families() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    catalog.rescan();
+    let served: Vec<String> = SERVED.iter().map(|name| (*name).to_owned()).collect();
+    let mut family = String::from("Arial");
+    let mut settings = FontPickerSettings { recent: vec!["Zapfino".into()], ..FontPickerSettings::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .served(&served)
+            .settings(Bind::bound(&mut settings))
+            .emoji_section(true)
+            .show(ui);
+    });
+    fixture.in_room(Room::Window).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowDown, Modifiers::ALT).settle();
+
+    // Zapfino is listed twice (recent and among all families), so the rows are told apart by the unique names.
+    let tops = row_tops(&fixture, &["Noto Color Emoji", "Segoe UI Emoji", "Arial", "Times"]);
+    let [Some(noto), Some(segoe), Some(arial), Some(times)] = tops[..] else {
+        panic!("the open list shows every family: {tops:?}");
+    };
+    let step = segoe - noto;
+    assert!(step > 0.0 && (times - arial - step).abs() < 0.5, "rows inside a section are evenly spaced: {tops:?}");
+    assert!(arial - segoe > step + 0.5, "a gap sets the emoji section apart from all families below it: {tops:?}");
+    let recent = fixture.by_label("Zapfino").map(|row| row.rect.top());
+    assert!(
+        recent.is_some_and(|recent| recent < noto && noto - recent > step + 0.5),
+        "a gap parts the recents from the emoji section: {recent:?} {tops:?}"
+    );
 }
