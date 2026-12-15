@@ -53,6 +53,9 @@ pub struct IconPickerItem<K> {
     /// The automation key of the item's tile, so cells keep the host's keys; unset, the tile keeps its collection key.
     #[prop(into)]
     pub automation_key: Option<Arc<str>>,
+    /// What picking the cell does ("Add Sampler as a channel"), shown as its tile's tooltip; unset, the tile's own.
+    #[prop(into)]
+    pub tooltip: Option<Tooltip>,
 }
 
 impl<K> IconPickerItem<K> {
@@ -67,6 +70,7 @@ impl<K> IconPickerItem<K> {
             glyph_layout: GlyphLayout::default(),
             lamp: None,
             automation_key: None,
+            tooltip: None,
         }
     }
 
@@ -433,6 +437,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
                 };
                 let tile = match &item.automation_key {
                     Some(key) => tile.automation_key(key.clone()),
+                    None => tile,
+                };
+                let tile = match &item.tooltip {
+                    Some(tooltip) => tile.tooltip(tooltip.clone()),
                     None => tile,
                 };
                 match (&item.glyph, &item.icon) {

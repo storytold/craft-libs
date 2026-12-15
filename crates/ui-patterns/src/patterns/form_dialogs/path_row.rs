@@ -128,6 +128,13 @@ pub struct PathRow<'a> {
     /// in [`PathRowOutput::action`].
     #[prop(into)]
     actions: Vec<PathAction>,
+    /// What Browse does here ("Keep the backups in another folder"), as its tooltip; a disabled Browse adds its
+    /// reason after it.
+    #[prop(into)]
+    browse_tooltip: Option<Label>,
+    /// What each action button does here ("Show this folder in the file manager"), as its tooltip
+    /// ([`action_tooltip`](Self::action_tooltip)).
+    action_tooltips: Vec<(PathAction, Label)>,
 }
 
 /// The pick the row is waiting for, kept in the row's container while it is shown.
@@ -150,13 +157,36 @@ impl<'a> PathRow<'a> {
             browse_look: BrowseLook::Text,
             look: PathRowLook::Field,
             actions: Vec::new(),
+            browse_tooltip: None,
+            action_tooltips: Vec::new(),
         }
+    }
+
+    /// Gives the action button `action` the tooltip `tooltip`: what it does here.
+    pub fn action_tooltip(mut self, action: PathAction, tooltip: impl Into<Label>) -> Self {
+        self.action_tooltips.retain(|(held, _)| *held != action);
+        self.action_tooltips.push((action, tooltip.into()));
+        self
     }
 
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
-        let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key, sizing, browse_look, look, actions } =
-            self;
+        let PathRow {
+            name,
+            mut value,
+            button,
+            placeholder,
+            pick,
+            browse_reason,
+            automation_key,
+            browse_key,
+            sizing,
+            browse_look,
+            look,
+            actions,
+            browse_tooltip,
+            action_tooltips,
+        } = self;
         let browse_key = browse_key.or_else(|| automation_key.as_deref().map(|key| crate::runtime::access::part_key(key, "browse")));
         let words = Env::of(ui).words::<PathRowWords>();
         let button = button.unwrap_or_else(|| words.browse.clone());
@@ -202,6 +232,9 @@ impl<'a> PathRow<'a> {
                     PathAction::Reset => (words.reset.clone(), "default"),
                 };
                 let mut shown = Button::new(label).id_salt(part);
+                if let Some((_, tooltip)) = action_tooltips.iter().find(|(held, _)| *held == shown_action) {
+                    shown = shown.tooltip(tooltip.clone());
+                }
                 if let Some(key) = &automation_key {
                     shown = shown.automation_key(crate::runtime::access::part_key(key, part));
                 }
@@ -213,10 +246,11 @@ impl<'a> PathRow<'a> {
                 return;
             }
             // A disabled button with a reason stays focusable, so the reason is reachable without a pointer. An icon
-            // button tells its words in a tooltip.
+            // button tells its words in a tooltip, unless the host says what Browse does here.
+            let told = browse_tooltip.clone().unwrap_or_else(|| button.clone());
             let tooltip = match &browse_reason {
-                Some(reason) => Some(TooltipSpec::new(button.clone()).disabled_text(reason.clone())),
-                None => (browse_look == BrowseLook::Icon).then(|| TooltipSpec::new(button.clone())),
+                Some(reason) => Some(TooltipSpec::new(told).disabled_text(reason.clone())),
+                None => (browse_look == BrowseLook::Icon || browse_tooltip.is_some()).then(|| TooltipSpec::new(told)),
             };
             let enabled = browse_reason.is_none();
             browse = match browse_look {

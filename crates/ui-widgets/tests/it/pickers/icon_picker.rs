@@ -397,3 +397,21 @@ fn enter_after_a_query_picks_the_first_match() {
     fixture.settle();
     assert_eq!(picked.get(), Some(2), "Enter picks the first match listed");
 }
+
+/// A cell given a tooltip says what picking it does (production's "Add Sampler as a channel"): its tile's node is
+/// hinted with that text, so an agent reading the tree finds each cell explained.
+#[trial]
+fn a_cell_given_a_tooltip_is_hinted_with_it() {
+    const HINT: &str = "Add Brush as a channel";
+    let mut fixture = Fixture::new(|ui| {
+        let groups = vec![IconPickerGroup::new("Drawing", vec![IconPickerItem::new(3, "Brush").tooltip(HINT), IconPickerItem::new(4, "Eraser")])];
+        let mut value = None;
+        IconPicker::new("Tool", Bind::bound(&mut value), &groups).show(ui);
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let brush = fixture.by_label("Brush").expect("the Brush cell").node;
+    let tree = fixture.tree();
+    assert!(tree.hinted(brush), "the cell given a tooltip is hinted");
+    let described = tree.description_of(brush).map(str::to_owned);
+    assert!(described.as_deref().is_some_and(|text| text.contains(HINT)), "its hint is the given text: {described:?}");
+}

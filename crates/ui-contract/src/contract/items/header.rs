@@ -167,6 +167,8 @@ struct Cell {
     grip: Option<Rect>,
     /// The remove control's rect inside the cell, for a column with one.
     remove: Option<Rect>,
+    /// The tooltip the cell's part shows: the column's tip or the default words of what the cell does.
+    tip: Option<Label>,
 }
 
 #[derive(Default)]
@@ -486,7 +488,8 @@ impl Header {
             let part = if hosted { part } else { part.focusable() };
             let part = part.priority(HitPriority::new(HitLevel::Body, 0)).state_layer();
             // The default tooltip names only what this cell does: a hosted cell neither sorts nor moves.
-            if let Some(tip) = spec.tip.clone().or_else(|| words.tip(spec.sortable && !hosted, spec.movable && !hosted, spec.resizable)) {
+            let tip = spec.tip.clone().or_else(|| words.tip(spec.sortable && !hosted, spec.movable && !hosted, spec.resizable));
+            if let Some(tip) = tip.clone() {
                 part.tooltip(tip);
             }
             let mut grip_rect = None;
@@ -519,7 +522,7 @@ impl Header {
                     .tooltip(remove.name.clone());
                 place
             });
-            self.cells.push(Cell { spec: at, rect, hash, grip: grip_rect, remove });
+            self.cells.push(Cell { spec: at, rect, hash, grip: grip_rect, remove, tip });
         }
         let room = shown(flow.rect());
         self.room = (room.width() > 0.0).then_some(room);
@@ -576,7 +579,7 @@ impl Header {
                     .cursor(CursorIcon::ResizeHorizontal)
                     .pointer_only("Resize Column… resizes from the keyboard");
             }
-            self.cells.push(Cell { spec: at, rect, hash, grip: grip_rect, remove: None });
+            self.cells.push(Cell { spec: at, rect, hash, grip: grip_rect, remove: None, tip: None });
         }
     }
 
@@ -1018,11 +1021,12 @@ impl Header {
         let focused = self.focused(cx);
         let headers = if self.headless { &[][..] } else { &self.cells[..] };
         let names: Vec<String> = headers.iter().map(|cell| cx.env.resolve(&self.specs[cell.spec].header).as_str().to_owned()).collect();
+        let tips: Vec<Option<String>> = headers.iter().map(|cell| cell.tip.as_ref().map(|tip| cx.env.resolve(tip).as_str().to_owned())).collect();
         let cells: Vec<HeaderCell<'_>> = headers
             .iter()
-            .zip(&names)
+            .zip(names.iter().zip(&tips))
             .enumerate()
-            .map(|(at, (cell, name))| HeaderCell {
+            .map(|(at, (cell, (name, tip)))| HeaderCell {
                 part: HEADER.at(cell.hash),
                 key_part: self.specs[cell.spec].key_part(),
                 name,
@@ -1030,6 +1034,7 @@ impl Header {
                 clickable: self.specs[cell.spec].sortable && !self.hosted.contains(&self.specs[cell.spec].key),
                 active: focused == Some(at),
                 sort: self.sort_of(&self.specs[cell.spec].key),
+                tip: tip.as_deref(),
             })
             .collect();
         // The cells and remove controls show only in the header's view, as `paint` clips them.
