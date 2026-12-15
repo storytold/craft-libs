@@ -444,8 +444,9 @@ impl FindReplaceDialog {
 
     /// Takes every value of `fields` but the message, which only the app sets.
     fn apply(&mut self, fields: FindFields) {
-        // A request the old kind's field could not take does not carry over to the new kind's.
-        if self.go_to_kind != fields.go_to_kind {
+        // On the Go To tab a request the old kind's field could not take does not carry over to the new kind's; the Find
+        // and Replace tabs' requests do not depend on the kind.
+        if fields.tab == FindTab::GoTo && self.go_to_kind != fields.go_to_kind {
             self.focus_input_pending = false;
         }
         self.focus_input_pending |= self.focus_inputs && self.tab != fields.tab;
