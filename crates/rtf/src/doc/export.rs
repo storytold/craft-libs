@@ -317,6 +317,15 @@ fn hidden(f: &Fmt) -> bool {
     f.extra.as_ref().and_then(|x| x.hidden).unwrap_or(false)
 }
 
+/// Whether a field whose instruction claims to be `HYPERLINK` points somewhere the link policy
+/// refuses. The instruction is checked both as stored and with the controls `esc` drops removed:
+/// a control inside `HYPERLINK` would otherwise make it look like another kind of field and skip
+/// the check, while `esc` writes it as a live `HYPERLINK` field.
+fn unsafe_hyperlink(instr: &str) -> bool {
+    let plain: String = instr.chars().filter(|c| !c.is_control() && *c != '\u{2028}').collect();
+    [instr, plain.as_str()].into_iter().filter_map(super::word::hyperlink).any(|t| !craft_wordmodel::link::is_safe_href(&t))
+}
+
 fn style_num(k: Kind) -> Option<u32> {
     match k {
         Kind::Heading(n) => Some(u32::from(n.clamp(1, 6))),
@@ -486,17 +495,7 @@ impl Writer {
     }
 
     fn run_plain(&mut self, t: &str, f: &Fmt, out: &mut String) {
-        let mut ctl = String::new();
-        if let Some(c) = &f.fmt_change {
-            // RTF 1.9.1, as Word writes it: the properties the change altered, as they were,
-            // then who changed it and when, all in the group. The group goes first so a control
-            // word, not the group, ends the run's properties.
-            let old = self.char_diff(&c.old, f);
-            let words = self.rev_words("\\crauth", "\\crdate", &c.mark);
-            ctl.push_str(&format!("{{\\*\\oldcprops {old}{words}}}"));
-        }
-        ctl.push_str(&self.rev_ctl(f.ins.as_ref(), f.del.as_ref()));
-        ctl.push_str(&self.char_ctl(f));
+        let ctl = self.fmt_ctl(f);
         let body = if ctl.is_empty() { esc(t) } else { format!("{{{ctl} {}}}", esc(t)) };
         // A script, `file:`, UNC or other non-web target is written as plain text, as the HTML and
         // Markdown exporters do: Word follows a HYPERLINK field's target on click, and a UNC one
@@ -509,6 +508,23 @@ impl Writer {
             }
             None => out.push_str(&body),
         }
+    }
+
+    /// The control words that give a run its formatting: the formatting change's old properties,
+    /// its revision marks, then its character formatting.
+    fn fmt_ctl(&mut self, f: &Fmt) -> String {
+        let mut ctl = String::new();
+        if let Some(c) = &f.fmt_change {
+            // RTF 1.9.1, as Word writes it: the properties the change altered, as they were,
+            // then who changed it and when, all in the group. The group goes first so a control
+            // word, not the group, ends the run's properties.
+            let old = self.char_diff(&c.old, f);
+            let words = self.rev_words("\\crauth", "\\crdate", &c.mark);
+            ctl.push_str(&format!("{{\\*\\oldcprops {old}{words}}}"));
+        }
+        ctl.push_str(&self.rev_ctl(f.ins.as_ref(), f.del.as_ref()));
+        ctl.push_str(&self.char_ctl(f));
+        ctl
     }
 
     /// The character formatting control words that turn `cur` back into `old`: only the
@@ -676,18 +692,24 @@ impl Writer {
                 // run lost the instruction, and `SEQ Probe` came back as the bare text "7".
                 Inline::Field { instr, result, fmt, locked } => {
                     let mut r = String::new();
-                    self.run(result, fmt, &mut r);
+                    if !result.is_empty() {
+                        self.run(result, fmt, &mut r);
+                    }
                     // A HYPERLINK field's target gets the link check the `run` path applies:
                     // an unsafe one writes its cached result as plain text, not a clickable
                     // field. The paragraph continues after it: the field is flattened in place,
                     // not the rest of the paragraph.
-                    if super::word::hyperlink(instr).is_some_and(|t| !craft_wordmodel::link::is_safe_href(&t)) {
+                    if unsafe_hyperlink(instr) {
                         out.push_str(&r);
                         continue;
                     }
+                    // The field group carries the field's own formatting and revision, so an
+                    // empty cached result takes them on reimport; a non-empty result keeps its
+                    // formatting inside `\fldrslt`.
+                    let ctl = self.fmt_ctl(fmt);
                     // A locked field keeps its lock: a reader leaves the cached result alone.
                     let lock = if *locked { "\\fldlock " } else { "" };
-                    out.push_str(&format!("{{\\field{lock}{{\\*\\fldinst{{{}}}}}{{\\fldrslt{{{}}}}}}}", esc(instr), r));
+                    out.push_str(&format!("{{\\field{ctl}{lock}{{\\*\\fldinst{{{}}}}}{{\\fldrslt{{{}}}}}}}", esc(instr), r));
                 }
                 Inline::Control { text: result, fmt, .. } => self.run(result, fmt, out),
                 Inline::Figure(_)
