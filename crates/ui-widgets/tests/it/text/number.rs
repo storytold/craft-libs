@@ -744,6 +744,22 @@ fn popup_slider_initial_open_access_diagnostic() {
     use std::cell::Cell;
     use std::rc::Rc;
 
+    let mut clicked = Fixture::new(|ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(200.0);
+            NumberField::new("Opacity", Bind::given(Some(50.0)))
+                .range(0.0..=100.0)
+                .popup_slider(0.0..=100.0)
+                .popup_slider_place(PopupSliderPlace::UnderThumb)
+                .show(ui);
+        });
+    });
+    clicked.room(Vec2::new(480.0, 180.0)).settle();
+    let clicked_button = *clicked.by_role(Role::BUTTON).first().expect("the clicked UnderThumb slider button");
+    clicked.click(&clicked_button).settle();
+    let click_snapshot = popup_slider_access_snapshot(&clicked, &clicked_button);
+    let click_open = !clicked.by_role(Role::SLIDER).is_empty();
+
     let mut under_thumb = Fixture::new(|ui| {
         ui.horizontal(|ui| {
             ui.add_space(200.0);
@@ -794,8 +810,8 @@ fn popup_slider_initial_open_access_diagnostic() {
     let control_under_thumb = popup_slider_access_snapshot(&control, &control_button);
     let control_stays_open = !control.by_role(Role::SLIDER).is_empty();
     assert!(
-        pointer_open && access_open && control_open && control_stays_open,
-        "UnderThumb pointer open (open={pointer_open}): {pointer_trace:?}; Collapse: {after_collapse}; Expand without pointer press (open={access_open}): {after_expand}; FieldAligned→UnderThumb control (open={control_open} then {control_stays_open}): {control_aligned}; {control_under_thumb}"
+        click_open && pointer_open && access_open && control_open && control_stays_open,
+        "Fixture::click UnderThumb finite midpoint (open={click_open}): {click_snapshot}; stepped pointer open (open={pointer_open}): {pointer_trace:?}; Collapse: {after_collapse}; Expand without pointer press (open={access_open}): {after_expand}; FieldAligned→UnderThumb control (open={control_open} then {control_stays_open}): {control_aligned}; {control_under_thumb}"
     );
 }
 
