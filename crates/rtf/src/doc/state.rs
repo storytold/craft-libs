@@ -234,6 +234,12 @@ pub(super) struct St {
     pub(super) ilvl: u8,
     pub(super) outline: Option<u8>,
     pub(super) pagebb: bool,
+    /// `\keepn` (`Some(true)`) or `\keepn0` (`Some(false)`): keep the paragraph with the next one
+    /// (`w:keepNext`); none set follows the paragraph style.
+    pub(super) keepn: Option<bool>,
+    /// `\keep` (`Some(true)`) or `\keep0` (`Some(false)`): keep the paragraph's lines together
+    /// (`w:keepLines`); none set follows the paragraph style.
+    pub(super) keep: Option<bool>,
     /// Widow control for this paragraph: `\widctlpar` on, `\nowidctlpar` off, none set
     /// follows the document-level `\widowctrl` (`w:widowControl`).
     pub(super) widctlpar: Option<bool>,
@@ -279,6 +285,8 @@ impl Default for St {
             ilvl: 0,
             outline: None,
             pagebb: false,
+            keepn: None,
+            keep: None,
             widctlpar: None,
             widow_doc: false,
             field: None,

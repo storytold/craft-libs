@@ -788,6 +788,14 @@ impl Writer {
         if p.page_break {
             out.push_str("\\pagebb");
         }
+        // A heading's `\keepn` comes with its kind's words below; the other kinds write it here.
+        if p.keep_next && !matches!(p.kind, Kind::Heading(_)) {
+            out.push_str("\\keepn");
+        }
+        // `\pard\plain` above cleared the properties, so `\keep` needs no `\keep0` counterpart.
+        if p.extra.as_ref().is_some_and(|x| x.keep_lines == Some(true)) {
+            out.push_str("\\keep");
+        }
         // Widow control is written either way: a paragraph without the words follows the
         // document's `\widowctrl`, which the reader leaves off unless the file asks for it.
         let widow_off = p.extra.as_ref().is_some_and(|x| x.widow_control == Some(false));
@@ -1007,8 +1015,9 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         d
     });
     let doc = shown.as_ref().unwrap_or(doc);
-    // `chars` keeps hidden text (`\v`) in the run's extra properties for the writer.
-    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, ..Default::default() });
+    // `chars` keeps hidden text (`\v`) in the run's extra properties for the writer; `paras`
+    // keeps paragraph extras such as `\keep` (keep lines together); `\keepn` is a field of `Para`.
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, paras: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
     let mut w = Writer {
         styles: doc.styles.clone(),

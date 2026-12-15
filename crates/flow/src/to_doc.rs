@@ -165,6 +165,9 @@ fn para_props(p: &Para, list_num: Option<u32>) -> ParaProps {
     if p.rtl {
         out.bidi = Some(true);
     }
+    if p.keep_next {
+        out.keep_next = Some(true);
+    }
     let sp = p.spacing;
     out.space_before = sp.before;
     out.space_after = sp.after;
@@ -571,9 +574,6 @@ impl<'a> Builder<'a> {
             };
             let old = para_props(&c.old, old_num);
             out.props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, &c.mark), old);
-        }
-        if p.keep_next {
-            out.props.keep_next = Some(true);
         }
         out.section.clone_from(&p.section);
         // A legacy paragraph-mark target belongs to its sole drawing, not to an unlinked neighbor.

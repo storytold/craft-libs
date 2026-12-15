@@ -1220,6 +1220,31 @@ fn old_paragraph_formatting_keeps_its_widow_control() {
     assert_eq!(change.old.formatting().widow_control, Some(false), "Reject does not turn it on");
 }
 
+/// A tracked paragraph formatting change keeps the old formatting's keep with next and keep
+/// lines together: `\oldpprops` writes the previous `\keepn` and `\keep` and reads them back.
+#[test]
+fn old_paragraph_formatting_keeps_its_keep_flags() {
+    use craft_wordmodel::props::{CharProps, ParaProps, PropChange};
+    use craft_wordmodel::{Align, Revision, RevisionKind};
+    // Bob centred a paragraph that was kept with the next one and had its lines kept together.
+    let mut p = craft_wordmodel::Paragraph::with_text("Centred", CharProps::default());
+    p.props.align = Some(Align::Center);
+    p.props.keep_next = Some(false);
+    p.props.keep_lines = Some(false);
+    p.props.fmt_change =
+        PropChange::boxed(0, ParaProps { align: Some(Align::Right), keep_next: Some(true), keep_lines: Some(true), ..Default::default() });
+    let doc = doc_with(vec![p], vec![Revision::new(RevisionKind::Format, "Bob", "2025-01-02T08:05:00Z")]);
+    let rtf = export(&doc);
+    let old = rtf.split("{\\*\\oldpprops").nth(1).and_then(|s| s.split('}').next()).expect("old paragraph properties");
+    assert!(old.contains("\\keepn"), "the old snapshot writes keep with next: {rtf}");
+    assert!(old.contains("\\keep"), "the old snapshot writes keep lines together: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = doc_paras(&back)[0];
+    let change = p.props.fmt_change.as_deref().expect("paragraph formatting change read back");
+    assert_eq!(change.old.keep_next, Some(true), "old keep with next is read back");
+    assert_eq!(change.old.keep_lines, Some(true), "old keep lines together is read back");
+}
+
 #[test]
 fn paragraph_mark_revisions_round_trip() {
     use craft_wordmodel::props::CharProps;
@@ -2934,4 +2959,142 @@ fn widow_control_off_survives_in_a_footnote() {
     let back = import(rtf.as_bytes()).unwrap();
     assert_eq!(doc_paras(&back)[0].props.widow_control, Some(false));
     assert_eq!(note_widow(&back), Some(Some(false)), "the note stays off");
+}
+
+/// `\keepn` keeps a paragraph with the next one and `\keep` keeps its lines together
+/// (OOXML `w:keepNext`/`w:keepLines`); a paragraph without them stays clear (#7097).
+#[test]
+fn keep_and_keepn_are_read() {
+    let d = import(br"{\rtf1\ansi\pard\keepn Heading\par\pard\keep Body\par\pard Plain\par}").unwrap();
+    let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 3, "{:?}", d.body.len());
+    assert_eq!(paras[0].props.keep_next, Some(true), "keepn sets keep_next");
+    assert_eq!(paras[1].props.keep_lines, Some(true), "keep keeps the lines together");
+    assert_eq!(paras[2].props.keep_next, None, "a paragraph without the words stays clear");
+    assert_eq!(paras[2].props.keep_lines, None, "a paragraph without the words stays clear");
+}
+
+fn keep_flags(d: &Document) -> Vec<(Option<bool>, Option<bool>)> {
+    d.body.iter().filter_map(|b| b.as_para()).map(|p| (p.props.keep_lines, p.props.keep_next)).collect()
+}
+
+#[test]
+fn keep_flags_survive_a_save_and_end_with_the_paragraph() {
+    let d = import(br"{\rtf1\ansi\pard\keep A\par\pard\keepn B\par\pard\keep\keepn C\par\pard D\par}").unwrap();
+    let read = keep_flags(&d);
+    assert_eq!(read[0].0, Some(true));
+    assert_eq!(read[1].1, Some(true));
+    assert_eq!((read[2].0, read[2].1), (Some(true), Some(true)));
+    // `\pard` ends them.
+    assert_ne!(read[3].0, Some(true));
+    assert_ne!(read[3].1, Some(true));
+    assert_eq!(keep_flags(&import(export(&d).as_bytes()).unwrap()), read);
+}
+
+/// A heading's style already keeps it with the next paragraph: its own `\keep` adds the word
+/// for its lines without writing a second `\keepn`.
+#[test]
+fn a_heading_keeps_its_lines_without_a_second_keepn() {
+    let d = import(br"{\rtf1\ansi{\stylesheet{\s0 Normal;}{\s1 heading 1;}}\pard\s1\keep Heading\par\pard Body\par}").unwrap();
+    let out = export(&d);
+    let heading = out.split("\\pard\\plain\\s1").nth(1).and_then(|s| s.split("\\par\n").next()).unwrap();
+    assert_eq!(heading.matches("\\keepn").count(), 1, "{out}");
+    // `\keep` is the word apart from `\keepn`; widow control may sit between it and `\sb240`.
+    assert_eq!(heading.matches("\\keep").count(), 2, "the heading writes its own \\keep: {out}");
+    assert_eq!(keep_flags(&import(out.as_bytes()).unwrap())[0], (Some(true), Some(true)));
+}
+
+/// `\keep` and `\keepn` in a paragraph style reach its paragraphs, through `\sbasedon` too (a
+/// child with no keep words of its own inherits both), while a direct `\keep0`/`\keepn0` wins
+/// over the style and a direct `\keep`/`\keepn` wins over a style that turns them off.
+#[test]
+fn keep_and_keepn_from_a_paragraph_style_are_read() {
+    let d = import(
+        br"{\rtf1\ansi{\stylesheet{\s0 Normal;}{\s1\keep\keepn Base;}{\s2\sbasedon1\keepn0 Child;}{\s3\keep0\keepn0 Off;}{\s4\sbasedon1 Heir;}}\pard\s1 Styled\par\pard\s4 Heir\par\pard\s2\keep0 Child\par\pard\s0 Plain\par\pard\s3\keep\keepn Direct\par}",
+    )
+    .unwrap();
+    let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 5, "{:?}", d.body.len());
+    assert_eq!(paras[0].props.keep_lines, Some(true), "the style's keep carries");
+    assert_eq!(paras[0].props.keep_next, Some(true), "the style's keepn carries");
+    // A child style with no keep words of its own inherits both from its `\sbasedon` base.
+    assert_eq!(paras[1].props.keep_lines, Some(true), "the child style inherits its base's keep");
+    assert_eq!(paras[1].props.keep_next, Some(true), "the child style inherits its base's keepn");
+    // `\keepn0` in the child style turns the base's keepn off; direct `\keep0` turns keep off.
+    assert_eq!(paras[2].props.keep_next, None, "the child style's keepn0 wins over its base");
+    assert_eq!(paras[2].props.keep_lines, None, "the paragraph's keep0 wins over the style");
+    assert_eq!(paras[3].props.keep_next, None, "style flags do not leak to Normal");
+    assert_eq!(paras[3].props.keep_lines, None, "style flags do not leak to Normal");
+    assert_eq!(paras[4].props.keep_next, Some(true), "direct keepn wins over the style's keepn0");
+    assert_eq!(paras[4].props.keep_lines, Some(true), "direct keep wins over the style's keep0");
+}
+
+/// Widow control off through the document default survives RTF export when the paragraph also
+/// has `\keep` (so paragraph extras are on); a direct `\widow_control = true` still wins.
+#[test]
+fn widow_control_off_from_the_document_default_survives_export_with_paragraph_extras() {
+    use craft_wordmodel::props::{TabAlign, TabLeader, TabStop};
+    // The document default turns widow control off; the paragraph is kept together and has a
+    // tab stop, so the export needs paragraph extras (`paras: true`).
+    let mut kept = craft_wordmodel::Paragraph::with_text("Kept", CharProps::default());
+    kept.props.keep_lines = Some(true);
+    kept.props.tabs = Some(vec![TabStop { pos: 36.0, align: TabAlign::Left, leader: TabLeader::None }]);
+    let mut forced = craft_wordmodel::Paragraph::with_text("Forced", CharProps::default());
+    forced.props.keep_lines = Some(true);
+    forced.props.widow_control = Some(true);
+    let mut doc = doc_with(vec![kept, forced], Vec::new());
+    let mut styles = (*doc.styles).clone();
+    styles.default_para.widow_control = Some(false);
+    doc.styles = std::sync::Arc::new(styles);
+    let rtf = export(&doc);
+    let line = |needle: &str| rtf.lines().find(|l| l.contains(needle)).unwrap_or_else(|| panic!("no paragraph {needle}: {rtf}"));
+    assert!(line("Kept").contains("\\nowidctlpar"), "the inherited widow control off is written: {rtf}");
+    assert!(line("Kept").contains("\\keep"), "the paragraph extras are still written: {rtf}");
+    assert!(line("Forced").contains("\\widctlpar"), "a direct on value is written: {rtf}");
+    assert!(!line("Forced").contains("\\nowidctlpar"), "a direct on value is not turned off: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let paras = doc_paras(&back);
+    assert_eq!(paras[0].props.widow_control, Some(false), "the paragraph keeps the inherited off value");
+    assert_eq!(paras[0].props.keep_lines, Some(true), "keep lines still survives");
+    assert_eq!(paras[1].props.widow_control, Some(true), "the direct on value survives");
+}
+
+/// A tracked paragraph change whose old formatting inherits widow control off from a style (no
+/// direct value) keeps it in `\oldpprops` alongside `\keep`.
+#[test]
+fn tracked_old_widow_control_off_from_a_style_survives_export_with_paragraph_extras() {
+    use craft_wordmodel::props::{ParaProps, PropChange};
+    use craft_wordmodel::styles::{Style, StyleKind};
+    use craft_wordmodel::{Align, Revision, RevisionKind};
+    // A paragraph style turns widow control off; the paragraph and its old formatting inherit it
+    // and keep their lines together.
+    let mut p = craft_wordmodel::Paragraph::with_text("Centred", CharProps::default());
+    p.props.style = Some("Loose".into());
+    p.props.align = Some(Align::Center);
+    p.props.keep_lines = Some(true);
+    p.props.fmt_change =
+        PropChange::boxed(0, ParaProps { align: Some(Align::Right), keep_lines: Some(true), style: Some("Loose".into()), ..Default::default() });
+    let mut doc = doc_with(vec![p], vec![Revision::new(RevisionKind::Format, "Bob", "2025-01-02T08:05:00Z")]);
+    let mut styles = (*doc.styles).clone();
+    styles.upsert(Style {
+        id: "Loose".into(),
+        name: "Loose".into(),
+        kind: StyleKind::Paragraph,
+        para: ParaProps { widow_control: Some(false), ..Default::default() },
+        ..Default::default()
+    });
+    doc.styles = std::sync::Arc::new(styles);
+    let rtf = export(&doc);
+    let line = rtf.lines().find(|l| l.contains("Centred")).expect("paragraph");
+    assert!(line.contains("\\nowidctlpar"), "the paragraph writes the inherited widow control off: {rtf}");
+    let old = rtf.split("{\\*\\oldpprops").nth(1).and_then(|s| s.split('}').next()).expect("old paragraph properties");
+    assert!(old.contains("\\nowidctlpar"), "the old snapshot writes the inherited widow control off: {rtf}");
+    assert!(old.contains("\\keep"), "the old snapshot writes keep lines together: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = doc_paras(&back)[0];
+    assert_eq!(p.props.widow_control, Some(false), "the paragraph keeps the inherited off value");
+    assert_eq!(p.props.keep_lines, Some(true), "keep lines survives");
+    let change = p.props.fmt_change.as_deref().expect("paragraph formatting change read back");
+    assert_eq!(change.old.widow_control, Some(false), "the old snapshot keeps the inherited off value");
+    assert_eq!(change.old.keep_lines, Some(true), "the old snapshot keeps keep lines together");
 }
