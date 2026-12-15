@@ -289,7 +289,7 @@ impl<'a> Button<'a> {
     /// whose Option types characters, and not over a painted text, which marks its own. The first character that
     /// types the letter.
     fn shown_access_key(&self, cx: &Cx<'_, Self>) -> Option<usize> {
-        let letter = cx.resolved.access_key.filter(|_| self.painted.is_none())?;
+        let letter = cx.resolved.access_key().filter(|_| self.painted.is_none())?;
         if !cx.modifiers().alt || cx.env.shell().os.is_mac() {
             return None;
         }

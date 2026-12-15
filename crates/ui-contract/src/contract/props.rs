@@ -344,6 +344,11 @@ impl Resolved<'_> {
         self.sizing
     }
 
+    /// The letter that activates the component from the keyboard (`Props::access_key`), if any.
+    pub const fn access_key(&self) -> Option<char> {
+        self.access_key
+    }
+
     /// The text of the component's own tooltip as the tooltip shows it: its disabled text while the component is
     /// disabled. `None` when the component has no tooltip.
     pub fn tooltip_text(&self, env: &crate::runtime::env::EnvView<'_>) -> Option<String> {
