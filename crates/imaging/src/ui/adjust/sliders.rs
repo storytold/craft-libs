@@ -142,11 +142,13 @@ impl AdjustField {
             slider = slider.number_codec(codec);
         }
         if let Some(template) = &self.signed_unitless_range_tip {
-            // The bounds are written as the field writes its value: in the locale's digits and decimal mark.
+            // The bounds are written in the locale's digits and decimal mark, as the field writes its value, but with
+            // the places each bound needs as well as the step's: a coarser step would round a fractional bound to a
+            // number outside the range. A whole bound keeps no decimals.
             let units = Env::of(ui).units();
-            let places = 0..=decimals_for_step(self.stride());
-            let min = units.number_ungrouped(*self.range.start(), places.clone());
-            let max = units.number_ungrouped(*self.range.end(), places);
+            let step_places = decimals_for_step(self.stride());
+            let bound = |n: f64| units.number_ungrouped(n, 0..=step_places.max(decimals_for_step(n)));
+            let (min, max) = (bound(*self.range.start()), bound(*self.range.end()));
             let tooltip = template.fill(&[("min", &min), ("max", &max)]);
             slider = slider.explicit_plus().unit_placement(UnitPlacement::After).controls_tooltip(tooltip);
         }
