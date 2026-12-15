@@ -366,8 +366,19 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     assert_whole_picture(&mut fixture);
     let fitted_width = painted(&mut fixture).0.width();
     fixture.window(Vec2::new(1440.0, 1000.0)).settle();
+    let available_well = fixture.by_label("Preview").expect("the preview well before room growth").rect;
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog to resize after room growth").rect;
+    fixture.drag_at(dialog.right_bottom() - Vec2::splat(1.0), Vec2::new(180.0, 100.0)).idle(4);
+    let grown_well = fixture.by_label("Preview").expect("the enlarged preview well").rect;
+    assert!(
+        grown_well.width() > available_well.width() + 50.0,
+        "the enlarged dialog provides a wider limiting well: {available_well:?} -> {grown_well:?}"
+    );
     let larger_fitted_width = painted(&mut fixture).0.width();
-    assert!(larger_fitted_width > fitted_width + 10.0, "a double-clicked Fit view follows the larger well: {fitted_width} -> {larger_fitted_width}");
+    assert!(
+        larger_fitted_width > fitted_width + 10.0,
+        "a double-clicked Fit view follows the enlarged well: {fitted_width} -> {larger_fitted_width}"
+    );
     assert_whole_picture(&mut fixture);
 
     let width = fixture.by_label("Width").expect("export width");
