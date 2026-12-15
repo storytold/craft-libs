@@ -90,3 +90,18 @@ fn enter_and_click_each_pick_one_exact_matching_style() {
         assert!(fx.by_label("Inter SemiBold").is_none(), "choosing the face closes the results");
     }
 }
+
+/// Enter on a query that is a family's whole name commits the typed name: the family alone, no style, as a name
+/// typed without the list does. A partial query's Enter still picks the lead face.
+#[trial]
+fn enter_on_a_whole_family_name_picks_the_family_alone() {
+    let (mut fx, edits) = query("inter");
+    assert!(fx.by_label("Inter Regular").is_some(), "the search lists the faces");
+    fx.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(edits.borrow().picks, [("Inter".into(), None)]);
+
+    let (mut fx, edits) = query("inte");
+    fx.key(Key::Enter, Modifiers::NONE).settle();
+    let picks = &edits.borrow().picks;
+    assert!(matches!(&picks[..], [(family, Some(_))] if family == "Inter"), "a partial name picks the lead face: {picks:?}");
+}
