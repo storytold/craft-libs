@@ -5,7 +5,7 @@ use super::{Dropped, ImageItem, Item, Limits, Paint, PathItem, Stroke, Used};
 use hayro_interpret::font::Glyph;
 use hayro_interpret::pattern::Pattern;
 use hayro_interpret::{BlendMode, ClipPath, Device, FillRule, GlyphDrawMode, Image, ImageData, LumaData, PathDrawMode, SoftMask, StrokeProps};
-use kurbo::{Affine, BezPath};
+use kurbo::{Affine, BezPath, PathEl, Rect, Shape};
 use std::collections::HashSet;
 
 pub(super) struct Collector<'f> {
@@ -23,7 +23,16 @@ pub(super) struct Collector<'f> {
     /// Glyphs filled by the current text operator, which its stroke pass (`2 Tr`) draws again.
     filled_glyphs: HashSet<(u128, i64, i64)>,
     stroking_glyphs: bool,
+    /// The open clip paths, innermost last.
+    clips: Vec<Clip>,
     exceeded: bool,
+}
+
+/// An open clip path, counted once the first item drawn under it may be cut by it.
+struct Clip {
+    /// The clip's area when it is an axis-aligned rectangle, which an item inside it isn't cut by.
+    rect: Option<Rect>,
+    counted: bool,
 }
 
 impl<'f> Collector<'f> {
@@ -40,6 +49,7 @@ impl<'f> Collector<'f> {
             last_fill: None,
             filled_glyphs: HashSet::new(),
             stroking_glyphs: false,
+            clips: Vec::new(),
             exceeded: false,
         }
     }
@@ -70,6 +80,17 @@ impl<'f> Collector<'f> {
         true
     }
 
+    /// Count each open clip that an item with `bounds` may be cut by; a rectangle containing
+    /// the item (a form's `/BBox`, a page-sized clip) cuts nothing.
+    fn clipped(&mut self, bounds: Rect) {
+        for clip in self.clips.iter_mut().filter(|clip| !clip.counted) {
+            if clip.rect.is_none_or(|rect| rect.union(bounds) != rect) {
+                clip.counted = true;
+                self.dropped.clips += 1;
+            }
+        }
+    }
+
     /// The solid colour of `paint` with the group opacity applied, or `None` for a pattern
     /// paint (counted) or a fully transparent colour.
     fn solid(&mut self, paint: &hayro_interpret::Paint<'_>) -> Option<Paint> {
@@ -98,6 +119,9 @@ impl<'f> Collector<'f> {
             return None;
         }
         self.used.elements += elements;
+        self.clipped(path.bounding_box());
+        // Glyphs drawn after this item go in front of it, so they start a new line.
+        self.lines.close();
         self.items.push(Item::Path(PathItem { path, fill, stroke, even_odd }));
         Some(self.items.len() - 1)
     }
@@ -126,11 +150,15 @@ impl<'f> Collector<'f> {
         if glyph.unmapped {
             self.dropped.unmapped_glyphs += 1;
         }
-        if self.used.glyphs >= self.limits.max_glyphs {
+        // The text bytes bound the output too: one glyph's Unicode mapping can be any length.
+        let bytes = glyph.text.len().saturating_add(1);
+        if self.used.glyphs >= self.limits.max_glyphs || self.used.text_bytes.saturating_add(bytes) > self.limits.max_text_bytes {
             self.exceeded = true;
             return;
         }
         self.used.glyphs += 1;
+        self.used.text_bytes += bytes;
+        self.clipped(glyph.bounds());
         if let Some(line) = self.lines.append(&glyph, &mut self.items)
             && self.take_item()
         {
@@ -146,7 +174,8 @@ impl<'f> Collector<'f> {
             return;
         }
         let mut decoded = None;
-        image.with_rgba(|data, alpha| decoded = rgba_of(&data, alpha.as_ref()).map(|rgba| (rgba, data.scale_factors())), None);
+        let budget = self.pixels_left();
+        image.with_rgba(|data, alpha| decoded = rgba_of(&data, alpha.as_ref(), budget).map(|rgba| (rgba, data.scale_factors())), None);
         let Some(((width, height, rgba), scale)) = decoded else {
             self.dropped.images += 1;
             return;
@@ -162,10 +191,11 @@ impl<'f> Collector<'f> {
         }
         let mut decoded = None;
         let mut pattern = None;
+        let budget = self.pixels_left();
         image.with_stencil(
             |mask, paint| match paint {
                 hayro_interpret::Paint::Color(color) => {
-                    decoded = stencil_rgba(&mask, color.to_rgba().to_rgba8()).map(|pixels| (pixels, mask.scale_factors));
+                    decoded = stencil_rgba(&mask, color.to_rgba().to_rgba8(), budget).map(|pixels| (pixels, mask.scale_factors));
                 }
                 hayro_interpret::Paint::Pattern(kind) => pattern = Some(matches!(kind.as_ref(), Pattern::Shading(_))),
             },
@@ -186,6 +216,10 @@ impl<'f> Collector<'f> {
         self.push_image(width, height, rgba, transform, scale);
     }
 
+    fn pixels_left(&self) -> u64 {
+        self.limits.max_image_pixels.saturating_sub(self.used.pixels)
+    }
+
     fn push_image(&mut self, width: u32, height: u32, mut rgba: Vec<u8>, transform: Affine, (sx, sy): (f32, f32)) {
         let pixels = u64::from(width).saturating_mul(u64::from(height));
         if self.used.pixels.saturating_add(pixels) > self.limits.max_image_pixels {
@@ -203,6 +237,8 @@ impl<'f> Collector<'f> {
         }
         self.used.pixels += pixels;
         let xf = transform * Affine::scale_non_uniform(f64::from(sx), f64::from(sy));
+        self.clipped(xf.transform_rect_bbox(Rect::new(0.0, 0.0, f64::from(width), f64::from(height))));
+        self.lines.close();
         self.items.push(Item::Image(ImageItem { width, height, rgba, xf }));
     }
 
@@ -225,7 +261,7 @@ impl<'a> Device<'a> for Collector<'_> {
 
     fn draw_path(&mut self, path: &BezPath, transform: Affine, paint: &hayro_interpret::Paint<'a>, mode: &PathDrawMode) {
         self.not_text();
-        if self.hidden() || path.is_empty() {
+        if self.exceeded || self.hidden() || path.is_empty() {
             self.last_fill = None;
             return;
         }
@@ -250,8 +286,8 @@ impl<'a> Device<'a> for Collector<'_> {
         }
     }
 
-    fn push_clip_path(&mut self, _: &ClipPath) {
-        self.dropped.clips += 1;
+    fn push_clip_path(&mut self, clip: &ClipPath) {
+        self.clips.push(Clip { rect: rectangle(&clip.path), counted: false });
     }
 
     fn push_transparency_group(&mut self, opacity: f32, mask: Option<SoftMask<'a>>, _: BlendMode) {
@@ -271,7 +307,7 @@ impl<'a> Device<'a> for Collector<'_> {
         mode: &GlyphDrawMode,
     ) {
         self.last_fill = None;
-        if self.hidden() {
+        if self.exceeded || self.hidden() {
             return;
         }
         let full = transform * glyph_transform;
@@ -300,7 +336,7 @@ impl<'a> Device<'a> for Collector<'_> {
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
         self.not_text();
         self.last_fill = None;
-        if self.hidden() {
+        if self.exceeded || self.hidden() {
             return;
         }
         match image {
@@ -309,7 +345,9 @@ impl<'a> Device<'a> for Collector<'_> {
         }
     }
 
-    fn pop_clip_path(&mut self) {}
+    fn pop_clip_path(&mut self) {
+        self.clips.pop();
+    }
 
     fn pop_transparency_group(&mut self) {
         self.opacity.pop();
@@ -340,10 +378,10 @@ fn stroke_style(props: &StrokeProps, transform: Affine) -> Stroke {
 
 /// The image as straight-alpha RGBA8, with its width and height. A mask of another size than the
 /// image is sampled at the nearest pixel.
-fn rgba_of(data: &ImageData, alpha: Option<&LumaData>) -> Option<(u32, u32, Vec<u8>)> {
+fn rgba_of(data: &ImageData, alpha: Option<&LumaData>, budget: u64) -> Option<(u32, u32, Vec<u8>)> {
     let (width, height) = (data.width(), data.height());
     let pixels = usize::try_from(width).ok()?.checked_mul(usize::try_from(height).ok()?)?;
-    if pixels == 0 {
+    if pixels == 0 || u64::try_from(pixels).ok()? > budget {
         return None;
     }
     let mut out = Vec::with_capacity(pixels.checked_mul(4)?);
@@ -387,9 +425,9 @@ fn apply_mask(rgba: &mut [u8], width: u32, height: u32, mask: &LumaData) {
 }
 
 /// A stencil mask as an image of its paint colour, with the mask as coverage.
-fn stencil_rgba(mask: &LumaData, [r, g, b, a]: [u8; 4]) -> Option<(u32, u32, Vec<u8>)> {
+fn stencil_rgba(mask: &LumaData, [r, g, b, a]: [u8; 4], budget: u64) -> Option<(u32, u32, Vec<u8>)> {
     let pixels = usize::try_from(mask.width).ok()?.checked_mul(usize::try_from(mask.height).ok()?)?;
-    if pixels == 0 || mask.data.len() < pixels {
+    if pixels == 0 || mask.data.len() < pixels || u64::try_from(pixels).ok()? > budget {
         return None;
     }
     let mut out = Vec::with_capacity(pixels.checked_mul(4)?);
@@ -398,4 +436,13 @@ fn stencil_rgba(mask: &LumaData, [r, g, b, a]: [u8; 4]) -> Option<(u32, u32, Vec
         out.extend_from_slice(&[r, g, b, u8::try_from(alpha).unwrap_or(u8::MAX)]);
     }
     Some((mask.width, mask.height, out))
+}
+
+/// The area of `path` when it is an axis-aligned rectangle: straight edges enclosing all of its
+/// bounding box.
+fn rectangle(path: &BezPath) -> Option<Rect> {
+    let bounds = path.bounding_box();
+    let straight = path.elements().iter().all(|element| matches!(element, PathEl::MoveTo(_) | PathEl::LineTo(_) | PathEl::ClosePath));
+    let area = bounds.area();
+    (straight && area.is_finite() && (path.area().abs() - area).abs() <= 1e-6 * area.max(1.0)).then_some(bounds)
 }

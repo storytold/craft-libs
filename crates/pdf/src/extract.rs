@@ -34,6 +34,8 @@ pub struct Limits {
     pub max_path_elements: usize,
     /// Most glyphs returned as text.
     pub max_glyphs: usize,
+    /// Most bytes of text returned (UTF-8): a glyph's Unicode mapping can be any length.
+    pub max_text_bytes: usize,
     /// Most image pixels returned; images past the budget are left out and counted.
     pub max_image_pixels: u64,
 }
@@ -46,6 +48,7 @@ impl Default for Limits {
             max_items: 200_000,
             max_path_elements: 2_000_000,
             max_glyphs: 2_000_000,
+            max_text_bytes: 16 * 1024 * 1024,
             max_image_pixels: 64_000_000,
         }
     }
@@ -73,15 +76,14 @@ pub enum Error {
         /// The requested index.
         index: usize,
     },
-    /// The output exceeds [`Limits::max_items`], [`Limits::max_path_elements`] or
-    /// [`Limits::max_glyphs`].
+    /// The output exceeds [`Limits::max_items`], [`Limits::max_path_elements`],
+    /// [`Limits::max_glyphs`] or [`Limits::max_text_bytes`].
     #[error("PDF page content exceeds configured limit")]
     OutputLimit,
 }
 
 /// The pages extracted from one PDF.
 #[derive(Debug, Clone)]
-#[non_exhaustive]
 pub struct Document {
     /// The pages, in document order (one page for [`extract_page`]).
     pub pages: Vec<Page>,
@@ -91,7 +93,6 @@ pub struct Document {
 
 /// One page's content.
 #[derive(Debug, Clone)]
-#[non_exhaustive]
 pub struct Page {
     /// The page size in points: the crop box with `/UserUnit` and rotation applied. The page
     /// spans `(0, 0)` to `(width, height)`.
@@ -104,7 +105,6 @@ pub struct Page {
 
 /// Counts of the content left out of a page, or changed to fit the model.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct Dropped {
     /// Paints with a shading (shading patterns and the `sh` operator).
     pub shadings: usize,
@@ -112,7 +112,8 @@ pub struct Dropped {
     pub patterns: usize,
     /// Soft masks, ignored: what they mask is returned unmasked.
     pub soft_masks: usize,
-    /// Clip paths, not applied: what they clip is returned whole.
+    /// Clip paths that may cut something drawn under them, not applied: what they clip is
+    /// returned whole. A rectangle containing everything drawn under it isn't counted.
     pub clips: usize,
     /// Images over the pixel budget or that don't decode.
     pub images: usize,
@@ -144,7 +145,6 @@ pub struct Paint {
 
 /// A stroke style in page space.
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 pub struct Stroke {
     /// Line width in points, scaled by the transform (by the square root of its determinant
     /// when the scale isn't uniform). 0 is the PDF hairline: the thinnest line a device draws.
@@ -163,7 +163,6 @@ pub struct Stroke {
 
 /// A path in page space. A path the PDF fills and then strokes (`B`, `b`) is one item.
 #[derive(Debug, Clone)]
-#[non_exhaustive]
 pub struct PathItem {
     /// The geometry, in page space.
     pub path: BezPath,
@@ -177,7 +176,6 @@ pub struct PathItem {
 
 /// A raster image.
 #[derive(Debug, Clone)]
-#[non_exhaustive]
 pub struct ImageItem {
     /// Width in pixels.
     pub width: u32,
@@ -193,7 +191,6 @@ pub struct ImageItem {
 
 /// A line of text: glyphs on one baseline, in the order the PDF draws them.
 #[derive(Debug, Clone)]
-#[non_exhaustive]
 pub struct TextLine {
     /// The runs, in order along the baseline.
     pub runs: Vec<TextRun>,
@@ -208,7 +205,6 @@ pub struct TextLine {
 
 /// Adjacent glyphs of one line with the same font, size, paint and visibility.
 #[derive(Debug, Clone)]
-#[non_exhaustive]
 pub struct TextRun {
     /// The characters, from the font's `ToUnicode` map or its encoding. A space is inserted
     /// where the PDF leaves a gap between words without drawing a space.
@@ -226,6 +222,9 @@ pub struct TextRun {
     pub fill: Paint,
     /// The text is drawn invisibly (rendering mode 3), as over a scanned page.
     pub invisible: bool,
+    /// How far the run's baseline lies above the line's (the first glyph's), in points: positive
+    /// for a superscript, negative for a subscript.
+    pub rise: f64,
 }
 
 /// Open a PDF and extract every page.
@@ -244,6 +243,7 @@ struct Used {
     items: usize,
     elements: usize,
     glyphs: usize,
+    text_bytes: usize,
     pixels: u64,
 }
 
@@ -268,6 +268,8 @@ fn extract_selected(bytes: &[u8], limits: Limits, selected: Option<usize>) -> Re
                 truncation_flag.store(true, Ordering::Relaxed);
             }
         }),
+        // Annotations (comments, form fields, links) aren't page content.
+        render_annotations: false,
         ..InterpreterSettings::default()
     };
     let mut fonts = text::FontTable::default();

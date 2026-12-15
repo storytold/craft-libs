@@ -21,6 +21,9 @@ const MAX_FORMS: usize = 4096;
 pub(super) struct FontTable {
     fonts: HashMap<u128, FontInfo>,
     forms_seen: HashSet<u128>,
+    /// Resource dictionaries already scanned, by the cache keys of their font and XObject
+    /// dictionaries: pages often share them.
+    resources_seen: HashSet<(u128, u128)>,
 }
 
 #[derive(Clone, Default)]
@@ -33,6 +36,9 @@ pub(super) struct FontInfo {
 impl FontTable {
     /// Record the fonts of a page's resources and of the forms they draw.
     pub(super) fn scan(&mut self, resources: &Resources<'_>) {
+        if !self.resources_seen.insert((resources.fonts.cache_key(), resources.x_objects.cache_key())) {
+            return;
+        }
         self.scan_dicts(&resources.fonts, &resources.x_objects, 0);
     }
 
@@ -180,7 +186,11 @@ impl TextGlyph {
         })
     }
 
-    fn run(&self) -> TextRun {
+    pub(super) fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
+    fn run(&self, rise: f64) -> TextRun {
         TextRun {
             text: self.text.clone(),
             font_name: self.font.name.clone(),
@@ -189,12 +199,15 @@ impl TextGlyph {
             size: self.size,
             fill: self.fill,
             invisible: self.invisible,
+            rise,
         }
     }
 
-    fn joins(&self, run: &TextRun, run_key: u128) -> bool {
+    fn joins(&self, run: &TextRun, run_key: u128, rise: f64) -> bool {
+        let em = run.size.max(self.size);
         run_key == self.key
-            && (run.size - self.size).abs() <= 1e-3 * run.size.max(self.size)
+            && (run.size - self.size).abs() <= 1e-3 * em
+            && (run.rise - rise).abs() <= 0.05 * em
             && run.fill == self.fill
             && run.invisible == self.invisible
     }
@@ -213,11 +226,19 @@ struct OpenLine {
 }
 
 impl OpenLine {
-    /// Whether `glyph` continues the line: same direction, same baseline, and a gap under an em.
+    /// Whether `glyph` continues the line: same direction, a baseline within half an em (a
+    /// superscript or subscript stays on its line), and a gap under an em.
     fn continues(&self, glyph: &TextGlyph) -> bool {
         let em = self.size.max(glyph.size);
         let gap = (glyph.origin - self.end).dot(self.dir);
-        self.dir.dot(glyph.dir) > 0.9994 && self.dir.cross(glyph.origin - self.origin).abs() <= 0.4 * em && (-0.5 * em..=em).contains(&gap)
+        self.dir.dot(glyph.dir) > 0.9994 && self.rise(glyph).abs() <= 0.5 * em && (-0.5 * em..=em).contains(&gap)
+    }
+
+    /// How far `glyph`'s baseline lies above the line's, in points.
+    fn rise(&self, glyph: &TextGlyph) -> f64 {
+        // Page space has y down, so a baseline above the line's is a negative cross product.
+        let rise = -self.dir.cross(glyph.origin - self.origin);
+        if rise.abs() < 1e-3 * glyph.size { 0.0 } else { rise }
     }
 }
 
@@ -236,6 +257,7 @@ impl Lines {
             && let Some(Item::Text(line)) = items.get_mut(open.index)
         {
             let em = open.size.max(glyph.size);
+            let rise = open.rise(glyph);
             let gap = (glyph.origin - open.end).dot(open.dir);
             if gap > 0.2 * em
                 && !open.ends_with_space
@@ -245,8 +267,8 @@ impl Lines {
                 run.text.push(' ');
             }
             match line.runs.last_mut() {
-                Some(run) if glyph.joins(run, open.run_key) => run.text.push_str(&glyph.text),
-                _ => line.runs.push(glyph.run()),
+                Some(run) if glyph.joins(run, open.run_key, rise) => run.text.push_str(&glyph.text),
+                _ => line.runs.push(glyph.run(rise)),
             }
             line.bounds = line.bounds.union(glyph.bounds);
             open.end = glyph.end;
@@ -256,7 +278,12 @@ impl Lines {
             return None;
         }
         self.open = None;
-        Some(TextLine { runs: vec![glyph.run()], origin: glyph.origin, rotation: glyph.dir.atan2(), bounds: glyph.bounds })
+        Some(TextLine { runs: vec![glyph.run(0.0)], origin: glyph.origin, rotation: glyph.dir.atan2(), bounds: glyph.bounds })
+    }
+
+    /// End the open line: what is drawn next goes in front of it.
+    pub(super) fn close(&mut self) {
+        self.open = None;
     }
 
     /// The line `glyph` started is at `index` in the page's items.
