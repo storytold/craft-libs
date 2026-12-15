@@ -730,7 +730,7 @@ impl<'a> Canvas<'a> {
             if to_body {
                 keys.page = Some((step, mods));
             } else if let (Some(document), Some(key)) =
-                (self.document_bounds(), PageKey::of(step, mods, area.size(), PageKey::small_step(view.zoom, pixels_per_point)))
+                (self.document_bounds(), PageKey::of(step, mods, area.size(), PageKey::small_steps(&view, pixels_per_point)))
             {
                 let paged = self.apply_page_key(&mut view, key, document, self.scroll_bounds(cx));
                 jumped |= paged;

@@ -19,6 +19,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   them need the new field. Affected app: SoundCraft (a `Group` literal in `crates/engine/src/cmd/track.rs`, and an
   exhaustive `Session` pattern in `crates/engine/src/dirty.rs`).
 
+### craft-develop: a Highlights/Shadows detail radius that follows a wide source's pixel scale
+
+- New `local::base_detail_radius_capped(px_per_long, short_over_long)` and `local::BASE_DETAIL_ASPECT_MAX` (1.5):
+  the median radius of the Highlights/Shadows base with the long edge counted at most 1.5 short edges. A 14400 × 3600
+  panorama gets 8 px at full size instead of 22, as a 4:3 frame at the same pixel scale gets 7, so sky in dips of a
+  dark ridge narrower than about 45 px no longer takes the rock's base, which Highlights turned into light notches with
+  straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
+  `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
+  process.
 ### craft-ui-widgets
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
