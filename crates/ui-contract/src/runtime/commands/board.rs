@@ -506,6 +506,11 @@ fn holds(
 }
 
 /// The edits of the stop that holds key focus in `viewport`, and those of them that do nothing now.
+/// Whether `id` is an open layer whose keys are a dialog's: the root of a dialog an instance chain runs through.
+fn is_dialog_layer(ctx: &Context, id: Id) -> bool {
+    overlay::entry(ctx, id).is_some_and(|entry| entry.keys == OwnerClass::Dialog)
+}
+
 fn focused_edits(ctx: &Context, viewport: ViewportId) -> Option<(EditSet, EditSet)> {
     focus::record(ctx, viewport).keys.map(|keys| (keys.edits, keys.inactive))
 }
@@ -773,7 +778,7 @@ impl Board {
     /// Who answers for `command` ahead of the app: an instance inside the top modal layer that published its state,
     /// else the focused component when it takes the command as an edit (inside a modal layer, only when the focus
     /// is in it), else, outside the modal layers, the innermost instance around the focus that published its state
-    /// (a slide list's Select All with the focus in the list).
+    /// (a slide list's Select All with the focus in the list), within the modeless dialog the focus is in.
     fn declaring(&self, ctx: &Context, command: &CommandRef, from: &Vantage, reads: &mut Reads) -> Option<Declaration> {
         reads.focus = true;
         let dialog_open = from.modal_open || from.dialog_keys;
@@ -784,7 +789,10 @@ impl Board {
         }
         let viewport = pass::current_viewport(ctx);
         let around = || {
-            let (_, chain) = from.focused.iter().find(|(at, _)| *at == viewport).filter(|_| !dialog_open)?;
+            let (_, chain) = from.focused.iter().find(|(at, _)| *at == viewport).filter(|_| !from.modal_open)?;
+            // In a modeless dialog that owns the keys, the instances inside it answer (an editor window's Select All),
+            // never those it was declared inside, which lie behind it.
+            let chain = if from.dialog_keys { &chain[chain.iter().rposition(|id| is_dialog_layer(ctx, *id))?..] } else { &chain[..] };
             let published = |id: &&Id| self.published.contains_key(&(number, Some(**id)));
             chain.iter().rev().find(published).map(|id| Declaration::Instance(*id))
         };
