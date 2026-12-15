@@ -62,6 +62,27 @@ fn every_track_has_a_row_inside_the_overview() {
     );
 }
 
+/// A timeline with more tracks than the overview has point-tall rows for paints the tracks that fit, each run at least a
+/// point tall, and none for the rest (a large project's overview painted thousands of sub-point runs).
+#[trial]
+fn tracks_past_the_overviews_room_paint_no_runs() {
+    const TRACKS: usize = 400;
+    let palette = LabelPalette::default().0;
+    let tracks: Vec<_> =
+        (0..TRACKS).map(|track| vec![OverviewClip::new(TimeRange::new(seconds(0.0), seconds(20.0)), palette[track % palette.len()])]).collect();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let runs = overview_runs(&tracks, seconds(40.0), ui.available_width());
+        TimelineOverview::new("Overview", &runs, Bind::bound(&mut view), seconds(20.0)).show(ui);
+    });
+    fixture.room(ROOM);
+    fixture.settle();
+    let overview = overview_rect(&fixture);
+    let rows = run_rows(&fixture, overview, 4.0);
+    assert!(!rows.is_empty() && rows.len() < TRACKS, "the tracks that fit paint, the rest do not: {} of {TRACKS}", rows.len());
+    assert!(rows.iter().all(|row| row.height() >= 1.0 && overview.contains_rect(*row)), "each run is a point tall, inside {overview:?}");
+}
+
 /// The overview's rect: the one scroll bar the fixture shows.
 fn overview_rect(fixture: &Fixture) -> Rect {
     fixture.by_role(Role::SCROLL_BAR).into_iter().next().expect("the overview is a scroll bar").rect

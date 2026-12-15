@@ -24,6 +24,9 @@ use crate::time::{Tick, TimeRange, TimeView};
 /// (SoundCraft `universe.rs:25`, `:26`).
 const RUN_INSET: f32 = 0.5;
 const RUN_MIN_WIDTH: f32 = 1.0;
+/// The least height of a run, in points: a timeline with more tracks than the overview has room for at this height
+/// shows the tracks that fit, from the top (production loopcraft `overview.rs:17`, `:55-60`).
+const RUN_MIN_HEIGHT: f32 = 1.0;
 /// The overview's height, in control heights.
 const HEIGHT_IN_CONTROLS: f32 = 1.5;
 /// The overview's scroll part: the whole rect is its track, the window its thumb.
@@ -225,17 +228,21 @@ impl<'a> TimelineOverview<'a> {
 
     /// Where `run` sits on an overview in `rect` whose content ends at `end` seconds: its track's row of the band the
     /// window box overhangs, inset by [`RUN_INSET`] above and below, and its span mapped back to time through the runs'
-    /// span, then onto `rect` through `end`.
-    fn run_rect(&self, run: &OverviewRun, rect: Rect, style: &OverviewStyle, end: f64) -> Rect {
+    /// span, then onto `rect` through `end`. The rows share the band but are never shorter than a run of
+    /// [`RUN_MIN_HEIGHT`] needs; `None` for a run whose row that leaves below the band, which is not drawn.
+    fn run_rect(&self, run: &OverviewRun, rect: Rect, style: &OverviewStyle, end: f64) -> Option<Rect> {
         let band = rect.shrink2(Vec2::new(0.0, style.overhang));
-        let row = band.height() / self.runs.tracks.max(1) as f32;
+        let row = (band.height() / self.runs.tracks.max(1) as f32).max(RUN_MIN_HEIGHT + 2.0 * RUN_INSET);
+        let top = band.min.y + run.track as f32 * row;
+        if top + row > band.max.y {
+            return None;
+        }
         let share = if end > 0.0 { (self.runs.span.seconds() / end) as f32 } else { 0.0 };
         let stretch = if self.runs.width > 0.0 { rect.width() / self.runs.width * share } else { 0.0 };
-        let top = band.min.y + run.track as f32 * row;
-        Rect::from_min_max(
+        Some(Rect::from_min_max(
             pos2(rect.min.x + run.span.min * stretch, top + RUN_INSET),
             pos2(rect.min.x + run.span.max * stretch, top + row - RUN_INSET),
-        )
+        ))
     }
 }
 
@@ -348,7 +355,8 @@ impl Component for TimelineOverview<'_> {
         let draw = ui.draw();
         draw.fill(&PaintShape::Rect(rect, style.radius), style.track);
         for run in &self.runs.runs {
-            let shape = PaintShape::Rect(self.run_rect(run, rect, style, end), CornerRadius::ZERO);
+            let Some(run_rect) = self.run_rect(run, rect, style, end) else { continue };
+            let shape = PaintShape::Rect(run_rect, CornerRadius::ZERO);
             if run.muted {
                 draw.faded(Opacity::DISABLED, |draw| draw.data_fill(&shape, DataColor::new(run.color)));
             } else {
