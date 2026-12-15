@@ -10,5 +10,6 @@ pub(crate) mod page;
 pub(crate) mod path_setting;
 pub(crate) mod size;
 pub(crate) mod steps;
-pub(crate) mod tooltip;
 pub(crate) mod suggestions;
+pub(crate) mod title_search;
+pub(crate) mod tooltip;

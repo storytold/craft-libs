@@ -9,9 +9,10 @@ use super::search::{self, Listed};
 use super::window::PreferencesState;
 use super::words::PreferencesWords;
 use crate::contract::{
-    Bind, CollectionEvent, Gap, NoValue, Outcome, Pad, Pattern, Politeness, Props, Scroll, Show as _, ShowCollection as _, ShowContainer as _,
-    announce,
+    Bind, CollectionEvent, Gap, LeastWidth, NoValue, Outcome, Pad, Pattern, Politeness, Props, Scroll, Show as _, ShowCollection as _,
+    ShowContainer as _, announce,
 };
+use crate::dialog::TitleSlot;
 use crate::display::{Shade, Text};
 use crate::form::FieldGroup;
 use crate::layout::{CellAlign, GridFit};
@@ -88,6 +89,8 @@ pub struct PreferencesPage<'a> {
     /// where each card has its own, `<key>.reset.<page id>`.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
+    /// The room in the window's title row the search field shows in ([`PreferencesPage::search_in`]).
+    search_slot: Option<TitleSlot>,
 }
 
 /// What a [`PreferencesPage`] reports: its response, the colour the host should pick and the page shown.
@@ -135,13 +138,24 @@ struct PageRun {
 impl<'a> PreferencesPage<'a> {
     /// A page over the host's `state`, laid out as [`PreferencesLayout::Paged`].
     pub fn new(state: Bind<'a, PreferencesState>) -> Self {
-        PreferencesPage { state, layout: PreferencesLayout::default(), automation_key: None }
+        PreferencesPage { state, layout: PreferencesLayout::default(), automation_key: None, search_slot: None }
+    }
+
+    /// Shows the search field in `slot`, the room a dialog's title row keeps for it ([`Dialog::title_room`]), with the
+    /// placeholder "Search Preferences", instead of over the page list; `None` keeps it over the page list. Only
+    /// [`PreferencesLayout::Paged`] and [`PreferencesLayout::Classic`] move it.
+    ///
+    /// [`Dialog::title_room`]: crate::dialog::Dialog::title_room
+    #[must_use]
+    pub fn search_in(mut self, slot: Option<TitleSlot>) -> Self {
+        self.search_slot = slot;
+        self
     }
 
     /// Shows the page for this pass over `host`. The values the rows edit and Reset Section reach the host once, after
     /// the body's real run, so a measuring run of the body applies nothing.
     pub fn show<H: PreferencesModel + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesPageOutput {
-        let PreferencesPage { mut state, layout, automation_key } = self;
+        let PreferencesPage { mut state, layout, automation_key, search_slot } = self;
         let key = automation_key.as_deref();
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
@@ -167,7 +181,7 @@ impl<'a> PreferencesPage<'a> {
                     let order = |a: &str, b: &str| collator.compare(a, b);
                     let order: Option<LabelOrder<'_>> = (layout == PreferencesLayout::Classic).then_some(&order);
                     let look = Look { words: &words, units: &units, layout, key };
-                    let snap = show_body(ui, &mut *host, &mut work, &look, &mut out, |host, work| {
+                    let snap = show_body(ui, &mut *host, &mut work, &look, search_slot, &mut out, |host, work| {
                         snapshot(host, &Matcher::new(&folder, work.search.trim()), &work.selected, order)
                     });
                     listed = snap.list.iter().map(|entry| entry.id.clone()).collect();
@@ -347,7 +361,7 @@ impl DisplayOrder<String> for Pages<'_> {
 
 impl ItemSource<String> for Pages<'_> {}
 
-/// Shows the search field, the page list and the page, and returns the snapshot `build` made of the host's pages
+/// Shows the search field (in `slot` when the window's title row keeps one for it), the page list and the page, and returns the snapshot `build` made of the host's pages
 /// under the search. `state.search` and `state.selected` change as the user types and picks; the rows' edits and a
 /// press of Reset Section go to `out`. The snapshot is built after the search field's pass, so the suggestion list,
 /// the page list and the keys the field passes on to them all follow the text the field holds now.
@@ -356,6 +370,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
     host: &mut H,
     state: &mut PreferencesState,
     look: &Look<'_>,
+    slot: Option<TitleSlot>,
     out: &mut BodyOut,
     build: impl FnOnce(&H, &PreferencesState) -> Snapshot,
 ) -> Snapshot {
@@ -369,12 +384,12 @@ fn show_body<H: PreferencesModel + ?Sized>(
     let suggestions_id = ui.scope_id().with("suggestions");
     let driven = if classic && suggesting(state) { suggestions_id } else { list_id };
     let field = (look.layout != PreferencesLayout::ClassicFooter).then(|| {
-        TextField::search(words.search_label.clone(), Bind::bound(&mut state.search))
-            .keeps_on_escape()
-            .placeholder(words.search_placeholder.clone())
-            .drives(driven)
-            .show(ui)
-            .response
+        let field = TextField::search(words.search_label.clone(), Bind::bound(&mut state.search)).keeps_on_escape().drives(driven);
+        match slot {
+            // In the title row's room, left of the close action, as wide as the room.
+            Some(slot) => slot.show(ui, |ui, rect| field.placeholder(words.title_search_placeholder.clone()).show_at(ui, rect).response),
+            None => field.placeholder(words.search_placeholder.clone()).show(ui).response,
+        }
     });
     let snap = build(&*host, state);
     if let Some(field) = field.as_ref().filter(|_| classic) {
@@ -503,13 +518,15 @@ fn show_suggestions(ui: &mut Ui, field: &Response, list_id: egui::Id, snap: &Sna
     let mut highlight = state.suggestions.highlight.min(labels.len().saturating_sub(1));
     let stamp = state.suggestions.stamp();
     let mut picked = None;
+    // The list is as wide as the field: a longer label ends in an ellipsis.
+    let wide = LeastWidth::Points(field.rect.width().round().clamp(0.0, f32::from(u16::MAX)) as u16);
     PopupList::new(name.clone(), Bind::bound(&mut open))
         .opened_by(field)
         .overlay(|mut overlay| {
             // A row closes the list only when it picks a setting, and Escape goes on to the field.
             overlay.dismiss.on_activate = false;
             overlay.focus = overlay.focus.cancel(CancelRule::Ignore);
-            overlay
+            overlay.most_width(wide)
         })
         .show(ui, |ui, _| {
             let shown = List::<usize>::options(name.clone())

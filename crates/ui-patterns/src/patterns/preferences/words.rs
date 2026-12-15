@@ -7,6 +7,7 @@ craft_ui::words! {
         title: "preferences.title" = "Preferences";
         search_label: "preferences.searchLabel" = "Search settings";
         search_placeholder: "preferences.searchPlaceholder" = "Search";
+        title_search_placeholder: "preferences.titleSearchPlaceholder" = "Search Preferences";
         clear_search: "preferences.clearSearch" = "Clear search";
         pages_label: "preferences.pagesLabel" = "Pages";
         cards_label: "preferences.cardsLabel" = "Settings";

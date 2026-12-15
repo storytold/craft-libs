@@ -41,6 +41,9 @@ const CLASSIC_SIZE: Vec2 = vec2(1030.0, 660.0);
 /// The size a [`PreferencesLayout::ClassicFooter`] window opens at: with no button column beside the page, it needs
 /// less width than [`CLASSIC_SIZE`].
 const CLASSIC_FOOTER_SIZE: Vec2 = vec2(900.0, 690.0);
+/// The width of a [`PreferencesLayout::Classic`] window's search field in its title bar: a desktop preferences
+/// dialog's.
+const CLASSIC_SEARCH_WIDTH: f32 = 275.0;
 
 /// The footer buttons' key parts: each button's identity for `on_pick`, and its automation key under the window's.
 const OK_PART: &str = "ok";
@@ -93,7 +96,9 @@ pub struct PreferencesState {
 ///
 /// - **Pages and search.** The host builds the pages each pass; the window lists the pages that match the search (the
 ///   empty ones dimmed) and shows the picked one, or the first listed when the search hides it. Typing in the search
-///   field filters; Up, Down and Enter in it go to the page list.
+///   field filters; Up, Down and Enter in it go to the page list. [`PreferencesLayout::Classic`] shows the field in
+///   the title bar, left of the close button, reading "Search Preferences", wherever the window draws its own title
+///   bar; under an OS title bar it stays over the page list.
 /// - **Rows.** Each row is the library's control for its `RowKind`; an edit goes to [`PreferencesModel::set`] and
 ///   nothing is saved before OK or Apply. Reset Section resets the shown page's rows in the draft.
 /// - **Buttons.** OK applies and closes, Apply applies and stays (enabled while the draft differs), Cancel drops the
@@ -349,7 +354,7 @@ impl<'a> PreferencesWindow<'a> {
             })
             .close_guard(|button, cx| live || button.role() != DialogRole::Accept || session.borrow_mut().apply(cx));
         if classic {
-            dialog = dialog.button_place(ButtonPlace::Side);
+            dialog = dialog.button_place(ButtonPlace::Side).title_room(CLASSIC_SEARCH_WIDTH);
         }
         if !embedded {
             dialog = dialog.viewport();
@@ -422,10 +427,11 @@ impl<'a> PreferencesWindow<'a> {
                 let mut guard = session.borrow_mut();
                 let session = &mut *guard;
                 session.begin(cx);
+                let search_slot = Dialog::title_slot(cx, ui);
                 // While a nested dialog is open only the page is disabled: the nested dialog drawn after it takes input.
                 let (mut color_request, mut page, mut pages) = (None, None, Vec::new());
                 Stack::new().fill().enabled(!nested).show(ui, |ui, _| {
-                    let shown_page = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout);
+                    let shown_page = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout).search_in(search_slot);
                     let shown_page = match &automation_key {
                         Some(key) => shown_page.automation_key(key.clone()),
                         None => shown_page,
