@@ -38,3 +38,33 @@ fn a_switch_a_dial_and_a_number_field_are_members_of_a_roving_row() {
     assert!(entered.is_some() && entered.map(|(id, _)| id) != after.get(), "Tab enters the row");
     assert_eq!(fixture.focused_stop().map(|(id, _)| id), after.get(), "the next Tab leaves the row for the button after it");
 }
+
+/// Regression (journey 6): Right stopped on a number field in a roving row, which kept Left and Right for its caret
+/// outside an edit too. Outside an edit the arrows move along the row; in one (a typed draft) they stay the caret's.
+#[trial]
+fn right_moves_past_a_number_field_in_a_roving_row_unless_it_is_in_an_edit() {
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().roving(Roving::new(NavShape::Flat)).show(ui, |ui, _| {
+            Switch::new(Bind::given(true)).label("Audible").show(ui);
+            NumberField::new("Insert", Bind::given(Some(3.0))).show(ui);
+            Button::new("Last").show(ui);
+        });
+    });
+    fixture.settle();
+    let field = fixture.by_label("Insert").expect("the number field");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &field).settle();
+    let on_field = fixture.focused_stop();
+    fixture.key(Key::ArrowRight, Modifiers::NONE);
+    fixture.settle();
+    let moved = fixture.focused_stop();
+    assert!(on_field.is_some() && moved != on_field, "Right leaves the field for the next member: {on_field:?} then {moved:?}");
+
+    fixture.key(Key::ArrowLeft, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(fixture.focused_stop(), on_field, "Left comes back to the field");
+    fixture.type_text("4");
+    fixture.settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(fixture.focused_stop(), on_field, "in an edit Right moves the caret and the focus stays");
+}

@@ -777,12 +777,22 @@ fn text_holder(id: Id, parts: &PartsStep, base: focus::KeyUse, drafting: bool) -
 /// `keys`, those of the component's text part, with the edits it cannot run now inactive (`text_adapter::with_idle`),
 /// read after the text step, so they are as the pass's edits left the selection and the undo steps. The text part's
 /// keys are read again from `base` with the draft the text step left, which decides whether a rewriting Tab is kept.
-fn idle_keys(ctx: &Context, id: Id, parts: &PartsStep, keys: focus::KeyUse, base: focus::KeyUse, memory: &mut MemoryStage) -> focus::KeyUse {
+/// The single-line text part of a member of a roving group (`member`, a number box in a rack row) keeps Left and Right
+/// only in an edit, while it holds a draft: outside one they move in the group, as they do on its other members.
+fn idle_keys(
+    ctx: &Context,
+    (id, member): (Id, bool),
+    parts: &PartsStep,
+    keys: focus::KeyUse,
+    base: focus::KeyUse,
+    memory: &mut MemoryStage,
+) -> focus::KeyUse {
     let Some(decl) = &parts.text.decl else { return keys };
     let decl = &decl.part;
     let held = crate::contract::text::held_selection(memory, id);
     let draft = crate::contract::text::draft(memory, id);
     let keys = crate::primitives::text_adapter::keys_of(base, &decl.options, draft.is_some());
+    let keys = if member && draft.is_none() && keys.keep == focus::KeepKeys::InlineArrows { keys.with_keep(focus::KeepKeys::None) } else { keys };
     let widget = crate::primitives::text_adapter::text_id(id, decl.key);
     crate::primitives::text_adapter::with_idle(ctx, widget, held, draft.as_deref().unwrap_or(&decl.shown), keys)
 }
@@ -1396,7 +1406,8 @@ fn update_steps(p: &mut Pass<'_, '_, '_>, env: &Env, h: &HostStep) {
     // The stops register after `update`, which says whether the component joins its body's roving group, and after
     // the text step, so a Select All of the pass makes Copy active.
     let base = e.keys();
-    let text_keys = h.text_keys.map(|keys| idle_keys(ctx, id, &h.parts, keys, base, &mut *e.core().memory));
+    let member = env.roving.is_some() && e.core_ref().roving_member;
+    let text_keys = h.text_keys.map(|keys| idle_keys(ctx, (id, member), &h.parts, keys, base, &mut *e.core().memory));
     let at = StopsStep { ctx, id, rtl, env, resolved: p.resolved, holder_widget: h.holder_widget, member: h.member, own: h.own, text_keys };
     stops_step(at, e, facts, &h.parts);
     // The body's group registers after `update`, which may change its rules from what the component knows now.
